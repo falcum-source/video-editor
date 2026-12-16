@@ -102,7 +102,7 @@ struct AutoCensorPanel: View {
                         Text("Short mono samples are saved in the project. Reversed speech can be recovered. On a reversed clip, Reverse plays the word forwards. Choose Mute or Bleep to hide it.")
                             .font(.caption).foregroundStyle(.secondary)
                     }
-                    if request.project.tracks.contains(where: { $0.clips.contains { $0.censors != nil } }) {
+                    if request.project.tracks.contains(where: { $0.clips.contains { $0.isEnabled && $0.censors != nil } }) {
                         Text("Existing edits stay in place. Skip keeps the current sound. Review corrected timings before sharing.")
                             .font(.caption).foregroundStyle(.secondary)
                     }

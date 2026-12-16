@@ -13,6 +13,8 @@ struct MediaTile: View {
                 .overlay {
                     if item.kind == .title {
                         Image(systemName: "textformat").foregroundStyle(.purple)
+                    } else if item.kind == .sequence {
+                        Image(systemName: "rectangle.stack").foregroundStyle(Studio.sky)
                     } else if let thumbnail {
                         Image(uiImage: thumbnail).resizable().scaledToFit()
                     } else {
@@ -33,15 +35,19 @@ struct MediaTile: View {
                             .background(.black.opacity(0.75))
                     }
                 }
-            Label(item.name, systemImage: "plus.circle")
+            Label(item.name, systemImage: item.isEmptySequence ? "arrow.up.right.square" : "plus.circle")
                 .lineLimit(1)
                 .truncationMode(.middle)
                 .font(.caption)
         }
         .contentShape(Rectangle())
         .task(id: model.isOpen) {
-            guard model.isOpen, item.kind != .audio, item.kind != .title, thumbnail == nil else { return }
+            guard model.isOpen, item.kind != .audio, item.kind != .title, item.kind != .sequence, thumbnail == nil else { return }
             model.timelineThumbnail(for: item, at: .zero) { thumbnail = $0 }
         }
     }
+}
+
+extension MediaItem {
+    var isEmptySequence: Bool { kind == .sequence && duration == .zero }
 }

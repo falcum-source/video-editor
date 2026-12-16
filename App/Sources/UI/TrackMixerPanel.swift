@@ -116,21 +116,25 @@ private struct MixerChannel: View {
                 .accessibilityIdentifier("mixer.details.\(title)")
             }
             StereoMeter(meters: model.audioMeters, strip: strip)
-            volume("Volume", gain) { value in
-                switch strip {
-                case .master: model.setMasterVolume(value)
-                case .track(let id): model.setTrackVolume(id, value)
-                case .submix(let id): model.setSubmixVolume(id, value)
+            MixerFader(model: model, channel: title, strip: strip, parameter: .volume, base: gain) {
+                volume("Volume", gain) { value in
+                    switch strip {
+                    case .master: model.setMasterVolume(value)
+                    case .track(let id): model.setTrackVolume(id, value)
+                    case .submix(let id): model.setSubmixVolume(id, value)
+                    }
                 }
             }
             if strip != .master {
-                let position = abs(pan) < 0.005 ? "Centre" : "\(pan < 0 ? "L" : "R") \(Int((abs(pan) * 100).rounded()))"
-                MixerSlider(model: model, name: "Pan", channel: title, value: pan, range: Mixer.panRange,
-                            readout: position, reset: 0) { value in
-                    switch strip {
-                    case .track(let id): model.setTrackPan(id, value)
-                    case .submix(let id): model.setSubmixPan(id, value)
-                    case .master: break
+                MixerFader(model: model, channel: title, strip: strip, parameter: .pan, base: pan) {
+                    let position = abs(pan) < 0.005 ? "Centre" : "\(pan < 0 ? "L" : "R") \(Int((abs(pan) * 100).rounded()))"
+                    MixerSlider(model: model, name: "Pan", channel: title, value: pan, range: Mixer.panRange,
+                                readout: position, reset: 0) { value in
+                        switch strip {
+                        case .track(let id): model.setTrackPan(id, value)
+                        case .submix(let id): model.setSubmixPan(id, value)
+                        case .master: break
+                        }
                     }
                 }
             }
