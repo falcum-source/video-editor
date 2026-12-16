@@ -70,7 +70,7 @@ final class ProjectLibraryTests: XCTestCase {
         XCTAssertTrue(exists(journal.recording(active)))
         let take = try XCTUnwrap(journal.pending(in: project).first)
         XCTAssertEqual(take.id, interrupted)
-        try journal.discard(take, in: project)
+        try journal.discard(take, in: project, exports: store.exportSources)
     }
 
     func testDuplicateRefusesChangedSourcesIncludingOfflineVersionMedia() throws {

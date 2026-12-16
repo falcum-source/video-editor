@@ -90,6 +90,53 @@ final class TimelinePlacementTests: XCTestCase {
         return placement.landing(drag: drag, x: scale.x(rate.time(ofFrame: offset)), row: row, rows: rows)
     }
 
+    func testMovingSelectionUsesOnlyStationaryEdgesAndBeatsAtEveryZoom() throws {
+        var (p, first, second) = try fixture()
+        let rate = p.settings.frameRate
+        let head = rate.time(ofFrame: 144)
+        try p.setBeatGrid(BeatGrid(bpm: 120, beats: [rate.time(ofFrame: 21)]), for: first.mediaID)
+        for keys in [[first.id], [first.id, second.id]] {
+            let selected = p.selectionClosure(keys)
+            var stationary = p
+            for index in stationary.tracks.indices {
+                stationary.tracks[index].clips.removeAll { selected.contains($0.id) }
+            }
+            for zoom: CGFloat in [4, 72, 2048] {
+                let scale = TimelineScale(rate: rate, duration: p.duration, pointsPerSecond: zoom)
+                for beats in [false, true] {
+                    var drag = try XCTUnwrap(TimelineDrag(mode: .move, id: first.id, origin: .zero,
+                                                         project: p, scale: scale, playhead: head))
+                    XCTAssertEqual(drag.members(in: p, selected: selected), selected)
+                    XCTAssertEqual(drag.prepare(in: p, selected: selected, playhead: head, beats: beats), Set(selected))
+                    var reference = drag
+                    reference.prepareCopy(snappingTo: stationary.snapPoints(extra: [head], beats: beats))
+                    for frame in -5...245 {
+                        let x = scale.x(rate.time(ofFrame: Int64(frame))) + 1.75
+                        XCTAssertEqual(drag.target(at: x), reference.target(at: x))
+                    }
+                }
+            }
+        }
+    }
+
+    func testCopySnapsToOriginalAndGrabOutsideSelectionUsesGrabbedClipsOnly() throws {
+        let (p, first, second) = try fixture()
+        let scale = TimelineScale(rate: p.settings.frameRate, duration: p.duration, pointsPerSecond: 72)
+        var copy = try XCTUnwrap(TimelineDrag(mode: .move, id: second.id, origin: .zero, project: p,
+                                              scale: scale, playhead: .zero))
+        XCTAssertEqual(copy.members(in: p, selected: p.selectionClosure([first.id])), p.selectionClosure([second.id]))
+        copy.prepareCopy(snappingTo: p.snapPoints(extra: [.zero]))
+        XCTAssertEqual(copy.target(at: 6), second.start)
+
+        var plain = p
+        for lane in plain.tracks.indices {
+            for clip in plain.tracks[lane].clips.indices { plain.tracks[lane].clips[clip].linkID = nil }
+        }
+        let drag = try XCTUnwrap(TimelineDrag(mode: .move, id: second.id, origin: .zero, project: plain,
+                                              scale: scale, playhead: .zero))
+        XCTAssertEqual(drag.members(in: plain, selected: [first.id]), [second.id])
+    }
+
     func testMovingIntoVacatedSlotsButNotOntoTheNextClip() throws {
         let (p, a, b) = try fixture()
         let ids = [a.id, b.id]

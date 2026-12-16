@@ -547,7 +547,7 @@ struct EditorView: View {
     private func inspector(width: CGFloat) -> some View {
         VStack(spacing: 0) {
             HStack(spacing: 0) {
-                WorkspaceTab(title: "Effect Controls", selected: true)
+                WorkspaceTab(title: "Effect Controls", selected: true, adaptivePane: .controls)
                     .modifier(PanelTabDrag(pane: .controls))
                     .accessibilityHint("Drag to move this panel.")
                     .accessibilityAddTraits(.isHeader)
@@ -555,7 +555,7 @@ struct EditorView: View {
                 Button {
                     setSplit(false)
                 } label: {
-                    Image(systemName: "xmark").frame(width: 44, height: 44)
+                    WorkspaceIcon(symbol: "xmark")
                 }
                 .accessibilityLabel("Combine effects tabs")
             }
@@ -587,36 +587,28 @@ struct EditorView: View {
 
     private func tabs(first: Tab, separate: Bool = false) -> some View {
         let items: [Tab] = separate ? [first, .effects] : [first, .effects, .controls]
-        return GeometryReader { area in
-            let movable = first == .project
-            let narrow = area.size.width < 228 && !separate
-            HStack(spacing: 0) {
-                ForEach(items, id: \.self) { item in
-                    let paired = separate || (first == .timeline && splitEffects)
-                    let selectedEffect = tab == .effects || tab == .controls
-                    let active = item == first ? !selectedEffect : tab == item || (paired && selectedEffect)
-                    Button {
-                        switch item {
-                        case .effects: selectPane(.effects)
-                        case .controls: selectPane(.controls)
-                        case .project: tab = item
-                        case .timeline: showTimeline()
-                        }
-                    } label: {
-                        let symbol = item == .effects ? "sparkles" : (item == .controls ? "slider.horizontal.3" : "rectangle.stack")
-                        let iconOnly = (narrow && (item != .effects || area.size.width < 160))
-                            || (typeSize.isAccessibilitySize && area.size.width < 420)
-                        WorkspaceTab(title: item.rawValue, selected: active,
-                                     compactSymbol: iconOnly ? symbol : nil)
+        let movable = first == .project
+        return HStack(spacing: 0) {
+            ForEach(items, id: \.self) { item in
+                let active = item.isSelected(for: tab, separateInspector: separate)
+                Button {
+                    switch item {
+                    case .effects, .controls: selectPane(item.pane)
+                    case .project: tab = item
+                    case .timeline: showTimeline()
                     }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel(item.rawValue)
-                    .accessibilityHint(movable ? "Drag to a divider to insert, a tab bar to group or a panel to swap." : "")
-                    .accessibilityAddTraits(active ? .isSelected : [])
-                    .modifier(PanelTabDrag(pane: first == .project ? EditorPane(rawValue: item.rawValue) : nil))
+                } label: {
+                    WorkspaceTab(title: item.rawValue, selected: active, adaptivePane: item.pane)
                 }
+                .buttonStyle(.plain)
+                .help(item.rawValue)
+                .accessibilityLabel(item.rawValue)
+                .accessibilityHint(movable ? "Drag to a divider to insert, a tab bar to group or a panel to swap." : "")
+                .accessibilityAddTraits(active ? .isSelected : [])
+                .modifier(PanelTabDrag(pane: movable ? item.pane : nil))
             }
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
         .frame(height: 44)
         .background { WorkspaceStrip() }
     }
@@ -752,8 +744,7 @@ struct EditorView: View {
                     compactBrowser = !showBrowser
                     showTimeline()
                 } label: {
-                    Image(systemName: showBrowser ? "play.rectangle" : "photo.on.rectangle")
-                        .frame(width: 44, height: 44)
+                    WorkspaceIcon(symbol: showBrowser ? "play.rectangle" : "photo.on.rectangle")
                 }
                 .accessibilityLabel(showBrowser ? "Show preview" : "Show media browser")
             }

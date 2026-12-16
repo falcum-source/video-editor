@@ -216,8 +216,13 @@ extension EditorModel {
         try await sources.verify()
         let timeline = MeasuredTimeline(built: made)
         let job = Task.detached(priority: .userInitiated) {
-            try LoudnessAnalyzer.measure(timeline.built, range: sources.range, progress: { _ in },
-                                         isCancelled: { Task.isCancelled })
+            do {
+                return try LoudnessAnalyzer.measure(timeline.built, range: sources.range, progress: { _ in },
+                                                    isCancelled: { Task.isCancelled })
+            } catch LoudnessAnalyzer.Failure.reading(let reason) {
+                // Preserve the queue's recovery path for an interrupted reader.
+                throw ExportRenderer.Failure.reading(reason)
+            }
         }
         // The export being cancelled stops the measuring too.
         let report = try await withTaskCancellationHandler { try await job.value } onCancel: { job.cancel() }

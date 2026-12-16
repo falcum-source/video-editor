@@ -44,6 +44,7 @@ final class ExportRenderer: @unchecked Sendable {
     private var cancelled = false
     private var failedText: ExportTextTrack.Role?
     private var failedAppend = false
+    private var failedFinish = false
     private var paused = false
     private var reader: AVAssetReader?
     private var writer: AVAssetWriter?
@@ -209,7 +210,13 @@ final class ExportRenderer: @unchecked Sendable {
                     while isPaused && !isCancelled { Thread.sleep(forTimeInterval: 0.1) }
                     let next: CMSampleBuffer?
                     if !pair.isVideo, let finisher {
-                        next = finisher.next(from: pair.output, reader: reader)
+                        do {
+                            next = try finisher.next(from: pair.output, reader: reader)
+                        } catch {
+                            lock.lock(); failedFinish = true; lock.unlock()
+                            reader.cancelReading()
+                            endAll(); return
+                        }
                     } else {
                         next = reader.status == .reading ? pair.output.copyNextSampleBuffer() : nil
                     }
@@ -275,6 +282,12 @@ final class ExportRenderer: @unchecked Sendable {
                 if writer.status == .writing { writer.cancelWriting() }
                 try? FileManager.default.removeItem(at: url)
                 finished(.failure(failedText.unavailable))
+                return
+            }
+            if failedFinish {
+                if writer.status == .writing { writer.cancelWriting() }
+                try? FileManager.default.removeItem(at: url)
+                finished(.failure(ExportError.failed("Couldn’t apply the loudness target to the complete soundtrack. Check the recording and export again.")))
                 return
             }
             // An interrupted reader can return nil without reaching EOF.

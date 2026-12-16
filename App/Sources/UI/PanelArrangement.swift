@@ -322,25 +322,35 @@ struct PanelArrangement: Codable, Equatable {
 
     mutating func dock(_ pane: EditorPane) {
         guard dock(of: pane) == nil else { return }
-        // Restore a temporarily floating half only if the other half stayed
-        // put. Never evict tabs that have since been moved into these slots.
-        if let saved = stackReturns?[pane], columns.contains(saved.upper), lowerDocks?[saved.upper] == nil,
-           PanelDock.slots.contains(saved.lower), active(saved.lower) == nil, groups[saved.upper] == saved.otherTabs {
-            if saved.first {
-                groups[saved.lower] = groups[saved.upper]
-                selected[saved.lower] = selected[saved.upper]
-            }
-            let target = saved.first ? saved.upper : saved.lower
-            groups[target] = [pane]
-            selected[target] = pane
-            stackingOrder = windows.filter { $0 != pane }
-            if lowerDocks == nil { lowerDocks = [:] }
-            lowerDocks?[saved.upper] = saved.lower
-            if let value = saved.percent { setStackPercent(value, for: saved.upper) }
-            forgetStack(pane)
-        } else {
+        guard let saved = stackReturns?[pane],
+              let upper = saved.otherTabs.compactMap({ dock(of: $0) }).first else {
             move(pane, to: origins?[pane] ?? returnDock ?? .right)
+            return
         }
+
+        // Inserting a column renumbers the slots. Follow the other half of
+        // this stack, never the old address (which might now hold Program).
+        // If a replacement occupied the split or we ran out of slots,
+        // rejoin the sibling as a tab without hiding the replacement.
+        let slots = [saved.lower] + PanelDock.slots
+        guard columns.contains(upper), lowerDocks?[upper] == nil,
+              groups[upper] == saved.otherTabs,
+              let lower = slots.first(where: { PanelDock.slots.contains($0) && active($0) == nil }) else {
+            move(pane, to: upper)
+            return
+        }
+        if saved.first {
+            groups[lower] = groups[upper]
+            selected[lower] = selected[upper]
+        }
+        let target = saved.first ? upper : lower
+        groups[target] = [pane]
+        selected[target] = pane
+        stackingOrder = windows.filter { $0 != pane }
+        if lowerDocks == nil { lowerDocks = [:] }
+        lowerDocks?[upper] = lower
+        if let value = saved.percent { setStackPercent(value, for: upper) }
+        forgetStack(pane)
     }
 
     mutating func place(_ pane: EditorPane, frame: CGRect) {
@@ -353,7 +363,21 @@ struct PanelArrangement: Codable, Equatable {
     /// dock must win over the end of a gesture that started on an old frame.
     mutating func place(_ pane: EditorPane, frame: CGRect, from start: FloatingPlacement, in area: CGSize) {
         guard windows.contains(pane), floatingPlacement(for: pane, in: area) == start else { return }
-        place(pane, frame: frame)
+        // A temporary Stage Manager constraint is not a user resize.
+        // Keep the saved vertical geometry on a purely horizontal edit
+        // (and vice versa), but anchor any resized axis at its visible edge.
+        var saved = frame
+        if let original = start.savedFrame {
+            if frame.minX == start.frame.minX && frame.width == start.frame.width {
+                saved.origin.x = original.origin.x
+                saved.size.width = original.size.width
+            }
+            if frame.minY == start.frame.minY && frame.height == start.frame.height {
+                saved.origin.y = original.origin.y
+                saved.size.height = original.size.height
+            }
+        }
+        place(pane, frame: saved)
     }
 
     func frame(for pane: EditorPane, in area: CGSize, move: CGSize = .zero, resize: CGSize = .zero) -> CGRect {
@@ -375,7 +399,7 @@ struct PanelArrangement: Codable, Equatable {
         let x = min(area.width - width, max(0, (saved?.minX ?? startX)))
         let y = min(area.height - height, max(0, (saved?.minY ?? startY)))
         return FloatingPlacement(frame: CGRect(x: x, y: y, width: width, height: height),
-                                 minimum: CGSize(width: minWidth, height: minHeight), area: area)
+                                 minimum: CGSize(width: minWidth, height: minHeight), area: area, savedFrame: saved)
     }
 }
 
@@ -385,6 +409,9 @@ struct FloatingPlacement: Equatable {
     let frame: CGRect
     let minimum: CGSize
     let area: CGSize
+    // Different windows can clamp distinct saved rectangles to one visible
+    // frame. Include the original in the stale-gesture equality check.
+    let savedFrame: CGRect?
 
     func target(move: CGSize, resize: CGSize) -> CGRect {
         let x = frame.origin.x, y = frame.origin.y

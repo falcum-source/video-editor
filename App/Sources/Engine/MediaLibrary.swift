@@ -286,6 +286,17 @@ final class MediaLibrary {
     struct Staged {
         let item: MediaItem
         let playback: Loaded?
+        let revision: MediaFileIdentity
+    }
+
+    /// Only for a staged item that hasn't been published in the project.
+    /// If Files has replaced it since the probe, leave the new recording alone.
+    func discard(_ staged: Staged) {
+        let target = url(staged.item)
+        recordPhotos([(staged.item.fileName, nil)])
+        if MediaFileIdentity.readOnWorker(target) == staged.revision {
+            try? FileManager.default.removeItem(at: target)
+        }
     }
 
     /// Keep the exact tracks verified during import. The caller publishes them only after accepting the batch.
@@ -294,21 +305,22 @@ final class MediaLibrary {
         let ext = source.pathExtension.isEmpty ? "mov" : source.pathExtension.lowercased()
         let fileName = id.uuidString + "." + ext
         let target = folder.appendingPathComponent(fileName)
-        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        if moving {
-            try FileManager.default.moveItem(at: source, to: target)
-        } else {
-            try FileManager.default.copyItem(at: source, to: target)
-        }
+        let revision = try await MediaImportStorage.install(source, at: target, moving: moving)
         do {
-            return try await describe(target, id: id, name: name ?? source.deletingPathExtension().lastPathComponent)
+            try Task.checkCancellation()
+            let staged = try await describe(target, id: id, name: name ?? source.deletingPathExtension().lastPathComponent,
+                                            revision: revision)
+            try Task.checkCancellation()
+            guard MediaFileIdentity.readOnWorker(target) == revision else { throw MediaImportStorage.Changed() }
+            return staged
         } catch {
-            try? FileManager.default.removeItem(at: target)
+            recordPhotos([(fileName, nil)])
+            if MediaFileIdentity.readOnWorker(target) == revision { try? FileManager.default.removeItem(at: target) }
             throw error
         }
     }
 
-    private func describe(_ url: URL, id: UUID, name: String) async throws -> Staged {
+    private func describe(_ url: URL, id: UUID, name: String, revision: MediaFileIdentity) async throws -> Staged {
         let type = UTType(filenameExtension: url.pathExtension)
         if type?.conforms(to: .image) == true {
             guard let source = CGImageSourceCreateWithURL(url as CFURL, nil) else { throw ImportFailure.unreadablePicture }
@@ -324,12 +336,10 @@ final class MediaLibrary {
             // An animated GIF, APNG or WebP plays its frames by the clip's clock (AnimatedImages.swift).
             item.animation = animation
             if animation == nil {
-                let revision = MediaFileIdentity.readOnWorker(url)
                 recordPhotos([(item.fileName, revision)])
             }
-            return Staged(item: item, playback: nil)
+            return Staged(item: item, playback: nil, revision: revision)
         }
-        let identity = await MediaFileIdentity.read(url)
         let asset = AVURLAsset(url: url, options: [AVURLAssetPreferPreciseDurationAndTimingKey: true])
         var duration = try await asset.load(.duration)
         let video = try await asset.loadTracks(withMediaType: .video).first
@@ -366,9 +376,9 @@ final class MediaLibrary {
         }
         let playback = Loaded(asset: asset, video: video, audio: audio, naturalSize: naturalSize,
                               preferredTransform: preferredTransform, length: item.duration, audioTracks: audioTracks,
-                              fileIdentity: identity, hold: await PictureHold.load(video))
+                              fileIdentity: revision, hold: await PictureHold.load(video))
         guard playback.canPlay(item) else { throw ImportFailure.noPictureOrSound }
-        return Staged(item: item, playback: playback)
+        return Staged(item: item, playback: playback, revision: revision)
     }
 
     /// What each sound track of a file is: its id, channels, name and language where the file gives them, and length.

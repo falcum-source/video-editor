@@ -74,6 +74,8 @@ pub struct Editor {
     /// after a change. `scrub_on`: the sound player is playing it.
     scrub_feed: Option<media::scrub_sound::FeedHandle>,
     scrub_on: bool,
+    /// Counts the changes (`changed`): panels that work something out from the project keep it until this moves.
+    changes: u64,
 }
 
 impl Editor {
@@ -88,7 +90,7 @@ impl Editor {
             history: History::new(project), folder, selection: None, extra_selection: vec![], extra_for: None, playhead: Time::ZERO, playing: false, audio,
             sound_given: Default::default(), play_around: None, message: None, unsaved_since: None, saver, imports_tx, imports_rx, importing: 0,
             waiting_media: vec![], drag_origin: None, waker, sequence_path: vec![], sequence_times: vec![], view: None,
-            backups: Default::default(), scrub_feed: None, scrub_on: false,
+            backups: Default::default(), scrub_feed: None, scrub_on: false, changes: 0,
         }
     }
 
@@ -115,6 +117,10 @@ impl Editor {
     pub fn root_project(&self) -> &Project { self.history.project() }
     pub fn playhead(&self) -> Time { self.playhead }
     pub fn is_playing(&self) -> bool { self.playing }
+
+    /// A key that changes whenever the project shown does (an edit, undo, a nested sequence opened or closed):
+    /// what a panel works out from the project can be kept until it changes.
+    pub fn project_key(&self) -> (u64, usize) { (self.changes, self.project() as *const Project as usize) }
     pub fn is_dragging(&self) -> bool { self.history.is_dragging() }
     pub fn importing(&self) -> usize { self.importing }
     pub fn undo_name(&self) -> Option<&str> { self.history.undo_name() }
@@ -676,6 +682,7 @@ impl Editor {
 
     /// After every change: the selection, the sound and the saving follow the project.
     fn changed(&mut self) {
+        self.changes += 1;
         if !self.sequence_path.is_empty() { self.refresh_view(); }
         // Scrubbing sound is mixed again from the project as it now is.
         if self.scrub_feed.take().is_some() {

@@ -13,11 +13,12 @@ use std::path::PathBuf;
 use std::sync::Mutex;
 
 /// The parts of a title that make its look: everything but the words and their timing.
-const LOOK_KEYS: [&str; 17] = ["fontName", "size", "color", "alignment", "background", "backgroundStyle", "outline", "outlineWidth", "shadow",
-    "shadowRadius", "shadowOffsetX", "shadowOffsetY", "uppercase", "highlight", "highlightBackground", "emphasisColor", "animation"];
+const LOOK_KEYS: [&str; 22] = ["fontName", "size", "color", "alignment", "background", "backgroundStyle", "outline", "outlineWidth", "shadow",
+    "shadowRadius", "shadowOffsetX", "shadowOffsetY", "uppercase", "highlight", "highlightBackground", "emphasisColor", "animation",
+    "extrude", "extrudeOffsetX", "extrudeOffsetY", "glow", "glowRadius"];
 
 /// The look keys that are absent when off: applying a look without them turns them off.
-const OPTIONAL: [&str; 5] = ["outline", "shadow", "highlight", "highlightBackground", "emphasisColor"];
+const OPTIONAL: [&str; 7] = ["outline", "shadow", "highlight", "highlightBackground", "emphasisColor", "extrude", "glow"];
 
 /// A saved look.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

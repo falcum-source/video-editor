@@ -1,7 +1,7 @@
 import EditorCore
 import Foundation
 
-/// Only the clips heard in this export. The editor can relink or close a source
+/// Audible clips and video with tracked redactions. The editor can relink or close a source
 /// while the writer is running, so check the files the composition actually uses.
 struct ExportAudioSources: Sendable {
     struct Input: Sendable {
@@ -12,7 +12,7 @@ struct ExportAudioSources: Sendable {
 
     let range: TimeRange
     private(set) var inputs: [UUID: Input] = [:]
-    private var files: [URL: (revision: MediaFileIdentity, name: String)] = [:]
+    private var files: [URL: (revision: MediaFileIdentity, name: String, picture: Bool)] = [:]
 
     init(range: TimeRange) { self.range = range }
 
@@ -33,11 +33,29 @@ struct ExportAudioSources: Sendable {
                                 trackIDs: selected.map { Int(tracks[$0].trackID) })
     }
 
-    private mutating func record(_ url: URL, _ revision: MediaFileIdentity, _ name: String) throws {
+    /// A moving blur is tied to pictures in the original recording, even
+    /// when the clip is muted or the user exports without a soundtrack.
+    mutating func includeRedaction(_ clip: Clip, item: MediaItem, source: MediaLibrary.Loaded,
+                                   reverse: ReversedMedia.Copy?) throws {
+        guard let revision = source.fileIdentity,
+              !clip.reversed || clip.freeze || reverse?.sourceRevision == revision else {
+            throw Self.changed(item.name, picture: true)
+        }
+        try record(source.asset.url, revision, item.name, picture: true)
+    }
+
+    var pictureOnly: Self? {
+        var result = Self(range: range)
+        result.files = files.filter { $0.value.picture }
+        return result.files.isEmpty ? nil : result
+    }
+
+    private mutating func record(_ url: URL, _ revision: MediaFileIdentity, _ name: String, picture: Bool = false) throws {
         if let prior = files[url] {
-            guard prior.revision == revision else { throw Self.changed(name) }
+            guard prior.revision == revision else { throw Self.changed(name, picture: picture || prior.picture) }
+            if picture && !prior.picture { files[url]?.picture = true }
         } else {
-            files[url] = (revision, name)
+            files[url] = (revision, name, picture)
         }
     }
 
@@ -49,14 +67,17 @@ struct ExportAudioSources: Sendable {
         let job = Task.detached(priority: Task.currentPriority) { [files] in
             for (url, file) in files {
                 try Task.checkCancellation()
-                guard MediaFileIdentity.readOnWorker(url) == file.revision else { throw Self.changed(file.name) }
+                guard MediaFileIdentity.readOnWorker(url) == file.revision else { throw Self.changed(file.name, picture: file.picture) }
             }
         }
         try await withTaskCancellationHandler { try await job.value } onCancel: { job.cancel() }
         try Task.checkCancellation()
     }
 
-    private static func changed(_ name: String) -> ExportError {
-        .failed("Couldn’t verify the sound for “\(name)”. Check the original recording, reopen the project and export again.")
+    private static func changed(_ name: String, picture: Bool = false) -> ExportError {
+        if picture {
+            return .failed("Couldn’t verify “\(name)” for its tracked masks. Check the original recording, reopen the project and review the masks before exporting.")
+        }
+        return .failed("Couldn’t verify the sound for “\(name)”. Check the original recording, reopen the project and export again.")
     }
 }

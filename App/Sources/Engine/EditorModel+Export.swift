@@ -141,6 +141,9 @@ extension EditorModel {
                   !needsSound || hasSound else {
                 throw ExportError.failed("Couldn’t read “\(item.name)”. Restore the original media or relink and export again.")
             }
+            if needsPicture, item.kind == .video, clip.masks.contains(where: \.hasTrackedRedaction), let source {
+                try sources.includeRedaction(clip, item: item, source: source, reverse: copy)
+            }
             if needsSound, let source {
                 try sources.include(clip, item: item, source: source, reverse: copy)
             }

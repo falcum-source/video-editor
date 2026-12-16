@@ -55,13 +55,19 @@ impl TitleBackgroundStyle {
 /// How a title comes in.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub enum TextAnimationStyle { #[default] None, Fade, Pop, ScaleUp, SlideUp, Bounce, Typewriter, WordPop, Karaoke, Punch }
+pub enum TextAnimationStyle {
+    #[default] None, Fade, Pop, ScaleUp, SlideUp, Bounce, Typewriter, WordPop, Karaoke, Punch,
+    /// The first frame a little larger (105 %) and motion-blurred, settling to its size over the in-time.
+    Snap,
+    /// The same snap, word by word: the line builds up as each word is said.
+    WordSnap,
+}
 
 impl TextAnimationStyle {
-    pub const ALL: [TextAnimationStyle; 10] = [
+    pub const ALL: [TextAnimationStyle; 12] = [
         TextAnimationStyle::None, TextAnimationStyle::Fade, TextAnimationStyle::Pop, TextAnimationStyle::ScaleUp,
         TextAnimationStyle::SlideUp, TextAnimationStyle::Bounce, TextAnimationStyle::Typewriter, TextAnimationStyle::WordPop,
-        TextAnimationStyle::Karaoke, TextAnimationStyle::Punch,
+        TextAnimationStyle::Karaoke, TextAnimationStyle::Punch, TextAnimationStyle::Snap, TextAnimationStyle::WordSnap,
     ];
     pub fn title(self) -> &'static str {
         match self {
@@ -69,11 +75,13 @@ impl TextAnimationStyle {
             TextAnimationStyle::ScaleUp => "Scale up", TextAnimationStyle::SlideUp => "Slide up",
             TextAnimationStyle::Bounce => "Bounce", TextAnimationStyle::Typewriter => "Typewriter",
             TextAnimationStyle::WordPop => "Word pop", TextAnimationStyle::Karaoke => "Karaoke", TextAnimationStyle::Punch => "Punch",
+            TextAnimationStyle::Snap => "Snap", TextAnimationStyle::WordSnap => "Word snap",
         }
     }
     /// Whether it moves word by word (following `TitleContent::words`) rather than the title as a whole.
     pub fn is_per_word(self) -> bool {
-        matches!(self, TextAnimationStyle::Typewriter | TextAnimationStyle::WordPop | TextAnimationStyle::Karaoke | TextAnimationStyle::Punch)
+        matches!(self, TextAnimationStyle::Typewriter | TextAnimationStyle::WordPop | TextAnimationStyle::Karaoke | TextAnimationStyle::Punch
+            | TextAnimationStyle::WordSnap)
     }
 }
 
@@ -138,6 +146,8 @@ fn d_font() -> String { "HelveticaNeue-Bold".into() }
 fn d_outline_width() -> f64 { 0.08 }
 fn d_shadow_radius() -> f64 { 0.15 }
 fn d_shadow_offset_y() -> f64 { 0.06 }
+fn d_extrude_offset() -> f64 { 0.05 }
+fn d_glow_radius() -> f64 { 0.25 }
 
 /// The words of a title and how they look. Sizes are fractions of the frame's height; outline, shadow and offsets
 /// are fractions of the letters' size.
@@ -179,6 +189,20 @@ pub struct TitleContent {
     pub animation: TitleAnimation,
     #[serde(default)]
     pub words: Vec<TitleWord>,
+    /// A solid offset copy of the letters behind them (thick, 3D letters); None for none.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub extrude: Option<Rgba>,
+    /// How far the extrusion falls, as fractions of the letters' size (−1…1), right and down.
+    #[serde(default = "d_extrude_offset")]
+    pub extrude_offset_x: f64,
+    #[serde(default = "d_extrude_offset")]
+    pub extrude_offset_y: f64,
+    /// A soft glow around the letters (and their outline); None for none.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub glow: Option<Rgba>,
+    /// How far the glow spreads, as a fraction of the letters' size (0…2).
+    #[serde(default = "d_glow_radius")]
+    pub glow_radius: f64,
     /// Fields this app doesn't know yet: kept as read and written back unchanged.
     #[serde(flatten)]
     pub extra: Map<String, Value>,
@@ -196,7 +220,9 @@ impl TitleContent {
             background: Rgba::CLEAR, background_style: TitleBackgroundStyle::Box, outline: None,
             outline_width: d_outline_width(), shadow: None, shadow_radius: d_shadow_radius(), shadow_offset_x: 0.0,
             shadow_offset_y: d_shadow_offset_y(), uppercase: false, highlight: None, highlight_background: None,
-            emphasis_color: None, animation: TitleAnimation::default(), words: vec![], extra: Map::new(),
+            emphasis_color: None, animation: TitleAnimation::default(), words: vec![], extrude: None,
+            extrude_offset_x: d_extrude_offset(), extrude_offset_y: d_extrude_offset(), glow: None, glow_radius: d_glow_radius(),
+            extra: Map::new(),
         }
     }
 
@@ -227,6 +253,11 @@ impl TitleContent {
         t.highlight = t.highlight.map(Rgba::clamped);
         t.highlight_background = t.highlight_background.map(Rgba::clamped);
         t.emphasis_color = t.emphasis_color.map(Rgba::clamped);
+        t.extrude = t.extrude.map(Rgba::clamped);
+        t.extrude_offset_x = c(t.extrude_offset_x, -1.0, 1.0, 0.05);
+        t.extrude_offset_y = c(t.extrude_offset_y, -1.0, 1.0, 0.05);
+        t.glow = t.glow.map(Rgba::clamped);
+        t.glow_radius = c(t.glow_radius, 0.0, 2.0, 0.25);
         t.animation = t.animation.clamped();
         for w in &mut t.words {
             w.start = w.start.max(Time::ZERO);

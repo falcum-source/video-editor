@@ -63,6 +63,7 @@ final class TimelineSurface: UIView, UIScrollViewDelegate {
     private var activeGroups = Set<UUID>()
     private var marqueeStart: CGPoint?
     private let marquee = UIView()
+    private var orderedSelection: [UUID] = []
     private var selectedIDs = Set<UUID>()
     private var pool: [TimelineClip] = []
     private var subscription: AnyCancellable?
@@ -79,6 +80,11 @@ final class TimelineSurface: UIView, UIScrollViewDelegate {
     private var scrubbing = false
     private var gesture: TimelineDrag?
     private var lastEditPreview: TimelineDrag.Preview?
+    private var lastEditApplied = false
+    private var editSession: TimelineDragSession?
+    private var edgeScroll: TimelineEdgeScroll?
+    private var edgeLink: CADisplayLink?
+    private var lastEdgeTick: CFTimeInterval?
     private weak var activeRecognizer: UIGestureRecognizer? {
         didSet {
             // The trim and fade handles sit outside the scroll view. Keep a second finger
@@ -105,6 +111,8 @@ final class TimelineSurface: UIView, UIScrollViewDelegate {
 
     override init(frame: CGRect) {
         super.init(frame: frame)
+        NotificationCenter.default.addObserver(self, selector: #selector(sceneDeactivating(_:)),
+                                               name: UIScene.willDeactivateNotification, object: nil)
         backgroundColor = UIColor(Studio.canvas)
         addInteraction(UIDropInteraction(delegate: self))
         scroll.delegate = self
@@ -199,7 +207,10 @@ final class TimelineSurface: UIView, UIScrollViewDelegate {
 
     func update(_ model: EditorModel) {
         // The drag preview follows the finger without rebuilding media views at every frame.
-        guard gesture == nil, fading == nil else { return }
+        if gesture != nil || fading != nil {
+            guard editSession?.accepts(model) != true else { return }
+            cancelTimelineTouches()
+        }
         let changed = self.model !== model
         if changed {
             renderStrip.observe(model)
@@ -226,7 +237,8 @@ final class TimelineSurface: UIView, UIScrollViewDelegate {
             handleClip = model.selectedClip
             updateHandleLabels(rate: model.project.settings.frameRate)
             explicitSelection = model.selectedClipIDs
-            selectedIDs = selection == nil && explicitSelection.isEmpty ? [] : Set(model.selectedIDs)
+            orderedSelection = selection == nil && explicitSelection.isEmpty ? [] : model.selectedIDs
+            selectedIDs = Set(orderedSelection)
             if !refreshed {
                 for (id, clip) in visible { clip.isSelected = selectedIDs.contains(id) }
             }
@@ -391,9 +403,12 @@ final class TimelineSurface: UIView, UIScrollViewDelegate {
         }
         scroll.contentSize = CGSize(width: scroll.bounds.width + scale.x(scale.duration),
                                     height: CGFloat(rows.count) * rowHeight)
-        scroll.contentOffset = CGPoint(x: scale.x(position), y: min(scroll.contentOffset.y,
-                                        max(0, scroll.contentSize.height - height)))
+        // Keep the temporary viewport through SwiftUI layout passes during an edit.
+        let x = edgeScroll == nil ? scale.x(position) : scroll.contentOffset.x
+        let y = min(scroll.contentOffset.y, max(0, scroll.contentSize.height - height))
+        scroll.contentOffset = CGPoint(x: x, y: y)
         updating = false
+        if let edgeScroll, edgeScroll.viewport != scroll.frame { finishEdit(cancel: true) }
         paint()
     }
 
@@ -646,7 +661,10 @@ final class TimelineSurface: UIView, UIScrollViewDelegate {
     }
 
     private func positionHandles() {
-        var showBody = false, showStart = false, showEnd = false
+        // A scroll tick must not hide the view owning an in-flight pan.
+        // Its markings are suppressed while the preview follows the finger.
+        let held = gesture == nil ? nil : activeRecognizer?.view
+        var showBody = held === bodyHandle, showStart = held === startHandle, showEnd = held === endHandle
         var showIncoming = false, showOutgoing = false
         defer {
             if bodyHandle.isHidden == showBody { bodyHandle.isHidden = !showBody }
@@ -724,11 +742,11 @@ final class TimelineSurface: UIView, UIScrollViewDelegate {
             model.player.pause()
             fading = (clip, pan.view === fadeIn)
             activeRecognizer = pan
-            model.beginDrag()
+            editSession = TimelineDragSession(model)
             fallthrough
         case .changed, .ended:
             guard activeRecognizer === pan, let (clip, incoming) = fading else { return }
-            guard model.isDragging, model.selection == clip.id else { finishFade(cancel: true); return }
+            guard editSession?.accepts(model) == true, model.selection == clip.id else { finishFade(cancel: true); return }
             let delta = scale.rate.snap(Time(seconds: Double(pan.translation(in: self).x / scale.pointsPerSecond)))
             model.adjustSelection("Fade") {
                 if incoming {
@@ -756,7 +774,8 @@ final class TimelineSurface: UIView, UIScrollViewDelegate {
         guard fading != nil else { return }
         fading = nil
         activeRecognizer = nil
-        if cancel { model?.cancelDrag() } else { model?.endDrag("Fade") }
+        editSession?.finish(model, action: cancel ? nil : "Fade")
+        editSession = nil
         project = nil
         if let model { update(model) }
     }
@@ -842,11 +861,15 @@ final class TimelineSurface: UIView, UIScrollViewDelegate {
             let origin = CGPoint(x: point.x - offset.x, y: point.y - offset.y)
             guard let drag = drag(mode, id: id, origin: origin) else { return }
             model.player.pause()
-            gesture = drag.snapping(using: model.snapPoints(ignoring:extra:))
+            gesture = drag
             activeRecognizer = sender
-            let selected = model.selectedIDs
+            // Reuse the ordered link/group expansion already calculated for
+            // selection highlights, unless a model change beat this UI update.
+            let current = selection == model.selection && explicitSelection == model.selectedClipIDs &&
+                project == model.project
+            let selected = current ? orderedSelection : model.selectedIDs
             if sender === optionPress || copyOnDrag {
-                let ids = selected.contains(id) ? selected : model.project.selectionClosure([id])
+                let ids = drag.members(in: model.project, selected: selected)
                 guard !model.isImporting, !model.isRecordingVoiceOver, !model.exporter.isExporting,
                       let copy = TimelinePlacement(drag: drag, ids: ids, rows: rows, copying: true) else {
                     gesture = nil
@@ -856,10 +879,10 @@ final class TimelineSurface: UIView, UIScrollViewDelegate {
                 placement = copy
                 let points = model.snapPoints(ignoring: nil, extra: [scale.rate.snap(model.player.time)])
                 gesture?.prepareCopy(snappingTo: points)
-                model.beginDrag()
+                beginEdit(drag, model: model)
                 positionHandles()
                 UISelectionFeedbackGenerator().selectionChanged()
-                updatePlacement(sender, model: model)
+                updateEdit(at: point, ending: false, model: model)
                 return
             }
             // Grabbing a linked or grouped partner must preserve the rest of the selection.
@@ -882,53 +905,111 @@ final class TimelineSurface: UIView, UIScrollViewDelegate {
                 placement = move
             }
             for (id, clip) in visible { clip.isSelected = selectedIDs.contains(id) }
-            model.beginDrag()
+            beginEdit(drag, model: model)
             if placement != nil {
                 positionHandles()
                 UISelectionFeedbackGenerator().selectionChanged()
-                updatePlacement(sender, model: model)
+                updateEdit(at: point, ending: false, model: model)
                 return
             }
             if mode == .move { UISelectionFeedbackGenerator().selectionChanged() }
             fallthrough
         case .changed, .ended:
-            guard activeRecognizer === sender, let drag = gesture else { return }
-            if placement != nil { updatePlacement(sender, model: model); return }
-            guard model.isDragging, model.selection == drag.clip.id else { finishEdit(cancel: true); return }
-            let row = Int(floor(sender.location(in: scroll).y / rowHeight))
-            let destination = rows.indices.contains(row) ? rows[row] : nil
-            let preview = drag.preview(at: point.x, destination: destination)
-            // Always revalidate the final release, even at an unchanged coordinate.
-            if sender.state == .changed, lastEditPreview == preview { return }
-            lastEditPreview = preview
-            var failure: Error?
-            let applied = preview.valid && model.proEdit(drag.name) { project in
-                do { try drag.apply(to: &project, track: preview.track, time: preview.time) }
-                catch { failure = error; throw error }
+            guard activeRecognizer === sender else { return }
+            if sender.state == .changed {
+                edgeScroll?.aim(at: point)
+                updateEdgeLink()
             }
-            if sender.state == .ended {
-                finishEdit(cancel: !applied)
-                if tool != .select, let failure { model.message = EditorModel.describe(failure) }
-            } else {
-                previewSelection(in: model.project, valid: applied)
-                if tool != .select, let clip = model.selectedClip {
-                    trimReadout.show(clip, drag: drag, model: model, valid: applied)
-                }
-            }
+            updateEdit(at: point, ending: sender.state == .ended, model: model)
         case .cancelled, .failed:
             if activeRecognizer === sender { finishEdit(cancel: true) }
         default: break
         }
     }
 
-    private func updatePlacement(_ sender: UIGestureRecognizer, model: EditorModel) {
-        guard let placement, let drag = gesture else { return }
-        guard model.isOpen, model.isDragging else { finishEdit(cancel: true); return }
-        let point = sender.location(in: self)
-        let row = Int(floor(sender.location(in: scroll).y / rowHeight))
-        let drop = placement.landing(drag: drag, x: point.x, row: row, rows: rows)
+    private func beginEdit(_ drag: TimelineDrag, model: EditorModel) {
+        if let pan = activeRecognizer as? UIPanGestureRecognizer { pan.view?.layer.opacity = 0 }
+        if drag.tool != .slip {
+            edgeScroll = TimelineEdgeScroll(viewport: scroll.frame, content: scroll.contentSize,
+                                            offset: scroll.contentOffset, grab: drag.origin,
+                                            allowsRows: drag.mode == .move && drag.tool == .select)
+        }
+        editSession = TimelineDragSession(model)
+    }
+
+    private func stopEdgeLink() {
+        edgeLink?.invalidate()
+        edgeLink = nil
+        lastEdgeTick = nil
+    }
+
+    private func updateEdgeLink() {
+        guard edgeScroll?.moving == true else { stopEdgeLink(); return }
+        guard edgeLink == nil else { return }
+        let link = CADisplayLink(target: self, selector: #selector(scrollEdit(_:)))
+        link.preferredFrameRateRange = CAFrameRateRange(minimum: 30, maximum: 120, preferred: 120)
+        link.add(to: .main, forMode: .common)
+        edgeLink = link
+    }
+
+    @objc private func scrollEdit(_ link: CADisplayLink) {
+        guard link === edgeLink else { return }
+        guard let model, model.isOpen, editSession?.accepts(model) == true,
+              window?.windowScene?.activationState == .foregroundActive,
+              activeRecognizer?.state == .changed, var edge = edgeScroll,
+              edge.viewport == scroll.frame else { finishEdit(cancel: true); return }
+        edge.advance(seconds: link.targetTimestamp - (lastEdgeTick ?? link.timestamp))
+        lastEdgeTick = link.targetTimestamp
+        edgeScroll = edge
+        let before = scroll.contentOffset
+        scroll.contentOffset = edge.offset
+        if scroll.contentOffset != before {
+            updateEdit(at: edge.finger, ending: false, model: model, scrolled: true)
+        }
+        if !edge.moving { stopEdgeLink() }
+    }
+
+    private func updateEdit(at point: CGPoint, ending: Bool, model: EditorModel, scrolled: Bool = false) {
+        guard let drag = gesture else { return }
+        guard editSession?.accepts(model) == true, model.isOpen,
+              edgeScroll == nil || edgeScroll?.viewport == scroll.frame else { finishEdit(cancel: true); return }
+        let x = edgeScroll?.dragX(at: point.x, displayed: scroll.contentOffset) ?? point.x
+        let row = Int(floor((point.y - scroll.frame.minY + scroll.contentOffset.y) / rowHeight))
+        if let placement {
+            let drop = placement.landing(drag: drag, x: x, row: row, rows: rows)
+            updatePlacement(placement, drop: drop, point: point, anchor: drag.clip.id, ending: ending, model: model)
+            return
+        }
+        guard model.selection == drag.clip.id else { finishEdit(cancel: true); return }
+        let destination = rows.indices.contains(row) ? rows[row] : nil
+        let preview = drag.preview(at: x, destination: destination)
+        // Always revalidate the final release, even at an unchanged coordinate.
+        if !ending, lastEditPreview == preview {
+            if scrolled { previewSelection(in: model.project, valid: lastEditApplied) }
+            return
+        }
+        lastEditPreview = preview
+        var failure: Error?
+        let applied = preview.valid && model.proEdit(drag.name) { project in
+            do { try drag.apply(to: &project, track: preview.track, time: preview.time) }
+            catch { failure = error; throw error }
+        }
+        lastEditApplied = applied
+        if ending {
+            finishEdit(cancel: !applied)
+            if tool != .select, let failure { model.message = EditorModel.describe(failure) }
+        } else {
+            previewSelection(in: model.project, valid: applied)
+            if tool != .select, let clip = model.selectedClip {
+                trimReadout.show(clip, drag: drag, model: model, valid: applied)
+            }
+        }
+    }
+
+    private func updatePlacement(_ placement: TimelinePlacement, drop: TimelinePlacement.Landing,
+                                 point: CGPoint, anchor: UUID, ending: Bool, model: EditorModel) {
         let valid = scroll.frame.contains(point) && drop.valid
-        if sender.state == .ended {
+        if ending {
             // Validate against the same snapshot used for the ghosts. Never let a stale
             // selection or a collision send the clips to a different free gap.
             guard valid, project == model.project, !model.isImporting, !model.isRecordingVoiceOver,
@@ -939,7 +1020,7 @@ final class TimelineSurface: UIView, UIScrollViewDelegate {
                                               audioTracks: drop.audioTracks, mode: .nearestFree)
             } else {
                 let changed = drop.delta != .zero || drop.videoTracks != 0 || drop.audioTracks != 0
-                placed = changed && model.selection == drag.clip.id && Set(model.selectedIDs) == selectedIDs &&
+                placed = changed && model.selection == anchor && Set(model.selectedIDs) == selectedIDs &&
                     model.moveSelection(by: drop.delta, videoTracks: drop.videoTracks, audioTracks: drop.audioTracks)
             }
             finishEdit(cancel: !placed)
@@ -1024,25 +1105,49 @@ final class TimelineSurface: UIView, UIScrollViewDelegate {
     }
 
     private func finishEdit(cancel: Bool) {
+        stopEdgeLink()
         guard let drag = gesture else { return }
+        let start = edgeScroll?.start
+        edgeScroll = nil
+        let offset = scroll.contentOffset
         lastEditPreview = nil
         gesture = nil
+        if let pan = activeRecognizer as? UIPanGestureRecognizer { pan.view?.layer.opacity = 1 }
         activeRecognizer = nil
         ghost.isHidden = true
         trimReadout.isHidden = true
         let name = placement.map { $0.copying ? "Duplicate" : "Move clips" } ?? drag.name
         placement = nil
-        if cancel { model?.cancelDrag() } else { model?.endDrag(name) }
+        let committed = editSession?.finish(model, action: cancel ? nil : name) == true
+        editSession = nil
+        if let start, offset != start {
+            if !committed {
+                scroll.contentOffset = start
+            } else if start.x != offset.x {
+                model?.editorSeek(scale.time(offset.x))
+            }
+        }
         project = nil
         if let model { update(model) }
+    }
+
+    // An edge link can already be idle at a limit. Do not depend on its next
+    // tick (or on a final touch callback) to retire the edit on an interruption.
+    @objc private func sceneDeactivating(_ note: Notification) {
+        guard let scene = note.object as? UIWindowScene, scene === window?.windowScene else { return }
+        cancelTimelineTouches()
+    }
+
+    private func cancelTimelineTouches() {
+        finishFade(cancel: true)
+        finishEdit(cancel: true)
+        dismissMarquee()
     }
 
     override func willMove(toWindow newWindow: UIWindow?) {
         if newWindow == nil {
             dropGuide.removeFromSuperview()
-            finishFade(cancel: true)
-            finishEdit(cancel: true)
-            dismissMarquee()
+            cancelTimelineTouches()
         } else {
             // The first size proposal can arrive offscreen, before queued
             // zoom commands are allowed to use this surface.

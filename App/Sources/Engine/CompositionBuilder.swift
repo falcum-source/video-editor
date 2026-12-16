@@ -37,7 +37,7 @@ enum CompositionBuilder {
         /// Track and orientation from the same snapshot. Don't resolve the
         /// file again per render segment if a relink races this build.
         var laneOf: [UUID: (CMPersistentTrackID, CGImagePropertyOrientation)] = [:]
-        var maskSources: [UUID: Int] = [:]
+        var maskSources: [UUID: SubjectMaskInputs] = [:]
         var sourceLoads: [UUID] = []
         var requiredLanes = Set<CMPersistentTrackID>()
         var insertedClips = 0
@@ -111,9 +111,11 @@ enum CompositionBuilder {
                         // Use the same asset as the inserted track, even if a relink races this build.
                         if let revision = media.fileIdentity,
                            clip.effects.contains(where: { $0.enabled && $0.kind == .removeBackground }) {
-                            maskSources[clip.id] = Compositor.pictureKey(clip, url: media.asset.url, revision: revision,
-                                                                         reverseReady: reversedCopy?.video != nil,
-                                                                         pipeline: pipeline)
+                            let key = Compositor.pictureKey(clip, url: media.asset.url, revision: revision,
+                                                            reverseLoad: reversedCopy?.video == nil ? nil : pictureID,
+                                                            pipeline: pipeline)
+                            maskSources[clip.id] = SubjectMaskInputs(source: key, effects: clip.effects,
+                                                                    redacted: clip.movesTrackedRedaction)
                         }
                         blendOf[clip.id] = TimeRemapRenderer.blendTrack(
                             for: clip, item: item, loadID: pictureID, before: before, after: after, mediaLength: media.length, from: from,
@@ -244,8 +246,10 @@ enum CompositionBuilder {
                     let ticket = stillTickets[item.id] ?? StillTicket()
                     stillTickets[item.id] = ticket
                     source = .still(url, ticket: ticket)
-                    if clip.effects.contains(where: { $0.enabled && $0.kind == .removeBackground }) {
-                        maskSources[clip.id] = Compositor.pictureKey(clip, url: url, pipeline: pipeline)
+                    if maskSources[clip.id] == nil,
+                       clip.effects.contains(where: { $0.enabled && $0.kind == .removeBackground }) {
+                        let key = Compositor.pictureKey(clip, url: url, pipeline: pipeline)
+                        maskSources[clip.id] = SubjectMaskInputs(source: key, effects: clip.effects)
                     }
                 }
             case .title:
@@ -263,7 +267,7 @@ enum CompositionBuilder {
             let original = item.kind == .title || item.kind == .adjustment || item.kind == .sequence ? 1
                 : CGFloat(item.width) / CGFloat(max(1, project.settings.width))
             return FrameLayer(source: source, clip: clip, transition: layer.transition, original: original,
-                              blend: blendOf[clip.id], previous: previousOf[clip.id], maskSource: maskSources[clip.id] ?? 0)
+                              blend: blendOf[clip.id], previous: previousOf[clip.id], maskInputs: maskSources[clip.id])
         }
 
         var instructions: [FrameInstruction] = RenderPlan.videoSegments(project).map { segment in

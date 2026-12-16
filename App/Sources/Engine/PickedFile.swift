@@ -39,7 +39,7 @@ struct PickedFile: Transferable {
         }
         let copy = folder.appendingPathComponent(name)
         do {
-            try files.copyItem(at: file, to: copy)
+            try MediaImportStorage.copy(file, to: copy)
         } catch {
             try? files.removeItem(at: folder)
             throw error

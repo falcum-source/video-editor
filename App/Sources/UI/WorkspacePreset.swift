@@ -3,6 +3,25 @@ import Foundation
 enum WorkspaceSelection: String, Codable {
     case project = "Project", timeline = "Timeline", effects = "Effects", controls = "Effect Controls"
 
+    var pane: EditorPane {
+        switch self {
+        case .project: .project
+        case .timeline: .sequence
+        case .effects: .effects
+        case .controls: .controls
+        }
+    }
+
+    // When a dedicated inspector replaces the Controls tab, Effects stands
+    // for both panels. Otherwise only the tab the user chose is selected.
+    func isSelected(for current: Self, separateInspector: Bool) -> Bool {
+        switch current {
+        case .project, .timeline: self == .project || self == .timeline
+        case .effects: self == .effects
+        case .controls: self == (separateInspector ? .effects : .controls)
+        }
+    }
+
     static func restored(_ raw: String?, from panels: SavedPanelReader.Snapshot) -> Self {
         guard !panels.corrupt, let raw else { return .project }
         return Self(rawValue: raw) ?? .project

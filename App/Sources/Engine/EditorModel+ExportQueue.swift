@@ -1,3 +1,4 @@
+import AVFoundation
 import EditorCore
 import Foundation
 
@@ -13,7 +14,11 @@ extension EditorModel {
     @discardableResult
     func queueExport(settings: ExportSettings, title: String, presetID: String? = nil) throws -> ExportQueueItem {
         guard ExportCapabilities.supports(settings.codec) else { throw ExportError.codecNotSupported(settings.codec) }
-        return try exportQueue.add(project: rootProject, settings: settings, title: title, presetID: presetID)
+        return try exportQueue.add(project: rootProject, settings: settings, title: title, presetID: presetID) { [library] item in
+            guard let opened = library.entry(item.id),
+                  opened.asset.url.standardizedFileURL == library.url(item).standardizedFileURL else { return nil }
+            return opened.fileIdentity
+        }
     }
 
     /// Queues a site's preset, for a range of the timeline (default: all of it).

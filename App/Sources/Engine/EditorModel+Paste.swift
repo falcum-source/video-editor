@@ -134,7 +134,7 @@ extension EditorModel {
         progress.begin(providers.count)
         defer { progress.end() }
         var used = Set(rootProject.media.map(\.name))
-        var added: [MediaItem] = []
+        var staged: [MediaLibrary.Staged] = []
         var failures: [Error] = []
         for (index, provider) in providers.enumerated() {
             if isGone { break }
@@ -153,18 +153,20 @@ extension EditorModel {
                 }
             } catch {
                 let types = provider.registeredTypeIdentifiers.joined(separator: ", ")
-                importLog.error("\(verb.namePrefix, privacy: .public) item failed (\(types, privacy: .public)): \(String(describing: error), privacy: .public)")
+                importLog.error("\(verb.namePrefix, privacy: .public) item failed (\(types, privacy: .public)): \(String(describing: error), privacy: .private)")
                 failures.append(error)
                 continue
             }
             used.insert(file.name)
-            // Our own temporary copy: moved in, not copied a second time. A file that can't be read says so itself.
-            if let media = await importOne(at: file.url, name: file.name, moving: true) { added.append(media) }
-            file.remove()
+            defer { file.remove() }
+            do {
+                staged.append(try await library.stageImport(at: file.url, name: file.name, moving: true))
+            } catch {
+                failures.append(error)
+            }
         }
         if !failures.isEmpty { message = EditorModel.transferMessage(failures, of: providers.count, verb: verb) }
-        await add(added, at: time, track: track)
-        return added.map(\.id)
+        return await commitImports(staged, at: time, track: track)
     }
 
     /// "Pasted GIF 1", or the next number not taken.
@@ -188,7 +190,8 @@ extension EditorModel {
             if EditorModel.isOutOfSpace(error) { return "the storage is full" }
             return error.localizedDescription
         } ?? ""
-        let what = count == 1 ? "it" : (all ? "them" : "one of the items")
+        if !all { return "Added \(count - failures.count) of \(count) items. \(reason)" }
+        let what = count == 1 ? "it" : "them"
         return "Couldn't \(verb.word) \(what): \(reason)."
     }
 }

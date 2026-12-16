@@ -8,6 +8,24 @@ final class WorkspacePresetTests: XCTestCase {
         CGSize(width: 1366, height: 930)
     ]
 
+    func testCompactAndDesktopTabsHaveOneSelectionAcrossRotation() {
+        let choices: [WorkspaceSelection] = [.project, .timeline, .effects, .controls]
+        XCTAssertEqual(choices.map(\.pane), [.project, .sequence, .effects, .controls])
+        for current in choices {
+            for first in [WorkspaceSelection.project, .timeline] {
+                for separate in [true, false] {
+                    let tabs: [WorkspaceSelection] = separate ? [first, .effects] : [first, .effects, .controls]
+                    let active = tabs.filter { $0.isSelected(for: current, separateInspector: separate) }
+                    switch current {
+                    case .project, .timeline: XCTAssertEqual(active, [first])
+                    case .effects: XCTAssertEqual(active, [.effects])
+                    case .controls: XCTAssertEqual(active, [separate ? .effects : .controls])
+                    }
+                }
+            }
+        }
+    }
+
     func testFocusReservesCloseOnlyWhenEveryTabStillFits() throws {
         let saved = try XCTUnwrap(WorkspacePreset.wide.layout.panels)
         for width in 132...440 {
@@ -328,6 +346,49 @@ final class WorkspacePresetTests: XCTestCase {
             XCTAssertTrue(panels.containsEachPanelOnce)
             XCTAssertEqual(panels.dock(of: .controls), .left)
         }
+    }
+
+    func testDockAfterColumnInsertFollowsTheOtherHalfAcrossSavedLayouts() throws {
+        for preset in [WorkspacePreset.studio, .wide] {
+            for pane in [EditorPane.project, .effects] {
+                var panels = try XCTUnwrap(preset.layout.panels)
+                panels.setStackPercent(41, for: .left)
+                panels.float(pane)
+                let inserted: EditorPane = preset == .wide ? .source : .sequence
+                XCTAssertNotNil(panels.insertColumn(inserted, at: 0))
+                let columns = panels.columns
+                let data = try JSONEncoder().encode(panels)
+                panels = try XCTUnwrap(SavedPanelReader().read(data).custom)
+                panels.dock(pane)
+                XCTAssertEqual(panels.columns, columns)
+                XCTAssertTrue(panels.isVisible(.program))
+                XCTAssertTrue(panels.isVisible(inserted))
+                XCTAssertTrue(panels.containsEachPanelOnce)
+                let project = try XCTUnwrap(panels.dock(of: .project))
+                let effects = try XCTUnwrap(panels.dock(of: .effects))
+                if preset == .wide {
+                    // Five columns plus the text stack leave no free vertical slot.
+                    XCTAssertEqual(effects, project)
+                    XCTAssertEqual(panels.active(project), pane)
+                } else {
+                    XCTAssertEqual(panels.column(project), [project, effects])
+                    XCTAssertEqual(panels.stackPercent(project), 41)
+                }
+            }
+        }
+    }
+
+    func testDockKeepsReplacementPanelInItsOwnSlot() throws {
+        var panels = try XCTUnwrap(WorkspacePreset.wide.layout.panels)
+        panels.float(.effects)
+        let replacement = try XCTUnwrap(panels.stack(.source, below: .left))
+        panels.setStackPercent(67, for: .left)
+        panels.dock(.effects)
+        XCTAssertEqual(panels.column(.left), [.left, replacement])
+        XCTAssertEqual(panels.stackPercent(.left), 67)
+        XCTAssertEqual(panels.groups[replacement], [.source])
+        XCTAssertEqual(panels.active(.left), .effects)
+        XCTAssertTrue(panels.containsEachPanelOnce)
     }
 
     func testRememberTabsWindowsAndNamesWithoutSilentlyOverwriting() throws {

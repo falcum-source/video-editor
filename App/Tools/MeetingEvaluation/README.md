@@ -238,3 +238,42 @@ automatic assignment and the 90% precision requirement for review suggestions.
 No profiles, recordings, new dependencies or classifier changes ship with this
 experiment. These windows are timing probes and cannot predict transcript
 word accuracy or iPhone latency.
+
+### One corrected microphone
+
+This separate stress check uses real mono speech and **simulated** mic routes.
+To reproduce, compare the speaker code at `a79aac8d` with the current code.
+Use the fixed-clock 320 ms windows above. Keep only windows fully covered by
+one speaker, with no other speaker present. In each recording give the two
+speakers with most annotated time separate streams, breaking ties by speaker
+ID. Skip files with fewer than two speakers. In file and time order, cycle
+the direct RMS through 0.02, 0.05 and 0.09, restarting for each split and
+condition. Copy the same audio to the other mic with (delay ms, gain)
+pairs of (5, .06), (10, .10), (20, .04) and (5, .024). Use preceding samples
+from the recording and zero before its start.
+
+For each pair test a plain copy and three variants, resetting state per window.
+Here x and y are the direct and delayed signals before the copy gain.
+
+- Phase shift the copy with y′[i] = .8 y′[i−1] − .8 y[i] + y[i−1].
+- Compress both with .10 tanh(10 x) and .15 tanh(6.67 y).
+- Invert the copy, adding .33 times the signal 560 samples earlier plus
+  .0005 × ((i mod 19) − 9) when the earlier sample exists. Leave the
+  delayed signal unchanged otherwise.
+
+Resolve each pair as two complete microphones. Group the readings in order
+within each file, correcting only the first measured word of one speaker.
+Repeat with the other speaker. Count only subsequent reuse of the supplied
+ID. Numbered new groups and abstentions are separate from correct matches.
+
+| Split | Correct before and after | Wrong before | Wrong after | Distinct windows behind wrong guesses |
+|---|---:|---:|---:|---:|
+| Ten training excerpts | 662 | 402 | 0 | 28 |
+| Four development and test excerpts | 380 | 63 | 0 | 6 |
+
+Each split's errors came from one recording. Repeated conditions are
+correlated. These fixtures were used in earlier experiments. This check
+doesn't measure recognizer accuracy or solve a physical swap of two assigned
+mics. If one person changes inputs, a genuine repeat may stay blank until
+the editor confirms that person on the new input. The same-voice and
+ambiguous-bleed controls are in `SpeakerCaptureTests` and `SpeakerEvidenceTests`.

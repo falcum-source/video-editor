@@ -31,14 +31,15 @@ final class RenderCacheStore: @unchecked Sendable {
     }
 
     /// The hashes of this project's finished files. Partial files left by a render that was cut short go.
-    func hashesOnDisk() -> Set<String> {
+    /// An existing window on this project can still be writing partial files.
+    func hashesOnDisk(removingPartials: Bool = true) -> Set<String> {
         let files = FileManager.default
         guard let names = try? files.contentsOfDirectory(atPath: folder.path) else { return [] }
         var out: Set<String> = []
         for name in names where name.hasSuffix("." + Self.fileExtension) {
             let stem = String(name.dropLast(Self.fileExtension.count + 1))
             if stem.hasSuffix(Self.partialSuffix) {
-                try? files.removeItem(at: folder.appendingPathComponent(name))
+                if removingPartials { try? files.removeItem(at: folder.appendingPathComponent(name)) }
             } else if stem.count == 64 {
                 out.insert(stem)
             }
@@ -85,16 +86,10 @@ final class RenderCacheStore: @unchecked Sendable {
     /// `keep` (this project's hashes). Returns this project's hashes that went.
     @discardableResult
     func evict(limit: Int64, keep: Set<String>) -> Set<String> {
-        let all = RenderCacheStore.files(in: root)
-        let kept = Set(keep.map { url(for: $0).standardizedFileURL.path })
-        let gone = RenderCachePlan.evictions(all, limit: limit, keep: kept)
-        var mine: Set<String> = []
-        for path in gone {
-            try? FileManager.default.removeItem(atPath: path)
-            let url = URL(fileURLWithPath: path)
-            if url.deletingLastPathComponent().standardizedFileURL.path == folder.standardizedFileURL.path {
-                mine.insert(url.deletingPathExtension().lastPathComponent)
-            }
+        var report = RenderCacheBudget(folder: folder, files: Self.files(in: root), limit: limit, keep: keep, otherFolders: [])
+        var mine = Set<String>()
+        while !report.candidates.isEmpty {
+            if let hash = report.removeNext(keep: keep, otherFolders: []) { mine.insert(hash) }
         }
         return mine
     }
@@ -103,11 +98,12 @@ final class RenderCacheStore: @unchecked Sendable {
     static func files(in folder: URL) -> [RenderFileInfo] {
         let keys: [URLResourceKey] = [.fileSizeKey, .contentModificationDateKey, .isRegularFileKey]
         guard let walk = FileManager.default.enumerator(at: folder, includingPropertiesForKeys: keys) else { return [] }
+        let requested = Set(keys)
         var out: [RenderFileInfo] = []
         for case let url as URL in walk where url.pathExtension == fileExtension {
             // Eviction from another project must never unlink a writer's active output.
             guard !url.deletingPathExtension().lastPathComponent.hasSuffix(partialSuffix) else { continue }
-            guard let values = try? url.resourceValues(forKeys: Set(keys)), values.isRegularFile == true else { continue }
+            guard let values = try? url.resourceValues(forKeys: requested), values.isRegularFile == true else { continue }
             out.append(RenderFileInfo(id: url.standardizedFileURL.path, bytes: Int64(values.fileSize ?? 0),
                                       lastUsed: values.contentModificationDate ?? .distantPast))
         }

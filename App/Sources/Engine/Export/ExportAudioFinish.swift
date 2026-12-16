@@ -16,11 +16,14 @@ struct AudioFinish {
 /// integers (the WAV and ProRes exports read 24-bit); the sample buffers going out have the reader's format.
 /// One export's sound, in order, from one queue.
 final class ExportAudioFinisher {
+    private enum Failure: Error { case unreadable, incomplete }
+
     let finish: AudioFinish
     private var limiter: TruePeakLimiter?
     private var format: CMAudioFormatDescription?
     private var asbd = AudioStreamBasicDescription()
     private var start: CMTime?
+    private var received: Int64 = 0
     private var emitted: Int64 = 0
     private var toDrop = 0
     private var flushed = false
@@ -31,26 +34,32 @@ final class ExportAudioFinisher {
 
     /// The next sample buffer for the writer: from `output` while the reader reads, then the limiter's last
     /// frames once. nil at the end (or when reading stopped).
-    func next(from output: AVAssetReaderOutput, reader: AVAssetReader) -> CMSampleBuffer? {
+    func next(from output: AVAssetReaderOutput, reader: AVAssetReader) throws -> CMSampleBuffer? {
+        guard !flushed else { return nil }
         if reader.status == .reading {
             while let buffer = output.copyNextSampleBuffer() {
-                if let out = process(buffer) { return out }
+                if let out = try process(buffer) { return out }
             }
         }
         // This output is done (the reader as a whole may still be reading the picture).
-        guard !flushed, reader.status != .failed, reader.status != .cancelled else { return nil }
+        guard reader.status != .failed, reader.status != .cancelled else { return nil }
         flushed = true
-        return flush()
+        let tail = try flush()
+        guard received == emitted else { throw Failure.incomplete }
+        return tail
     }
 
-    private func process(_ buffer: CMSampleBuffer) -> CMSampleBuffer? {
+    private func process(_ buffer: CMSampleBuffer) throws -> CMSampleBuffer? {
+        let frames = CMSampleBufferGetNumSamples(buffer)
+        if frames == 0 { return nil }
         guard let description = CMSampleBufferGetFormatDescription(buffer),
               let stream = CMAudioFormatDescriptionGetStreamBasicDescription(description)?.pointee,
-              stream.mFormatID == kAudioFormatLinearPCM, stream.mChannelsPerFrame > 0,
-              stream.mFormatFlags & kAudioFormatFlagIsNonInterleaved == 0 else {
-            // Not something this can work on: through as it is (no gain, no limit).
-            return buffer
-        }
+              stream.mFormatID == kAudioFormatLinearPCM, (1...8).contains(stream.mChannelsPerFrame),
+              stream.mSampleRate > 0, CMTimeScale(exactly: stream.mSampleRate) != nil,
+              stream.mFormatFlags & (kAudioFormatFlagIsNonInterleaved | kAudioFormatFlagIsBigEndian) == 0,
+              [16, 24, 32].contains(stream.mBitsPerChannel),
+              stream.mBytesPerFrame == stream.mChannelsPerFrame * (stream.mBitsPerChannel / 8)
+        else { throw Failure.unreadable }
         if limiter == nil {
             asbd = stream
             format = description
@@ -61,26 +70,30 @@ final class ExportAudioFinisher {
             limiter = l
             toDrop = l.latency
         }
-        guard let limiter, readFloats(buffer) else { return buffer }
+        // Never mix dry samples with delayed ones or reinterpret a new format
+        // using the first buffer's frame size.
+        guard let limiter, stream.mSampleRate == asbd.mSampleRate, stream.mFormatFlags == asbd.mFormatFlags,
+              stream.mChannelsPerFrame == asbd.mChannelsPerFrame, stream.mBitsPerChannel == asbd.mBitsPerChannel,
+              readFloats(buffer, frames: frames) else { throw Failure.unreadable }
         let channels = Int(asbd.mChannelsPerFrame)
-        let frames = samples.count / channels
+        received += Int64(frames)
         samples.withUnsafeMutableBufferPointer {
             limiter.process(interleaved: $0.baseAddress!, frames: frames, gain: Float(Mixer.gain(decibels: finish.gain)))
         }
         // The frames that come out first are the limiter's start, before any sound: left out.
         let drop = min(toDrop, frames)
         toDrop -= drop
-        return makeBuffer(from: drop * channels, frames: frames - drop)
+        return try makeBuffer(from: drop * channels, frames: frames - drop)
     }
 
-    private func flush() -> CMSampleBuffer? {
+    private func flush() throws -> CMSampleBuffer? {
         guard let limiter else { return nil }
         let channels = Int(asbd.mChannelsPerFrame)
         samples = [Float](repeating: 0, count: limiter.latency * channels)
         samples.withUnsafeMutableBufferPointer { limiter.flush(into: $0.baseAddress!) }
         let drop = min(toDrop, limiter.latency)
         toDrop -= drop
-        return makeBuffer(from: drop * channels, frames: limiter.latency - drop)
+        return try makeBuffer(from: drop * channels, frames: limiter.latency - drop)
     }
 
     // MARK: Samples in and out
@@ -88,11 +101,12 @@ final class ExportAudioFinisher {
     private var bytesPerSample: Int { Int(asbd.mBitsPerChannel) / 8 }
     private var isFloat: Bool { asbd.mFormatFlags & kAudioFormatFlagIsFloat != 0 }
 
-    private func readFloats(_ buffer: CMSampleBuffer) -> Bool {
+    private func readFloats(_ buffer: CMSampleBuffer, frames: Int) -> Bool {
         guard let block = CMSampleBufferGetDataBuffer(buffer) else { return false }
         let length = CMBlockBufferGetDataLength(block)
         let size = bytesPerSample
-        guard length > 0, size > 0, !(isFloat && size != 4), [2, 3, 4].contains(size) else { return false }
+        guard frames > 0, frames <= Int.max / Int(asbd.mBytesPerFrame),
+              length == frames * Int(asbd.mBytesPerFrame), !isFloat || size == 4 else { return false }
         if bytes.count != length { bytes = [UInt8](repeating: 0, count: length) }
         let status = bytes.withUnsafeMutableBytes {
             CMBlockBufferCopyDataBytes(block, atOffset: 0, dataLength: length, destination: $0.baseAddress!)
@@ -120,8 +134,9 @@ final class ExportAudioFinisher {
     }
 
     /// A sample buffer in the reader's format from `samples[offset...]`, `frames` long, right after the last one.
-    private func makeBuffer(from offset: Int, frames: Int) -> CMSampleBuffer? {
-        guard frames > 0, let format, let start else { return nil }
+    private func makeBuffer(from offset: Int, frames: Int) throws -> CMSampleBuffer? {
+        guard frames > 0 else { return nil } // still filling the limiter's delay
+        guard let format, let start else { throw Failure.incomplete }
         let channels = Int(asbd.mChannelsPerFrame), size = bytesPerSample
         let length = frames * channels * size
         var block: CMBlockBuffer?
@@ -129,13 +144,14 @@ final class ExportAudioFinisher {
                                                  blockAllocator: kCFAllocatorDefault, customBlockSource: nil,
                                                  offsetToData: 0, dataLength: length,
                                                  flags: kCMBlockBufferAssureMemoryNowFlag, blockBufferOut: &block)
-                == kCMBlockBufferNoErr, let block else { return nil }
+                == kCMBlockBufferNoErr, let block else { throw Failure.incomplete }
         var data: UnsafeMutablePointer<Int8>?
         guard CMBlockBufferGetDataPointer(block, atOffset: 0, lengthAtOffsetOut: nil, totalLengthOut: nil,
-                                          dataPointerOut: &data) == kCMBlockBufferNoErr, let data else { return nil }
+                                          dataPointerOut: &data) == kCMBlockBufferNoErr, let data else { throw Failure.incomplete }
         let raw = UnsafeMutableRawPointer(data)
         let float = isFloat
         for i in 0..<(frames * channels) {
+            guard samples[offset + i].isFinite else { throw Failure.unreadable }
             let v = min(max(samples[offset + i], -1), 1)
             let o = i * size
             if float {
@@ -154,12 +170,13 @@ final class ExportAudioFinisher {
         }
         let rate = CMTimeScale(asbd.mSampleRate.rounded())
         let pts = CMTimeAdd(start, CMTime(value: emitted, timescale: rate))
-        emitted += Int64(frames)
         var sample: CMSampleBuffer?
         guard CMAudioSampleBufferCreateReadyWithPacketDescriptions(allocator: kCFAllocatorDefault, dataBuffer: block,
                                                                    formatDescription: format, sampleCount: frames,
                                                                    presentationTimeStamp: pts, packetDescriptions: nil,
-                                                                   sampleBufferOut: &sample) == noErr else { return nil }
+                                                                   sampleBufferOut: &sample) == noErr,
+              let sample, CMSampleBufferGetNumSamples(sample) == frames else { throw Failure.incomplete }
+        emitted += Int64(frames)
         return sample
     }
 }

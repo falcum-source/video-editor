@@ -61,6 +61,66 @@ final class ExportQueueRecoveryTests: XCTestCase {
         func cleanUp() { try? FileManager.default.removeItem(at: root) }
     }
 
+    func testQueueRejectsSubstitutionBetweenCensorReviewAndAdd() throws {
+        let f = try Fixture()
+        defer { f.cleanUp() }
+        let item = try XCTUnwrap(f.project.media.first)
+        let opened = try XCTUnwrap(MediaFileIdentity.readOnWorker(f.take))
+        let word = TranscriptWord(text: "secret", start: Time(seconds: 0.2), duration: Time(seconds: 0.4))
+        let files = [item.id: Transcript(mediaID: item.id, locale: "en", words: [word])]
+        let cleanup = CaptionCleanup(profanity: .mask, extraProfanity: ["secret"])
+        let hit = try XCTUnwrap(f.project.censorHits(files, cleanup: cleanup).first)
+        try f.project.autoCensor(files, choices: [hit.id: .mute], cleanup: cleanup, pitch: 880, level: 0.35)
+        let clip = try XCTUnwrap(f.project.videoTracks.first?.clips.first)
+        _ = try f.project.nest(clipIDs: [clip.id], name: "Interview")
+        try f.project.append(media: item.id, toTrack: f.project.videoTracks[0].id)
+        let runner = f.runner()
+        runner.pause()
+        try Data("new".utf8).write(to: f.take, options: .atomic)
+        var settings = ExportSettings()
+        settings.range = .range(TimeRange(start: .zero, duration: Time(seconds: 0.5)))
+        for export in [settings, ExportSettings()] {
+            XCTAssertThrowsError(try runner.add(project: f.project, settings: export, title: "Review",
+                                                openedRevision: { _ in opened })) { error in
+                XCTAssertTrue(error.localizedDescription.contains("take.mov"))
+            }
+        }
+        XCTAssertTrue(runner.queue.items.isEmpty)
+        XCTAssertTrue(f.launched.isEmpty)
+        let current = try XCTUnwrap(MediaFileIdentity.readOnWorker(f.take))
+        var checked: [UUID] = []
+        _ = try runner.add(project: f.project, settings: .init(), title: "Reviewed") { source in
+            checked.append(source.id)
+            return current
+        }
+        XCTAssertEqual(checked, [item.id])
+    }
+
+    func testQueueChecksEachAliasAndDoesNotRebindWhenOriginalChangesDuringReview() throws {
+        let f = try Fixture()
+        defer { f.cleanUp() }
+        let folder = f.store.mediaFolder(f.project.id)
+        let first = try XCTUnwrap(f.project.media.first)
+        let alias = MediaItem(name: "Alias", kind: .video, fileName: first.fileName, duration: first.duration,
+                              width: 640, height: 360, frameRate: .fps30)
+        f.project.media.append(alias)
+        try f.project.append(media: alias.id, toTrack: f.project.videoTracks[0].id)
+        let current = try XCTUnwrap(MediaFileIdentity.readOnWorker(f.take))
+        XCTAssertThrowsError(try ExportQueueFiles(project: f.project, settings: .init(), folder: folder) { item in
+            item.id == first.id ? current : nil
+        })
+        var settings = ExportSettings()
+        settings.range = .range(TimeRange(start: .zero, duration: Time(seconds: 0.5)))
+        let take = f.take
+        let binding = try ExportQueueFiles(project: f.project, settings: settings, folder: folder) { item in
+            XCTAssertEqual(item.id, first.id)
+            do { try Data("new".utf8).write(to: take, options: .atomic) }
+            catch { XCTFail(error.localizedDescription) }
+            return current
+        }
+        XCTAssertNotNil(binding.problem(in: folder))
+    }
+
     func testInterruptedAndWaitingJobsRejectReplacedSourceButFreshJobFinishes() async throws {
         let f = try Fixture()
         defer { f.cleanUp() }
