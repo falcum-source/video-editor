@@ -11,6 +11,7 @@ struct EditorExchangeSheet: View {
     @State private var percent = 0
     @State private var result: OtherEditorExport?
     @State private var issue: String?
+    @State private var acknowledged = false
 
     // The engine replaces its previous temporary folder on each invocation.
     // Keep a second window from replacing the file while the first can still share it.
@@ -69,13 +70,13 @@ struct EditorExchangeSheet: View {
                     .foregroundStyle(.secondary)
             }
             Text("MEDIA").font(.caption.weight(.semibold)).tracking(1).foregroundStyle(.secondary)
-            choice(.all, "All media", "Include every source file in a ZIP.")
+            choice(.all, "All media", "Include each referenced source file in full.")
             choice(.trimmed, "Used media", "Trim clips with 1 second extra on each side.")
             choice(.none, "Timeline only", "Relink your own media in the other editor.")
-            if mode == .trimmed {
-                Text("Some files may be included in full. Check the notes before sharing.")
-                    .font(.footnote).foregroundStyle(.secondary)
-            }
+            Text(mode == .trimmed
+                 ? "Files can include gaps between cuts or whole originals. Privacy edits don’t transfer."
+                 : "This editable timeline can expose original footage and audio. Use video export for privacy edits.")
+                .font(.footnote).foregroundStyle(.secondary)
             if let issue {
                 Label(issue, systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
             }
@@ -119,10 +120,18 @@ struct EditorExchangeSheet: View {
     }
 
     @ViewBuilder private func ready(_ item: OtherEditorExport) -> some View {
-        Label("Ready to share", systemImage: "checkmark.circle.fill").foregroundStyle(sky)
+        Label(item.disclosure == nil ? "Ready to share" : "Review before sharing",
+              systemImage: item.disclosure == nil ? "checkmark.circle.fill" : "exclamationmark.shield")
+            .foregroundStyle(sky)
         Text(item.url.lastPathComponent).font(.footnote)
         if mode == .none {
             Text("Relink your own media in the other editor.").foregroundStyle(.secondary)
+        }
+        if let disclosure = item.disclosure {
+            Text(disclosure).foregroundStyle(.orange)
+            Toggle("Allow sharing this editable timeline", isOn: $acknowledged)
+                .frame(minHeight: 44)
+                .accessibilityIdentifier("exchange.consent")
         }
         ForEach(item.warnings.indices, id: \.self) { index in
             Label(item.warnings[index], systemImage: "exclamationmark.triangle")
@@ -132,6 +141,8 @@ struct EditorExchangeSheet: View {
             action("Share \(fileType)", symbol: "square.and.arrow.up")
         }
         .buttonStyle(.plain)
+        .disabled(item.disclosure != nil && !acknowledged)
+        .opacity(item.disclosure != nil && !acknowledged ? 0.5 : 1)
         .accessibilityIdentifier("exchange.share")
     }
 

@@ -10,6 +10,7 @@ struct OtherEditorExport {
     /// What the other editor won't get (effects, grades, masks, curved keyframes…) and notes on the media (files
     /// missing, kept whole), in plain words for the user.
     let warnings: [String]
+    let disclosure: String?
 }
 
 // Exporting the timeline for Final Cut Pro, DaVinci Resolve, Premiere Pro or any EDL reader (EditorCore's
@@ -59,7 +60,7 @@ enum OtherEditorExporter {
         }
     }
 
-    static func export(_ project: Project, mediaFolder: URL, format: ExchangeFormat, media: ArchiveMediaMode,
+    static func export(_ original: Project, mediaFolder: URL, format: ExchangeFormat, media: ArchiveMediaMode,
                        handle: Time, mediaBaseURL: URL?,
                        progress: @escaping @Sendable (Double) -> Void) async throws -> OtherEditorExport {
         let files = FileManager.default
@@ -69,7 +70,10 @@ enum OtherEditorExporter {
         let scratch = folder.appendingPathComponent(".trims", isDirectory: true)
         try files.createDirectory(at: scratch, withIntermediateDirectories: true)
         defer { try? files.removeItem(at: scratch) }
-        var notes: [String] = []
+        var project = original
+        var review = ExchangeReview()
+        review.prepare(&project, format: format)
+        var notes = review.notes
 
         // 1. For trimmed media, the cut copies; the project's clips move to match them.
         var exported = project
@@ -111,11 +115,12 @@ enum OtherEditorExporter {
         }
         let options = ExchangeOptions(mediaBaseURL: mediaBaseURL)
         let result = ExchangeExporter.export(exported, format: format, options: options)
+        let disclosure = review.disclosure(media: media, referencesFiles: !result.media.isEmpty)
         if media == .none {
             let url = folder.appendingPathComponent(result.fileName, isDirectory: false)
             try result.data.write(to: url, options: .atomic)
             progress(1)
-            return OtherEditorExport(url: url, format: format, warnings: result.warnings + notes)
+            return OtherEditorExport(url: url, format: format, warnings: notes + result.warnings, disclosure: disclosure)
         }
 
         // 3. The file and its media as one folder in a zip.
@@ -149,6 +154,6 @@ enum OtherEditorExporter {
             }
         }.value
         progress(1)
-        return OtherEditorExport(url: zip, format: format, warnings: result.warnings + notes)
+        return OtherEditorExport(url: zip, format: format, warnings: notes + result.warnings, disclosure: disclosure)
     }
 }
