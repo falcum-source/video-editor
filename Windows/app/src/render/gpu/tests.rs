@@ -609,13 +609,26 @@ fn unused_sizes_are_let_go() {
     assert!(!kinds(r).contains("64x48"), "{}", kinds(r));
     r.trim();
     assert_eq!(r.engine.slots_alive(), 1, "only the last frame's canvas is kept: {}", kinds(r));
+    // A budget for idle pictures: the longest unused go first, what is in use stays.
+    for _ in 0..2 { r.render_frame(&[layer(&big, &look, &luts, (64, 48))], (64, 48)); }
+    let (before, _) = r.engine.pool_bytes();
+    r.engine.keep_within(0);
+    let (after, count) = r.engine.pool_bytes();
+    assert!(after < before && count == 1, "{before} → {after} bytes, {count} left: {}", kinds(r));
 }
 
 /// Remove background with made masks: see-through, a blurred copy and a colour behind, feathered or not.
 #[test]
 fn remove_background_is_drawn_alike() {
-    use crate::analysis::subject_masks::SubjectMasks;
+    use crate::render::effects::SubjectMatte;
     use crate::render::look::SubjectRef;
+    use cutout::matte::Matte;
+    use std::sync::Arc;
+    #[derive(Debug)]
+    struct Known(Arc<Matte>);
+    impl SubjectMatte for Known {
+        fn at(&self, t: Time) -> Option<Arc<Matte>> { (t >= Time::seconds(1.25) && t < Time::seconds(1.3)).then(|| self.0.clone()) }
+    }
     let luts = LutLibrary::new(None);
     let img = picture(96, 64, 2);
     // A 12 × 8 mask: an oval subject, shown at the layer's time (1.25 s).
@@ -623,8 +636,7 @@ fn remove_background_is_drawn_alike() {
         let (dx, dy) = ((x as f32 - 5.5) / 4.0, (y as f32 - 3.5) / 3.0);
         if dx * dx + dy * dy < 1.0 { 255 } else if dx * dx + dy * dy < 1.4 { 128 } else { 0 }
     })).collect();
-    let masks = std::sync::Arc::new(SubjectMasks { media_id: editor_core::Id::new(), any_subject: false, width: 12, height: 8,
-        frame_len: Time::seconds(1.0 / 30.0), frames: vec![(Time::seconds(1.25), mask)] });
+    let masks: Arc<dyn SubjectMatte + Send> = Arc::new(Known(Arc::new(Matte::from_gray8(12, 8, &mask))));
     let cases = [
         json!({"feather": 0}),
         json!({"feather": 6}),
@@ -643,4 +655,29 @@ fn remove_background_is_drawn_alike() {
         assert!(difference(&cpu_frame(&[untouched], SIZE), &cpu_frame(std::slice::from_ref(&l), SIZE)).0 > 4, "{name} changed nothing");
         check(&name, &[l], SIZE, 0.0);
     }
+}
+
+/// The preview's shortcut (`shrink_before_effects`): a big picture drawn small is halved before its effects, which
+/// are scaled to match, so the frame looks as the export's does (close, not to the pixel) for less work.
+#[test]
+fn the_preview_shrinks_before_effects_and_looks_the_same() {
+    let Some(mut r) = renderer() else { return };
+    let r = r.lock();
+    let luts = LutLibrary::new(None);
+    let img = picture(384, 256, 4);
+    let look = ClipLook::read(&clip_with(vec![effect("gaussianBlur", json!({"radius": 6})), effect("vignette", json!({"intensity": 0.6, "radius": 1}))],
+                                         json!({"exposure": 0.2, "grade": {"creative": {"sharpen": 0.5}}}), vec![], "normal"));
+    let mut l = layer(&img, &look, &luts, SIZE);
+    // 384 wide into a 96-wide frame: a quarter of its size, halved twice first.
+    l.pixel_scale = 1.0;
+    let exact = gpu_frame(r, std::slice::from_ref(&l), SIZE);
+    r.shrink_before_effects = true;
+    let start = std::time::Instant::now();
+    let quick = gpu_frame(r, std::slice::from_ref(&l), SIZE);
+    eprintln!("shrunk first: {:?}", start.elapsed());
+    r.shrink_before_effects = false;
+    let (worst, share) = difference(&exact, &quick);
+    let mean = exact.iter().zip(&quick).map(|(a, b)| (*a as i32 - *b as i32).abs() as f64).sum::<f64>() / exact.len() as f64;
+    assert!(mean < 2.0 && worst < 40, "worst {worst}, {share:.3} of pixels differ, mean {mean:.2}");
+    assert_ne!(exact, quick, "the shortcut was taken");
 }

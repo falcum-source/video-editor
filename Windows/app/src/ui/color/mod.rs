@@ -58,6 +58,9 @@ struct Measuring {
 }
 
 impl ColorPanel {
+    /// Esc on the Looks window.
+    pub fn close_luts(&mut self) { self.luts.close(); }
+
     /// The demo has no real files: the scopes measure colour bars (with the clip's colour) instead.
     pub fn set_up_demo(&mut self) { self.scopes.use_test_pattern(); }
 

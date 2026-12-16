@@ -41,6 +41,15 @@ blurred for the feather, `CISourceInCompositing` to cut the picture with it; wha
 that it draws in the preview and the export, that keyframed sides wipe smoothly, and that it shows in the effect
 browser and stack (it needs no screen of its own: the stack lists its five sliders).
 
+## New clip fields: enabled, name, label
+`Clip.isEnabled` (saved as `enabled`, default true), `Clip.name` and `Clip.label` (`ClipLabel`: red, orange, yellow,
+green, teal, blue, purple, pink) are in `Core/` (`ClipAppearance.swift`) and on Windows. Edits on `Project`:
+`setClipEnabled(_:to:)` (the whole link group), `renameClip(_:to:)`, `setClipLabel(_:to:)`; one undo step each.
+What the engine already does: `RenderPlan.videoSegments` leaves a switched-off clip out of the picture and
+`flattenedForPlayback()` mutes it, so the preview and export follow it without App changes. What the interface should
+add: an Enable/Disable clip button (Shift+E on a keyboard) that shows switched-off clips dimmed, Rename in the clip's
+menu, a label picker, and the clip's own `name` (when set) instead of its media's name on the timeline.
+
 ## iPad grading status
 Tone, creative adjustments, vignette and the six section switches are implemented in the inspector and
 renderer. Preview and export use `grade.active` and follow the [drawing order](../effects-and-keyframes.md#looks-luts)
@@ -61,6 +70,31 @@ should draw them as `ColorCurves.apply` and `HSLSecondary.apply` do (those are t
 should blur the secondary's mask by `blur` × 2 % of the frame's height before mixing. The inspector needs the four
 curve tabs, the preview picker, the blur slider, the three new sliders and the eyedropper. Old projects have none of
 these and look the same.
+
+## Mixer automation: an engine job waiting for you
+The rules now keep **fader and pan automation** (written by the Windows mixer's Write, Touch and Latch modes, and
+to be written by the iPad's later). The iPad engine doesn't play it yet: until it does, an automated project
+sounds at the faders' fixed values on the iPad.
+
+Where the data is (all in `Core/Sources/EditorCore/MixRouting.swift`, timeline times, linear easing):
+- `TrackMix.volumeKeyframes` / `panKeyframes`, `Submix.volumeKeyframes` / `panKeyframes`, and
+  `MixRouting.masterVolumeKeyframes`. Volume values are linear gains (0…4, like the faders), pan −1…1.
+- `Project.mixPaths(for:)` already puts them on each `MixStage` as `gainKeyframes` and `panKeyframes`. When
+  those are not empty they replace the stage's `gain` / `pan` over time. Pre-fader sends carry none.
+- `MixPath.hasAutomation` says a path has any; `foldingGains()` never folds such a path.
+
+What `AudioLaneProgram` / `AudioEffectsTap` must do:
+1. `AudioPath` in `CompositionBuilder.swift`: a path with `hasAutomation` must go through the tap (like a path
+   with effects), not be folded into the clips' volume ramps.
+2. `AudioLaneProgram.Stage`: take the stage's `gainKeyframes` and `panKeyframes` as well as `gain` and `pan`.
+3. In the tap, per stage, after its effects: for each block, the gain and pan at the block's timeline time from
+   the keyframes (`Keyframe.value(_:at:fallback:)`, fallback the static value), ramped across the block so a
+   moving fader doesn't step (the Windows app takes the value per block of up to 256 frames the same way it does
+   for strip effects; a linear ramp between the block's start and end values is better). The meters read after
+   that, as now.
+4. A test in `App/Tests` that a lane with a volume keyframe ramp from 1 to 0 gets quieter across the stretch.
+
+The Windows app's lanes (`Windows/app/src/media/lanes.rs`) do the same and can be read as a reference.
 
 ## When the owner says "stop" (or "Claude is back")
 1. Commit and push what you have, even if it's unfinished (say so in the commit message).

@@ -831,6 +831,7 @@ name = "destinova-studio"
 version = "0.1.0"
 dependencies = [
  "crossbeam-channel",
+ "cutout",
  "dirs",
  "editor-core",
  "eframe",

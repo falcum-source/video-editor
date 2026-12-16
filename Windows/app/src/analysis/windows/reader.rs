@@ -30,7 +30,7 @@ unsafe impl Sync for Gpu {}
 
 static GPU: OnceLock<Option<Gpu>> = OnceLock::new();
 
-fn gpu_manager() -> Option<IMFDXGIDeviceManager> {
+pub(super) fn gpu_manager() -> Option<IMFDXGIDeviceManager> {
     GPU.get_or_init(|| {
         ensure();
         // SAFETY: standard D3D11 device creation; every out-parameter is checked.

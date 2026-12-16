@@ -52,18 +52,26 @@ public struct TrackMix: Hashable, Codable, Sendable {
     /// The submix the track goes to; nil: the master.
     public var output: UUID?
     public var sends: [AudioSend]
+    /// The fader's and the pan's automation, at timeline times; when there are any they take over from the track's
+    /// own volume and pan (`Track.volume`, `Track.pan`), which stay as the values the fader shows without them.
+    public var volumeKeyframes: [Keyframe]
+    public var panKeyframes: [Keyframe]
     /// Set only on a project made for playing (`flattenedForPlayback`): the content of a compound clip is metered
     /// as the track the compound clip is on. Never saved.
     public internal(set) var meterTrack: UUID? = nil
 
-    public init(trackID: UUID, effects: [AudioEffect] = [], output: UUID? = nil, sends: [AudioSend] = []) {
+    public init(trackID: UUID, effects: [AudioEffect] = [], output: UUID? = nil, sends: [AudioSend] = [],
+                volumeKeyframes: [Keyframe] = [], panKeyframes: [Keyframe] = []) {
         self.trackID = trackID; self.effects = effects; self.output = output; self.sends = sends
+        self.volumeKeyframes = volumeKeyframes; self.panKeyframes = panKeyframes
     }
 
     /// Nothing set: the track goes straight to the master with no effects.
-    public var isDefault: Bool { effects.isEmpty && output == nil && sends.isEmpty }
+    public var isDefault: Bool {
+        effects.isEmpty && output == nil && sends.isEmpty && volumeKeyframes.isEmpty && panKeyframes.isEmpty
+    }
 
-    private enum CodingKeys: String, CodingKey { case trackID, effects, output, sends }
+    private enum CodingKeys: String, CodingKey { case trackID, effects, output, sends, volumeKeyframes, panKeyframes }
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -71,6 +79,19 @@ public struct TrackMix: Hashable, Codable, Sendable {
         effects = try c.decodeIfPresent([AudioEffect].self, forKey: .effects) ?? []
         output = try c.decodeIfPresent(UUID.self, forKey: .output)
         sends = try c.decodeIfPresent([AudioSend].self, forKey: .sends) ?? []
+        volumeKeyframes = try c.decodeIfPresent([Keyframe].self, forKey: .volumeKeyframes) ?? []
+        panKeyframes = try c.decodeIfPresent([Keyframe].self, forKey: .panKeyframes) ?? []
+    }
+
+    // Automation is written only when there is some, so projects without it save exactly as before.
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(trackID, forKey: .trackID)
+        try c.encode(effects, forKey: .effects)
+        try c.encodeIfPresent(output, forKey: .output)
+        try c.encode(sends, forKey: .sends)
+        try c.encodeIfPresent(volumeKeyframes.isEmpty ? nil : volumeKeyframes, forKey: .volumeKeyframes)
+        try c.encodeIfPresent(panKeyframes.isEmpty ? nil : panKeyframes, forKey: .panKeyframes)
     }
 }
 
@@ -86,14 +107,21 @@ public struct Submix: Identifiable, Hashable, Codable, Sendable {
     public var solo: Bool
     /// Another submix; nil: the master. Never a loop (`setSubmixOutput` refuses one).
     public var output: UUID?
+    /// The fader's and the pan's automation, at timeline times, as a track's (`TrackMix.volumeKeyframes`).
+    public var volumeKeyframes: [Keyframe]
+    public var panKeyframes: [Keyframe]
 
     public init(id: UUID = UUID(), name: String, effects: [AudioEffect] = [], volume: Double = 1, pan: Double = 0,
-                muted: Bool = false, solo: Bool = false, output: UUID? = nil) {
+                muted: Bool = false, solo: Bool = false, output: UUID? = nil, volumeKeyframes: [Keyframe] = [],
+                panKeyframes: [Keyframe] = []) {
         self.id = id; self.name = name; self.effects = effects; self.volume = volume; self.pan = pan
         self.muted = muted; self.solo = solo; self.output = output
+        self.volumeKeyframes = volumeKeyframes; self.panKeyframes = panKeyframes
     }
 
-    private enum CodingKeys: String, CodingKey { case id, name, effects, volume, pan, muted, solo, output }
+    private enum CodingKeys: String, CodingKey {
+        case id, name, effects, volume, pan, muted, solo, output, volumeKeyframes, panKeyframes
+    }
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -105,6 +133,23 @@ public struct Submix: Identifiable, Hashable, Codable, Sendable {
         muted = try c.decodeIfPresent(Bool.self, forKey: .muted) ?? false
         solo = try c.decodeIfPresent(Bool.self, forKey: .solo) ?? false
         output = try c.decodeIfPresent(UUID.self, forKey: .output)
+        volumeKeyframes = try c.decodeIfPresent([Keyframe].self, forKey: .volumeKeyframes) ?? []
+        panKeyframes = try c.decodeIfPresent([Keyframe].self, forKey: .panKeyframes) ?? []
+    }
+
+    // Automation is written only when there is some, so projects without it save exactly as before.
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(id, forKey: .id)
+        try c.encode(name, forKey: .name)
+        try c.encode(effects, forKey: .effects)
+        try c.encode(volume, forKey: .volume)
+        try c.encode(pan, forKey: .pan)
+        try c.encode(muted, forKey: .muted)
+        try c.encode(solo, forKey: .solo)
+        try c.encodeIfPresent(output, forKey: .output)
+        try c.encodeIfPresent(volumeKeyframes.isEmpty ? nil : volumeKeyframes, forKey: .volumeKeyframes)
+        try c.encodeIfPresent(panKeyframes.isEmpty ? nil : panKeyframes, forKey: .panKeyframes)
     }
 }
 
@@ -118,24 +163,53 @@ public struct MixRouting: Hashable, Codable, Sendable {
     /// The master's effects, after every track and submix and before the master fader (and before an export's
     /// loudness target and its limiter).
     public var masterEffects: [AudioEffect]
+    /// The master fader's automation, at timeline times (it takes over from `Project.masterVolume`). The master has
+    /// no pan.
+    public var masterVolumeKeyframes: [Keyframe]
 
-    public init(submixes: [Submix] = [], tracks: [TrackMix] = [], masterEffects: [AudioEffect] = []) {
+    public init(submixes: [Submix] = [], tracks: [TrackMix] = [], masterEffects: [AudioEffect] = [],
+                masterVolumeKeyframes: [Keyframe] = []) {
         self.submixes = submixes; self.tracks = tracks; self.masterEffects = masterEffects
+        self.masterVolumeKeyframes = masterVolumeKeyframes
     }
 
-    public var isEmpty: Bool { submixes.isEmpty && masterEffects.isEmpty && tracks.allSatisfy(\.isDefault) }
+    public var isEmpty: Bool {
+        submixes.isEmpty && masterEffects.isEmpty && masterVolumeKeyframes.isEmpty && tracks.allSatisfy(\.isDefault)
+    }
 
     public func track(_ id: UUID) -> TrackMix? { tracks.first { $0.trackID == id } }
     public func submix(_ id: UUID) -> Submix? { submixes.first { $0.id == id } }
 
-    private enum CodingKeys: String, CodingKey { case submixes, tracks, masterEffects }
+    private enum CodingKeys: String, CodingKey { case submixes, tracks, masterEffects, masterVolumeKeyframes }
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         submixes = try c.decodeIfPresent([Submix].self, forKey: .submixes) ?? []
         tracks = try c.decodeIfPresent([TrackMix].self, forKey: .tracks) ?? []
         masterEffects = try c.decodeIfPresent([AudioEffect].self, forKey: .masterEffects) ?? []
+        masterVolumeKeyframes = try c.decodeIfPresent([Keyframe].self, forKey: .masterVolumeKeyframes) ?? []
     }
+
+    // Automation is written only when there is some, so projects without it save exactly as before.
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(submixes, forKey: .submixes)
+        try c.encode(tracks, forKey: .tracks)
+        try c.encode(masterEffects, forKey: .masterEffects)
+        try c.encodeIfPresent(masterVolumeKeyframes.isEmpty ? nil : masterVolumeKeyframes, forKey: .masterVolumeKeyframes)
+    }
+}
+
+/// What a strip's automation moves: its fader or its pan.
+public enum MixAutomationParameter: String, Hashable, Codable, Sendable, CaseIterable {
+    case volume, pan
+
+    /// Kept inside the fader's range (0…4) or the pan's (−1…1).
+    func clamp(_ value: Double) -> Double { self == .volume ? Mixer.clamp(value) : Project.clampPan(value) }
+
+    /// How far a thinned pass may stray from what was recorded: a hundredth of unity gain (well under 0.1 dB near
+    /// unity), and half a hundredth of the pan's swing.
+    var thinningTolerance: Double { self == .volume ? 0.01 : 0.005 }
 }
 
 // MARK: What a track's sound goes through
@@ -152,13 +226,25 @@ public struct MixStage: Hashable, Sendable {
     public var effects: [AudioEffect]
     public var gain: Double
     public var pan: Double
+    /// The fader's and the pan's automation at timeline times. When there are any they give the gain or the pan
+    /// over time instead of `gain` / `pan`, which stay as the fader's values without automation.
+    public var gainKeyframes: [Keyframe]
+    public var panKeyframes: [Keyframe]
     /// Whether the sound after this stage counts on the strip's meter. A track is metered on its own output only
     /// (not again through its sends); submixes and the master on every path into them.
     public var metered: Bool
 
-    public init(role: Role, effects: [AudioEffect] = [], gain: Double = 1, pan: Double = 0, metered: Bool = false) {
+    public init(role: Role, effects: [AudioEffect] = [], gain: Double = 1, pan: Double = 0, metered: Bool = false,
+                gainKeyframes: [Keyframe] = [], panKeyframes: [Keyframe] = []) {
         self.role = role; self.effects = effects; self.gain = gain; self.pan = pan; self.metered = metered
+        self.gainKeyframes = gainKeyframes; self.panKeyframes = panKeyframes
     }
+
+    public var hasAutomation: Bool { !gainKeyframes.isEmpty || !panKeyframes.isEmpty }
+
+    /// What decides whether sound gets through this stage: its fader, or, with automation, 1 when any keyframe is
+    /// above 0 (it opens at some point) and 0 when none is.
+    var audibleGain: Double { gainKeyframes.isEmpty ? gain : (gainKeyframes.contains { $0.value > 0 } ? 1 : 0) }
 
     public var strip: MixStrip? { if case .strip(let s) = role { return s } else { return nil } }
 }
@@ -175,11 +261,14 @@ public struct MixPath: Hashable, Sendable {
     /// All the stages' gains multiplied.
     public var gain: Double { stages.reduce(1) { $0 * $1.gain } }
     public var hasEffects: Bool { stages.contains { !$0.effects.isEmpty } }
+    /// Whether a fader or a pan on the way moves over time.
+    public var hasAutomation: Bool { stages.contains(where: \.hasAutomation) }
 
-    /// With no effects anywhere the order of gains doesn't matter: the path with every stage's gain at 1 and their
-    /// product, to be put in the clips' volume curves instead. With effects, unchanged and 1.
+    /// With no effects and no automation anywhere the order of gains doesn't matter: the path with every stage's
+    /// gain at 1 and their product, to be put in the clips' volume curves instead. Otherwise unchanged and 1 (a
+    /// gain that moves over time can't be folded into one number).
     public func foldingGains() -> (path: MixPath, gain: Double) {
-        guard !hasEffects else { return (self, 1) }
+        guard !hasEffects, !hasAutomation else { return (self, 1) }
         var out = self
         for i in out.stages.indices { out.stages[i].gain = 1 }
         return (out, gain)
@@ -187,6 +276,7 @@ public struct MixPath: Hashable, Sendable {
 
     /// The path run on planar sound, for tests and other ports: per stage the effects (`effect` does one, in
     /// place), the gain, the pan, then the meter. The engine's tap does the same (AudioLaneProgram.swift).
+    /// It has no clock, so it plays the faders' static `gain` and `pan` and leaves their automation out.
     public func render(_ channels: inout [[Float]], effect: (AudioEffect, inout [[Float]]) -> Void,
                        meter: (MixStrip, [[Float]]) -> Void = { _, _ in }) {
         for stage in stages {
@@ -244,7 +334,8 @@ extension Project {
     }
 
     /// Every way a heard track's sound reaches the master: its output first (when heard), then its heard sends.
-    /// [] for a track that isn't heard at all. A path with a fader at 0 on the way is left out. What the engine plays (CompositionBuilder.swift).
+    /// [] for a track that isn't heard at all. A path with a fader at 0 on the way, and no automation bringing it
+    /// up, is left out. What the engine plays (CompositionBuilder.swift).
     public func mixPaths(for track: Track) -> [MixPath] {
         guard !track.muted else { return [] }
         let routing = mix
@@ -253,28 +344,36 @@ extension Project {
         let effects = entry.effects.filter(\.enabled)
         let strip = MixStrip.track(entry.meterTrack ?? track.id)
         let master = MixStage(role: .strip(.master), effects: routing.masterEffects.filter(\.enabled),
-                              gain: Mixer.clamp(masterVolume), metered: true)
+                              gain: Mixer.clamp(masterVolume), metered: true,
+                              gainKeyframes: routing.masterVolumeKeyframes)
         func tail(_ chain: [Submix]) -> [MixStage] {
             chain.map { MixStage(role: .strip(.submix($0.id)), effects: $0.effects.filter(\.enabled),
-                                 gain: Mixer.clamp($0.volume), pan: Self.clampPan($0.pan), metered: true) } + [master]
+                                 gain: Mixer.clamp($0.volume), pan: Self.clampPan($0.pan), metered: true,
+                                 gainKeyframes: $0.volumeKeyframes, panKeyframes: $0.panKeyframes) } + [master]
+        }
+        // The track's fader and pan, on its output and on its post-fader sends.
+        func faded(metered: Bool) -> MixStage {
+            MixStage(role: .strip(strip), effects: effects, gain: Mixer.clamp(track.volume), pan: Self.clampPan(track.pan),
+                     metered: metered, gainKeyframes: entry.volumeKeyframes, panKeyframes: entry.panKeyframes)
         }
         var out: [MixPath] = []
         let main = submixChain(from: entry.output)
         if isAudible(track, through: main, solo: solo) {
-            out.append(MixPath(stages: [MixStage(role: .strip(strip), effects: effects, gain: Mixer.clamp(track.volume),
-                                                  pan: Self.clampPan(track.pan), metered: true)] + tail(main)))
+            out.append(MixPath(stages: [faded(metered: true)] + tail(main)))
         }
         for send in entry.sends where routing.submix(send.submix) != nil {
             let level = Mixer.clamp(send.level)
             let chain = submixChain(from: send.submix)
             guard level > 0, isAudible(track, through: chain, solo: solo) else { continue }
-            let own = send.preFader
-                ? MixStage(role: .strip(strip), effects: effects)
-                : MixStage(role: .strip(strip), effects: effects, gain: Mixer.clamp(track.volume), pan: Self.clampPan(track.pan))
+            // Taken before the fader, so its automation doesn't reach it either.
+            let own = send.preFader ? MixStage(role: .strip(strip), effects: effects) : faded(metered: false)
             out.append(MixPath(send: send.id, stages: [own, MixStage(role: .send(send.id), gain: level)] + tail(chain)))
         }
-        // A fader down to nothing on the way: nothing to play there.
-        return out.filter { $0.gain > 0 }
+        // A fader down to nothing on the way: nothing to play there. Without automation this is the product of the
+        // gains, as before; a stage with automation counts by whether any of its keyframes is above 0.
+        return out.filter { path in
+            path.stages.reduce(1.0) { $0 * $1.audibleGain } > 0
+        }
     }
 
     static func clampPan(_ pan: Double) -> Double { pan.isFinite ? min(max(pan, -1), 1) : 0 }
@@ -579,6 +678,104 @@ extension Project {
         }
     }
 
+    // MARK: Fader and pan automation (timeline times, linear between keyframes)
+
+    /// The keyframes of a strip's fader or pan. The master has no pan: refused with `outOfRange`.
+    private mutating func changeMixAutomation(_ parameter: MixAutomationParameter, of strip: MixStrip,
+                                              _ body: (inout [Keyframe]) -> Void) throws {
+        func pick<T>(_ value: inout T, _ volume: WritableKeyPath<T, [Keyframe]>, _ pan: WritableKeyPath<T, [Keyframe]>) {
+            body(&value[keyPath: parameter == .volume ? volume : pan])
+        }
+        switch strip {
+        case .master:
+            guard parameter == .volume else { throw EditError.outOfRange }
+            var routing = mix
+            body(&routing.masterVolumeKeyframes)
+            mix = routing
+        case .track(let id): try changeTrackMix(id) { pick(&$0, \.volumeKeyframes, \.panKeyframes) }
+        case .submix(let id): try changeSubmix(id) { pick(&$0, \.volumeKeyframes, \.panKeyframes) }
+        }
+    }
+
+    /// A strip's fader or pan keyframes ([] for a strip that isn't there, and for the master's pan).
+    public func mixAutomation(_ parameter: MixAutomationParameter, of strip: MixStrip) -> [Keyframe] {
+        let routing = mix
+        switch (strip, parameter) {
+        case (.master, .volume): return routing.masterVolumeKeyframes
+        case (.master, .pan): return []
+        case (.track(let id), _):
+            guard let t = routing.track(id) else { return [] }
+            return parameter == .volume ? t.volumeKeyframes : t.panKeyframes
+        case (.submix(let id), _):
+            guard let s = routing.submix(id) else { return [] }
+            return parameter == .volume ? s.volumeKeyframes : s.panKeyframes
+        }
+    }
+
+    /// Writes one pass of a fader or a pan, as a mixer's touch or latch mode records it while the timeline plays.
+    /// Each point goes on a frame (the last of several on one frame wins) and inside the range. The keyframes the
+    /// pass covers (its first to its last point) are replaced by it, and then the whole list is thinned so a
+    /// steady movement keeps only the keyframes it needs. Refused with `outOfRange` with no points, a value that
+    /// isn't a number, a time before the start, or the master's pan.
+    public mutating func setMixAutomation(_ points: [(time: Time, value: Double)], parameter: MixAutomationParameter,
+                                          strip: MixStrip) throws {
+        guard !points.isEmpty, points.allSatisfy({ $0.value.isFinite }) else { throw EditError.outOfRange }
+        if case .master = strip, parameter == .pan { throw EditError.outOfRange }
+        var pass: [Keyframe] = []
+        for point in points {
+            let t = try mixKeyframeTime(point.time)
+            let v = parameter.clamp(point.value)
+            if let i = pass.firstIndex(where: { $0.time == t }) { pass[i].value = v } else { pass.append(Keyframe(time: t, value: v)) }
+        }
+        pass.sort { $0.time < $1.time }
+        let first = pass[0].time, last = pass[pass.count - 1].time
+        try changeMixAutomation(parameter, of: strip) { keyframes in
+            keyframes.removeAll { $0.time >= first && $0.time <= last }
+            keyframes += pass
+            keyframes.sort { $0.time < $1.time }
+            keyframes = Self.thinned(keyframes, tolerance: parameter.thinningTolerance)
+        }
+    }
+
+    /// Removes all of a strip's fader or pan automation (fine when there is none). The master's pan is refused.
+    public mutating func clearMixAutomation(parameter: MixAutomationParameter, strip: MixStrip) throws {
+        try changeMixAutomation(parameter, of: strip) { $0 = [] }
+    }
+
+    /// The automated value of a strip's fader or pan at a timeline time; nil when it has no automation.
+    public func mixAutomationValue(_ parameter: MixAutomationParameter, strip: MixStrip, at time: Time) -> Double? {
+        let keyframes = mixAutomation(parameter, of: strip)
+        guard !keyframes.isEmpty else { return nil }
+        return Keyframe.value(keyframes, at: time, fallback: 0)
+    }
+
+    /// Ramer–Douglas–Peucker on the values: keeps the ends and every keyframe that the straight line between the
+    /// kept ones around it misses by more than `tolerance`. A recorded pass has a keyframe on every frame; most
+    /// lie on a line and only make the list long. The Windows app does the very same sums in the same order, so
+    /// both keep the same keyframes.
+    static func thinned(_ keyframes: [Keyframe], tolerance: Double) -> [Keyframe] {
+        guard keyframes.count > 2 else { return keyframes }
+        var keep = [Bool](repeating: false, count: keyframes.count)
+        keep[0] = true; keep[keyframes.count - 1] = true
+        var spans = [(0, keyframes.count - 1)]
+        while let (a, b) = spans.popLast() {
+            guard b - a > 1 else { continue }
+            let ta = Double(keyframes[a].time.flicks), tb = Double(keyframes[b].time.flicks)
+            let va = keyframes[a].value, vb = keyframes[b].value
+            var worst = a, worstMiss = -1.0
+            for i in (a + 1)..<b {
+                let f = (Double(keyframes[i].time.flicks) - ta) / (tb - ta)
+                let miss = abs(keyframes[i].value - (va + (vb - va) * f))
+                if miss > worstMiss { worst = i; worstMiss = miss }
+            }
+            guard worstMiss > tolerance else { continue }
+            keep[worst] = true
+            spans.append((a, worst))
+            spans.append((worst, b))
+        }
+        return keyframes.indices.filter { keep[$0] }.map { keyframes[$0] }
+    }
+
     // MARK: Playing compound clips
 
     /// For `flattenedForPlayback`: each compound clip's content track goes where the track the compound clip is on
@@ -629,6 +826,9 @@ extension Project {
             if !s.volume.isFinite || !Mixer.volumeRange.contains(s.volume) { out.append("volume out of range on \(s.name)") }
             if !s.pan.isFinite || !Mixer.panRange.contains(s.pan) { out.append("pan out of range on \(s.name)") }
             if let o = s.output, !submixIDs.contains(o) { out.append("\(s.name) goes to a submix that isn't there") }
+            if !s.volumeKeyframes.isSound(in: Mixer.volumeRange) || !s.panKeyframes.isSound(in: Mixer.panRange) {
+                out.append("automation out of range or out of order on \(s.name)")
+            }
             if submixChain(from: s.output).contains(where: { $0.id == s.id }) || s.output == s.id {
                 out.append("\(s.name) goes round in a loop")
             }
@@ -639,6 +839,9 @@ extension Project {
             if !trackIDs.insert(t.trackID).inserted { out.append("track mix entry used twice") }
             if t.isDefault { out.append("empty track mix entry") }
             if let o = t.output, !submixIDs.contains(o) { out.append("a track goes to a submix that isn't there") }
+            if !t.volumeKeyframes.isSound(in: Mixer.volumeRange) || !t.panKeyframes.isSound(in: Mixer.panRange) {
+                out.append("automation out of range or out of order on a track's mix")
+            }
             var sendIDs = Set<UUID>()
             for send in t.sends {
                 if !sendIDs.insert(send.id).inserted { out.append("send id used twice") }
@@ -648,6 +851,9 @@ extension Project {
             check(t.effects, "a track's mix")
         }
         check(routing.masterEffects, "the master")
+        if !routing.masterVolumeKeyframes.isSound(in: Mixer.volumeRange) {
+            out.append("automation out of range or out of order on the master")
+        }
         return out
     }
 }

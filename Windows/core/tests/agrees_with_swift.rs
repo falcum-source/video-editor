@@ -255,6 +255,8 @@ enum Target {
     AudioEffect(usize, usize),
     /// Clips on audio tracks (what a remix works on).
     Sound(usize),
+    /// Video tracks holding only titles (captions tracks).
+    CaptionTrack(usize),
 }
 
 fn resolve(project: &Project, target: Target) -> Value {
@@ -302,6 +304,11 @@ fn resolve(project: &Project, target: Target) -> Value {
             let clip = graphics.get(i % graphics.len().max(1));
             if matches!(target, Target::Graphic(_)) { clip.map(|c| c.id) }
             else { clip.and_then(|c| c.graphic.as_ref()?.shapes.first().map(|s| s.id)) }
+        }
+        Target::CaptionTrack(i) => {
+            let tracks: Vec<Id> = project.tracks.iter().filter(|t| t.kind == TrackKind::Video && !t.clips.is_empty()
+                && t.clips.iter().all(|c| c.title.is_some())).map(|t| t.id).collect();
+            tracks.get(i % tracks.len().max(1)).copied()
         }
         Target::Sound(i) => {
             let sounds: Vec<Id> = project.tracks.iter().filter(|t| t.kind == TrackKind::Audio).flat_map(|t| &t.clips).map(|c| c.id).collect();
@@ -436,7 +443,7 @@ fn random_request(rng: &mut Rng, dragging: bool) -> (Value, Vec<(&'static str, T
     let at = |rng: &mut Rng, request: &mut Value| {
         if rng.chance(85) { request["at"] = json!(rng.unit() * 1.1 - 0.05) } else { request["time"] = json!(rng.time(30)) }
     };
-    match rng.below(123) {
+    match rng.below(128) {
         // Media past the first four are adjustment layers and nested sequences.
         0 | 1 => {
             let media = match rng.below(8) {
@@ -779,6 +786,7 @@ fn random_request(rng: &mut Rng, dragging: bool) -> (Value, Vec<(&'static str, T
         }
         99..=110 => random_graph_request(rng),
         // Remix: a plan of a few pieces of the clip's file (shares of its length, made into times on each side).
+        123..=127 => random_caption_request(rng),
         111..=114 => {
             let pieces: Vec<(f64, f64)> = (0..1 + rng.below(4)).map(|_| { let a = rng.unit() * 0.8; (a, (a + 0.05 + rng.unit() * 0.4).min(1.05)) }).collect();
             let mut r = json!({"op": "applyMusicRemix", "remixPieces": pieces,
@@ -821,6 +829,72 @@ fn random_request(rng: &mut Rng, dragging: bool) -> (Value, Vec<(&'static str, T
             }
             if rng.chance(20) { request["title"] = title_content(rng); }
             (request, vec![("clip", clip)])
+        }
+    }
+}
+
+/// Words heard: sentences, commas, pauses, numbers with units, names, filler sounds, swear words, speakers.
+fn random_words(rng: &mut Rng) -> Value {
+    let vocabulary = ["so", "the", "game", "is", "on", "We", "went", "to", "New", "York,", "and", "then", "um,", "uh", "20",
+                      "kills", "level", "5", "GTA", "6", "really?", "Yes!", "fucking", "shit,", "I", "think", "it's", "great.",
+                      "$", "100", "percent", "a", "very", "long", "wordwithoutanyspaceatall", "okay.", "erm", "Hello", "World"];
+    let mut t = rng.time(2);
+    let speakers = rng.below(4) as i64;
+    (0..3 + rng.below(40)).map(|_| {
+        let duration = (rng.unit() * 0.5 * Time::PER_SECOND as f64) as i64 + 1;
+        let mut w = json!({"text": rng.pick(&vocabulary), "start": t, "duration": duration});
+        if rng.chance(30) { w["confidence"] = json!(rng.unit()); }
+        if speakers > 0 && rng.chance(85) { w["speaker"] = json!(rng.below(speakers as usize) as i64); }
+        t += duration + if rng.chance(15) { rng.time(1) } else { rng.time(1) / 8 };
+        w
+    }).collect()
+}
+
+/// A caption style: its limits, mode, clean-up, speakers' looks and a preset's look now and then.
+fn random_caption_style(rng: &mut Rng) -> Value {
+    let base = editor_core::captions::presets();
+    let preset = &base[rng.below(base.len())];
+    let mut style = serde_json::to_value(&preset.style).unwrap();
+    if rng.chance(70) { style["maxCharactersPerLine"] = json!(4 + rng.below(40)); }
+    if rng.chance(50) { style["maxLines"] = json!(rng.below(4)); }
+    if rng.chance(50) { style["mode"] = json!(rng.pick(&["lines", "shortPhrases", "singleWord"])); }
+    if rng.chance(40) { style["maxWordsPerCaption"] = json!(rng.below(6)); }
+    if rng.chance(40) { style["closeGapsUnder"] = json!(rng.time(1)); }
+    if rng.chance(30) { style["gapToSplit"] = json!(rng.time(2)); }
+    if rng.chance(30) { style["minDuration"] = json!(rng.time(2)); style["maxDuration"] = json!(rng.time(6)); }
+    style["keepNamesAndNumbersTogether"] = json!(rng.chance(70));
+    style["cleanup"] = json!({"language": rng.pick(&["", "en", "nl-BE", "fr", "xx"]), "removeFillers": rng.chance(50),
+        "profanity": rng.pick(&["off", "mask", "hide"]), "extraProfanity": if rng.chance(20) { json!(["great*"]) } else { json!([]) },
+        "allowedWords": if rng.chance(20) { json!(["shit"]) } else { json!([]) }});
+    if rng.chance(40) {
+        style["speakerStyles"] = json!((0..rng.below(3)).map(|i| json!({"speaker": i as i64, "color": {"red": rng.unit(), "green": 0.5, "blue": 0.2, "alpha": 1.0},
+            "verticalPosition": rng.unit() - 0.5, "horizontalPosition": rng.unit() - 0.5})).collect::<Vec<_>>());
+    }
+    style
+}
+
+fn random_caption_request(rng: &mut Rng) -> (Value, Vec<(&'static str, Target)>) {
+    let track = Target::CaptionTrack(rng.below(4));
+    match rng.below(10) {
+        0..=3 => {
+            let mut r = json!({"op": "addCaptions", "captionWords": random_words(rng), "captionStyle": random_caption_style(rng)});
+            if rng.chance(20) { r["name"] = json!("Captions (nl)"); }
+            (r, vec![])
+        }
+        4 => (json!({"op": "restyleCaptions", "captionStyle": random_caption_style(rng)}), vec![("trackID", track)]),
+        5 | 6 => (json!({"op": "resegmentCaptions", "captionStyle": random_caption_style(rng), "keepLooks": rng.chance(60)}), vec![("trackID", track)]),
+        7 | 8 => {
+            let mut r = json!({"op": "setCaptionSpeaker"});
+            if rng.chance(80) { r["speaker"] = json!(rng.below(4) as i64); }
+            if rng.chance(60) { r["captionStyle"] = random_caption_style(rng); }
+            (r, vec![("clipID", Target::Title(rng.below(30)))])
+        }
+        _ => {
+            let words = ["Bonjour tout le monde", "  ", "Une très longue traduction qui ne tient pas sur les lignes prévues pour elle",
+                         "Oui!", "Le jeu, 20 kills"];
+            let texts: Vec<&str> = (0..rng.below(12)).map(|_| rng.pick(&words)).collect();
+            (json!({"op": "addTranslatedCaptions", "name": rng.pick(&["fr", " de ", ""]), "translations": texts, "translateTrack": true}),
+             vec![("trackID", track)])
         }
     }
 }
@@ -979,13 +1053,50 @@ fn random_graph_request(rng: &mut Rng) -> (Value, Vec<(&'static str, Target)>) {
     }
 }
 
+/// A pass of fader or pan automation on a strip (mostly the master or the first tracks, so passes overlap): 1–8
+/// points at frames in the timeline, now and then two on one frame, a straight ramp (which thins to its ends) or
+/// values in and a little out of range, and rarely one that isn't a number or a parameter that isn't there.
+fn automation_request(rng: &mut Rng, op: &str) -> (Value, Vec<(&'static str, Target)>) {
+    let parameter = if rng.chance(3) { "nope" } else if rng.chance(55) { "volume" } else { "pan" };
+    let mut request = json!({"op": op, "parameter": parameter});
+    let targets = match rng.below(5) {
+        0 | 1 => { request["strip"] = json!("master"); vec![] }
+        2 | 3 => { request["strip"] = json!("track"); vec![("trackID", Target::Track(rng.below(3)))] }
+        _ => { request["strip"] = json!("submix"); vec![("submixID", Target::Submix(rng.below(4)))] }
+    };
+    if op == "setMixAutomation" {
+        let (low, high) = if parameter == "pan" { (-1.0, 1.0) } else { (0.0, 4.0) };
+        let frame = Time::PER_SECOND / 30;
+        let mut times: Vec<i64> = (0..1 + rng.below(8)).map(|_| rng.below(600) as i64 * frame).collect();
+        if times.len() > 1 && rng.chance(20) { times[1] = times[0] + rng.below(3) as i64; }
+        let ramp = rng.chance(30);
+        if ramp { times.sort(); }
+        let (from, to) = (around(rng, low, high), around(rng, low, high));
+        let (first, span) = (times[0], (times[times.len() - 1] - times[0]).max(1) as f64);
+        let points: Vec<Value> = times.iter().map(|&t| {
+            let value = if ramp { from + (to - from) * (t - first) as f64 / span } else { around(rng, low, high) };
+            json!({"time": t, "value": if rng.chance(2) { f64::NAN } else { value }})
+        }).collect();
+        request["points"] = json!(points);
+    }
+    (request, targets)
+}
+
 /// Requests for groups, the clipboard, bins, transcript edits, scene cuts and graphics.
 fn random_newer_request(rng: &mut Rng) -> (Value, Vec<(&'static str, Target)>) {
     let clip = Target::Clip(rng.below(50));
     let modes = ["nearestFree", "ripple", "overwrite"];
     let bits = |rng: &mut Rng| if rng.chance(10) { 0 } else { (rng.next() as u32) & (rng.next() as u32) };
     let tracks = |rng: &mut Rng| rng.below(3) as i64 - 1;
-    match rng.below(51) {
+    match rng.below(56) {
+        // Close gaps, and sequences of their own (new, or a copy of one).
+        51 => (json!({"op": "closeGaps"}), vec![("trackID", Target::Track(rng.below(8)))]),
+        52 => {
+            let mut request = json!({"op": "newSequence"});
+            if rng.chance(60) { request["name"] = json!(rng.pick(&["", "  ", "B-roll", "Intro"])); }
+            (request, vec![])
+        }
+        53 => (json!({"op": "duplicateSequence"}), vec![("sequenceID", Target::Sequence(rng.below(4)))]),
         // Highlights from random per-second signals (values a 32-bit float holds exactly, as Swift reads them).
         48..=50 => {
             let n = 10 + rng.below(110);
@@ -1109,7 +1220,15 @@ fn random_newer_request(rng: &mut Rng) -> (Value, Vec<(&'static str, Target)>) {
         39 | 42 => {
             let effect = vec![("mixEffect", Target::MixEffect(rng.below(10), rng.below(6)))];
             let time = json!(rng.time(30));
-            match rng.below(10) {
+            // Fader and pan automation (a recorded pass, or clearing one) takes the place of some of these, drawn
+            // from a second stream: the main one goes on as before, so the edits a seed made before still come in
+            // the same order and an old failure's seed still finds it.
+            let mut side = Rng(rng.0.rotate_left(23) ^ 0x5DEE_CE66_D1CE_4E5B | 1);
+            let automation = if side.chance(30) {
+                let op = if side.chance(80) { "setMixAutomation" } else { "clearMixAutomation" };
+                Some(automation_request(&mut side, op))
+            } else { None };
+            let request = match rng.below(10) {
                 0 | 1 => {
                     let kinds: Vec<&str> = editor_core::audio_effects::AUDIO_EFFECTS.iter().map(|k| k.raw).chain(["nope"]).collect();
                     let mut request = json!({"op": "addMixEffect", "effectKind": rng.pick(&kinds)});
@@ -1135,7 +1254,8 @@ fn random_newer_request(rng: &mut Rng) -> (Value, Vec<(&'static str, Target)>) {
                     _ => (json!({"op": "setMixVoiceMic", "voiceMic": rng.pick(&["general", "headset", "deskMic", "laptop", "phone"])}), effect),
                 },
                 _ => (json!({"op": "setTrackSolo", "solo": rng.chance(60), "exclusive": rng.chance(50)}), vec![("trackID", Target::Track(rng.below(8)))]),
-            }
+            };
+            automation.unwrap_or(request)
         }
         // Replace with clip.
         30 => {
@@ -1163,6 +1283,16 @@ fn random_newer_request(rng: &mut Rng) -> (Value, Vec<(&'static str, Target)>) {
             }
             (request, vec![])
         }
+        // Switching clips off, naming and labelling them.
+        54 => {
+            let request = match rng.below(3) {
+                0 => json!({"op": "setClipEnabled", "clipEnabled": rng.chance(50)}),
+                1 => json!({"op": "renameClip", "name": rng.pick(&["", "  ", "Intro", "  padded  ", "Ünï 🔥", "x".repeat(150).as_str()])}),
+                _ => json!({"op": "setClipLabel", "clipLabel": rng.pick(&["red", "teal", "pink", "mauve"])}),
+            };
+            (request, vec![("clipID", clip)])
+        }
+        55 => (json!({"op": "setClipLabel"}), vec![("clipID", clip)]),
         // Sound tracks of a file.
         36 => {
             let mut request = json!({"op": rng.pick(&["setAudioStream", "setAudioStream", "mergeAudioStreams", "separateAudioStreams"])});
@@ -1433,6 +1563,11 @@ fn concrete(template: &Value, targets: &[(&str, Target)], project: &Project) -> 
     }
     // Shares of the clip's length: the times on the timeline they fall at.
     let clip = request.get("clipID").and_then(|v| serde_json::from_value::<Id>(v.clone()).ok()).and_then(|id| project.clip(id)).cloned();
+    // Translations for the clips of the captions track asked for, in order.
+    if request.as_object_mut().and_then(|r| r.remove("translateTrack")).is_some() {
+        let track = request.get("trackID").and_then(|v| serde_json::from_value::<Id>(v.clone()).ok()).and_then(|id| project.track(id));
+        request["clipIDs"] = json!(track.map_or(vec![], |t| t.clips.iter().map(|c| c.id).collect::<Vec<_>>()));
+    }
     // A remix plan from shares of the clip's file.
     if let Some(pieces) = request.as_object_mut().and_then(|r| r.remove("remixPieces")) {
         let length = clip.as_ref().and_then(|c| project.media_item(c.media_id)).map_or(Time::seconds(5.0), |m| m.duration);

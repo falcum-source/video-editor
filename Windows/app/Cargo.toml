@@ -10,6 +10,8 @@ path = "src/main.rs"
 
 [dependencies]
 editor-core = { path = "../core" }
+# Remove background's saved cutouts (mattes) and the local models that make them (Windows/cutout).
+cutout = { path = "../cutout" }
 # The window and everything drawn in it, on the graphics card (Direct3D 12 through wgpu).
 # "x11" only matters off Windows, so the app can be tried on Linux too.
 eframe = { version = "0.33", default-features = false, features = ["wgpu", "default_fonts", "accesskit", "x11"] }
@@ -39,6 +41,8 @@ flate2 = { version = "1", default-features = false, features = ["zlib-rs"] }
 
 # Windows' media engine (Media Foundation): reading files, hardware video decoding, sound out, export.
 [target.'cfg(windows)'.dependencies]
+# The cutout models (SAM 2.1 + BEN2) through ONNX Runtime with DirectML, on Windows only.
+cutout = { path = "../cutout", features = ["onnx"] }
 windows = { version = "0.61", features = [
     "Win32_Foundation",
     "Win32_System_Com",
@@ -54,6 +58,7 @@ windows = { version = "0.61", features = [
     "Win32_System_Threading",
     # The memory the app holds, for measuring its start (src/startup.rs).
     "Win32_System_ProcessStatus",
+    "Win32_System_SystemInformation",
     "Win32_UI_Shell_PropertiesSystem",
     "Win32_Graphics_Imaging",
     "Win32_Graphics_Direct3D",

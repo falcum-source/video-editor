@@ -419,7 +419,9 @@ impl Project {
 
     /// The project with the content of every compound clip (nested ones too) added as tracks of its own, after the
     /// timeline's video and audio tracks: what is played. Compound clips stay where they are.
-    pub fn flattened_for_playback(&self) -> Project {
+    pub fn flattened_for_playback(&self) -> Project { self.flattened_with_compounds().silencing_disabled_clips() }
+
+    fn flattened_with_compounds(&self) -> Project {
         if !self.tracks.iter().any(|t| t.clips.iter().any(|c| self.is_compound_clip(c))) { return self.clone(); }
         let (mut video, mut audio, mut hosts) = (vec![], vec![], vec![]);
         fn walk(p: &Project, timeline: &[Track], depth: usize, video: &mut Vec<Track>, audio: &mut Vec<Track>,

@@ -85,10 +85,19 @@ fn played_transitions(project: &Project, track: usize) -> Vec<(usize, usize, Tra
 }
 
 /// The timeline cut into stretches with the same clips on screen, covering it from zero to its end without holes.
-pub fn video_segments(project: &Project) -> Vec<RenderSegment> {
+pub fn video_segments(whole: &Project) -> Vec<RenderSegment> {
+    // Switched-off clips keep their time (the length stays) but show nothing, and a transition with one on either
+    // side isn't played: as if the clip weren't there (RenderPlan.swift does the same).
+    let stripped;
+    let project = if whole.tracks.iter().any(|t| t.clips.iter().any(|c| !c.enabled)) {
+        let mut p = whole.clone();
+        for t in &mut p.tracks { t.clips.retain(|c| c.enabled); }
+        stripped = p;
+        &stripped
+    } else { whole };
     let video: Vec<usize> = (0..project.tracks.len()).filter(|&i| project.tracks[i].kind == TrackKind::Video).collect();
     let mut transitions = vec![];
-    let mut cuts: BTreeSet<Time> = [Time::ZERO, project.duration()].into_iter().collect();
+    let mut cuts: BTreeSet<Time> = [Time::ZERO, whole.duration()].into_iter().collect();
     for &i in &video {
         let track = &project.tracks[i];
         let played = if track.hidden { vec![] } else { played_transitions(project, i) };
@@ -98,7 +107,7 @@ pub fn video_segments(project: &Project) -> Vec<RenderSegment> {
         }
         transitions.push(played);
     }
-    let times: Vec<Time> = cuts.into_iter().filter(|t| *t <= project.duration()).collect();
+    let times: Vec<Time> = cuts.into_iter().filter(|t| *t <= whole.duration()).collect();
     let mut cursors = vec![0usize; video.len()];
     let mut t_cursors = vec![0usize; video.len()];
     let mut out: Vec<RenderSegment> = vec![];
