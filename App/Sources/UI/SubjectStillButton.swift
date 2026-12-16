@@ -65,6 +65,7 @@ private struct SubjectStillReview: View {
                 } label: {
                     Text(result == nil ? "Cancel" : "Done").frame(minWidth: 44, minHeight: 44)
                 }
+                .accessibilityIdentifier("roto.still.close")
             }
             .padding(.horizontal, 12)
             .background(Studio.header)
@@ -95,6 +96,7 @@ private struct SubjectStillReview: View {
                         } label: {
                             Text("Choose again").frame(minHeight: 44)
                         }
+                        .accessibilityIdentifier("roto.still.again")
                     } else if let labels {
                         Text("Tap a subject on the original frame. Grades and placement are left out.")
                         Menu {
@@ -159,6 +161,10 @@ private struct SubjectStillReview: View {
                     }
                 }
             }
+            .accessibilityElement(children: .ignore)
+            .accessibilityAddTraits(.isImage)
+            .accessibilityLabel(review == nil ? "Source frame" : "Transparent cutout")
+            .accessibilityIdentifier(review == nil ? "roto.still.source" : "roto.still.review")
             .frame(maxHeight: 250)
     }
 

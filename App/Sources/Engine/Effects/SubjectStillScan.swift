@@ -34,8 +34,15 @@ actor SubjectStillScan {
 
     private var input: (CGImage, VNImageRequestHandler, VNInstanceMaskObservation)?
 
+    #if DEBUG
+    private var fixture: CGImage?
+    #endif
+
     func scan(_ source: SubjectStillSource) async throws -> (CGImage, SubjectStillMap) {
         input = nil
+        #if DEBUG
+        fixture = nil
+        #endif
         try Task.checkCancellation()
         guard MediaFileIdentity.readOnWorker(source.url) == source.revision else { throw SubjectStillError.changed }
         let image: CGImage
@@ -59,6 +66,14 @@ actor SubjectStillScan {
         guard image.width == source.item.width, image.height == source.item.height,
               SubjectStillPolicy.fits(width: image.width, height: image.height),
               MediaFileIdentity.readOnWorker(source.url) == source.revision else { throw SubjectStillError.changed }
+        #if DEBUG
+        if SubjectStillDemo.enabled, source.item.name == SubjectStillDemo.name {
+            guard let map = Self.labels(try SubjectStillDemo.buffer(), instances: SubjectStillDemo.instances)
+            else { throw SubjectStillError.empty }
+            fixture = image
+            return (image, map)
+        }
+        #endif
         let handler = VNImageRequestHandler(cgImage: image, options: [:])
         let detection = Detection()
         let observation = try await withTaskCancellationHandler {
@@ -67,9 +82,9 @@ actor SubjectStillScan {
             detection.cancel()
         }
         try Task.checkCancellation()
-        guard let observation,
-              let map = Self.labels(observation.instanceMask, instances: observation.allInstances) else {
-            throw SubjectStillError.empty
+        guard let observation, !observation.allInstances.isEmpty else { throw SubjectStillError.empty }
+        guard let map = Self.labels(observation.instanceMask, instances: observation.allInstances) else {
+            throw SubjectStillError.failed
         }
         input = (image, handler, observation)
         return (image, map)
@@ -88,11 +103,20 @@ actor SubjectStillScan {
 
     func extract(_ id: Int) throws -> CGImage {
         try Task.checkCancellation()
+        #if DEBUG
+        if let fixture, SubjectStillDemo.instances.contains(id) {
+            return try Self.cut(fixture, buffer: SubjectStillDemo.buffer(selecting: id))
+        }
+        #endif
         guard let (image, handler, observation) = input, observation.allInstances.contains(id) else {
             throw SubjectStillError.empty
         }
         let buffer = try observation.generateScaledMaskForImage(forInstances: IndexSet(integer: id), from: handler)
         try Task.checkCancellation()
+        return try Self.cut(image, buffer: buffer)
+    }
+
+    static func cut(_ image: CGImage, buffer: CVPixelBuffer) throws -> CGImage {
         let mask = CIImage(cvPixelBuffer: buffer, options: [.colorSpace: NSNull()])
         return try Self.cut(image, mask: mask)
     }
