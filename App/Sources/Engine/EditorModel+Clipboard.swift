@@ -143,6 +143,9 @@ extension EditorModel {
         let memory = ClipClipboardMemory.shared
         pasteboard.setItems([[ClipClipboard.typeIdentifier: data]], options: [.localOnly: true])
         memory.current = (board, pasteboard === UIPasteboard.general ? pasteboard.changeCount : nil)
+        if ReverseSpeech.embedded(in: board) {
+            message = "The clipboard contains recoverable speech from a Reverse edit. Paste only where you trust the destination."
+        }
     }
 
     // MARK: What is on the clipboard
@@ -265,6 +268,9 @@ extension EditorModel {
         if let count = transfer?.media.missing, count > 0 {
             message = count == 1 ? "One file of the pasted clips couldn't be found: relink it."
                 : "\(count) files of the pasted clips couldn't be found: relink them."
+        }
+        if ReverseSpeech.embedded(in: board) {
+            message = [message, ReverseSpeech.notice].compactMap { $0 }.joined(separator: " ")
         }
         select(pasted)
         if let end = pasted.compactMap({ project.clip($0)?.end }).max() { player.seek(to: end) }

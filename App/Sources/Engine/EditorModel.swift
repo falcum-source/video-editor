@@ -587,6 +587,9 @@ final class EditorModel: ObservableObject {
         projectChanged()
         prepareReversedMedia()
         warnAboutMutedCensors()
+        if !exportOnly, message == nil, ReverseSpeech.first(in: rootProject) != nil {
+            message = ReverseSpeech.notice
+        }
         isOpen = true
         // Dates and codecs for the Project panel, for media from before they were kept (EditorModel+Bins.swift),
         // and the sound tracks of files from before those were noted (EditorModel+AudioStreams.swift).
