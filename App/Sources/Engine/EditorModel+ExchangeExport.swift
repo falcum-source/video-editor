@@ -78,6 +78,7 @@ enum OtherEditorExporter {
         // 1. For trimmed media, the cut copies; the project's clips move to match them.
         var exported = project
         var trimmed: [UUID: URL] = [:]
+        var exportNames: [UUID: String] = [:]
         if media == .trimmed {
             let wanted = project.usedMediaRanges(handle: handle)
             let used = project.usedMediaRanges(handle: .zero)
@@ -97,6 +98,14 @@ enum OtherEditorExporter {
                                           fileName: cut.url.lastPathComponent)
                     trimmed[id] = cut.url
                     streams[id] = cut.streams
+                    // A trimmed MP4 may now be a MOV. Keep the display label,
+                    // but give the copy a single extension for its new container.
+                    let original = (item.fileName as NSString).pathExtension
+                    let label = item.name as NSString
+                    if !original.isEmpty, label.pathExtension.lowercased() == original.lowercased(),
+                       cut.url.pathExtension.lowercased() != original.lowercased() {
+                        exportNames[id] = label.deletingPathExtension + "." + cut.url.pathExtension
+                    }
                 } else {
                     notes.append("\(item.name) couldn't be trimmed without re-encoding, so all of it is included.")
                 }
@@ -113,7 +122,7 @@ enum OtherEditorExporter {
                 foldFaders(&exported.nested[i].tracks, notes: &notes)
             }
         }
-        let options = ExchangeOptions(mediaBaseURL: mediaBaseURL)
+        let options = ExchangeOptions(mediaBaseURL: mediaBaseURL, exportedNames: exportNames)
         let result = ExchangeExporter.export(exported, format: format, options: options)
         let disclosure = review.disclosure(media: media, referencesFiles: !result.media.isEmpty)
         if media == .none {

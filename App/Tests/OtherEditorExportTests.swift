@@ -115,4 +115,42 @@ final class OtherEditorExportTests: XCTestCase {
         XCTAssertTrue(reader.entries.contains { $0.path.hasSuffix(".xml") })
         XCTAssertTrue(reader.entries.contains { $0.path.contains("/Media/") })
     }
+
+    func testLongTimelineNameAndTrimmedMP4HaveTheExactPackagedPaths() async throws {
+        let title = String(repeating: "🎬", count: 72)
+        var project = Project(name: title)
+        let item = MediaItem(name: "Host #1 %20.MP4", kind: .video, fileName: "capture.mp4",
+                             duration: Time(seconds: 2), width: 160, height: 90, frameRate: .fps30)
+        let source = root.appendingPathComponent(item.fileName)
+        try await SampleMedia.makeVideo(at: source, width: 160, height: 90, seconds: 2, color: SampleMedia.demoRed)
+        project.media = [item]
+        let clip = try project.insert(media: item.id, inTrack: project.videoTracks[0].id, at: .zero)
+        try project.trimStart(clip.id, to: Time(seconds: 0.5))
+        try project.trimEnd(clip.id, to: Time(seconds: 1.5))
+        for format in [ExchangeFormat.xmeml, .fcpxml] {
+            for mode in [ArchiveMediaMode.none, .trimmed] {
+                let result = try await OtherEditorExporter.export(project, mediaFolder: root, format: format,
+                                                                  media: mode, handle: .zero, mediaBaseURL: nil) { _ in }
+                XCTAssertLessThanOrEqual(result.url.lastPathComponent.utf8.count, 255)
+                let xml: Data
+                if mode == .none {
+                    xml = try Data(contentsOf: result.url)
+                } else {
+                    let zip = try ZipReader(url: result.url, codec: CompressionZipCodec())
+                    let timeline = try XCTUnwrap(zip.entries.first { $0.path.hasSuffix("." + format.fileExtension) })
+                    xml = try zip.data(timeline)
+                    let folder = (timeline.path as NSString).deletingLastPathComponent
+                    let imported = try ProjectImporter.importProject(data: xml, fileName: timeline.path)
+                    let name = try XCTUnwrap(imported.media.first?.originalFileName)
+                    XCTAssertTrue(["Host #1 %20.mov", "Host #1 %20.mp4"].contains(name), name)
+                    let payload = try XCTUnwrap(zip.entry(folder + "/Media/" + name))
+                    XCTAssertFalse(try zip.data(payload).isEmpty)
+                }
+                let text = String(decoding: xml, as: UTF8.self)
+                XCTAssertTrue(text.contains(title))
+                XCTAssertTrue(text.contains(item.name))
+                XCTAssertTrue(text.contains("%2520"))
+            }
+        }
+    }
 }

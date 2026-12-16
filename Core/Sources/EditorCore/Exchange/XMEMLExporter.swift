@@ -262,6 +262,11 @@ enum XMEMLExporter {
             switch item.kind {
             case .video, .audio, .sequence:
                 inFrame = frames(clip.sourceStart)
+                // A one-frame J or L cut at half speed moves the source by
+                // half a frame. Premiere XML only has whole-frame in points.
+                if !clip.freeze, clip.isEnabled, project.settings.frameRate.snap(clip.sourceStart) != clip.sourceStart {
+                    context.warnings.note("Premiere XML rounds source starts to whole frames. Check sync", name)
+                }
                 outFrame = clip.freeze ? inFrame + clipFrames : inFrame + max(1, frames(clip.sourceDuration))
                 let length = item.kind == .sequence ? (project.nestedSequence(item.id)?.duration ?? item.duration) : item.duration
                 mediaFrames = max(frames(max(length, usedEnd[item.id] ?? .zero)), outFrame)
