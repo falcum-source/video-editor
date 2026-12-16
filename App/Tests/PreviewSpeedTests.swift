@@ -185,6 +185,25 @@ final class PreviewSpeedTests: XCTestCase {
         try? FileManager.default.removeItem(at: root)
     }
 
+    func testConcurrentStillTimelineOpensKeepOneReadableFiller() async throws {
+        let cache = SampleMedia.FillerStore()
+        let folder = root.appendingPathComponent("Filler")
+        async let first = cache.open(in: folder)
+        async let second = cache.open(in: folder)
+        let pair = await (first, second)
+        let a = try XCTUnwrap(pair.0)
+        let b = try XCTUnwrap(pair.1)
+        XCTAssertEqual(a.asset.url, b.asset.url)
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: folder.path).count, 1)
+        for source in [a, b] {
+            let generator = AVAssetImageGenerator(asset: source.asset)
+            generator.requestedTimeToleranceBefore = .zero
+            generator.requestedTimeToleranceAfter = .zero
+            let image = try generator.copyCGImage(at: CMTime(value: 1, timescale: 1), actualTime: nil)
+            XCTAssertEqual(image.width, 128)
+        }
+    }
+
     private func demo() async throws -> (Project, BuiltTimeline) {
         let store = ProjectStore(root: root.appendingPathComponent("Projects", isDirectory: true))
         let project = try await SampleMedia.makeDemoProject(in: store)
