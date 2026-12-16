@@ -260,6 +260,7 @@ final class EditorModel: ObservableObject {
     func close() {
         speakerAudition.stop()
         if audioAnalysis.job == .remix { audioAnalysis.cancel() }
+        cancelHighlights()
         // A drag that never ended (its screen went away under the finger) didn't happen.
         cancelDrag()
         // A voice-over going on is kept, as if stopped.
@@ -867,6 +868,7 @@ final class EditorModel: ObservableObject {
         player.pause()
         speakerAudition.stop()
         if audioAnalysis.job == .remix { audioAnalysis.cancel() }
+        cancelHighlights()
     }
 
     // MARK: Helpers
