@@ -14,6 +14,7 @@ struct ImportBuilder {
         var width = 0, height = 0
         var frameRate: FrameRate?
         var hasAudio: Bool?
+        var audioStreams: [MediaAudioStream]?
         /// A nested sequence's: whether anything in it has a picture.
         var hasVideo: Bool?
         var reel: String?
@@ -35,6 +36,7 @@ struct ImportBuilder {
         var volume = 1.0
         var opacity = 1.0
         var muted = false
+        var audioStream: Int?
         var transform = ClipTransform.identity
         /// Opacity and volume over time, at source times (the others aren't read).
         var keyframes = ClipKeyframes()
@@ -135,6 +137,7 @@ struct ImportBuilder {
             if kind == .audio { hasAudio = true }
             items[key] = MediaItem(id: d.id, name: d.name, kind: kind, fileName: "", duration: d.duration ?? .zero,
                                    width: d.width, height: d.height, frameRate: d.frameRate, hasAudio: hasAudio)
+            if hasAudio { items[key]?.audioStreams = d.audioStreams }
         }
 
         var tooShort = 0, overlaps = 0, wrongTrack = 0, beforeMedia = 0
@@ -190,6 +193,7 @@ struct ImportBuilder {
                 if item.kind == .video || item.kind == .audio {
                     clip.keyframes.volume = raw.keyframes.volume.map { k in var k = k; k.value = min(max(k.value, 0), 4); return k }
                 }
+                clip.audioStream = raw.audioStream
                 clip.reversed = raw.reversed && (item.kind == .video || item.kind == .audio || item.kind == .sequence)
                 if kind == .audio { clip.opacity = 1; clip.transform = .identity }
                 if item.kind == .title { titleItems.append(item) }
@@ -301,20 +305,23 @@ struct ImportBuilder {
     /// Drops audio clips that repeat one on an earlier audio track exactly (same file, place and part of the file).
     /// In the main timeline and in each nested sequence.
     private mutating func mergeAudioCopies() {
-        var merged = Self.mergeAudioCopies(&audio)
-        for i in sequences.indices { merged += Self.mergeAudioCopies(&sequences[i].audio) }
+        // Explicitly routed tracks may deliberately repeat the same microphone
+        // with separate gain or mute settings. Keep those strips independent.
+        let routed = Set(media.keys.filter { (media[$0]?.audioStreams?.count ?? 0) > 1 })
+        var merged = Self.mergeAudioCopies(&audio, routed: routed)
+        for i in sequences.indices { merged += Self.mergeAudioCopies(&sequences[i].audio, routed: routed) }
         if merged > 0 {
             warn("\(merged) audio clip\(merged == 1 ? "" : "s") repeating another channel of the same file \(merged == 1 ? "was" : "were") merged into one (a video's sound is stereo in one clip here).")
         }
     }
 
-    private static func mergeAudioCopies(_ audio: inout [Int: TrackDraft]) -> Int {
+    private static func mergeAudioCopies(_ audio: inout [Int: TrackDraft], routed: Set<String>) -> Int {
         struct Key: Hashable { var media: String; var start: Time; var duration: Time; var source: Time }
         var seen = Set<Key>()
         var merged = 0
         for key in audio.keys.sorted() {
             audio[key]!.clips.removeAll { clip in
-                guard let m = clip.media else { return false }
+                guard let m = clip.media, !routed.contains(m) else { return false }
                 let k = Key(media: m, start: clip.start, duration: clip.duration, source: clip.sourceStart)
                 if seen.insert(k).inserted { return false }
                 merged += 1

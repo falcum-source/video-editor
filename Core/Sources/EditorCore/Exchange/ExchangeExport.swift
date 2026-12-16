@@ -334,3 +334,14 @@ extension ClipProperty {
         }
     }
 }
+
+extension MediaItem {
+    /// Exchange files describe channels in file order, not AVFoundation track
+    /// IDs. Old projects without channel metadata keep their stereo default.
+    var exchangeChannelCounts: [Int] {
+        guard let streams = audioStreams, !streams.isEmpty else { return [2] }
+        return streams.sorted { $0.index < $1.index }.map {
+            (1...64).contains($0.channels) ? $0.channels : (streams.count == 1 ? 2 : 1)
+        }
+    }
+}

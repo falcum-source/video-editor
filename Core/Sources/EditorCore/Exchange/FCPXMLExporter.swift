@@ -179,8 +179,12 @@ enum FCPXMLExporter {
             }
             if Self.hasAudio(item) {
                 a.set("hasAudio", "1")
-                a.set("audioSources", "1")
-                a.set("audioChannels", "2")
+                let widths = item.exchangeChannelCounts
+                a.set("audioSources", String(widths.count))
+                a.set("audioChannels", String(widths.reduce(0, +)))
+                if item.audioStreamCount > 1, item.audioStreams?.contains(where: { !(1...64).contains($0.channels) }) == true {
+                    context.warnings.note("Unknown microphone widths are written as mono. Check channel assignments", item.name)
+                }
                 a.set("audioRate", "48000")
             }
             a.add(XMLOut("media-rep", [("kind", "original-media"), ("src", context.mediaURL(item))]))
@@ -215,10 +219,14 @@ enum FCPXMLExporter {
             var taken = Set<UUID>()
             for v in videos {
                 for clip in tracks[v].clips {
-                    guard let link = clip.linkID else { continue }
+                    // A combined picture and sound clip loses the source choice
+                    // when the other microphones have their own connected lanes.
+                    guard clip.isEnabled, !tracks[v].hidden, let link = clip.linkID,
+                          (project.mediaItem(clip.mediaID)?.audioStreamCount ?? 0) <= 1 else { continue }
                     for a in audios where !tracks[a].muted {
                         if let sound = tracks[a].clips.first(where: {
-                            $0.linkID == link && $0.mediaID == clip.mediaID && !$0.muted && !taken.contains($0.id)
+                            $0.isEnabled && $0.audioStreamIndex == 0 && $0.linkID == link && $0.mediaID == clip.mediaID
+                                && !$0.muted && !taken.contains($0.id)
                                 && $0.start == clip.start && $0.duration == clip.duration && $0.sourceStart == clip.sourceStart
                                 && $0.speed == clip.speed && $0.reversed == clip.reversed && $0.freeze == clip.freeze
                                 && $0.speedRamp == clip.speedRamp
@@ -382,8 +390,10 @@ enum FCPXMLExporter {
                 if kind == .audio { el.set("srcEnable", "audio") } else if partner == nil, Self.hasAudio(item) { el.set("srcEnable", "video") }
             }
             let hidden = kind == .video && track.hidden
-            let silent = kind == .audio && (track.muted || clip.muted)
-            if hidden || silent {
+            let unavailable = kind == .audio && clip.audioStreamIndex > 0 && clip.audioStreamIndex >= item.audioStreamCount
+            if unavailable { context.warnings.note("Unavailable microphone silenced", name) }
+            let silent = kind == .audio && (track.muted || clip.muted || unavailable)
+            if hidden || silent || !clip.isEnabled {
                 el.set("enabled", "0")
                 context.warnings.note("Clips on hidden or muted tracks, and muted clips, are written as disabled clips", name)
             }
@@ -405,6 +415,17 @@ enum FCPXMLExporter {
                                         easedKeyframesWritten: false)
             }
             let result = Item(el: el, offset: clip.start, duration: clip.duration, localStart: localStart)
+            if kind == .audio, item.audioStreamCount > 1 {
+                let widths = item.exchangeChannelCounts
+                var first = 1
+                for (index, width) in widths.enumerated() {
+                    let channels = (first..<(first + width)).map(String.init).joined(separator: ",")
+                    let active = clip.playsAllAudioStreams || clip.audioStreamIndex == index
+                    result.tail.append(XMLOut("audio-channel-source", [("srcCh", channels),
+                        ("active", active ? "1" : "0"), ("enabled", active ? "1" : "0")]))
+                    first += width
+                }
+            }
             if let title = clip.title { result.tail = titleText(title) }
             return result
         }

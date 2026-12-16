@@ -153,10 +153,12 @@ enum FCPXMLImporter {
             let duration = (ImportTime.rational(el["duration"]) ?? .zero).scaled(by: 1 / ctx.map.speed)
             if el["enabled"] == "0" {
                 builder.warn("The disabled clip \(label) was left out.")
-                return nil
+                // Connected lanes can still be live when just the picture is
+                // disabled. Keep their time anchor, without restoring its sound.
+                guard el.name == "asset-clip" || el.name == "ref-clip" else { return nil }
             }
             var added: Added?
-            switch el.name {
+            switch el["enabled"] == "0" ? "gap" : el.name {
             case "gap":
                 break
             case "asset-clip":
@@ -234,6 +236,11 @@ enum FCPXMLImporter {
                 d.kind = image ? .image : hasVideo ? .video : hasAudio ? .audio : nil
                 d.duration = image ? nil : duration.flatMap { $0 > .zero ? $0 : nil }
                 d.hasAudio = hasAudio
+                if hasAudio, let count = asset["audioSources"].flatMap(Int.init), (2...256).contains(count) {
+                    d.audioStreams = (0..<count).map { MediaAudioStream(index: $0) }
+                } else if hasAudio, asset["audioChannels"] == "1" {
+                    d.audioStreams = [MediaAudioStream(index: 0, channels: 1)]
+                }
                 if let format = asset["format"].flatMap({ formats[$0] }) {
                     d.width = format["width"].flatMap(Int.init) ?? 0
                     d.height = format["height"].flatMap(Int.init) ?? 0
@@ -260,10 +267,80 @@ enum FCPXMLImporter {
             adjustments(el, into: &raw, label: label, localStart: localStart)
             let asVideo = a.video && enable != "audio"
             if asVideo { raw.muted = raw.muted || enable == "video" || !a.audio }
+            if a.audio, enable != "video" {
+                routeAudio(el, key: a.key, asset: assets[ref], raw: &raw, label: label)
+            }
             return add(raw, video: asVideo, ctx)
         }
 
-        /// `clip` (a clip holding `video` and `audio` pieces), or a bare `video` or `audio` element.
+        /// One component per source, described by consecutive, 1-based
+        /// channel numbers. A stereo pair is one source, not two microphones.
+        mutating func routeAudio(_ element: XMLNode, key: String, asset: XMLNode?,
+                                 raw: inout ImportBuilder.RawClip, label: String) {
+            let components = element.children("audio-channel-source")
+            let declared = asset?["audioSources"].flatMap(Int.init) ?? 1
+            let total = asset?["audioChannels"].flatMap(Int.init)
+            let active = components.filter { $0["enabled"] != "0" && $0["active"] != "0" }
+            if !components.isEmpty && active.isEmpty {
+                raw.muted = true
+                return
+            }
+            guard declared > 1 else {
+                if active.count < components.count || (!components.isEmpty && total != nil &&
+                    Self.sourceWidths(components, declared: components.count, total: total) == nil) {
+                    raw.muted = true
+                    builder.warn("Individual channels of a single source on \(label) can’t be selected. Its audio was muted.")
+                }
+                return
+            }
+            if components.isEmpty, builder.media(for: key)?.audioStreams != nil {
+                raw.audioStream = Clip.allAudioStreams
+                return
+            }
+            // A file of mono sources also has an unambiguous mapping when
+            // Final Cut lists just the one selected channel.
+            if declared == total, (2...256).contains(declared), components.count == 1,
+               let channel = components[0]["srcCh"].flatMap(Int.init), (1...declared).contains(channel) {
+                raw.audioStream = channel == 1 ? nil : channel - 1
+                builder.updateMedia(key) { media in
+                    media.audioStreams = (0..<declared).map { MediaAudioStream(index: $0, channels: 1) }
+                }
+                return
+            }
+            guard let widths = Self.sourceWidths(components, declared: declared, total: total),
+                  active.count == 1 || active.count == declared else {
+                raw.muted = true
+                builder.warn("The microphone layout for \(label) can’t be represented. Its audio was muted.")
+                return
+            }
+            builder.updateMedia(key) { media in
+                media.audioStreams = widths.enumerated().map { MediaAudioStream(index: $0.offset, channels: $0.element) }
+            }
+            if active.count == declared {
+                raw.audioStream = Clip.allAudioStreams
+            } else if let selected = components.firstIndex(where: { $0["enabled"] != "0" && $0["active"] != "0" }) {
+                raw.audioStream = selected == 0 ? nil : selected
+            }
+        }
+
+        static func sourceWidths(_ components: [XMLNode], declared: Int, total: Int?) -> [Int]? {
+            guard declared <= 256, components.count == declared else { return nil }
+            var next = 1, widths: [Int] = []
+            for component in components {
+                guard let list = component["srcCh"] else { return nil }
+                let channels = list.split(separator: ",", omittingEmptySubsequences: false)
+                guard (1...64).contains(channels.count) else { return nil }
+                for channel in channels {
+                    guard Int(channel.trimmingCharacters(in: .whitespaces)) == next else { return nil }
+                    next += 1
+                }
+                widths.append(channels.count)
+            }
+            if let total, next - 1 != total { return nil }
+            return widths
+        }
+
+        /// A clip holding video and audio pieces, or a bare video or audio element.
         mutating func plainClip(_ el: XMLNode, start: Time, duration: Time, _ ctx: Context, transition: Transition?,
                                 label: String) -> Added? {
             let piece = el.name == "clip" ? (el.child("video") ?? el.child("audio")) : el

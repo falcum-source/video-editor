@@ -140,6 +140,15 @@ enum XMEMLImporter {
                     } else if explicit, outFrame > inFrame, frames(outFrame - inFrame, from: r) != e - s {
                         speed = ImportTime.speed(Double(frames(outFrame - inFrame, from: r)) / Double(e - s))
                     }
+                    if !video, let streams = builder.media(for: key)?.audioStreams, streams.count > 1 {
+                        if let sourceTrack = item.child("sourcetrack"),
+                           let index = XMEMLImporter.int(sourceTrack, "trackindex"), index > 0, index <= streams.count {
+                            raw.audioStream = index == 1 ? nil : Int(index - 1)
+                        } else {
+                            raw.muted = true
+                            builder.warn("The microphone for \(label) is unclear. Its audio was muted.")
+                        }
+                    }
                     raw.sourceStart = source
                     raw.speed = speed
                     if let level = filterValue(item, effect: "audiolevels", parameter: "level", label: label, animated: true) { raw.volume = level }
@@ -191,6 +200,15 @@ enum XMEMLImporter {
                 return nil
             }
             var d = ImportBuilder.MediaDraft(key: key, name: fileName.isEmpty ? (item.value("name") ?? "Media") : fileName, path: path)
+            // A single stereo source is often repeated on tracks 1 and 2.
+            // Only distinct audio elements identify distinct file sources.
+            if let audio = file.child("media")?.children("audio"),
+               audio.count > 1 || audio.first?.value("channelcount") == "1" {
+                d.audioStreams = audio.enumerated().map { index, element in
+                    let width = element.value("channelcount").flatMap(Int.init) ?? 0
+                    return MediaAudioStream(index: index, channels: (1...64).contains(width) ? width : 0)
+                }
+            }
             let fileRate = XMEMLImporter.rate(file)
             let hasVideo = file.path(["media", "video"]) != nil, hasAudio = file.path(["media", "audio"]) != nil
             d.kind = ImportBuilder.looksLikeImage(original ?? fileName) ? .image
