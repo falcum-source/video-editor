@@ -160,6 +160,8 @@ final class PlayerEngine: ObservableObject {
         statusObservation = player.observe(\.timeControlStatus, options: [.new]) { [weak self] _, _ in
             DispatchQueue.main.async {
                 guard let self = self else { return }
+                self.meter.setWaiting(self.player.timeControlStatus == .waitingToPlayAtSpecifiedRate,
+                                      at: ProcessInfo.processInfo.systemUptime)
                 self.reconcilePause()
             }
         }
