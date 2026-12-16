@@ -157,7 +157,20 @@ struct MouthBlur: Sendable {
             }
         }
         var notes: [String] = []
-        if picture { notes.append("Reversing can move mouth blur off the lips. Check the frames or reapply Auto censor with Blur mouth.") }
+        if picture {
+            notes.append("Reversing can move mouth blur off the lips. Check the frames or reapply Auto censor with Blur mouth.")
+        } else if videos.contains(where: { clip in
+            // Removing an audio edit, unlinking sound or switching mics does
+            // not remove a tracked mask. Either direction can own an endpoint.
+            let span = clip.sourceRange
+            return clip.masks.contains { mask in
+                guard mask.hasTrackedRedaction else { return false }
+                return mask.needsRedaction(at: span.start) || mask.needsRedaction(at: span.end)
+                    || mask.opacity.keyframes.contains { span.contains($0.time) && $0.value > 0 }
+            }
+        }) {
+            notes.append("Changing direction can shift a tracked blur or pixelated mask by a frame. Check the covered frames before sharing.")
+        }
         if audio { notes.append("A reversed word can play forwards. Use Mute or Bleep to hide it.") }
         return notes.isEmpty ? nil : notes.joined(separator: " ")
     }

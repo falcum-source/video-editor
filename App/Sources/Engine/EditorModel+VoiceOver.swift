@@ -108,7 +108,9 @@ extension EditorModel {
         defer {
             // An unreadable take becomes available for another attempt.
             // An unsaved edit remains reserved until its snapshot is on disk.
-            if rootProject.mediaItem(id) == nil { voiceOverRecovery.release(id) }
+            if rootProject.mediaItem(id) == nil, !voiceOverRecovery.release(id), !isGone {
+                message = "Couldn’t save a recovery entry. Check the recording in the project’s Media folder."
+            }
         }
         guard let identity = voiceOverRecovery.sealedCapture(id, in: rootProject) else {
             if !isGone { message = "The recording changed. Check the file in the project’s Media folder." }
@@ -197,12 +199,17 @@ extension EditorModel {
     }
 
     @MainActor
+    func voiceOverInExport(_ take: PendingVoiceOver) -> Bool {
+        store.exportSources.protectsRecording(project: rootProject.id, name: take.receipt.name)
+    }
+
+    @MainActor
     func discardVoiceOver(_ take: PendingVoiceOver) -> Bool {
         guard readyToLeave, ownsSavedSource(), let saved = store.savedProject(rootProject.id),
               !take.receipt.referenced(in: saved) else { return false }
         do {
             versionKeeper.flush()
-            try voiceOverRecovery.discard(take, in: rootProject)
+            try voiceOverRecovery.discard(take, in: rootProject, exports: store.exportSources)
             return true
         } catch { return false }
     }

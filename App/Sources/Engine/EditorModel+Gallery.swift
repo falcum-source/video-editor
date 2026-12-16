@@ -138,19 +138,13 @@ extension EditorModel {
                 }
             }
             progress.finishCopying()
-            let added = staged.map(\.item)
             if Task.isCancelled || self.isGone {
                 // Only fresh UUID files from this batch. The project has not seen them yet.
                 for media in staged { self.library.discard(media) }
                 return
             }
-            for media in staged {
-                if let playback = media.playback { self.library.install(playback, for: media.item.id) }
-            }
-            await self.add(added, at: destination, track: track)
-            if !self.isGone, let summary = report.message(added: added.count, total: count) {
-                self.message = summary
-            }
+            if let summary = report.message(added: staged.count, total: count) { self.message = summary }
+            await self.commitImports(staged, at: destination, track: track)
         }
         progress.attach(job)
         await job.value
