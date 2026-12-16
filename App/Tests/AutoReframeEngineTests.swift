@@ -1,0 +1,91 @@
+import EditorCore
+import XCTest
+@testable import Editor
+
+final class AutoReframeEngineTests: XCTestCase {
+    private let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+
+    override func tearDownWithError() throws {
+        try? FileManager.default.removeItem(at: root)
+    }
+
+    @MainActor
+    private func fixture() throws -> (EditorModel, UUID) {
+        var project = Project(name: "Portrait", settings: ProjectSettings(width: 1080, height: 1920))
+        let item = MediaItem(name: "Guest", kind: .video, fileName: "guest.mov",
+                             duration: Time(seconds: 4), width: 1920, height: 1080)
+        project.media = [item]
+        let clip = try project.insert(media: item.id, inTrack: project.videoTracks[0].id, at: .zero)
+        try project.adjust(clip.id) { $0.transform.scale = 1.25 }
+        try project.setKeyframe(.scale, of: clip.id, at: .zero, value: 1.25)
+        try project.setKeyframe(.scale, of: clip.id, at: Time(seconds: 1), value: 1.5)
+        let model = EditorModel(project: project, store: ProjectStore(root: root), exportOnly: true)
+        model.selection = clip.id
+        return (model, clip.id)
+    }
+
+    private func sample(_ second: Double, width: Double = 0.2, height: Double = 0.25) -> TrackSample {
+        TrackSample(time: Time(seconds: second), box: PictureBox(centerX: 0.1, centerY: 0, width: width, height: height))
+    }
+
+    @MainActor
+    func testMissingGeometryDoesNotEraseKeysAndPositionOnlyRetainsScale() throws {
+        let (model, id) = try fixture()
+        defer { model.release() }
+        let before = model.project
+        let target = try XCTUnwrap(model.reframeTarget(id))
+        XCTAssertEqual(target.clip.keyframes.scale.count, 2)
+        let point = sample(0, width: 0, height: 0)
+        for samples in [[], [point], [sample(0, width: 0)], [sample(0, height: -1)], [sample(5)]] {
+            XCTAssertFalse(model.applyReframe(TrackedPath(samples), to: target, smoothness: 50, zoom: 0.5))
+            XCTAssertEqual(model.project, before)
+            XCTAssertFalse(model.canUndo)
+        }
+        XCTAssertTrue(model.applyReframe(TrackedPath([point]), to: target, smoothness: 50, zoom: nil))
+        let changed = try XCTUnwrap(model.project.clip(id))
+        XCTAssertEqual(changed.transform.fit, .fill)
+        XCTAssertLessThan(changed.transform.x, 0)
+        XCTAssertEqual(changed.transform.scale, target.clip.transform.scale)
+        XCTAssertEqual(changed.keyframes.scale, target.clip.keyframes.scale)
+    }
+
+    @MainActor
+    func testZoomUsesOnlyMeasuredSizesAndUndoesPositionAndScaleTogether() throws {
+        let (model, id) = try fixture()
+        defer { model.release() }
+        let before = model.project
+        let target = try XCTUnwrap(model.reframeTarget(id))
+        let path = TrackedPath([sample(0), sample(1, width: 0, height: 0), sample(2, height: 0.5)])
+        XCTAssertTrue(model.applyReframe(path, to: target, smoothness: 0, zoom: 0.5))
+        let changed = try XCTUnwrap(model.project.clip(id))
+        XCTAssertEqual(changed.keyframes.scale.map(\.value), [2, 1])
+        XCTAssertLessThan(changed.transform.x, 0)
+        model.undo()
+        XCTAssertEqual(model.project, before)
+        XCTAssertFalse(model.canUndo)
+    }
+
+    @MainActor
+    func testLockNewKeyAndReplacementInvalidatePendingResult() throws {
+        let (model, id) = try fixture()
+        defer { model.release() }
+        let target = try XCTUnwrap(model.reframeTarget(id))
+        let location = try XCTUnwrap(model.project.locate(id))
+        let changes: [(inout Project) -> Void] = [
+            { $0.tracks[location.track].locked = true },
+            { $0.tracks[location.track].clips[location.clip].keyframes.scale = [] },
+            { $0.media[0].fileName = "replacement.mov" }
+        ]
+        for change in changes {
+            XCTAssertTrue(model.edit("Another edit", change))
+            let edited = model.project
+            XCTAssertFalse(model.applyReframe(TrackedPath([sample(0)]), to: target, smoothness: 0, zoom: 0.5))
+            XCTAssertEqual(model.project, edited)
+            model.undo()
+            XCTAssertFalse(model.canUndo)
+        }
+        model.selection = nil
+        XCTAssertFalse(model.applyReframe(TrackedPath([sample(0)]), to: target, smoothness: 0, zoom: nil))
+        XCTAssertFalse(model.canUndo)
+    }
+}
