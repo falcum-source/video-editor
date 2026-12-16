@@ -10,6 +10,15 @@ enum KeyframeGraphWindow {
         return TimeRange(start: start, duration: length)
     }
 
+    /// An empty-space tap chooses a frame for paste. Snapping first and
+    /// clamping to a fractional window edge lets paste snap a second time
+    /// into an invisible frame outside the window.
+    static func frame(at time: Time, in window: TimeRange, rate: FrameRate) -> Time {
+        let first = rate.ceil(window.start), last = rate.floor(window.end)
+        guard first <= last else { return time.clamped(window.start, window.end) }
+        return rate.snap(time).clamped(first, last)
+    }
+
     static func offset(from key: Time, to target: Time, in window: TimeRange, rate: FrameRate) -> Time {
         rate.snap(target - key).clamped(rate.ceil(window.start - key), rate.floor(window.end - key))
     }
@@ -95,8 +104,17 @@ struct GraphAxes {
         high = bounds.upperBound + margin
     }
 
+    /// At frame detail a slow curve can vary by less than 0.0001 in
+    /// the entire window. Keep adjacent one-percent nudges distinguishable.
+    func tick(_ value: Double) -> String {
+        let magnitude = max(abs(low), abs(high))
+        guard magnitude.isFinite, span.isFinite, span > 0, magnitude > 0 else { return Self.format(value) }
+        let digits = Int(ceil(log10(magnitude) - log10(span))) + 3
+        return value.formatted(.number.precision(.significantDigits(1...min(12, max(4, digits)))))
+    }
+
     static func format(_ value: Double) -> String {
-        value.formatted(.number.precision(.significantDigits(1...4)))
+        value.formatted(.number.precision(.significantDigits(1...12)))
     }
 
     func x(_ time: Time) -> CGFloat {

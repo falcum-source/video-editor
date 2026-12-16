@@ -142,6 +142,9 @@ enum CompositionBuilder {
                         else { return nil }
                         insertedClips += 1
                     }
+                    // The clip and its transition handles are the same for every
+                    // microphone and send. Only the mixer's gain varies by path.
+                    lazy var volume = Volume(clip, in: into?.window, out: outOf?.window)
                     for k in paths.indices {
                         for (n, source) in tracks.enumerated() {
                             let l = lane + 2 * n
@@ -161,8 +164,9 @@ enum CompositionBuilder {
                                 if required != nil { requiredLanes.insert(to.trackID) }
                                 measuredSources?.include(item, source: media,
                                                          reverse: reversedFrom == nil ? nil : reversedCopy?.loadID)
-                                let boost = Volume.shape(mix, clip: clip, in: into?.window, out: outOf?.window, gain: paths[k].rampGain)
-                                programs[k][l]?.add(clip, boost: boost, stream: source.stream, into: into, outOf: outOf)
+                                let boost = volume.shape(mix, gain: paths[k].rampGain)
+                                programs[k][l]?.add(clip, boost: boost, stream: source.stream, into: into, outOf: outOf,
+                                                    envelope: volume.points)
                             } else if required != nil {
                                 // Preview can play a gap. A finished mix needs every
                                 // selected microphone on every audible mixer path.
@@ -400,12 +404,19 @@ private struct Handles {
 /// A clip's loudness over time (`Clip.loudness`: volume and its keyframes, fades, transition crossfades), times
 /// its track's mixer gain, as the mix's volume ramps. Volumes over 1 are taken as 1 by the mix, so the curve is
 /// scaled down under 1 and the rest given back: the returned boost, which the lane's tap applies.
-private enum Volume {
-    static func shape(_ mix: AVMutableAudioMixInputParameters, clip: Clip, in into: TimeRange?, out outOf: TimeRange?,
-                      gain: Double = 1) -> Double {
+private struct Volume {
+    let points: [LoudnessPoint]
+    private let peak: Double
+
+    init(_ clip: Clip, in into: TimeRange?, out outOf: TimeRange?) {
         let points = clip.loudness(rise: into, fall: outOf)
+        self.points = points
+        peak = points.lazy.map(\.gain).max() ?? 1
+    }
+
+    func shape(_ mix: AVMutableAudioMixInputParameters, gain: Double) -> Double {
         guard let first = points.first else { return 1 }
-        let loudest = (points.map(\.gain).max() ?? 1) * gain
+        let loudest = peak * gain
         let headroom = max(1, loudest.isFinite ? loudest : 1)
         let scale = gain / headroom
         mix.setVolume(Float(first.gain * scale), at: first.time.cm)

@@ -23,3 +23,39 @@ enum InspectorSizing {
         return [button(0, 0), button(0, target), button(0, 2 * target)]
     }
 }
+
+extension InspectorSizing {
+    static func inlineParameters(width: CGFloat, largeText: Bool) -> Bool {
+        !largeText && width >= 608
+    }
+
+    /// Title and value, input, keyframe navigation and reset, in that order.
+    /// Reserve the Curve menu even before the first key, so adding a key
+    /// doesn't shift the slider thumb or navigation buttons under a finger.
+    static func parameterFrames(width: CGFloat, largeText: Bool, height: (Int, CGFloat) -> CGFloat) -> [CGRect] {
+        let target: CGFloat = 44
+        let keys: CGFloat = 3 * target + 80
+        let wide = inlineParameters(width: width, largeText: largeText)
+        let sideBySide = width >= 2 * target
+        let title = wide ? min(256, max(184, width * 0.25)) : (sideBySide ? width - target : width)
+        let widths = [title, wide ? width - title - keys - target : width, wide ? keys : width, target]
+        let sizes = widths.enumerated().map { index, column in
+            CGSize(width: column, height: max(target, height(index, column)))
+        }
+        if wide {
+            let middle = (sizes.map(\.height).max() ?? target) / 2
+            var x: CGFloat = 0
+            return sizes.map { size in
+                defer { x += size.width }
+                return CGRect(x: x, y: middle - size.height / 2, width: size.width, height: size.height)
+            }
+        }
+        let top = sideBySide ? max(sizes[0].height, sizes[3].height) : sizes[0].height + sizes[3].height
+        return [
+            CGRect(origin: .zero, size: sizes[0]),
+            CGRect(origin: CGPoint(x: 0, y: top), size: sizes[1]),
+            CGRect(origin: CGPoint(x: 0, y: top + sizes[1].height), size: sizes[2]),
+            CGRect(origin: CGPoint(x: width - target, y: sideBySide ? 0 : sizes[0].height), size: sizes[3])
+        ]
+    }
+}

@@ -3,6 +3,24 @@ import XCTest
 @testable import Editor
 
 final class MeterRoutingTests: XCTestCase {
+    func testMonoMicMeasuresLikeIdenticalLeftAndRightSamplesAcrossBlocks() {
+        let bus = AudioMeterBus()
+        let slot = bus.slot()
+        func read(_ count: Int) -> AudioLevels {
+            for var block: [Float] in [[0, -0.7, 0.15], [0.35, 0.2]] {
+                block.withUnsafeMutableBufferPointer { samples in
+                    let channels = Array(repeating: samples.baseAddress!, count: count)
+                    bus.add(slot: slot, channels: channels, count: count, frames: samples.count, momentaryPower: 0.25)
+                }
+            }
+            return bus.take().master
+        }
+        let mono = read(1)
+        XCTAssertEqual(mono, read(2))
+        XCTAssertEqual(mono.channels[0].peak, Mixer.decibels(0.7), accuracy: 1e-5)
+        XCTAssertEqual(mono.channels[1].rms, Mixer.decibels(sqrt(0.675 / 5)), accuracy: 1e-5)
+    }
+
     func testLiveDragBuildsCannotMoveAnActiveTapToAnotherStrip() throws {
         let bus = AudioMeterBus()
         let mic = MixStrip.track(UUID()), game = MixStrip.track(UUID())

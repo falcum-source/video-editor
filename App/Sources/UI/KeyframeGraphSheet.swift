@@ -16,6 +16,8 @@ struct KeyframeGraphSheet: View {
 
     private let sky = Color(red: 0.53, green: 0.78, blue: 1)
 
+    private var canEdit: Bool { !model.isDragging && KeyframeDragSession.isFocused(model, clip: clipID) }
+
     var body: some View {
         VStack(spacing: 4) {
             header
@@ -37,6 +39,9 @@ struct KeyframeGraphSheet: View {
         .buttonStyle(.plain)
         .preferredColorScheme(.dark)
         .presentationDetents([.medium, .large])
+        .onChange(of: model.selection) { _, _ in
+            if !KeyframeDragSession.isFocused(model, clip: clipID) { dismiss() }
+        }
         .onChange(of: model.project.clip(clipID)?.range) { _, _ in
             window = nil
             selection = nil
@@ -109,7 +114,7 @@ struct KeyframeGraphSheet: View {
                 arrow(keys.first { $0.time > cursor || (key == nil && $0.time == cursor) }, forward: true, clip: clip)
                 interpolation(key)
                 Button {
-                    guard let key else { return }
+                    guard canEdit, let key else { return }
                     let copied = model.copyKeyframes(property, of: clipID, at: [key.time])
                     feedback = copied ? "Copied. Tap the graph to choose where to paste." : "Couldn’t copy this keyframe."
                 } label: {
@@ -118,6 +123,7 @@ struct KeyframeGraphSheet: View {
                 .accessibilityLabel("Copy keyframe")
                 .disabled(key == nil)
                 Button {
+                    guard canEdit else { return }
                     if let time = model.pasteKeyframes(into: property, of: clipID, at: model.player.time)?.first {
                         let actual = clip.timelineTime(atSource: clip.sourceTime(at: time))
                         let position = KeyframeGraphWindow.position(actual, clip: clip,
@@ -161,7 +167,7 @@ struct KeyframeGraphSheet: View {
     }
 
     private func zoom(_ duration: Time, around cursor: Time, in clip: Clip) {
-        guard !model.isDragging else { return }
+        guard canEdit else { return }
         let next = KeyframeGraphWindow.focus(cursor, duration: duration, in: clip.range,
                                              rate: model.project.settings.frameRate)
         window = next == clip.range ? nil : next
@@ -175,7 +181,7 @@ struct KeyframeGraphSheet: View {
     }
 
     private func history(redo: Bool, cursor: Time, keys: [KeyframeGraphKey]) {
-        guard !model.isDragging else { return }
+        guard canEdit else { return }
         // Moving a key preserves its order. After an undo across a long
         // interval the nearest key by time can be its neighbour instead.
         let move = (redo ? model.redoName : model.undoName) == "Move keyframes"
@@ -252,9 +258,9 @@ struct KeyframeGraphSheet: View {
                 Spacer(minLength: 0)
                 if speed, let sample = graph.samples.first(where: { $0.time == key.time })
                     ?? sampleAtSource(key, graph: graph, clip: clip) {
-                    Text("\(sample.speed.formatted(.number.precision(.fractionLength(0...3)))) /s")
+                    Text("\(GraphAxes.format(sample.speed)) /s")
                 } else {
-                    Text(key.value.formatted(.number.precision(.fractionLength(0...3))))
+                    Text(GraphAxes.format(key.value))
                 }
             } else {
                 Text("Select a keyframe to edit its curve.")
@@ -267,7 +273,7 @@ struct KeyframeGraphSheet: View {
 
     private func arrow(_ key: KeyframeGraphKey?, forward: Bool, clip: Clip) -> some View {
         Button {
-            guard let key else { return }
+            guard canEdit, let key else { return }
             reveal(key.time, in: clip)
         } label: {
             icon(forward ? "chevron.right" : "chevron.left")
@@ -285,7 +291,7 @@ struct KeyframeGraphSheet: View {
         return Menu {
             ForEach(KeyframeInterpolation.allCases, id: \.self) { style in
                 Button {
-                    guard let key else { return }
+                    guard canEdit, let key else { return }
                     let changed = model.setKeyframeInterpolation(style, property, of: clipID, at: [key.time])
                     feedback = changed ? "" : "Couldn’t change interpolation. Check the track lock."
                 } label: {

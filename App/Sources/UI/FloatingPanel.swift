@@ -106,9 +106,20 @@ private struct FloatingSurface<Content: View, Controls: View>: View {
             }
             .foregroundStyle(front ? sky : Color.secondary)
             .background { WorkspaceStrip() }
-            content
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .safeAreaInset(edge: .bottom, alignment: .trailing, spacing: 0) { resizeHandle }
+            if pane == .sequence || pane == .program {
+                // A UIKit timeline inside a SwiftUI scroll view needs its actual
+                // viewport height. Keep the 44-point resize target off the ruler.
+                if pane == .program && frame.height - 88 < PanelLayout.contentHeight(.program) {
+                    ScrollView { content.frame(height: PanelLayout.contentHeight(.program)) }
+                } else {
+                    content.frame(maxWidth: .infinity, maxHeight: .infinity)
+                }
+                resizeHandle.frame(maxWidth: .infinity, alignment: .trailing)
+            } else {
+                content
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .safeAreaInset(edge: .bottom, alignment: .trailing, spacing: 0) { resizeHandle }
+            }
         }
         .frame(width: frame.width, height: frame.height)
         .background(slate)

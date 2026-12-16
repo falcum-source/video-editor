@@ -277,3 +277,35 @@ doesn't measure recognizer accuracy or solve a physical swap of two assigned
 mics. If one person changes inputs, a genuine repeat may stay blank until
 the editor confirms that person on the new input. The same-voice and
 ambiguous-bleed controls are in `SpeakerCaptureTests` and `SpeakerEvidenceTests`.
+
+### Replies inside a longer utterance
+
+The app checks every earlier word's end before measuring a source word. A
+trimmed-out utterance can still cover several short replies. The regression
+tests in `SpeakerReadWindowTests` compare the planner with all-pairs overlap
+and exercise a saved correction and a sparse selection.
+
+To repeat the timing check input the RTTM turns from the same fixtures in
+file order, restarting the index in each file. Divide each turn into equal
+tokens. For even indices use a nominal 320 ms and for odd indices 160 ms.
+Round the turn duration divided by its nominal duration to the nearest
+integer, at least one. Convert each boundary to Core time, sort the tokens by
+start and plan all indices with a 30 s limit. Count tokens at least 120 ms
+long ending by 30 s. A token overlaps when it intersects any other token for
+positive duration. Repeat with 480 ms on even indices. Compare with
+`d005aafe` using the same inputs.
+
+| Split | Even token | Overlaps accepted before → after | Clean accepted in both |
+|---|---:|---:|---:|
+| Training | 320 ms | 14 → 0 of 408 | 543 of 543 |
+| Training | 480 ms | 65 → 0 of 352 | 449 of 449 |
+| Development + test | 320 ms | 7 → 0 of 278 | 255 of 255 |
+| Development + test | 480 ms | 19 → 0 of 251 | 224 of 224 |
+
+These are synthetic word boundaries on annotated meetings. On the four
+development and test clips, measuring the original 48 kHz samples yielded
+one and four overlapping readings respectively before filtering, zero
+after. With the first measurable clean token per speaker as an anchor,
+neither version assigned a speaker to an overlap in these clips. The check
+demonstrates safer evidence selection. It cannot establish higher recognition
+accuracy or detect simultaneous speech omitted by the transcript.

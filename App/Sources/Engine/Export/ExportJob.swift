@@ -153,7 +153,7 @@ final class ExportJob: ObservableObject, Identifiable {
     @Published private(set) var secondsLeft: Double?
     /// About how large the file will be; known once the job is prepared.
     @Published private(set) var estimatedFileSize: Int64?
-    /// The finished file (in the temporary folder; the next export replaces it).
+    /// The finished file. Keep the job alive when sharing a temporary export.
     @Published private(set) var outputURL: URL?
     @Published private(set) var savedToPhotos = false
     /// Paused while the app isn't in front (the graphics chip can't be used in the background).
@@ -184,6 +184,15 @@ final class ExportJob: ObservableObject, Identifiable {
     private var wasSuspended = false
 
     init(kind: Kind) { self.kind = kind }
+
+    var temporaryExport: TemporaryExport?
+
+    func temporaryURL(for name: String, fileExtension: String) throws -> URL {
+        let output = try TemporaryExport()
+        temporaryExport = output
+        return output.folder.appendingPathComponent(EditorModel.fileName(for: name), isDirectory: false)
+            .appendingPathExtension(fileExtension)
+    }
 
     /// Prepares (opening the media…) then renders. Called once, by whoever made the job.
     func start(_ prepare: @escaping @MainActor () async throws -> Prepared) {
@@ -324,6 +333,7 @@ final class ExportJob: ObservableObject, Identifiable {
     private func end(_ error: Error) {
         endBackgroundProtection()
         renderer = nil
+        temporaryExport = nil
         let cancelled = cancelAsked || error is CancellationError
         if cancelled {
             state = .cancelled

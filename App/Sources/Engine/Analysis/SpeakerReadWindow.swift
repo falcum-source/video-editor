@@ -9,13 +9,22 @@ struct SpeakerReadWindow {
     static func plan(words: [TranscriptWord], indices: [Int], length: Time) -> [Self] {
         let limit = Time(seconds: 12)
         var windows: [Self] = []
+        // Transcript starts and selected indices are sorted, but ends need
+        // not be. A long utterance can cover several shorter replies even
+        // when the edit excludes that utterance or it has low confidence.
+        var cursor = 0
+        var previousEnd = Time.zero
         for i in indices {
+            while cursor < i {
+                previousEnd = max(previousEnd, words[cursor].end)
+                cursor += 1
+            }
             let word = words[i]
             // SpeakerReading.measure requires at least 5,760 samples at 48 kHz.
             guard word.duration >= Time(seconds: 0.12), word.duration <= limit,
                   word.start >= .zero, word.end <= length, word.speakerCleared != true,
                   word.confidence == 0 || word.confidence >= 0.45,
-                  i == 0 || words[i - 1].end <= word.start,
+                  previousEnd <= word.start,
                   i + 1 == words.count || words[i + 1].start >= word.end else { continue }
             if let last = windows.indices.last, word.end - windows[last].range.start <= limit,
                word.start - windows[last].range.end <= Time(seconds: 1) {

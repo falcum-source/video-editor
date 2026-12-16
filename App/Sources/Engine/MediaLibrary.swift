@@ -61,6 +61,10 @@ final class MediaLibrary {
         }
     }
 
+    func photoRevision(_ name: String) -> MediaFileIdentity? {
+        lock.withLock { photoFiles[name] }
+    }
+
     func recordPhotos(_ changes: [(String, MediaFileIdentity?)]) {
         lock.withLock {
             for (name, revision) in changes where photoFiles[name] != revision {
@@ -83,7 +87,7 @@ final class MediaLibrary {
     /// copy took its place, or that was undone).
     func open(_ items: [MediaItem]) async {
         guard !Task.isCancelled else { return }
-        let names = items.filter { $0.kind == .image && $0.animation?.isAnimated != true }.map(\.fileName)
+        let names = Set(items.filter { $0.kind == .image && !$0.fileName.isEmpty }.map(\.fileName))
         if !names.isEmpty {
             let found = await Task.detached(priority: Task.currentPriority) { [folder] in
                 names.map { ($0, MediaFileIdentity.readOnWorker(folder.appendingPathComponent($0))) }
@@ -335,9 +339,7 @@ final class MediaLibrary {
                                  width: w, height: h)
             // An animated GIF, APNG or WebP plays its frames by the clip's clock (AnimatedImages.swift).
             item.animation = animation
-            if animation == nil {
-                recordPhotos([(item.fileName, revision)])
-            }
+            recordPhotos([(item.fileName, revision)])
             return Staged(item: item, playback: nil, revision: revision)
         }
         let asset = AVURLAsset(url: url, options: [AVURLAssetPreferPreciseDurationAndTimingKey: true])

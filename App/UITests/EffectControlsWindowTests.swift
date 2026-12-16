@@ -45,6 +45,20 @@ final class EffectControlsWindowTests: XCTestCase {
         let slider = app.sliders[shutterID]
         XCTAssertTrue(slider.appears(within: 5))
         XCTAssertEqual(slider.value as? String, "180°")
+        let viewport = app.scrollViews["editor.clipInspector"].firstMatch
+        if viewport.frame.width >= 640 {
+            let keys = ["Previous Shutter angle keyframe", "Add Shutter angle keyframe",
+                        "Next Shutter angle keyframe", "Reset Shutter angle"]
+            var end = slider.frame.maxX
+            for label in keys {
+                let button = app.buttons[label].firstMatch
+                XCTAssertTrue(button.appears(within: 4), label)
+                assertMinimumTouchTarget(button, name: label)
+                XCTAssertEqual(button.frame.midY, slider.frame.midY, accuracy: 1, label)
+                XCTAssertGreaterThanOrEqual(button.frame.minX + 0.5, end, label)
+                end = button.frame.maxX
+            }
+        }
         dragInspectorSlider(slider, in: app, from: 0.25, to: 0.6)
         let edited = try XCTUnwrap(slider.value as? String)
         XCTAssertNotEqual(edited, "180°")

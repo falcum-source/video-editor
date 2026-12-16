@@ -64,31 +64,69 @@ struct InspectorTools: View {
     }
 }
 
-/// Let a long parameter and its live value wrap as a pair without
-/// compressing the reset target or splitting a number into two lines.
-struct InspectorParameterHeading<Reset: View>: View {
+/// Move the existing controls instead of building two candidate sliders.
+private struct ParameterLayout: Layout {
+    let largeText: Bool
+
+    private func frames(width: CGFloat, subviews: Subviews) -> [CGRect] {
+        InspectorSizing.parameterFrames(width: width, largeText: largeText) { index, column in
+            subviews[index].sizeThatFits(ProposedViewSize(width: column, height: nil)).height
+        }
+    }
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let requested = proposal.width ?? 280
+        let width = requested.isFinite ? max(44, requested) : 280
+        let rows = frames(width: width, subviews: subviews)
+        return CGSize(width: width, height: rows.map(\.maxY).max() ?? 0)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        let rows = frames(width: bounds.width, subviews: subviews)
+        let inline = InspectorSizing.inlineParameters(width: bounds.width, largeText: largeText)
+        for (index, frame) in rows.enumerated() {
+            // Keep the diamond in place as the Curve menu appears to its right.
+            let pinKeys = inline && index == 2
+            let point = CGPoint(x: bounds.minX + (pinKeys ? frame.minX : frame.midX), y: bounds.minY + frame.midY)
+            subviews[index].place(at: point, anchor: pinKeys ? .leading : .center, proposal: ProposedViewSize(frame.size))
+        }
+    }
+}
+
+struct InspectorParameterRow<Reset: View, Input: View, Keys: View>: View {
     let title: String
     let reading: String?
+    var detail: String? = nil
     @ViewBuilder let reset: () -> Reset
+    @ViewBuilder let input: () -> Input
+    @ViewBuilder let keys: () -> Keys
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
-        HStack(spacing: 0) {
-            ViewThatFits(in: .horizontal) {
-                HStack(spacing: 4) {
-                    Text(title)
-                    Spacer(minLength: 0)
-                    value
+        ParameterLayout(largeText: typeSize.isAccessibilitySize) {
+            VStack(alignment: .leading, spacing: 2) {
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 4) {
+                        Text(title)
+                        Spacer(minLength: 0)
+                        value
+                    }
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(title)
+                        value
+                    }
                 }
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(title)
-                    value
+                if let detail {
+                    Text(detail).font(.caption2).foregroundStyle(Studio.muted)
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.leading, 6)
-            reset()
+            .padding(.horizontal, 6)
+            .font(.caption.monospacedDigit())
+            VStack(spacing: 0) { input() }
+            VStack(spacing: 0) { keys() }
+            reset().buttonStyle(.plain).foregroundStyle(Studio.sky)
         }
-        .font(.caption.monospacedDigit())
     }
 
     @ViewBuilder private var value: some View {
