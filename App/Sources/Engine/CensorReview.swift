@@ -11,6 +11,11 @@ struct CensorReview: Sendable {
         let end: Time
     }
 
+    private struct Segment: Hashable {
+        let range: TimeRange
+        let text: String
+    }
+
     var hits: [TimelineWord] = []
     var previous: [PreviousCensor] = []
     var labels: [String: String] = [:]
@@ -58,7 +63,14 @@ struct CensorReview: Sendable {
             let streams = project.censorStreams(clip, sourceStreams: sourceStreams)
             guard !streams.isEmpty else { continue }
             let source = clip.sourceRange
-            let matches = Dictionary(uniqueKeysWithValues: (byClip[clip.id] ?? []).map { ($0.index, $0.id) })
+            let clipHits = byClip[clip.id] ?? []
+            let matches = Dictionary(uniqueKeysWithValues: clipHits.map { ($0.index, $0.id) })
+            // One returned hit may represent identical recognizer entries. Use the
+            // untrimmed recording range so a cut can't merge distinct segments.
+            let covered = Set(clipHits.compactMap { hit -> Segment? in
+                guard file.words.indices.contains(hit.index) else { return nil }
+                return Segment(range: file.words[hit.index].range, text: hit.text)
+            })
             for (index, word) in file.words.enumerated() {
                 if word.start >= source.end { break }
                 guard word.end > source.start, word.duration > .zero else { continue }
@@ -74,7 +86,8 @@ struct CensorReview: Sendable {
                     labels[id] = "\(track.name) · \(part)"
                     continue
                 }
-                guard audible.contains(trackID), (clipped && rules.isProfane(word.text)) || missedPhrase(word.text),
+                guard audible.contains(trackID), !covered.contains(Segment(range: word.range, text: word.text)),
+                      (clipped && rules.isProfane(word.text)) || missedPhrase(word.text),
                       streams.contains(where: { stream in
                           !(clip.censors ?? []).contains {
                               $0.stream == stream && $0.source.start <= from && $0.source.end >= to

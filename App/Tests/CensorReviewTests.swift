@@ -116,7 +116,7 @@ final class CensorReviewTests: XCTestCase {
             var result = CensorReview(hits: hits)
             result.checkCoverage(in: p, files: files,
                                  rules: CaptionCleanup(profanity: .off, extraProfanity: extra, allowedWords: allowed),
-                             sourceStreams: [:])
+                                 sourceStreams: [:])
             return result
         }
         let uncovered = review("my SÉCRET! secret")
@@ -139,6 +139,31 @@ final class CensorReviewTests: XCTestCase {
         XCTAssertTrue(found.actions([:]).isEmpty)
         XCTAssertTrue(found.gaps.isEmpty)
         XCTAssertTrue(found.labels.isEmpty)
+    }
+
+    func testOneReviewCoversOnlyIdenticalSourceSegmentsInThatClip() throws {
+        var p = Project(name: "Repeated source")
+        let mic = MediaItem(name: "Mic", kind: .audio, fileName: "mic.wav", duration: Time(seconds: 4), hasAudio: true)
+        p.media = [mic]
+        let first = try p.insert(media: mic.id, inTrack: p.audioTracks[0].id, at: .zero)
+        let repeatClip = try p.insert(media: mic.id, inTrack: p.audioTracks[0].id, at: Time(seconds: 4))
+        try p.setReversed(repeatClip.id, true)
+        let word = TranscriptWord(text: "my secret!", start: Time(seconds: 1), duration: Time(seconds: 0.4))
+        var files = [mic.id: Transcript(mediaID: mic.id, locale: "en", words: [word, word])]
+        // Stand in for an engine that returns one actionable row per exact duplicate.
+        let hit = try XCTUnwrap(p.timelineWords(files).first { $0.clipID == first.id && $0.index == 0 })
+        var result = CensorReview(hits: [hit])
+        result.checkCoverage(in: p, files: files, rules: rules, sourceStreams: [:])
+        XCTAssertEqual(result.gaps.map(\.clipID), [repeatClip.id])
+        XCTAssertEqual(result.gaps.first?.start, Time(seconds: 6.6))
+        XCTAssertTrue(result.actions([:]).isEmpty)
+        files[mic.id]?.words[1].text = "also secret!"
+        result.checkCoverage(in: p, files: files, rules: rules, sourceStreams: [:])
+        XCTAssertEqual(result.gaps.map(\.clipID), [first.id, repeatClip.id])
+        files[mic.id]?.words[1].text = word.text
+        files[mic.id]?.words[1].duration = Time(seconds: 0.5)
+        result.checkCoverage(in: p, files: files, rules: rules, sourceStreams: [:])
+        XCTAssertEqual(result.scoped(to: first.id).gaps.first?.end, Time(seconds: 1.5))
     }
 
     func testCorrectedPhrasesRefreshCoverageWithoutChangingExistingAudio() throws {
