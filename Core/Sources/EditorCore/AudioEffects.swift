@@ -161,7 +161,11 @@ extension Project {
     /// Whether a clip has sound that audio effects can work on: a sound file, or a video file with sound (on
     /// either kind of track). Pictures, titles and silent videos have none.
     public func hasSound(_ clip: Clip) -> Bool {
-        guard let item = mediaItem(clip.mediaID), !clip.freeze else { return false }   // a still is silent
+        Self.hasSound(clip, media: mediaItem(clip.mediaID))
+    }
+
+    static func hasSound(_ clip: Clip, media item: MediaItem?) -> Bool {
+        guard let item, !clip.freeze else { return false }   // a still is silent
         return item.kind == .audio || ((item.kind == .video || item.kind == .sequence) && item.hasAudio)
     }
 

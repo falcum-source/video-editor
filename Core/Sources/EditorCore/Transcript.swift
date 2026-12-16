@@ -184,11 +184,11 @@ extension Project {
     /// that aren't muted (a picture unlinked from its sound clip is muted, so its words aren't there twice); with
     /// `audibleOnly`, not on muted tracks either.
     public func transcribedClips(audibleOnly: Bool = false) -> [(clip: Clip, trackID: UUID)] {
+        let sources = SpeechSources(self)
         var out: [(clip: Clip, trackID: UUID)] = []
         for track in tracks where !(audibleOnly && track.muted) {
             for clip in track.clips where clip.isEnabled && !clip.muted {
-                guard hasSound(clip) else { continue }
-                if track.kind == .video, !playsOwnSound(clip) { continue }
+                guard sources.plays(clip, on: track.kind) else { continue }
                 out.append((clip, track.id))
             }
         }
@@ -203,7 +203,7 @@ extension Project {
             guard let transcript = transcripts[clip.mediaID] else { continue }
             out += clip.timelineWords(transcript, trackID: trackID)
         }
-        let order = Dictionary(uniqueKeysWithValues: tracks.enumerated().map { ($1.id, $0) })
+        let order = Dictionary(tracks.enumerated().map { ($1.id, $0) }, uniquingKeysWith: { first, _ in first })
         out.sort { a, b in
             if a.start != b.start { return a.start < b.start }
             if a.trackID != b.trackID { return (order[a.trackID] ?? 0) < (order[b.trackID] ?? 0) }
@@ -215,7 +215,8 @@ extension Project {
     /// The media files on the timeline with speech that have no transcript yet (by media id, in timeline order).
     public func untranscribedMedia(_ transcripts: [UUID: Transcript]) -> [UUID] {
         var out: [UUID] = []
-        for (clip, _) in transcribedClips() where transcripts[clip.mediaID] == nil && !out.contains(clip.mediaID) {
+        var seen = Set<UUID>()
+        for (clip, _) in transcribedClips() where transcripts[clip.mediaID] == nil && seen.insert(clip.mediaID).inserted {
             out.append(clip.mediaID)
         }
         return out
