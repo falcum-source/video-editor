@@ -377,6 +377,7 @@ private struct TemplateMonitor: View {
     @State private var speed = 1.0
 
     var body: some View {
+        let timing = TemplatePlayback.Timing(duration: duration, speed: speed)
         VStack(spacing: 0) {
             TemplateSample(model: model, template: template, options: options, duration: duration, cropped: false,
                            progress: playback.progress, backdrop: backdrop)
@@ -402,10 +403,16 @@ private struct TemplateMonitor: View {
                     .accessibilityLabel("Template preview position")
                     .accessibilityValue(timecode)
                     .accessibilityIdentifier("template.position")
-                Text(timecode).font(.caption.monospacedDigit()).foregroundStyle(Studio.sky)
-                    .minimumScaleFactor(0.65).lineLimit(1)
-                    .frame(maxWidth: 96)
-                    .accessibilityHidden(true)
+                VStack(spacing: 1) {
+                    Text(timecode).font(.caption.monospacedDigit()).foregroundStyle(Studio.sky)
+                        .accessibilityHidden(true)
+                    if let effective = timing.adjustedSpeed {
+                        Text("Preview \(effective, specifier: "%.2f")×")
+                            .font(.caption2.monospacedDigit()).foregroundStyle(.secondary)
+                    }
+                }
+                .minimumScaleFactor(0.65).lineLimit(1)
+                .frame(maxWidth: 96)
                 previewMenu
             }
             .background(WorkspaceStrip.surface)
@@ -415,15 +422,15 @@ private struct TemplateMonitor: View {
             if phase != .active, playback.playing { playback.toggle() }
         }
         .onDisappear { if playback.playing { playback.toggle() } }
-        .task(id: playback.playing ? speed : 0) {
+        .task(id: playback.playing ? timing.seconds : 0) {
             guard playback.playing else { return }
             let start = playback.progress
             let began = ProcessInfo.processInfo.systemUptime
             while playback.playing && !Task.isCancelled {
-                do { try await Task.sleep(nanoseconds: 66_666_667) } catch { return }
+                do { try await Task.sleep(nanoseconds: TemplatePlayback.Timing.tickNanoseconds) } catch { return }
                 guard !Task.isCancelled, scenePhase == .active else { return }
                 playback.advance(from: start, elapsed: ProcessInfo.processInfo.systemUptime - began,
-                                 length: duration.seconds / speed, loop: loop)
+                                 length: timing.seconds, loop: loop)
             }
         }
     }
