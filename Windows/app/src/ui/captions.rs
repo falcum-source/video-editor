@@ -211,7 +211,7 @@ impl CaptionsPanel {
     /// The look before changes: a saved one when one is chosen, else the ready-made one.
     fn base_style(&self) -> CaptionStyle {
         self.user_choice.and_then(|i| self.user.get(i)).map(|u| u.style.clone())
-            .unwrap_or_else(|| captions::preset(self.preset).map(|p| p.style).unwrap_or_default())
+            .unwrap_or_else(|| super::game_captions::find(self.preset).map(|p| p.style).unwrap_or_default())
     }
 
     /// Starts hearing the whole timeline in the background ("Auto captions" in the menus can call this too).
@@ -281,7 +281,7 @@ impl CaptionsPanel {
             let style = self.job_style.take().unwrap_or_default();
             match end {
                 Finished::Done(lines) => {
-                    if let Some(track) = editor.apply_change("Add captions", |p| captions::add_captions(p, &lines, &style).map_err(|e| e.to_string())) {
+                    if let Some(track) = editor.apply_change("Add captions", |p| { let t = captions::add_captions(p, &lines, &style).map_err(|e| e.to_string())?; super::game_captions::finish(p, t, &style); Ok(t) }) {
                         self.track = Some(track);
                         editor.show_message(format!("{} captions added on a new Captions track.", lines.len()));
                     }
@@ -360,7 +360,7 @@ pub fn ui(ui: &mut egui::Ui, editor: &mut Editor, state: &mut CaptionsPanel) {
         if r.clicked() {
             if let Some(track) = track {
                 let style = state.style();
-                editor.apply_change("Caption style", |p| captions::restyle_captions(p, track, &style).map_err(|e| e.to_string()));
+                editor.apply_change("Caption style", |p| { captions::restyle_captions(p, track, &style).map_err(|e| e.to_string())?; super::game_captions::finish(p, track, &style); Ok(()) });
             }
         }
         let r = widgets::plain_button(ui, "Cut again", "Cut the track's captions again with these rules", track.is_some())
@@ -368,7 +368,7 @@ pub fn ui(ui: &mut egui::Ui, editor: &mut Editor, state: &mut CaptionsPanel) {
         if r.clicked() {
             if let Some(track) = track {
                 let style = state.style();
-                editor.apply_change("Cut captions again", |p| captions::resegment_captions(p, track, &style, true).map_err(|e| e.to_string()));
+                editor.apply_change("Cut captions again", |p| { captions::resegment_captions(p, track, &style, true).map_err(|e| e.to_string())?; super::game_captions::finish(p, track, &style); Ok(()) });
             }
         }
     });
@@ -552,7 +552,7 @@ fn preset_grid(ui: &mut egui::Ui, chosen: &mut &'static str, lit: bool) -> bool 
     const MIN_TILE: f32 = 104.0;
     const FIRST_ROWS: usize = 2;
     let mut clicked = false;
-    let presets = captions::presets();
+    let presets = super::game_captions::presets();
     let gap = 6.0;
     let room = ui.available_width();
     let columns = (((room + gap) / (MIN_TILE + gap)).floor() as usize).clamp(2, 6);
@@ -1057,7 +1057,8 @@ fn speakers_ui(ui: &mut egui::Ui, editor: &mut Editor, state: &mut CaptionsPanel
         for speaker in 0..speakers.min(8) as i64 {
             let now = style.speaker_styles.iter().find(|s| s.speaker == speaker);
             let mut colour = now.and_then(|s| colour_of(s.color.as_ref()))
-                .or_else(|| colour_of(Some(&palette[speaker as usize % palette.len()]))).unwrap_or(Color32::WHITE);
+                .or_else(|| if super::game_captions::colours_outline(&style) { colour_of(Some(&super::game_captions::speaker_colour(speaker))) }
+                    else { colour_of(Some(&palette[speaker as usize % palette.len()])) }).unwrap_or(Color32::WHITE);
             let mut height = now.and_then(|s| s.vertical_position).unwrap_or(style.vertical_position) * 100.0;
             let edit = |custom: &mut Custom| -> usize {
                 match custom.speakers.iter().position(|e| e.speaker == speaker) {
