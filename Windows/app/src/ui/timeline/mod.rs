@@ -135,6 +135,8 @@ pub struct Timeline {
     trim_base: Time,
     /// Trim mode (T): a click on an edge picks the edit to nudge with the keys (see `trim_edit`).
     pub trim_mode: bool,
+    /// Snap to the beats of music too (Sequence → Snap to beats).
+    pub snap_beats: bool,
     /// The edit picked in trim mode.
     pub trim_edit: Option<TrimEdit>,
     menu: Option<MenuFor>,
@@ -176,7 +178,7 @@ pub struct Timeline {
 impl Default for Timeline {
     fn default() -> Self {
         Timeline {
-            view: View::default(), scroll_y: 0.0, drag: None, tool: Tool::Select, heights: HashMap::new(), snap_line: None, readout: None, trim_base: Time::ZERO, trim_mode: false, trim_edit: None,
+            view: View::default(), scroll_y: 0.0, drag: None, tool: Tool::Select, heights: HashMap::new(), snap_line: None, readout: None, trim_base: Time::ZERO, trim_mode: false, snap_beats: false, trim_edit: None,
             menu: None, marker_name: String::new(), thumbs: Default::default(), files: Default::default(),
             last_view: (0.0, 0.0, 0.0), last_playhead: Time::ZERO, fitted: false, tab_views: HashMap::new(), fit_zoom: 60.0, markers: Default::default(), last_areas: None,
             last_rows: vec![], asks: vec![], targets: Default::default(), header_state: Default::default(), wants_controls: false, key_lines: false, cut_preview: vec![], key_property: ClipProperty::Opacity,
@@ -514,10 +516,10 @@ impl Timeline {
                 let track = project.tracks[t].clone();
                 // Snapping off (Preferences, or Sequence → Snap): nothing to snap to.
                 let snap = crate::prefs::get().snap;
-                let points = if snap { project.snap_points(Some(id), &extra) } else { vec![] };
+                let points = if snap { project.snap_points_with_beats(Some(id), &extra, self.snap_beats) } else { vec![] };
                 // The cut before this clip, for the Roll tool: rolled from the clip that ends where this one starts.
                 let before = track.clips.iter().find(|c| c.end() == clip.start)
-                    .map(|c| (c.id, if snap { project.snap_points(Some(c.id), &extra) } else { vec![] }));
+                    .map(|c| (c.id, if snap { project.snap_points_with_beats(Some(c.id), &extra, self.snap_beats) } else { vec![] }));
                 // Ctrl or Shift on a clip only changes the selection (the click does it); nothing is dragged.
                 if keys.extends() && self.tool == Tool::Select { return Drag::Nothing; }
                 multi_select::keep_or_select(editor, id);

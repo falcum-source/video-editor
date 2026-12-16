@@ -858,6 +858,7 @@ impl EditorScreen {
             NextMarker | PreviousMarker => !p.markers.is_empty(),
             MarkIn | MarkOut | ClearInOut | PlayPause | FrameBack | FrameForward | GoToStart | GoToEnd if self.source_has_keys() => true,
             ClearInOut => p.in_point.is_some() || p.out_point.is_some(),
+            ClearBeats => clip.and_then(|c| p.media_item(c.media_id)).is_some_and(|m| m.beat_grid().is_some()),
             GoToIn | ClearIn => p.in_point.is_some(),
             GoToOut | ClearOut => p.out_point.is_some(),
             RemoveMarker => p.markers.iter().any(|m| (m.time - self.editor.playhead()).0.abs() < p.frame().0),
@@ -893,6 +894,7 @@ impl EditorScreen {
         s.checked.insert(Action::TogglePlaybackStats, self.layout.playback_stats);
         s.checked.insert(Action::ToggleMulticamView, self.multicam_view);
         s.checked.insert(Action::ToggleSnap, crate::prefs::get().snap);
+        s.checked.insert(Action::SnapToBeats, self.timeline.snap_beats);
         s.checked.insert(Action::MaximizePanel, self.maximized.is_some());
         s.workspaces = self.workspaces.names();
         s.workspace = self.workspaces.current;
@@ -1081,6 +1083,11 @@ impl EditorScreen {
             CreateMulticam => self.multicam_dialog.open(&[]),
             ToggleMulticamView => self.multicam_view = !self.multicam_view,
             Preferences => self.preferences.open(),
+            SnapToBeats => self.timeline.snap_beats = !self.timeline.snap_beats,
+            ClearBeats => {
+                let media = e.selected_clip().map(|c| c.media_id);
+                if let Some(media) = media { e.edit("Clear beats", |p: &mut Project| p.set_beat_grid(None, media)); }
+            }
             ToggleSnap => {
                 let mut p = crate::prefs::get();
                 p.snap = !p.snap;
