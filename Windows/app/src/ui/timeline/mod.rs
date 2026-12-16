@@ -402,11 +402,12 @@ impl Timeline {
         if self.profile.as_mut().is_some_and(|p| p.note(drawing.elapsed())) { std::process::exit(0); }
     }
 
-    /// The wheel scrolls the tracks, Shift+wheel (or a sideways swipe) scrolls through time, Ctrl+wheel zooms
-    /// around the mouse.
+    /// The wheel scrolls the tracks, Shift+wheel (or a sideways swipe) scrolls through time, Ctrl+wheel or
+    /// Alt+wheel (as in Premiere) zooms around the mouse.
     fn wheel(&mut self, ui: &egui::Ui, response: &egui::Response, max_scroll: f32) {
         if !response.contains_pointer() { return; }
-        let (delta, zoom, shift, pointer) = ui.input(|i| (i.smooth_scroll_delta, i.zoom_delta(), i.modifiers.shift, i.pointer.hover_pos()));
+        let (delta, zoom, shift, alt, pointer) = ui.input(|i| (i.smooth_scroll_delta, i.zoom_delta(), i.modifiers.shift, i.modifiers.alt, i.pointer.hover_pos()));
+        let zoom = if alt && zoom == 1.0 { alt_wheel_zoom(delta) } else { zoom };
         if zoom != 1.0 {
             let x = pointer.map_or(self.view.x0, |p| p.x.max(self.view.x0));
             self.view.zoom_around(zoom as f64, x);
@@ -1394,6 +1395,24 @@ fn badge(ui: &mut egui::Ui, name: &str, colour: egui::Color32) -> egui::Response
     ui.painter().galley(rect.center() - galley.size() / 2.0, galley, egui::Color32::WHITE);
     r.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, name));
     r
+}
+
+/// Alt+wheel's zoom: up zooms in, down out; Windows may turn Alt+wheel into a sideways scroll, so either way counts.
+/// One notch (about 50 points) is a step of about 20 %.
+fn alt_wheel_zoom(delta: egui::Vec2) -> f32 {
+    let amount = if delta.y != 0.0 { delta.y } else { delta.x };
+    (amount / 250.0).exp()
+}
+
+#[cfg(test)]
+mod alt_wheel_tests {
+    #[test]
+    fn alt_wheel_up_zooms_in_and_down_zooms_out() {
+        assert!(super::alt_wheel_zoom(egui::vec2(0.0, 50.0)) > 1.1);
+        assert!(super::alt_wheel_zoom(egui::vec2(0.0, -50.0)) < 0.9);
+        assert!(super::alt_wheel_zoom(egui::vec2(50.0, 0.0)) > 1.1);
+        assert_eq!(super::alt_wheel_zoom(egui::Vec2::ZERO), 1.0);
+    }
 }
 
 #[cfg(test)]
