@@ -23,12 +23,12 @@ final class AudioStreamEngineTests: XCTestCase {
 
     /// A two-second QuickTime movie with a picture and two sound tracks: a 440 Hz "Game" track and a 1 kHz "Mic"
     /// track, written with AVAssetWriter (each track copied as it is from files of its own).
-    private func gameRecording() async throws -> URL {
+    private func gameRecording(micSeconds: Double = 2) async throws -> URL {
         let video = root.appendingPathComponent("picture.mov")
         let game = root.appendingPathComponent("game.m4a"), mic = root.appendingPathComponent("mic.m4a")
         try await SampleMedia.makeVideo(at: video, width: 160, height: 90, seconds: 2, color: SampleMedia.demoRed)
         try SampleMedia.makeTone(at: game, seconds: 2, frequency: 440)
-        try SampleMedia.makeTone(at: mic, seconds: 2, frequency: 1000)
+        try SampleMedia.makeTone(at: mic, seconds: micSeconds, frequency: 1000)
         let out = root.appendingPathComponent("match.mov")
         try? FileManager.default.removeItem(at: out)
         let writer = try AVAssetWriter(outputURL: out, fileType: .mov)
@@ -360,6 +360,31 @@ final class AudioStreamEngineTests: XCTestCase {
         let samples = outline.peaks(in: TimeRange(start: .zero, duration: Time(seconds: 1)), count: 10)
         XCTAssertEqual(samples.high[1], 0)
         XCTAssertGreaterThan(samples.high[8], 0.85)
+    }
+
+    @MainActor
+    func testOptimisedCopyKeepsMicAfterTheLastPictureWithoutAddingFrames() async throws {
+        let source = try await gameRecording(micSeconds: 4)
+        let library = MediaLibrary(folder: root.appendingPathComponent("Media", isDirectory: true))
+        let item = try await library.importFile(at: source)
+        let original = try XCTUnwrap(library.entry(item.id))
+        let before = await MediaOptimizer.audioRanges(original.streams)
+        let ranges = try XCTUnwrap(before)
+        XCTAssertGreaterThan(try XCTUnwrap(ranges.last).end, Time(seconds: 3.9))
+        let manager = MediaManager(library: library, projectFolder: root)
+        let result = await manager.makeOptimized(item)
+        let made = try XCTUnwrap(result)
+        var optimized = item
+        optimized.fileName = made.fileName
+        optimized.audioStreams = made.streams
+        let copy = await library.prepare(optimized)
+        let after = await MediaOptimizer.audioRanges(copy.streams)
+        XCTAssertTrue(MediaOptimizer.matchesTiming(ranges, output: try XCTUnwrap(after)))
+        let video = try XCTUnwrap(copy.video)
+        let times = try XCTUnwrap(MediaOptimizer.frameTimes(asset: copy.asset, track: video, limit: nil))
+        let last = try XCTUnwrap(times.last)
+        XCTAssertGreaterThan(last, Time(seconds: 1.9))
+        XCTAssertLessThan(last, Time(seconds: 2.1))
     }
 
     @MainActor

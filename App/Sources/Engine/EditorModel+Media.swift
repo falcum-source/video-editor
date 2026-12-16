@@ -104,7 +104,7 @@ extension EditorModel {
         guard let made = await mediaManager.makeOptimized(item) else {
             if project.mediaItem(mediaID) != nil {
                 message = mediaManager.optimizationTrackMismatch(mediaID)
-                    ? "Couldn’t verify the audio track order for \(item.name). The original recording is unchanged."
+                    ? "Couldn’t verify the audio track order or timing for \(item.name). The original recording is unchanged."
                     : "Couldn't optimise \(item.name)."
             }
             return false

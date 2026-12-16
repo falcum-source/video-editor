@@ -479,6 +479,8 @@ final class MediaManager: ObservableObject {
         } else { return nil }
         guard let (transform, range, videoFormats) = try? await video.load(.preferredTransform, .timeRange, .formatDescriptions)
         else { return nil }
+        guard let sourceRanges = await MediaOptimizer.audioRanges(entry.streams) else { return nil }
+        let audioEnd = sourceRanges.map(\.end).max() ?? .zero
         // Every sound track is copied over (a game recording's microphone and voice chat included).
         var audio: [(track: AVAssetTrack, format: CMFormatDescription?)] = []
         for track in entry.streams { audio.append((track, (try? await track.load(.formatDescriptions))?.first)) }
@@ -491,7 +493,8 @@ final class MediaManager: ObservableObject {
                 do {
                     try MediaOptimizer.makeConstantRate(asset: entry.asset, video: video, videoFormat: videoFormats.first,
                                                         audio: audio, trackNames: MediaOptimizer.trackNames(saved), traits: traits,
-                                                        transform: transform, range: range, rate: rate, to: url,
+                                                        transform: transform, range: range, audioEnd: audioEnd,
+                                                        rate: rate, to: url,
                                                         flag: flag) { p in
                         DispatchQueue.main.async { [weak self] in
                             guard let self, self.optimizing[id] != nil else { return }
@@ -514,8 +517,10 @@ final class MediaManager: ObservableObject {
         let copy = AVURLAsset(url: url)
         let tracks = try? await copy.loadTracks(withMediaType: .audio)
         let output = await MediaLibrary.audioStreams(of: tracks ?? [])
+        let outputRanges = await MediaOptimizer.audioRanges(tracks ?? [])
         withExtendedLifetime(copy) {}
-        guard tracks != nil, let current = library.entry(item.id), current.asset === entry.asset,
+        guard tracks != nil, let outputRanges, MediaOptimizer.matchesTiming(sourceRanges, output: outputRanges),
+              let current = library.entry(item.id), current.asset === entry.asset,
               current.streams.map({ Int($0.trackID) }) == ids,
               let streams = MediaOptimizer.verifiedStreams(saved, output: output) else {
             trackMismatches.insert(id)

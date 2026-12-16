@@ -3,6 +3,20 @@ import XCTest
 @testable import Editor
 
 final class OptimizedStreamTests: XCTestCase {
+    func testEachStreamKeepsItsStartAndTailWithinAudioPadding() {
+        let game = TimeRange(start: .zero, duration: Time(seconds: 2))
+        let mic = TimeRange(start: Time(seconds: 0.25), end: Time(seconds: 4))
+        let source = [game, mic]
+        XCTAssertTrue(MediaOptimizer.matchesTiming([], output: []))
+        XCTAssertTrue(MediaOptimizer.matchesTiming(source, output: [
+            game, TimeRange(start: Time(seconds: 0.23), end: Time(seconds: 4.02))
+        ]))
+        XCTAssertFalse(MediaOptimizer.matchesTiming(source, output: [game]))
+        XCTAssertFalse(MediaOptimizer.matchesTiming(source, output: [game, TimeRange(start: mic.start, end: game.end)]))
+        XCTAssertFalse(MediaOptimizer.matchesTiming(source, output: [game, TimeRange(start: .zero, duration: mic.duration)]))
+        XCTAssertFalse(MediaOptimizer.matchesTiming(source, output: [game, TimeRange(start: .zero, end: mic.end)]))
+    }
+
     func testRemuxRebindsOnlyTheIDsOfVerifiedStreams() throws {
         let saved = [
             MediaAudioStream(index: 0, trackID: 16, channels: 2, name: "Game"),

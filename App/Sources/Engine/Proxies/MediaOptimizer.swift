@@ -37,6 +37,27 @@ enum MediaOptimizer {
         return times.sorted()
     }
 
+    static func audioRanges(_ tracks: [AVAssetTrack]) async -> [TimeRange]? {
+        var ranges: [TimeRange] = []
+        for track in tracks {
+            guard let range = try? await track.load(.timeRange), range.isValid,
+                  range.start.isNumeric, range.end.isNumeric, range.duration > .zero else { return nil }
+            ranges.append(TimeRange(start: Time(range.start), end: Time(range.end)))
+        }
+        return ranges
+    }
+
+    /// Allow up to two AAC packets at 44.1/48 kHz for priming and padding.
+    /// The total movie length alone cannot show a shortened or shifted mic.
+    static func matchesTiming(_ source: [TimeRange], output: [TimeRange]) -> Bool {
+        let padding = Time(seconds: 0.05)
+        func close(_ a: Time, _ b: Time) -> Bool { a >= b - padding && a <= b + padding }
+        return source.count == output.count && zip(source, output).allSatisfy { before, after in
+            !before.isEmpty && !after.isEmpty && close(before.start, after.start)
+                && close(before.end, after.end) && close(before.duration, after.duration)
+        }
+    }
+
     /// Track IDs are local to each QuickTime file. Only rebind IDs after
     /// checking the saved order against the source and the written order
     /// against the labels attached to the corresponding passthrough inputs.
@@ -73,7 +94,8 @@ enum MediaOptimizer {
     static func makeConstantRate(asset: AVAsset, video: AVAssetTrack, videoFormat: CMFormatDescription?,
                                  audio: [(track: AVAssetTrack, format: CMFormatDescription?)], trackNames: [String],
                                  traits: VideoTraits,
-                                 transform: CGAffineTransform, range: CMTimeRange, rate: FrameRate, to url: URL,
+                                 transform: CGAffineTransform, range: CMTimeRange, audioEnd: Time,
+                                 rate: FrameRate, to url: URL,
                                  flag: JobFlag, progress: @escaping (Double) -> Void) throws {
         guard range.isValid, range.duration.isNumeric, range.duration > .zero else { throw ProxyFailure.cantRead }
         guard let sourceTimes = frameTimes(asset: asset, track: video, limit: nil, flag: flag), !sourceTimes.isEmpty
@@ -205,7 +227,9 @@ enum MediaOptimizer {
             try? FileManager.default.removeItem(at: url)
             throw failed
         }
-        writer.endSession(atSourceTime: range.end)
+        // Keep a microphone that outlasts the picture. Only the writer session
+        // extends into the tail, never the constant-rate frame map above.
+        writer.endSession(atSourceTime: max(range.end, audioEnd.cm))
         let finished = DispatchSemaphore(value: 0)
         writer.finishWriting { finished.signal() }
         finished.wait()
