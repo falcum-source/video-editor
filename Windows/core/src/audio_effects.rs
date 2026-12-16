@@ -85,6 +85,8 @@ pub const AUDIO_EFFECTS: &[AudioEffectKind] = &[
         ap("space", "Space", 0.0, 2.0, 1.0, ""), ap("character", "Character", 0.0, 2.0, 1.0, "")] },
     AudioEffectKind { raw: "enhanceVoice", title: "Enhance voice", params: &[
         ap("strength", "Strength", 0.0, 1.0, VOICE_STRENGTH, "")] },
+    // Mid/side: the side (left minus right) times `width`; 0 mono, 1 as it is, 2 twice as wide.
+    AudioEffectKind { raw: "stereoWidth", title: "Stereo width", params: &[ap("width", "Width", 0.0, 2.0, 1.0, "")] },
 ];
 
 /// The sound moods, by the names they are saved under (SoundMoods.swift's `SoundMood`, in its order).

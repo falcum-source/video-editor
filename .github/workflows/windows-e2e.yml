@@ -114,6 +114,41 @@ jobs:
           }
           "### Start-up time and memory`n`n| Start | Run | Seconds | Peak working set MB | Peak private MB |`n|---|---|---|---|---|`n" + ($rows -join "`n") | Out-File -Append -Encoding utf8 $env:GITHUB_STEP_SUMMARY
           if ($bad) { exit 1 }
+      # The window's own start-up steps (DESTINOVA_PROFILE_START=1, printed by src/startup.rs): the time from launch to the
+      # first picture of the start page, and of a 500-clip project, each the best of three. Reported in the summary;
+      # the target is under 1 s to the start page, and over 3 s fails (a software-drawn window on a shared machine).
+      - name: Start-page start-up time
+        if: always()
+        working-directory: Windows
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $exe = (Resolve-Path 'target/release/DestinovaStudio.exe').Path
+          $dir = (New-Item -ItemType Directory -Force -Path startup).FullName
+          $rows = @(); $bad = $false
+          foreach ($run in @(@{ Name = 'start page'; Args = @(); Limit = 3000 }, @{ Name = 'project of 500 clips'; Args = @('--demo-large'); Limit = 6000 })) {
+            $best = $null; $steps = ''
+            foreach ($try in 1..3) {
+              $env:DESTINOVA_PROFILE_START = '1'
+              $err = Join-Path $dir 'start.err'; Remove-Item $err -ErrorAction SilentlyContinue
+              $p = Start-Process -FilePath $exe -ArgumentList $run.Args -PassThru -NoNewWindow -WorkingDirectory $dir `
+                -RedirectStandardOutput (Join-Path $dir 'start.out') -RedirectStandardError $err
+              $null = $p.Handle
+              if (-not $p.WaitForExit(60000)) { Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue; Write-Host "::error::$($run.Name) didn't start in 60 s."; $bad = $true; continue }
+              $text = if (Test-Path $err) { Get-Content $err -Raw } else { '' }
+              if ($text -match 'start: frame 1 drawn at (\d+) ms') {
+                $ms = [int]$Matches[1]
+                if ($null -eq $best -or $ms -lt $best) { $best = $ms; $steps = (($text -split "`n") | Where-Object { $_ -like 'start:*' }) -join '; ' }
+              }
+            }
+            Remove-Item Env:DESTINOVA_PROFILE_START -ErrorAction SilentlyContinue
+            if ($null -eq $best) { Write-Host "::error::No start-up times for $($run.Name)."; $bad = $true; continue }
+            Write-Host "$($run.Name): first picture at $best ms"; Write-Host $steps
+            if ($best -gt $run.Limit) { Write-Host "::error::$($run.Name) took $best ms to its first picture (limit $($run.Limit))."; $bad = $true }
+            $rows += "| $($run.Name) | $best |"
+          }
+          "### Window start-up`n`n| Start | First picture (ms, best of 3) |`n|---|---|`n" + ($rows -join "`n") | Out-File -Append -Encoding utf8 $env:GITHUB_STEP_SUMMARY
+          if ($bad) { exit 1 }
       # The installer (Windows/installer/DestinovaStudio.iss, built here from the same exe as the Windows workflow
       # does): installed silently for the current user, the installed exe started (it takes a picture of itself and
       # quits), then uninstalled. Runs even when the self-test failed, so both results show.

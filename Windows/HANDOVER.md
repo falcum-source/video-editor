@@ -37,10 +37,10 @@ The lead assigns items here (claims made on a branch aren't seen by the others u
 piece done, merge origin/main into your branch so it merges cleanly; the lead only merges clean branches.
 Done: 1 detection screens; 2, 9, 17 (win-screens); 3, 5, 12, 13, 16 (win-analysis-ui); 6 (win-core-analysis); 7, 20
 (win-docking); 14, 15 (win-parity); 18 (win-gpu-render); 22 (win-design); 24 (win-e2e).
-- win-parity: stereo width effect in both cores (with the comparison) for Essential Sound; then a Remix-free 'fit music to length' only if MusicRemix isn't ported yet.
-- win-screens: startup time (cold start to start page under 1 s on CI; open a 100-clip project), self-test numbers.
+- win-parity: Premiere's Morph Cut-like 'smooth jump cut' is out of scope; instead: Paste attributes (Ctrl+Alt+V, pick which: motion, opacity, effects, colour, speed, audio) and Remove attributes.
+- win-screens: keyboard and screen-reader pass: Tab/Shift+Tab through every panel and dialog, visible focus ring, AccessKit labels on every control, Esc closes every dialog, Enter confirms; a self-test that every dialog has a labelled default button.
 - win-analysis-ui: 16 done; a titler with motion presets, then background rendering of in-to-out while idle.
-- win-docking: markers panel and timeline marker polish (ranges, colours, notes, list with search, Shift+M next marker), and ripple delete of a range between In and Out across targeted tracks.
+- win-docking: Timeline panel polish: track header height drag, audio track meters in headers, show/hide video/audio track groups, solo/mute/lock/sync-lock icons consistent, clip name/label colour display options.
 - win-core-analysis: Swift Core ports: caption tracks/rules, keyframe graph (with win-curves), MusicRemix; then connect Remove background to Windows/cutout (SAM 2.1 + BEN2).
 - win-design: a consistency pass over every window (no new features).
 - win-gpu-decode: hardware (D3D11) decode for preview with no CPU copy where possible, CPU and late-frame numbers for 4K; then HEVC joining in smart rendering.
