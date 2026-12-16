@@ -52,10 +52,11 @@ final class InspectorTests: XCTestCase {
         app.buttons["Reset all colour"].tap()
         XCTAssertFalse(app.buttons["Reset Contrast"].isEnabled)
 
-        app.buttons["Clip settings"].tap()
+        app.revealClipActions()
         let duplicate = app.buttons["Duplicate clip"]
         XCTAssertTrue(duplicate.waitForExistence(timeout: 3))
-        XCTAssertTrue(duplicate.isHittable)
+        for _ in 0..<5 where !duplicate.isHittable { app.scrollViews["editor.clipInspector"].firstMatch.swipeUp() }
+        XCTAssertTrue(duplicate.waitForHittable())
         let actions = XCTAttachment(screenshot: app.screenshot())
         actions.name = "Clip actions in their own section"
         actions.lifetime = .keepAlways

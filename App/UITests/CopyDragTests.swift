@@ -17,7 +17,7 @@ final class CopyDragTests: XCTestCase {
                                               object: app.buttons["editor.play"])
         XCTAssertEqual(XCTWaiter.wait(for: [ready], timeout: 30), .completed)
         app.buttons["Trim tool"].tap()
-        let command = app.buttons["Copy on drag"]
+        let command = app.trimCommand("Copy on drag")
         XCTAssertTrue(command.waitForExistence(timeout: 4))
         command.tap()
 
