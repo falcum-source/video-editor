@@ -531,6 +531,7 @@ impl EditorScreen {
                 let message = self.render_cache.delete_all();
                 self.editor.show_message(message);
             }
+            Some(super::preferences::Outcome::Shortcuts) => self.go = Some(Go::ShowShortcuts),
             None => {}
         }
         let mut palette = std::mem::take(&mut self.palette);
