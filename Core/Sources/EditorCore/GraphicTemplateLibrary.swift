@@ -10,11 +10,12 @@ extension GraphicTemplate {
     /// keyframes are on its own clock from 0, so they play from the clip's start; its moves in and out are
     /// stretched with `duration` (nil: `defaultDuration`, else 5 seconds).
     public func parts(_ options: TemplateOptions, aspect: Double = 16.0 / 9.0, duration: Time? = nil) -> [TemplatePart] {
-        let length = duration.map { max($0, Time(seconds: 0.04)) } ?? referenceDuration
+        let length = max(duration ?? referenceDuration, Time(flicks: 1))
         var b = TemplateBuilder(template: self, options: options, canvas: TemplateCanvas(aspect: aspect),
-                                timing: TemplateTiming(duration: length, reference: referenceDuration))
+                                timing: TemplateTiming(duration: length, reference: referenceDuration,
+                                                       inSpeed: options.inSpeed, outSpeed: options.outSpeed))
         b.build()
-        return b.parts
+        return b.placedParts()
     }
 }
 
@@ -27,14 +28,53 @@ struct TemplateBuilder {
     let second: RGBA
     var parts: [TemplatePart] = []
 
-    let dark = RGBA(0.06, 0.06, 0.08, 0.85)
-    let soft = RGBA(0.85, 0.85, 0.9)
+    let dark = RGBA(0.035, 0.047, 0.08, 0.95)
+    let soft = RGBA(0.83, 0.88, 0.94)
 
     init(template: GraphicTemplate, options: TemplateOptions, canvas: TemplateCanvas, timing: TemplateTiming) {
         self.template = template; self.options = options; self.c = canvas; self.timing = timing
         accent = options.accent.clamped()
         second = (options.secondary ?? template.defaultSecondary).clamped()
     }
+
+    /// Move and scale all layers as one object, keeping edge-anchored graphics
+    /// on their margin. The resulting parts use ordinary editable transforms.
+    func placedParts() -> [TemplatePart] {
+        let scale = options.scale.isFinite ? min(max(options.scale, 0.25), 3) : 1
+        let dx = options.offsetX.isFinite ? min(max(options.offsetX, -1), 1) : 0
+        let dy = options.offsetY.isFinite ? min(max(options.offsetY, -1), 1) : 0
+        guard scale != 1 || dx != 0 || dy != 0 else { return parts }
+        let anchor: (Double, Double)
+        switch template {
+        case .lowerThird, .lowerThirdNeon, .lowerThirdSplit, .lowerThirdMinimal, .lowerThirdBadge,
+             .socialHandle, .chatBubble: anchor = (L, B)
+        case .subscribeButton: anchor = (R, B)
+        case .likeSubscribeBar, .followReminder: anchor = (0, B)
+        case .killFeed, .killFeedStack, .countUpTimer: anchor = (R, T)
+        case .scoreboard, .followerAlert: anchor = (0, T)
+        case .liveBadge, .clipOfTheWeek, .highlightTag: anchor = (L, T)
+        case .progressBar: anchor = (0, c.format == .portrait ? -c.halfH : c.halfH)
+        case .playerCard, .chapterHeader: anchor = (L, 0)
+        case .facecamFrame, .webcamNamePlate: anchor = c.format == .portrait ? (0, T) : (L, B)
+        case .webcamNeon: anchor = c.format == .portrait ? (0, T) : (R, B)
+        case .webcamCorners: anchor = c.format == .portrait ? (0, T) : (R, T)
+        case .emojiReaction: anchor = (R, 0)
+        default: anchor = (0, 0)
+        }
+        let x = c.fx(anchor.0) * (1 - scale) + dx
+        let y = c.fy(anchor.1) * (1 - scale) + dy
+        return parts.map { part in
+            var moved = part
+            moved.transform = ClipTransform(x: part.transform.x * scale + x,
+                                            y: part.transform.y * scale + y, scale: part.transform.scale * scale)
+            return moved
+        }
+    }
+
+    var L: Double { c.safeLeft }
+    var R: Double { c.safeRight }
+    var T: Double { c.safeTop }
+    var B: Double { c.safeBottom }
 
     // MARK: Pieces
 
@@ -48,10 +88,10 @@ struct TemplateBuilder {
     }
 
     func words(_ text: String, size: Double, color: RGBA = .white, animation: TitleAnimation = .none,
-               outline: RGBA? = nil, glow: RGBA? = nil) -> TitleContent {
+               outline: RGBA? = nil, glow: RGBA? = nil, secondary: Bool = false) -> TitleContent {
         // Titles are at least 1% of the frame high (`TitleContent.clamped`).
-        var t = TitleContent(text: text, fontName: options.fontName, size: max(c.fy(size), 0.012), color: color,
-                             animation: animation)
+        let font = secondary && options.fontName == "AvenirNext-Heavy" ? "AvenirNext-Medium" : options.fontName
+        var t = TitleContent(text: text, fontName: font, size: max(c.fy(size), 0.01), color: color, animation: animation)
         if let outline { t.outline = outline; t.outlineWidth = 0.1 }
         if let glow {
             t.shadow = glow; t.shadowRadius = 0.35; t.shadowOffsetX = 0; t.shadowOffsetY = 0
@@ -62,31 +102,50 @@ struct TemplateBuilder {
     }
 
     /// Shapes alone, laid out on the whole frame.
-    mutating func shapes(_ name: String, _ list: [GraphicShape]) {
+    mutating func shapes(_ name: String, _ layers: [GraphicShape], plates: Int = 0) {
+        let list = options.showBackground ? layers : Array(layers.dropFirst(plates))
         guard !list.isEmpty else { return }
         parts.append(TemplatePart(name: name, title: words("", size: 0.05), graphic: GraphicContent(shapes: list),
                                   transform: .identity))
     }
 
-    /// Words at (`cx`, `cy`); nothing when empty.
+    /// The smallest editable font is one percent of the frame. Use a standard
+    /// clip scale for an unusually long field in a narrow slot, such as a score.
+    func typePlacement(_ cx: Double, _ cy: Double, size: Double) -> ClipTransform {
+        var t = c.at(cx, cy)
+        t.scale = min(1, max(0.01, c.fy(size) / 0.01))
+        return t
+    }
+
+    /// Omit empty fields.
     mutating func text(_ field: String?, _ text: String, _ cx: Double, _ cy: Double, size: Double, color: RGBA = .white,
-                       animation: TitleAnimation, outline: RGBA? = nil, glow: RGBA? = nil) {
+                       animation: TitleAnimation, outline: RGBA? = nil, glow: RGBA? = nil, secondary: Bool = false) {
         guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
         parts.append(TemplatePart(name: text.split(whereSeparator: \.isNewline).first.map(String.init) ?? text,
                                   title: words(text, size: size, color: color, animation: animation, outline: outline,
-                                               glow: glow),
-                                  graphic: nil, transform: c.at(cx, cy), field: field))
+                                               glow: glow, secondary: secondary),
+                                  graphic: nil, transform: typePlacement(cx, cy, size: size), field: field))
     }
 
     /// Shapes drawn around (`cx`, `cy`) (made around the centre, moved there by the clip) with words or a clock
     /// over them: a button and its label.
     mutating func group(_ name: String, field: String?, _ text: String, _ cx: Double, _ cy: Double, size: Double,
-                        color: RGBA = .white, animation: TitleAnimation = .none, shapes list: [GraphicShape],
-                        counter: GraphicCounter? = nil, outline: RGBA? = nil) {
+                        color: RGBA = .white, animation: TitleAnimation = .none, shapes layers: [GraphicShape],
+                        counter: GraphicCounter? = nil, outline: RGBA? = nil, plates: Int = 0) {
+        var list = options.showBackground ? layers : Array(layers.dropFirst(plates))
+        guard !list.isEmpty || counter != nil || !text.isEmpty else { return }
+        let placement = typePlacement(cx, cy, size: size)
+        if placement.scale < 1, !list.isEmpty {
+            // Reserve the plate's full size even when only the lettering must shrink.
+            parts.append(TemplatePart(name: name, title: words("", size: 0.05), graphic: GraphicContent(shapes: list),
+                                      transform: c.at(cx, cy)))
+            list = []
+            guard !text.isEmpty || counter != nil else { return }
+        }
         parts.append(TemplatePart(name: name, title: words(text, size: size, color: color, animation: animation,
                                                            outline: outline),
-                                  graphic: GraphicContent(shapes: list, counter: counter), transform: c.at(cx, cy),
-                                  field: field))
+                                  graphic: list.isEmpty && counter == nil ? nil : GraphicContent(shapes: list, counter: counter),
+                                  transform: placement, field: field))
     }
 
     func w(_ text: String, _ size: Double) -> Double { TemplateCanvas.textWidth(text, size: size) }
@@ -111,635 +170,965 @@ struct TemplateBuilder {
         return s
     }
 
-    var slideIn: TitleAnimation { timing.title(.slideUp, .fade) }
+    var slideIn: TitleAnimation { timing.title(.slideUp, .slideDown) }
     var fadeIn: TitleAnimation { timing.title(.fade, .fade, in: 0.25) }
-    var popIn: TitleAnimation { timing.title(.pop, .fade, in: 0.3, out: 0.2) }
+    var popIn: TitleAnimation { timing.title(.pop, .pop, in: 0.3, out: 0.2) }
     var bounceIn: TitleAnimation { timing.title(.bounce, .pop, in: 0.5, out: 0.25) }
+
+    /// White on dark plates, ink on light ones. Without a plate use the title shadow.
+    func ink(on color: RGBA) -> RGBA {
+        guard options.showBackground, color.alpha > 0.5 else { return .white }
+        func linear(_ u: Double) -> Double { u <= 0.04045 ? u / 12.92 : pow((u + 0.055) / 1.055, 2.4) }
+        let y = 0.2126 * linear(color.red) + 0.7152 * linear(color.green) + 0.0722 * linear(color.blue)
+        return y > 0.19 ? RGBA(0.025, 0.035, 0.055) : .white
+    }
+
+    /// Keep a user's very dark accent legible on a dark plate.
+    func bright(_ color: RGBA) -> RGBA {
+        max(color.red, color.green, color.blue) < 0.62 ? color.mixed(with: .white, amount: 0.62) : color
+    }
+
+    func stripe(_ x: Double, _ y: Double, _ width: Double, _ height: Double, _ color: RGBA,
+                delay: Double = 0, tilt: Double = 0) -> GraphicShape {
+        let motion: ShapeMotion = width >= height ? .reveal : .open
+        return shape(.rectangle, x, y, width, height, fill: color, rotation: tilt, in: motion, out: motion,
+                     delay: delay, inLength: 0.32, outLength: 0.22)
+    }
+
+    func dot(_ x: Double, _ y: Double, _ diameter: Double, _ color: RGBA, delay: Double = 0) -> GraphicShape {
+        shape(.ellipse, x, y, diameter, diameter, fill: color, in: .grow, out: .grow, delay: delay, inLength: 0.25)
+    }
+
+    /// Choose an accent that remains readable on a custom plate.
+    func lettering(_ color: RGBA, over plate: RGBA) -> RGBA {
+        if ink(on: plate) == .white { return bright(color) }
+        return color.mixed(with: .black, amount: 0.65)
+    }
 
     // MARK: The designs
 
     mutating func build() {
-        let L = c.safeLeft, R = c.safeRight, T = c.safeTop, B = c.safeBottom
+        switch template {
+        case .lowerThird, .lowerThirdNeon, .lowerThirdSplit, .lowerThirdMinimal, .lowerThirdBadge:
+            lowerThird()
+        case .subscribeButton, .followReminder, .likeSubscribeBar, .socialHandle:
+            social()
+        case .killFeed, .killFeedStack:
+            killRows()
+        case .scoreboard, .roundBanner, .punchTitle, .victoryBanner, .clipOfTheWeek, .highlightTag, .playerCard:
+            match()
+        case .countdown, .countdown321, .countUpTimer, .progressBar, .startingSoon:
+            timer()
+        case .liveBadge, .chatBubble, .followerAlert:
+            alert()
+        case .introTitle, .introTitleBold, .chapterHeader, .sectionDivider, .quoteCard:
+            titleCard()
+        case .facecamFrame, .webcamNeon, .webcamCorners, .webcamNamePlate:
+            camera()
+        case .endScreen:
+            endScreen()
+        case .arrowCallout, .circleCallout, .emojiReaction:
+            callout()
+        }
+    }
+
+    // MARK: Lower thirds
+
+    mutating func lowerThird() {
+        let name = value("text"), role = value("detail")
+        let maxWidth = min(c.safeWidth, 1.15)
+        let ns = fit(name, 0.057, maxWidth - 0.13)
+        let rs = fit(role, 0.033, maxWidth - 0.13)
+        let nw = w(name, ns), rw = w(role, rs)
+        let bw = min(maxWidth, max(0.48, max(nw, rw) + 0.13))
+        let h = role.isEmpty ? 0.105 : 0.158
+        let cx = L + bw / 2, cy = B - h / 2
+        let nameY = role.isEmpty ? cy : cy - 0.024
+        let detailY = cy + 0.036
         switch template {
         case .lowerThird:
-            let name = value("text"), role = value("detail")
-            let maxW = min(c.safeWidth, 1.2)
-            let ns = fit(name, 0.055, maxW - 0.1), rs = fit(role, 0.034, maxW - 0.1)
-            let bw = min(maxW, max(0.6, w(name, ns) + 0.12, w(role, rs) + 0.12)), h = 0.14
-            let cx = L + bw / 2, cy = B - h / 2
+            // An offset rail wipes on first. The small square closes the rule on the right.
+            let surface = GraphicGradient(colors: [second, second.mixed(with: accent, amount: 0.12)], angle: 12)
             shapes("Lower third", [
-                shape(.rectangle, cx, cy, bw, h, fill: dark, shadow: c.shadow(), in: .reveal, out: .reveal, inLength: 0.4),
-                shape(.rectangle, L + 0.006, cy, 0.012, h, fill: accent, in: .open, out: .fade, inLength: 0.15),
-            ])
-            text("text", name, cx, role.isEmpty ? cy : cy - 0.025, size: ns, animation: slideIn)
-            text("detail", role, cx, cy + 0.037, size: rs, color: soft, animation: slideIn)
+                shape(.rectangle, cx, cy, bw, h, gradient: surface, shadow: c.shadow(), in: .reveal, out: .reveal,
+                      delay: 0.04, inLength: 0.38),
+                stripe(L + 0.006, cy, 0.012, h, accent),
+                stripe(L + 0.061, B - 0.002, 0.11, 0.004, accent, delay: 0.16),
+                stripe(L + bw - 0.024, B - 0.024, 0.012, 0.012, accent, delay: 0.32),
+            ], plates: 1)
+            text("text", name, L + 0.052 + nw / 2, nameY, size: ns, color: ink(on: second), animation: slideIn)
+            text("detail", role, L + 0.052 + rw / 2, detailY, size: rs, color: ink(on: second),
+                 animation: timing.title(.fade, .fade, in: 0.48), secondary: true)
 
         case .lowerThirdNeon:
-            let name = value("text"), role = value("detail")
-            let maxW = min(c.safeWidth, 1.2)
-            let ns = fit(name, 0.055, maxW - 0.12), rs = fit(role, 0.032, maxW - 0.12)
-            let bw = min(maxW, max(0.56, w(name, ns) + 0.14, w(role, rs) + 0.14)), h = 0.16
-            let cx = L + bw / 2, cy = B - h / 2
+            // Cyan and violet travel from opposite ends of the same dark glass strip.
+            let top = cy - h / 2
+            let outer = GraphicGradient(colors: [accent, second])
             shapes("Neon lower third", [
-                shape(.roundedRectangle, cx, cy, bw, h, corner: 0.35, fill: RGBA(0, 0, 0, 0.55), stroke: accent,
-                      strokeWidth: 0.006, shadow: c.glow(accent.withAlpha(0.8)), in: .reveal, out: .fade, inLength: 0.45),
-                shape(.rectangle, cx, cy + 0.012, bw - 0.14, 0.004, fill: second, shadow: c.glow(second, radius: 0.01),
-                      in: .stretch, out: .stretch, delay: 0.2),
-            ])
-            text("text", name, cx, cy - 0.03, size: ns, animation: fadeIn, glow: accent)
-            text("detail", role, cx, cy + 0.045, size: rs, color: second, animation: fadeIn)
+                shape(.roundedRectangle, cx, cy, bw, h, corner: 0.09, fill: dark, shadow: c.shadow(),
+                      in: .stretch, out: .stretch),
+                shape(.rectangle, cx, B - 0.0025, bw - 0.026, 0.005, gradient: outer,
+                      shadow: c.glow(accent.withAlpha(0.7), radius: 0.012), in: .reveal, out: .reveal, delay: 0.12),
+                shape(.rectangle, cx, top + 0.0025, bw - 0.026, 0.005, gradient: outer, rotation: 180,
+                      in: .reveal, out: .reveal, delay: 0.17),
+                dot(L + 0.024, cy, 0.011, bright(accent), delay: 0.32),
+                dot(L + bw - 0.024, cy, 0.011, bright(second), delay: 0.38),
+            ], plates: 1)
+            text("text", name, cx, nameY, size: ns, animation: timing.title(.scaleUp, .fade), glow: accent)
+            text("detail", role, cx, detailY, size: rs, color: bright(second), animation: fadeIn, secondary: true)
 
         case .lowerThirdSplit:
-            let name = value("text"), role = value("detail")
-            let maxW = min(c.safeWidth, 1.2)
-            let ns = fit(name, 0.05, maxW - 0.08), rs = fit(role, 0.03, maxW - 0.11)
-            let w1 = min(maxW, w(name, ns) + 0.08), w2 = min(maxW - 0.03, w(role, rs) + 0.08)
-            let h1 = 0.085, h2 = 0.06
-            let y2 = B - h2 / 2, y1 = y2 - h2 / 2 - h1 / 2 + 0.005
-            var list = [shape(.rectangle, L + w1 / 2, y1, w1, h1, fill: accent, shadow: c.shadow(), in: .slide(-0.3, 0))]
+            let w1 = min(maxWidth, max(0.29, nw + 0.1)), w2 = min(maxWidth - 0.024, max(0.2, rw + 0.09))
+            let y = B - (role.isEmpty ? 0.046 : 0.108)
+            var list = [shape(.rectangle, L + w1 / 2, y, w1, 0.092, fill: accent, shadow: c.shadow(),
+                              in: .slide(-0.15, 0), out: .slide(-0.15, 0))]
             if !role.isEmpty {
-                list.insert(shape(.rectangle, L + 0.03 + w2 / 2, y2, w2, h2, fill: second, in: .slide(-0.3, 0),
-                                  delay: 0.12), at: 0)
+                list.append(shape(.rectangle, L + 0.024 + w2 / 2, B - 0.031, w2, 0.062, fill: second,
+                                  in: .slide(-0.1, 0), out: .slide(-0.1, 0), delay: 0.11))
             }
-            shapes("Split lower third", list)
-            text("text", name, L + w1 / 2, y1, size: ns, animation: fadeIn)
-            text("detail", role, L + 0.03 + w2 / 2, y2, size: rs, animation: timing.title(.fade, .fade, in: 0.4))
+            let plates = list.count
+            list.append(stripe(L + 0.018, y, 0.006, 0.054, second, delay: 0.19))
+            list.append(stripe(L + w1 - 0.018, y, 0.006, 0.054, second, delay: 0.24))
+            shapes("Split lower third", list, plates: plates)
+            text("text", name, L + w1 / 2, y, size: ns, color: ink(on: accent), animation: fadeIn)
+            text("detail", role, L + 0.024 + w2 / 2, B - 0.031, size: rs, color: ink(on: second),
+                 animation: timing.title(.fade, .fade, in: 0.43), secondary: true)
 
         case .lowerThirdMinimal:
-            let name = value("text"), role = value("detail")
-            let ns = fit(name, 0.06, c.safeWidth), rs = fit(role, 0.034, c.safeWidth)
-            let nameW = w(name, ns), roleW = w(role, rs)
-            shapes("Minimal lower third", [
-                shape(.rectangle, L + 0.06, B - 0.135, 0.12, 0.006, fill: accent, in: .reveal, out: .reveal),
+            let line = max(0.13, min(0.32, nw * 0.62))
+            let markY = B - h + 0.008
+            shapes("Signature rule", [
+                stripe(L + line / 2, markY, line, 0.004, accent),
+                dot(L + line + 0.017, markY, 0.008, second, delay: 0.27),
             ])
-            text("text", name, L + nameW / 2, B - 0.08, size: ns, animation: slideIn)
-            text("detail", role, L + roleW / 2, B - 0.025, size: rs, color: soft, animation: slideIn)
+            text("text", name, L + nw / 2, nameY + 0.008, size: ns, animation: slideIn)
+            text("detail", role, L + rw / 2, detailY + 0.01, size: rs, color: bright(second),
+                 animation: timing.title(.fade, .fade, in: 0.5), secondary: true)
 
         case .lowerThirdBadge:
-            let name = value("text"), handle = value("detail"), tag = value("tag")
-            let ts = fit(tag, 0.032, 0.34)
-            let d = max(0.14, w(tag, ts) + 0.06)
-            let maxW = min(c.safeWidth - d * 0.8, 1.1)
-            let ns = fit(name, 0.05, maxW - 0.1), hs = fit(handle, 0.03, maxW - 0.1)
-            let bw = min(maxW, max(0.45, w(name, ns) + 0.1, w(handle, hs) + 0.1)), h = 0.12
-            let cy = B - 0.07, bx = L + d * 0.8 + bw / 2
+            let tag = value("tag")
+            let tagSize = fit(tag, 0.034, 0.16)
+            let d = max(0.15, w(tag, tagSize) + 0.075)
+            let available = maxWidth - d - 0.094
+            let nameSize = fit(name, 0.054, available), handleSize = fit(role, 0.031, available)
+            let width = min(maxWidth - d, max(0.32, w(name, nameSize) + 0.09, w(role, handleSize) + 0.09))
+            let y = B - 0.081, x = L + d + width / 2
             shapes("Badge lower third", [
-                shape(.rectangle, bx, cy, bw, h, fill: dark, shadow: c.shadow(), in: .reveal, out: .reveal,
-                      delay: 0.15, inLength: 0.4),
-            ])
-            group("Badge", field: "tag", tag, L + d / 2, cy, size: ts, color: .white,
-                  animation: popIn,
-                  shapes: [shape(.polygon, 0, 0, d, 0.14, fill: accent, stroke: .white, strokeWidth: 0.004,
-                                 shadow: c.shadow(), sides: 6, in: .spin, out: .grow)])
-            text("text", name, bx, handle.isEmpty ? cy : cy - 0.022, size: ns, animation: slideIn)
-            text("detail", handle, bx, cy + 0.034, size: hs, color: accent, animation: slideIn)
+                shape(.rectangle, x, y, width, 0.131, fill: second, shadow: c.shadow(),
+                      in: .reveal, out: .reveal, delay: 0.13),
+                stripe(L + d + 0.011, y, 0.004, 0.093, accent, delay: 0.25),
+                stripe(L + d + width - 0.03, y + 0.063, 0.06, 0.005, accent, delay: 0.35),
+            ], plates: 1)
+            group("Badge", field: "tag", tag, L + d / 2, y, size: tagSize, color: ink(on: accent),
+                  animation: popIn, shapes: [
+                    shape(.polygon, 0, 0, d, 0.16, fill: accent, shadow: c.shadow(), sides: 6, in: .spin, out: .grow),
+                    shape(.polygon, 0, 0, d - 0.025, 0.135, stroke: ink(on: accent).withAlpha(0.55),
+                          strokeWidth: 0.002, sides: 6, in: .grow, out: .grow, delay: 0.15),
+                  ])
+            text("text", name, x, role.isEmpty ? y : y - 0.021, size: nameSize, color: ink(on: second), animation: slideIn)
+            text("detail", role, x, y + 0.034, size: handleSize, color: ink(on: second), animation: fadeIn, secondary: true)
+        default: break
+        }
+    }
 
+    // MARK: Social
+
+    mutating func social() {
+        let label = value("text"), detail = value("detail")
+        switch template {
         case .subscribeButton:
-            let label = value("text")
-            let size = fit(label, 0.045, c.safeWidth - 0.1)
-            let bw = max(0.3, w(label, size) + 0.1), h = 0.1
-            group("Subscribe", field: "text", label, R - bw / 2, B - h / 2, size: size, animation: popIn,
-                  shapes: [shape(.roundedRectangle, 0, 0, bw, h, corner: 0.5, fill: second, shadow: c.shadow(),
-                                 in: .grow, out: .grow)])
-
+            let size = fit(label, 0.042, c.safeWidth - 0.17)
+            let bw = min(c.safeWidth, max(0.37, w(label, size) + 0.17))
+            let cx = R - bw / 2, y = B - 0.055
+            // The button text shares the local origin with the centred title.
+            let left = -bw / 2 + 0.041
+            group("Subscribe", field: "text", label, cx + 0.032, y, size: size, color: ink(on: second), animation: popIn,
+                  shapes: [
+                    shape(.roundedRectangle, -0.032, 0, bw, 0.105, corner: 0.17, fill: second, shadow: c.shadow(),
+                          in: .grow, out: .grow),
+                    shape(.ellipse, left - 0.019, 0, 0.06, 0.06, fill: accent, in: .grow, out: .grow, delay: 0.1),
+                    shape(.polygon, left - 0.018, 0, 0.029, 0.031, fill: second, rotation: 90, sides: 3,
+                          in: .grow, out: .grow, delay: 0.19),
+                  ], plates: 1)
         case .followReminder:
-            let message = value("text"), channel = value("detail")
-            let size = fit(message, 0.042, c.safeWidth - 0.16)
-            let bw = w(message, size) + 0.16, h = 0.1
-            let cy = B - h / 2 - (channel.isEmpty ? 0 : 0.055)
+            let size = fit(label, 0.042, c.safeWidth - 0.17), sub = fit(detail, 0.03, c.safeWidth - 0.17)
+            let bw = min(c.safeWidth, max(0.41, w(label, size) + 0.17, w(detail, sub) + 0.17))
+            let h = detail.isEmpty ? 0.106 : 0.138, cy = B - h / 2
             shapes("Follow reminder", [
-                shape(.roundedRectangle, 0, cy, bw, h, corner: 0.5, fill: dark, stroke: accent, strokeWidth: 0.004,
-                      shadow: c.glow(accent.withAlpha(0.6)), in: .grow, out: .grow),
-                shape(.star, -bw / 2 + 0.06, cy, 0.055, 0.055, fill: accent, in: .spin, out: .spin, delay: 0.15),
-            ])
-            text("text", message, 0.03, cy, size: size, animation: popIn)
-            text("detail", channel, 0, B - 0.02, size: fit(channel, 0.032, c.safeWidth), color: accent, animation: slideIn)
+                shape(.roundedRectangle, 0, cy, bw, h, corner: 0.16, fill: second, shadow: c.shadow(),
+                      in: .slide(0, 0.09), out: .slide(0, 0.09)),
+                shape(.star, -bw / 2 + 0.072, cy, 0.068, 0.068, fill: accent, sides: 4, innerRatio: 0.38,
+                      in: .spin, out: .spin, delay: 0.12),
+                dot(-bw / 2 + 0.102, cy - 0.026, 0.011, accent, delay: 0.3),
+                dot(-bw / 2 + 0.043, cy + 0.022, 0.008, accent, delay: 0.35),
+            ], plates: 1)
+            text("text", label, 0.04, detail.isEmpty ? cy : cy - 0.02, size: size, color: ink(on: second), animation: slideIn)
+            text("detail", detail, 0.04, cy + 0.026, size: sub, color: ink(on: second), animation: fadeIn, secondary: true)
 
         case .likeSubscribeBar:
-            let items = [("text", value("text"), accent), ("detail", value("detail"), dark),
-                         ("third", value("third"), RGBA(0.85, 0.05, 0.05))].filter { !$0.1.isEmpty }
-            let size = 0.04, h = 0.085, gap = 0.04
-            let sizes = items.map { fit($0.1, size, c.safeWidth - 0.08) }
-            let widths = zip(items, sizes).map { w($0.1, $1) + 0.08 }
+            let items = [("text", label), ("detail", detail), ("third", value("third"))].filter { !$0.1.isEmpty }
+            let sizes = items.map { fit($0.1, 0.037, c.safeWidth - 0.11) }
+            let widths = zip(items, sizes).map { min(c.safeWidth, w($0.1, $1) + 0.11) }
+            let gap = 0.013
             let row = widths.reduce(0, +) + gap * Double(max(0, items.count - 1))
             var x = -row / 2
             for (i, item) in items.enumerated() {
-                let cx: Double, cy: Double
-                if row <= c.safeWidth {
-                    cx = x + widths[i] / 2; cy = B - h / 2
-                    x += widths[i] + gap
-                } else {
-                    // Too wide for a row (a tall frame): one above the other, the last lowest.
-                    cx = 0; cy = B - h / 2 - Double(items.count - 1 - i) * (h + 0.025)
-                }
-                let delay = 0.2 * Double(i)
-                group(item.1, field: item.0, item.1, cx, cy, size: sizes[i],
-                      animation: TitleAnimation(inStyle: .pop, outStyle: .fade,
-                                                inDuration: Time(seconds: timing.len(0.3) + timing.delay(delay)),
-                                                outDuration: Time(seconds: timing.len(0.2))),
-                      shapes: [shape(.roundedRectangle, 0, 0, widths[i], h, corner: 0.5, fill: item.2,
-                                     stroke: .white.withAlpha(0.8), strokeWidth: 0.003, shadow: c.shadow(),
-                                     in: .grow, out: .grow, delay: delay)])
+                let top = row > c.safeWidth || c.format == .portrait
+                let cx = top ? 0 : x + widths[i] / 2
+                let cy = B - 0.048 - (top ? Double(items.count - 1 - i) * 0.108 : 0)
+                x += widths[i] + gap
+                let delay = 0.11 * Double(i)
+                let fill = item.0 == "third" ? accent : second
+                let light = ink(on: fill)
+                group(item.1, field: item.0, item.1, cx, cy, size: sizes[i], color: light,
+                      animation: timing.title(.scaleUp, .fade, in: 0.31 + delay), shapes: [
+                        shape(.roundedRectangle, 0, 0, widths[i], 0.092, corner: 0.45, fill: fill,
+                              shadow: c.shadow(), in: .grow, out: .grow, delay: delay),
+                        stripe(0, 0.032, widths[i] * 0.3, 0.003, item.0 == "third" ? light : accent, delay: delay + 0.24),
+                      ], plates: 1)
             }
 
         case .socialHandle:
-            let handle = value("text"), place = value("detail")
-            let size = fit(handle, 0.04, c.safeWidth - 0.12)
-            let bw = w(handle, size) + 0.12, h = 0.08
-            let cx = L + bw / 2, cy = B - h / 2
+            let size = fit(label, 0.042, c.safeWidth - 0.14)
+            let bw = min(c.safeWidth, w(label, size) + 0.14)
+            let x = L + bw / 2, y = B - 0.045
             shapes("Social handle", [
-                shape(.roundedRectangle, cx, cy, bw, h, corner: 0.5, fill: dark, shadow: c.shadow(), in: .reveal,
-                      out: .reveal),
-                shape(.ellipse, L + 0.04, cy, 0.03, 0.03, fill: accent, in: .grow, out: .fade, delay: 0.2),
-            ])
-            text("text", handle, cx + 0.02, cy, size: size, animation: fadeIn)
-            text("detail", place, L + w(place, 0.03) / 2, cy - h / 2 - 0.03, size: fit(place, 0.03, c.safeWidth),
-                 color: soft, animation: slideIn)
+                shape(.roundedRectangle, x, y, bw, 0.09, corner: 0.5, fill: second, shadow: c.shadow(),
+                      in: .reveal, out: .reveal),
+                shape(.ellipse, L + 0.046, y, 0.05, 0.05, stroke: accent, strokeWidth: 0.004,
+                      in: .grow, out: .grow, delay: 0.08),
+                dot(L + 0.046, y, 0.022, accent, delay: 0.2),
+            ], plates: 1)
+            text("text", label, x + 0.023, y, size: size, color: ink(on: second), animation: fadeIn)
+            let sub = fit(detail, 0.032, c.safeWidth)
+            text("detail", detail, L + w(detail, sub) / 2, y - 0.077, size: sub, animation: slideIn, secondary: true)
+        default: break
+        }
+    }
 
-        case .killFeed:
-            killRows([value("detail")])
+    // MARK: Match graphics
 
-        case .killFeedStack:
-            killRows([value("detail"), value("second"), value("third")])
-
-        case .scoreboard:
-            let left = value("text"), right = value("detail"), round = value("round")
-            let mid = 0.26, h = 0.1, cy = T + h / 2
-            let teamMax = (c.safeWidth - mid) / 2
-            let ls = fit(left, 0.038, teamMax - 0.05), rs = fit(right, 0.038, teamMax - 0.05)
-            let tw = min(teamMax, max(0.24, w(left, ls) + 0.06, w(right, rs) + 0.06))
-            let slide = ShapeMotion.slide(0, -0.12)
-            shapes("Scoreboard", [
-                shape(.rectangle, -(mid + tw) / 2, cy, tw, h, fill: accent, shadow: c.shadow(), in: slide, out: slide),
-                shape(.rectangle, (mid + tw) / 2, cy, tw, h, fill: second, shadow: c.shadow(), in: slide, out: slide),
-                shape(.rectangle, 0, cy, mid, h + 0.02, fill: dark, shadow: c.shadow(), in: slide, out: slide),
-                shape(.rectangle, 0, cy, 0.025, 0.006, fill: .white, in: .fade, out: .fade, delay: 0.2),
-            ])
-            text("text", left, -(mid + tw) / 2, cy, size: ls, animation: fadeIn)
-            text("detail", right, (mid + tw) / 2, cy, size: rs, animation: fadeIn)
-            text("score1", value("score1"), -0.065, cy, size: 0.06, animation: popIn)
-            text("score2", value("score2"), 0.065, cy, size: 0.06, animation: popIn)
-            if !round.isEmpty {
-                let size = fit(round, 0.028, c.safeWidth - 0.06)
-                let rw = w(round, size) + 0.06
-                group(round, field: "round", round, 0, cy + h / 2 + 0.05, size: size, color: accent, animation: fadeIn,
-                      shapes: [shape(.roundedRectangle, 0, 0, rw, 0.055, corner: 0.5, fill: dark, in: .grow,
-                                     out: .fade, delay: 0.25)])
+    /// A right-aligned stack with a shared score column. Omitted fields keep their own identity.
+    mutating func killRows() {
+        let player = value("text")
+        let fields = template == .killFeed ? ["detail"] : ["detail", "second", "third"]
+        var rows = fields.filter { !value($0).isEmpty }
+        if rows.isEmpty { rows = ["detail"] }
+        let maxText = (c.safeWidth - 0.166) / 2
+        let ps = fit(player, 0.033, maxText)
+        let os = rows.map { fit(value($0), 0.033, maxText) }
+        let leftW = min(maxText, max(0.13, w(player, ps)))
+        let rightW = min(maxText, max(0.13, zip(rows, os).map { w(value($0), $1) }.max() ?? 0))
+        let bw = leftW + rightW + 0.166, x = R - bw / 2, split = R - rightW - 0.083
+        var panels = [GraphicShape](), details = [GraphicShape]()
+        for i in rows.indices {
+            let cy = T + 0.036 + Double(i) * 0.081, delay = 0.14 * Double(i)
+            panels.append(shape(.rectangle, x, cy, bw, 0.072, fill: dark, shadow: c.shadow(),
+                                in: .slide(0.09, 0), out: .slide(0.09, 0), delay: delay))
+            details.append(stripe(R - bw + 0.003, cy, 0.006, 0.072, accent, delay: delay + 0.08))
+            details.append(stripe(R - 0.003, cy, 0.006, 0.072, second, delay: delay + 0.12))
+            details.append(shape(.arrow, split, cy, 0.048, 0, stroke: .white, strokeWidth: 0.004,
+                                 in: .reveal, out: .fade, delay: delay + 0.15, inLength: 0.18))
+            if template == .killFeedStack {
+                details.append(stripe(R - 0.016, cy, 0.004, 0.014 + 0.012 * Double(i), second,
+                                      delay: delay + 0.19))
             }
+        }
+        shapes(template.title, panels + details, plates: panels.count)
+        for (i, field) in rows.enumerated() {
+            let cy = T + 0.036 + Double(i) * 0.081
+            let anim = timing.title(.fade, .fade, in: 0.24 + Double(i) * 0.17)
+            text("text", player, split - 0.052 - leftW / 2, cy, size: ps, color: bright(accent), animation: anim)
+            text(field, value(field), split + 0.052 + rightW / 2, cy, size: os[i], animation: anim, secondary: true)
+        }
+    }
+
+    mutating func match() {
+        let title = value("text"), sub = value("detail")
+        switch template {
+        case .scoreboard:
+            let middle = 0.232, top = T + 0.062
+            let available = (c.safeWidth - middle) / 2
+            let leftSize = fit(title, 0.04, available - 0.068)
+            let rightSize = fit(sub, 0.04, available - 0.068)
+            let side = min(available, max(0.27, max(w(title, leftSize), w(sub, rightSize)) + 0.068))
+            let x = (middle + side) / 2
+            var panels = [
+                shape(.rectangle, 0, top, 2 * side + middle, 0.095, fill: dark, shadow: c.shadow(),
+                      in: .stretch, out: .stretch),
+                shape(.rectangle, 0, top, middle, 0.124, fill: RGBA(0.025, 0.032, 0.046),
+                      in: .open, out: .open, delay: 0.12),
+            ]
+            let round = value("round")
+            let rs = fit(round, 0.027, min(0.42, c.safeWidth - 0.065))
+            let roundWidth = min(c.safeWidth, max(0.225, w(round, rs) + 0.065))
+            if !round.isEmpty {
+                panels.append(shape(.rectangle, 0, top + 0.09, roundWidth, 0.049, fill: dark, in: .open,
+                                    out: .open, delay: 0.21))
+            }
+            shapes("Scoreboard", panels + [
+                stripe(-x, top + 0.045, side, 0.006, accent, delay: 0.08, tilt: 180),
+                stripe(x, top + 0.045, side, 0.006, second, delay: 0.08),
+                stripe(-x - side / 2 + 0.004, top, 0.008, 0.095, accent, delay: 0.24),
+                stripe(x + side / 2 - 0.004, top, 0.008, 0.095, second, delay: 0.24),
+                stripe(0, top, 0.003, 0.057, soft, delay: 0.19, tilt: 12),
+            ], plates: panels.count)
+            text("text", title, -x, top, size: leftSize, animation: fadeIn)
+            text("detail", sub, x, top, size: rightSize, animation: fadeIn)
+            for (id, offset, color) in [("score1", -0.058, accent), ("score2", 0.058, second)] {
+                let score = value(id)
+                text(id, score, offset, top, size: fit(score, 0.066, 0.09), color: bright(color), animation: popIn)
+            }
+            text("round", round, 0, top + 0.09, size: rs, color: soft, animation: fadeIn, secondary: true)
 
         case .roundBanner:
-            let title = value("text"), note = value("detail")
-            let h = note.isEmpty ? 0.2 : 0.26
-            let full = c.halfW * 2
-            shapes("Round banner", [
-                shape(.rectangle, 0, 0, full, h, fill: dark, in: .open, out: .open),
-                shape(.rectangle, 0, -h / 2, full, 0.008, fill: accent, in: .stretch, out: .stretch, delay: 0.1),
-                shape(.rectangle, 0, h / 2, full, 0.008, fill: accent, in: .stretch, out: .stretch, delay: 0.1),
-            ])
-            text("text", title, 0, note.isEmpty ? 0 : -0.025, size: fit(title, 0.11, c.safeWidth), animation: popIn)
-            text("detail", note, 0, 0.075, size: fit(note, 0.04, c.safeWidth), color: accent, animation: fadeIn)
+            let ts = fit(title, 0.104, c.safeWidth - 0.21)
+            let ss = fit(sub, 0.035, c.safeWidth - 0.21)
+            let width = min(c.safeWidth, max(0.67, w(title, ts) + 0.21, w(sub, ss) + 0.21))
+            let h = sub.isEmpty ? 0.17 : 0.23
+            var list = [shape(.rectangle, 0, 0, width, h, fill: second, shadow: c.shadow(), in: .open, out: .open)]
+            for sign in [-1.0, 1.0] {
+                let edge = sign * (width / 2 - 0.038)
+                list.append(stripe(edge, 0, 0.011, h * 0.6, accent, delay: 0.12, tilt: 14))
+                list.append(stripe(edge - sign * 0.026, 0, 0.005, h * 0.6, accent, delay: 0.18, tilt: 14))
+            }
+            shapes("Round banner", list, plates: 1)
+            text("text", title, 0, sub.isEmpty ? 0 : -0.024, size: ts, color: ink(on: second), animation: popIn)
+            text("detail", sub, 0, 0.064, size: ss, color: lettering(accent, over: second), animation: slideIn, secondary: true)
 
         case .punchTitle:
-            let word = value("text"), under = value("detail")
-            let d = min(0.8, c.safeWidth)
-            shapes("Burst", [
-                shape(.star, 0, 0, d, d, fill: accent, sides: 12, innerRatio: 0.72, in: .spin, out: .grow),
-                shape(.star, 0, 0, d * 0.78, d * 0.78, fill: second, rotation: 15, sides: 12, innerRatio: 0.72,
-                      in: .spin, out: .grow, delay: 0.06),
-            ])
-            text("text", word, 0, 0, size: fit(word, 0.16, c.safeWidth), animation: bounceIn, outline: .black)
-            text("detail", under, 0, d / 2 + 0.04, size: fit(under, 0.05, c.safeWidth), animation: fadeIn,
-                 outline: .black)
+            let scale = min(1, (B - T) / 0.788)
+            let d = min(0.67, c.safeWidth - 0.06) * scale
+            let ts = fit(title, 0.17, c.safeWidth - 0.065)
+            let y = (T + B) / 2 - (sub.isEmpty ? 0 : 0.038 * scale)
+            var list = [
+                shape(.star, 0, y, d, d * 0.88, fill: accent, rotation: -8, sides: 12, innerRatio: 0.69,
+                      in: .spin, out: .grow),
+                shape(.star, 0, y, d * 0.81, d * 0.71, fill: second, rotation: 7, sides: 12, innerRatio: 0.67,
+                      in: .spin, out: .grow, delay: 0.055),
+            ]
+            for (i, angle) in [-153.0, -128, -48, -23, 28, 143].enumerated() {
+                let r = angle * .pi / 180
+                list.append(stripe(cos(r) * 0.369 * scale, y + sin(r) * 0.329 * scale, 0.082 * scale, 0.013, accent,
+                                   delay: 0.13 + Double(i) * 0.018, tilt: angle))
+            }
+            shapes("Impact rays", list, plates: 2)
+            text("text", title, 0, y, size: ts, animation: bounceIn, outline: .black)
+            text("detail", sub, 0, y + 0.357 * scale, size: fit(sub, 0.044, c.safeWidth), animation: fadeIn, outline: .black)
 
         case .victoryBanner:
-            let word = value("text"), score = value("detail")
-            let full = c.halfW * 1.6
-            shapes("Victory banner", [
-                shape(.rectangle, 0, -0.01, full, 0.2, fill: accent, shadow: c.shadow(), rotation: -4,
-                      in: .slide(-0.8, 0), out: .slide(0.8, 0)),
-                shape(.rectangle, 0, 0.13, full * 0.8, 0.05, fill: second, rotation: -4, in: .slide(0.8, 0),
-                      out: .slide(-0.8, 0), delay: 0.1),
-            ])
-            text("text", word, 0, -0.01, size: fit(word, 0.13, c.safeWidth), animation: popIn, outline: .black)
-            text("detail", score, 0, 0.13, size: fit(score, 0.036, full * 0.7), animation: fadeIn)
+            let width = min(1.25, c.safeWidth)
+            let h = 0.181
+            let center = sub.isEmpty ? 0 : -0.038
+            let ts = fit(title, 0.125, width - 0.12)
+            let gradient = GraphicGradient(colors: [second, accent, second])
+            shapes("Victory", [
+                shape(.rectangle, 0, center, width, h, fill: dark, shadow: c.shadow(), in: .stretch, out: .stretch),
+                shape(.rectangle, 0, center - h / 2, width, 0.009, gradient: gradient,
+                      in: .stretch, out: .stretch, delay: 0.08),
+                shape(.rectangle, 0, center + h / 2, width, 0.009, gradient: gradient,
+                      in: .stretch, out: .stretch, delay: 0.12),
+                shape(.star, 0, center - 0.155, 0.084, 0.084, fill: accent, shadow: c.glow(accent.withAlpha(0.4)),
+                      in: .grow, out: .grow, delay: 0.24),
+                shape(.star, -0.086, center - 0.142, 0.047, 0.047, fill: second, in: .grow, out: .grow, delay: 0.31),
+                shape(.star, 0.086, center - 0.142, 0.047, 0.047, fill: second, in: .grow, out: .grow, delay: 0.31),
+            ], plates: 1)
+            text("text", title, 0, center, size: ts, color: bright(accent), animation: timing.title(.scaleUp, .pop))
+            text("detail", sub, 0, center + 0.156, size: fit(sub, 0.054, width), animation: slideIn)
 
         case .clipOfTheWeek:
-            let banner = value("text"), by = value("detail")
-            let bs = fit(banner, 0.045, c.safeWidth - 0.2), ds = fit(by, 0.032, c.safeWidth - 0.08)
-            let w1 = w(banner, bs) + 0.08, h1 = 0.085, w2 = w(by, ds) + 0.08, h2 = 0.06
-            let y1 = T + h1 / 2, y2 = T + h1 + 0.01 + h2 / 2
-            var list = [shape(.rectangle, L + w1 / 2, y1, w1, h1, fill: accent, shadow: c.shadow(), in: .reveal,
-                              out: .reveal)]
-            if !by.isEmpty {
-                list.append(shape(.rectangle, L + w2 / 2, y2, w2, h2, fill: dark, in: .reveal, out: .reveal, delay: 0.15))
-            }
-            if L + w1 + 0.1 <= R {
-                list.append(shape(.star, L + w1 + 0.055, y1, 0.07, 0.07, fill: accent, shadow: c.glow(accent),
-                                  in: .spin, out: .spin, delay: 0.3))
-            }
-            shapes("Clip of the week", list)
-            text("text", banner, L + w1 / 2, y1, size: bs, color: RGBA(0.05, 0.05, 0.07), animation: fadeIn)
-            text("detail", by, L + w2 / 2, y2, size: ds, animation: fadeIn)
+            let ts = fit(title, 0.042, c.safeWidth - 0.16)
+            let ss = fit(sub, 0.031, c.safeWidth - 0.16)
+            let width = min(c.safeWidth, max(0.42, w(title, ts) + 0.16, w(sub, ss) + 0.16))
+            let h = sub.isEmpty ? 0.097 : 0.138, cy = T + h / 2
+            shapes("Weekly highlight", [
+                shape(.rectangle, L + width / 2, cy, width, h, fill: second, shadow: c.shadow(), in: .reveal, out: .reveal),
+                stripe(L + 0.052, cy, 0.104, h, accent, delay: 0.05),
+                shape(.star, L + 0.052, cy, 0.06, 0.06, fill: ink(on: accent), in: .spin, out: .grow, delay: 0.16),
+                stripe(L + width - 0.036, T + 0.003, 0.072, 0.006, accent, delay: 0.28),
+            ], plates: 1)
+            let x = L + (width + 0.104) / 2
+            text("text", title, x, sub.isEmpty ? cy : cy - 0.02, size: ts, color: ink(on: second), animation: slideIn)
+            text("detail", sub, x, cy + 0.03, size: ss, color: ink(on: second), animation: fadeIn, secondary: true)
 
         case .highlightTag:
-            let tag = value("text")
-            let size = fit(tag, 0.036, c.safeWidth - 0.1)
-            let tw = w(tag, size) + 0.1, h = 0.07
-            let cx = L + tw / 2, cy = T + h / 2
-            shapes("Highlight tag", [
-                shape(.roundedRectangle, cx, cy, tw, h, corner: 0.3, fill: accent, shadow: c.shadow(), in: .reveal,
-                      out: .reveal),
-                shape(.polygon, L + 0.035, cy, 0.03, 0.03, fill: .white, rotation: 90, sides: 3, in: .grow,
-                      out: .fade, delay: 0.15),
-            ])
-            text("text", tag, cx + 0.02, cy, size: size, animation: fadeIn)
+            let size = fit(title, 0.036, c.safeWidth - 0.132), h = 0.074
+            let width = min(c.safeWidth, max(0.18, w(title, size) + 0.132)), cy = T + h / 2
+            shapes("Replay tag", [
+                shape(.rectangle, L + width / 2, cy, width, h, fill: accent, shadow: c.shadow(), in: .reveal, out: .reveal),
+                shape(.polygon, L + 0.034, cy, 0.035, 0.035, fill: second, rotation: 90, sides: 3,
+                      in: .grow, out: .grow, delay: 0.14),
+                shape(.polygon, L + 0.058, cy, 0.035, 0.035, fill: second, rotation: 90, sides: 3,
+                      in: .grow, out: .grow, delay: 0.22),
+            ], plates: 1)
+            text("text", title, L + width / 2 + 0.027, cy, size: size, color: ink(on: accent), animation: fadeIn)
 
         case .playerCard:
-            let name = value("text"), title = value("detail"), stats = value("stats")
-            let cw = min(0.55, c.safeWidth), ch = 0.3
-            let cx = L + cw / 2, cy = (T + B) / 2
-            let slide = ShapeMotion.slide(-0.3, 0)
-            shapes("Player card", [
-                shape(.roundedRectangle, cx, cy, cw, ch, corner: 0.08, fill: dark, shadow: c.shadow(), in: slide,
-                      out: slide),
-                shape(.rectangle, cx, cy - ch / 2 + 0.03, cw - 0.02, 0.05, fill: accent, in: .reveal, out: .fade,
-                      delay: 0.15),
-            ])
-            text("detail", title, cx, cy - ch / 2 + 0.03, size: fit(title, 0.032, cw - 0.06), animation: fadeIn)
-            text("text", name, cx, cy - 0.01, size: fit(name, 0.06, cw - 0.06), animation: slideIn)
-            text("stats", stats, cx, cy + 0.08, size: fit(stats, 0.04, cw - 0.06), color: accent, animation: slideIn)
-
-        case .countdown:
-            let d = 0.25
-            group("Countdown", field: nil, "", 0, 0, size: 0.09, shapes: [
-                shape(.ellipse, 0, 0, d, d, fill: dark, stroke: accent, strokeWidth: 0.008, shadow: c.shadow(),
-                      in: .grow, out: .fade),
-            ], counter: GraphicCounter(mode: .countdown, format: .seconds))
-
-        case .countdown321:
-            let label = value("text")
-            let d = min(0.45, c.safeWidth)
-            var ring = c.shape(.ellipse, 0, 0, d, d, fill: dark, stroke: accent, strokeWidth: 0.012,
-                               shadow: c.glow(accent.withAlpha(0.7)))
-            // A beat on every second the numbers change.
-            for (p, full) in [(GraphicParameter.width, c.fx(d)), (.height, c.fy(d))] {
-                ring.pulse(p, every: 1, pattern: [(0, full * 0.82, .overshoot), (0.3, full, .linear)], timing: timing)
+            let stats = value("stats")
+            let width = min(0.548, c.safeWidth), x = L + width / 2
+            let face = GraphicGradient(colors: [second.mixed(with: accent, amount: 0.2), second], angle: 62)
+            var list = [
+                shape(.rectangle, x, 0, width, 0.322, gradient: face, shadow: c.shadow(),
+                      in: .slide(-0.15, 0), out: .slide(-0.15, 0)),
+                stripe(x, 0.039, width - 0.08, 0.003, accent, delay: 0.17),
+                stripe(L + 0.004, 0, 0.008, 0.322, accent, delay: 0.05),
+            ]
+            for i in 0..<3 {
+                list.append(stripe(L + 0.041 + Double(i) * 0.021, -0.11, 0.012, 0.032, accent,
+                                   delay: 0.17 + Double(i) * 0.06, tilt: 22))
             }
-            group("Countdown", field: nil, "", 0, 0, size: 0.22, shapes: [ring],
-                  counter: GraphicCounter(mode: .countdown, format: .seconds), outline: .black)
-            text("text", label, 0, -d / 2 - 0.07, size: fit(label, 0.05, c.safeWidth), animation: fadeIn)
+            shapes("Player card", list, plates: 1)
+            let label = fit(sub, 0.034, width - 0.17)
+            text("detail", sub, L + 0.117 + w(sub, label) / 2, -0.109, size: label,
+                 color: ink(on: second), animation: fadeIn, secondary: true)
+            text("text", title, x, -0.024, size: fit(title, 0.068, width - 0.07), color: ink(on: second), animation: slideIn)
+            text("stats", stats, x, 0.095, size: fit(stats, 0.049, width - 0.07), color: lettering(accent, over: second), animation: popIn)
+        default: break
+        }
+    }
+
+    // MARK: Timers
+
+    mutating func timer() {
+        let duration = Time(seconds: timing.duration)
+        switch template {
+        case .countdown, .countdown321:
+            // Two different dials. Fine index marks on the stopwatch, a heavier,
+            // breathing rim and just the four cardinal indices on the short cue.
+            let cue = template == .countdown321
+            let d = cue ? 0.41 : 0.285
+            let r = d / 2
+            let counter = GraphicCounter(mode: .countdown, format: .seconds)
+            let label = value("text")
+            let size = fit(counter.text(atClipTime: .zero, clipDuration: duration), cue ? 0.204 : 0.113, d * 0.69)
+            let y = (T + B) / 2 + (cue && !label.isEmpty ? 0.05 : 0)
+            var rim = shape(.ellipse, 0, 0, d, d, fill: options.showBackground ? second : nil,
+                            stroke: accent, strokeWidth: cue ? 0.011 : 0.005, shadow: c.shadow(),
+                            in: .grow, out: .grow)
+            if cue && timing.animated {
+                // Countdown digits change at whole seconds *remaining*. Fit the
+                // opening pulse into a partial first second, skipping it for
+                // sub-100 ms slivers such as the 3 ms at the start of 90 NTSC frames.
+                let remainder = Time(flicks: duration.flicks % Time.perSecond)
+                var beats: [Time] = remainder >= Time(seconds: 0.1) ? [.zero] : []
+                var beat = remainder
+                while beat < duration, beats.count < 240 {
+                    beats.append(beat)
+                    beat += Time(seconds: 1)
+                }
+                let settle = Time(seconds: 0.32)
+                let opening = remainder > .zero ? min(settle, remainder.scaled(by: 0.5)) : settle
+                for (p, full) in [(GraphicParameter.width, c.fx(d)), (.height, c.fy(d))] {
+                    var keys: [Keyframe] = []
+                    for t in beats {
+                        let end = t + (t == .zero ? opening : settle)
+                        keys.append(Keyframe(time: t, value: full * 0.84, easing: .overshoot))
+                        keys.append(Keyframe(time: end, value: full, easing: .easeIn))
+                    }
+                    rim.parameters[p.rawValue] = Animatable(value: rim.value(p), keyframes: keys)
+                }
+            }
+            var layers = [rim]
+            let n = cue ? 4 : 12
+            for i in 0..<n {
+                let a = Double(i) * 360 / Double(n)
+                let rad = a * Double.pi / 180
+                let strong = cue || i % 3 == 0
+                let color = strong ? accent : RGBA.white.withAlpha(0.76)
+                let radius = r + (cue ? 0.036 : 0.021)
+                layers.append(shape(.rectangle, radius * sin(rad), -radius * cos(rad),
+                                    cue ? 0.012 : 0.005, strong ? 0.026 : 0.012, fill: color,
+                                    rotation: a, in: .grow, out: .grow, delay: Double(i) * (cue ? 0.045 : 0.018)))
+            }
+            group("Countdown", field: nil, "", 0, y, size: size, color: ink(on: second),
+                  animation: cue ? popIn : fadeIn, shapes: layers, counter: counter)
+            if cue {
+                text("text", label, 0, y - r - 0.103, size: fit(label, 0.05, c.safeWidth),
+                     color: bright(accent), animation: slideIn, outline: dark)
+            }
 
         case .countUpTimer:
             let label = value("text")
             let prefix = label.isEmpty ? "" : label + " "
-            let size = 0.04
-            let tw = w(prefix + "00:00", size) + 0.08, h = 0.075
-            group("Timer", field: "text", "", R - tw / 2, T + h / 2, size: size, color: accent, shapes: [
-                shape(.roundedRectangle, 0, 0, tw, h, corner: 0.3, fill: dark, stroke: accent.withAlpha(0.6),
-                      strokeWidth: 0.003, in: .fade, out: .fade),
-            ], counter: GraphicCounter(mode: .countUp, format: .minutesSeconds, prefix: prefix))
+            let clock = GraphicCounter(mode: .countUp, format: .minutesSeconds, prefix: prefix)
+            let sample = clock.text(atClipTime: duration, clipDuration: duration)
+            let size = fit(sample, 0.04, c.safeWidth - 0.108)
+            let width = min(c.safeWidth, w(sample, size) + 0.108), h = 0.084
+            let left = -width / 2
+            // Keep space for the start tab, even as the minutes roll over.
+            let plate = shape(.rectangle, 0, 0, width, h, fill: second, shadow: c.shadow(),
+                              in: .reveal, out: .reveal)
+            group("Timer", field: "text", "", R - width / 2, T + h / 2, size: size,
+                  color: ink(on: second), animation: fadeIn, shapes: [
+                    plate,
+                    stripe(left + 0.007, 0, 0.014, h, accent, delay: 0.08),
+                    stripe(left + 0.024, 0, 0.004, h, accent, delay: 0.14),
+                    dot(-left - 0.027, 0, 0.012, accent, delay: 0.2),
+                  ], counter: clock, plates: 1)
 
         case .progressBar:
             let full = c.halfW * 2, h = 0.012
-            // Along the bottom; on a tall frame along the top, where the apps' own controls aren't.
+            // Tall video keeps the lower edge clear for platform controls. The
+            // colour ramp is revealed on the clip clock, including after a trim.
             let y = c.format == .portrait ? -c.halfH + h / 2 : c.halfH - h / 2
-            var back = c.shape(.rectangle, 0, y, full, h, fill: RGBA(1, 1, 1, 0.25))
-            back.animate(in: .fade, out: .none, timing: timing, canvas: c)
-            var front = c.shape(.rectangle, 0, y, full, h, fill: accent)
-            front.revealFollowsClip = true
-            shapes("Progress bar", [back, front])
+            let back = shape(.rectangle, 0, y, full, h, fill: second.withAlpha(0.66), out: .none)
+            let ramp = GraphicGradient(colors: [accent, accent.mixed(with: .white, amount: 0.48)])
+            var front = c.shape(.rectangle, 0, y, full, h, gradient: ramp)
+            front.revealFollowsClip = timing.animated
+            shapes("Progress bar", [back, front], plates: 1)
 
         case .startingSoon:
-            let title = value("text"), under = value("detail")
-            let ts = fit(title, 0.1, c.safeWidth)
-            shapes("Starting soon", [
-                shape(.rectangle, 0, 0, c.halfW * 2, c.halfH * 2,
-                      gradient: GraphicGradient(colors: [RGBA(0.04, 0.04, 0.07), accent.mixed(with: .black, amount: 0.7)],
-                                                angle: 90),
-                      in: .fade, out: .fade, inLength: 0.6, outLength: 0.6),
-                shape(.rectangle, 0, 0.01, min(c.safeWidth, w(title, ts) + 0.1), 0.008, fill: accent, in: .stretch,
-                      out: .stretch, delay: 0.3),
-            ])
-            text("text", title, 0, -0.07, size: ts, animation: timing.title(.scaleUp, .fade, in: 0.6))
-            group("Time left", field: nil, "", 0, 0.1, size: 0.08, color: accent, shapes: [],
-                  counter: GraphicCounter(mode: .countdown, format: .minutesSeconds))
-            text("detail", under, 0, 0.2, size: fit(under, 0.036, c.safeWidth), color: soft, animation: fadeIn)
-
-        case .liveBadge:
-            let label = value("text")
-            let size = fit(label, 0.038, c.safeWidth - 0.11)
-            let bw = w(label, size) + 0.11, h = 0.065
-            let cx = L + bw / 2, cy = T + h / 2
-            var dot = c.shape(.ellipse, L + 0.035, cy, 0.022, 0.022, fill: .white)
-            dot.pulse(.opacity, every: 1, pattern: [(0, 1, .easeInOut), (0.5, 0.2, .easeInOut)], timing: timing)
-            shapes("Live badge", [
-                shape(.roundedRectangle, cx, cy, bw, h, corner: 0.3, fill: second, shadow: c.shadow(), in: .grow,
-                      out: .fade),
-                dot,
-            ])
-            text("text", label, cx + 0.016, cy, size: size, animation: popIn)
-
-        case .chatBubble:
-            let name = value("text"), message = value("detail")
-            let maxW = min(0.7, c.safeWidth - 0.1)
-            let ms = 0.038
-            let wrapped = TemplateCanvas.wrap(message, size: ms, maxWidth: maxW)
-            let lines = Double(TemplateCanvas.lineCount(wrapped))
-            let msize = fit(wrapped, ms, maxW), nsize = fit(name, 0.03, maxW)
-            let mh = lines * msize * 1.25, pad = 0.025
-            let bw = max(w(name, nsize), w(wrapped, msize)) + 0.08
-            let bh = pad + (name.isEmpty ? 0 : 0.03 + 0.012) + mh + pad
-            let cx = L + bw / 2, cy = B - 0.2 - bh / 2
-            let top = cy - bh / 2
-            shapes("Chat message", [
-                shape(.roundedRectangle, cx, cy, bw, bh, corner: 0.25, fill: RGBA(0.12, 0.12, 0.16, 0.92),
-                      stroke: accent.withAlpha(0.7), strokeWidth: 0.003, shadow: c.shadow(), in: .grow, out: .fade),
-                shape(.polygon, L + 0.06, cy + bh / 2 + 0.01, 0.04, 0.03, fill: RGBA(0.12, 0.12, 0.16, 0.92),
-                      rotation: 180, sides: 3, in: .fade, out: .fade, delay: 0.1),
-            ])
-            text("text", name, cx, top + pad + 0.015, size: nsize, color: accent, animation: fadeIn)
-            text("detail", wrapped, cx, top + pad + (name.isEmpty ? 0 : 0.042) + mh / 2, size: msize,
-                 animation: timing.title(.typewriter, .fade, in: 0.6))
-
-        case .followerAlert:
-            let alert = value("text"), name = value("detail")
-            let asize = fit(alert, 0.035, c.safeWidth - 0.2), nsize = fit(name, 0.06, c.safeWidth - 0.2)
-            let pw = min(c.safeWidth, max(w(alert, asize), w(name, nsize)) + 0.2), ph = 0.17
-            let cy = T + ph / 2 + 0.02
-            let slide = ShapeMotion.slide(0, -0.25)
-            shapes("Follower alert", [
-                shape(.roundedRectangle, 0, cy, pw, ph, corner: 0.2, fill: dark, stroke: accent, strokeWidth: 0.005,
-                      shadow: c.glow(accent.withAlpha(0.6)), in: slide, out: slide),
-                shape(.star, -pw / 2 + 0.05, cy, 0.05, 0.05, fill: accent, in: .spin, out: .fade, delay: 0.25),
-                shape(.star, pw / 2 - 0.05, cy, 0.05, 0.05, fill: accent, in: .spin, out: .fade, delay: 0.3),
-            ])
-            text("text", alert, 0, cy - 0.04, size: asize, color: accent, animation: fadeIn)
-            text("detail", name, 0, cy + 0.025, size: nsize, animation: bounceIn)
-
-        case .introTitle:
-            let title = value("text"), sub = value("detail")
-            let ts = fit(title, 0.12, c.safeWidth)
-            let lw = min(c.safeWidth, w(title, ts) + 0.2)
-            shapes("Intro lines", [
-                shape(.rectangle, 0, -0.1, lw, 0.006, fill: accent, in: .stretch, out: .stretch, inLength: 0.6),
-                shape(.rectangle, 0, 0.08, lw, 0.006, fill: accent, in: .stretch, out: .stretch, delay: 0.1,
-                      inLength: 0.6),
-            ])
-            text("text", title, 0, -0.01, size: ts, animation: timing.title(.scaleUp, .fade, in: 0.6, out: 0.4))
-            text("detail", sub, 0, 0.14, size: fit(sub, 0.045, c.safeWidth), color: soft,
-                 animation: timing.title(.fade, .fade, in: 0.8, out: 0.4))
-
-        case .introTitleBold:
-            let title = value("text"), sub = value("detail")
-            let ts = fit(title, 0.13, c.safeWidth - 0.1)
-            shapes("Bold intro", [
-                shape(.rectangle, 0, 0, c.halfW * 2, c.halfH * 2, fill: accent, in: .reveal, out: .reveal,
-                      inLength: 0.3),
-                shape(.rectangle, 0, 0, min(c.safeWidth, w(title, ts) + 0.14), ts + 0.1, fill: RGBA(0.05, 0.05, 0.07),
-                      rotation: -3, in: .grow, out: .grow, delay: 0.15),
-            ])
-            text("text", title, 0, 0, size: ts, animation: popIn)
-            text("detail", sub, 0, ts / 2 + 0.1, size: fit(sub, 0.045, c.safeWidth),
-                 color: RGBA(0.05, 0.05, 0.07), animation: fadeIn)
-
-        case .chapterHeader:
-            let title = value("text"), chapter = value("detail")
-            let ts = fit(title, 0.08, c.safeWidth), cs = fit(chapter, 0.03, c.safeWidth - 0.06)
-            let tw = w(title, ts), cw = w(chapter, cs) + 0.06
-            let cy = (T + B) / 2
-            var list = [shape(.rectangle, L + tw / 2, cy + ts / 2 + 0.03, tw, 0.008, fill: accent, in: .reveal,
-                              out: .reveal, delay: 0.2)]
-            if !chapter.isEmpty {
-                list.append(shape(.roundedRectangle, L + cw / 2, cy - ts / 2 - 0.05, cw, 0.055, corner: 0.5,
-                                  fill: accent, in: .reveal, out: .fade))
-            }
-            shapes("Chapter header", list)
-            text("detail", chapter, L + cw / 2, cy - ts / 2 - 0.05, size: cs, color: RGBA(0.05, 0.05, 0.07),
-                 animation: fadeIn)
-            text("text", title, L + tw / 2, cy, size: ts, animation: slideIn)
-
-        case .sectionDivider:
-            let title = value("text")
-            let ts = fit(title, 0.06, c.safeWidth - 0.12)
-            let tw = w(title, ts)
-            let line = min(0.3, (c.safeWidth - tw) / 2 - 0.06)
-            var list: [GraphicShape] = []
-            if line > 0.04 {
-                for side in [-1.0, 1.0] {
-                    list.append(shape(.rectangle, side * (tw / 2 + 0.04 + line / 2), 0, line, 0.005, fill: accent,
-                                      in: .stretch, out: .stretch, inLength: 0.5))
+            let title = value("text"), detail = value("detail")
+            let ts = fit(title, 0.095, c.safeWidth - 0.04)
+            let size = min(c.safeWidth, max(0.58, w(title, ts) + 0.055))
+            let ramp = GraphicGradient(colors: [second.mixed(with: dark, amount: 0.78), dark,
+                                                accent.mixed(with: dark, amount: 0.82)], angle: 35)
+            let clock = GraphicCounter(mode: .countdown, format: .minutesSeconds)
+            let cs = fit(clock.text(atClipTime: .zero, clipDuration: duration), 0.111, size - 0.12)
+            let y = (T + B) / 2
+            var layers = [
+                shape(.rectangle, 0, 0, 2 * c.halfW, 2 * c.halfH, gradient: ramp,
+                      inLength: 0.62, outLength: 0.5),
+                shape(.rectangle, 0, y - 0.015, size, 0.005, gradient: GraphicGradient(colors: [accent, second]),
+                      in: .stretch, out: .stretch, delay: 0.11),
+            ]
+            for side in [-1.0, 1.0] {
+                for i in 0..<3 {
+                    let x = side * (size / 2 - 0.015 - Double(i) * 0.019)
+                    layers.append(stripe(x, y + 0.088, 0.007, 0.072 - Double(i) * 0.016,
+                                         side < 0 ? accent : second, delay: 0.18 + Double(i) * 0.055, tilt: 15))
                 }
             }
-            shapes("Section lines", list)
-            text("text", title, 0, 0, size: ts, animation: timing.title(.scaleUp, .fade, in: 0.5))
+            shapes("Starting soon", layers, plates: 1)
+            text("text", title, 0, y - 0.114, size: ts, animation: timing.title(.scaleUp, .fade, in: 0.55))
+            group("Time left", field: nil, "", 0, y + 0.088, size: cs, color: bright(accent),
+                  animation: fadeIn, shapes: [], counter: clock)
+            text("detail", detail, 0, y + 0.205, size: fit(detail, 0.037, c.safeWidth), color: soft,
+                 animation: slideIn, secondary: true)
+        default: break
+        }
+    }
+
+    // MARK: Badges and alerts
+
+    mutating func alert() {
+        let label = value("text"), detail = value("detail")
+        switch template {
+        case .liveBadge:
+            let size = fit(label, 0.039, c.safeWidth - 0.119)
+            let width = min(c.safeWidth, max(0.137, w(label, size) + 0.119)), h = 0.078
+            let x = L + width / 2, y = T + h / 2
+            let ink = ink(on: second)
+            var signal = dot(L + 0.039, y, 0.021, ink)
+            signal.pulse(.opacity, every: 1.2, pattern: [(0, 1, .easeInOut), (0.6, 0.46, .easeInOut)], timing: timing)
+            shapes("On air", [
+                shape(.rectangle, x, y, width, h, fill: second, shadow: c.shadow(), in: .reveal, out: .reveal),
+                shape(.ellipse, L + 0.039, y, 0.04, 0.04, stroke: ink.withAlpha(0.65), strokeWidth: 0.003,
+                      in: .grow, out: .grow, delay: 0.17),
+                signal,
+                stripe(L + width - 0.01, y, 0.004, h * 0.55, accent, delay: 0.27),
+            ], plates: 1)
+            text("text", label, x + 0.019, y, size: size, color: ink, animation: popIn)
+
+        case .chatBubble:
+            // Measure again at the reduced size for a long message. It can use
+            // the whole available width without squeezing the sender into it.
+            let maxWidth = min(0.72, c.safeWidth - 0.1)
+            let (wrapped, ms, mh) = paragraph(detail, size: 0.037, width: maxWidth, height: 0.39)
+            let ns = fit(label, 0.031, maxWidth - 0.044)
+            let width = min(c.safeWidth, max(0.31, w(label, ns) + 0.132, w(wrapped, ms) + 0.09))
+            let header = label.isEmpty ? 0.0 : 0.056
+            let h = 0.059 + header + mh
+            let base = B - 0.085, top = base - h
+            let x = L + width / 2, y = (base + top) / 2
+            var layers = [
+                shape(.roundedRectangle, x, y, width, h, corner: 0.14, fill: second, shadow: c.shadow(),
+                      in: .slide(0, 0.06), out: .slide(0, 0.06)),
+                shape(.polygon, L + 0.062, base + 0.005, 0.055, 0.044, fill: second, rotation: 180, sides: 3,
+                      in: .grow, out: .grow, delay: 0.16),
+                stripe(L + 0.024, y, 0.005, h - 0.049, accent, delay: 0.15),
+            ]
+            if !label.isEmpty { layers.append(dot(L + 0.057, top + 0.047, 0.016, accent, delay: 0.22)) }
+            shapes("Chat message", layers, plates: 2)
+            text("text", label, L + 0.079 + w(label, ns) / 2, top + 0.047, size: ns, color: lettering(accent, over: second),
+                 animation: fadeIn)
+            text("detail", wrapped, L + 0.05 + w(wrapped, ms) / 2, top + 0.028 + header + mh / 2,
+                 size: ms, color: ink(on: second), animation: timing.title(.typewriter, .fade, in: 0.62), secondary: true)
+
+        case .followerAlert:
+            let ls = fit(label, 0.031, c.safeWidth - 0.21), ns = fit(detail, 0.052, c.safeWidth - 0.21)
+            let width = min(c.safeWidth, max(0.52, w(label, ls) + 0.21, w(detail, ns) + 0.21))
+            let h = 0.159, y = T + h / 2 + 0.01
+            let x = -width / 2 + 0.075
+            let motion = ShapeMotion.slide(0, -0.12)
+            shapes("Follower alert", [
+                shape(.rectangle, 0, y, width, h, fill: second, shadow: c.shadow(), in: motion, out: motion),
+                stripe(0, y + h / 2 - 0.0035, width, 0.007, accent, delay: 0.08),
+                shape(.ellipse, x, y - 0.004, 0.103, 0.103, stroke: accent, strokeWidth: 0.004,
+                      in: .grow, out: .grow, delay: 0.14),
+                shape(.star, x, y - 0.005, 0.077, 0.077, fill: accent, rotation: -12, innerRatio: 0.51,
+                      in: .spin, out: .spin, delay: 0.21),
+                dot(x + 0.053, y - 0.048, 0.012, bright(accent), delay: 0.38),
+                dot(x - 0.044, y + 0.038, 0.013, bright(accent), delay: 0.44),
+            ], plates: 1)
+            let tx = x + 0.084
+            text("text", label, tx + w(label, ls) / 2, y - (detail.isEmpty ? 0 : 0.036), size: ls,
+                 color: lettering(accent, over: second), animation: fadeIn, secondary: true)
+            text("detail", detail, tx + w(detail, ns) / 2, y + (label.isEmpty ? 0 : 0.017),
+                 size: ns, color: ink(on: second), animation: bounceIn)
+        default: break
+        }
+    }
+
+    /// Retain explicit line breaks. Reduce the type before asking the renderer
+    /// to wrap, so a paragraph cannot push its credit out of the picture.
+    func paragraph(_ words: String, size: Double, width: Double, height: Double) -> (String, Double, Double) {
+        guard !words.isEmpty else { return ("", size, 0) }
+        var scale = size
+        for _ in 0..<4 {
+            let lines = TemplateCanvas.wrap(words, size: scale, maxWidth: width)
+            let count = Double(TemplateCanvas.lineCount(lines))
+            let font = min(fit(lines, scale, width), height / (count * 1.35))
+            if font >= scale - 0.0001 {
+                return (lines, font, min(height, font * count * 1.35))
+            }
+            scale = (scale + font) / 2
+        }
+        let lines = TemplateCanvas.wrap(words, size: scale, maxWidth: width)
+        let count = Double(TemplateCanvas.lineCount(lines))
+        let font = min(fit(lines, scale, width), height / (count * 1.35))
+        return (lines, font, min(height, font * count * 1.35))
+    }
+
+    // MARK: Titles
+
+    mutating func titleCard() {
+        let title = value("text"), sub = value("detail")
+        let mid = (T + B) / 2
+        let width = min(c.safeWidth, 1.37)
+        switch template {
+        case .introTitle:
+            // A small diamond opens the inscription. Fine rules travel out to
+            // meet the ends of the headline, then the lighter line comes in.
+            let ts = fit(title, 0.116, width - 0.06)
+            let length = min(width, max(0.42, w(title, ts) + 0.06))
+            let y = mid - (sub.isEmpty ? 0 : 0.038)
+            let top = y - ts / 2 - 0.044
+            let segment = (length - 0.088) / 2
+            let shift = segment / 2 + 0.044
+            let shade = dark.withAlpha(0.7)
+            let ramp = GraphicGradient(colors: [shade.withAlpha(0), shade, shade.withAlpha(0)], angle: 90)
+            shapes("Title ornament", [
+                shape(.rectangle, 0, mid, c.halfW * 2, 0.64, gradient: ramp, inLength: 0.5, outLength: 0.4),
+                shape(.rectangle, 0, top, 0.026, 0.026, stroke: accent, strokeWidth: 0.004,
+                      rotation: 45, in: .spin, out: .spin),
+                dot(0, top, 0.009, second, delay: 0.18),
+                shape(.rectangle, -shift, top, segment, 0.003, fill: accent, rotation: 180, in: .reveal,
+                      out: .reveal, delay: 0.17, inLength: 0.55),
+                shape(.rectangle, shift, top, segment, 0.003, fill: accent, in: .reveal,
+                      out: .reveal, delay: 0.17, inLength: 0.55),
+            ], plates: 1)
+            text("text", title, 0, y, size: ts, animation: timing.title(.scaleUp, .fade, in: 0.61, out: 0.42))
+            text("detail", sub, 0, y + ts / 2 + 0.057, size: fit(sub, 0.045, width), color: bright(second),
+                 animation: timing.title(.fade, .fade, in: 0.79, out: 0.38), secondary: true)
+
+        case .introTitleBold:
+            let ts = fit(title, 0.162, width - 0.12)
+            let length = min(width, max(0.6, w(title, ts) + 0.12))
+            let h = ts + 0.088, y = mid - (sub.isEmpty ? 0 : 0.043)
+            let edge = length / 2 - 0.072
+            var layers = [
+                shape(.rectangle, 0, 0, 2 * c.halfW, 2 * c.halfH, fill: accent,
+                      in: .open, out: .open, inLength: 0.24),
+                shape(.rectangle, 0, y, length, h, fill: second, shadow: c.shadow(), in: .stretch,
+                      out: .stretch, delay: 0.094),
+            ]
+            for side in [-1.0, 1.0] {
+                for step in 0..<3 {
+                    let x = side * (edge - Double(step) * 0.04)
+                    layers.append(stripe(x, y - side * (h / 2 + 0.016), 0.022, 0.072, second,
+                                         delay: 0.19 + Double(step) * 0.05, tilt: 23))
+                }
+            }
+            shapes("Cut paper", layers, plates: 2)
+            text("text", title, 0, y, size: ts, color: ink(on: second), animation: bounceIn,
+                 outline: options.showBackground ? nil : dark)
+            text("detail", sub, 0, y + h / 2 + 0.095, size: fit(sub, 0.045, width), color: ink(on: accent),
+                 animation: slideIn, secondary: true)
+
+        case .chapterHeader:
+            let ts = fit(title, 0.091, width - 0.122)
+            let ss = fit(sub, 0.034, width - 0.165)
+            let left = L + 0.06
+            let length = min(c.safeWidth, max(0.49, w(title, ts) + 0.122, w(sub, ss) + 0.165))
+            let x = L + length / 2, h = sub.isEmpty ? 0.186 : 0.251
+            let y = mid + (sub.isEmpty ? 0 : 0.034)
+            var layers = [
+                shape(.rectangle, x, mid, length, h, fill: second, shadow: c.shadow(), in: .reveal, out: .reveal),
+                stripe(L + 0.006, mid, 0.012, h, accent, delay: 0.07),
+                stripe(L + length - 0.014, mid + h / 2 - 0.014, 0.028, 0.028, accent, delay: 0.39),
+            ]
+            if !sub.isEmpty { layers.append(dot(left + 0.009, mid - 0.063, 0.014, accent, delay: 0.24)) }
+            shapes("Chapter header", layers, plates: 1)
+            text("detail", sub, left + 0.034 + w(sub, ss) / 2, mid - 0.063, size: ss, color: lettering(accent, over: second),
+                 animation: timing.title(.typewriter, .fade, in: 0.48), secondary: true)
+            text("text", title, left + w(title, ts) / 2, y, size: ts, color: ink(on: second), animation: slideIn)
+
+        case .sectionDivider:
+            let ts = fit(title, 0.068, width - 0.295)
+            let gap = max(0.111, w(title, ts) / 2 + 0.044)
+            let bar = min(0.255, max(0.045, width / 2 - gap - 0.03))
+            var layers: [GraphicShape] = []
+            for side in [-1.0, 1.0] {
+                let x = side * (gap + bar / 2)
+                let end = side * (gap + bar + 0.018)
+                layers.append(stripe(x, mid - 0.008, bar, 0.0035, accent))
+                layers.append(stripe(x, mid + 0.008, bar * 0.68, 0.0025, second, delay: 0.11))
+                layers.append(shape(.rectangle, end, mid, 0.014, 0.014, fill: accent, rotation: 45,
+                                    in: .spin, out: .spin, delay: 0.26))
+            }
+            shapes("Section rules", layers)
+            text("text", title, 0, mid, size: ts, color: bright(second),
+                 animation: timing.title(.scaleUp, .fade, in: 0.49), outline: dark)
 
         case .quoteCard:
-            let quote = value("text"), who = value("detail")
-            let pw = min(c.safeWidth, 1.0)
-            let qs = 0.05
-            let wrapped = TemplateCanvas.wrap(quote, size: qs, maxWidth: pw - 0.2)
-            let size = fit(wrapped, qs, pw - 0.2)
-            let lines = Double(TemplateCanvas.lineCount(wrapped))
-            let qh = lines * size * 1.25
-            let ph = min(c.halfH * 2 - 0.1, qh + 0.2 + (who.isEmpty ? 0 : 0.06))
-            let top = -ph / 2
-            shapes("Quote card", [
-                shape(.roundedRectangle, 0, 0, pw, ph, corner: 0.06, fill: dark, shadow: c.shadow(), in: .grow,
-                      out: .fade),
-                shape(.rectangle, -pw / 2 + 0.008, 0, 0.016, ph - 0.06, fill: accent, in: .open, out: .fade, delay: 0.15),
-            ])
-            text(nil, "\u{201C}", -pw / 2 + 0.08, top + 0.07, size: 0.14, color: accent, animation: popIn)
-            text("text", wrapped, 0, top + 0.1 + qh / 2, size: size, animation: timing.title(.fade, .fade, in: 0.6))
-            text("detail", who.isEmpty ? "" : "\u{2014} " + who, 0, top + 0.1 + qh + 0.05,
-                 size: fit(who, 0.034, pw - 0.2), color: accent, animation: fadeIn)
-
-        case .facecamFrame, .webcamNeon, .webcamCorners, .webcamNamePlate:
-            camera()
-
-        case .endScreen:
-            endScreen()
-
-        case .arrowCallout:
-            let label = value("text")
-            let size = fit(label, 0.04, 0.5)
-            let lw = w(label, size) + 0.08
-            let from = (x: c.format == .landscape ? -0.45 : -0.2, y: -0.2), to = (x: 0.12, y: 0.05)
-            let dx = to.x - from.x, dy = to.y - from.y
-            let length = (dx * dx + dy * dy).squareRoot()
-            var arrow = c.shape(.arrow, (from.x + to.x) / 2, (from.y + to.y) / 2, length, 0, stroke: accent,
-                                strokeWidth: 0.012, shadow: c.shadow(), rotation: atan2(dy, dx) * 180 / Double.pi,
-                                arrowHead: 0.25)
-            arrow.animate(in: .reveal, out: .fade, delay: 0.15, inLength: 0.35, timing: timing, canvas: c)
-            shapes("Arrow", [arrow])
-            group(label, field: "text", label, inside(from.x - lw / 2 + 0.02, lw), from.y - 0.05, size: size,
-                  animation: popIn,
-                  shapes: [shape(.roundedRectangle, 0, 0, lw, 0.075, corner: 0.4, fill: accent, shadow: c.shadow(),
-                                 in: .grow, out: .grow)])
-
-        case .circleCallout:
-            let label = value("text")
-            let d = 0.3, cx = 0.1, cy = 0.0
-            var ring = c.shape(.ellipse, cx, cy, d, d, stroke: accent, strokeWidth: 0.012, shadow: c.glow(accent))
-            ring.animate(in: .grow, out: .fade, timing: timing, canvas: c)
-            shapes("Circle", [ring])
-            let size = fit(label, 0.04, c.safeWidth / 2)
-            let lw = w(label, size) + 0.08
-            group(label, field: "text", label, cx, cy - d / 2 - 0.06, size: size, animation: popIn,
-                  shapes: [shape(.roundedRectangle, 0, 0, lw, 0.07, corner: 0.4, fill: accent, in: .grow, out: .grow,
-                                 delay: 0.15)])
-
-        case .emojiReaction:
-            let emoji = value("text"), caption = value("detail")
-            let d = 0.36, cx = R - d / 2, cy = (T + B) / 2 - 0.05
-            shapes("Burst", [
-                shape(.star, cx, cy, d, d, fill: accent.withAlpha(0.45), sides: 10, innerRatio: 0.6, in: .spin, out: .grow),
-            ])
-            let es = fit(emoji, 0.2, c.safeWidth), cs = fit(caption, 0.04, c.safeWidth)
-            text("text", emoji, inside(cx, w(emoji, es)), cy, size: es, animation: bounceIn)
-            text("detail", caption, inside(cx, w(caption, cs)), cy + d / 2 + 0.04, size: cs, animation: fadeIn,
-                 outline: .black)
+            let length = min(width, 1.04)
+            let (wrapped, size, qh) = paragraph(title, size: 0.055, width: length - 0.165, height: 0.4)
+            let height = 0.165 + qh + (sub.isEmpty ? 0 : 0.076)
+            let top = mid - height / 2, bottom = mid + height / 2
+            let edge = length / 2
+            var layers = [
+                shape(.rectangle, 0, mid, length, height, fill: second, shadow: c.shadow(), in: .open, out: .open),
+                stripe(-edge + 0.07, top + 0.0025, 0.14, 0.005, accent, delay: 0.13),
+                stripe(edge - 0.07, bottom - 0.0025, 0.14, 0.005, accent, delay: 0.24),
+            ]
+            let ss = fit(sub, 0.036, length - 0.24)
+            if !sub.isEmpty {
+                let x = w(sub, ss) / 2 + 0.053
+                layers.append(stripe(-x, bottom - 0.068, 0.048, 0.003, accent, delay: 0.22))
+                layers.append(stripe(x, bottom - 0.068, 0.048, 0.003, accent, delay: 0.26))
+            }
+            shapes("Quote card", layers, plates: 1)
+            text(nil, "“", 0, top + 0.089, size: 0.116, color: lettering(accent, over: second), animation: popIn)
+            text("text", wrapped, 0, top + 0.114 + qh / 2, size: size, color: ink(on: second),
+                 animation: timing.title(.fade, .fade, in: 0.64))
+            text("detail", sub, 0, bottom - 0.068, size: ss, color: lettering(accent, over: second),
+                 animation: timing.title(.fade, .fade, in: 0.72), secondary: true)
+        default: break
         }
     }
 
-    /// Kill-feed rows in the top right: the player, an arrow, an opponent; one row a line, each a moment later.
-    mutating func killRows(_ opponents: [String]) {
-        let player = value("text")
-        let rows = opponents.filter { !$0.isEmpty }
-        let size = 0.03, h = 0.065, pad = 0.03, arrow = 0.05
-        let ps = fit(player, size, c.safeWidth / 2 - 0.1)
-        var list: [GraphicShape] = []
-        var words: [(String?, String, Double, Double, Double, RGBA, Double)] = []
-        for (i, opponent) in (rows.isEmpty ? [""] : rows).enumerated() {
-            let os = fit(opponent, size, c.safeWidth / 2 - 0.1)
-            let wa = w(player, ps), wb = w(opponent, os)
-            let bw = max(0.4, wa + wb + pad * 4 + arrow)
-            let left = c.safeRight - bw, cy = c.safeTop + h / 2 + Double(i) * (h + 0.015)
-            let delay = 0.3 * Double(i)
-            list.append(shape(.roundedRectangle, left + bw / 2, cy, bw, h, corner: 0.15, fill: RGBA(0, 0, 0, 0.6),
-                              in: .reveal, out: .fade, delay: delay, inLength: 0.15))
-            list.append(shape(.rectangle, left + 0.003, cy, 0.006, h, fill: accent, in: .fade, out: .fade, delay: delay,
-                              inLength: 0.1))
-            let ax = left + pad + wa + pad + arrow / 2
-            list.append(shape(.arrow, ax, cy, arrow, 0, stroke: .white, strokeWidth: 0.006, in: .fade, out: .fade,
-                              delay: delay, inLength: 0.15))
-            words.append(("text", player, left + pad + wa / 2, cy, ps, accent, delay))
-            words.append((i == 0 ? "detail" : i == 1 ? "second" : "third", opponent, ax + arrow / 2 + pad + wb / 2, cy,
-                          os, .white, delay))
-        }
-        shapes(template.title, list)
-        for (field, words, x, y, size, color, delay) in words {
-            let anim = TitleAnimation(inStyle: .fade, outStyle: .fade,
-                                      inDuration: Time(seconds: timing.len(0.15) + timing.delay(delay)),
-                                      outDuration: Time(seconds: timing.len(0.3)))
-            text(field, words, x, y, size: size, color: color, animation: anim)
-        }
-    }
+    // MARK: Camera overlays
 
-    /// A frame for a 4:3 camera picture: in a corner of a wide or square frame, across the top of a tall one.
     mutating func camera() {
         let label = value("text")
-        let portrait = c.format == .portrait
-        let cw = portrait ? c.safeWidth : (c.format == .square ? 0.42 : 0.533)
+        let tall = c.format == .portrait
+        let cw = tall ? min(0.7, (B - T - 0.116) * 4 / 3) : (c.format == .square ? 0.433 : 0.534)
         let ch = cw * 3 / 4
-        let plate = template == .webcamNamePlate ? 0.07 : 0
         let right = template == .webcamNeon || template == .webcamCorners
-        let cx = portrait ? 0 : right ? c.safeRight - cw / 2 : c.safeLeft + cw / 2
-        let cy: Double
-        if portrait || template == .webcamCorners { cy = c.safeTop + ch / 2 } else { cy = c.safeBottom - ch / 2 - plate / 2 }
-        let size = fit(label, 0.03, cw - 0.06)
-        let tagW = w(label, size) + 0.06
+        let cx = tall ? 0 : (right ? R - cw / 2 : L + cw / 2)
+        let x1 = cx - cw / 2, x2 = cx + cw / 2
+        let space = label.isEmpty ? 0 : (template == .webcamNamePlate ? 0.081 : 0.036)
+        let top = tall || template == .webcamCorners ? T : B - ch - space
+        let cy = top + ch / 2, bottom = top + ch
+        let size = fit(label, 0.031, cw - 0.121)
+        let width = min(cw, w(label, size) + 0.095)
+
         switch template {
         case .facecamFrame:
+            // No fill inside the aperture. Index bars pick up the tally lamp.
             shapes("Facecam frame", [
-                shape(.roundedRectangle, cx, cy, cw, ch, corner: 0.06, stroke: accent, strokeWidth: 0.008,
-                      shadow: c.glow(accent.withAlpha(0.6)), in: .fade, out: .fade),
+                shape(.rectangle, cx, cy, cw, ch, stroke: second, strokeWidth: 0.012, shadow: c.shadow(),
+                      in: .open, out: .open),
+                stripe(cx, top, cw, 0.006, accent, delay: 0.15),
+                stripe(x1, top + 0.042, 0.006, 0.088, accent, delay: 0.21),
+                stripe(x2, bottom - 0.042, 0.006, 0.088, accent, delay: 0.24),
+                stripe(x2 - 0.046, bottom, 0.096, 0.006, accent, delay: 0.3),
             ])
             if !label.isEmpty {
-                group(label, field: "text", label, cx, cy - ch / 2, size: size, animation: popIn,
-                      shapes: [shape(.roundedRectangle, 0, 0, tagW, 0.045, corner: 0.3, fill: accent, in: .grow,
-                                     out: .fade)])
+                let x = x1 + width / 2
+                shapes("Tally", [
+                    shape(.rectangle, x, bottom, width, 0.063, fill: second, in: .reveal, out: .reveal, delay: 0.12),
+                    dot(x1 + 0.031, bottom, 0.019, accent, delay: 0.24),
+                ], plates: 1)
+                text("text", label, x + 0.012, bottom, size: size, color: ink(on: second), animation: popIn)
             }
+
         case .webcamNeon:
+            let ramp = GraphicGradient(colors: [accent, second])
             shapes("Neon camera frame", [
-                shape(.roundedRectangle, cx, cy, cw, ch, corner: 0.08, stroke: accent, strokeWidth: 0.008,
-                      shadow: c.glow(accent, radius: 0.03), in: .fade, out: .fade),
-                shape(.roundedRectangle, cx, cy, cw - 0.03, ch - 0.03, corner: 0.08, stroke: second,
-                      strokeWidth: 0.003, shadow: c.glow(second, radius: 0.012), in: .fade, out: .fade, delay: 0.15),
+                shape(.rectangle, cx, cy, cw, ch, stroke: accent, strokeWidth: 0.006,
+                      shadow: c.glow(accent.withAlpha(0.72), radius: 0.016), in: .stretch, out: .stretch),
+                shape(.rectangle, cx, cy, cw - 0.026, ch - 0.026, stroke: second, strokeWidth: 0.003,
+                      shadow: c.glow(second, radius: 0.01), in: .open, out: .open, delay: 0.11),
+                shape(.rectangle, cx, top, cw, 0.01, gradient: ramp, in: .reveal, out: .reveal, delay: 0.2),
+                shape(.rectangle, cx, bottom, cw, 0.01, gradient: ramp, rotation: 180,
+                      in: .reveal, out: .reveal, delay: 0.26),
             ])
             if !label.isEmpty {
-                group(label, field: "text", label, cx, cy + ch / 2, size: size, color: accent, animation: fadeIn,
-                      shapes: [shape(.roundedRectangle, 0, 0, tagW, 0.045, corner: 0.5, fill: dark, stroke: accent,
-                                     strokeWidth: 0.003, in: .grow, out: .fade)])
+                group(label, field: "text", label, cx, bottom, size: size, color: bright(accent), animation: fadeIn,
+                      shapes: [shape(.rectangle, 0, 0, width, 0.067, fill: dark, stroke: second, strokeWidth: 0.003,
+                                     in: .stretch, out: .stretch, delay: 0.2)], plates: 1)
             }
+
         case .webcamCorners:
-            let arm = min(0.08, cw / 4), t = 0.008
+            // Four independently timed viewfinder brackets, open between corners.
+            let arm = min(0.076, cw * 0.16)
             var list: [GraphicShape] = []
-            let l = cx - cw / 2, r = cx + cw / 2, top = cy - ch / 2, bottom = cy + ch / 2
-            for (x, y, sx, sy) in [(l, top, 1.0, 1.0), (r, top, -1.0, 1.0), (l, bottom, 1.0, -1.0), (r, bottom, -1.0, -1.0)] {
-                var a = c.line(from: (x, y), to: (x + sx * arm, y), color: accent, width: t)
-                var b = c.line(from: (x, y), to: (x, y + sy * arm), color: accent, width: t)
-                a.animate(in: .grow, out: .fade, timing: timing, canvas: c)
-                b.animate(in: .grow, out: .fade, timing: timing, canvas: c)
-                list += [a, b]
+            for (i, p) in [(x1, top, 1.0, 1.0), (x2, top, -1.0, 1.0),
+                           (x2, bottom, -1.0, -1.0), (x1, bottom, 1.0, -1.0)].enumerated() {
+                let (x, y, sx, sy) = p
+                let delay = Double(i) * 0.058
+                list.append(stripe(x + sx * arm / 2, y, arm + 0.01, 0.009, accent, delay: delay))
+                list.append(stripe(x, y + sy * arm / 2, 0.01, arm, accent, delay: delay + 0.07))
+                list.append(dot(x + sx * (arm + 0.028), y, 0.011, accent, delay: delay + 0.14))
             }
-            shapes("Corner camera frame", list)
+            shapes("Viewfinder", list)
             if !label.isEmpty {
-                group(label, field: "text", label, cx, cy + ch / 2 + 0.04, size: size, animation: fadeIn,
-                      shapes: [shape(.roundedRectangle, 0, 0, tagW, 0.045, corner: 0.3, fill: dark, in: .grow,
-                                     out: .fade)])
+                group(label, field: "text", label, cx, bottom + 0.047, size: size, color: ink(on: second),
+                      animation: slideIn, shapes: [
+                        shape(.rectangle, 0, 0, width, 0.064, fill: second, in: .open, out: .open),
+                        stripe(-width / 2 + 0.009, 0, 0.005, 0.041, accent, delay: 0.17),
+                        stripe(width / 2 - 0.009, 0, 0.005, 0.041, accent, delay: 0.22),
+                      ], plates: 1)
             }
+
         default:
-            shapes("Camera frame", [
-                shape(.roundedRectangle, cx, cy, cw, ch, corner: 0.05, stroke: accent, strokeWidth: 0.012,
-                      shadow: c.shadow(), in: .fade, out: .fade),
+            shapes("Studio frame", [
+                shape(.rectangle, cx, cy, cw, ch, stroke: second, strokeWidth: 0.012,
+                      shadow: c.shadow(), in: .reveal, out: .reveal),
+                stripe(x1 + cw * 0.17, top, cw * 0.34, 0.009, accent, delay: 0.12),
+                stripe(x2 - cw * 0.17, bottom, cw * 0.34, 0.009, accent, delay: 0.21),
             ])
             if !label.isEmpty {
-                group(label, field: "text", label, cx, cy + ch / 2, size: fit(label, 0.036, cw - 0.06), animation: slideIn,
-                      shapes: [shape(.rectangle, 0, 0, cw, plate, fill: accent, in: .reveal, out: .fade)])
+                group(label, field: "text", label, cx, bottom + 0.041, size: fit(label, 0.037, cw - 0.112),
+                      color: ink(on: accent), animation: slideIn, shapes: [
+                        shape(.rectangle, 0, 0, cw, 0.082, fill: accent, in: .reveal, out: .reveal, delay: 0.14),
+                        stripe(-cw / 2 + 0.028, 0, 0.008, 0.048, second, delay: 0.26, tilt: 15),
+                        stripe(cw / 2 - 0.028, 0, 0.008, 0.048, second, delay: 0.3, tilt: 15),
+                      ], plates: 1)
             }
         }
     }
 
-    /// Two places for videos to watch next, a round subscribe button and a title: side by side in a wide or square
-    /// frame, one above the other in a tall one.
+    /// Keep a full 16:9 video opening above each caption. Stack the two slots
+    /// on a phone, shrinking them together on shorter portrait canvases.
     mutating func endScreen() {
         let title = value("text"), button = value("detail")
-        let labels = [("video1", value("video1")), ("video2", value("video2"))]
-        let bw: Double, bh: Double, centres: [(Double, Double)], circle: (Double, Double, Double)
-        switch c.format {
-        case .landscape:
-            bw = 0.66; bh = bw * 9 / 16
-            centres = [(-0.39, 0), (0.39, 0)]; circle = (0, 0.3, 0.2)
-        case .square:
-            bw = 0.4; bh = bw * 9 / 16
-            centres = [(-0.22, 0), (0.22, 0)]; circle = (0, 0.25, 0.16)
-        case .portrait:
-            bw = 0.8; bh = bw * 9 / 16
-            centres = [(0, -0.33), (0, 0.15)]; circle = (0, 0.55, 0.18)
+        let tall = c.format == .portrait
+        let header = title.isEmpty ? 0.02 : 0.138
+        let footer = button.isEmpty ? 0.02 : 0.154
+        let top = T + header, base = B - footer
+        let rowHeight = (base - top) / (tall ? 2 : 1)
+        let available = tall ? c.safeWidth : min(0.7, (c.safeWidth - 0.055) / 2)
+        let width = min(available, max(0.17, rowHeight - 0.096) * 16 / 9)
+        let height = width * 9 / 16
+        let ramp = GraphicGradient(colors: [second, second.mixed(with: accent, amount: 0.17)], angle: 54)
+        var layers = [shape(.rectangle, 0, 0, 2 * c.halfW, 2 * c.halfH, gradient: ramp,
+                            inLength: 0.55, outLength: 0.47)]
+        var fields: [(String, Double, Double)] = []
+        for (i, id) in ["video1", "video2"].enumerated() {
+            let sign = i == 0 ? -1.0 : 1.0
+            let x = tall ? 0 : sign * (width + 0.055) / 2
+            let center = tall ? top + rowHeight * (Double(i) + 0.5) : (base + top) / 2
+            let y = center - 0.029
+            let delay = 0.1 + Double(i) * 0.12
+            let color = ink(on: second)
+            layers.append(shape(.rectangle, x, y, width, height, fill: options.showBackground ? dark : nil,
+                                stroke: color.withAlpha(0.45), strokeWidth: 0.003, in: .open, out: .open, delay: delay))
+            layers.append(stripe(x, y + height / 2, width, 0.005, accent, delay: delay + 0.11))
+            let left = x - width / 2
+            layers.append(dot(left + 0.011, y + height / 2 + 0.039, 0.015, accent, delay: delay + 0.21))
+            fields.append((id, left + 0.038, y + height / 2 + 0.039))
         }
-        var list = [shape(.rectangle, 0, 0, c.halfW * 2, c.halfH * 2,
-                          gradient: GraphicGradient(colors: [RGBA(0.05, 0.05, 0.08), accent.mixed(with: .black, amount: 0.75)],
-                                                    angle: 90),
-                          in: .fade, out: .fade, inLength: 0.5)]
-        for (i, p) in centres.enumerated() {
-            list.append(shape(.roundedRectangle, p.0, p.1, bw, bh, corner: 0.06, fill: RGBA(1, 1, 1, 0.08),
-                              stroke: .white.withAlpha(0.8), strokeWidth: 0.004, in: .grow, out: .fade,
-                              delay: 0.2 + 0.15 * Double(i)))
-        }
-        shapes("End screen", list)
-        text("text", title, 0, centres.map(\.1).min()! - bh / 2 - 0.07,
-             size: fit(title, 0.07, c.safeWidth), animation: slideIn)
-        for (i, label) in labels.enumerated() {
-            text(label.0, label.1, centres[i].0, centres[i].1, size: fit(label.1, 0.035, bw - 0.06), color: soft,
-                 animation: fadeIn)
+        shapes("End screen", layers, plates: 1)
+        text("text", title, 0, T + 0.061, size: fit(title, 0.073, c.safeWidth), color: ink(on: second), animation: slideIn)
+        for (id, x, y) in fields {
+            let label = value(id)
+            let size = fit(label, 0.036, width - 0.058)
+            text(id, label, x + w(label, size) / 2, y, size: size, color: ink(on: second),
+                 animation: timing.title(.fade, .fade, in: 0.55), secondary: true)
         }
         if !button.isEmpty {
-            // Round, or a pill when the words are longer.
-            let size = fit(button, 0.03, c.safeWidth - 0.06)
-            let bw = min(c.safeWidth, max(circle.2, w(button, size) + 0.06))
-            group(button, field: "detail", button, circle.0, circle.1, size: size, animation: popIn,
-                  shapes: [shape(.roundedRectangle, 0, 0, bw, circle.2, corner: 0.5, fill: RGBA(0.85, 0.05, 0.05),
-                                 stroke: .white, strokeWidth: 0.004, in: .grow, out: .grow, delay: 0.5)])
+            let size = fit(button, 0.038, c.safeWidth - 0.127)
+            let bw = min(c.safeWidth, max(0.26, w(button, size) + 0.127))
+            group(button, field: "detail", button, 0, B - 0.063, size: size, color: ink(on: accent),
+                  animation: popIn, shapes: [
+                    shape(.roundedRectangle, 0, 0, bw, 0.101, corner: 0.5, fill: accent, shadow: c.shadow(),
+                          in: .stretch, out: .stretch, delay: 0.19),
+                    dot(-bw / 2 + 0.041, 0, 0.011, ink(on: accent), delay: 0.31),
+                    dot(bw / 2 - 0.041, 0, 0.011, ink(on: accent), delay: 0.38),
+                  ], plates: 1)
+        }
+    }
+
+    // MARK: Callouts
+
+    mutating func callout() {
+        let label = value("text")
+        let mid = (T + B) / 2
+        let size = fit(label, 0.043, min(c.safeWidth - 0.15, 0.57))
+        let length = min(c.safeWidth - 0.04, max(0.179, w(label, size) + 0.11))
+        switch template {
+        case .arrowCallout:
+            let x = inside(c.format == .landscape ? -0.412 : -0.221, length)
+            let y = mid - 0.205
+            let from = (x + length * 0.11, y + 0.047), to = (0.127, mid + 0.086)
+            let dx = to.0 - from.0, dy = to.1 - from.1
+            var arrow = c.shape(.arrow, (from.0 + to.0) / 2, (from.1 + to.1) / 2, hypot(dx, dy), 0,
+                                stroke: accent, strokeWidth: 0.012, shadow: c.shadow(),
+                                rotation: atan2(dy, dx) * 180 / Double.pi, arrowHead: 0.19)
+            arrow.animate(in: .reveal, out: .reveal, delay: 0.19, timing: timing, canvas: c)
+            shapes("Pointer", [arrow, dot(from.0, from.1, 0.029, accent, delay: 0.11)])
+            if !label.isEmpty {
+                group(label, field: "text", label, x, y, size: size, color: ink(on: second), animation: popIn,
+                      shapes: [
+                        shape(.rectangle, 0, 0, length, 0.094, fill: second, shadow: c.shadow(), in: .grow, out: .grow),
+                        stripe(-length / 2 + 0.007, 0, 0.014, 0.094, accent, delay: 0.1),
+                      ], plates: 1)
+            }
+
+        case .circleCallout:
+            let d = 0.324, x = 0.0, y = mid + 0.046
+            var rings = [
+                shape(.ellipse, x, y, d, d, stroke: accent, strokeWidth: 0.008, shadow: c.shadow(),
+                      in: .grow, out: .grow),
+                shape(.ellipse, x, y, d + 0.033, d + 0.033, stroke: accent.withAlpha(0.5), strokeWidth: 0.003,
+                      in: .grow, out: .grow, delay: 0.09),
+            ]
+            for side in [-1.0, 1.0] {
+                rings.append(stripe(x + side * 0.176, y, 0.064, 0.005, accent, delay: 0.22))
+                rings.append(stripe(x, y + side * 0.176, 0.005, 0.064, accent, delay: 0.26))
+            }
+            shapes("Focus", rings)
+            if !label.isEmpty {
+                group(label, field: "text", label, x, y - 0.253, size: size, color: ink(on: second),
+                      animation: slideIn, shapes: [
+                        shape(.roundedRectangle, 0, 0, length, 0.09, corner: 0.5, fill: second, stroke: accent,
+                              strokeWidth: 0.004, in: .stretch, out: .stretch, delay: 0.09),
+                      ], plates: 1)
+            }
+
+        case .emojiReaction:
+            let caption = value("detail")
+            let d = 0.33, x = R - 0.231, y = mid - (caption.isEmpty ? 0 : 0.052)
+            let es = fit(label, 0.167, d * 0.74)
+            let cs = fit(caption, 0.041, min(c.safeWidth, 0.48))
+            var layers = [
+                shape(.star, x, y, d, d, fill: second, stroke: accent, strokeWidth: 0.007, shadow: c.shadow(),
+                      sides: 12, innerRatio: 0.82, in: .spin, out: .spin),
+            ]
+            for i in 0..<3 {
+                let rad = Double(i * 120 + 21) * Double.pi / 180
+                let xx = x + 0.205 * cos(rad), yy = y + 0.205 * sin(rad)
+                layers.append(shape(.star, xx, yy, 0.046, 0.046, fill: accent, sides: 4, innerRatio: 0.29,
+                                    in: .spin, out: .spin, delay: 0.13 + Double(i) * 0.062))
+            }
+            shapes("Reaction", layers, plates: 1)
+            text("text", label, inside(x, w(label, es)), y, size: es, animation: bounceIn, outline: dark)
+            text("detail", caption, inside(x, w(caption, cs)), y + 0.251, size: cs,
+                 animation: timing.title(.scaleUp, .fade), outline: dark)
+        default: break
         }
     }
 }
