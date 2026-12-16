@@ -56,11 +56,11 @@ private struct SessionContent: View {
 
     var body: some View {
         if let model = session.current {
-            EditorView(model: model) {
-                // Keep the editor open if saving failed so the user can try again.
-                model.saveNow()
-                if model.message == nil { session.closeProject() }
-            }
+            EditorView(model: model, showProjects: {
+                if session.current === model { session.closeProject() }
+            }, saveCopy: {
+                try await session.saveCopyAndClose(model)
+            })
             .id(model.project.id)
         } else {
             ProjectsView(session: session)

@@ -55,6 +55,10 @@ final class AppSession: ObservableObject {
             store.reload()
             try session.openProject(project.id)
             #if DEBUG
+            if ProcessInfo.processInfo.arguments.contains("-demoSaveConflict"), let model = session.current {
+                model.renameProject("My edit")
+                try store.rename(project.id, to: "Other edit")
+            }
             // Synthetic words on the demo's nine-second tone require no speech or microphone access.
             if ProcessInfo.processInfo.arguments.contains("-demoSpeakers"), let model = session.current,
                let mediaID = project.audioTracks.first?.clips.first?.mediaID {

@@ -94,6 +94,11 @@ struct RelinkMediaView: View {
             }
         }
         .interactiveDismissDisabled()
+        .modifier(ProjectSaveConflict(model: model, busy: busy) {
+            _ = try await model.saveRecoveryCopy()
+            model.release()
+            dismiss()
+        })
         .task {
             guard !checked else { return }
             missing = await model.missingMediaFiles()
@@ -133,7 +138,8 @@ struct RelinkMediaView: View {
         if let message = model.message {
             problem = message
             model.message = nil
-        } else {
+        } else if model.saveConflict == nil {
+            model.release()
             onSave()
         }
     }

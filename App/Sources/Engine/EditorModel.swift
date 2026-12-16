@@ -386,6 +386,7 @@ final class EditorModel: ObservableObject {
     }
 
     private func restoreHistory(_ next: History) {
+        if history.project.media != next.project.media, !ownsSavedSource() { return }
         do {
             try transcripts.followRelinkHistory(from: history.project, to: next.project)
         } catch {

@@ -1,6 +1,26 @@
 import XCTest
 
 final class ProjectsHomeTests: XCTestCase {
+    #if DEBUG
+    @MainActor
+    func testConflictingWindowCanKeepBothEdits() {
+        let app = XCUIApplication()
+        app.launchArguments = ["-demo", "-demoSaveConflict"]
+        app.launch()
+        let alert = app.alerts["Project changed in another window"]
+        XCTAssertTrue(alert.waitForExistence(timeout: 30))
+        capture(app, "Home offers a safe copy")
+        alert.buttons["Keep editing"].tap()
+        let home = app.buttons["Back to projects"]
+        XCTAssertTrue(home.waitForHittable())
+        home.tap()
+        XCTAssertTrue(alert.waitForExistence(timeout: 5))
+        alert.buttons["Save a copy and go Home"].tap()
+        XCTAssertTrue(app.buttons["Open My edit copy"].waitForExistence(timeout: 15))
+        XCTAssertTrue(app.buttons["Open Other edit"].exists)
+    }
+    #endif
+
     @MainActor
     func testStartAtHomeAndReturnFromEditor() {
         let app = XCUIApplication()
