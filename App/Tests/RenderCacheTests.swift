@@ -439,6 +439,20 @@ final class RenderCacheEngineTests: XCTestCase {
         XCTAssertEqual(cache.bar.first?.status, .rendered)
     }
 
+    func testMemoryWarningsDiscardThePlanWithoutQueuingMoreSnapshots() {
+        var planning = RenderCacheController.PassivePlanning.idle
+        planning.invalidate()
+        XCTAssertTrue(planning.begin())
+        for _ in 0..<10 {
+            planning.invalidate()
+            XCTAssertFalse(planning.begin(), "An invalidated worker still owns the slot")
+        }
+        XCTAssertFalse(planning.finish(), "Never publish the pre-warning result")
+        XCTAssertTrue(planning.begin())
+        XCTAssertFalse(planning.begin())
+        XCTAssertTrue(planning.finish())
+    }
+
     @MainActor
     func testRenderBarFollowsTheModel() async throws {
         let store = ProjectStore(root: root.appendingPathComponent("Projects", isDirectory: true))

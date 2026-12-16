@@ -78,7 +78,29 @@ final class RenderCacheController: ObservableObject {
     private var plan: (project: Project, settings: RenderCacheSettings, units: [RenderUnit])?
     /// At most one passive plan is in flight. A manual render or a player build can
     /// supply the same plan before the worker returns.
-    private var planning: UUID?
+    private var planning = PassivePlanning.idle
+
+    /// Main-queue state. A memory warning invalidates the result, but the worker
+    /// still holds its project snapshot until it reports back.
+    enum PassivePlanning {
+        case idle, running, discarding
+
+        mutating func begin() -> Bool {
+            guard self == .idle else { return false }
+            self = .running
+            return true
+        }
+
+        mutating func invalidate() {
+            if self == .running { self = .discarding }
+        }
+
+        mutating func finish() -> Bool {
+            defer { self = .idle }
+            return self == .running
+        }
+    }
+
     /// The project and settings `tick` last took in.
     private var followed: (project: Project, settings: RenderCacheSettings)?
     private var followedUnits: [RenderUnit] = []
@@ -309,7 +331,7 @@ final class RenderCacheController: ObservableObject {
     /// A memory warning: forgets the kept unit plan (worked out again when next needed). The opened files stay:
     /// the player's timeline plays them.
     func trimMemory() {
-        planning = nil
+        planning.invalidate()
         plan = nil
         preparing = nil
         // An active job still needs its eviction protection and pause handling.
@@ -325,14 +347,12 @@ final class RenderCacheController: ObservableObject {
         // The first pause may be immediately followed by replay. Keep a cold plan off
         // the main thread even while stopped, and never queue up every intervening edit.
         guard let plan, plan.settings == settings, plan.project == project else {
-            guard planning == nil else { return false }
-            let token = UUID()
-            planning = token
+            guard planning.begin() else { return false }
             buildQueue.async { [weak self] in
                 let units = RenderCachePlan.units(project, settings: settings)
                 DispatchQueue.main.async { [weak self] in
-                    guard let self, self.planning == token else { return }
-                    self.planning = nil
+                    // A discarded plan leaves the next attempt to a normal tick.
+                    guard let self, self.planning.finish() else { return }
                     guard let model = self.model, model.isOpen else { return }
                     if self.settings(for: model.project) == settings, model.project == project {
                         self.plan = (project, settings, units)
