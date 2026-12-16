@@ -273,6 +273,22 @@ impl GpuRenderer {
         output
     }
 
+    /// A picture on the card as NV12 (a decoded frame, `media::CardFrame`) as straight 8-bit RGBA bytes, for work
+    /// done on bytes (the preview's slow-motion in-between frames).
+    pub fn nv12_to_rgba(&mut self, texture: &wgpu::Texture, out: &mut Vec<u8>) {
+        let size = (texture.width(), texture.height());
+        let plane = |aspect, format| texture.create_view(&wgpu::TextureViewDescriptor { format: Some(format), aspect, ..Default::default() });
+        let e = &mut self.engine;
+        let y = e.borrow(texture, &plane(wgpu::TextureAspect::Plane0, wgpu::TextureFormat::R8Unorm));
+        let uv = e.borrow(texture, &plane(wgpu::TextureAspect::Plane1, wgpu::TextureFormat::Rg8Unorm));
+        let yuv = Yuv::default();
+        let linear = e.run("in_nv12", Some(y), Some(uv), size, Params::new().b(0, yuv.bt601).b(1, yuv.full_range));
+        let output = self.output_texture(size);
+        self.engine.encode(linear, &output.create_view(&Default::default()), size, true);
+        self.engine.release(linear);
+        self.read_rgba(&output, out);
+    }
+
     /// Lets go of the working pictures kept between frames. For when frames stop for a while: the preview paused, or
     /// the project closed. The next frame makes them again (a few milliseconds).
     pub fn trim(&mut self) { self.engine.trim(); }
@@ -339,9 +355,6 @@ impl GpuRenderer {
         self.engine.flush();
         self.engine.nv12_into(frame, buffer, pitch, chroma);
     }
-
-    /// The renderer's queue (for work of the caller's own that must follow the renderer's on the card).
-    pub fn queue(&self) -> &wgpu::Queue { &self.engine.queue }
 
     // MARK: Drawing
 
