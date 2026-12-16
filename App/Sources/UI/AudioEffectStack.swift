@@ -161,7 +161,10 @@ struct AudioEffectStack: View {
                         .padding(.horizontal, 8).padding(.top, 4)
                 }
                 if effect.kind == .enhanceVoice {
-                    VoiceMicPicker(model: model, clipID: clip.id, effect: effect)
+                    VoiceMicPicker(current: effect.voiceMic ?? .general) { mic in
+                        model.setVoiceMic(mic, of: effect.id, in: clip.id)
+                    }
+                    .disabled(model.isDragging)
                 }
                 let params = effect.kind.parameters
                 if effect.kind == .mood {

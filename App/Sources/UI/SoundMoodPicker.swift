@@ -5,6 +5,7 @@ import SwiftUI
 /// available while the choices scroll, including in a short landscape window.
 struct SoundMoodPicker: View {
     let current: SoundMood?
+    var channel: String? = nil
     let choose: (SoundMood) -> Void
     @Environment(\.dynamicTypeSize) private var typeSize
     @Environment(\.verticalSizeClass) private var verticalSize
@@ -22,10 +23,10 @@ struct SoundMoodPicker: View {
                 .frame(maxWidth: .infinity, minHeight: 44)
                 .contentShape(Rectangle())
         }
-        .accessibilityLabel(title)
+        .accessibilityLabel(channel.map { "\(title) on \($0)" } ?? title)
         .accessibilityValue(current?.title ?? "\(SoundMood.allCases.count) moods")
-        .accessibilityHint(current == nil ? "Adds a mood to this clip." : "Keeps the settings and keyframes.")
-        .accessibilityIdentifier(current == nil ? "audio.moods" : "audio.mood.change")
+        .accessibilityHint(current == nil ? "Adds a mood to the end of the effects." : "Keeps the settings and keyframes.")
+        .accessibilityIdentifier(identifier)
         .popover(isPresented: $visible) {
             VStack(spacing: 0) {
                 HStack(spacing: 4) {
@@ -41,6 +42,10 @@ struct SoundMoodPicker: View {
                 categories
                 ScrollView {
                     VStack(alignment: .leading, spacing: 0) {
+                        if let channel {
+                            Text(channel).font(.caption.bold()).foregroundStyle(Studio.sky)
+                                .padding(.horizontal, 12).padding(.top, 8)
+                        }
                         if current != nil {
                             Text("Changing the mood keeps its settings and keyframes.")
                                 .font(.caption).foregroundStyle(Studio.muted).padding(10)
@@ -65,6 +70,11 @@ struct SoundMoodPicker: View {
                                  ? [.large] : [.height(424), .large])
             .presentationBackground(Studio.panel)
         }
+    }
+
+    private var identifier: String {
+        if let channel { return current == nil ? "mixer.moods.\(channel)" : "mixer.mood.change.\(channel)" }
+        return current == nil ? "audio.moods" : "audio.mood.change"
     }
 
     private var categories: some View {
@@ -102,12 +112,16 @@ struct SoundMoodPicker: View {
         .font(.footnote.weight(.semibold))
     }
 
+    private func description(_ mood: SoundMood) -> String {
+        guard mood == .earRinging else { return mood.summary }
+        if channel != nil { return "Muffled with a high ring. Use Amount keyframes to fade the ring on this channel." }
+        return current == nil ? "Muffled with a high ring. Leave 4.5 s after the playhead for the full fade."
+                              : "Muffled with a high ring. Add a new mood for the automatic fade."
+    }
+
     private func option(_ mood: SoundMood) -> some View {
         let selected = mood == current
-        let detail = mood == .earRinging
-            ? (current == nil ? "Muffled with a high ring. Leave 4.5 s after the playhead for the full fade."
-                              : "Muffled with a high ring. Add a new mood for the automatic fade.")
-            : mood.summary
+        let detail = description(mood)
         return Button {
             visible = false
             choose(mood)

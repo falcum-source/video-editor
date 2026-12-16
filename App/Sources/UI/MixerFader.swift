@@ -71,7 +71,8 @@ private struct FaderAutomation: View {
     var body: some View {
         let keys = model.project.mixAutomation(parameter, of: strip)
         let at = rate.snap(player.time)
-        let selected = keys.contains { $0.time == at }
+        let navigation = MixerKeyframeNavigation(keys, at: at, rate: rate, duration: model.project.duration)
+        let selected = navigation.current?.time == at
         let silent = volume && (keys.isEmpty ? base == 0 : keys.allSatisfy { $0.value == 0 })
         let pass = touch.pass
         let value = pass?.points.last?.value ?? model.project.mixAutomationValue(parameter, strip: strip, at: at) ?? base
@@ -94,7 +95,7 @@ private struct FaderAutomation: View {
                         .disabled(pass != nil || model.project.duration == .zero)
                     slider(value)
                     HStack(spacing: 4) {
-                        jump(keys.last { $0.time < at }, forward: false)
+                        jump(navigation.previous, forward: false)
                         Button {
                             if selected {
                                 model.removeMixAutomation(parameter, strip: strip, at: at)
@@ -108,7 +109,7 @@ private struct FaderAutomation: View {
                         }
                         .accessibilityIdentifier("mixer.fader.key")
                         .disabled(player.isPlaying)
-                        jump(keys.first { $0.time > at }, forward: true)
+                        jump(navigation.next, forward: true)
                     }
                     .disabled(pass != nil)
                     HStack {
@@ -132,6 +133,10 @@ private struct FaderAutomation: View {
                         }
                     }
                     .disabled(pass != nil)
+                    if navigation.beyondEnd {
+                        Text("Extend the timeline to reach later keyframes.")
+                            .font(.footnote).foregroundStyle(Studio.gold)
+                    }
                     Text(instructions(silent: silent))
                         .font(.footnote).foregroundStyle(Studio.muted)
                         .frame(maxWidth: .infinity, alignment: .leading)
@@ -204,5 +209,6 @@ private struct FaderAutomation: View {
         }
         .disabled(frame == nil)
         .accessibilityLabel(forward ? "Next keyframe" : "Previous keyframe")
+        .accessibilityValue(frame.map { rate.timecode($0.time) } ?? "")
     }
 }
