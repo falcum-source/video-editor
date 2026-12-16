@@ -29,11 +29,12 @@ struct TranscriptPanel: View {
     @State private var removal: TranscriptRemoval?
     @State private var correcting = false
     @State private var speaker: Int?
+    @State private var renameScope: TranscriptDocument.Scope?
     @State private var replacement = ""
     @State private var speakerChange: SpeakerChange?
     @State private var reviewingSpeakers = false
     @State private var missingOnly = false
-    @State private var reviewSpeakers: Set<Int> = []
+    @State private var reviewSpeakers: [UUID: Set<Int>] = [:]
     @State private var resumeReview: (input: Input, selection: ClosedRange<Int>)?
 
     private struct SpeakerChange {
@@ -43,6 +44,7 @@ struct TranscriptPanel: View {
         let newIn: Set<UUID>
         let name: String?
         let title: String
+        let scope: TranscriptDocument.Scope
 
         var asksForName: Bool { name == nil && !newIn.isEmpty }
     }
@@ -112,6 +114,7 @@ struct TranscriptPanel: View {
                 ToolbarItem(placement: .primaryAction) {
                     Button {
                         model.player.pause()
+                        model.speakerAudition.stop()
                         cleanup = true
                     } label: {
                         Image(systemName: "scissors").frame(width: 44, height: 44)
@@ -148,10 +151,7 @@ struct TranscriptPanel: View {
             Button(change.index == nil ? "Clear" : "Assign") { applySpeaker(change) }
                 .disabled(change.asksForName && replacement.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
         } message: { change in
-            let scope = change.run.count == 1 ? "this word" : "these \(change.run.count) words"
-            let extra = change.name != nil && !change.newIn.isEmpty
-                ? " The name also applies to other words with that speaker number in the selected recordings." : ""
-            Text("This changes the speaker for \(scope) everywhere the source audio is used." + extra + " It cannot be undone.")
+            Text(change.scope.summary + " Applies everywhere the source audio is used. This cannot be undone.")
         }
         .interactiveDismissDisabled(starting || progress.isRunning)
         .tint(sky)
@@ -168,7 +168,10 @@ struct TranscriptPanel: View {
             }) { changedCensoredAudio = true }
         }
         .onChange(of: censor) { _, shown in
-            if shown { changedCensoredAudio = false }
+            if shown {
+                model.speakerAudition.stop()
+                changedCensoredAudio = false
+            }
         }
         .sheet(item: $removal) { preview in
             TranscriptRemovalPanel(model: model, store: store, preview: preview)
@@ -180,6 +183,7 @@ struct TranscriptPanel: View {
             TranscriptCleanup(model: model, language: code)
         }
         .onDisappear {
+            model.speakerAudition.stop()
             quietReplacement?.discard()
             quietReplacement = nil
             model.player.pause()
@@ -233,6 +237,7 @@ struct TranscriptPanel: View {
                     Button(exists ? "Retranscribe" : "Transcribe") {
                         guard !starting, !checkingLanguages, languageProblem == nil,
                               let locale = speechLanguage?.locale else { return }
+                        model.speakerAudition.stop()
                         let request = model.transcriptRequest(source: source, locale: locale, localOnly: localOnly)
                         if request.replacesWords { confirmReplacement = request } else { transcribe(request) }
                     }
@@ -375,7 +380,8 @@ struct TranscriptPanel: View {
         query = ""
         jumpToFirstMatch = false
         let next = await Task.detached(priority: .userInitiated) {
-            let words = snapshot.source == nil ? TimelineSpeech.words(snapshot.project, files: snapshot.files) : []
+            let included = snapshot.source.map { id in snapshot.files.filter { $0.key == id } } ?? snapshot.files
+            let words = TimelineSpeech.words(snapshot.project, files: included)
             return TranscriptDocument(timeline: words, source: snapshot.source, files: snapshot.files,
                                       rate: snapshot.project.settings.frameRate)
         }.value
@@ -392,7 +398,7 @@ struct TranscriptPanel: View {
         }
         if missingOnly && !next.unlabelled.isEmpty {
             selection = next.speakerPassage(from: resumeReview.selection, forward: true, missingOnly: true)
-            if let selection { model.editorSeek(next.words[selection.lowerBound].start) }
+            if source == nil, let selection { model.editorSeek(next.words[selection.lowerBound].start) }
         } else {
             missingOnly = false
             selection = resumeReview.selection
@@ -423,7 +429,7 @@ struct TranscriptPanel: View {
         VStack(spacing: 4) {
             if reviewingSpeakers {
                 TranscriptSpeakerReview(model: model, document: doc, selection: $selection,
-                                        missingOnly: $missingOnly) { reviewingSpeakers = false }
+                                        missingOnly: $missingOnly, source: source) { reviewingSpeakers = false }
             } else {
                 searchBar(doc)
             }
@@ -456,14 +462,14 @@ struct TranscriptPanel: View {
                 .submitLabel(.search)
                 .padding(.horizontal, 8).frame(minHeight: 44)
                 .background(card, in: .rect(cornerRadius: 5))
-            if query.isEmpty && source == nil {
+            if query.isEmpty {
                 Button {
                     model.player.pause()
-                    reviewSpeakers = doc.usedSpeakers
+                    reviewSpeakers = doc.usedByFile
                     missingOnly = selection == nil && !doc.unlabelled.isEmpty
                     if selection == nil {
                         selection = doc.speakerPassage(from: nil, forward: true, missingOnly: missingOnly)
-                        if let selection { model.editorSeek(doc.words[selection.lowerBound].start) }
+                        if source == nil, let selection { model.editorSeek(doc.words[selection.lowerBound].start) }
                     }
                     reviewingSpeakers = true
                 } label: {
@@ -506,8 +512,9 @@ struct TranscriptPanel: View {
 
     private func speakerActions(_ run: ClosedRange<Int>, in doc: TranscriptDocument) -> some View {
         // Keep a numbered speaker available even after clearing its last word in this review.
+        let remembered = doc.usedByFile.merging(reviewSpeakers) { $0.union($1) }
         let options = TranscriptSpeakerOptions(words: doc.words[run], files: store.all,
-                                              used: doc.usedSpeakers.union(reviewSpeakers))
+                                              used: doc.usedSpeakers, usedByFile: remembered)
         return HStack(spacing: 6) {
             Text("\(run.count) selected").font(.caption).foregroundStyle(.secondary)
             Spacer()
@@ -545,11 +552,12 @@ struct TranscriptPanel: View {
     @ViewBuilder
     private func speakerChoices(_ options: TranscriptSpeakerOptions, run: ClosedRange<Int>,
                                 in doc: TranscriptDocument) -> some View {
-        ForEach(options.shared, id: \.index) { choice in
-            Button(choice.name) {
-                prepareSpeaker(run, in: doc, index: choice.index, title: "Assign \(choice.name)?",
-                               newIn: choice.newIn, name: choice.name)
-            }
+        speakerButtons(options, local: true, run: run, in: doc)
+        if options.hasConflicts {
+            Button("Conflicting speakers · select one recording") {}.disabled(true)
+        }
+        if options.shared.contains(where: { !$0.local }) {
+            Section("Other recordings") { speakerButtons(options, local: false, run: run, in: doc) }
         }
         Button("New speaker") {
             guard let index = options.next else { return }
@@ -561,6 +569,17 @@ struct TranscriptPanel: View {
                 prepareSpeaker(run, in: doc, index: nil, title: "Clear speaker?")
             }
             .disabled(!options.canClear)
+        }
+    }
+
+    private func speakerButtons(_ options: TranscriptSpeakerOptions, local: Bool,
+                                run: ClosedRange<Int>, in doc: TranscriptDocument) -> some View {
+        ForEach(options.shared.filter { $0.local == local }, id: \.index) { choice in
+            let label = options.title(for: choice)
+            Button(label) {
+                prepareSpeaker(run, in: doc, index: choice.index, title: "Assign \(label)?",
+                               newIn: choice.newIn, name: choice.name)
+            }
         }
     }
 
@@ -621,7 +640,8 @@ struct TranscriptPanel: View {
                     }
                     .accessibilityHint("Selects all the words under this timecode.")
                 }
-                let options = TranscriptSpeakerOptions(words: doc.words[run], files: store.all, used: doc.usedSpeakers)
+                let options = TranscriptSpeakerOptions(words: doc.words[run], files: store.all,
+                                                      used: doc.usedSpeakers, usedByFile: doc.usedByFile)
                 Menu("Assign speaker") {
                     speakerChoices(options, run: run, in: doc)
                 }
@@ -629,6 +649,7 @@ struct TranscriptPanel: View {
                     Button("Rename speaker") {
                         guard canEdit(run, in: doc) else { return }
                         speaker = index
+                        renameScope = store.all[word.mediaID].map { doc.renameScope(index, in: $0) }
                         let names = store.all[word.mediaID]?.speakers ?? []
                         replacement = names.indices.contains(index) ? names[index] : ""
                         correcting = true
@@ -657,7 +678,11 @@ struct TranscriptPanel: View {
             }
             .disabled(replacement.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
         } message: {
-            Text("This changes the source transcript everywhere it appears and cannot be undone.")
+            if speaker != nil, let renameScope {
+                Text(renameScope.summary + " Renames this speaker throughout the recording. This cannot be undone.")
+            } else {
+                Text("This changes the source transcript everywhere it appears and cannot be undone.")
+            }
         }
     }
 
@@ -665,8 +690,10 @@ struct TranscriptPanel: View {
                                 title: String, newIn: Set<UUID> = [], name: String? = nil) {
         guard canEdit(run, in: doc) else { return }
         model.player.pause()
+        model.speakerAudition.stop()
         replacement = ""
-        speakerChange = SpeakerChange(documentID: doc.id, run: run, index: index, newIn: newIn, name: name, title: title)
+        speakerChange = SpeakerChange(documentID: doc.id, run: run, index: index, newIn: newIn,
+                                      name: name, title: title, scope: doc.scope(of: run))
     }
 
     private func applySpeaker(_ change: SpeakerChange) {
@@ -685,6 +712,7 @@ struct TranscriptPanel: View {
         }
         error = nil
         if reviewingSpeakers && documentInput != input {
+            reviewSpeakers.merge(doc.usedByFile) { $0.union($1) }
             resumeReview = (input, change.run)
         }
     }

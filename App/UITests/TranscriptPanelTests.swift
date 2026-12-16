@@ -141,6 +141,32 @@ final class TranscriptPanelTests: XCTestCase {
     }
 
     @MainActor
+    func testReviewSourceRecordingShowsScopeBeforeClearing() {
+        continueAfterFailure = false
+        let app = openTranscript(["-demo", "-demoSpeakers"])
+        let source = app.buttons["Transcript source"]
+        XCTAssertTrue(source.waitForHittable())
+        source.tap()
+        app.buttons["Tone"].tap()
+        XCTAssertTrue(app.buttons["Retranscribe"].waitForExistence(timeout: 5))
+        let review = app.buttons["Review speakers"]
+        XCTAssertTrue(review.waitForHittable())
+        review.tap()
+        XCTAssertTrue(app.staticTexts["4 selected"].waitForExistence(timeout: 5))
+        app.buttons["Play speaker passage"].tap()
+        let finished = NSPredicate(format: "label == 'Play speaker passage' AND value == 'Passage finished'")
+        XCTAssertTrue(app.buttons.matching(finished).firstMatch.waitForExistence(timeout: 10))
+        app.buttons["Clear speaker"].tap()
+        let alert = app.alerts["Clear speaker?"]
+        XCTAssertTrue(alert.waitForExistence(timeout: 5))
+        let scope = NSPredicate(format: "label CONTAINS '4 source words in 1 recording' AND label CONTAINS '4 word appearances'")
+        XCTAssertTrue(alert.staticTexts.matching(scope).firstMatch.exists)
+        capture(app, "Review source speaker scope")
+        alert.buttons["Cancel"].tap()
+        XCTAssertTrue(app.staticTexts["4 selected"].exists)
+    }
+
+    @MainActor
     func testCorrectSpeakerForSelectedParagraph() {
         continueAfterFailure = false
         let device = XCUIDevice.shared
