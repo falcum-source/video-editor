@@ -23,6 +23,8 @@ enum End {
     Marks,
     /// This many seconds long.
     Length(f64),
+    /// Where a music clip's end was dragged on the timeline (with "Remix when trimming music").
+    At(Time),
 }
 
 impl End {
@@ -32,6 +34,7 @@ impl End {
             End::Playhead => "The playhead",
             End::Marks => "In and out marks",
             End::Length(_) => "A length",
+            End::At(_) => "Where you dragged",
         }
     }
 }
@@ -84,12 +87,28 @@ impl RemixDialog {
         }
     }
 
+    /// From the timeline: the clip's end was dragged to `end` with "Remix when trimming music". The window opens
+    /// on it, works the remix out and puts it in straight away.
+    pub fn remix_to(&mut self, editor: &mut Editor, clip: Id, end: Time) {
+        if self.job.is_running() { editor.show_message("A remix is already being worked out."); return; }
+        self.clip = Some(clip);
+        self.end = End::At(end);
+        self.plan = None;
+        let range = match editor.project().music_remix_range(clip, MusicRemixTarget::EndingAt(end)) {
+            Ok(r) => r,
+            Err(e) => { editor.show_message(e.to_string()); return; }
+        };
+        self.then_apply = true;
+        self.start(editor, Made { clip, range, settings: self.settings });
+    }
+
     fn target(&self, editor: &Editor) -> MusicRemixTarget {
         match self.end {
             End::Video => MusicRemixTarget::VideoEnd,
             End::Playhead => MusicRemixTarget::EndingAt(editor.playhead()),
             End::Marks => MusicRemixTarget::Marks,
             End::Length(s) => MusicRemixTarget::Duration(Time::seconds(s.max(0.0))),
+            End::At(t) => MusicRemixTarget::EndingAt(t),
         }
     }
 
@@ -298,6 +317,23 @@ fn plan_view(ui: &mut egui::Ui, plan: &MusicRemixPlan) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_dragged_end_starts_a_remix_that_goes_straight_in() {
+        let project = crate::store::demo_project().unwrap();
+        let mut editor = Editor::new(std::path::PathBuf::from("no such folder"), project, crate::media::AudioPlayer::new(), std::sync::Arc::new(|| {}));
+        let music = editor.project().tracks.iter().filter(|t| t.kind == editor_core::TrackKind::Audio)
+            .flat_map(|t| &t.clips).find(|c| editor.project().music_remix_source(c.id).is_ok()).map(|c| (c.id, c.start)).unwrap();
+        let mut dialog = RemixDialog::default();
+        // Before the music starts: nothing to fit, nothing started.
+        dialog.remix_to(&mut editor, music.0, music.1);
+        assert!(!dialog.is_running());
+        // Past its end: worked out in the background, then put in.
+        dialog.remix_to(&mut editor, music.0, music.1 + Time::seconds(30.0));
+        assert!(dialog.is_open() && dialog.is_running() && dialog.then_apply);
+        assert_eq!(dialog.end, End::At(music.1 + Time::seconds(30.0)));
+        dialog.job.cancel();
+    }
 
     #[test]
     fn a_worked_out_remix_goes_in_as_one_undo_step() {

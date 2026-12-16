@@ -575,3 +575,49 @@ final class SecondaryColorTests: XCTestCase {
         XCTAssertNil(base.picked(from: []))
     }
 }
+
+final class AutoToneTests: XCTestCase {
+    /// A frame of tones from `low` to `high` (luma-ish), in a colour cast.
+    private func frame(_ low: Double, _ high: Double, cast: SIMD3<Double> = SIMD3(1, 1, 1), count: Int = 400) -> [SIMD3<Double>] {
+        (0..<count).map { i in cast * (low + (high - low) * Double(i) / Double(count - 1)) }
+    }
+
+    func testDarkFlatBlueFramesAreLiftedOpenedAndWarmed() {
+        let dark = AutoTone.suggest(FrameColorStats.measure(frame(0.02, 0.35)))
+        XCTAssertGreaterThan(dark.exposure, 0.5)
+        let flat = AutoTone.suggest(FrameColorStats.measure(frame(0.35, 0.6)))
+        XCTAssertGreaterThan(flat.contrast, 1)
+        XCTAssertGreaterThan(flat.whites, 0)        // nothing near white: the brightest are brought up
+        XCTAssertLessThan(flat.blacks, 0)           // nothing near black: the darkest are brought down
+        let blue = AutoTone.suggest(FrameColorStats.measure(frame(0.1, 0.9, cast: SIMD3(0.85, 0.95, 1.1))))
+        XCTAssertGreaterThan(blue.temperature, 0)
+        let green = AutoTone.suggest(FrameColorStats.measure(frame(0.1, 0.9, cast: SIMD3(0.9, 1.1, 0.9))))
+        XCTAssertGreaterThan(green.tint, 0)   // a green cast is answered with magenta
+    }
+
+    func testAWellExposedNeutralFrameIsLeftAndAStrongColourIsKept() {
+        let good = AutoTone.suggest(FrameColorStats.measure(frame(0.0, 0.95)))
+        XCTAssertEqual(good.temperature, 0); XCTAssertEqual(good.tint, 0)
+        XCTAssertLessThan(abs(good.exposure), 0.5)   // its median is 0.475: a touch darker towards 0.42
+        // A sunset is orange on purpose: no white balance.
+        let sunset = AutoTone.suggest(FrameColorStats.measure(frame(0.1, 0.9, cast: SIMD3(1.1, 0.55, 0.2))))
+        XCTAssertEqual(sunset.temperature, 0); XCTAssertEqual(sunset.tint, 0)
+        XCTAssertEqual(AutoTone.suggest(FrameColorStats.measure([])), .none)
+        let stats = FrameColorStats.measure([SIMD3(.nan, 0, 0), SIMD3(2, 2, 2)])
+        XCTAssertEqual(stats.lumaHistogram.reduce(0, +), 1)
+        XCTAssertEqual(stats.highlights, SIMD3(1, 1, 1))
+    }
+
+    func testApplyingIsOneEditKeptInRangeAndKeyframeAware() throws {
+        var (p, video, _, _, v1, _) = makeProject()
+        let clip = try p.append(media: video, toTrack: v1)
+        let tone = AutoTone(exposure: 1.5, contrast: 1.2, whites: 3, blacks: -0.4, temperature: 0.3, tint: -0.1)
+        try p.setColorKeyframing(.exposure, true, of: clip.id, at: s(1))
+        try p.applyAutoTone(tone, to: clip.id, at: s(2))
+        let color = p.clip(clip.id)!.color
+        XCTAssertEqual(color.keyframes[.exposure]?.map(\.value), [0, 1.5])
+        XCTAssertEqual(color.contrast, 1.2); XCTAssertEqual(color.grade.tone.whites, 1); XCTAssertEqual(color.grade.tone.blacks, -0.4)
+        XCTAssertEqual(color.temperature, 0.3); XCTAssertEqual(color.tint, -0.1)
+        XCTAssertEqual(p.problems(), [])
+    }
+}

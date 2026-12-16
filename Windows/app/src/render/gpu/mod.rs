@@ -236,7 +236,6 @@ impl GpuRenderer {
         self.engine.flush();
         let _ = self.engine.device.poll(wgpu::PollType::wait_indefinitely());
     }
-    pub fn queue(&self) -> &wgpu::Queue { &self.engine.queue }
 
     /// A picture file's or a title's picture on the card, to keep and pass each frame as
     /// `LayerSource::Texture { encoding: Encoding::Linear }` instead of sending it again.
