@@ -66,8 +66,12 @@ extension EditorModel {
         }
         if done { selection = placed.first }
         if !done {
-            message = (failure as? NestError) == .notSimple
-                ? "Set the compound clip back to normal speed first." : "Couldn't unnest this clip."
+            if failure is NestedMixConflict {
+                message = "Unnest would change the sound. Open the sequence to edit its clips while keeping both mixer settings."
+            } else {
+                message = (failure as? NestError) == .notSimple
+                    ? "Set the compound clip back to normal speed first." : "Couldn't unnest this clip."
+            }
         }
         return done
     }

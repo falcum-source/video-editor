@@ -155,6 +155,9 @@ public struct Submix: Identifiable, Hashable, Codable, Sendable {
 
 /// The routing of the whole mix. `Project.mix`.
 public struct MixRouting: Hashable, Codable, Sendable {
+    /// Only on a playback copy. Inner mixer strips, then the live outer
+    /// host. A placement must not change another use of the same sequence.
+    var placedStrips: [UUID: [NestedMixStrip]] = [:]
     /// In the mixer's order.
     public var submixes: [Submix]
     /// Only tracks with something set; a track without an entry goes to the master with no effects. An entry can
@@ -346,6 +349,9 @@ extension Project {
         let master = MixStage(role: .strip(.master), effects: routing.masterEffects.filter(\.enabled),
                               gain: Mixer.clamp(masterVolume), metered: true,
                               gainKeyframes: routing.masterVolumeKeyframes)
+        if let strips = routing.placedStrips[track.id] {
+            return nestedPaths(strips, requireSolo: solo && !track.solo, master: master)
+        }
         func tail(_ chain: [Submix]) -> [MixStage] {
             chain.map { MixStage(role: .strip(.submix($0.id)), effects: $0.effects.filter(\.enabled),
                                  gain: Mixer.clamp($0.volume), pan: Self.clampPan($0.pan), metered: true,
@@ -790,11 +796,18 @@ extension Project {
     /// For `flattenedForPlayback`: each compound clip's content track goes where the track the compound clip is on
     /// goes, with its effects and sends, and is metered as that track. `pairs` in the order they were made (outer
     /// before inner, so a content track's host already has its entry).
-    mutating func inheritMix(_ pairs: [(child: UUID, host: UUID)]) {
+    mutating func inheritMix(_ pairs: [(child: UUID, host: UUID)], strips: [UUID: NestedMixStrip]) {
         guard !pairs.isEmpty else { return }
         var routing = mix
+        let byID = strips.isEmpty ? [:] : Dictionary(tracks.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         for (child, host) in pairs {
             var entry = routing.track(host) ?? TrackMix(trackID: host)
+            let outer = routing.placedStrips[host]
+            if let local = strips[child], let parent = byID[host] {
+                routing.placedStrips[child] = [local] + (outer ?? [NestedMixStrip(parent, entry)])
+            } else if let outer {
+                routing.placedStrips[child] = outer
+            }
             entry.meterTrack = entry.meterTrack ?? host
             entry.trackID = child
             routing.tracks.removeAll { $0.trackID == child }

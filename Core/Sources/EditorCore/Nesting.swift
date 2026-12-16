@@ -7,7 +7,7 @@ import Foundation
 // - It is placed on a timeline through a media item of kind `.sequence` whose id is the nested sequence's id: to
 //   the rest of the model a compound clip is a clip of media with a known length (`MediaItem.duration`, kept by
 //   `refreshNestedMedia()` at least as long as the sequence and as every use of it). It is moved, trimmed, cut,
-//   sped up and linked like a video clip; one with sound gets a linked sound clip on an audio track, like a video.
+//   sped up and linked like a video clip. Picture-only selections on one lane can retain their own sound.
 // - `nest(clipIDs:)` makes one from clips of the timeline, `unnest(_:)` puts them back.
 // - Editing inside: `focused(on:)` gives a project whose `tracks` are the nested sequence's, on which every edit
 //   works unchanged; `absorb(_:)` writes such a project back into the one it came from.
@@ -159,8 +159,9 @@ extension Project {
     /// Turns clips into one compound clip: their linked clips come along, each track they are on becomes a track
     /// of a new nested sequence (in the same order, with the same names), and they keep their places relative to
     /// the earliest of them. The compound clip covers them all, on the lowest of their video tracks that is free
-    /// there (another video track, or a new one, otherwise); if they have sound, a linked sound clip of it goes on
-    /// one of their audio tracks in the same way. Gives the compound clip's id (the picture's, when there is one).
+    /// there (another video track, or a new one, otherwise). A single unpaired video lane keeps its sound on that
+    /// lane when free. Other mixes use a sound clip on an audio track, linked to the picture when there is one.
+    /// Gives the compound clip's id (the picture's, when there is one).
     @discardableResult
     public mutating func nest(clipIDs: [UUID], name: String? = nil) throws -> UUID {
         try transact { p in try p.nestNow(clipIDs, name: name) }
@@ -176,7 +177,10 @@ extension Project {
         let start = all.map(\.start).min()!, end = all.map(\.end).max()!
         let range = TimeRange(start: start, end: end)
 
+        let sequenceID = UUID()
         var inner: [Track] = []
+        var soundInputs: [(inner: Int, source: Int)] = []
+        let soundLinks = Self.audioOwners(in: tracks)
         var videoFrom: [UUID] = [], audioFrom: [UUID] = []
         for t in tracks.indices {
             let picked = tracks[t].clips.enumerated().filter { chosen.contains($0.element.id) }
@@ -191,7 +195,14 @@ extension Project {
                 if i == 0 || !chosen.contains(tracks[t].clips[i - 1].id) { moved.transitionIn = nil }
                 clips.append(moved)
             }
-            inner.append(Track(kind: tracks[t].kind, name: tracks[t].name, clips: clips,
+            let carriesAudio = tracks[t].kind == .audio || clips.contains { clip in
+                self.hasSound(clip) && SoundPartner(clip).map(soundLinks.contains) != true
+            }
+            if carriesAudio { soundInputs.append((inner.count, t)) }
+            // Return each channel to its own mixer strip on Unnest, even
+            // when the common host had to be on a different free lane.
+            inner.append(Track(id: .derived(sequenceID, tracks[t].id),
+                               kind: tracks[t].kind, name: tracks[t].name, clips: clips,
                                muted: tracks[t].muted, hidden: tracks[t].hidden))
             if tracks[t].kind == .video { videoFrom.append(tracks[t].id) } else { audioFrom.append(tracks[t].id) }
             tracks[t].clips.removeAll { chosen.contains($0.id) }
@@ -199,29 +210,79 @@ extension Project {
         // A group whose other clips went into the sequence is one clip: no group any more.
         pruneGroups()
 
-        let seq = NestedSequence(name: name ?? "Nested sequence \(nested.count + 1)", tracks: inner)
+        let seq = NestedSequence(id: sequenceID, name: name ?? "Nested sequence \(nested.count + 1)", tracks: inner)
         nested.append(seq)
         media.append(MediaItem(id: seq.id, name: seq.name, kind: .sequence, fileName: "", duration: seq.duration,
                                width: settings.width, height: settings.height, frameRate: settings.frameRate))
         refreshNestedMedia()
         let hasSound = mediaItem(seq.id)?.hasAudio ?? false
 
-        let link: UUID? = !videoFrom.isEmpty && hasSound ? UUID() : nil
-        var made: [UUID] = []
+        // A picture with its own audio keeps the original lane's mix. Moving
+        // it to an unrelated free microphone lane can unmute that recording
+        // or lose its fader, effects and sends.
+        let keepOnPicture = audioFrom.isEmpty && videoFrom.count == 1 &&
+            tracks.contains { $0.id == videoFrom[0] && !$0.clips.contains { $0.range.overlaps(range) } }
+        let separateSound = hasSound && !keepOnPicture
+        let link: UUID? = !videoFrom.isEmpty && separateSound ? UUID() : nil
+        // A newly inserted picture track could shift the sound lane indices.
+        var audio: UUID?
+        if separateSound {
+            let lane = compoundSoundLane(over: range, inputs: soundInputs, preferring: audioFrom)
+            audio = placeCompound(seq.id, range: range, on: lane, link: link)
+        }
         if !videoFrom.isEmpty {
-            made.append(placeCompound(seq.id, range: range, kind: .video, preferring: videoFrom, link: link))
+            // A hidden camera may supply just the microphone. Choosing it
+            // as host would hide every visible angle in the selection.
+            let visible = inner.contains { $0.kind == .video && !$0.hidden }
+            let avoid = Set(tracks.lazy.filter { visible && $0.hidden }.map(\.id))
+            let lane = freeTrack(.video, over: [range], preferring: videoFrom, avoiding: avoid)
+            return placeCompound(seq.id, range: range, on: lane, link: link)
         }
-        if hasSound {
-            made.append(placeCompound(seq.id, range: range, kind: .audio, preferring: audioFrom, link: link))
-        }
-        return made[0]
+        guard let audio else { throw NestError.nothingToNest }
+        return audio
     }
 
-    /// Puts a compound clip over a range on a track of a kind that is free there: one of `preferring` first, then
-    /// any other unlocked one, else a new one.
-    private mutating func placeCompound(_ seqID: UUID, range: TimeRange, kind: TrackKind, preferring: [UUID],
-                                        link: UUID?) -> UUID {
-        let t = freeTrack(kind, over: [range], preferring: preferring, avoiding: [])
+    /// Keep a common control on its original lane when it applies to the
+    /// entire selection. Otherwise put the mix on a neutral host and keep
+    /// each source fader inside. Leave unrelated clips and controls alone.
+    private mutating func compoundSoundLane(over range: TimeRange, inputs: [(inner: Int, source: Int)],
+                                            preferring: [UUID]) -> Int {
+        let lanes = inputs.map { tracks[$0.source] }
+        let originals = Set(lanes.map(\.id))
+        let solo = lanes.contains(where: \.solo)
+        let allMuted = lanes.allSatisfy(\.muted)
+        let sameLevel = lanes.allSatisfy { $0.volume == lanes.first?.volume }
+        let samePan = lanes.allSatisfy { $0.pan == lanes.first?.pan }
+        let routed = lanes.contains { mixStore?.track($0.id)?.isDefault == false }
+        var avoid = Set<UUID>()
+        for t in tracks where t.kind == .audio {
+            let original = originals.contains(t.id)
+            // A send or effect belongs only to its own microphone. A common
+            // fader would also attenuate a channel's pre-fader send.
+            let keepStrip = original && (!routed || lanes.count == 1)
+            let canUse = t.solo == solo && (!t.muted || allMuted) &&
+                (t.volume == 1 || (keepStrip && sameLevel)) &&
+                (t.pan == 0 || (keepStrip && samePan)) &&
+                (keepStrip || mixStore?.track(t.id)?.isDefault != false)
+            if !canUse { avoid.insert(t.id) }
+        }
+        let oldCount = tracks.count
+        let t = freeTrack(.audio, over: [range], preferring: preferring, avoiding: avoid)
+        if t >= oldCount { tracks[t].solo = solo }
+        let seq = nested.count - 1
+        for entry in inputs {
+            let source = tracks[entry.source]
+            nested[seq].tracks[entry.inner].volume = tracks[t].volume == 1 ? source.volume : 1
+            nested[seq].tracks[entry.inner].pan = tracks[t].pan == 0 ? source.pan : 0
+            nested[seq].tracks[entry.inner].solo = inputs.count > 1 && source.solo
+            if source.id != tracks[t].id {
+                copyStrip(from: source.id, to: nested[seq].tracks[entry.inner].id, origin: range.start)
+            }
+        }
+        return t
+    }
+
+    private mutating func placeCompound(_ seqID: UUID, range: TimeRange, on t: Int, link: UUID?) -> UUID {
         var clip = Clip(mediaID: seqID, start: range.start, duration: range.duration, linkID: link)
         // The nested sequence's picture is the frame's size already.
         clip.transform.fit = .fit
@@ -247,6 +308,7 @@ extension Project {
     /// own track first, then the ones above it, else a new one). The clips get new ids, so a sequence can be
     /// unnested more than once. The nested sequence stays in the project (like a sequence in Premiere's bin).
     /// Needs a compound clip at normal speed without a ramp, reverse or freeze frame (`NestError.notSimple`).
+    /// Leaves the placement intact if its routing needs two serial strips (`NestedMixConflict`).
     /// Gives the ids of the clips put back.
     @discardableResult
     public mutating func unnest(_ clipID: UUID) throws -> [UUID] {
@@ -262,22 +324,56 @@ extension Project {
             .filter { $0.clip.mediaID == first.mediaID }
         let picture = members.first { $0.track.kind == .video }
         let sound = members.first { $0.track.kind == .audio }
-        let wantPicture = picture != nil
-        let wantSound = sound != nil || (picture.map { playsOwnSound($0.clip) } ?? false)
-        let content = contentTracks(of: first, picture: wantPicture, sound: wantSound, ids: .fresh)
+        guard members.count == (picture == nil ? 0 : 1) + (sound == nil ? 0 : 1),
+              let host = sound ?? picture else { throw NestedMixConflict() }
+        // A detached picture has been muted by unlink or a J/L trim.
+        // Reopening its sound here would duplicate the independent clip.
+        let wantSound = sound != nil || (!host.clip.muted && playsOwnSound(host.clip))
+        let content = contentTracks(of: first, picture: true, sound: wantSound, ids: .fresh)
+        let links = Self.audioOwners(in: content.filter(\.kept).map(\.track))
+        guard let inner = sequenceTracks(first.mediaID) else { throw NestError.noSuchSequence }
+        let localSolo = inner.contains(where: \.solo)
 
         let ids = Set(members.map(\.clip.id))
         for t in tracks.indices { tracks[t].clips.removeAll { ids.contains($0.id) } }
 
+        var original: [UUID: UUID] = [:]
+        for track in tracks { original[.derived(first.mediaID, track.id)] = track.id }
         var used = Set<UUID>(), placed: [UUID] = []
-        for (track, kept) in content where kept && !track.clips.isEmpty {
+        for (index, entry) in content.enumerated() where entry.kept && !entry.track.clips.isEmpty {
+            let track = entry.track
+            let video = track.kind == .video
+            func ownsSound(_ clip: Clip) -> Bool {
+                hasSound(clip) && (!video || SoundPartner(clip).map(links.contains) != true)
+            }
+            let carriesAudio = !video || track.clips.contains(where: ownsSound)
+            // An unpaired video inside an audio-only placement can be its
+            // only microphone. Keep the whole lane for any transitions.
+            if video, picture == nil, !carriesAudio { continue }
+            let activeSound = carriesAudio && wantSound && host.clip.isEnabled
+            let active = (video && picture?.clip.isEnabled == true) || activeSound
+            let hidden = video && (track.hidden || picture?.track.hidden != false ||
+                                    (activeSound && picture?.clip.isEnabled == false))
+            let strip = carriesAudio && wantSound
+                ? try restoredMix(source: inner[index], placement: host.clip, on: host.track, localSolo: localSolo)
+                : nil
             let home = track.kind == .video ? picture?.track.id : sound?.track.id
             let same = tracks.filter { $0.kind == track.kind }.map(\.id)
             let from = home.flatMap { same.firstIndex(of: $0) } ?? 0
-            let t = freeTrack(track.kind, over: track.clips.map(\.range), preferring: Array(same.dropFirst(from)),
-                              avoiding: used)
+            var preferred = Array(same.dropFirst(from))
+            if let source = original[inner[index].id] {
+                preferred.removeAll { $0 == source }
+                preferred.insert(source, at: 0)
+            }
+            let t = restoredLane(for: track, mix: strip, hidden: hidden, preferring: preferred, avoiding: used)
             used.insert(tracks[t].id)
             for var clip in track.clips {
+                if !active { clip.isEnabled = false }
+                if ownsSound(clip) {
+                    if !wantSound || host.clip.muted || (!host.clip.isEnabled && active) { clip.muted = true }
+                    guard Mixer.volumeRange.contains(clip.volume * host.clip.volume) else { throw NestedMixConflict() }
+                    clip.volume *= host.clip.volume
+                }
                 clampFades(&clip)
                 clip.groupID = nil
                 tracks[t].clips.append(clip)
@@ -301,17 +397,34 @@ extension Project {
 
     enum ContentIDs { case derived, fresh }
 
+    private static func audioOwners(in tracks: [Track]) -> Set<SoundPartner> {
+        var links = Set<SoundPartner>()
+        for track in tracks where track.kind == .audio {
+            for clip in track.clips {
+                if let owner = SoundPartner(clip) { links.insert(owner) }
+            }
+        }
+        return links
+    }
+
     /// A compound clip's nested tracks, with the part it shows moved into this timeline's time (at its speed; a
     /// ramp counts as its average speed, and reverse and freeze frames are not applied inside), each with
     /// whether it is played here (`kept`: false for a multicam angle that isn't shown or heard, a picture track
     /// when `picture` is false, a sound track when `sound` is false). `ids`: derived from the compound clip's
     /// (the same every time, for playing) or new ones (for `unnest`).
-    func contentTracks(of compound: Clip, picture: Bool, sound: Bool, ids: ContentIDs) -> [(track: Track, kept: Bool)] {
+    func contentTracks(of compound: Clip, picture: Bool, sound: Bool, ids: ContentIDs,
+                       suppressLinkedSound: Bool = false) -> [(track: Track, kept: Bool)] {
         guard let inner = sequenceTracks(compound.mediaID) else { return [] }
         let multicam = nestedSequence(compound.mediaID)?.multicam
         let a = compound.sourceStart, b = compound.sourceStart + compound.sourceDuration
         guard b > a, compound.duration > .zero else { return [] }
         let speed = compound.isRemapped ? Double(b.flicks - a.flicks) / Double(compound.duration.flicks) : compound.speed
+        // A linked sound still owns the recording when its track is muted,
+        // disabled, on another camera angle or outside this trimmed window.
+        // Resolve ownership before cutting and dropping those tracks.
+        let owned = suppressLinkedSound || ids == .fresh ? Self.audioOwners(in: inner) : []
+        var pairedPictures = Set<UUID>()
+        let localSolo = suppressLinkedSound && inner.contains(where: \.solo)
         var renamedLinks: [UUID: UUID] = [:]
         func newID(_ old: UUID) -> UUID {
             ids == .derived ? UUID.derived(compound.id, old) : UUID()
@@ -352,6 +465,9 @@ extension Project {
                 c.id = newID(clip.id)
                 if ids == .fresh { c.renewEffectIDs() }
                 if let l = clip.linkID {
+                    if track.kind == .video, SoundPartner(clip).map(owned.contains) == true {
+                        if ids == .fresh { pairedPictures.insert(c.id) } else { c.muted = true }
+                    }
                     if renamedLinks[l] == nil { renamedLinks[l] = newID(l) }
                     c.linkID = renamedLinks[l]
                 }
@@ -362,7 +478,22 @@ extension Project {
             var copy = Track(id: newID(track.id), kind: track.kind, name: track.name, clips: clips,
                              muted: track.muted, hidden: track.hidden)
             copy.volume = track.volume; copy.pan = track.pan
+            if localSolo && !track.solo && !hasSoloBus(on: track.id) { copy.muted = true }
             out.append((copy, kept))
+        }
+        // Keep the original mute flag on complete links. When a multicam
+        // choice or a detached picture left its sound behind, don't let
+        // the picture fall back to the first stream of the recording.
+        if !pairedPictures.isEmpty {
+            let owners = Self.audioOwners(in: out.filter(\.kept).map(\.track))
+            for i in out.indices where out[i].track.kind == .video {
+                for j in out[i].track.clips.indices {
+                    let c = out[i].track.clips[j]
+                    if pairedPictures.contains(c.id), let key = SoundPartner(c), !owners.contains(key) {
+                        out[i].track.clips[j].muted = true
+                    }
+                }
+            }
         }
         return out
     }
@@ -378,14 +509,23 @@ extension Project {
         }
         let picture = track.kind == .video && !track.hidden
         let sound = (track.kind == .audio || !soundLinked) && !track.muted && !compound.muted
-        return contentTracks(of: compound, picture: picture, sound: sound, ids: .derived).compactMap { entry in
+        guard picture || sound else { return [] }
+        // The compound's picture and sound can be on different hosts. Inner
+        // clips get different IDs on each host. Resolve the sound here so
+        // the flattened picture cannot supply a second copy by accident.
+        return contentTracks(of: compound, picture: picture || sound, sound: sound, ids: .derived,
+                             suppressLinkedSound: sound).compactMap { entry in
             var t = entry.track
-            if !entry.kept {
-                t.muted = true
-                if t.kind == .video { t.hidden = true }
+            guard entry.kept else { return nil }
+            if t.kind == .video {
+                if !sound { t.muted = true }
+                if !picture { t.hidden = true }
+                // A hidden picture may still carry an unpaired microphone.
+                // Route it through the sound host's fader, mute and sends.
+                // A muted neighbour or title can still define the other
+                // side of an audible crossfade. Keep the whole lane together.
+                if t.hidden, !t.clips.contains(where: { !$0.muted && $0.isEnabled && hasSound($0) }) { return nil }
             }
-            // Video clips that play their own sound are heard from a hidden track too.
-            if t.kind == .video, !picture { t.hidden = true }
             // Neither seen nor heard here: no track for it.
             if t.muted, t.kind == .audio || t.hidden { return nil }
             if compound.volume != 1 {
@@ -409,12 +549,22 @@ extension Project {
         guard tracks.contains(where: { $0.clips.contains(where: isCompoundClip) }) else { return self }
         var video: [Track] = [], audio: [Track] = []
         var hosts: [(child: UUID, host: UUID)] = []
+        var strips: [UUID: NestedMixStrip] = [:]
         func walk(_ timeline: [Track], depth: Int) {
             guard depth < 32 else { return }   // a cycle (never made by the edits) can't hang playing
             for track in timeline {
                 for clip in track.clips where isCompoundClip(clip) {
                     let inner = expandedTracks(of: clip, on: track, among: timeline)
                     for t in inner { if t.kind == .video { video.append(t) } else { audio.append(t) } }
+                    if !inner.isEmpty, let source = sequenceTracks(clip.mediaID) {
+                        let solo = source.contains(where: \.solo)
+                        for item in source {
+                            let id = UUID.derived(clip.id, item.id)
+                            if let strip = nestedStrip(item, placedBy: clip, requireSoloBus: solo && !item.solo) {
+                                strips[id] = strip
+                            }
+                        }
+                    }
                     hosts += inner.map { ($0.id, track.id) }   // routing and effects of the host (MixRouting.swift)
                     walk(inner, depth: depth + 1)
                 }
@@ -425,7 +575,7 @@ extension Project {
         let firstAudio = out.tracks.firstIndex { $0.kind == .audio } ?? out.tracks.count
         out.tracks.insert(contentsOf: video, at: firstAudio)
         out.tracks.append(contentsOf: audio)
-        out.inheritMix(hosts)
+        out.inheritMix(hosts, strips: strips)
         return out
     }
 
@@ -528,6 +678,7 @@ extension Project {
         for t in original.tracks {
             var copy = Track(kind: t.kind, name: t.name, muted: t.muted, hidden: t.hidden, locked: t.locked)
             copy.volume = t.volume; copy.pan = t.pan; copy.solo = t.solo
+            copyStrip(from: t.id, to: copy.id, origin: .zero)
             for var clip in t.clips {
                 clip.id = UUID()
                 clip.linkID = fresh(clip.linkID, &links)
