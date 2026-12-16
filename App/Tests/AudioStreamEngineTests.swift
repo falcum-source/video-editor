@@ -128,6 +128,35 @@ final class AudioStreamEngineTests: XCTestCase {
         XCTAssertEqual(model.rootProject.mediaItem(item.id), changed)
     }
 
+    @MainActor
+    func testTwoEditorsPrepareBothReverseStreamsBeforeLegacyMetadataDiscovery() async throws {
+        let store = ProjectStore(root: root.appendingPathComponent("Projects"))
+        var project = try store.create(name: "Legacy game")
+        let library = MediaLibrary(folder: store.mediaFolder(project.id))
+        let source = try await gameRecording()
+        var item = try await library.importFile(at: source)
+        item.audioStreams = nil
+        project.media.append(item)
+        let track = try XCTUnwrap(project.videoTracks.first)
+        let clip = try project.insert(media: item.id, inTrack: track.id, at: .zero)
+        _ = try project.setReversed(clip.id, true)
+        // Separate libraries, like the editor and a queued export. Neither can rely on
+        // the inspector having populated legacy stream metadata before playback.
+        let first = EditorModel(project: project, store: store, exportOnly: true)
+        let second = EditorModel(project: project, store: store, exportOnly: true)
+        defer { first.release(); second.release() }
+        async let opening: Void = first.open()
+        await second.open()
+        await opening
+        for editor in [first, second] {
+            await editor.waitForReversedMedia()
+            let copy = try XCTUnwrap(editor.library.reversed.entry(item.id))
+            XCTAssertNotNil(copy.video)
+            XCTAssertNotNil(copy.audio(stream: 0))
+            XCTAssertNotNil(copy.audio(stream: 1))
+        }
+    }
+
     func testImportNotesEverySoundTrack() async throws {
         let (_, library, item) = try await importGame()
         XCTAssertEqual(item.kind, .video)
