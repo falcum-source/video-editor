@@ -214,21 +214,34 @@ struct ColorMatchGrid {
 final class CubeCache: @unchecked Sendable {
     static let shared = CubeCache()
     private let lock = NSLock()
-    private var cubes: [ColorMatch: ColorCube] = [:]
+    private var cubes: [ColorMatch: (cube: ColorCube, used: UInt64)] = [:]
+    private var tick: UInt64 = 0
     private var lastGrid: (key: ColorMatch, grid: ColorMatchGrid)?
 
+    // Called under lock. Keep a second layer's table hot while a strength drag on the
+    // first layer generates dozens of cubes. Flushing all 16 also evicted its Lab grid.
+    private func touch(_ match: ColorMatch) -> ColorCube? {
+        guard let index = cubes.index(forKey: match) else { return nil }
+        tick &+= 1
+        cubes.values[index].used = tick
+        return cubes.values[index].cube
+    }
+
     func cube(for match: ColorMatch) -> ColorCube? {
-        if let found = lock.withLock({ cubes[match] }) { return found }
+        if let found = lock.withLock({ touch(match) }) { return found }
         var key = match
         key.strength = 1
         let cached = lock.withLock { lastGrid?.key == key ? lastGrid?.grid : nil }
         let grid = cached ?? ColorMatchGrid(key)
         let cube = ColorCube(side: ColorMatchGrid.side, data: grid.data(strength: match.strength))
         return lock.withLock {
-            if let found = cubes[match] { return found }
+            if let found = touch(match) { return found }
             lastGrid = (key, grid)
-            if cubes.count >= 16 { cubes.removeAll() }
-            cubes[match] = cube
+            if cubes.count >= 16, let oldest = cubes.min(by: { $0.value.used < $1.value.used }) {
+                cubes.removeValue(forKey: oldest.key)
+            }
+            tick &+= 1
+            cubes[match] = (cube, tick)
             return cube
         }
     }

@@ -193,6 +193,25 @@ final class ColorGradeTests: XCTestCase {
 }
 
 extension ColorGradeTests {
+    func testDraggingMatchStrengthKeepsTheOtherLayerCached() throws {
+        let a = LabStats(mean: [49, 18, -12], deviation: [25, 16, 11])
+        let b = LabStats(mean: [67, -4, 20], deviation: [17, 26, 13])
+        let fixed = ColorMatch(source: a, target: b)
+        var moving = ColorMatch(source: b, target: a)
+        let cache = CubeCache()
+        let fixedCube = try XCTUnwrap(cache.cube(for: fixed))
+        let initial = try XCTUnwrap(cache.cube(for: moving))
+        for frame in 1...80 {
+            moving.strength = Double(frame) / 81
+            XCTAssertNotNil(cache.cube(for: moving))
+            XCTAssertTrue(cache.cube(for: fixed) === fixedCube)
+        }
+        moving.strength = 1
+        let reloaded = try XCTUnwrap(cache.cube(for: moving))
+        XCTAssertFalse(reloaded === initial, "Cold entries should still be evicted")
+        XCTAssertEqual(reloaded.data, initial.data)
+    }
+
     func testMatchStrengthGridPreservesReferenceCube() {
         var match = ColorMatch(source: LabStats(mean: [49, 18, -12], deviation: [25, 16, 11]),
                                target: LabStats(mean: [67, -4, 20], deviation: [17, 26, 13]))
