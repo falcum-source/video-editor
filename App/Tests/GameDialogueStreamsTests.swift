@@ -24,11 +24,11 @@ final class GameDialogueStreamsTests: XCTestCase {
     }
 
     /// All silence until the last second, and only on the game track.
-    private func recording(in root: URL) async throws -> URL {
+    private func recording(in root: URL, active: Set<Int> = [0]) async throws -> URL {
         let composition = AVMutableComposition()
         for index in 0..<4 {
             let url = root.appendingPathComponent("track-\(index).wav")
-            try write(url, active: index == 0)
+            try write(url, active: active.contains(index))
             let asset = AVURLAsset(url: url)
             let tracks = try await asset.loadTracks(withMediaType: .audio)
             let source = try XCTUnwrap(tracks.first)
@@ -81,11 +81,38 @@ final class GameDialogueStreamsTests: XCTestCase {
         XCTAssertTrue(completed, model.message ?? "Anonymous words should still work")
         XCTAssertEqual(model.transcripts.all[item.id], saved)
         XCTAssertEqual(model.transcripts.confirmedMicrophones[item.id], [3])
+        let restored = EditorModel(project: project, store: store)
+        defer { restored.close(); restored.versionKeeper.flush() }
+        let request = restored.transcriptRequest(source: item.id, locale: Locale(identifier: saved.locale))
+        XCTAssertEqual(request.savedStreams(item.id), [3])
+        XCTAssertTrue(request.requiresDevice(item.id, currentPreference: false))
         let url = model.library.url(item)
         try Data(contentsOf: url).write(to: url, options: .atomic)
         do {
             _ = try await GameDialogueSpeech.activeStreams(loaded, item: item, preferred: preferred)
             XCTFail("A same-path replacement must invalidate the route")
         } catch SpeakerMicrophones.Failure.changed {}
+    }
+
+    @MainActor
+    func testCompletelySilentOriginalStopsBeforeSpeechRecognition() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = ProjectStore(root: root.appendingPathComponent("Projects"))
+        var project = try store.create(name: "No audio")
+        let library = MediaLibrary(folder: store.mediaFolder(project.id))
+        let source = try await recording(in: root, active: [])
+        let item = try await library.importFile(at: source)
+        project.media.append(item)
+        try project.insert(media: item.id, inTrack: project.audioTracks[0].id, at: .zero, streams: .merged)
+        try store.save(project)
+        let model = EditorModel(project: project, store: store)
+        defer { model.close(); model.versionKeeper.flush() }
+        let completed = await model.detectTimelineSpeakers(locale: Locale(identifier: "en-US"), gameDialogue: true)
+        XCTAssertFalse(completed)
+        XCTAssertEqual(model.message, TimelineTranscriber.Failure.silent.errorDescription)
+        XCTAssertTrue(model.transcripts.all.isEmpty)
+        XCTAssertNil(model.transcripts.sourceStreams(item.id))
     }
 }

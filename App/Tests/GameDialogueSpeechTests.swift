@@ -100,18 +100,77 @@ final class GameDialogueSpeechTests: XCTestCase {
     func testAutomaticUsesOnlyAudibleTracksEvenWhenTheMicIsSilent() throws {
         let silent = [Float](repeating: 0, count: Int(rate))
         let streams = [voice(15_680..<16_000), silent, silent, silent]
-        let selected = GameDialogueSpeech.selection(count: 4, preferred: [1, 2, 3]) { index in
-            GameDialogueSpeech.audible(streams[index], sampleRate: rate)
+        let selected = try GameDialogueSpeech.selection(count: 4, preferred: [1, 2, 3]) { index in
+            var activity = GameDialogueSpeech.Activity(sampleRate: rate)
+            return activity.add(streams[index]) || activity.audibleTail
         }
         XCTAssertEqual(selected, [0])
         var inspected: [Int] = []
-        let microphones = GameDialogueSpeech.selection(count: 4, preferred: [1, 2, 3]) { index in
+        let microphones = try GameDialogueSpeech.selection(count: 4, preferred: [1, 2, 3]) { index in
             inspected.append(index)
             return index != 2
         }
         XCTAssertEqual(microphones, [1, 3])
         XCTAssertEqual(inspected, [1, 2, 3])
-        XCTAssertEqual(GameDialogueSpeech.selection(count: 4, preferred: [1, 3]) { _ in false }, [1, 3])
+        XCTAssertEqual(try GameDialogueSpeech.selection(count: 4, preferred: [1, 3]) { _ in false }, [])
         XCTAssertThrowsError(try GameDialogueSpeech.selection(count: 4, preferred: [1]) { _ in throw CancellationError() })
+    }
+
+    func testNamedMasterIsRemovedOnlyWhenEveryMatchingStemHasSound() throws {
+        let names = ["Game + Mic + Chat", "Game", "Host Mic", "Discord", "Commentary"]
+        var inspected: [Int] = []
+        let active = try GameDialogueSpeech.selection(count: 5, preferred: [0, 2, 3, 4], names: names) { i in
+            inspected.append(i)
+            return true
+        }
+        XCTAssertEqual(active, [1, 2, 3, 4])
+        XCTAssertEqual(inspected.sorted(), [0, 1, 2, 3, 4])
+        let silentGame = try GameDialogueSpeech.selection(count: 5, preferred: [0, 2, 3, 4], names: names) { $0 != 1 }
+        XCTAssertEqual(silentGame, [0, 2, 3, 4])
+        let silentChat = try GameDialogueSpeech.selection(count: 5, preferred: [0, 2, 3, 4], names: names) { $0 != 3 }
+        XCTAssertEqual(silentChat, [0, 2, 4])
+    }
+
+    func testUnknownLabelsAndMissingStemsCannotRedirectAutomatic() throws {
+        for name in ["Game chat", "Mix 1", "Microphone", "Remix", "Mastering", "Masterclass", "Team audio",
+                     "Full mix (Mic + Discord + Guest)", "Mic + Chat + Music"] {
+            let route = try GameDialogueSpeech.selection(count: 3, preferred: [0, 1, 2],
+                                                         names: [name, "Mic", "Chat"]) { _ in true }
+            XCTAssertEqual(route, [0, 1, 2], name)
+        }
+        let duplicate = try GameDialogueSpeech.selection(count: 3, preferred: [0, 1, 2],
+                                                         names: ["Full Mix (Mic, Chat)", "Mic", "Chat"]) { _ in true }
+        XCTAssertEqual(duplicate, [1, 2])
+        let partial = try GameDialogueSpeech.selection(count: 3, preferred: [0, 1, 2],
+                                                       names: ["Game + Mic + Chat", "Mic", "Chat"]) { _ in true }
+        XCTAssertEqual(partial, [0, 1, 2])
+    }
+
+    func testAutomaticChecksEverySilentTrackOnlyOnce() throws {
+        var inspected: [Int] = []
+        let result = try GameDialogueSpeech.selection(count: 4, preferred: [1, 3]) { index in
+            inspected.append(index)
+            return false
+        }
+        XCTAssertTrue(result.isEmpty)
+        XCTAssertEqual(inspected, [1, 3, 0, 2])
+        XCTAssertThrowsError(try GameDialogueSpeech.selection(count: 3, preferred: [0, 1],
+                                                               names: ["Game + Mic", "Mic", "Game"]) {
+            if $0 == 2 { throw CancellationError() }
+            return true
+        })
+    }
+
+    func testPacketBoundariesCannotCreateOrHideAWord() {
+        var activity = GameDialogueSpeech.Activity(sampleRate: rate)
+        // A single packet of quiet sound is not a complete 20 ms frame.
+        XCTAssertFalse(activity.add([0.002]))
+        XCTAssertFalse(activity.add([Float](repeating: 0, count: 319)))
+        XCTAssertFalse(activity.audibleTail)
+        XCTAssertFalse(activity.add([Float](repeating: 0, count: 155)))
+        XCTAssertTrue(activity.add([Float](repeating: 0.002, count: 165)))
+        var final = GameDialogueSpeech.Activity(sampleRate: rate)
+        XCTAssertFalse(final.add([Float](repeating: 0.01, count: 150)))
+        XCTAssertTrue(final.audibleTail)
     }
 }

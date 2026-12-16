@@ -3,9 +3,8 @@ import EditorCore
 import Foundation
 
 extension GameDialogueSpeech {
-    /// Called in a cancellable worker. Stop at the first audible block, but
-    /// don't declare silence from the introduction or a sparse probe. Decode
-    /// bounded windows instead of allocating the full recording.
+    /// Called in a cancellable worker. Read to the first sound, even when it
+    /// occurs late. A silent recording returns [] and needs no speech pass.
     static func activeStreams(_ entry: MediaLibrary.Loaded, item: MediaItem,
                               preferred: [Int], progress: (Double) -> Void = { _ in }) async throws -> [Int] {
         try await entry.requireCurrentSpeechSource()
@@ -15,24 +14,59 @@ extension GameDialogueSpeech {
             throw SpeakerMicrophones.Failure.changed
         }
         var scanned = 0
-        let selected = try selection(count: count, preferred: preferred) { index in
+        let names = (0..<count).map { item.audioStream($0)?.name }
+        let selected = try selection(count: count, preferred: preferred, names: names) { index in
+            try Task.checkCancellation()
             guard let track = entry.audio(stream: index) else { throw SpeakerMicrophones.Failure.changed }
             defer {
                 scanned += 1
                 progress(Double(scanned) / Double(count))
             }
-            var start = Time.zero
-            while start < entry.length {
-                try Task.checkCancellation()
-                let range = TimeRange(start: start, duration: min(entry.length - start, Time(seconds: 12)))
-                let samples = try EditorModel.readMono(asset: entry.asset, track: track, range: range)
-                if audible(samples, sampleRate: LoudnessAnalyzer.sampleRate) { return true }
-                start = range.end
-                progress((Double(scanned) + start.seconds / entry.length.seconds) / Double(count))
-            }
-            return false
+            return try audible(entry, track: track) { progress((Double(scanned) + $0) / Double(count)) }
         }
         try await entry.requireCurrentSpeechSource()
         return selected
+    }
+
+    /// One reader per track. Keep only one packet plus a partial frame of
+    /// energy. Never restart decoding or treat a read failure as silence.
+    private static func audible(_ entry: MediaLibrary.Loaded, track: AVAssetTrack,
+                                progress: (Double) -> Void) throws -> Bool {
+        let reader = try AVAssetReader(asset: entry.asset)
+        let rate = TimelineTranscriber.listenRate
+        let output = AVAssetReaderTrackOutput(track: track, outputSettings: [
+            AVFormatIDKey: kAudioFormatLinearPCM, AVNumberOfChannelsKey: 1,
+            AVSampleRateKey: rate, AVLinearPCMBitDepthKey: 32, AVLinearPCMIsFloatKey: true,
+            AVLinearPCMIsBigEndianKey: false, AVLinearPCMIsNonInterleaved: false
+        ])
+        output.alwaysCopiesSampleData = false
+        reader.timeRange = TimeRange(start: .zero, duration: entry.length).cm
+        guard reader.canAdd(output) else { throw TimelineTranscriber.Failure.mixdownFailed }
+        reader.add(output)
+        guard reader.startReading() else { throw TimelineTranscriber.Failure.mixdownFailed }
+        defer { if reader.status == .reading { reader.cancelReading() } }
+        var activity = Activity(sampleRate: rate)
+        var samples: [Float] = []
+        var last = 0.0
+        while let buffer = output.copyNextSampleBuffer() {
+            try Task.checkCancellation()
+            guard CMSampleBufferGetNumSamples(buffer) > 0 else { continue }
+            guard SampleBufferPCM.floats(buffer, into: &samples),
+                  samples.count == CMSampleBufferGetNumSamples(buffer) else {
+                throw TimelineTranscriber.Failure.mixdownFailed
+            }
+            if activity.add(samples) { return true }
+            let time = CMSampleBufferGetPresentationTimeStamp(buffer)
+            if time.isNumeric, entry.length > .zero {
+                let fraction = min(1, time.seconds / entry.length.seconds)
+                if fraction - last >= 0.01 {
+                    progress(fraction)
+                    last = fraction
+                }
+            }
+        }
+        try Task.checkCancellation()
+        guard reader.status == .completed else { throw TimelineTranscriber.Failure.mixdownFailed }
+        return activity.audibleTail
     }
 }

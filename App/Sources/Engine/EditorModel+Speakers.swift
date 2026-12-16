@@ -106,18 +106,30 @@ extension EditorModel {
                 }
                 sources[id] = (entry, streams)
             }
-            if !missing.isEmpty, !(await TimelineTranscriber.requestPermission()) {
+            // A complete Automatic scan may already have proven silence. Do
+            // not request permission or read that recording a second time.
+            let listening = missing.filter { sources[$0]?.streams.isEmpty != true }
+            guard !progress.isCancelled, !Task.isCancelled, !isGone else { return false }
+            if !missing.isEmpty, listening.isEmpty, savedWords.isEmpty {
+                throw TimelineTranscriber.Failure.silent
+            }
+            if !listening.isEmpty, !(await TimelineTranscriber.requestPermission()) {
                 throw TimelineTranscriber.Failure.notAllowed
             }
             var firstMiss: (UUID, Time)?
-            for (i, id) in missing.enumerated() {
+            for (i, id) in listening.enumerated() {
                 guard !progress.isCancelled, !Task.isCancelled, !isGone else { return false }
-                guard let source = sources[id] else { throw TimelineTranscriber.Failure.noSound }
+                guard let source = sources[id], !source.streams.isEmpty,
+                      let current = library.entry(id), current.asset === source.entry.asset,
+                      current.streams.map(\.trackID) == source.entry.streams.map(\.trackID),
+                      project.mediaItem(id)?.fileName == snapshot.mediaItem(id)?.fileName else {
+                    throw SpeakerMicrophones.Failure.changed
+                }
                 let job = Task {
                     try await source.entry.requireCurrentSpeechSource()
                     return try await MediaTranscriber.listen(source.entry, locale: locale, streams: source.streams,
                                                              onDeviceOnly: true, gameDialogue: gameDialogue) {
-                        report(scanShare + (0.6 - scanShare) * (Double(i) + $0) / Double(missing.count))
+                        report(scanShare + (0.6 - scanShare) * (Double(i) + $0) / Double(listening.count))
                     }
                 }
                 progress.attach(job)
