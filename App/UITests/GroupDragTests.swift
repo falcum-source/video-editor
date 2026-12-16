@@ -3,6 +3,53 @@ import XCTest
 
 final class GroupDragTests: XCTestCase {
     @MainActor
+    func testEdgeHoldMovesSelectionBeyondViewportAsOneEdit() throws {
+        continueAfterFailure = false
+        let device = XCUIDevice.shared
+        let original = device.orientation
+        device.orientation = .portrait
+        defer { device.orientation = original }
+        let app = XCUIApplication()
+        app.launchArguments = ["-demo"]
+        app.launch()
+        XCTAssertTrue(app.buttons["editor.play"].waitForHittable(timeout: 30))
+        let timeline = app.scrollViews["editor.timeline"]
+        let red = app.buttons["Red, V1"]
+        let tone = app.buttons["Tone, A1"]
+        let undo = app.buttons["Undo"]
+        let clock = app.staticTexts["editor.timecode"]
+        XCTAssertTrue(red.waitForHittable())
+        let initial = try XCTUnwrap(clock.value as? String)
+        let originalX = red.frame.minX
+
+        app.buttons["timeline.edit"].tap()
+        let all = app.buttons["clips.edit.selectAll"]
+        XCTAssertTrue(all.waitForHittable())
+        all.tap()
+        XCTAssertFalse(undo.isEnabled)
+        let grip = red.coordinate(withNormalizedOffset: CGVector(dx: 0.3, dy: 0.5))
+        let right = timeline.frame.maxX - 10
+        let dx = right - grip.screenPoint.x
+        XCTAssertGreaterThan(dx, 6)
+        // If only the finger moved the clips, the clock would still read zero.
+        grip.press(forDuration: 0.6, thenDragTo: grip.withOffset(CGVector(dx: dx, dy: 0)),
+                   withVelocity: .slow, thenHoldForDuration: 0.7)
+        XCTAssertTrue(undo.waitForHittable())
+        let advanced = try XCTUnwrap(clock.value as? String)
+        XCTAssertNotEqual(advanced, initial)
+        XCTAssertEqual(red.frame.minX, originalX + dx, accuracy: 5)
+        XCTAssertEqual(red.frame.minX, tone.frame.minX, accuracy: 2)
+        XCTAssertEqual(clock.value as? String, advanced)
+
+        undo.tap()
+        XCTAssertFalse(undo.isEnabled)
+        app.buttons["Go to start"].tap()
+        XCTAssertEqual(clock.value as? String, initial)
+        XCTAssertEqual(red.frame.minX, originalX, accuracy: 2)
+        XCTAssertEqual(tone.frame.minX, originalX, accuracy: 2)
+    }
+
+    @MainActor
     func testMoveSelectionAndTrimGroup() throws {
         continueAfterFailure = false
         let device = XCUIDevice.shared

@@ -595,45 +595,56 @@ final class EditorModel: ObservableObject {
     private func runImport(files urls: [URL]) async {
         imports += 1
         defer { imports -= 1 }
-        var added: [MediaItem] = []
+        var staged: [MediaLibrary.Staged] = []
+        var problem: String?
         for url in urls {
             if isGone { break }
-            // A file from outside the app (the Files app, another app's folder) can only be read between these two
-            // calls. False: it needs no such permission (a file of the app's own).
             let scoped = url.startAccessingSecurityScopedResource()
             defer { if scoped { url.stopAccessingSecurityScopedResource() } }
-            if let media = await importOne(at: url) { added.append(media) }
+            do {
+                staged.append(try await library.stageImport(at: url))
+            } catch {
+                importLog.error("Files import failed: \(String(describing: error), privacy: .private)")
+                if EditorModel.isOutOfSpace(error) {
+                    problem = "Storage is full. Free up space before importing more media."
+                    break
+                }
+                if problem == nil { problem = "Couldn't open \(url.lastPathComponent): \(error.localizedDescription)" }
+            }
         }
-        await add(added)
+        if let problem, !isGone {
+            message = urls.count == 1 ? problem : "Added \(staged.count) of \(urls.count) items. " + problem
+        }
+        await commitImports(staged)
     }
 
-    /// Copies one file into the project's media folder. nil, and a message for the user, if that fails.
+    /// An earlier item can disappear or be replaced while a later one is
+    /// downloading. Check the batch before publishing any tracks or clip IDs.
     @MainActor
-    func importOne(at url: URL, name: String? = nil, moving: Bool = false) async -> MediaItem? {
-        do {
-            let media = try await library.stageImport(at: url, name: name, moving: moving)
+    @discardableResult
+    func commitImports(_ staged: [MediaLibrary.Staged], at time: Time? = nil, track: UUID? = nil) async -> [UUID] {
+        guard !staged.isEmpty else { return [] }
+        let expected = staged.map { (library.url($0.item), $0.revision) }
+        let intact = await Task.detached(priority: .userInitiated) {
+            expected.map { MediaFileIdentity.readOnWorker($0.0) == $0.1 }
+        }.value
+        guard !Task.isCancelled, !isGone else {
+            discard(staged)
+            return []
+        }
+        var items: [MediaItem] = []
+        for (media, verified) in zip(staged, intact) {
+            guard verified else {
+                library.discard(media)
+                continue
+            }
             if let playback = media.playback { library.install(playback, for: media.item.id) }
-            return media.item
-        } catch {
-            let shown = url.lastPathComponent
-            importLog.error("Import of \(shown, privacy: .public) failed: \(String(describing: error), privacy: .public)")
-            message = EditorModel.isOutOfSpace(error) ? "Couldn't add \(shown): the storage is full."
-                : "Couldn't open \(shown): \(error.localizedDescription)"
-            return nil
+            items.append(media.item)
         }
-    }
-
-    /// Opens newly imported media and puts it in the project: on the timeline at `time` (the playhead when nil),
-    /// on `track` when it is unlocked and of the media's kind (else the first unlocked one that is).
-    @MainActor
-    func add(_ items: [MediaItem], at time: Time? = nil, track: UUID? = nil) async {
-        // Opened before the step is made: the player gets its new timeline the moment the project changes.
-        await library.open(items)
-        guard !isGone else {
-            discard(items)
-            return
+        if items.count < staged.count {
+            message = "Added \(items.count) of \(staged.count) items. Some files changed or disappeared during import."
         }
-        guard !items.isEmpty else { return }
+        guard !items.isEmpty else { return [] }
         if dragStart == nil {
             addToTimeline(items, at: time, track: track)
         } else {
@@ -641,12 +652,13 @@ final class EditorModel: ObservableObject {
             waitingMedia.append((items, time, track))
         }
         await fillMediaDetails()
+        return items.map(\.id)
     }
 
     /// Removes what an import copied in for a project that was deleted meanwhile.
-    private func discard(_ items: [MediaItem]) {
+    private func discard(_ staged: [MediaLibrary.Staged]) {
         let files = FileManager.default
-        for item in items { try? files.removeItem(at: library.url(item)) }
+        for media in staged { library.discard(media) }
         // Copying made the project's folders anew. They go only if nothing else is in them.
         let folder = store.folder(project.id), media = store.mediaFolder(project.id)
         if (try? files.contentsOfDirectory(atPath: folder.path)) == [media.lastPathComponent],
@@ -690,6 +702,9 @@ final class EditorModel: ObservableObject {
         }
         // The files are in the project all the same; they just couldn't go on the timeline.
         if let locked { message = EditorModel.lockedMessage(locked) }
+        // The picker can finish after the scene's background save. Commit the
+        // accepted batch before awaiting metadata or reporting completion.
+        saveNow()
     }
 
     // MARK: After a change
