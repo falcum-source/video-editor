@@ -18,54 +18,97 @@ private extension MarkerColor {
 final class MarkerRibbon: UIView {
     weak var model: EditorModel?
     private var buttons: [UIButton] = []
-    private var groups: [[Marker]] = []
-    private var positions: [(CGFloat, UIColor)] = []
+    private var visible: TimelineMarkerWindow?
+    private let flags = MarkerFlags()
 
     func update(_ markers: [Marker], scale: TimelineScale, left: CGFloat) {
-        if markers.isEmpty && positions.isEmpty { return }
-        // Markers are ordered. Only inspect the ones in this viewport.
-        var lo = 0, hi = markers.count
-        while lo < hi {
-            let mid = (lo + hi) / 2
-            if scale.x(markers[mid].time) < left { lo = mid + 1 } else { hi = mid }
-        }
-        var centers: [CGFloat] = []
-        var visible: [[Marker]] = []
-        var previous: CGFloat?
-        positions.removeAll(keepingCapacity: true)
-        for marker in markers.dropFirst(lo) {
-            let x = scale.x(marker.time) - left
-            if x > bounds.width { break }
-            positions.append((x, marker.color.tint))
-            // Adjacent and simultaneous marks share a menu, keeping every one reachable.
-            let center = max(22, min(x, bounds.width - 22))
-            if let last = previous, center - last < 44 {
-                visible[visible.count - 1].append(marker)
-            } else {
-                centers.append(center)
-                visible.append([marker])
+        if markers.isEmpty && visible == nil { return }
+        let width = bounds.width
+        if visible?.covers(markers, scale: scale, left: left, width: width) != true {
+            let next = TimelineMarkerWindow(markers, scale: scale, left: left, width: width)
+            if flags.superview == nil {
+                clipsToBounds = true
+                flags.isOpaque = false
+                flags.isUserInteractionEnabled = false
+                addSubview(flags)
             }
-            previous = center
-        }
-        while buttons.count < visible.count {
-            let button = UIButton(type: .custom)
-            addSubview(button)
-            buttons.append(button)
-        }
-        for (index, button) in buttons.enumerated() {
-            button.isHidden = index >= visible.count
-            guard !button.isHidden else { continue }
-            let start = centers[index] - 22
-            let end = index + 1 < centers.count ? centers[index + 1] - 22 : bounds.width
-            let last = visible[index].last.map { scale.x($0.time) - left } ?? centers[index]
-            button.frame = CGRect(x: start, y: 0, width: max(44, min(end, last + 22) - start), height: 44)
-            if !groups.indices.contains(index) || groups[index] != visible[index] {
-                configure(button, markers: visible[index], rate: scale.rate)
+            flags.isHidden = next.groups.isEmpty
+            flags.frame = CGRect(x: next.strip.origin - left, y: 0, width: next.strip.width, height: 44)
+            flags.positions = next.groups.flatMap { group in
+                group.map { (scale.x($0.time) - next.strip.origin, $0.color.tint) }
             }
+            flags.setNeedsDisplay()
+            while buttons.count < next.groups.count {
+                let button = UIButton(type: .custom)
+                addSubview(button)
+                buttons.append(button)
+            }
+            for (index, button) in buttons.enumerated() {
+                guard index < next.groups.count else {
+                    if !button.isHidden {
+                        button.isHidden = true
+                        button.menu = nil
+                        button.removeAction(identifiedBy: UIAction.Identifier(rawValue: "editMarker"), for: .touchUpInside)
+                    }
+                    continue
+                }
+                button.isHidden = false
+                if let visible, visible.strip.rate == scale.rate, visible.groups.indices.contains(index),
+                   visible.groups[index] == next.groups[index] { continue }
+                configure(button, markers: next.groups[index], rate: scale.rate)
+            }
+            visible = markers.isEmpty ? nil : next
         }
-        groups = visible
-        setNeedsDisplay()
+        guard let visible else { return }
+        flags.frame.origin.x = visible.strip.origin - left
+        for index in visible.groups.indices {
+            buttons[index].frame = visible.frame(index, scale: scale, left: left, width: width)
+        }
     }
+
+    private func configure(_ button: UIButton, markers: [Marker], rate: FrameRate) {
+        guard let first = markers.first else { return }
+        @Sendable func label(_ marker: Marker) -> String {
+            let name = marker.name.isEmpty ? "Marker" : marker.name
+            return "\(name), \(marker.color.rawValue), \(rate.timecode(marker.time))"
+        }
+        button.removeAction(identifiedBy: UIAction.Identifier(rawValue: "editMarker"), for: .touchUpInside)
+        button.menu = nil
+        button.accessibilityIdentifier = "timeline.marker.\(first.id)"
+        button.showsMenuAsPrimaryAction = markers.count > 1
+        if markers.count == 1 {
+            button.accessibilityLabel = label(first)
+            button.addAction(UIAction(identifier: UIAction.Identifier(rawValue: "editMarker")) { [weak self] _ in
+                self?.edit(first)
+            }, for: .touchUpInside)
+        } else {
+            button.accessibilityLabel = "\(markers.count) markers"
+            // Dense beat maps can group thousands of markers. Build actions
+            // only when a menu actually opens, never on the playback clock.
+            let choices = UIDeferredMenuElement.uncached { [weak self] complete in
+                complete(markers.enumerated().map { index, marker in
+                    UIAction(title: "\(index + 1). \(label(marker))") { [weak self] _ in self?.edit(marker) }
+                })
+            }
+            button.menu = UIMenu(children: [choices])
+        }
+    }
+
+    private func edit(_ marker: Marker) {
+        guard let model else { return }
+        var host: UIResponder? = self
+        while let current = host, !(current is UIViewController) { host = current.next }
+        guard let parent = host as? UIViewController else { return }
+        model.player.pause()
+        let editor = UIHostingController(rootView: MarkerEditor(model: model, marker: marker))
+        editor.overrideUserInterfaceStyle = .dark
+        editor.sheetPresentationController?.detents = [.medium(), .large()]
+        parent.present(editor, animated: true)
+    }
+}
+
+private final class MarkerFlags: UIView {
+    var positions: [(CGFloat, UIColor)] = []
 
     override func draw(_ rect: CGRect) {
         for (x, color) in positions {
@@ -81,41 +124,6 @@ final class MarkerRibbon: UIView {
             UIColor.white.withAlphaComponent(0.7).setStroke()
             path.stroke()
         }
-    }
-
-    private func configure(_ button: UIButton, markers: [Marker], rate: FrameRate) {
-        guard let first = markers.first else { return }
-        func label(_ marker: Marker) -> String {
-            let name = marker.name.isEmpty ? "Marker" : marker.name
-            return "\(name), \(marker.color.rawValue), \(rate.timecode(marker.time))"
-        }
-        button.removeAction(identifiedBy: UIAction.Identifier(rawValue: "editMarker"), for: .touchUpInside)
-        button.menu = nil
-        button.accessibilityIdentifier = "timeline.marker.\(first.id)"
-        button.showsMenuAsPrimaryAction = markers.count > 1
-        if markers.count == 1 {
-            button.accessibilityLabel = label(first)
-            button.addAction(UIAction(identifier: UIAction.Identifier(rawValue: "editMarker")) { [weak self] _ in
-                self?.edit(first)
-            }, for: .touchUpInside)
-        } else {
-            button.accessibilityLabel = "\(markers.count) markers"
-            button.menu = UIMenu(children: markers.enumerated().map { index, marker in
-                UIAction(title: "\(index + 1). \(label(marker))") { [weak self] _ in self?.edit(marker) }
-            })
-        }
-    }
-
-    private func edit(_ marker: Marker) {
-        guard let model else { return }
-        var host: UIResponder? = self
-        while let current = host, !(current is UIViewController) { host = current.next }
-        guard let parent = host as? UIViewController else { return }
-        model.player.pause()
-        let editor = UIHostingController(rootView: MarkerEditor(model: model, marker: marker))
-        editor.overrideUserInterfaceStyle = .dark
-        editor.sheetPresentationController?.detents = [.medium(), .large()]
-        parent.present(editor, animated: true)
     }
 }
 
