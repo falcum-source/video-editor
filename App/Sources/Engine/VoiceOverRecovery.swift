@@ -27,6 +27,8 @@ struct PendingVoiceOver: Equatable, Identifiable, Sendable {
 final class VoiceOverRecovery {
     private static let lock = NSLock()
     private static var busy = Set<UUID>()
+    // Keep ownership even if low storage prevents writing the crash receipt.
+    private static var captures = [UUID: VoiceOverReceipt]()
     private var held = Set<UUID>()
     private let project: UUID
     private let media: URL
@@ -41,7 +43,12 @@ final class VoiceOverRecovery {
             .appendingPathComponent(project.uuidString, isDirectory: true)
     }
 
-    deinit { Self.lock.withLock { Self.busy.subtract(held) } }
+    deinit {
+        Self.lock.withLock {
+            Self.busy.subtract(held)
+            for id in held { Self.captures[id] = nil }
+        }
+    }
 
     private func claim(_ id: UUID) -> Bool {
         guard Self.lock.withLock({ Self.busy.insert(id).inserted }) else { return false }
@@ -51,7 +58,10 @@ final class VoiceOverRecovery {
 
     func release(_ id: UUID) {
         guard held.remove(id) != nil else { return }
-        Self.lock.withLock { _ = Self.busy.remove(id) }
+        Self.lock.withLock {
+            Self.captures[id] = nil
+            Self.busy.remove(id)
+        }
     }
 
     private func marker(_ id: UUID) -> URL { directory.appendingPathComponent(id.uuidString + ".json") }
@@ -87,17 +97,35 @@ final class VoiceOverRecovery {
     func began(_ id: UUID) {
         guard let file = file(id), claim(id) else { return }
         let receipt = VoiceOverReceipt(project: project, id: id, date: Date(), fileID: file.fileID)
+        Self.lock.withLock { Self.captures[id] = receipt }
         do {
             try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
             try JSONEncoder().encode(receipt).write(to: marker(id), options: .atomic)
-        } catch { release(id) } // A receipt failure must not discard an otherwise valid take.
+        } catch { return } // The in-memory receipt still permits placement.
     }
 
     func stopped(_ id: UUID) {
-        guard held.contains(id), var receipt = read(id), let file = file(id),
-              file.fileID == receipt.fileID else { return }
+        guard held.contains(id), var receipt = Self.lock.withLock({ Self.captures[id] }),
+              receipt.closedFile == nil, let file = file(id), file.fileID == receipt.fileID else { return }
         receipt.closedFile = file.identity.renderToken
+        Self.lock.withLock { Self.captures[id] = receipt }
         try? JSONEncoder().encode(receipt).write(to: marker(id), options: .atomic)
+    }
+
+    /// Only the recorder that opened the file can place or cancel it. Files
+    /// can replace a recording at the same URL during asynchronous probing.
+    func sealedCapture(_ id: UUID, in snapshot: Project) -> MediaFileIdentity? {
+        guard held.contains(id), let receipt = Self.lock.withLock({ Self.captures[id] }),
+              snapshot.id == project, !receipt.referenced(in: snapshot), let file = file(id),
+              file.fileID == receipt.fileID, file.identity.renderToken == receipt.closedFile else { return nil }
+        return file.identity
+    }
+
+    func discardCapture(_ id: UUID, in snapshot: Project) throws {
+        defer { release(id) }
+        guard sealedCapture(id, in: snapshot) != nil else { throw CocoaError(.fileReadUnknown) }
+        try FileManager.default.removeItem(at: recording(id))
+        forget(id)
     }
 
     func forget(_ id: UUID) {

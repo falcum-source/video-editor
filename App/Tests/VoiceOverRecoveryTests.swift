@@ -48,6 +48,38 @@ final class VoiceOverRecoveryTests: XCTestCase {
         XCTAssertTrue(next.pending(in: Project(name: "Other")).isEmpty)
     }
 
+    func testCaptureCannotPlaceOrDeleteReplacementBeforeOrAfterStop() throws {
+        let owner = journal
+        for replaceBeforeStop in [true, false] {
+            let id = try record(owner)
+            XCTAssertNil(owner.sealedCapture(id, in: project))
+            if !replaceBeforeStop {
+                owner.stopped(id)
+                XCTAssertNotNil(owner.sealedCapture(id, in: project))
+            }
+            let replacement = Data([7, 8, 9])
+            try replacement.write(to: owner.recording(id), options: .atomic)
+            owner.stopped(id)
+            XCTAssertNil(owner.sealedCapture(id, in: project))
+            XCTAssertThrowsError(try owner.discardCapture(id, in: project))
+            XCTAssertEqual(try Data(contentsOf: owner.recording(id)), replacement)
+        }
+    }
+
+    func testFailedReceiptWriteDoesNotPreventSafePlacementOrCancel() throws {
+        let blocked = root.appendingPathComponent("not-a-folder")
+        try Data([0]).write(to: blocked)
+        let owner = VoiceOverRecovery(project: project.id, media: media, storage: blocked)
+        let id = try record(owner)
+        owner.stopped(id)
+        XCTAssertNotNil(owner.sealedCapture(id, in: project))
+        var referenced = project
+        referenced.media = [file(id)]
+        XCTAssertNil(owner.sealedCapture(id, in: referenced))
+        try owner.discardCapture(id, in: project)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: owner.recording(id).path))
+    }
+
     func testDiscardRejectsReplacementAndReferencedFilesEvenUnderDifferentMediaID() throws {
         let owner = journal
         let id = try record(owner)
