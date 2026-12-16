@@ -272,7 +272,8 @@ impl ColorAdjustment {
                 color_match: g.color_match.as_ref().map(ColorMatch::from_core),
                 curves: Curves::from_core(&g.curves),
                 lift: Wheel::from_core(&g.lift), gamma: Wheel::from_core(&g.gamma), gain: Wheel::from_core(&g.gain),
-                secondary: g.secondary.as_ref().map(Secondary::from_core),
+                // The first secondary; drawing the rest in order is the renderer's next step (ColorGrade::apply_after_look).
+                secondary: g.secondaries.first().map(Secondary::from_core),
             },
             animated: None,
         }

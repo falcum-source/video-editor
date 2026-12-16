@@ -173,6 +173,17 @@ fn grade(rng: &mut Rng) -> Value {
         }
         g["secondary"] = s;
     }
+    if rng.chance(25) {
+        // Several secondaries (now and then the list beside a single one, which the list wins over; or an empty list).
+        let list: Vec<Value> = (0..rng.below(4)).map(|_| {
+            let mut s = json!({"hue": around(rng, 0.0, 360.0), "hueRange": around(rng, 0.0, 90.0), "hueShift": around(rng, -180.0, 180.0),
+                               "saturation": around(rng, 0.0, 2.0), "brightness": around(rng, -1.0, 1.0)});
+            if rng.chance(30) { s["temperature"] = json!(around(rng, -1.0, 1.0)); }
+            if rng.chance(15) { s["showMask"] = json!(true); }
+            s
+        }).collect();
+        g["secondaries"] = json!(list);
+    }
     if rng.chance(25) { g["match"] = color_match(rng); }
     if rng.chance(40) {
         g["tone"] = json!({"highlights": around(rng, -1.0, 1.0), "shadows": around(rng, -1.0, 1.0),
@@ -843,6 +854,12 @@ fn random_request(rng: &mut Rng, dragging: bool) -> (Value, Vec<(&'static str, T
         }
         // Colour keyframes, and what the colour is at a time.
         115..=118 => {
+            if rng.chance(12) {
+                // A clip's colour as a small table, now and then at a time (animated numbers taken there).
+                let mut request = json!({"op": "exportLUT", "lutSize": 2 + rng.below(4)});
+                if rng.chance(50) { at(rng, &mut request); }
+                return (request, vec![("clipID", if rng.chance(30) { Target::Clip(rng.below(6)) } else { clip })]);
+            }
             if rng.chance(15) {
                 let mut request = json!({"op": "applyAutoTone", "colors": frame_colors(rng)});
                 if rng.chance(70) { at(rng, &mut request); }

@@ -887,7 +887,7 @@ mod tests {
                 let sec = core::HslSecondary { hue: 200.0, hue_range: 40.0, hue_shift: 30.0, saturation: 1.3, brightness: 0.05,
                     contrast: 0.4, temperature: -0.5, tint: 0.3, show_mask: show, mask_preview: preview, ..Default::default() };
                 let mut adj = core::ColorAdjustment::default();
-                adj.grade.secondary = Some(sec);
+                adj.grade.secondaries = vec![sec];
                 let read = ColorAdjustment::read(&serde_json::to_value(&adj).unwrap());
                 let s = read.grade.secondary.unwrap();
                 let turn = s.hue_shift.to_radians();

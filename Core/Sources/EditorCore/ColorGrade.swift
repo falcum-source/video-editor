@@ -5,7 +5,7 @@ import Foundation
 //   2. creative look (`ColorAdjustment.lut`, mixed by its intensity)
 //   3. curves: the luma curve, then the red, green and blue curves, then hue vs saturation
 //   4. colour wheels: gain, then lift, then gamma
-//   5. HSL secondary (`ColorGrade.secondary`)
+//   5. HSL secondaries (`ColorGrade.secondaries`, in order)
 // All of it works on display colours (Rec. 709 encoded, 0…1), as colourists' tools do. The functions here are the
 // reference the engine's Metal kernels follow (App/Sources/Engine/Color/ColorKernels.metal).
 
@@ -659,7 +659,18 @@ public struct ColorGrade: Hashable, Codable, Sendable {
     public var gamma: ColorWheel
     /// Highlights: scales the whole range, so white moves most and black stays.
     public var gain: ColorWheel
-    public var secondary: HSLSecondary?
+    /// HSL secondaries, applied in order, each keyed on the colour the one before gave (Lumetri instances stacked).
+    public var secondaries: [HSLSecondary] = []
+    /// The first secondary (setting nil takes them all away), for code that knows only one.
+    public var secondary: HSLSecondary? {
+        get { secondaries.first }
+        set {
+            guard let newValue else { secondaries = []; return }
+            if secondaries.isEmpty { secondaries = [newValue] } else { secondaries[0] = newValue }
+        }
+    }
+    /// The most secondaries a grade keeps.
+    public static let maxSecondaries = 8
     /// Lumetri's Basic tone: highlights, shadows, whites and blacks (LumetriTone.swift).
     public var tone: ColorTone = .identity
     /// Lumetri's Creative section: vibrance, faded film, sharpen and the shadow and highlight tints.
@@ -671,14 +682,15 @@ public struct ColorGrade: Hashable, Codable, Sendable {
 
     public init(match: ColorMatch? = nil, curves: ColorCurves = .identity, lift: ColorWheel = .neutral,
                 gamma: ColorWheel = .neutral, gain: ColorWheel = .neutral, secondary: HSLSecondary? = nil,
+                secondaries: [HSLSecondary] = [],
                 tone: ColorTone = .identity, creative: CreativeLook = .identity, vignette: GradeVignette = .none, off: [GradeSection] = []) {
         self.off = off; self.tone = tone; self.creative = creative; self.vignette = vignette
         self.match = match; self.curves = curves; self.lift = lift; self.gamma = gamma; self.gain = gain
-        self.secondary = secondary
+        self.secondaries = secondaries.isEmpty ? (secondary.map { [$0] } ?? []) : secondaries
     }
     public static let identity = ColorGrade()
     public var isIdentity: Bool {
-        match == nil && curves.isIdentity && wheelsAreNeutral && (secondary?.isIdentity ?? true)
+        match == nil && curves.isIdentity && wheelsAreNeutral && secondaries.allSatisfy(\.isIdentity)
             && tone.isIdentity && creative.isIdentity && vignette.isIdentity && off.isEmpty
     }
 
@@ -695,7 +707,7 @@ public struct ColorGrade: Hashable, Codable, Sendable {
             case .creative: g.creative = .identity
             case .curves: g.curves = .identity
             case .wheels: g.lift = .neutral; g.gamma = .neutral; g.gain = .neutral
-            case .secondary: g.secondary = nil
+            case .secondary: g.secondaries = []
             case .vignette: g.vignette = .none
             }
         }
@@ -703,7 +715,7 @@ public struct ColorGrade: Hashable, Codable, Sendable {
     }
     public var wheelsAreNeutral: Bool { lift.isNeutral && gamma.isNeutral && gain.isNeutral }
 
-    private enum CodingKeys: String, CodingKey { case match, curves, lift, gamma, gain, secondary, tone, creative, vignette, off }
+    private enum CodingKeys: String, CodingKey { case match, curves, lift, gamma, gain, secondary, secondaries, tone, creative, vignette, off }
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         match = try c.decodeIfPresent(ColorMatch.self, forKey: .match)
@@ -711,7 +723,13 @@ public struct ColorGrade: Hashable, Codable, Sendable {
         lift = try c.decodeIfPresent(ColorWheel.self, forKey: .lift) ?? .neutral
         gamma = try c.decodeIfPresent(ColorWheel.self, forKey: .gamma) ?? .neutral
         gain = try c.decodeIfPresent(ColorWheel.self, forKey: .gain) ?? .neutral
-        secondary = try c.decodeIfPresent(HSLSecondary.self, forKey: .secondary)
+        // Files from before several secondaries have one, as `secondary`; newer ones with more than one have the
+        // list (and its first as `secondary`, for older apps).
+        if let list = try c.decodeIfPresent([HSLSecondary].self, forKey: .secondaries) {
+            secondaries = list
+        } else {
+            secondaries = try c.decodeIfPresent(HSLSecondary.self, forKey: .secondary).map { [$0] } ?? []
+        }
         tone = try c.decodeIfPresent(ColorTone.self, forKey: .tone) ?? .identity
         creative = try c.decodeIfPresent(CreativeLook.self, forKey: .creative) ?? .identity
         vignette = try c.decodeIfPresent(GradeVignette.self, forKey: .vignette) ?? .none
@@ -728,7 +746,8 @@ public struct ColorGrade: Hashable, Codable, Sendable {
         try c.encode(lift, forKey: .lift)
         try c.encode(gamma, forKey: .gamma)
         try c.encode(gain, forKey: .gain)
-        try c.encodeIfPresent(secondary, forKey: .secondary)
+        try c.encodeIfPresent(secondaries.first, forKey: .secondary)
+        if secondaries.count > 1 { try c.encode(secondaries, forKey: .secondaries) }
         if tone != .identity { try c.encode(tone, forKey: .tone) }
         if creative != .identity { try c.encode(creative, forKey: .creative) }
         if vignette != .none { try c.encode(vignette, forKey: .vignette) }
@@ -737,7 +756,7 @@ public struct ColorGrade: Hashable, Codable, Sendable {
 
     func clamped() -> ColorGrade {
         ColorGrade(match: match?.clamped(), curves: curves.clamped(), lift: lift.clamped(), gamma: gamma.clamped(),
-                   gain: gain.clamped(), secondary: secondary?.clamped(), tone: tone.clamped(), creative: creative.clamped(),
+                   gain: gain.clamped(), secondaries: Array(secondaries.prefix(ColorGrade.maxSecondaries).map { $0.clamped() }), tone: tone.clamped(), creative: creative.clamped(),
                    vignette: vignette.clamped(), off: GradeSection.allCases.filter(off.contains))
     }
 
@@ -761,7 +780,7 @@ public struct ColorGrade: Hashable, Codable, Sendable {
     public func applyAfterLook(_ c: SIMD3<Double>) -> SIMD3<Double> {
         var out = curves.apply(c)
         if !wheelsAreNeutral { out = ColorGrade.applyWheels(out, lift: lift, gamma: gamma, gain: gain) }
-        if let secondary, !secondary.isIdentity { out = secondary.apply(out) }
+        for secondary in secondaries where !secondary.isIdentity { out = secondary.apply(out) }
         return out
     }
 }
