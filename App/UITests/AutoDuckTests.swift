@@ -30,7 +30,10 @@ final class AutoDuckTests: XCTestCase {
         // Lock the dialogue so the second copy of the demo tone lands on A2.
         a1.tap()
         app.buttons["Lock"].tap()
-        app.buttons["Add track"].tap()
+        let addTrack = app.buttons["Add track"]
+        if !addTrack.isHittable { app.scrollViews["editor.tools"].swipeLeft() }
+        XCTAssertTrue(addTrack.waitForHittable())
+        addTrack.tap()
         app.buttons["Audio track"].tap()
         app.buttons["Show media browser"].tap()
         app.buttons["Project media"].tap()

@@ -154,3 +154,24 @@ final class FlowCacheTests: XCTestCase {
         XCTAssertLessThanOrEqual(cache.count.smalls, 6)
     }
 }
+
+extension MotionBlurTests {
+    func testBlockMotionFollowsBothEdgesAndLeavesBackgroundStill() {
+        func square(_ left: Int) -> [Int] {
+            var frame = [Int](repeating: 80, count: 160 * 90)
+            for y in 0..<22 {
+                for x in left..<(left + 22) { frame[y * 160 + x] = 255 }
+            }
+            return frame
+        }
+        let previous = square(59), now = square(69)
+        for x in [68, 92] {
+            let v = BlockMotion.displacement(now, previous, width: 160, height: 90, x: x, y: 12)
+            XCTAssertEqual(v.x, -10, accuracy: 1)
+            XCTAssertEqual(v.y, 0)
+        }
+        let background = BlockMotion.displacement(now, previous, width: 160, height: 90, x: 20, y: 12)
+        XCTAssertEqual(background.x, 0)
+        XCTAssertEqual(background.y, 0)
+    }
+}

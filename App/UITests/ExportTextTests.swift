@@ -16,12 +16,8 @@ final class ExportTextTests: XCTestCase {
 
     @MainActor
     private func open(_ name: String, in app: XCUIApplication) {
-        app.buttons["Export video"].tap()
-        XCTAssertTrue(app.buttons["Start export"].waitForExistence(timeout: 5))
-        let link = app.buttons[name]
-        if !link.exists || !link.isHittable { app.swipeUp() }
-        XCTAssertTrue(link.waitForExistence(timeout: 5))
-        link.tap()
+        openExportSheet(in: app)
+        openExportDestination(name, in: app)
     }
 
     @MainActor

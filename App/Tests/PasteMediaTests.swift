@@ -99,7 +99,7 @@ final class PasteMediaTests: XCTestCase {
 
         let ids = await model.pasteMedia(from: pasteboard)
         await MainActor.run {
-            defer { model.close() }
+            defer { model.close(); model.versionKeeper.flush() }
             XCTAssertEqual(ids.count, 1)
             guard let item = ids.first.flatMap({ model.project.mediaItem($0) }) else { return XCTFail("not imported") }
             XCTAssertEqual(item.kind, .image)
@@ -126,7 +126,7 @@ final class PasteMediaTests: XCTestCase {
 
         let ids = await model.pasteMedia(from: pasteboard)
         let url = try await MainActor.run { () throws -> URL in
-            defer { model.close() }
+            defer { model.close(); model.versionKeeper.flush() }
             let item = try XCTUnwrap(ids.first.flatMap { model.project.mediaItem($0) })
             XCTAssertEqual(item.name, "Pasted picture 1")
             XCTAssertEqual((item.fileName as NSString).pathExtension, "png")
@@ -157,7 +157,7 @@ final class PasteMediaTests: XCTestCase {
 
         let ids = await model.pasteMedia(from: pasteboard)
         await MainActor.run {
-            defer { model.close() }
+            defer { model.close(); model.versionKeeper.flush() }
             guard let item = ids.first.flatMap({ model.project.mediaItem($0) }) else { return XCTFail("not imported") }
             XCTAssertEqual(item.kind, .video)
             XCTAssertTrue(item.hasAudio)
@@ -189,7 +189,7 @@ final class PasteMediaTests: XCTestCase {
         }
         let ids = await model.importDropped([provider], at: Time(seconds: 5), track: track)
         await MainActor.run {
-            defer { model.close() }
+            defer { model.close(); model.versionKeeper.flush() }
             guard let item = ids.first.flatMap({ model.project.mediaItem($0) }) else { return XCTFail("not imported") }
             XCTAssertEqual(item.name, "Sticker", "the item's own name")
             let clips = model.project.track(track)?.clips ?? []
@@ -215,7 +215,7 @@ final class PasteMediaTests: XCTestCase {
         let steps = await MainActor.run { model.undoName }
         ids = await model.pasteMedia(from: pasteboard)
         await MainActor.run {
-            defer { model.close() }
+            defer { model.close(); model.versionKeeper.flush() }
             XCTAssertTrue(ids.isEmpty)
             XCTAssertEqual(model.message, "Nothing to paste: what is copied isn't a picture, video or sound.")
             XCTAssertEqual(model.undoName, steps, "nothing changed")

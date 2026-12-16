@@ -581,6 +581,8 @@ struct EditorView: View {
                     Button("Float Effect Controls", systemImage: "rectangle.on.rectangle") { startDocking(floating: true) }
                 }
             }
+            Button("Restore layout", systemImage: "arrow.counterclockwise", action: restoreLayout)
+            Divider()
             Button("Projects", systemImage: "folder", action: showProjects)
                 .disabled(cannotLeaveProject)
             Button("Versions", systemImage: "clock.arrow.circlepath") {
@@ -647,7 +649,6 @@ struct EditorView: View {
                 }
             }
             if !docked && (tab == .timeline || tab == .project) { zoomMenu }
-            Button("Restore layout", action: restoreLayout)
             Divider()
             Button("Command palette", systemImage: "command") {
                 activeMask = nil
@@ -659,6 +660,7 @@ struct EditorView: View {
         } label: {
             Image(systemName: "rectangle.3.group").frame(width: 44, height: 44)
         }
+        .menuOrder(.fixed)
         .accessibilityLabel("Layout")
         .sheet(isPresented: $showMixer) {
             TrackMixerPanel(model: model)

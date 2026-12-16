@@ -193,15 +193,35 @@ enum SampleMedia {
     }
 
     /// The black video (ten seconds, 128×128, 1 frame a second) the timeline builder repeats under everything.
-    /// Made once and kept in the Caches folder; opened with `MediaLibrary.open(_ url:)`. nil if it can't be made.
+    /// Made once and kept in the Caches folder. Concurrent callers share the same read.
     static func filler() async -> MediaLibrary.Loaded? {
         guard let caches = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first else {
             return nil
         }
+        return await fillers.open(in: caches)
+    }
+
+    private static let fillers = FillerStore()
+
+    /// Two windows opening together must never remove a file that the other just put in a composition.
+    actor FillerStore {
+        private var pending: [URL: Task<MediaLibrary.Loaded?, Never>] = [:]
+
+        func open(in caches: URL) async -> MediaLibrary.Loaded? {
+            if let active = pending[caches] { return await active.value }
+            let job = Task { await SampleMedia.openFiller(in: caches) }
+            pending[caches] = job
+            defer { pending[caches] = nil }
+            return await job.value
+        }
+    }
+
+    private static func openFiller(in caches: URL) async -> MediaLibrary.Loaded? {
         let url = caches.appendingPathComponent("filler-black-1.mp4")
-        if FileManager.default.fileExists(atPath: url.path), let kept = await MediaLibrary.open(url),
-           kept.video != nil {
-            return kept
+        if FileManager.default.fileExists(atPath: url.path) {
+            if let kept = await MediaLibrary.open(url), kept.video != nil { return kept }
+            // Only remove a broken cache entry. A concurrent writer wins the move below.
+            try? FileManager.default.removeItem(at: url)
         }
         // Written under another name and then moved, so a half-written file is never taken for the real one.
         let draft = caches.appendingPathComponent("filler-" + UUID().uuidString + ".mp4")
@@ -209,7 +229,6 @@ enum SampleMedia {
             try FileManager.default.createDirectory(at: caches, withIntermediateDirectories: true)
             try await makeVideo(at: draft, width: 128, height: 128, seconds: 10, fps: 1, color: (0, 0, 0),
                                 marker: false)
-            try? FileManager.default.removeItem(at: url)
             try FileManager.default.moveItem(at: draft, to: url)
         } catch {
             // If it was made somewhere else in the meantime, the file is there all the same: tried below.

@@ -3,6 +3,7 @@ import XCTest
 final class MotionBlurTests: XCTestCase {
     @MainActor
     func testMotionBlurInEffectControls() {
+        continueAfterFailure = false
         let app = XCUIApplication()
         app.launchArguments = ["-demo"]
         XCUIDevice.shared.orientation = .portrait
@@ -29,7 +30,7 @@ final class MotionBlurTests: XCTestCase {
         XCTAssertTrue(quality.exists)
         XCTAssertEqual(shutter.value as? String, "180°")
         XCTAssertEqual(quality.value as? String, "2")
-        quality.adjust(toNormalizedSliderPosition: 0.90)
+        dragInspectorSlider(quality, in: app, from: 0.5, to: 0.9)
         XCTAssertEqual(quality.value as? String, "3")
         XCTAssertTrue(app.staticTexts["Optical flow at half resolution"].exists)
 
@@ -37,7 +38,8 @@ final class MotionBlurTests: XCTestCase {
         shot.name = "Motion blur controls"
         shot.lifetime = .keepAlways
         add(shot)
-        app.buttons["Undo"].tap()
+        undoInspectorEdit(app)
+        XCTAssertTrue(app.staticTexts["Optical flow at quarter resolution"].waitForExistence(timeout: 4))
         XCTAssertEqual(quality.value as? String, "2")
     }
 }

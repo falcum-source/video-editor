@@ -101,7 +101,10 @@ final class EditorActionTests: XCTestCase {
             model.undo()
             XCTAssertEqual(model.selectedClip?.effects.count, effects)
 
-            // Playhead moves.
+            // Next Edit visits all tracks. The yellow overlay begins before the first V1 cut.
+            XCTAssertEqual(model.project.videoTracks.dropFirst().first?.clips.first?.start, Time(seconds: 2))
+            XCTAssertTrue(model.perform(actionID: "playback.nextEdit"))
+            XCTAssertEqual(model.player.time, Time(seconds: 2))
             XCTAssertTrue(model.perform(actionID: "playback.nextEdit"))
             XCTAssertEqual(model.player.time, Time(seconds: 3))
             XCTAssertTrue(model.perform(actionID: "playback.stepForward", argument: .integer(3)))

@@ -45,15 +45,33 @@ pub fn run_checks(folder: &Path, report: &mut Report) {
         if !made { continue; }
         report.step("scrub", |r| { scrub_check(r, &path, false); Ok(()) });
         report.step("scrub, warmed", |r| { scrub_check(r, &path, true); Ok(()) });
-        report.step("play", |r| { play_check(r, &path); Ok(()) });
+        report.step("play", |r| { play_check(r, &path, 1.0, FRAMES); Ok(()) });
+        report.step("play backwards", |r| { play_check(r, &path, -1.0, FRAMES); Ok(()) });
     }
+    // Speeds (ramps reach these) and backwards on a 1080p file long enough to measure at 8×.
+    report.group("playback: speeds (1080p H.264)");
+    let path = media.join("1080-h264.mp4");
+    let long = 12 * FPS;
+    let made = report.step("write 1080-h264.mp4", |r| {
+        // SAFETY: as for the 4K files above.
+        unsafe { write_bars(&path, &MFVideoFormat_H264, 1920, 1080, long) }.map_err(|e| format!("{e}"))?;
+        r.check("write 1080-h264.mp4", true, format!("1920×1080, {} s", long / FPS));
+        Ok(())
+    }).is_some();
+    if made {
+        for speed in [1.0, -1.0, 2.0, 4.0, 8.0, -4.0] {
+            report.step(&format!("play at {speed}×"), |r| { play_check(r, &path, speed, long); Ok(()) });
+        }
+    }
+    report.group("export: smart rendering");
+    report.step("smart rendering", |r| smart_render_check(r, folder));
     report.group("playback: clock");
     report.step("sound clock drift", |r| { drift_check(r); Ok(()) });
 }
 
 /// A frame of moving bars, NV12, `W`×`H`: every frame differs, so the encoder can't skip any.
-fn bars_nv12(n: u32) -> Vec<u8> {
-    let (w, h) = (W as usize, H as usize);
+fn bars_nv12(n: u32, w: u32, h: u32) -> Vec<u8> {
+    let (w, h) = (w as usize, h as usize);
     let mut out = vec![128u8; w * h * 3 / 2];
     let shift = n as usize * 24;
     for y in 0..h {
@@ -64,7 +82,10 @@ fn bars_nv12(n: u32) -> Vec<u8> {
 }
 
 /// `FRAMES` frames of 4K at `FPS`, picture only, in `codec`.
-unsafe fn write_4k(path: &Path, codec: &GUID) -> windows::core::Result<()> {
+unsafe fn write_4k(path: &Path, codec: &GUID) -> windows::core::Result<()> { write_bars(path, codec, W, H, FRAMES) }
+
+/// `frames` frames of moving bars, `w`×`h` at `FPS`, picture only, in `codec`.
+unsafe fn write_bars(path: &Path, codec: &GUID, w: u32, h: u32, frames: u32) -> windows::core::Result<()> {
     let _ = std::fs::remove_file(path);
     let mut attributes = None;
     MFCreateAttributes(&mut attributes, 1)?;
@@ -75,7 +96,7 @@ unsafe fn write_4k(path: &Path, codec: &GUID) -> windows::core::Result<()> {
         let t = MFCreateMediaType()?;
         t.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Video)?;
         t.SetGUID(&MF_MT_SUBTYPE, subtype)?;
-        t.SetUINT64(&MF_MT_FRAME_SIZE, pack(W, H))?;
+        t.SetUINT64(&MF_MT_FRAME_SIZE, pack(w, h))?;
         t.SetUINT64(&MF_MT_FRAME_RATE, pack(FPS, 1))?;
         t.SetUINT64(&MF_MT_PIXEL_ASPECT_RATIO, pack(1, 1))?;
         t.SetUINT32(&MF_MT_INTERLACE_MODE, MFVideoInterlace_Progressive.0 as u32)?;
@@ -85,11 +106,11 @@ unsafe fn write_4k(path: &Path, codec: &GUID) -> windows::core::Result<()> {
     out.SetUINT32(&MF_MT_AVG_BITRATE, 40_000_000)?;
     let stream = sink.AddStream(&out)?;
     let input = video_type(&MFVideoFormat_NV12)?;
-    input.SetUINT32(&MF_MT_DEFAULT_STRIDE, W)?;
+    input.SetUINT32(&MF_MT_DEFAULT_STRIDE, w)?;
     sink.SetInputMediaType(stream, &input, None)?;
     sink.BeginWriting()?;
     let hns = |n: u32| (n as u64 * 10_000_000 / FPS as u64) as i64;
-    for n in 0..FRAMES { write(&sink, stream, &bars_nv12(n), hns(n), hns(n + 1) - hns(n))?; }
+    for n in 0..frames { write(&sink, stream, &bars_nv12(n, w, h), hns(n), hns(n + 1) - hns(n))?; }
     sink.Finalize()
 }
 
@@ -155,23 +176,28 @@ fn scrub_check(r: &mut Report, path: &Path, warm: bool) {
 
 /// Plays the file for its length as the preview does (asking each screen refresh for the frame the clock is in):
 /// how many frames' own pictures never came while the clock was in them.
-fn play_check(r: &mut Report, path: &Path) {
+fn play_check(r: &mut Report, path: &Path, speed: f64, frames_in_file: u32) {
     let server = FrameServer::new();
-    if wait_for(Duration::from_secs(30), || server.frame(path, Time::ZERO, true, PREVIEW_WIDTH).filter(|f| f.time == Time::ZERO)).is_none() {
-        r.check("play", false, "the first frame never came");
+    let length = frames_in_file as f64 / FPS as f64;
+    // Forwards from the start, backwards from the last frame.
+    let first = if speed < 0.0 { frames_in_file - 1 } else { 0 };
+    if wait_for(Duration::from_secs(30), || server.frame(path, frame_time(first), true, PREVIEW_WIDTH).filter(|f| f.time == frame_time(first))).is_none() {
+        r.check(&format!("play at {speed}×"), false, "the first frame never came");
         return;
     }
     let before = media::stats();
     let start = Instant::now();
-    let (mut late, mut frames, mut current, mut got) = (0u32, 0u32, u32::MAX, false);
-    let length = FRAMES as f64 / FPS as f64;
-    while start.elapsed().as_secs_f64() < length - 0.1 {
-        let n = (start.elapsed().as_secs_f64() * FPS as f64) as u32;
-        let want = frame_time(n);
+    let (mut late, mut frames, mut current, mut got) = (0u32, 0u32, u64::MAX, false);
+    // The output plays at FPS; each output frame shows the file's picture `speed` frames on.
+    let playing_for = (length / speed.abs() - 0.1).max(0.2);
+    while start.elapsed().as_secs_f64() < playing_for {
+        let out = (start.elapsed().as_secs_f64() * FPS as f64) as u64;
+        let source = (first as f64 + out as f64 * speed).clamp(0.0, frames_in_file as f64 - 1.0) as u32;
+        let want = frame_time(source);
         let on_time = server.frame(path, want, true, PREVIEW_WIDTH).is_some_and(|f| f.time == want);
-        if n != current {
-            if current != u32::MAX { frames += 1; if !got { late += 1; } }
-            current = n;
+        if out != current {
+            if current != u64::MAX { frames += 1; if !got { late += 1; } }
+            current = out;
             got = on_time;
         } else {
             got |= on_time;
@@ -182,9 +208,9 @@ fn play_check(r: &mut Report, path: &Path) {
     let m = media::stats();
     let decoded = m.frames_decoded.saturating_sub(before.frames_decoded);
     let share = if frames > 0 { late as f64 * 100.0 / frames as f64 } else { 100.0 };
-    r.check("play at 30 fps", frames > 0,
-            format!("{late} of {frames} frames late ({share:.1}%); {decoded} pictures decoded ({:.0} a second); {} on the graphics chip, {} on the processor",
-                    decoded as f64 / start.elapsed().as_secs_f64(), m.gpu_decoders, m.cpu_decoders));
+    r.check(&format!("play at {speed}× (30 fps out)"), frames > 0,
+            format!("{late} of {frames} frames late ({share:.1}%); {decoded} pictures decoded ({:.0} a second); {} jumps; {} on the graphics chip, {} on the processor",
+                    decoded as f64 / start.elapsed().as_secs_f64(), m.seeks.saturating_sub(before.seeks), m.gpu_decoders, m.cpu_decoders));
 }
 
 /// Playback follows the sound card's clock (the picture is the frame the sound is in), so picture and sound can't
@@ -208,4 +234,99 @@ fn drift_check(r: &mut Report) {
     let per_10_min = (clock - real) / real * 600.0 * 1000.0;
     r.check("sound clock drift", true,
             format!("{clock:.4} s of sound in {real:.4} s: {per_10_min:+.1} ms per 10 minutes (the picture follows the sound, so it stays in step)"));
+}
+
+/// The key frames of a file's video, read from its own (compressed) samples.
+fn key_frames(path: &Path) -> Result<Vec<Time>, String> {
+    let video = MF_SOURCE_READER_FIRST_VIDEO_STREAM.0 as u32;
+    let mut out = vec![];
+    // SAFETY: a source reader over a file, handing out its own samples; out-pointers to locals.
+    unsafe {
+        let reader = MFCreateSourceReaderFromURL(&HSTRING::from(path), None).map_err(|e| e.message())?;
+        reader.SetStreamSelection(MF_SOURCE_READER_ALL_STREAMS.0 as u32, false).map_err(|e| e.message())?;
+        reader.SetStreamSelection(video, true).map_err(|e| e.message())?;
+        let native = reader.GetNativeMediaType(video, 0).map_err(|e| e.message())?;
+        reader.SetCurrentMediaType(video, None, &native).map_err(|e| e.message())?;
+        for _ in 0..100_000 {
+            let (mut flags, mut time, mut sample) = (0u32, 0i64, None);
+            reader.ReadSample(video, 0, None, Some(&mut flags), Some(&mut time), Some(&mut sample)).map_err(|e| e.message())?;
+            if let Some(s) = sample {
+                if s.GetUINT32(&MFSampleExtension_CleanPoint).unwrap_or(0) != 0 {
+                    out.push(Time(time * Time::PER_SECOND / 10_000_000));
+                }
+            }
+            if flags & MF_SOURCE_READERF_ENDOFSTREAM.0 as u32 != 0 { break; }
+        }
+    }
+    Ok(out)
+}
+
+/// Two untouched cuts of the test video, in the other order, exported: the export copies the file's pictures
+/// (no re-encoding), is much faster, and every picture is the source's own.
+fn smart_render_check(r: &mut Report, folder: &Path) -> Result<(), String> {
+    use crate::export::{ExportJob, ExportSettings};
+    use editor_core::{Clip, FrameRate, Project};
+    let source = folder.join("media").join("pattern.mp4");
+    let probe = media::probe(&source)?;
+    let keys = key_frames(&source)?;
+    let snap = |t: Time| FrameRate::FPS30.snap(t);
+    // Cut at the second key frame when there is one: its end first, then its start. Else the whole file twice.
+    let length = snap(probe.duration);
+    let (first, second) = match keys.get(1).map(|k| snap(*k)) {
+        Some(k) if k > Time::ZERO && k < length => ((k, length), (Time::ZERO, k)),
+        _ => ((Time::ZERO, length), (Time::ZERO, length)),
+    };
+    r.check("smart: key frames found", !keys.is_empty(), format!("{} key frames ({:?})", keys.len(), keys.iter().map(|k| k.as_seconds()).collect::<Vec<_>>()));
+    let mut p = Project::new("Smart");
+    p.settings.width = probe.width;
+    p.settings.height = probe.height;
+    p.settings.frame_rate = FrameRate::FPS30;
+    let item = super::win::item("pattern", &source, &probe);
+    let id = item.id;
+    p.media.push(item);
+    let mut a = Clip::new(id, Time::ZERO, first.1 - first.0);
+    a.source_start = first.0;
+    let mut b = Clip::new(id, a.end(), second.1 - second.0);
+    b.source_start = second.0;
+    p.tracks[0].clips = vec![a.clone(), b.clone()];
+    let output = folder.join("smart.mp4");
+    let settings = ExportSettings::for_project(&p);
+    let started = Instant::now();
+    let job = ExportJob::start(p.clone(), folder.join("media"), output.clone(), settings);
+    let result = loop {
+        if let Some(result) = job.is_done() { break result; }
+        if started.elapsed() > Duration::from_secs(300) { job.cancel(); return Err("didn't finish within 5 minutes".into()); }
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    let took = started.elapsed().as_secs_f64();
+    r.check("smart: export finished", result.is_ok(), format!("{result:?} in {took:.2} s"));
+    let how = job.encoder().unwrap_or_default();
+    r.check("smart: the pictures were copied, not encoded", how.starts_with("Copied"),
+            format!("{how}{}", crate::export::last_not_copied().map(|w| format!(" (not copied: {w})")).unwrap_or_default()));
+    // The same export encoded, for the time it takes.
+    std::env::set_var("DESTINOVA_SMART_RENDER", "off");
+    let encoded = folder.join("smart-encoded.mp4");
+    let started = Instant::now();
+    let job = ExportJob::start(p.clone(), folder.join("media"), encoded, settings);
+    while job.is_done().is_none() && started.elapsed() < Duration::from_secs(300) { std::thread::sleep(Duration::from_millis(20)); }
+    std::env::remove_var("DESTINOVA_SMART_RENDER");
+    r.check("smart: faster than encoding", true, format!("copied in {took:.2} s, encoded in {:.2} s", started.elapsed().as_secs_f64()));
+    // Every few frames: the export's picture against the source's own at the same moment.
+    let server = FrameServer::new();
+    let total = (a.duration + b.duration).as_seconds();
+    let (mut compared, mut worst) = (0, 0u8);
+    let mut n = 0.0;
+    while n < total - 0.05 {
+        let source_at = if n < a.duration.as_seconds() { first.0.as_seconds() + n } else { second.0.as_seconds() + n - a.duration.as_seconds() };
+        let out = super::win::exact_frame(&server, &output, n, probe.width as u32, FPS)?;
+        let src = super::win::exact_frame(&server, &source, source_at, probe.width as u32, FPS)?;
+        if (out.width, out.height) != (src.width, src.height) { return Err(format!("sizes differ at {n:.2} s")); }
+        let d = out.rgba.iter().zip(&src.rgba).map(|(x, y)| x.abs_diff(*y)).max().unwrap_or(0);
+        worst = worst.max(d);
+        compared += 1;
+        n += 7.0 / FPS as f64;
+    }
+    r.check("smart: every picture is the source's own", compared > 5 && worst <= 2,
+            format!("{compared} pictures compared, largest difference {worst} (of 255)"));
+    Ok(())
 }

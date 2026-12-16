@@ -228,11 +228,9 @@ struct TranscriptPanel: View {
             .lineLimit(1)
             if canListen {
                 speechOptions
-                if !localOnly {
-                    Text(source == nil ? "Apple may process full source files, including trimmed portions and muted tracks."
-                                       : "Apple may process the full recording, including parts outside the timeline.")
-                        .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                }
+                Text(privacyNotice)
+                    .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("transcript.privacy")
                 if let languageProblem {
                     Text(languageProblem).font(.caption).foregroundStyle(.orange)
                         .fixedSize(horizontal: false, vertical: true)
@@ -240,6 +238,13 @@ struct TranscriptPanel: View {
             }
         }
         .font(.footnote.weight(.medium))
+    }
+
+    private var privacyNotice: String {
+        if localOnly { return "Speech stays on this device." }
+        return source == nil
+            ? "Apple may process full source files on its servers, including trimmed portions and muted tracks."
+            : "Apple may process the full recording on its servers, including parts outside the timeline."
     }
 
     private var speechOptions: some View {
@@ -272,17 +277,18 @@ struct TranscriptPanel: View {
             .accessibilityLabel("Speech language")
             .accessibilityValue(speechLanguage?.name ?? "Choose language")
             if savedStreams.isEmpty {
-                Toggle(isOn: $onDeviceOnly) {
-                    VStack(alignment: .leading, spacing: 1) {
-                        Text("On-device only")
-                        Text(onDeviceOnly ? "Shared with Auto captions" : "Apple may process audio online")
-                            .font(.caption2).foregroundStyle(.secondary)
-                    }
+                VStack(alignment: .leading, spacing: 1) {
+                    Text("On-device only")
+                    Text("Shared with Auto captions")
+                        .font(.caption2).foregroundStyle(.secondary)
                 }
-                .toggleStyle(.switch).controlSize(.small)
-                .frame(minHeight: 44)
-                .accessibilityIdentifier("transcript.onDeviceOnly")
-                .accessibilityHint("Also changes Auto captions. When off, Apple may process speech on its servers.")
+                .accessibilityHidden(true)
+                Toggle("On-device only", isOn: $onDeviceOnly)
+                    .labelsHidden()
+                    .toggleStyle(.switch)
+                    .frame(minWidth: 44, minHeight: 44)
+                    .accessibilityIdentifier("transcript.onDeviceOnly")
+                    .accessibilityHint("Also changes Auto captions. When off, Apple may process speech on its servers.")
             } else {
                 VStack(alignment: .leading, spacing: 2) {
                     Label("On-device only", systemImage: "lock.fill")
@@ -327,11 +333,6 @@ struct TranscriptPanel: View {
                 Text(source == nil ? "Edit the timeline through speech" : "Choose a passage to insert")
                     .font(.headline)
                 Text("Choose a file or the timeline and select the spoken language.")
-                if source != nil || !model.untranscribedMedia.isEmpty {
-                    Text(localOnly ? "Speech stays on this device."
-                                   : "Apple may process audio on its servers. This setting also applies to Auto captions.")
-                        .accessibilityIdentifier("transcript.privacy")
-                }
                 Text("Select words, then choose Assign speaker in Word options to label the voices.")
                 if source == nil && model.untranscribedMedia.isEmpty {
                     Text("No words found. Add a clip with speech or choose a source file.")
@@ -501,11 +502,23 @@ struct TranscriptPanel: View {
                     Image(systemName: "paragraphsign")
                 }.accessibilityLabel("Select paragraph")
             }
+            Button(role: .destructive) {
+                prepareSpeaker(run, in: doc, index: nil, title: "Clear speaker?")
+            } label: {
+                Image(systemName: "person.crop.circle.badge.minus")
+            }
+            .accessibilityLabel("Clear speaker")
+            .disabled(!options.canClear)
             Menu {
                 speakerChoices(options, run: run, in: doc)
             } label: {
-                Label("Assign speaker", systemImage: "person.crop.circle.badge.checkmark")
+                ViewThatFits(in: .horizontal) {
+                    Label("Assign speaker", systemImage: "person.crop.circle.badge.checkmark")
+                        .fixedSize(horizontal: true, vertical: false)
+                    Text("Assign")
+                }
             }
+            .accessibilityLabel("Assign speaker")
         }
         .lineLimit(1)
         .font(.footnote.weight(.semibold))
@@ -526,10 +539,12 @@ struct TranscriptPanel: View {
             prepareSpeaker(run, in: doc, index: index, title: "New speaker", newIn: options.media)
         }
         .disabled(options.next == nil)
-        Button("Clear speaker", role: .destructive) {
-            prepareSpeaker(run, in: doc, index: nil, title: "Clear speaker?")
+        if !reviewingSpeakers {
+            Button("Clear speaker", role: .destructive) {
+                prepareSpeaker(run, in: doc, index: nil, title: "Clear speaker?")
+            }
+            .disabled(!options.canClear)
         }
-        .disabled(!options.canClear)
     }
 
     private func review(_ doc: TranscriptDocument, runs: [ClosedRange<Int>], term: String?, ripple: Bool) {

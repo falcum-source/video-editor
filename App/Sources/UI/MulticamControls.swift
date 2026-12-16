@@ -137,7 +137,7 @@ struct MulticamSetup: View {
             case .timecode: id = model.createMulticam(ids, sync: .timecode(times), name: title)
             case .audio: id = await model.createMulticamSyncedBySound(ids, name: title)
             }
-            if let id, insert { model.place(id) }
+            if let id, insert { model.placeMulticamAtPlayhead(id) }
             working = false
             if id != nil || model.message != nil { dismiss() }
         }

@@ -5,10 +5,7 @@ final class SoundMoodTests: XCTestCase {
     @MainActor
     private func openAudio() -> XCUIApplication {
         continueAfterFailure = false
-        let device = XCUIDevice.shared
-        let previous = device.orientation
-        device.orientation = .portrait
-        defer { device.orientation = previous }
+        XCUIDevice.shared.orientation = .portrait
 
         let app = XCUIApplication()
         app.launchArguments = ["-demo"]
@@ -31,6 +28,8 @@ final class SoundMoodTests: XCTestCase {
 
     @MainActor
     func testEnhanceVoice() {
+        let previous = XCUIDevice.shared.orientation
+        defer { XCUIDevice.shared.orientation = previous }
         let app = openAudio()
         let button = app.buttons["Enhance voice"]
         XCTAssertTrue(button.waitForExistence(timeout: 3))
@@ -49,7 +48,9 @@ final class SoundMoodTests: XCTestCase {
     }
 
     @MainActor
-    func testChooseMoodAndAdjustAmount() {
+    func testChooseMoodAndAdjustAmount() throws {
+        let previous = XCUIDevice.shared.orientation
+        defer { XCUIDevice.shared.orientation = previous }
         let app = openAudio()
         let menu = app.buttons["audio.moods"]
         XCTAssertTrue(menu.waitForExistence(timeout: 3))
@@ -60,15 +61,32 @@ final class SoundMoodTests: XCTestCase {
         app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Underwater'")).firstMatch.tap()
         let amount = app.sliders["audio.mood.amount"]
         XCTAssertTrue(amount.waitForExistence(timeout: 3))
-        if !amount.isHittable { inspector.swipeUp(velocity: .slow) }
-        let before = amount.value as? String
-        amount.adjust(toNormalizedSliderPosition: 0.6)
-        XCTAssertNotEqual(amount.value as? String, before)
+        for _ in 0..<4 where !amount.isHittable { inspector.swipeUp(velocity: .slow) }
+        XCTAssertTrue(amount.isHittable)
+        let before = try XCTUnwrap(amount.value as? String)
+        XCTAssertEqual(before, "1")
+        // The inspector exposes a decimal amount. Drag the thumb from its
+        // full-strength position without relying on a percentage accessibility value.
+        let thumb = amount.coordinate(withNormalizedOffset: CGVector(dx: 1, dy: 0.5))
+            .withOffset(CGVector(dx: -16, dy: 0))
+        let target = amount.coordinate(withNormalizedOffset: CGVector(dx: 0.6, dy: 0.5))
+        thumb.press(forDuration: 0.1, thenDragTo: target, withVelocity: .slow, thenHoldForDuration: 0.2)
+        let changed = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == true AND value != %@", before),
+                                                object: amount)
+        XCTAssertEqual(XCTWaiter.wait(for: [changed], timeout: 3), .completed)
+        let adjusted = try XCTUnwrap(amount.value as? String)
+        XCTAssertNotEqual(adjusted, before)
+        let formatter = NumberFormatter()
+        formatter.numberStyle = .decimal
+        XCTAssertEqual(try XCTUnwrap(formatter.number(from: adjusted)).doubleValue, 0.6, accuracy: 0.1)
         let shot = XCTAttachment(screenshot: app.screenshot())
         shot.name = "Underwater sound mood"
         shot.lifetime = .keepAlways
         add(shot)
         app.buttons["Undo"].tap()
+        let restored = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == true AND value == %@", before),
+                                                 object: amount)
+        XCTAssertEqual(XCTWaiter.wait(for: [restored], timeout: 3), .completed)
         XCTAssertEqual(amount.value as? String, before)
     }
 }
