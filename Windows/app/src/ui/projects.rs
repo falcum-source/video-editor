@@ -466,7 +466,7 @@ impl ProjectsScreen {
         match &p.problem {
             Some(problem) => line(y1, format!("{}  {problem}", icons::ALERT), theme::DANGER, egui::FontId::proportional(theme::SMALL_SIZE)),
             None => {
-                let length = match (e.length, e.rate) { (Some(l), Some(r)) => r.timecode(l), _ => "—".into() };
+                let length = match (e.length, e.rate) { (Some(l), Some(r)) => crate::ui::widgets::time_text(r, l), _ => "—".into() };
                 let format = match (e.size, e.rate) { (Some((w, h)), Some(r)) => format!("{w}×{h} · {}", widgets::rate_text(r)), _ => "—".into() };
                 let mut job = egui::text::LayoutJob::default();
                 job.append(&length, 0.0, egui::text::TextFormat { font_id: theme::timecode(theme::SMALL_SIZE), color: theme::ACCENT, ..Default::default() });

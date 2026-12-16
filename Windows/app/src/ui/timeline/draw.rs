@@ -134,7 +134,7 @@ pub fn paint(painter: &Painter, ctx: &egui::Context, s: &Scene, thumbs: &mut Thu
     painter.vline(corner.max.x - 0.5, corner.y_range(), Stroke::new(1.0_f32, theme::LINE));
     // The playhead's time, large, in the corner above the track headers.
     painter.text(egui::pos2(corner.min.x + 10.0, corner.center().y), Align2::LEFT_CENTER,
-        project.settings.frame_rate.timecode(s.editor.playhead()), theme::timecode(12.5), theme::ACCENT);
+        crate::ui::widgets::time_text(project.settings.frame_rate, s.editor.playhead()), theme::timecode(12.5), theme::ACCENT);
 
     if let Some(t) = s.snap_line {
         // Where a drag snapped: an amber line with a soft glow, and a small arrow on the ruler pointing at it.

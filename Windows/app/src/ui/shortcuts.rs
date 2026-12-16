@@ -326,6 +326,7 @@ pub const PREMIERE: &[Binding] = &[
     k(Action::ToggleEffectsPanel, SHIFT, Key::Num7),
     k(Action::MaximizePanel, NONE, Key::Backtick),
     k(Action::CommandPalette, CTRL_SHIFT, Key::P),
+    k(Action::CommandPalette, CTRL, Key::Space),
     k(Action::WorkspaceEditing, ALT_SHIFT, Key::Num1),
     k(Action::WorkspaceColor, ALT_SHIFT, Key::Num2),
     k(Action::WorkspaceAudio, ALT_SHIFT, Key::Num3),

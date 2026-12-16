@@ -158,7 +158,7 @@ impl LibraryPanel {
                         }
                     }
                     let (text_x, right) = (tile.max.x + 8.0, rect.max.x - 6.0);
-                    let len = e.length.map_or("—".to_string(), |l| editor.project().settings.frame_rate.timecode(l));
+                    let len = e.length.map_or("—".to_string(), |l| crate::ui::widgets::time_text(editor.project().settings.frame_rate, l));
                     let l = p.text(egui::pos2(right, rect.center().y - 7.0), egui::Align2::RIGHT_CENTER, len, egui::FontId::monospace(10.5), theme::TEXT_DIM);
                     let mut job = egui::text::LayoutJob::simple_singleline(e.name.clone(), egui::FontId::proportional(theme::TEXT_SIZE), theme::TEXT);
                     job.wrap = egui::text::TextWrapping::truncate_at_width((l.min.x - text_x - 6.0).max(20.0));

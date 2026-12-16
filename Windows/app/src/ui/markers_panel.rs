@@ -82,7 +82,7 @@ impl MarkersPanel {
                                 }
                             }
                         });
-                        ui.label(RichText::new(rate.timecode(m.time)).monospace().size(theme::SMALL_SIZE).color(theme::TEXT_DIM));
+                        ui.label(RichText::new(crate::ui::widgets::time_text(rate, m.time)).monospace().size(theme::SMALL_SIZE).color(theme::TEXT_DIM));
                         let width = (ui.available_width() - theme::CONTROL - 14.0).max(40.0);
                         self.field(ui, editor, &m, Field::Name, "Name", width);
                         let gone = widgets::icon_button(ui, icons::TRASH, &format!("Delete marker {}", m.name), true);

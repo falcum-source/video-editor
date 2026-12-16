@@ -53,7 +53,7 @@ impl VoiceOver {
         let alpha = 0.65 + 0.35 * (t * 3.0).sin().abs() as f32;
         ui.painter().circle_filled(dot.center(), 5.0, theme::DANGER.gamma_multiply(alpha));
         r.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, "Recording"));
-        let clock = editor.project().settings.frame_rate.timecode(elapsed);
+        let clock = crate::ui::widgets::time_text(editor.project().settings.frame_rate, elapsed);
         ui.label(RichText::new(clock).monospace().size(theme::TEXT_SIZE).color(theme::DANGER))
             .on_hover_text("Time recorded");
         mic_meter(ui, self.level);
