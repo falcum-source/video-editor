@@ -126,4 +126,72 @@ final class WorkspaceSourceTests: XCTestCase {
         XCTAssertThrowsError(try play(0, [0]))
         XCTAssertThrowsError(try play(0, [17, 19]))
     }
+
+    func testLongRecordingAndNestedTargetsUseTheSameMarkedSourceFrames() throws {
+        for rate in FrameRate.standard {
+            let id = ObjectIdentifier(asset)
+            var project = Project(name: "Interview", settings: ProjectSettings(frameRate: rate))
+            let duration = Time(seconds: 3 * 3600)
+            let original = MediaItem(name: "Camera", kind: .video, fileName: "camera.mov", duration: duration,
+                                     width: 640, height: 360, frameRate: rate)
+            project.media = [original]
+            let sequence = try project.newSequence(name: "Pull selects")
+            var nested = try XCTUnwrap(project.focused(on: sequence))
+            let targets = SourceEditTargets(video: nested.videoTracks[0].id)
+            var draft = try XCTUnwrap(WorkspaceSourceRange(item: original.id, project: project,
+                                      path: [sequence], asset: id, targets: targets))
+            let first = rate.frameIndex(at: Time(seconds: 8_700))
+            draft.seek(first)
+            draft.markIn()
+            draft.seek(first + 1)
+            draft.markOut()
+            try SourceEditTargets.save(draft.span, mediaID: original.id, in: &project)
+            let saved = try XCTUnwrap(WorkspaceSourceRange(item: original.id, project: project,
+                                      path: [sequence], asset: id, targets: targets))
+            XCTAssertEqual(saved.first, first)
+            XCTAssertEqual(saved.last, first + 1)
+            XCTAssertTrue(saved.saved)
+            XCTAssertFalse(saved.matches(project, path: [], asset: id))
+            XCTAssertNotNil(saved.targets.warning(in: project, mediaID: original.id))
+            nested = try XCTUnwrap(project.focused(on: sequence))
+            XCTAssertNil(saved.targets.warning(in: nested, mediaID: original.id))
+            let plan = try WorkspaceSourcePlan(media: original, rate: rate, marks: saved.span,
+                                               cursor: first, stream: nil, trackIDs: [], censored: false)
+            XCTAssertEqual(plan.frame(elapsed: .zero), first)
+            XCTAssertEqual(plan.frame(elapsed: rate.frame), first + 1)
+            XCTAssertEqual(plan.frame(elapsed: plan.range.duration), first + 1)
+            let placed = try nested.sourceEdit(item: original.id, marks: saved.span, mode: .overwrite, at: .zero,
+                                               videoTrack: saved.targets.video, audioTrack: nil)
+            XCTAssertEqual(placed.first?.sourceStart, saved.span.start)
+            XCTAssertEqual(placed.first?.duration, saved.span.duration)
+            project.absorb(nested)
+            XCTAssertTrue(project.videoTracks[0].clips.isEmpty)
+            XCTAssertEqual(project.sourceRange(of: original.id), saved.span)
+        }
+    }
+
+    func testFirstVideoKeepsTheTrimAndPlayheadWhenTheProjectAdoptsItsRate() throws {
+        var p = Project(name: "New", settings: ProjectSettings(frameRate: .fps30))
+        let movie = MediaItem(name: "Camera", kind: .video, fileName: "camera.mov",
+                              duration: Time(seconds: 4), width: 640, height: 360, frameRate: .fps60)
+        p.media = [movie]
+        var draft = try open(p)
+        draft.seek(41)
+        draft.markIn()
+        draft.seek(70)
+        draft.markOut()
+        draft.seek(54)
+        XCTAssertTrue(p.matchFirstVideo(movie))
+        try p.sourceEdit(item: movie.id, marks: draft.span, mode: .insert, at: .zero,
+                         videoTrack: draft.targets.video, audioTrack: nil)
+        XCTAssertFalse(draft.matches(p, path: [], asset: ObjectIdentifier(asset)))
+        let updated = try XCTUnwrap(draft.afterMatchingFirstVideo(in: p))
+        XCTAssertTrue(updated.matches(p, path: [], asset: ObjectIdentifier(asset)))
+        XCTAssertEqual(updated.span, draft.span)
+        XCTAssertEqual(updated.cursor, 108)
+        XCTAssertEqual(updated.targets.video, draft.targets.video)
+        XCTAssertNil(p.sourceMarks(of: movie.id))
+        p.media[0].fileName = "replacement.mov"
+        XCTAssertNil(draft.afterMatchingFirstVideo(in: p))
+    }
 }

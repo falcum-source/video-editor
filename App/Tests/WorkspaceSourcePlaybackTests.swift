@@ -24,7 +24,8 @@ final class WorkspaceSourcePlaybackTests: XCTestCase {
                                                stream: video ? nil : 0, trackIDs: entry.streams.map { Int($0.trackID) },
                                                censored: false)
             let cut = try await WorkspaceSourcePlayback.composition(plan, from: entry, video: video)
-            let tracks = try await cut.load(.tracks)
+            XCTAssertFalse(cut.silentRange)
+            let tracks = try await cut.asset.load(.tracks)
             XCTAssertEqual(tracks.count, 1)
             let track = try XCTUnwrap(tracks.first as? AVCompositionTrack)
             XCTAssertEqual(track.mediaType, video ? .video : .audio)
@@ -36,7 +37,14 @@ final class WorkspaceSourcePlaybackTests: XCTestCase {
                 XCTAssertGreaterThanOrEqual(segment.timeMapping.source.start, plan.range.start.cm)
                 XCTAssertLessThanOrEqual(segment.timeMapping.source.end, plan.range.end.cm)
             }
+            let verification = WorkspaceSourceVerification()
+            let asset = ObjectIdentifier(entry.asset)
+            await verification.verify(media: media.id, asset: asset, library: library)
+            XCTAssertEqual(verification.state, .ready(asset))
+            verification.clear()
             try Data(contentsOf: file).write(to: library.url(media), options: .atomic)
+            await verification.verify(media: media.id, asset: asset, library: library)
+            XCTAssertEqual(verification.state, .changed)
             do {
                 _ = try await WorkspaceSourcePlayback.composition(plan, from: entry, video: video)
                 XCTFail("Accepted replaced recording")
@@ -81,5 +89,43 @@ final class WorkspaceSourcePlaybackTests: XCTestCase {
         begin()
         model.close()
         XCTAssertEqual(playback.state, .idle)
+    }
+
+    @MainActor
+    func testOneFrameAfterMicEndsStillHasPictureWithoutAnotherTrack() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let video = root.appendingPathComponent("Video.mov")
+        let mic = root.appendingPathComponent("Mic.m4a")
+        try await SampleMedia.makeVideo(at: video, width: 128, height: 96, seconds: 2, color: SampleMedia.demoRed)
+        try SampleMedia.makeTone(at: mic, seconds: 1)
+        let movie = AVMutableComposition()
+        for (url, type) in [(video, AVMediaType.video), (mic, .audio)] {
+            let asset = AVURLAsset(url: url)
+            let inputs = try await asset.loadTracks(withMediaType: type)
+            let input = try XCTUnwrap(inputs.first)
+            let range = try await input.load(.timeRange)
+            let track = try XCTUnwrap(movie.addMutableTrack(withMediaType: type,
+                                                              preferredTrackID: kCMPersistentTrackID_Invalid))
+            try track.insertTimeRange(range, of: input, at: .zero)
+        }
+        let file = root.appendingPathComponent("Short mic.mov")
+        let writer = try XCTUnwrap(AVAssetExportSession(asset: movie, presetName: AVAssetExportPresetPassthrough))
+        writer.outputURL = file
+        writer.outputFileType = .mov
+        await writer.export()
+        XCTAssertEqual(writer.status, .completed)
+        let library = MediaLibrary(folder: root.appendingPathComponent("Media"))
+        let media = try await library.importFile(at: file)
+        let entry = try XCTUnwrap(library.entry(media.id))
+        let rate = FrameRate.fps30
+        let marks = TimeRange(start: rate.time(ofFrame: 45), duration: rate.frame)
+        let plan = try WorkspaceSourcePlan(media: media, rate: rate, marks: marks, cursor: 45, stream: 0,
+                                           trackIDs: entry.streams.map { Int($0.trackID) }, censored: false)
+        let cut = try await WorkspaceSourcePlayback.composition(plan, from: entry, video: true)
+        XCTAssertTrue(cut.silentRange)
+        let tracks = try await cut.asset.load(.tracks)
+        XCTAssertEqual(tracks.map(\.mediaType), [.video])
     }
 }

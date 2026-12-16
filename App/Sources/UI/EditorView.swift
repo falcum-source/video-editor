@@ -186,6 +186,9 @@ struct EditorView: View {
                         .padding(6)
                 }
             }
+            .onChange(of: arranged && arrangement.isVisible(.source)) { _, visible in
+                if !visible { sourceSession.playback.stop() }
+            }
             .onChange(of: docked) { _, available in if !available { showWorkspaces = false } }
             .padding(.top, 44)
             .overlay(alignment: .top) {

@@ -60,6 +60,25 @@ struct WorkspaceSourceRange {
         return project.sourceMarks(of: media) == marks
     }
 
+    /// A successful first video edit may adopt the recording's frame rate.
+    /// Preserve the current source times only across that synchronous change.
+    func afterMatchingFirstVideo(in project: Project) -> Self? {
+        guard path.isEmpty, rate != project.settings.frameRate,
+              let source = project.mediaItem(media), source.kind == .video,
+              source.fileName == file, source.duration == duration, source.audioStreams == audio,
+              var next = Self(item: item, project: project, path: path, asset: asset, targets: targets),
+              next.media == media else { return nil }
+        func index(_ time: EditorCore.Time) -> Int64 {
+            next.rate.frameIndex(at: next.rate.snap(time))
+        }
+        next.seek(index(span.start))
+        next.markIn()
+        next.seek(max(next.first, index(span.end) - 1))
+        next.markOut()
+        next.seek(index(rate.time(ofFrame: cursor)))
+        return next
+    }
+
     mutating func seek(_ index: Int64) { cursor = max(frames.lowerBound, min(frames.upperBound, index)) }
     mutating func markIn() { first = cursor; last = max(last, first) }
     // The picture at Out is included. Only the engine receives the exclusive boundary.

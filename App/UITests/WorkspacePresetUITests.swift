@@ -53,6 +53,10 @@ final class WorkspacePresetUITests: XCTestCase {
             XCTAssertEqual(sequence.frame, timeline)
             XCTAssertTrue(app.buttons["Back to projects"].isHittable)
             if tab == "Source" {
+                let controls = app.buttons["Effect Controls"]
+                XCTAssertTrue(controls.waitForHittable())
+                XCTAssertLessThanOrEqual(controls.frame.maxX, button.frame.minX + 1)
+                XCTAssertEqual(controls.frame.midY, button.frame.midY, accuracy: 1)
                 let choose = app.buttons["Choose source"]
                 XCTAssertTrue(choose.waitForHittable())
                 choose.tap()
@@ -62,7 +66,9 @@ final class WorkspacePresetUITests: XCTestCase {
                 let next = app.buttons["Next source frame"]
                 XCTAssertTrue(next.waitForHittable())
                 next.tap()
-                app.buttons["Mark source In"].tap()
+                let mark = app.buttons["Mark source In"]
+                mark.tap()
+                XCTAssertEqual(mark.value as? String, "00:00:00:01")
                 XCTAssertTrue(app.buttons["Previous source frame"].isEnabled)
                 XCTAssertEqual(program.frame, before)
                 XCTAssertEqual(sequence.frame, timeline)

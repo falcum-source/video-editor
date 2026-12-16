@@ -13,6 +13,43 @@ extension EditorModel {
     }
 }
 
+/// An imported URL and its cached asset can survive a replacement in Files.
+/// Keep one descriptor while the source is visible, including while paused.
+/// A failed verification cannot be bypassed by switching away and back.
+@MainActor final class WorkspaceSourceVerification: ObservableObject {
+    enum State: Equatable { case checking, ready(ObjectIdentifier), changed }
+    @Published private(set) var state = State.checking
+    private var watcher: MediaFileIdentity.Watch?
+    private var token = UUID()
+
+    func clear() {
+        token = UUID()
+        watcher = nil
+        state = .checking
+    }
+
+    func verify(media: UUID, asset: ObjectIdentifier, library: MediaLibrary) async {
+        clear()
+        guard let loaded = library.entry(media), ObjectIdentifier(loaded.asset) == asset,
+              let identity = loaded.fileIdentity else { state = .changed; return }
+        let request = token
+        let watch = await identity.watch(loaded.asset.url) { [weak self] in
+            guard let self, self.token == request else { return }
+            self.clear()
+            self.state = .changed
+        }
+        guard !Task.isCancelled, token == request else { return }
+        guard let watch, await MediaFileIdentity.read(loaded.asset.url) == identity,
+              library.entry(media)?.asset === loaded.asset else {
+            if token == request { state = .changed }
+            return
+        }
+        guard !Task.isCancelled, token == request else { return }
+        watcher = watch
+        state = .ready(asset)
+    }
+}
+
 final class WorkspaceSourceClock: ObservableObject {
     @Published var frame: Int64 = 0
 }
@@ -23,6 +60,7 @@ final class WorkspaceSourcePlayback: ObservableObject {
     typealias Failure = WorkspaceSourcePlan.Failure
     enum State: Equatable { case idle, preparing, playing, failed(String) }
     @Published private(set) var state = State.idle
+    private(set) var silentRange = false
     var active: Bool { state == .preparing || state == .playing }
     @MainActor var preview: PreviewSurface? { player.map { PreviewSurface(player: $0) } }
     let clock = WorkspaceSourceClock()
@@ -64,6 +102,7 @@ final class WorkspaceSourcePlayback: ObservableObject {
         plan = nil
         player?.replaceCurrentItem(with: nil)
         player = nil
+        silentRange = false
         if state != result { state = result }
     }
 
@@ -104,7 +143,8 @@ final class WorkspaceSourcePlayback: ObservableObject {
                           model.rootProject.mediaItem(media) == source, model.sourceRecording(media) === entry.asset
                     else { throw Failure.changed }
                     self.fileWatch = watch
-                    self.play(cut, request: request, token: token)
+                    self.silentRange = cut.silentRange
+                    self.play(cut.asset, request: request, token: token)
                 } catch {
                     guard let self, self.generation == token else { return }
                     self.finish(.failed((error as? Failure ?? .unavailable).localizedDescription))
@@ -173,14 +213,20 @@ final class WorkspaceSourcePlayback: ObservableObject {
         transport.play()
     }
 
+    struct Cut {
+        let asset: AVComposition
+        let silentRange: Bool
+    }
+
     /// Never attach the raw recording. The player can only select the
     /// requested track, with no material before In or beyond Out.
     static func composition(_ plan: WorkspaceSourcePlan, from entry: MediaLibrary.Loaded,
-                            video: Bool) async throws -> AVComposition {
+                            video: Bool) async throws -> Cut {
         guard let identity = entry.fileIdentity, await MediaFileIdentity.read(entry.asset.url) == identity
         else { throw Failure.changed }
         let cut = AVMutableComposition()
         var tracks: [AVAssetTrack] = []
+        var silentRange = false
         if video {
             guard let picture = entry.video, picture.asset === entry.asset else { throw Failure.changed }
             tracks.append(picture)
@@ -203,7 +249,12 @@ final class WorkspaceSourcePlayback: ObservableObject {
                 start = start.convertScale(scale, method: .roundTowardPositiveInfinity)
                 end = end.convertScale(scale, method: .roundTowardNegativeInfinity)
             }
-            guard end > start else { throw sound ? Failure.audio : Failure.unavailable }
+            // A late microphone (or one that stopped early) must not
+            // suppress a valid picture or substitute an unselected track.
+            guard end > start else {
+                if sound && video { silentRange = true; continue }
+                throw sound ? Failure.audio : Failure.unavailable
+            }
             guard let track = cut.addMutableTrack(withMediaType: source.mediaType,
                                                   preferredTrackID: kCMPersistentTrackID_Invalid)
             else { throw Failure.unavailable }
@@ -213,6 +264,11 @@ final class WorkspaceSourcePlayback: ObservableObject {
                                : CMTimeSubtract(start, base)
             try track.insertTimeRange(CMTimeRange(start: start, end: end), of: source, at: offset)
             let pieces = track.segments.filter { !$0.isEmpty }
+            if sound && video && pieces.isEmpty {
+                cut.removeTrack(track)
+                silentRange = true
+                continue
+            }
             guard !pieces.isEmpty, pieces.allSatisfy({ $0.sourceTrackID == source.trackID }) else { throw Failure.changed }
             if sound && !pieces.allSatisfy({ $0.timeMapping.source.start >= start && $0.timeMapping.source.end <= end }) {
                 throw Failure.changed
@@ -220,6 +276,6 @@ final class WorkspaceSourcePlayback: ObservableObject {
         }
         guard cut.duration.isNumeric, cut.duration > .zero else { throw Failure.unavailable }
         guard await MediaFileIdentity.read(entry.asset.url) == identity else { throw Failure.changed }
-        return cut
+        return Cut(asset: cut, silentRange: silentRange)
     }
 }
