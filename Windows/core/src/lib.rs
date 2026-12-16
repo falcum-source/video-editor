@@ -24,6 +24,8 @@ pub mod hdr;
 pub mod history;
 pub mod import;
 pub mod key_shortcuts;
+pub mod keyframe_graph;
+pub mod keyframe_graph_edits;
 pub mod keyframes;
 pub mod layouts;
 pub mod marks;

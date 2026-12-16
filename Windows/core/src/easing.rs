@@ -187,10 +187,10 @@ impl UnitBezier {
 
     fn x(&self, t: f64) -> f64 { ((self.ax * t + self.bx) * t + self.cx) * t }
     fn y(&self, t: f64) -> f64 { ((self.ay * t + self.by) * t + self.cy) * t }
-    fn dx(&self, t: f64) -> f64 { (3.0 * self.ax * t + 2.0 * self.bx) * t + self.cx }
+    pub(crate) fn dx(&self, t: f64) -> f64 { (3.0 * self.ax * t + 2.0 * self.bx) * t + self.cx }
 
     /// The curve's parameter where its x is `x` (0…1): a few Newton steps, then halving where they don't settle.
-    fn t_at_x(&self, x: f64) -> f64 {
+    pub(crate) fn t_at_x(&self, x: f64) -> f64 {
         let epsilon = 1e-12;
         let mut t = x;
         for _ in 0..8 {
