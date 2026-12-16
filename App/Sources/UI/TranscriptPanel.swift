@@ -17,6 +17,7 @@ struct TranscriptPanel: View {
     @State private var changedCensoredAudio = false
     @State private var confirmReplacement: TranscriptRequest?
     @State private var quietReplacement: TranscriptReplacement?
+    @State private var accepting: Task<Void, Never>?
     @State private var starting = false
     @State private var error: String?
     @State private var document: TranscriptDocument?
@@ -149,8 +150,11 @@ struct TranscriptPanel: View {
         ), presenting: quietReplacement) { replacement in
             Button("Keep saved transcript", role: .cancel) { replacement.discard() }
             Button("Replace anyway", role: .destructive) {
-                model.acceptTranscriptReplacement(replacement)
-                showError()
+                accepting?.cancel()
+                accepting = Task { @MainActor in
+                    await model.acceptTranscriptReplacement(replacement)
+                    if !Task.isCancelled { showError() }
+                }
             }
         } message: { replacement in
             let at = model.project.settings.frameRate.timecode(replacement.missed)
@@ -183,7 +187,12 @@ struct TranscriptPanel: View {
         .interactiveDismissDisabled(starting || progress.isRunning)
         .tint(sky)
         .task(id: input) { await reload() }
-        .onChange(of: source) { _, _ in error = nil }
+        .onChange(of: source) { _, _ in
+            accepting?.cancel()
+            quietReplacement?.discard()
+            quietReplacement = nil
+            error = nil
+        }
         .onChange(of: store.all) { old, new in
             let changed = Set(new.keys.filter { id in
                 guard let before = old[id]?.words, let after = new[id]?.words else { return false }
@@ -213,6 +222,7 @@ struct TranscriptPanel: View {
         .onDisappear {
             model.speakerAudition.stop()
             namingTask?.cancel()
+            accepting?.cancel()
             quietReplacement?.discard()
             quietReplacement = nil
             model.player.pause()

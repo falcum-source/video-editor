@@ -10,9 +10,11 @@ struct TranscriptRequest {
     private let project: Project
     private let originals: [UUID: Transcript]
     private let routes: [UUID: [Int]]
+    // In-memory only. A replacement in Files can keep the path and track IDs.
+    let revisions: [UUID: MediaFileIdentity]
 
     init(source: UUID?, locale: Locale, localOnly: Bool, project: Project, files: [UUID: Transcript],
-         streams: (UUID) -> [Int]?) {
+         revision: (UUID) -> MediaFileIdentity? = { _ in nil }, streams: (UUID) -> [Int]?) {
         self.source = source
         self.locale = locale
         self.localOnly = localOnly
@@ -20,6 +22,7 @@ struct TranscriptRequest {
         originals = files
         let requested = source.map { [$0] } ?? project.untranscribedMedia(files)
         ids = requested
+        revisions = Dictionary(uniqueKeysWithValues: requested.compactMap { id in revision(id).map { (id, $0) } })
         routes = Dictionary(uniqueKeysWithValues: requested.map { ($0, streams($0) ?? []) })
     }
 
@@ -82,15 +85,17 @@ final class TranscriptReplacement {
     let result: Transcript
     let streams: [Int]
     let missed: Time
+    let revision: MediaFileIdentity?
     private let run: Int
     private var pending = true
 
-    init(request: TranscriptRequest, result: Transcript, streams: [Int], missed: Time, run: Int) {
+    init(request: TranscriptRequest, result: Transcript, streams: [Int], missed: Time, run: Int, revision: MediaFileIdentity? = nil) {
         self.request = request
         self.result = result
         self.streams = streams
         self.missed = missed
         self.run = run
+        self.revision = revision ?? request.revisions[result.mediaID]
     }
 
     func discard() { pending = false }
