@@ -58,6 +58,59 @@ final class CensorTransitionTests: XCTestCase {
         return Array(UnsafeBufferPointer(start: samples, count: frames))
     }
 
+    func testMutedMicFollowsInsertedSpeedRampAfterReversingAndReopening() throws {
+        for rate in [FrameRate.fps24, .ntsc30, .fps60] {
+            var p = Project(name: "Ramped recording")
+            p.settings.frameRate = rate
+            var mic = MediaItem(name: "Audio", kind: .audio, fileName: "mic.mov", duration: seconds(4), hasAudio: true)
+            mic.audioStreams = [MediaAudioStream(index: 0, name: "Game"), MediaAudioStream(index: 1, name: "Mic")]
+            p.media = [mic]
+            let id = try p.insert(media: mic.id, inTrack: p.audioTracks[0].id, at: .zero, streams: .merged).id
+            let word = TranscriptWord(text: "secret", start: seconds(1.02), duration: seconds(0.4))
+            let files = [mic.id: Transcript(mediaID: mic.id, locale: "en", words: [word])]
+            let cleanup = CaptionCleanup(profanity: .mask, extraProfanity: ["secret"])
+            let routes = [mic.id: [1]]
+            let hit = try XCTUnwrap(p.censorHits(files, cleanup: cleanup, sourceStreams: routes).first)
+            try p.autoCensor(files, choices: [hit.id: .mute], cleanup: cleanup, pitch: 880, level: 0.5,
+                             sourceStreams: routes)
+            try p.setSpeedRamp(id, [SpeedKey(time: .zero, speed: 1), SpeedKey(time: seconds(1), speed: 0.1),
+                                    SpeedKey(time: seconds(1.15), speed: 4), SpeedKey(time: seconds(2), speed: 1)])
+            for reversed in [false, true] {
+                try p.setReversed(id, reversed)
+                let reopened = try ProjectFile.decode(ProjectFile.encode(p))
+                let clip = try XCTUnwrap(reopened.clip(id))
+                let step = Time(flicks: rate.frame.flicks * TimeRemapRenderer.stepFrames)
+                let ramp = try XCTUnwrap(AudioRampMap(clip, before: .zero, after: .zero, mediaLength: mic.duration,
+                                                      hold: PictureHold(), step: step))
+                // Independent of the lane lookup, project the endpoints by
+                // linear interpolation in the actual composition stretches.
+                func played(_ source: Time) throws -> Time {
+                    let position = reversed ? mic.duration - source : source
+                    let piece = try XCTUnwrap(ramp.pieces.first { $0.source.contains(position) })
+                    let factor = piece.timeline.duration.seconds / piece.source.duration.seconds
+                    return piece.timeline.start + (position - piece.source.start).scaled(by: factor)
+                }
+                let start = try played(reversed ? word.end : word.start)
+                let end = try played(reversed ? word.start : word.end)
+                if rate == .fps24, !reversed {
+                    XCTAssertGreaterThan(clip.timelineTime(atSource: word.start) - start, seconds(0.020))
+                }
+                for stream in [0, 1] {
+                    var lane = AudioLaneProgram()
+                    lane.add(clip, boost: 1, stream: stream, into: nil, outOf: nil, ramp: ramp)
+                    // Inspect the two ends just inside the normal 3 ms edge fades.
+                    for probe in [start + seconds(0.004), end - seconds(0.006)] {
+                        let samples = render(lane, from: probe, frames: 72)
+                        XCTAssertTrue(samples.allSatisfy { $0 == (stream == 1 ? 0 : 1) }, "\(rate), reverse \(reversed)")
+                    }
+                    for probe in [start - seconds(0.004), end + seconds(0.004)] {
+                        XCTAssertTrue(render(lane, from: probe, frames: 72).allSatisfy { $0 == 1 })
+                    }
+                }
+            }
+        }
+    }
+
     func testCensorAfterSplitCannotLeakThroughOtherLaneOfCrossfade() throws {
         var p = Project(name: "Cut before censoring")
         var mic = MediaItem(name: "Mic", kind: .audio, fileName: "mic.wav", duration: seconds(4), hasAudio: true)

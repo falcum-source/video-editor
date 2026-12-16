@@ -88,6 +88,10 @@ final class ExportQueueRecoveryTests: XCTestCase {
         XCTAssertTrue(runner.queue.items.isEmpty)
         XCTAssertTrue(f.launched.isEmpty)
         let current = try XCTUnwrap(MediaFileIdentity.readOnWorker(f.take))
+        XCTAssertThrowsError(try runner.add(project: f.project, settings: .init(), title: "Unreviewed") { _ in current })
+        let reviews = f.store.recordingReviews(f.project.id)
+        try reviews.prepare(.init(item, .audio), revision: current, in: f.store.mediaFolder(f.project.id),
+                            expected: reviews.read()).publish()
         var checked: [UUID] = []
         _ = try runner.add(project: f.project, settings: .init(), title: "Reviewed") { source in
             checked.append(source.id)
@@ -474,6 +478,28 @@ final class ExportQueueRecoveryTests: XCTestCase {
         XCTAssertEqual(f.launched.count, 2)
         XCTAssertEqual(runner.queue.item(item.id)?.status, .failed("Offline recording"))
         XCTAssertEqual(runner.queue.item(item.id)?.attempts, 1)
+    }
+
+    func testCancelDuringColdReviewLoadNeverReservesTheRenderer() async throws {
+        let f = try Fixture()
+        defer { f.cleanUp() }
+        let runner = f.runner(succeeding: true)
+        runner.pause()
+        let first = try runner.add(project: f.project, settings: .init(), title: "Cancel")
+        let next = try runner.add(project: f.project, settings: .init(), title: "Keep")
+        let file = f.store.recordingReviews(f.project.id).file
+        try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+        // Even a large damaged record must not affect unrelated unprotected clips.
+        try Data(repeating: 0x20, count: 256 << 10).write(to: file)
+        runner.resume()
+        runner.cancel(first.id)
+        XCTAssertTrue(f.launched.isEmpty)
+        let limit = Date().addingTimeInterval(5)
+        while runner.queue.hasPending && Date() < limit { try await Task.sleep(nanoseconds: 10_000_000) }
+        try await f.settle(runner)
+        XCTAssertEqual(runner.queue.item(first.id)?.status, .cancelled)
+        XCTAssertNotNil(runner.fileURL(for: try XCTUnwrap(runner.queue.item(next.id))))
+        XCTAssertEqual(f.launched.count, 1)
     }
 
     func testStorageErrorsAreDistinctFromRendererInterruptions() async {

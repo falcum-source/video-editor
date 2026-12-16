@@ -259,8 +259,13 @@ final class WorkspaceSourcePlayback: ObservableObject {
             guard let track = cut.addMutableTrack(withMediaType: source.mediaType,
                                                   preferredTrackID: kCMPersistentTrackID_Invalid)
             else { throw Failure.unavailable }
-            if sound { track.naturalTimeScale = scale }
-            else { track.preferredTransform = entry.preferredTransform }
+            // Keep the capture clock even for an irregular video cadence.
+            if sound {
+                track.naturalTimeScale = scale
+            } else {
+                track.naturalTimeScale = PictureClock.combining(scale, with: plan.rate.frameCM.timescale)
+                track.preferredTransform = entry.preferredTransform
+            }
             let offset = sound ? CMTimeSubtract(start, base).convertScale(scale, method: .roundTowardZero)
                                : CMTimeSubtract(start, base)
             try track.insertTimeRange(CMTimeRange(start: start, end: end), of: source, at: offset)

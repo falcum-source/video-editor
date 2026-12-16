@@ -10,7 +10,7 @@ final class EditorLayoutTests: XCTestCase {
         device.orientation = .landscapeLeft
         defer { device.orientation = original }
         let app = XCUIApplication()
-        app.launchArguments = ["-demo", "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityM"]
+        app.launchArguments = ["-demo", "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXL"]
         app.launch()
         let play = app.buttons["editor.play"]
         XCTAssertTrue(play.waitForHittable(timeout: 30))
@@ -34,6 +34,19 @@ final class EditorLayoutTests: XCTestCase {
             XCTAssertTrue(app.buttons["Back to projects"].isHittable)
         }
         tabs[0].tap()
+        if !desktop {
+            let gallery = app.buttons["Show media browser"]
+            let program = app.buttons["Show preview"]
+            XCTAssertTrue(gallery.waitForHittable())
+            gallery.tap()
+            XCTAssertTrue(program.waitForHittable())
+            assertMinimumTouchTarget(program)
+            XCTAssertTrue(app.buttons["Back to projects"].isHittable)
+            program.tap()
+            XCTAssertTrue(gallery.waitForHittable())
+            XCTAssertEqual(tabs.map { $0.frame }, before)
+            XCTAssertEqual(play.frame, monitor)
+        }
     }
 
     @MainActor

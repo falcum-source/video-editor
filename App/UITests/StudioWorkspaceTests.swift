@@ -174,6 +174,17 @@ final class StudioWorkspaceTests: XCTestCase {
         XCTAssertTrue(clip.waitForHittable())
         if !clip.isSelected { clip.tap() }
         let panel = app.scrollViews["editor.clipInspector"].firstMatch
+        let dragTile = app.buttons["effect.add.motionBlur"]
+        XCTAssertTrue(dragTile.waitForHittable())
+        XCTAssertTrue(panel.waitForHittable())
+        let start = dragTile.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+        let destination = panel.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.25))
+        start.press(forDuration: 0.8, thenDragTo: destination, withVelocity: .slow, thenHoldForDuration: 0.25)
+        XCTAssertTrue(panel.buttons["effect.remove.motionBlur"].waitForHittable())
+        XCTAssertTrue(undo.waitForHittable())
+        undo.tap()
+        XCTAssertFalse(undo.isEnabled, "A drop adds one effect in one undo step.")
+        XCTAssertFalse(panel.buttons["effect.remove.motionBlur"].exists)
         for id in ["motionBlur", "crop"] {
             let tile = app.buttons["effect.add." + id]
             XCTAssertTrue(tile.waitForHittable())

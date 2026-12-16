@@ -275,6 +275,8 @@ final class EngineTests: XCTestCase {
             let sample = TimeRange(start: t(i), duration: rate.frame)
             XCTAssertTrue(observations.record(frame: sample, mouths: [box]))
         }
+        try store.recordingReviews(project.id).rememberNew(
+            [.init(picture, .picture): try XCTUnwrap(library.entry(picture.id)?.fileIdentity)], in: library.folder)
         try target.apply(XCTUnwrap(observations.path), to: &project)
         XCTAssertTrue(project.problems().isEmpty)
         let model = EditorModel(project: project, store: store, exportOnly: true)

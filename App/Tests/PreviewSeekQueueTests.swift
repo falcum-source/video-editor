@@ -70,4 +70,22 @@ final class PreviewSeekQueueTests: XCTestCase {
         XCTAssertFalse(queue.begin(frame))
         XCTAssertNil(queue.complete())
     }
+
+    func testQualityChangesDuringRewindKeepOnlyNewestExactPicture() throws {
+        var queue = PreviewSeekQueue()
+        XCTAssertFalse(queue.redrawIfBusy(at: .zero))
+        XCTAssertFalse(queue.inFlight)
+        XCTAssertTrue(queue.begin(.zero))
+        for _ in 0..<60 { XCTAssertTrue(queue.redrawIfBusy(at: .zero)) }
+        XCTAssertNil(queue.exactTarget)
+        XCTAssertEqual(queue.playbackRetarget, .zero)
+        let last = Time(seconds: 56.67) - FrameRate.ntsc60.frame
+        XCTAssertFalse(queue.begin(last, scrubbing: true))
+        XCTAssertTrue(queue.redrawIfBusy(at: last))
+        let next = try XCTUnwrap(queue.complete())
+        XCTAssertFalse(next.scrubbing)
+        XCTAssertEqual(next.target, last)
+        XCTAssertTrue(queue.begin(last))
+        XCTAssertNil(queue.complete())
+    }
 }

@@ -249,7 +249,6 @@ final class PlayerEngine: ObservableObject {
             return true
         }
         fullComposition = built.videoComposition
-        seeks.invalidatePicture()
         item.videoComposition = previewComposition(built.videoComposition, keeping: keptSize)
         scopeDrawingChanged?()
         drawingSize = item.videoComposition?.renderSize
@@ -260,8 +259,17 @@ final class PlayerEngine: ObservableObject {
             meter.stop()
             frame = oneFrame
         }
-        if !isPlaying { seek(to: time) }
+        refreshPicture()
         return true
+    }
+
+    private func refreshPicture() {
+        // An uninterrupted player already draws the new composition on
+        // its next tick. A seek (including a rewind before play) may still
+        // complete with an old picture. Redraw the latest logical target
+        // once on the new frame grid before resuming.
+        let last = Self.lastFrameStart(duration: duration, frame: frame)
+        if !seeks.redrawIfBusy(at: min(time, last)), !isPlaying { seek(to: time) }
     }
 
     /// Only after matching the AV track mappings, URLs, source revisions,
@@ -595,12 +603,11 @@ final class PlayerEngine: ObservableObject {
             return
         }
         previewSizeWaits = false
-        seeks.invalidatePicture()
         item.videoComposition = previewComposition(full)
         scopeDrawingChanged?()
         drawingSize = item.videoComposition?.renderSize
         meter.invalidate()
-        if !isPlaying { seek(to: time) }
+        refreshPicture()
     }
 
     /// How far the view's size may move from the drawn one before the drawing follows (a share of each side).

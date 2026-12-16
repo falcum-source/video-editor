@@ -60,6 +60,17 @@ struct SpeakerExample: Equatable, Sendable {
                              run: run, sourceRange: TimeRange(start: start, end: end)))
     }
 
+    /// Retain one explicitly chosen, different voice while switching references.
+    /// Compare source indices so that a repeat of the target never counts twice.
+    func canPair(with other: Self, selection: ClosedRange<Int>?, in document: TranscriptDocument) -> Bool {
+        guard let selection, documentID == other.documentID, voice.mediaID == other.voice.mediaID,
+              voice != other.voice, canCompare(selection, in: document),
+              sourceRange.end <= other.sourceRange.start || other.sourceRange.end <= sourceRange.start
+        else { return false }
+        let excluded = Set(document.words[run].map(\.index))
+        return !document.words[selection].contains { excluded.contains($0.index) }
+    }
+
     func canCompare(_ selection: ClosedRange<Int>?, in document: TranscriptDocument) -> Bool {
         guard document.id == documentID else { return false }
         guard let selection else { return true }

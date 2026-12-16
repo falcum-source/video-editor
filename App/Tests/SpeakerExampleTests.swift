@@ -10,6 +10,31 @@ final class SpeakerExampleTests: XCTestCase {
         return Transcript(mediaID: UUID(), locale: "en", words: words)
     }
 
+    func testPairOfReferenceVoicesExcludesTheReplyItsRepeatsAndOtherRecordings() throws {
+        let a = file([0, 1, 0, 1]), b = file([1])
+        let files = [a.mediaID: a, b.mediaID: b]
+        let clips = [a, a, b].enumerated().map { index, file in
+            Clip(mediaID: file.mediaID, start: Time(seconds: 4 * Double(index)), duration: Time(seconds: 4))
+        }
+        let track = UUID()
+        let words = clips.flatMap { $0.timelineWords(files[$0.mediaID]!, trackID: track) }
+        let doc = TranscriptDocument(timeline: words, source: nil, files: files, rate: .ntsc30)
+        func pin(_ index: Int) throws -> SpeakerExample {
+            try XCTUnwrap(SpeakerExample(index...index, in: doc, files: files, inferred: [:]))
+        }
+        let first = try pin(0), second = try pin(3)
+        XCTAssertTrue(first.canPair(with: second, selection: 1...1, in: doc))
+        XCTAssertTrue(second.canPair(with: first, selection: 5...5, in: doc))
+        XCTAssertFalse(second.canPair(with: first, selection: 7...7, in: doc))
+        XCTAssertFalse(first.canPair(with: first, selection: 1...1, in: doc))
+        XCTAssertFalse(first.canPair(with: try pin(2), selection: 1...1, in: doc))
+        XCTAssertFalse(first.canPair(with: try pin(8), selection: 1...1, in: doc))
+        XCTAssertFalse(first.canPair(with: second, selection: 8...8, in: doc))
+        let changed = TranscriptDocument(timeline: words, source: nil, files: files, rate: .ntsc30)
+        XCTAssertFalse(first.canPair(with: second, selection: 1...1, in: changed))
+        XCTAssertEqual(doc.words[1].speaker, 1)
+    }
+
     func testExampleRequiresOneShortLabelledPassage() throws {
         var voice = file([0, 0, nil, 1, 1, 63, 64])
         voice.words[3].duration = Time(seconds: 1.1)

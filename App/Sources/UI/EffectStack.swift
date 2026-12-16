@@ -2,84 +2,71 @@ import EditorCore
 import SwiftUI
 
 struct EffectBrowser: View {
-    // EditorEffects observes the model. Only the selected ID and the latest
-    // effect change the catalog, so don't subscribe the grid a second time.
     let model: EditorModel
-    let clipID: UUID?
-    let latest: EffectKind?
+    @Binding var state: EffectBrowserState
+    let width: CGFloat
+    let target: EffectTarget?
     let revealControls: () -> Void
 
-    init(model: EditorModel, clip: Clip?, revealControls: @escaping () -> Void) {
+    init(model: EditorModel, state: Binding<EffectBrowserState>, width: CGFloat, clip: Clip?, revealControls: @escaping () -> Void) {
         self.model = model
-        self.clipID = clip?.id
-        self.latest = clip?.effects.last?.kind
+        _state = state
+        self.width = width
+        target = clip.map { EffectTarget(projectID: model.project.id, path: model.timelinePath, clip: $0) }
         self.revealControls = revealControls
     }
 
-    @State private var page = EffectPreviewCategory.video
-    @State private var preview: EffectKind?
+    private struct Sample {
+        let kind: EffectKind
+        let target: EffectTarget?
+    }
+
+    @State private var preview: Sample?
+    @Environment(\.effectDragSession) private var session
     @Environment(\.dynamicTypeSize) private var typeSize
     @ScaledMetric(relativeTo: .caption2) private var captionWidth = EffectPreviewGrid.minimum
-    @State private var grid = EffectPreviewGrid(width: 121, scaledMinimum: EffectPreviewGrid.minimum, accessibility: false)
 
     var body: some View {
-        Menu {
-            Picker("Effect category", selection: $page) {
-                ForEach(EffectPreviewCategory.allCases, id: \.self) { item in
-                    Text(item.rawValue).tag(item)
-                }
-            }
-            .pickerStyle(.inline)
-        } label: {
-            HStack(spacing: 4) {
-                Text(page.rawValue.uppercased()).font(.caption2.weight(.semibold))
-                    .fixedSize(horizontal: false, vertical: true)
-                Image(systemName: "chevron.down").font(.caption2)
-            }
-            .foregroundStyle(Studio.muted)
-            .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
-            .contentShape(Rectangle())
+        EffectBrowserToolbar(state: $state, selected: target != nil, width: width)
+        let kinds = state.category.matching(state.search)
+        if kinds.isEmpty {
+            Text("No matching effects").foregroundStyle(Studio.muted)
+        } else {
+            previews(kinds)
+                .onChange(of: target?.clip.id) { _, _ in preview = nil }
         }
-        .buttonStyle(.plain)
-        .accessibilityLabel("Effect category")
-        .accessibilityValue(page.rawValue)
-        .accessibilityIdentifier("effect.category")
-        previews
-        ViewThatFits(in: .horizontal) {
-            HStack(spacing: 5) { menus }
-            VStack(spacing: 5) { menus }
+        if state.search == nil {
+            if target == nil {
+                Text("Tap to preview. Select a video clip to add effects.")
+                    .font(.caption).foregroundStyle(Studio.muted)
+            }
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 5) { menus }
+                VStack(spacing: 5) { menus }
+            }
+            .buttonStyle(.plain)
+            .disabled(target == nil || model.isDragging)
         }
-        .buttonStyle(.plain)
-        .disabled(clipID == nil || model.isDragging)
         Divider()
     }
 
-    private var previews: some View {
-        let scaled = captionWidth
-        let accessibility = typeSize.isAccessibilitySize
+    private func previews(_ kinds: [EffectKind]) -> some View {
+        // Size the very first frame from the host. Starting at two columns and
+        // reacting after layout made tiles jump as soon as Effects opened.
+        let grid = EffectPreviewGrid(width: width, scaledMinimum: captionWidth, accessibility: typeSize.isAccessibilitySize)
         let column = GridItem(.flexible(minimum: 44), spacing: EffectPreviewGrid.gap, alignment: .top)
         return LazyVGrid(columns: Array(repeating: column, count: grid.columns), spacing: 6) {
-            ForEach(page.kinds, id: \.self) { kind in
-                tile(kind)
+            ForEach(kinds, id: \.self) { kind in
+                tile(kind, grid: grid)
             }
         }
         .frame(minWidth: 0, maxWidth: .infinity)
-        .onGeometryChange(for: EffectPreviewGrid.self) { proxy in
-            EffectPreviewGrid(width: proxy.size.width, scaledMinimum: scaled, accessibility: accessibility)
-        } action: { grid = $0 }
     }
 
     @ViewBuilder private var menus: some View {
         Menu {
             ForEach(EffectKind.gaming, id: \.self) { kind in
-                Button { add(kind) } label: {
-                    Label {
-                        Text(kind.title)
-                    } icon: {
-                        Image(kind.previewAsset).renderingMode(.original)
-                    }
-                }
-                .accessibilityLabel(kind.title)
+                Button(kind.title) { add(kind) }
             }
         } label: {
             category("Gaming", icon: "gamecontroller")
@@ -88,9 +75,9 @@ struct EffectBrowser: View {
         Menu {
             ForEach(EffectPreset.builtIn) { preset in
                 Button(preset.name) {
-                    guard let clipID, model.selection == clipID, !model.isDragging else { return }
+                    guard let target, target.ready(model) else { return }
                     model.player.pause()
-                    if model.applyEffectPreset(preset, to: clipID) { revealControls() }
+                    if model.applyEffectPreset(preset, to: target.clip.id) { revealControls() }
                 }
             }
         } label: {
@@ -109,26 +96,24 @@ struct EffectBrowser: View {
         .font(.caption.weight(.medium))
         .padding(.horizontal, 6)
         .frame(minWidth: 44, minHeight: 44)
-        .background(Studio.card, in: .rect(cornerRadius: 5))
-        .overlay { RoundedRectangle(cornerRadius: 5).strokeBorder(Studio.line) }
+        .background(Studio.card)
+        .overlay { Rectangle().strokeBorder(Studio.line) }
         .contentShape(Rectangle())
     }
 
     private func add(_ kind: EffectKind) {
-        guard let clipID, model.selection == clipID, !model.isDragging else { return }
-        model.player.pause()
-        let added = model.edit("Add effect") { _ = try $0.addEffect(kind, to: clipID) }
-        if added { revealControls() }
+        if target?.apply(kind, to: model) == true { revealControls() }
     }
 
     @ViewBuilder
-    private func tile(_ kind: EffectKind) -> some View {
+    private func tile(_ kind: EffectKind, grid: EffectPreviewGrid) -> some View {
         let title = EffectPreviewGrid.title(kind)
-        let browsing = clipID == nil
+        let latest = target?.clip.effects.last?.kind
+        let browsing = target == nil || state.previewFirst
         let button = Button {
             if browsing {
-                guard model.selection == nil else { return }
-                preview = kind
+                guard model.selection == target?.clip.id else { return }
+                preview = Sample(kind: kind, target: target)
             } else {
                 add(kind)
             }
@@ -154,48 +139,74 @@ struct EffectBrowser: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .help(browsing ? "Preview \(title)" : "Add \(title) · Hold for a larger preview")
+        .help(browsing ? "Preview \(title)" : (session == nil
+              ? "Add \(title) · Hold for a larger preview" : "Add \(title) or drag to Effect Controls"))
         .accessibilityLabel(browsing ? "Preview \(title)" : "Add \(title)")
         .accessibilityHint(browsing ? "Shows a larger sample." : "Adds this effect and opens Effect Controls.")
         .accessibilityIdentifier((browsing ? "effect.preview." : "effect.add.") + kind.rawValue)
+        .disabled(model.isDragging)
+        .popover(isPresented: Binding(
+            get: { preview?.kind == kind },
+            set: { if !$0 && preview?.kind == kind { preview = nil } }
+        )) {
+            if let sample = preview, sample.kind == kind { sampleView(sample, title: title) }
+        }
 
-        if browsing {
-            button.popover(isPresented: Binding(
-                get: { preview == kind },
-                set: { if !$0 && preview == kind { preview = nil } }
-            )) {
-                sample(kind, title: title)
+        if let session, let target {
+            button.onDrag {
+                target.provider(kind, model: model, session: session)
+            } preview: {
+                Image(kind.previewAsset).resizable().frame(width: 144, height: 81)
             }
+        } else if browsing {
+            button
         } else {
-            button.disabled(model.isDragging)
-                .contextMenu {
-                    Button("Add \(title)", systemImage: "plus") { add(kind) }
-                        .disabled(model.isDragging)
-                } preview: {
-                    Image(kind.previewAsset)
-                        .resizable()
-                        .aspectRatio(16.0 / 9, contentMode: .fit)
-                        .frame(width: 240)
-                }
+            button.contextMenu {
+                Button("Add \(title)", systemImage: "plus") { add(kind) }
+                    .disabled(model.isDragging)
+            } preview: {
+                Image(kind.previewAsset).resizable().frame(width: 240, height: 135)
+            }
         }
     }
 
-    private func sample(_ kind: EffectKind, title: String) -> some View {
-        ScrollView {
-            VStack(spacing: 8) {
-                Image(kind.previewAsset).resizable().aspectRatio(16.0 / 9, contentMode: .fit)
-                    .accessibilityHidden(true)
-                Text(title).font(.headline)
-                Text("Select a video clip to add this effect.").font(.footnote).foregroundStyle(.secondary)
+    private func sampleView(_ sample: Sample, title: String) -> some View {
+        VStack(spacing: 0) {
+            HStack(spacing: 4) {
                 Button { preview = nil } label: {
-                    Text("Done").frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
+                    Text(sample.target == nil ? "Done" : "Cancel")
+                        .frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
                 }
                 .accessibilityIdentifier("effect.preview.done")
+                Spacer(minLength: 0)
+                if let original = sample.target {
+                    Button {
+                        guard preview?.kind == sample.kind else { return }
+                        preview = nil
+                        if original.apply(sample.kind, to: model) { revealControls() }
+                    } label: {
+                        Text("Add").fontWeight(.semibold).frame(minWidth: 44, minHeight: 44)
+                            .contentShape(Rectangle())
+                    }
+                    .disabled(!original.ready(model))
+                    .accessibilityLabel("Add \(title)")
+                    .accessibilityIdentifier("effect.preview.apply")
+                }
             }
-            .multilineTextAlignment(.center)
-            .padding(10)
+            ScrollView {
+                VStack(spacing: 8) {
+                    Image(sample.kind.previewAsset).resizable().aspectRatio(16.0 / 9, contentMode: .fit)
+                        .accessibilityHidden(true)
+                    Text(title).font(.headline)
+                    Text(sample.target == nil ? "Select a video clip to add this effect." : "Sample image")
+                        .font(.footnote).foregroundStyle(.secondary)
+                }
+                .multilineTextAlignment(.center)
+                .padding(.bottom, 8)
+            }
         }
-        .frame(width: 248, height: 270)
+        .padding(.horizontal, 10)
+        .frame(width: 260, height: 270)
         .presentationCompactAdaptation(.popover)
     }
 }

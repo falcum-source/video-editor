@@ -61,4 +61,44 @@ final class PictureHoldTests: XCTestCase {
         XCTAssertEqual(timing.source(at: .zero, within: track)?.start, track.start)
         XCTAssertEqual(PictureHold().limit, FrameRate.fps60.frame)
     }
+
+    func testTinyAudioOverrunOnCaptureGridRetainsLastPicture() throws {
+        for rate in [FrameRate.fps30, .fps60, .ntsc60, FrameRate(120)] {
+            let pictureEnd = rate.time(ofFrame: rate == .fps30 ? 1700 : 3400)
+            let length = pictureEnd + Time(seconds: 1.0 / 3000)
+            let hold = PictureHold(track: TimeRange(start: .zero, duration: pictureEnd))
+            let clip = Clip(mediaID: UUID(), start: .zero, duration: length)
+            let tail = try XCTUnwrap(hold.shortTail(clip, mediaLength: length, frame: rate.frame))
+            XCTAssertEqual(tail, TimeRange(start: pictureEnd - rate.frame, end: pictureEnd))
+            let last = tail.start + rate.frame
+            XCTAssertLessThan(last, clip.end)
+            let source = tail.start + (last - tail.start).scaled(by: tail.duration.seconds / (clip.end - tail.start).seconds)
+            XCTAssertLessThan(source, pictureEnd)
+            XCTAssertGreaterThanOrEqual(source, pictureEnd - Time(seconds: 1.0 / 3000))
+            if rate == .fps30 { XCTAssertEqual(length, Time(seconds: 56.667)) }
+        }
+    }
+
+    func testTinyTailLeavesOtherEditsAndLongAudioAlone() {
+        let length = Time(seconds: 56.667)
+        let hold = PictureHold(track: TimeRange(start: .zero, duration: FrameRate.fps30.time(ofFrame: 1700)))
+        let clip = Clip(mediaID: UUID(), start: .zero, duration: length)
+        func untouched(_ change: (inout Clip) -> Void) {
+            var edit = clip
+            change(&edit)
+            XCTAssertNil(hold.shortTail(edit, mediaLength: length, frame: FrameRate.fps30.frame))
+        }
+        untouched { $0.reversed = true }
+        untouched { $0.freeze = true }
+        untouched { $0.speed = 2 }
+        untouched { $0.speedRamp = [SpeedKey(time: .zero, speed: 1)] }
+        untouched { $0.duration = length - FrameRate.fps30.frame }
+        untouched { $0.start = Time(seconds: 0.01) }
+        let longer = length + Time(seconds: 1)
+        let audio = Clip(mediaID: clip.mediaID, start: .zero, duration: longer)
+        XCTAssertNil(hold.shortTail(audio, mediaLength: longer, frame: FrameRate.fps30.frame))
+        let tiny = Clip(mediaID: clip.mediaID, start: .zero, duration: Time(seconds: 0.0005))
+        let still = PictureHold(track: TimeRange(start: .zero, duration: Time(seconds: 0.0004)))
+        XCTAssertNil(still.shortTail(tiny, mediaLength: tiny.duration, frame: FrameRate.fps30.frame))
+    }
 }

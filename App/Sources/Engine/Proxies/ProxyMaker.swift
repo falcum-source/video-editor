@@ -95,14 +95,14 @@ enum ProxyMaker {
     /// for an 8-bit Rec. 709 one. `progress` 0…1 is called on the job's own thread. Blocks until done: call it off
     /// the main thread.
     static func make(asset: AVAsset, track: AVAssetTrack, transform: CGAffineTransform, range: CMTimeRange,
-                     traits: VideoTraits, longSide: Int, hdrColor: [String: Any]? = nil, to url: URL,
+                     scale: CMTimeScale, traits: VideoTraits, longSide: Int, hdrColor: [String: Any]? = nil, to url: URL,
                      flag: JobFlag, progress: @escaping (Double) -> Void) throws {
         let hdr = hdrColor != nil
         // HDR needs HEVC Main10; no HDR proxy where it can't be written (the original plays).
         if hdr, !RenderUnitJob.canWriteHEVC { throw ProxyFailure.cantWrite }
         let (width, height) = ProxyPolicy.proxySize(width: traits.width, height: traits.height, longSide: longSide)
         guard width > 0, height > 0 else { throw ProxyFailure.noVideo }
-        guard range.isValid, range.duration.isNumeric, range.duration > .zero else { throw ProxyFailure.cantRead }
+        guard scale > 0, range.isValid, range.start.isNumeric, range.start >= .zero, range.duration.isNumeric, range.duration > .zero else { throw ProxyFailure.cantRead }
 
         try? FileManager.default.removeItem(at: url)
         let reader: AVAssetReader
@@ -132,6 +132,11 @@ enum ProxyMaker {
                 AVVideoExpectedSourceFrameRateKey: fps > 0 ? fps : 30,
             ] as [String: Any],
         ])
+        // Neither the MOV edit list nor individual samples may quantize
+        // variable-rate timestamps onto the writer's default clock.
+        let clock = PictureClock.combining(scale, with: range.start.timescale)
+        writer.movieTimeScale = PictureClock.combining(clock, with: range.duration.timescale)
+        input.mediaTimeScale = clock
         input.expectsMediaDataInRealTime = false
         // Stored upright the same way as the original, so the compositor turns both alike.
         input.transform = transform
@@ -148,8 +153,8 @@ enum ProxyMaker {
 
         guard reader.startReading() else { throw ProxyFailure.cantRead }
         guard writer.startWriting() else { throw ProxyFailure.cantWrite }
-        // Starting at zero (or earlier) keeps every frame at its own time, an empty start included.
-        writer.startSession(atSourceTime: min(.zero, range.start))
+        // Moving the origin would shift the picture against the original sound.
+        writer.startSession(atSourceTime: .zero)
 
         // HDR: no colour management at all (the HLG / PQ values are only scaled); SDR: brought to Rec. 709.
         let context = hdr ? CIContext(options: [.cacheIntermediates: false, .workingColorSpace: NSNull()])
