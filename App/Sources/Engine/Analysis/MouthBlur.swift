@@ -88,7 +88,32 @@ struct MouthBlur: Sendable {
               }) else {
             throw EditError.outOfRange
         }
-        var mask = try project.addMask(.ellipse, to: clipID)
+        guard !project.tracks[at.track].locked else { throw EditError.trackLocked }
+        let masks = project.tracks[at.track].clips[at.clip].masks
+        var mask = makeMask(path, reversed: reversed)
+        if !masks.isEmpty {
+            // There is no saved link from a word to a mask. Reuse a single
+            // exact match only after the user has explicitly rescanned. Even a
+            // small custom change to geometry, feather or timing is preserved.
+            let opposite = makeMask(path, reversed: !reversed)
+            let matches = masks.indices.filter { i in
+                var old = masks[i]
+                old.id = mask.id
+                if old == mask { return true }
+                old.id = opposite.id
+                return old == opposite
+            }
+            if matches.count == 1, let index = matches.first {
+                mask.id = masks[index].id
+                project.tracks[at.track].clips[at.clip].masks[index] = mask
+                return
+            }
+        }
+        project.tracks[at.track].clips[at.clip].masks.append(mask)
+    }
+
+    private func makeMask(_ path: TrackedPath, reversed: Bool) -> Mask {
+        var mask = Mask(shape: .ellipse)
         mask.mode = .blur
         mask.feather.value = 12
         // In reverse the source frame is shown at (start, end] instead of
@@ -108,7 +133,30 @@ struct MouthBlur: Sendable {
             mask.width.keyframes.append(Keyframe(time: time, value: box.width, easing: .hold))
             mask.height.keyframes.append(Keyframe(time: time, value: box.height, easing: .hold))
         }
-        let index = project.tracks[at.track].clips[at.clip].masks.count - 1
-        project.tracks[at.track].clips[at.clip].masks[index] = mask
+        return mask
+    }
+
+    /// Source frames on a boundary have different owners in reverse. The
+    /// saved mask and any replacement PCM keep their old source-time data.
+    static func reversalWarning(in project: Project, clipID: UUID) -> String? {
+        let group = project.linkedClips(of: clipID)
+        var audio = false, picture = false
+        let videos = group.filter { $0.isEnabled && !$0.masks.isEmpty }
+        for clip in group where clip.isEnabled && clip.censors != nil {
+            let streams = project.audioStreams(of: clip)
+            for edit in clip.censors ?? [] where streams.contains(edit.stream) {
+                guard let interval = edit.interval(in: clip) else { continue }
+                if edit.sound == .reverse { audio = true }
+                let middle = interval.start + interval.duration.scaled(by: 0.5)
+                if videos.contains(where: { video in
+                    let source = video.sourceTime(at: middle)
+                    return video.masks.contains { $0.mode == .blur && $0.value(.opacity, at: source) > 0 }
+                }) { picture = true }
+            }
+        }
+        var notes: [String] = []
+        if picture { notes.append("Reversing can move mouth blur off the lips. Check the frames or reapply Auto censor with Blur mouth.") }
+        if audio { notes.append("A reversed word can play forwards. Use Mute or Bleep to hide it.") }
+        return notes.isEmpty ? nil : notes.joined(separator: " ")
     }
 }
