@@ -9,11 +9,11 @@ struct ProjectSearchActive: PreferenceKey {
 struct ProjectBinBrowser<Grid: View>: View {
     @ObservedObject var model: EditorModel
     var leadingInset: CGFloat = 0
+    @Binding var finding: Bool
     @ViewBuilder let grid: () -> Grid
     @SceneStorage("project.media.list") private var listMode = false
     @State private var multicam = false
     @State private var search = false
-    @State private var finding = false
     @State private var query = ""
     @FocusState private var typing: Bool
     @State private var newBin = false
@@ -69,6 +69,12 @@ struct ProjectBinBrowser<Grid: View>: View {
                 Divider()
                 if finding {
                     BinList(model: model, folder: nil, allMedia: true, query: query) { _ in }
+                } else if model.project.media.isEmpty {
+                    ScrollView {
+                        ProjectFilesButton(model: model)
+                            .frame(maxWidth: 216)
+                            .padding(.horizontal, 6)
+                    }
                 } else if listMode {
                     BinList(model: model, folder: nil, allMedia: true) { _ in }
                 } else {
@@ -119,6 +125,9 @@ struct ProjectBinBrowser<Grid: View>: View {
                 }
                 .accessibilityLabel("Bins")
                 .accessibilityValue(summary)
+                if area.size.width >= 220 && !model.project.media.isEmpty {
+                    ProjectFilesButton(model: model, compact: true)
+                }
                 Button { finding = true } label: {
                     Image(systemName: "magnifyingglass").frame(width: 44, height: 44)
                 }

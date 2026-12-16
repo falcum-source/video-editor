@@ -2,6 +2,23 @@ import XCTest
 @testable import Editor
 
 final class MediaPanelLayoutTests: XCTestCase {
+    func testGalleryEntryPointsHaveSeparateFullTargetsBeforeAccess() {
+        for width in 141...1024 {
+            for height in [100, 154, 160, 220, 390] {
+                let panel = MediaPanelLayout(size: CGSize(width: width, height: height))
+                let rail = panel.rail && panel.projectInset == 0
+                let size = CGSize(width: panel.size.width - (rail ? 53 : 0),
+                                  height: panel.contentHeight - (rail ? 0 : 45))
+                let entry = MediaEntryLayout(size: size)
+                XCTAssertGreaterThanOrEqual(entry.buttonWidth, 44)
+                XCTAssertLessThanOrEqual(entry.buttonWidth * 2 + 6 + entry.inset * 2, size.width)
+                let required: CGFloat = panel.projectInset == 0 ? 88 + entry.spacing : 44
+                XCTAssertGreaterThanOrEqual(size.height, required)
+                if entry.showsHeading { XCTAssertGreaterThanOrEqual(size.height, 156) }
+            }
+        }
+    }
+
     func testProjectAndGalleryShareOneStripOnlyWhenAllToolsFit() {
         for width in 141...1024 {
             for height in [100, 154, 160, 220, 390] {

@@ -30,6 +30,28 @@ final class SpeakerExampleTests: XCTestCase {
         XCTAssertNil(SpeakerExample(6...6, in: current, files: long, inferred: [:]))
     }
 
+    func testReferenceExplainsOnlyObservableRestrictionsAndRejectsRetimedRows() throws {
+        var voice = file([0, 1, 1, nil, 0, 2])
+        let id = voice.mediaID
+        voice.words[1].duration = Time(seconds: 1.4)
+        voice.words[5].duration = Time(seconds: 9)
+        let doc = TranscriptDocument(timeline: [], source: id, files: [id: voice], rate: .fps30)
+        func review(_ run: ClosedRange<Int>?, guessed: Set<Int> = []) -> Result<SpeakerExample, SpeakerExample.Restriction> {
+            SpeakerExample.review(run, in: doc, files: [id: voice], inferred: [id: guessed])
+        }
+        XCTAssertEqual(review(nil), .failure(.selection))
+        XCTAssertEqual(review(1...2), .failure(.overlap))
+        XCTAssertEqual(review(2...2), .failure(.overlap))
+        XCTAssertEqual(review(3...3), .failure(.unlabelled))
+        XCTAssertEqual(review(4...4, guessed: [4]), .failure(.detected))
+        XCTAssertEqual(review(5...5), .failure(.duration))
+        let clean = try review(0...0).get()
+        voice.words[0].duration = Time(seconds: 0.5)
+        XCTAssertNotEqual(try review(0...0).get(), clean)
+        voice.words[0].speaker = 2
+        XCTAssertEqual(review(0...0), .failure(.stale))
+    }
+
     func testConfirmationUndoAndLaterEditsInvalidateExample() {
         var voice = file([1, 1, 1])
         let id = voice.mediaID
