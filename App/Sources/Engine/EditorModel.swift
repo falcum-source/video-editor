@@ -31,7 +31,13 @@ final class EditorModel: ObservableObject {
         set { loadedRenderCache = newValue }
     }
 
-    @Published private(set) var history: History
+    @Published private(set) var history: History {
+        didSet {
+            if oldValue.project.media != history.project.media {
+                transcripts.rememberAddedMedia(history.project.media)
+            }
+        }
+    }
     /// The selected clip, if any: the one the inspector shows. With several selected (`selectedClipIDs`), the one
     /// chosen last. Setting it to a clip that isn't among `selectedClipIDs` selects that clip alone.
     @Published var selection: UUID? = nil {
