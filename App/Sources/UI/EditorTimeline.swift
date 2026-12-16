@@ -265,16 +265,34 @@ final class TimelineSurface: UIView, UIScrollViewDelegate {
         positionHandles()
     }
 
-    private func header(_ track: Track) -> UIButton {
+    private func headerButton(_ title: String, symbol: String, color: UIColor) -> UIButton {
+        var style = UIButton.Configuration.plain()
+        style.image = UIImage(systemName: symbol)
+        style.imagePlacement = .top
+        style.imagePadding = 4
+        style.title = title
+        style.titleLineBreakMode = .byTruncatingTail
+        style.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { attributes in
+            var values = attributes
+            values.font = UIFont.systemFont(ofSize: 11, weight: .semibold)
+            return values
+        }
+        style.contentInsets = .zero
+        style.baseForegroundColor = color
         let button = UIButton(type: .system)
-        let video = track.kind == .video
-        button.tintColor = UIColor(video ? Studio.sky : Studio.mint)
-        button.backgroundColor = button.tintColor.withAlphaComponent(0.16)
+        button.configuration = style
+        button.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         button.layer.cornerRadius = 4
-        button.titleLabel?.font = .monospacedSystemFont(ofSize: 12, weight: .semibold)
-        button.setImage(UIImage(systemName: video ? "film" : "waveform"), for: .normal)
-        button.setTitle(track.name, for: .normal)
-        button.titleLabel?.lineBreakMode = .byTruncatingTail
+        return button
+    }
+
+    private func header(_ track: Track) -> UIView {
+        let video = track.kind == .video
+        let color = UIColor(video ? Studio.sky : Studio.mint)
+        let symbol = track.locked ? "lock.fill" : track.hidden ? "eye.slash" : track.muted ? "speaker.slash"
+            : video ? "film" : "waveform"
+        let button = headerButton(track.name, symbol: symbol, color: color)
+        button.backgroundColor = color.withAlphaComponent(0.16)
         button.accessibilityLabel = "\(track.name) track controls"
         button.accessibilityIdentifier = "track.\(track.id)"
         button.showsMenuAsPrimaryAction = true
@@ -305,7 +323,7 @@ final class TimelineSurface: UIView, UIScrollViewDelegate {
             guard let model = self?.model, model.isOpen else { return }
             model.closeGaps(on: trackID)
         }
-        close.subtitle = "Includes the leading gap. Linked tracks shift too."
+        close.subtitle = "Includes the leading gap. Linked and sync-locked tracks follow."
         actions.append(close)
         let sameKind = rows.filter { $0.kind == track.kind }
         if let index = sameKind.firstIndex(where: { $0.id == track.id }) {
@@ -323,10 +341,21 @@ final class TimelineSurface: UIView, UIScrollViewDelegate {
         button.menu = UIMenu(children: actions)
         let flags = [track.muted ? "Muted" : "", track.hidden ? "Hidden" : "", track.locked ? "Locked" : ""]
         button.accessibilityValue = flags.filter { !$0.isEmpty }.joined(separator: ", ")
-        if track.locked || track.hidden || track.muted {
-            button.setImage(UIImage(systemName: track.locked ? "lock.fill" : track.hidden ? "eye.slash" : "speaker.slash"), for: .normal)
-        }
-        return button
+        let on = track.syncLocked
+        let sync = headerButton("Sync", symbol: on ? "arrow.triangle.2.circlepath.circle.fill" : "arrow.triangle.2.circlepath",
+                                color: on ? color : UIColor(Studio.muted))
+        sync.backgroundColor = color.withAlphaComponent(on ? 0.22 : 0.05)
+        sync.accessibilityIdentifier = "timeline.syncLock.\(trackID)"
+        sync.accessibilityLabel = "\(track.name) sync lock"
+        sync.accessibilityValue = on ? "On" : "Off"
+        sync.accessibilityHint = track.locked ? "This track stays in place until unlocked."
+            : "Moves later clips with ripple edits on other tracks."
+        sync.addAction(UIAction { [weak self] _ in
+            self?.model?.setTrackSyncLocked(trackID, !on)
+        }, for: .touchUpInside)
+        let row = UIStackView(arrangedSubviews: [button, sync])
+        row.distribution = .fillEqually
+        return row
     }
 
     override func layoutSubviews() {
@@ -344,7 +373,8 @@ final class TimelineSurface: UIView, UIScrollViewDelegate {
         markers.frame = ruler.bounds
         playhead.frame = CGRect(x: scroll.frame.midX - 1, y: 0, width: 2, height: bounds.height)
         for (i, header) in headers.subviews.enumerated() {
-            header.frame = CGRect(x: 0, y: CGFloat(i) * rowHeight, width: gutter - 2, height: rowHeight - 2)
+            // Keep both header targets at least 44 pt without taking any width from the timeline.
+            header.frame = CGRect(x: 0, y: CGFloat(i) * rowHeight, width: gutter, height: rowHeight - 2)
         }
         scroll.contentSize = CGSize(width: scroll.bounds.width + scale.x(scale.duration),
                                     height: CGFloat(rows.count) * rowHeight)
