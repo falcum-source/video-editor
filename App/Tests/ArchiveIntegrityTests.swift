@@ -63,8 +63,12 @@ final class ArchiveIntegrityTests: XCTestCase {
 
     func testCancellationDuringLastExtractCleansUpStagingFolder() async throws {
         let made = try await ProjectArchiver.export(fixture(), from: source, to: target, options: ArchiveOptions())
+        let projects = self.projects
         let task = Task {
             try ProjectArchiver.unpack(made.url, intoProjectsFolder: projects) { _ in
+                // Force-quit can bypass cleanup at this point. No temporary
+                // media may live under the durable Projects folder.
+                XCTAssertEqual(try? FileManager.default.contentsOfDirectory(atPath: projects.path), [])
                 withUnsafeCurrentTask { $0?.cancel() }
             }
         }
@@ -134,5 +138,18 @@ final class ArchiveIntegrityTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: projects.appendingPathComponent(id.uuidString + "/owned").path))
         XCTAssertThrowsError(try ProjectArchiver.unpack(made.url, intoProjectsFolder: projects, newID: id))
         XCTAssertTrue(FileManager.default.fileExists(atPath: marker.path))
+    }
+
+    func testDestinationClaimedMidImportIsNotReplacedEvenWhenEmpty() async throws {
+        let made = try await ProjectArchiver.export(fixture(), from: source, to: target, options: ArchiveOptions())
+        let id = UUID()
+        let destination = projects.appendingPathComponent(id.uuidString, isDirectory: true)
+        XCTAssertThrowsError(try ProjectArchiver.unpack(made.url, intoProjectsFolder: projects, newID: id) { _ in
+            try? FileManager.default.createDirectory(at: destination, withIntermediateDirectories: false)
+        }) {
+            XCTAssertEqual(($0 as? CocoaError)?.code, .fileWriteFileExists)
+        }
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: projects.path), [id.uuidString])
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: destination.path), [])
     }
 }
