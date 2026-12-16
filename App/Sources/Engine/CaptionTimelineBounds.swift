@@ -1,8 +1,32 @@
+import Foundation
 import EditorCore
 
 /// Both recognition and saved transcripts use the same frame-aligned caption lines.
 /// The minimum reading time and rounding of late words must not lengthen the edit.
 enum CaptionTimelineBounds {
+    /// A word heard just before a trim can snap to the next take. Fit those
+    /// lines to the outgoing frame too. Ordinary cuts through continuous speech
+    /// stay inside the same passage, and a line spanning a cut stays together.
+    static func fit(_ lines: [TimedCaption], in project: Project) -> [TimedCaption] {
+        let rate = project.settings.frameRate
+        let end = rate.floor(project.duration)
+        let cuts = Set(CaptionTranscript.passages(in: project).map { $0.last.end }.filter { $0 < end })
+        guard !cuts.isEmpty else { return fit(lines, duration: end, rate: rate) }
+        var result: [TimedCaption] = []
+        var first = 0
+        for i in lines.indices {
+            guard let last = lines[i].words.last else { continue }
+            let cut = rate.ceil(last.end)
+            guard cuts.contains(cut), last.start < cut, lines[i].range.start >= cut - rate.frame,
+                  lines[i].range.end > cut,
+                  i + 1 == lines.endIndex || (lines[i + 1].words.first?.start ?? .zero) >= cut else { continue }
+            result += fit(Array(lines[first...i]), duration: cut, rate: rate)
+            first = i + 1
+        }
+        result += fit(Array(lines[first...]), duration: end, rate: rate)
+        return result
+    }
+
     static func fit(_ lines: [TimedCaption], duration: Time, rate: FrameRate) -> [TimedCaption] {
         let end = rate.floor(duration)
         guard end >= rate.frame, let last = lines.last else { return [] }
@@ -29,19 +53,22 @@ enum CaptionTimelineBounds {
         return result
     }
 
-    /// The first frame of a fade is transparent. A one-frame title or a word revealed
-    /// on the last frame never gets a second frame to become visible.
     static func add(_ captions: [TimedCaption], style: CaptionStyle, to project: inout Project) throws {
         let id = try project.addCaptions(timed: captions, style: style)
-        guard let track = project.tracks.firstIndex(where: { $0.id == id }) else { return }
+        ensureVisible(trackID: id, in: &project)
+    }
+
+    /// The first frame of a fade is transparent. Restyling can bring a fade
+    /// back after fitting, including on an internal trim or repeat.
+    static func ensureVisible(trackID: UUID, in project: inout Project) {
+        guard let track = project.tracks.firstIndex(where: { $0.id == trackID }) else { return }
         let frame = project.settings.frameRate.frame
-        // Fitting the tail can shorten the last title and its immediate predecessor.
-        for index in project.tracks[track].clips.indices.suffix(2) {
+        for index in project.tracks[track].clips.indices {
             let clip = project.tracks[track].clips[index]
             guard let title = clip.title else { continue }
             let entrance = title.animation.inStyle
             let revealsWords = entrance == .typewriter || entrance == .wordPop || entrance == .punch
-            if clip.duration <= frame || (revealsWords && title.words.last.map({ $0.start >= clip.duration - frame }) == true) {
+            if clip.duration <= frame || (revealsWords && title.words.last.map({ $0.start - clip.sourceStart >= clip.duration - frame }) == true) {
                 project.tracks[track].clips[index].title?.animation.inStyle = .none
             }
         }

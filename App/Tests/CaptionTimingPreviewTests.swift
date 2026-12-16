@@ -20,7 +20,7 @@ final class CaptionTimingPreviewTests: XCTestCase {
         XCTAssertNil(preview.issue)
         XCTAssertEqual(preview.estimated, 0)
         XCTAssertEqual(preview.lines.map(\.text), ["First", "train", "home"])
-        try p.resegmentCaptions(trackID: id, style: style, keepLooks: true)
+        try preview.apply(to: &p, keepLooks: true)
         let clips = try XCTUnwrap(p.track(id)).clips
         XCTAssertEqual(clips.map(\.range), preview.lines.map(\.range))
         XCTAssertEqual(clips.compactMap { $0.title?.text }, preview.lines.map(\.text))
@@ -36,6 +36,13 @@ final class CaptionTimingPreviewTests: XCTestCase {
             CaptionTimingPreview(.init(project: p, trackID: id, style: CaptionStyle()))
         }
         XCTAssertEqual(check().estimated, 1)
+        let preview = check()
+        p.tracks[i].clips[0].name = "Custom caption"
+        let edited = p
+        XCTAssertNotNil(check().issue)
+        XCTAssertThrowsError(try preview.apply(to: &p, keepLooks: true))
+        XCTAssertEqual(p, edited)
+        p.tracks[i].clips[0].name = nil
         p.tracks[i].locked = true
         XCTAssertNotNil(check().issue)
         p.tracks[i].locked = false

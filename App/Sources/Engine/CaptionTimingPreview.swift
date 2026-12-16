@@ -33,7 +33,8 @@ struct CaptionTimingPreview: Sendable {
                   clip.graphic == nil else {
                 return ([], 0, "Move captions to a track of their own first. Regrouping could overwrite other clips here.")
             }
-            guard clip.linkID == nil, clip.groupID == nil, clip.keyframes.isEmpty,
+            guard clip.isEnabled, clip.name == nil, clip.label == nil,
+                  clip.linkID == nil, clip.groupID == nil, clip.keyframes.isEmpty,
                   clip.effects.isEmpty, clip.masks.isEmpty, clip.transitionIn == nil,
                   clip.fadeIn == .zero, clip.fadeOut == .zero, clip.color.isIdentity,
                   clip.opacity == 1, clip.blendMode == .normal, clip.speed == 1, !clip.isRemapped else {
@@ -51,12 +52,47 @@ struct CaptionTimingPreview: Sendable {
         guard let words = try? project.captionTrackWords(trackID: request.trackID), !words.isEmpty else {
             return ([], 0, "No caption words to regroup.")
         }
-        let lines = Project.timedCaptionLines(words.map(\.word), style: request.style, frameRate: project.settings.frameRate)
+        let raw = Project.timedCaptionLines(words.map(\.word), style: request.style, frameRate: project.settings.frameRate)
+        let lines = CaptionTimelineBounds.fit(raw, in: project)
         let before = words.map { $0.word.text }
         let after = lines.flatMap { line in TitleContent.wordRanges(in: line.text).map { String(line.text[$0]) } }
         guard before == after else {
             return ([], 0, "Some words would change. Check the text and word timing before trying again.")
         }
         return (lines, estimated, nil)
+    }
+
+    /// Core's unbounded regrouping can place a final title after the last
+    /// picture. Build the reviewed lines with Core's normal title/word mapping
+    /// and move only their clips back to the original, already checked track.
+    func apply(to project: inout Project, keepLooks: Bool) throws {
+        let id = request.trackID
+        guard project == request.project, issue == nil, !lines.isEmpty,
+              let old = project.track(id), old.kind == .video else { throw CaptionError.nothingToCaption }
+        var owners: [Time: UUID] = [:]
+        if keepLooks {
+            for entry in try project.captionTrackWords(trackID: id) where owners[entry.word.start] == nil {
+                owners[entry.word.start] = entry.clipID
+            }
+        }
+        let originals = Dictionary(uniqueKeysWithValues: old.clips.map { ($0.id, $0) })
+        var updated = project
+        let made = try updated.addCaptions(timed: lines, style: request.style)
+        guard let temporary = updated.tracks.firstIndex(where: { $0.id == made }) else { throw CaptionError.nothingToCaption }
+        var clips = updated.tracks.remove(at: temporary).clips
+        guard clips.count == lines.count, let track = updated.tracks.firstIndex(where: { $0.id == id }) else {
+            throw CaptionError.nothingToCaption
+        }
+        for i in clips.indices where keepLooks {
+            guard let time = lines[i].words.first?.start, let owner = owners[time],
+                  let source = originals[owner], let look = source.title, let title = clips[i].title else {
+                throw CaptionError.nothingToCaption
+            }
+            clips[i].title = title.withLook(of: look)
+            clips[i].transform = source.transform
+        }
+        updated.tracks[track].clips = clips
+        CaptionTimelineBounds.ensureVisible(trackID: id, in: &updated)
+        project = updated
     }
 }

@@ -116,7 +116,10 @@ extension EditorModel {
     /// captions or is locked.
     @discardableResult
     func restyleCaptions(trackID: UUID, style: CaptionStyle) -> Bool {
-        let done = edit("Caption style") { try $0.restyleCaptions(trackID: trackID, style: style) }
+        let done = edit("Caption style") { project in
+            try project.restyleCaptions(trackID: trackID, style: style)
+            CaptionTimelineBounds.ensureVisible(trackID: trackID, in: &project)
+        }
         if !done { message = "Couldn't change the captions' style." }
         return done
     }
@@ -185,7 +188,7 @@ extension EditorModel {
     }
 
     private func addReviewedCaptions(_ captions: [TimedCaption], style: CaptionStyle, hiding previous: [Track]) -> Bool {
-        let captions = CaptionTimelineBounds.fit(captions, duration: project.duration, rate: project.settings.frameRate)
+        let captions = CaptionTimelineBounds.fit(captions, in: project)
         guard !captions.isEmpty else {
             message = "No captions fit in the current edit."
             return false
@@ -213,7 +216,9 @@ extension EditorModel {
     /// and place of the one its first word was in. False, with `message`, when it can't be done.
     @discardableResult
     func resegmentCaptions(trackID: UUID, style: CaptionStyle, keepLooks: Bool = true) -> Bool {
-        let done = edit("Caption timing") { try $0.resegmentCaptions(trackID: trackID, style: style, keepLooks: keepLooks) }
+        let preview = CaptionTimingPreview(.init(project: project, trackID: trackID, style: style))
+        if let issue = preview.issue { message = issue; return false }
+        let done = edit("Caption timing") { try preview.apply(to: &$0, keepLooks: keepLooks) }
         if !done { message = "Couldn't cut the captions again. Is the track locked?" }
         return done
     }
