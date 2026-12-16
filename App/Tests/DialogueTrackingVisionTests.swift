@@ -16,13 +16,18 @@ final class DialogueTrackingVisionTests: XCTestCase {
         p.media = [item]
         p.tracks[0].clips = [Clip(mediaID: item.id, start: .zero, duration: item.duration)]
         let line = TimedCaption(text: "OH", range: TimeRange(start: Time(seconds: 0.3), duration: Time(seconds: 0.4)))
-        let id = try p.addCaptions(timed: [line], style: CaptionStyle(verticalPosition: 0.30))
+        let repeatLine = TimedCaption(text: "HEY", range: TimeRange(start: Time(seconds: 1.3), duration: line.range.duration))
+        p.tracks[0].clips.append(Clip(mediaID: item.id, start: item.duration, duration: item.duration))
+        let id = try p.addCaptions(timed: [line, repeatLine], style: CaptionStyle(verticalPosition: 0.30))
         let library = MediaLibrary(folder: folder)
         await library.open([item])
         let project = p
         let output = try await DialogueTracking.follow(project: project, trackID: id, library: library)
         XCTAssertGreaterThan(output.samples, 0)
-        XCTAssertEqual(output.total, 1)
+        let plan = try DialogueTracking.plan(project, trackID: id)
+        XCTAssertEqual(output.samples, Set(plan.probes.compactMap(\.source)).count)
+        XCTAssertLessThan(output.samples, plan.probes.count)
+        XCTAssertEqual(output.total, 2)
         XCTAssertEqual(output.followed, 0)
         XCTAssertEqual(output.project, project)
         let cancelled = Task {

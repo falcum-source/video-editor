@@ -20,7 +20,7 @@ extension DialogueTracking {
         init(_ asset: AVAsset) {
             generator = AVAssetImageGenerator(asset: asset)
             generator.appliesPreferredTrackTransform = true
-            generator.maximumSize = CGSize(width: 512, height: 512)
+            generator.maximumSize = CGSize(width: DialogueTracking.thumbnailSide, height: DialogueTracking.thumbnailSide)
             generator.requestedTimeToleranceBefore = .zero
             generator.requestedTimeToleranceAfter = .zero
         }
@@ -49,6 +49,17 @@ extension DialogueTracking {
                 return DialogueTracking.subject(faces: heads.map { box($0) }, people: people.map { box($0) })
             }
         }
+    }
+
+    private struct SourceFrame: Hashable {
+        let media: UUID
+        let time: Time
+    }
+
+    /// A missing detection is reusable too. Keep only raw boxes for this
+    /// pass, never decoded frames or a clip's fitted/stabilised position.
+    private struct Detection {
+        let head: PictureBox?
     }
 
     /// Call on the prepared caption track, before committing the edit.
@@ -81,7 +92,8 @@ extension DialogueTracking {
             }
         }
         try await validate()
-        var samples = 0, limited = plan.limited
+        var limited = plan.limited
+        var detections: [SourceFrame: Detection] = [:]
         var heads = [PictureBox?](repeating: nil, count: plan.probes.count)
         var reader: Reader?
         var current: UUID?
@@ -98,12 +110,15 @@ extension DialogueTracking {
             guard let clip = probe.target, let time = probe.source, let entry = sources[clip.mediaID],
                   time >= .zero, time < entry.length, let media = project.mediaItem(clip.mediaID),
                   time < media.duration else { continue }
-            if current != clip.mediaID {
-                reader = Reader(entry.asset)
-                current = clip.mediaID
+            let key = SourceFrame(media: clip.mediaID, time: time)
+            if detections[key] == nil {
+                if current != clip.mediaID {
+                    reader = Reader(entry.asset)
+                    current = clip.mediaID
+                }
+                detections[key] = Detection(head: try await reader?.detect(at: time))
             }
-            samples += 1
-            guard var head = try await reader?.detect(at: time) else { continue }
+            guard var head = detections[key]?.head else { continue }
             if let setting = clip.stabilization {
                 guard let solution = StabilizationLibrary.shared.solution(for: setting) else { continue }
                 head = solution.stabilized(head, at: clip.sourceTime(at: probe.time), zoom: setting.crop)
@@ -118,6 +133,6 @@ extension DialogueTracking {
         try Task.checkCancellation()
         progress(1)
         return Result(project: output.project, followed: output.followed, total: project.tracks[plan.track].clips.count,
-                      samples: samples, limited: limited)
+                      samples: detections.count, limited: limited)
     }
 }

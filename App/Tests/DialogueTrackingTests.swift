@@ -152,4 +152,82 @@ final class DialogueTrackingTests: XCTestCase {
         let bottom = try Follow.apply(ambiguous, to: p, observations: observations) { _ in 0.4 }
         XCTAssertEqual(bottom.project, p)
     }
+
+    func testWidthChangesEaseBeforeTheCaptionCutAndNeverCrossAPortraitEdge() throws {
+        for (w, h) in [(1920, 1080), (360, 1440)] {
+            var (p, id) = try sample(starts: [1, 2, 3])
+            p.settings.width = w; p.settings.height = h
+            p.media[0].width = w; p.media[0].height = h
+            let track = try XCTUnwrap(p.tracks.firstIndex { $0.id == id })
+            for (i, text) in ["I", "WWWWWWWWWWWWWWWWWWWWWWWW", "OH"].enumerated() {
+                var title = GameDialogue.title(for: 1)
+                title.text = text
+                title.words = [TitleWord(text: text, start: .zero, duration: Time(seconds: 1), speaker: 1)]
+                p.tracks[track].clips[i].title = title
+            }
+            let plan = try Follow.plan(p, trackID: id)
+            var edge = face
+            edge.centerX = 0.4
+            let result = try Follow.apply(plan, to: p, observations: plan.probes.map { _ in edge }) {
+                GameDialogue.estimatedWidth(of: $0, in: p.settings)
+            }
+            XCTAssertEqual(result.followed, 3)
+            let cues = result.project.tracks[track].clips
+            for cue in cues {
+                let width = GameDialogue.estimatedWidth(of: try XCTUnwrap(cue.title), in: p.settings)
+                for key in cue.keyframes.x { XCTAssertLessThanOrEqual(abs(key.value) + width / 2, 0.46) }
+            }
+            for (a, b) in zip(cues, cues.dropFirst()) {
+                let last = a.transform(at: a.end - p.settings.frameRate.frame).x
+                let first = b.transform(at: b.start).x
+                XCTAssertLessThanOrEqual(abs(last - first), 0.001, "\(w)×\(h) jumped at \(b.start.seconds)")
+            }
+        }
+    }
+
+    func testStaticPositionMatchesAttachmentAndDoesNotFillGraphWithIdleKeys() throws {
+        let (p, id) = try sample(starts: [1, 4], duration: 2)
+        let plan = try Follow.plan(p, trackID: id)
+        let result = try Follow.apply(plan, to: p, observations: plan.probes.map { _ in face }) { _ in 0.2 }
+        var attached = p
+        let clip = p.tracks[0].clips[0]
+        for (i, cue) in p.tracks[plan.track].clips.enumerated() {
+            let path = TrackedPath(plan.probes.filter { $0.caption == i }.compactMap { probe in
+                probe.source.map { TrackSample(time: $0, box: face) }
+            })
+            let tracked = try XCTUnwrap(result.project.clip(cue.id))
+            attached.tracks[plan.track].clips[i].transform = tracked.transform(at: cue.start)
+            try attached.attach(cue.id, to: path, of: clip.id, anchor: cue.start)
+            let native = try XCTUnwrap(attached.clip(cue.id))
+            XCTAssertEqual(tracked.keyframes.x.count, native.keyframes.x.count)
+            XCTAssertEqual(tracked.keyframes.y.count, native.keyframes.y.count)
+            XCTAssertEqual(tracked.transform(at: cue.end).x, native.transform(at: cue.end).x, accuracy: 0.0001)
+            XCTAssertEqual(tracked.transform(at: cue.end).y, native.transform(at: cue.end).y, accuracy: 0.0001)
+        }
+    }
+
+    func testTwoFrameShotCannotBorrowConfirmationFromADifferentVoice() throws {
+        var (p, id) = try sample(starts: [1, 2])
+        let track = try XCTUnwrap(p.tracks.firstIndex { $0.id == id })
+        p.tracks[track].clips[1].title?.words[0].speaker = 0
+        p.tracks[track].clips[1].title?.words[1].speaker = 0
+        let plan = try Follow.plan(p, trackID: id)
+        let heads = plan.probes.map { probe in
+            probe.time == Time(seconds: 2) || probe.time == Time(seconds: 2) - p.settings.frameRate.frame ? face : nil
+        }
+        let result = try Follow.apply(plan, to: p, observations: heads) { _ in 0.2 }
+        XCTAssertEqual(result.project, p)
+    }
+
+    func testSubpixelNoiseCannotMoveDialogueOnA240pPicture() throws {
+        var (p, id) = try sample()
+        p.media[0].width = 320; p.media[0].height = 240
+        let plan = try Follow.plan(p, trackID: id)
+        let speck = PictureBox(centerX: 0.1, centerY: 0.1, width: 4.0 / 320, height: 5.0 / 240)
+        let tiny = try Follow.apply(plan, to: p, observations: plan.probes.map { _ in speck }) { _ in 0.25 }
+        XCTAssertEqual(tiny.followed, 0)
+        let small = PictureBox(centerX: 0.1, centerY: 0.1, width: 12.0 / 320, height: 16.0 / 240)
+        let clear = try Follow.apply(plan, to: p, observations: plan.probes.map { _ in small }) { _ in 0.25 }
+        XCTAssertEqual(clear.followed, 1)
+    }
 }
