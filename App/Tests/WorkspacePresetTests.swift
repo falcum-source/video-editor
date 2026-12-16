@@ -8,6 +8,59 @@ final class WorkspacePresetTests: XCTestCase {
         CGSize(width: 1366, height: 930)
     ]
 
+    func testMenuPlansMatchDragDestinationsAndReuseEveryMountedHeader() {
+        let cache = PanelMenuCache()
+        for preset in WorkspacePreset.allCases {
+            let panels = preset.layout.arrangement(separate: preset.layout.separate)
+            let visible = PanelDock.allCases.compactMap { panels.active($0) }
+            for size in sizes {
+                let layout = PanelLayout(size: size, rowFraction: 0.6, sideFraction: 0.25, timelineFirst: false)
+                let first = visible.map { cache.plans(for: $0, layout: layout, panels: panels) }
+                for (pane, menu) in zip(visible, first) {
+                    XCTAssertTrue(cache.plans(for: pane, layout: layout, panels: panels) === menu)
+                    XCTAssertTrue(cache.isCurrent(menu, for: pane, panels: panels))
+                    let drag = layout.dropMap(pane, in: panels, standardWidth: nil)
+                    XCTAssertEqual(menu.insertions.map(\.label), drag.insertions.map(\.label))
+                    XCTAssertEqual(menu.insertions.map(\.result), drag.insertions.map(\.result))
+                    let stacks = panels.columns.compactMap { top -> PanelArrangement? in
+                        var next = panels
+                        guard next.stack(pane, below: top) != nil, next.active(top) != nil else { return nil }
+                        return next
+                    }
+                    XCTAssertEqual(menu.stacks.map(\.result), stacks)
+                }
+            }
+        }
+    }
+
+    func testOpenPanelMenuCannotReplaceNewerTabsWindowPositionsOrResize() throws {
+        let cache = PanelMenuCache()
+        let original = try XCTUnwrap(WorkspacePreset.wide.layout.panels)
+        let layout = PanelLayout(size: sizes[2], rowFraction: 0.6, sideFraction: 0.25, timelineFirst: false)
+        let open = cache.plans(for: .project, layout: layout, panels: original)
+        XCTAssertFalse(open.insertions.isEmpty)
+        var panels = original
+        panels.reveal(.transcript)
+        // The binding may change before SwiftUI has redrawn another header.
+        XCTAssertFalse(cache.isCurrent(open, for: .project, panels: panels))
+        _ = cache.plans(for: .program, layout: layout, panels: panels)
+        let reopened = cache.plans(for: .project, layout: layout, panels: original)
+        XCTAssertFalse(cache.isCurrent(open, for: .project, panels: original))
+        XCTAssertTrue(cache.isCurrent(reopened, for: .project, panels: original))
+        panels = original
+        panels.setStackPercent(37, for: .right)
+        XCTAssertFalse(cache.isCurrent(reopened, for: .project, panels: panels))
+        panels.float(.controls)
+        let floating = cache.plans(for: .project, layout: layout, panels: panels)
+        panels.place(.controls, frame: CGRect(x: 120, y: 42, width: 320, height: 400))
+        XCTAssertFalse(cache.isCurrent(floating, for: .project, panels: panels))
+        let tall = cache.plans(for: .project, layout: layout, panels: original)
+        let small = PanelLayout(size: sizes[0], rowFraction: 0.6, sideFraction: 0.25, timelineFirst: false)
+        let resized = cache.plans(for: .project, layout: small, panels: original)
+        XCTAssertFalse(cache.isCurrent(tall, for: .project, panels: original))
+        XCTAssertFalse(resized.insertions.contains { $0.label == "Insert middle row" })
+    }
+
     func testWideToolsShareColumnsAndNeverMoveProgramOnTabChanges() throws {
         let wide = WorkspacePreset.wide.layout
         let original = try XCTUnwrap(wide.panels)
