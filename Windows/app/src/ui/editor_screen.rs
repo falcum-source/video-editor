@@ -353,7 +353,7 @@ impl EditorScreen {
             }
         }
         // While the Export window (or another window that takes the keyboard) is open, the project stays as it is.
-        let busy = self.export.is_open() || self.archive.is_open() || self.versions.is_open() || self.reframe_copy.is_open() || self.caches.is_open() || self.stills.is_open() || self.exchange.is_open() || self.ducking.is_open() || self.noise.is_running() || self.masker.is_running() || self.speed.is_some() || self.multicam_dialog.open || self.preferences.is_open() || self.palette.is_open() || blocked;
+        let busy = self.export.is_open() || self.archive.is_open() || self.versions.is_open() || self.reframe_copy.is_open() || self.caches.is_open() || self.stills.is_open() || self.exchange.is_open() || self.ducking.is_open() || self.noise.is_running() || self.masker.is_working() || self.speed.is_some() || self.multicam_dialog.open || self.preferences.is_open() || self.palette.is_open() || blocked;
         self.dropped_files(ctx, busy);
         self.shuttle_step(ctx);
         // 1–9 cut between angles while the multicam view shows.
@@ -699,6 +699,7 @@ impl EditorScreen {
             let frame = self.preview.ui(&mut program, &mut self.editor, frames);
             self.analysis.preview_overlay(&mut program, &self.editor, frame);
             self.title_edit.overlay(&mut program, &mut self.editor, frame);
+            self.masker.overlay(&mut program, frame, &mut self.editor);
             shuttle_badge(&program, frame, self.shuttle);
             proxy_tag(&program, frame, &self.editor, &self.preview.proxies);
         } else {
@@ -706,6 +707,7 @@ impl EditorScreen {
             let frame = self.preview.ui(&mut child, &mut self.editor, frames);
             self.analysis.preview_overlay(&mut child, &self.editor, frame);
             self.title_edit.overlay(&mut child, &mut self.editor, frame);
+            self.masker.overlay(&mut child, frame, &mut self.editor);
             shuttle_badge(&child, frame, self.shuttle);
             proxy_tag(&child, frame, &self.editor, &self.preview.proxies);
         }
