@@ -74,3 +74,29 @@ MIC_TEST=quiet "$tool" "$audio" all 320bf9b    # with the check
 
 Clean coverage and speaker separation were unchanged in each batch. These trials simulate
 isolated microphones. Room noise, echoes and voices mixed onto one track need separate checks.
+
+## Low recording levels
+
+Set `MIC_LEVEL=low` with either microphone mode to reduce the direct signal to 0.002 RMS
+(about −54 dBFS) before applying the same relative gains and delays. For example, run
+these commands with the variables above. Omit the revision to evaluate the working tree.
+
+```bash
+MIC_LEVEL=low MIC_TEST=1 "$tool" "$audio" all 630e949
+MIC_LEVEL=low MIC_TEST=quiet "$tool" "$audio" all 630e949
+```
+
+At that level the previous detector assigned no labels. With the isolated microphone
+retry, the delayed bleed test labeled 308/1,500 clean development windows and 438/1,500
+held-out windows. Each label belonged to one reference speaker in these trials.
+None of the 3,000 comparable-level overlap windows received a label. A much quieter
+second speaker remains harder to distinguish from bleed. In the independent voice
+test the retry labeled 24/6,000 overlaps across the four batches. At the original
+0.04 RMS, both microphone tests gave the same results as before.
+
+A separate experiment lowered both pitch and overlap thresholds on shared recordings.
+That increased overlap assignments from 1 to 14 of 194 at 0.25× gain in the
+[meeting check](../MeetingEvaluation/README.md), so the shared recording thresholds
+remain unchanged. Low-level readings need repeated evidence from two distinct inputs.
+These simulations use known word boundaries and cannot measure speech recognition
+on a quiet recording.

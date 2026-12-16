@@ -88,6 +88,25 @@ final class MixStageEngineTests: XCTestCase {
         }
     }
 
+    func testUnityToSilenceRampGetsQuieterWithinAndBetweenBlocks() throws {
+        var project = Project(name: "Fade")
+        let id = try XCTUnwrap(project.audioTracks.first?.id)
+        try project.setMixAutomation([(.zero, 1), (Time(seconds: 1), 0)], parameter: .volume, strip: .track(id))
+        let track = try XCTUnwrap(project.track(id))
+        let plan = try XCTUnwrap(AudioPath.plan(project.mixPaths(for: track), track: track, metered: false).first)
+        var lane = AudioLaneProgram()
+        lane.stages = plan.stages(meters: nil)
+        XCTAssertTrue(lane.needsTap)
+        for offset in [0, 12_000, 24_000, 36_000, 47_744] {
+            let out = run(lane, left: 1, right: -1, start: Time(seconds: Double(offset) / format.sampleRate))
+            for i in out.left.indices {
+                let gain = Float(max(0, 1 - Double(offset + i) / format.sampleRate))
+                XCTAssertEqual(out.left[i], gain, accuracy: 1e-6)
+                XCTAssertEqual(out.right[i], -gain, accuracy: 1e-6)
+            }
+        }
+    }
+
     func testNeutralFaderStillNeedsTapAndPreFaderSendBypassesItsMoves() throws {
         var project = Project(name: "Sends")
         let id = try XCTUnwrap(project.audioTracks.first?.id)

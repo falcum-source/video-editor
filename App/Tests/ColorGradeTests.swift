@@ -2,6 +2,7 @@ import AVFoundation
 import CoreGraphics
 import CoreImage
 import EditorCore
+import ImageIO
 import XCTest
 @testable import Editor
 
@@ -45,6 +46,10 @@ final class ColorGradeTests: XCTestCase {
         generator.requestedTimeToleranceBefore = .zero
         generator.requestedTimeToleranceAfter = .zero
         let image = try generator.copyCGImage(at: CMTime(seconds: 1, preferredTimescale: 600), actualTime: nil)
+        return try centerColor(image)
+    }
+
+    private func centerColor(_ image: CGImage) throws -> (r: Int, g: Int, b: Int) {
         let patch = try XCTUnwrap(image.cropping(to: CGRect(x: image.width / 2 - 4, y: image.height / 2 - 4, width: 8, height: 8)))
         var bytes = [UInt8](repeating: 0, count: 4)
         bytes.withUnsafeMutableBytes { raw in
@@ -57,6 +62,24 @@ final class ColorGradeTests: XCTestCase {
     }
 
     // MARK: Tests
+
+    @MainActor
+    func testStillExportsTheGradedPictureWhileTheMaskIsVisible() async throws {
+        var (project, store, clip) = try await pictureProject()
+        var key = HSLSecondary(hue: 180)
+        key.showMask = true
+        key.maskPreview = .whiteOnBlack
+        key.brightness = 0.2
+        try project.setGrade(ColorGrade(secondary: key), of: clip)
+        let model = EditorModel(project: project, store: store)
+        defer { model.close() }
+        let url = try await model.exportStill(at: Time(seconds: 1), settings: StillExportSettings(format: .png))
+        let source = try XCTUnwrap(CGImageSourceCreateWithURL(url as CFURL, nil))
+        let color = try centerColor(XCTUnwrap(CGImageSourceCreateImageAtIndex(source, 0, nil)))
+        XCTAssertGreaterThan(color.g - color.r, 80, "Expected teal instead of a monochrome mask")
+        XCTAssertGreaterThan(color.g, 195, "The secondary brightness correction should still apply")
+        XCTAssertEqual(model.project.clip(clip)?.color.grade.secondary?.showMask, true)
+    }
 
     func testBuiltInBlackAndWhiteMakesGrey() async throws {
         var (project, store, clip) = try await pictureProject()
@@ -241,6 +264,34 @@ extension ColorGradeTests {
         let color = try XCTUnwrap(CIColor(red: rgb.x, green: rgb.y, blue: rgb.z, alpha: alpha,
                                           colorSpace: ColorGradeRenderer.gradeSpace))
         return CIImage(color: color).cropped(to: rect)
+    }
+
+    func testColorCurvesMatchCoreAcrossRedAndPreserveCoverage() throws {
+        let turn = HueCurve(points: [CurvePoint(0, 1.18), CurvePoint(0.45, 0.86)])
+        let lift = HueCurve(points: [CurvePoint(0.2, 0.8), CurvePoint(0.76, 1.3)])
+        let byLuma = LevelCurve(points: [CurvePoint(0, 0.5), CurvePoint(1, 1.1)])
+        let bySat = LevelCurve(points: [CurvePoint(0, 1.6), CurvePoint(1, 0.65)])
+        let combined = ColorCurves(
+            red: ToneCurve(points: [CurvePoint(0, 0.1), CurvePoint(1, 0.85)]),
+            hueVsSaturation: HueCurve(points: [CurvePoint(0, 0.7), CurvePoint(0.5, 1.1)]),
+            hueVsHue: turn, hueVsLuma: lift, lumaVsSaturation: byLuma, saturationVsSaturation: bySat
+        )
+        let cases = [ColorCurves(hueVsHue: turn), ColorCurves(hueVsLuma: lift),
+                     ColorCurves(lumaVsSaturation: byLuma), ColorCurves(saturationVsSaturation: bySat), combined]
+        for rgb in [SIMD3(0.65, 0.25, 0.254), SIMD3(0.65, 0.254, 0.25), SIMD3(0.31, 0.52, 0.58),
+                    SIMD3(0.61, 0.61, 0.61)] {
+            let input = try patch(rgb, in: CGRect(x: -8, y: 20, width: 16, height: 8), alpha: 0.5)
+            for curves in cases {
+                let color = ColorAdjustment(grade: ColorGrade(curves: curves))
+                let drawn = ColorGradeRenderer.apply(input, color, sourceTime: .zero)
+                let actual = displayPixel(drawn, x: -2, y: 24)
+                let expected = curves.apply(rgb) * 0.5
+                for i in 0..<3 {
+                    XCTAssertEqual(Double(actual[i]), expected[i], accuracy: 0.006, "\(rgb), \(curves)")
+                }
+                XCTAssertEqual(actual.w, 0.5, accuracy: 0.001)
+            }
+        }
     }
 
     func testToneAndCreativeAcrossLookMatchCore() throws {

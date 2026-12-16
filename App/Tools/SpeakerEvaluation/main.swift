@@ -65,6 +65,8 @@ private struct Window {
 }
 
 #if MICROPHONES
+private let directRMS = ProcessInfo.processInfo.environment["MIC_LEVEL"] == "low" ? 0.002 : 0.04
+
 private extension Window {
     // One direct source per input. The quiet test puts an independent voice on the second mic.
     init(_ a: [Float], _ b: [Float], speaker: Int, file: UUID, gain: Float = 1) {
@@ -73,7 +75,7 @@ private extension Window {
             let start = (samples.count - n) / 2
             let crop = samples[start..<(start + n)]
             let rms = sqrt(crop.reduce(0.0) { $0 + Double($1 * $1) } / Double(n))
-            return crop.map { $0 * Float(0.04 / max(rms, 1e-12)) }
+            return crop.map { $0 * Float(directRMS / max(rms, 1e-12)) }
         }
         let x = speaker == 1 ? [Float](repeating: 0, count: n) : signal(a)
         #if QUIET_OVERLAP
@@ -213,6 +215,9 @@ private func evaluate(_ directory: URL, names: [String], offset: Int) throws -> 
 print("Separate microphones, independent second voice at 3%, 6% or 12% RMS during overlap, no bleed")
 #elseif MICROPHONES
 print("Simulated two microphones, 6% bleed delayed by 5 ms, one fixed input per person")
+#endif
+#if MICROPHONES
+print("Direct RMS", directRMS)
 #endif
 let directory = URL(fileURLWithPath: CommandLine.arguments[1], isDirectory: true)
 let mode = CommandLine.arguments[2]
