@@ -15,6 +15,7 @@ struct KeyframeGraphPlot: View {
     let follow: (Time) -> Void
 
     private struct Grab {
+        let session: KeyframeDragSession
         let axes: GraphAxes
         let hit: GraphHit
         var time: Time
@@ -24,6 +25,7 @@ struct KeyframeGraphPlot: View {
     }
 
     @State private var grab: Grab?
+    @State private var interrupted = false
     @GestureState private var dragging = false
     private let gold = Color(red: 1, green: 0.82, blue: 0.37)
 
@@ -52,19 +54,22 @@ struct KeyframeGraphPlot: View {
             .gesture(DragGesture(minimumDistance: 5)
                 .updating($dragging) { _, active, _ in active = true }
                 .onChanged { event in
-                    guard !speed else { return }
+                    guard !interrupted, !speed else { return }
                     if grab == nil {
-                        guard !model.isDragging, let hit = GraphHit.nearest(event.startLocation, in: targets) else { return }
-                        model.player.pause()
-                        model.beginDrag()
+                        guard let hit = GraphHit.nearest(event.startLocation, in: targets),
+                              let session = KeyframeDragSession(model, clip: clipID, property: property) else {
+                            interrupted = true
+                            return
+                        }
                         selection = hit.key.time
-                        grab = Grab(axes: axes, hit: hit, time: hit.key.time, value: hit.key.value)
+                        grab = Grab(session: session, axes: axes, hit: hit, time: hit.key.time, value: hit.key.value)
                     }
                     move(event.translation)
                 }
                 .onEnded { event in
                     move(event.translation)
                     finish(cancel: false)
+                    interrupted = false
                 })
             .onChange(of: area.size) { _, _ in finish(cancel: true) }
             .accessibilityElement(children: .ignore)
@@ -96,7 +101,14 @@ struct KeyframeGraphPlot: View {
                 }
             }
         }
-        .onChange(of: dragging) { _, active in if !active { finish(cancel: true) } }
+        .onChange(of: dragging) { _, active in
+            if !active {
+                finish(cancel: true)
+                interrupted = false
+            }
+        }
+        .onChange(of: ObjectIdentifier(model)) { _, _ in finish(cancel: true) }
+        .onChange(of: model.selection) { _, _ in finish(cancel: true) }
         .onChange(of: speed) { _, _ in finish(cancel: true) }
         .onChange(of: range) { _, _ in finish(cancel: true) }
         .onChange(of: property) { _, _ in finish(cancel: true) }
@@ -130,7 +142,8 @@ struct KeyframeGraphPlot: View {
     }
 
     private func move(_ delta: CGSize) {
-        guard var g = grab, model.isDragging, g.lastDelta != delta else { return }
+        guard var g = grab, g.session.accepts(model, clip: clipID, property: property),
+              g.lastDelta != delta else { return }
         g.lastDelta = delta
         let target = g.axes.time(g.hit.point.x + delta.width)
         let value = g.axes.value(g.hit.point.y + delta.height)
@@ -162,15 +175,15 @@ struct KeyframeGraphPlot: View {
     private func finish(cancel: Bool) {
         guard let g = grab else { return }
         grab = nil
-        guard model.isDragging else { return }
-        if cancel {
-            model.cancelDrag()
-            if selection == g.time { selection = g.hit.key.time }
-        } else {
-            model.endDrag(g.hit.side == nil ? "Move keyframes" : "Keyframe handle")
+        if cancel && dragging { interrupted = true }
+        let action = g.hit.side == nil ? "Move keyframes" : "Keyframe handle"
+        let valid = g.session.accepts(model, clip: clipID, property: property)
+        if g.session.finish(model, clip: clipID, property: property, action: cancel ? nil : action) {
             follow(g.time)
             seekTime = g.time
             model.editorSeek(g.time)
+        } else if valid && selection == g.time {
+            selection = g.hit.key.time
         }
     }
 

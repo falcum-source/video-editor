@@ -79,6 +79,7 @@ final class EditorModel: ObservableObject {
 
     /// How far making reversed copies of files for reversed clips has got; see EditorModel+Speed.swift.
     let reverseProgress = ReverseProgress()
+    var mouthMasks = MouthMaskCache()
     /// How far a clip analysis (stabilisation, tracking, faces, reframing) has got; see EditorModel+Tracking.swift.
     let analysis = AnalysisProgress()
     /// The mix's levels while it plays, and how far a loudness measurement has got; see EditorModel+Audio.swift.

@@ -3,6 +3,54 @@ import XCTest
 
 final class WorkspacePresetUITests: XCTestCase {
     @MainActor
+    func testAppliedEffectsWorkspaceKeepsItsTabAcrossRotationAndRelaunch() throws {
+        try XCTSkipUnless(UIDevice.current.userInterfaceIdiom == .pad)
+        continueAfterFailure = false
+        let device = XCUIDevice.shared
+        let previous = device.orientation
+        device.orientation = .landscapeLeft
+        defer { device.orientation = previous }
+        let app = XCUIApplication()
+        app.launchArguments = ["-demo"]
+        app.launch()
+        let play = app.buttons["editor.play"]
+        XCTAssertTrue(play.waitForHittable(timeout: 30))
+        restoreEditorLayout(app)
+        app.buttons["Layout"].tap()
+        app.buttons["Workspaces"].tap()
+        let preset = app.buttons["workspace.Effects"]
+        XCTAssertTrue(preset.waitForHittable())
+        preset.tap()
+        let combine = app.buttons["Combine effects tabs"]
+        let effects = app.buttons["Effects"]
+        let home = app.buttons["Back to projects"]
+        XCTAssertTrue(combine.waitForHittable())
+        XCTAssertTrue(effects.isSelected)
+        let initial = combine.frame
+
+        device.orientation = .portrait
+        XCTAssertTrue(app.buttons["Timeline"].waitForHittable())
+        XCTAssertTrue(effects.isSelected)
+        XCTAssertTrue(home.isHittable)
+        device.orientation = .landscapeLeft
+        XCTAssertTrue(combine.waitForHittable())
+        XCTAssertTrue(effects.isSelected)
+        app.terminate()
+        app.launch()
+        XCTAssertTrue(play.waitForHittable(timeout: 30))
+        XCTAssertTrue(combine.waitForHittable())
+        XCTAssertEqual(combine.frame, initial)
+        XCTAssertTrue(effects.isSelected)
+        let red = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Red,'")).firstMatch
+        XCTAssertTrue(red.waitForHittable())
+        if !red.isSelected { red.tap() }
+        XCTAssertTrue(effects.isSelected)
+        XCTAssertTrue(app.buttons["effect.add.motionBlur"].waitForHittable())
+        XCTAssertTrue(home.isHittable)
+        restoreEditorLayout(app)
+    }
+
+    @MainActor
     func testWideToolTabsKeepTheProgramAndTimelineInPlace() throws {
         try XCTSkipUnless(UIDevice.current.userInterfaceIdiom == .pad)
         continueAfterFailure = false
@@ -41,6 +89,7 @@ final class WorkspacePresetUITests: XCTestCase {
         shot.lifetime = .keepAlways
         add(shot)
 
+        let closes = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'panel.close.'"))
         for (tab, selected) in [("Source", "Source panel menu"),
                                 ("Effect Controls", "Effect Controls panel menu"),
                                 ("Audio Track Mixer", "Audio Track Mixer panel menu"),
@@ -50,8 +99,19 @@ final class WorkspacePresetUITests: XCTestCase {
             let button = app.buttons[tab].firstMatch
             XCTAssertTrue(button.waitForHittable())
             assertMinimumTouchTarget(button, name: tab)
+            let tabFrame = button.frame
             button.tap()
             XCTAssertTrue(app.buttons[selected].waitForHittable())
+            XCTAssertEqual(button.frame, tabFrame, tab)
+            XCTAssertLessThanOrEqual(closes.count, 1)
+            let close = app.buttons["panel.close." + tab]
+            if tab == "Effect Controls" {
+                XCTAssertEqual(closes.count, 0)
+            } else if close.exists || app.frame.width >= 1280 {
+                XCTAssertTrue(close.waitForHittable())
+                assertMinimumTouchTarget(close)
+                XCTAssertGreaterThanOrEqual(close.frame.minX, button.frame.maxX - 1)
+            }
             XCTAssertEqual(program.frame, before)
             XCTAssertEqual(sequence.frame, timeline)
             XCTAssertEqual(clock.value as? String, position)
@@ -105,6 +165,19 @@ final class WorkspacePresetUITests: XCTestCase {
                 add(pair)
             }
         }
+        let closeCaptions = app.buttons["panel.close.Captions"]
+        if closeCaptions.exists {
+            closeCaptions.tap()
+        } else {
+            captions.tap()
+            let action = app.buttons["Close Captions"]
+            XCTAssertTrue(action.waitForHittable())
+            action.tap()
+        }
+        XCTAssertTrue(app.buttons["Transcript panel menu"].waitForHittable())
+        XCTAssertEqual(closes.count, 0, "The next tab should not inherit the close button")
+        XCTAssertEqual(program.frame, before)
+        XCTAssertEqual(sequence.frame, timeline)
         restoreEditorLayout(app)
     }
 

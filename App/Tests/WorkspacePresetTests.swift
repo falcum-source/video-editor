@@ -8,6 +8,45 @@ final class WorkspacePresetTests: XCTestCase {
         CGSize(width: 1366, height: 930)
     ]
 
+    func testFocusReservesCloseOnlyWhenEveryTabStillFits() throws {
+        let saved = try XCTUnwrap(WorkspacePreset.wide.layout.panels)
+        for width in 132...440 {
+            for label: CGFloat in [72, 96, 132] {
+                var panels = saved
+                let space = CGFloat(width)
+                let slot = panels.hasCloseSlot(.innerLeft, width: space, labelWidth: label)
+                XCTAssertEqual(slot, space >= 88 + 2 * label)
+                let original = panels.visibleTabs(.innerLeft, width: space)
+                if slot { XCTAssertEqual(panels.visibleTabs(.innerLeft, width: space - 44), original) }
+                panels.reveal(.source)
+                XCTAssertEqual(panels.hasCloseSlot(.innerLeft, width: space, labelWidth: label), slot)
+                XCTAssertEqual(panels.visibleTabs(.innerLeft, width: space), original)
+                XCTAssertEqual(panels.focus(after: saved, current: .controls), .source)
+                XCTAssertFalse(panels.hasCloseSlot(.centre, width: space, labelWidth: label))
+            }
+        }
+    }
+
+    func testCloseDoesNotArmSiblingAndLateFloatingActionsCannotReopenTools() throws {
+        var panels = try XCTUnwrap(WorkspacePreset.wide.layout.panels)
+        panels.float(.source)
+        panels.float(.colour)
+        let snapshot = panels
+        panels.reveal(.source)
+        XCTAssertTrue(panels.acceptsWindowAction(.source, from: snapshot))
+        panels.closeTool(.source)
+        XCTAssertFalse(panels.acceptsWindowAction(.source, from: snapshot))
+        XCTAssertFalse(panels.acceptsWindowAction(.colour, from: snapshot))
+        XCTAssertNil(panels.focus(after: snapshot, current: .source))
+        panels.showTool(.source)
+        XCTAssertTrue(panels.isVisible(.source))
+        XCTAssertFalse(panels.acceptsWindowAction(.source, from: snapshot))
+        let reopened = panels
+        panels.closeTool(.source)
+        XCTAssertTrue(panels.isVisible(.controls))
+        XCTAssertNil(panels.focus(after: reopened, current: .source))
+    }
+
     func testMenuPlansMatchDragDestinationsAndReuseEveryMountedHeader() {
         let cache = PanelMenuCache()
         for preset in WorkspacePreset.allCases {

@@ -47,6 +47,36 @@ final class EffectStackTests: XCTestCase {
     }
 
     @MainActor
+    func testPreviewWithoutSelectionDoesNotAddOrChangePanels() {
+        let app = XCUIApplication()
+        app.launchArguments = ["-demo"]
+        app.launch()
+        XCTAssertTrue(app.buttons["editor.play"].waitForHittable(timeout: 30))
+        let red = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Red,'")).firstMatch
+        XCTAssertTrue(red.waitForHittable())
+        if red.isSelected { red.tap() }
+        let effects = app.buttons["Effects"]
+        XCTAssertTrue(effects.waitForHittable())
+        effects.tap()
+        let tile = app.buttons["effect.preview.motionBlur"]
+        XCTAssertTrue(tile.waitForHittable())
+        XCTAssertEqual(tile.label, "Preview Motion blur")
+        let original = tile.frame
+        let undo = app.buttons["Undo"]
+        let hadUndo = undo.exists && undo.isEnabled
+        tile.tap()
+        let done = app.buttons["effect.preview.done"]
+        XCTAssertTrue(done.waitForHittable())
+        capture("Preview effect without a clip", in: app)
+        done.tap()
+        XCTAssertTrue(tile.waitForHittable())
+        XCTAssertEqual(tile.frame.midX, original.midX, accuracy: 1)
+        XCTAssertEqual(tile.frame.midY, original.midY, accuracy: 1)
+        XCTAssertFalse(app.buttons["effect.remove.motionBlur"].exists)
+        XCTAssertEqual(undo.exists && undo.isEnabled, hadUndo)
+    }
+
+    @MainActor
     private func capture(_ name: String, in app: XCUIApplication) {
         let shot = XCTAttachment(screenshot: app.screenshot())
         shot.name = name

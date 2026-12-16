@@ -7,6 +7,14 @@ struct ExportQueueFiles: Codable {
     private var sources: [String: String] = [:]
     var published: String?
 
+    /// Durable only between the final render and the queue's completion save.
+    /// Older rows have no such intent, even if they still carry an output name.
+    struct Publication: Codable {
+        let name: String
+        let token: String
+    }
+    var publishing: Publication?
+
     init(project: Project, settings: ExportSettings, folder: URL) throws {
         let resolved = try settings.resolved(for: project)
         let drawn = settings.includeCaptions ? project : project.hidingCaptions()
