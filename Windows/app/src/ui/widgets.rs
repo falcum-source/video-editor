@@ -285,6 +285,11 @@ impl FileCheck {
 
 /// "30 fps", "29.97 fps".
 /// "29.97", "30": a frame rate as a bare number, for a narrow column.
+/// A time as the preferences want it: timecode, or the frame's number.
+pub fn time_text(rate: editor_core::FrameRate, t: editor_core::Time) -> String {
+    if crate::prefs::frames_display() { rate.frame_index(t.max(editor_core::Time::ZERO)).to_string() } else { rate.timecode(t) }
+}
+
 pub fn rate_number(rate: editor_core::FrameRate) -> String {
     let fps = rate.per_second();
     if (fps - fps.round()).abs() < 0.001 { format!("{fps:.0}") } else { format!("{fps:.2}") }

@@ -297,6 +297,29 @@ impl Project {
         })
     }
 
+    /// Closes every gap on a track (before its first clip too), as Premiere's Close Gap: what follows each gap moves
+    /// back to the clip before it, and the clips linked to them on other tracks move along. A gap whose closing
+    /// would push a linked clip into another one is left as it is. Gives how many gaps were closed.
+    pub fn close_gaps(&mut self, track_id: Id) -> EditResult<usize> {
+        let t = self.track_index(track_id)?;
+        if self.tracks[t].locked { return Err(EditError::TrackLocked); }
+        let mut gaps = vec![];
+        let mut end = Time::ZERO;
+        for c in &self.tracks[t].clips {
+            if c.start > end { gaps.push(TimeRange::new(end, c.start - end)); }
+            end = end.max(c.end());
+        }
+        let seed: BTreeSet<usize> = [t].into_iter().collect();
+        self.transact(|p| {
+            let mut closed = 0;
+            for gap in gaps.into_iter().rev() {
+                let mut copy = p.clone();
+                if copy.ripple_shift(&seed, gap.end(), -gap.duration).is_ok() { *p = copy; closed += 1; }
+            }
+            Ok(closed)
+        })
+    }
+
     /// Ranges joined where they overlap or touch, in time order.
     pub fn union(ranges: &[TimeRange]) -> Vec<TimeRange> {
         let mut sorted: Vec<TimeRange> = ranges.iter().copied().filter(|r| r.duration > Time::ZERO).collect();
@@ -311,5 +334,45 @@ impl Project {
             }
         }
         out
+    }
+}
+
+#[cfg(test)]
+mod gap_tests {
+    use crate::edits::{EditError, PlaceMode};
+    use crate::model::*;
+    use crate::time::Time;
+
+    #[test]
+    fn close_gaps_pulls_clips_together_with_their_sound() {
+        let s = Time::seconds;
+        let mut p = Project::new("t");
+        let video = MediaItem { has_audio: true, ..MediaItem::new("v", MediaKind::Video, "v.mp4", s(2.0)) };
+        p.media.push(video.clone());
+        let (v1, a1) = (p.tracks[0].id, p.tracks[1].id);
+        // Clips at 1 s, 4 s and 8 s, each with its sound linked on A1.
+        for at in [1.0, 4.0, 8.0] { p.insert(video.id, v1, s(at), PlaceMode::Overwrite, true).unwrap(); }
+        assert_eq!(p.close_gaps(v1), Ok(3));
+        let starts: Vec<Time> = p.tracks[0].clips.iter().map(|c| c.start).collect();
+        assert_eq!(starts, vec![s(0.0), s(2.0), s(4.0)]);
+        let sound: Vec<Time> = p.tracks[1].clips.iter().map(|c| c.start).collect();
+        assert_eq!(sound, starts);
+        assert!(p.problems().is_empty());
+        // Nothing left to close.
+        assert_eq!(p.close_gaps(v1), Ok(0));
+        // A clip on A1 alone, in the way of a linked sound moving back: that gap stays.
+        let mut q = Project::new("q");
+        q.media.push(video.clone());
+        let music = MediaItem::new("m", MediaKind::Audio, "m.wav", s(1.0));
+        q.media.push(music.clone());
+        let (v1, a1q) = (q.tracks[0].id, q.tracks[1].id);
+        q.insert(video.id, v1, s(3.0), PlaceMode::Overwrite, true).unwrap();
+        q.insert(music.id, a1q, s(1.0), PlaceMode::Overwrite, false).unwrap();
+        assert_eq!(q.close_gaps(v1), Ok(0));
+        assert_eq!(q.tracks[0].clips[0].start, s(3.0));
+        // Locked: refused.
+        q.tracks[0].locked = true;
+        assert_eq!(q.close_gaps(v1), Err(EditError::TrackLocked));
+        let _ = a1;
     }
 }

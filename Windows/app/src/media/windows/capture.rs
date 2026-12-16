@@ -165,13 +165,18 @@ const FRIENDLY_NAME: PROPERTYKEY = PROPERTYKEY {
 };
 
 /// The microphones that are plugged in and on, with their names, in Windows' order.
-pub fn microphones() -> Vec<crate::media::recording::Microphone> {
+pub fn microphones() -> Vec<crate::media::recording::Microphone> { endpoints(eCapture, "Microphone") }
+
+/// The speakers and headphones that are plugged in and on, with their names, in Windows' order.
+pub fn output_devices() -> Vec<crate::media::recording::Microphone> { endpoints(eRender, "Speakers") }
+
+fn endpoints(flow: EDataFlow, fallback: &str) -> Vec<crate::media::recording::Microphone> {
     com::ensure();
     let mut out = vec![];
     // SAFETY: standard device enumeration; every string Windows allocates is freed once copied.
     unsafe {
         let Ok(devices) = CoCreateInstance::<_, IMMDeviceEnumerator>(&MMDeviceEnumerator, None, CLSCTX_ALL) else { return out };
-        let Ok(list) = devices.EnumAudioEndpoints(eCapture, DEVICE_STATE_ACTIVE) else { return out };
+        let Ok(list) = devices.EnumAudioEndpoints(flow, DEVICE_STATE_ACTIVE) else { return out };
         let count = list.GetCount().unwrap_or(0);
         for i in 0..count {
             let Ok(device) = list.Item(i) else { continue };
@@ -187,7 +192,7 @@ pub fn microphones() -> Vec<crate::media::recording::Microphone> {
                     s
                 })
                 .filter(|s| !s.is_empty())
-                .unwrap_or_else(|| format!("Microphone {}", i + 1));
+                .unwrap_or_else(|| format!("{fallback} {}", i + 1));
             if !id.is_empty() { out.push(crate::media::recording::Microphone { id, name }); }
         }
     }

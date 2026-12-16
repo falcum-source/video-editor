@@ -461,7 +461,7 @@ impl SourceMonitor {
         let row = Rect::from_min_max(egui::pos2(rect.min.x + 10.0, bar.max.y), egui::pos2(rect.max.x - 8.0, rect.max.y));
         let mut t = ui.new_child(egui::UiBuilder::new().max_rect(row).layout(egui::Layout::left_to_right(egui::Align::Center)));
         t.spacing_mut().item_spacing.x = 2.0;
-        t.label(RichText::new(rate.timecode(now)).font(theme::timecode(14.0)).color(theme::ACCENT)).on_hover_text("Where the Source monitor is in the file");
+        t.label(RichText::new(widgets::time_text(rate, now)).font(theme::timecode(14.0)).color(theme::ACCENT)).on_hover_text("Where the Source monitor is in the file");
         t.add_space(6.0);
         let mut pressed: Option<&str> = None;
         let mut button = |ui: &mut egui::Ui, icon: &str, label: &str, id: &'static str| { if widgets::icon_button(ui, icon, label, true).clicked() { pressed = Some(id); } };
@@ -482,7 +482,7 @@ impl SourceMonitor {
             if has_audio { drag_handle(ui, icons::WAVEFORM, "Drag only the sound onto the timeline", SourceDrag { media, video: false, audio: true }); }
             if has_video && has_audio { drag_handle(ui, icons::FILM, "Drag only the picture onto the timeline", SourceDrag { media, video: true, audio: false }); }
             if let Some(r) = editor.project().source_range_of(media) {
-                ui.label(RichText::new(rate.timecode(r.duration)).font(theme::timecode(theme::SMALL_SIZE)).color(theme::TEXT_DIM)).on_hover_text("Length of the marked part");
+                ui.label(RichText::new(widgets::time_text(rate, r.duration)).font(theme::timecode(theme::SMALL_SIZE)).color(theme::TEXT_DIM)).on_hover_text("Length of the marked part");
             }
         });
         let p = editor.project().clone();

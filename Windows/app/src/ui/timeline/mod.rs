@@ -126,6 +126,8 @@ pub struct Timeline {
     scroll_y: f32,
     drag: Option<Drag>,
     pub tool: Tool,
+    /// How the view keeps the playhead in sight while it plays (set from the layout each frame).
+    pub follow: geometry::Follow,
     /// Heights of the tracks resized by hand.
     heights: HashMap<Id, f32>,
     /// The time a drag snapped to, shown as a line.
@@ -181,7 +183,7 @@ pub struct Timeline {
 impl Default for Timeline {
     fn default() -> Self {
         Timeline {
-            view: View::default(), scroll_y: 0.0, drag: None, tool: Tool::Select, heights: HashMap::new(), snap_line: None, readout: None, trim_base: Time::ZERO, trim_mode: false, snap_beats: false, trim_edit: None,
+            view: View::default(), scroll_y: 0.0, drag: None, tool: Tool::Select, follow: geometry::Follow::Page, heights: HashMap::new(), snap_line: None, readout: None, trim_base: Time::ZERO, trim_mode: false, snap_beats: false, trim_edit: None,
             menu: None, marker_name: String::new(), thumbs: Default::default(), look: crate::prefs::get().timeline_look, files: Default::default(),
             last_view: (0.0, 0.0, 0.0), last_playhead: Time::ZERO, fitted: false, tab_views: HashMap::new(), fit_zoom: 60.0, markers: Default::default(), last_areas: None,
             last_rows: vec![], asks: vec![], targets: Default::default(), header_state: Default::default(), wants_controls: false, key_lines: false, cut_preview: vec![], key_property: ClipProperty::Opacity,
@@ -281,7 +283,13 @@ impl Timeline {
         self.scroll_y = self.scroll_y.clamp(0.0, max_scroll);
         // While playing, and after a jump from the keyboard or the transport, the playhead is kept in sight.
         let jumped = editor.playhead() != self.last_playhead && self.drag.is_none();
-        if (editor.is_playing() || jumped) && self.drag.is_none() { self.view.follow(editor.playhead()); }
+        if (editor.is_playing() || jumped) && self.drag.is_none() {
+            match self.follow {
+                geometry::Follow::Page => self.view.follow(editor.playhead()),
+                geometry::Follow::Smooth => self.view.follow_smooth(editor.playhead()),
+                geometry::Follow::None => {}
+            }
+        }
         self.last_playhead = editor.playhead();
 
         self.pointer(ui, &response, editor, &rows, areas);
@@ -588,7 +596,7 @@ impl Timeline {
 
     /// "00:00:04:12  +00:00:00:05": the edge's timecode and how far it moved from where the drag began.
     fn edge_readout(&self, rate: editor_core::FrameRate, edge: Time) -> String {
-        format!("{}  {}", rate.timecode(edge), signed_timecode(rate, edge - self.trim_base))
+        format!("{}  {}", crate::ui::widgets::time_text(rate, edge), signed_timecode(rate, edge - self.trim_base))
     }
 
     fn continue_drag(&mut self, drag: &Drag, editor: &mut Editor, rows: &[Row], areas: Areas, pos: Pos2) {
@@ -602,7 +610,7 @@ impl Timeline {
                 let wanted = (at - *grab).max(Time::ZERO);
                 let (start, snapped) = geometry::snap_move(wanted, *length, points, tolerance);
                 self.snap_line = snapped;
-                self.readout = Some(format!("{}  {}", rate.timecode(start.max(Time::ZERO)), signed_timecode(rate, start.max(Time::ZERO) - *from)));
+                self.readout = Some(format!("{}  {}", crate::ui::widgets::time_text(rate, start.max(Time::ZERO)), signed_timecode(rate, start.max(Time::ZERO) - *from)));
                 let project = editor.project();
                 let target = geometry::row_at(rows, pos.y - areas.tracks.min.y + self.scroll_y)
                     .map(|r| &project.tracks[r.track])
@@ -679,7 +687,7 @@ impl Timeline {
                 let fade = if out { c.end() - t } else { t - c.start };
                 let fade = Time(fade.0.clamp(0, c.duration.0));
                 let _ = editor.drag_update(|p| p.adjust(id, |c| if out { c.fade_out = fade } else { c.fade_in = fade }));
-                self.readout = Some(format!("Fade {} {}", if out { "out" } else { "in" }, rate.timecode(fade)));
+                self.readout = Some(format!("Fade {} {}", if out { "out" } else { "in" }, crate::ui::widgets::time_text(rate, fade)));
             }
             Drag::Key { clip, property, at, easing } => {
                 if let Some(rect) = self.clip_rect(editor.project(), rows, areas, *clip) {
@@ -941,6 +949,11 @@ impl Timeline {
                 let Some(track) = editor.project().track(id).cloned() else { ui.close(); return };
                 let video = track.kind == TrackKind::Video;
                 ui.label(egui::RichText::new(&track.name).strong());
+                if widgets::menu_item(ui, "Close gaps", "", !track.locked && !track.clips.is_empty()) {
+                    let mut closed = 0;
+                    editor.edit("Close gaps", |p| { closed = p.close_gaps(id)?; Ok(()) });
+                    if closed == 0 { editor.show_message("No gap could be closed on this track (a linked clip in the way leaves its gap)."); }
+                }
                 if widgets::menu_item(ui, "Add track above", "", true) { add_track_beside(editor, id, true); }
                 if widgets::menu_item(ui, "Add track below", "", true) { add_track_beside(editor, id, false); }
                 ui.separator();

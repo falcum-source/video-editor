@@ -12,6 +12,12 @@ struct PanelLayout: Equatable {
         CGRect(x: (size.width - 156) / 2, y: size.height - 66, width: 156, height: 54)
     }
 
+    // The editing strip must still fit a 44-point tool after pinning Export and its divider.
+    static func pinsExport(available: CGFloat) -> Bool { available >= 89 }
+
+    // Timecode, Marks and the padding need 136 points before playback controls.
+    static func scrollsTransport(width: CGFloat) -> Bool { width < 136 + 3 * 44 }
+
     static func contentHeight(_ pane: EditorPane) -> CGFloat {
         switch pane {
         case .sequence: return 216 // Header, tools, ruler and 72 points of tracks.
@@ -57,6 +63,9 @@ struct PanelLayout: Equatable {
         let available = max(0, size.height - 3 * CGFloat(max(0, count - 1)))
         var height: CGFloat
         if top.isEmpty { height = 0 }
+        else if standardWidth != nil && count == 2 {
+            height = PanelSplit.programHeight(size, fraction: rowFraction)
+        }
         else if count == 3 { height = available * rowFraction * 0.8 }
         else if count == 2 { height = min(available, size.height * rowFraction) }
         else { height = available }
@@ -200,7 +209,7 @@ extension PanelLayout {
             return CGRect(x: timelineFirst ? 0 : width + 3, y: 0,
                           width: max(0, size.width - width - 3), height: size.height)
         }
-        let height = size.height * rowFraction
+        let height = PanelSplit.programHeight(size, fraction: rowFraction)
         return CGRect(x: 0, y: timelineFirst ? 0 : height + 3,
                       width: size.width, height: max(0, size.height - height - 3))
     }
