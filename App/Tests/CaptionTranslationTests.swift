@@ -5,6 +5,71 @@ import XCTest
 
 final class CaptionTranslationTests: XCTestCase {
     @MainActor
+    func testLongTranslationUsesBoundedBatchesAndOriginalIDs() async throws {
+        var p = Project(name: "Interview")
+        let duration = Time(seconds: 1)
+        let source = MediaItem(name: "Title", kind: .title, fileName: "", duration: .zero)
+        p.media = [source]
+        let clips = (0..<260).map { i in
+            Clip(mediaID: source.id, start: Time(seconds: Double(i)), duration: duration,
+                 title: TitleContent(text: "同じ\n👩🏽‍💻"))
+        }
+        let track = Track(kind: .video, name: "Captions", clips: clips)
+        p.tracks = [track]
+        let request = try XCTUnwrap(CaptionTranslationRequest(project: p, trackID: track.id))
+        var counts: [Int] = []
+        let replies = try await request.collect(stillCurrent: { true }) { batch in
+            counts.append(batch.count)
+            return batch.indices.reversed().map { (batch[$0].id, "مَرْحَبًا \($0)") }
+        }
+        XCTAssertEqual(counts, [128, 128, 4])
+        XCTAssertEqual(request.lines.first?.text, "同じ 👩🏽‍💻")
+        for i in clips.indices { XCTAssertEqual(replies?[clips[i].id], "مَرْحَبًا \(i)") }
+
+        let duplicate = try await request.collect(stillCurrent: { true }) { batch in
+            var result = Array(batch)
+            result[1] = result[0]
+            return result
+        }
+        XCTAssertNil(duplicate)
+        var open = true, calls = 0
+        do {
+            _ = try await request.collect(stillCurrent: { open }) { batch in
+                calls += 1
+                open = false
+                return Array(batch)
+            }
+            XCTFail("A dismissed panel must discard the reply")
+        } catch is CancellationError {}
+        XCTAssertEqual(calls, 1)
+    }
+
+    @MainActor
+    func testAnUnrelatedEditDuringPlacementSurvivesWithoutAStaleUndoStep() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = ProjectStore(root: root)
+        var p = try store.create(name: "Original")
+        let id = try p.addCaptions([(text: "Hi", range: TimeRange(start: .zero, duration: Time(seconds: 1)))])
+        let request = try XCTUnwrap(CaptionTranslationRequest(project: p, trackID: id))
+        let clip = try XCTUnwrap(request.lines.first?.id)
+        let model = EditorModel(project: p, store: store, exportOnly: true)
+        defer { model.release() }
+        var started = false
+        let result = await model.finishCaptionTranslation(request, answers: [clip: "嗨"], language: "zh",
+                                                         style: CaptionStyle(), hideSource: true, stillCurrent: {
+            if started { _ = model.edit("Rename") { $0.name = "Updated" } }
+            started = true
+            return true
+        })
+        XCTAssertNil(result)
+        XCTAssertEqual(model.project.name, "Updated")
+        XCTAssertEqual(model.project.tracks, p.tracks)
+        model.undo()
+        XCTAssertEqual(model.project, p)
+    }
+
+    @MainActor
     func testStaleCancelledAndPartialRepliesCannotPublishPrivateWords() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
