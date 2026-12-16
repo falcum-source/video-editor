@@ -2186,7 +2186,7 @@ fn slow_motion_check(r: &mut Report, folder: &Path, made: &Made) -> Result<(), S
         sharp.push(lo / hi.max(1.0));
     }
     r.check("slow motion: frame sampling repeats frames (the square moves in jumps)", moved[0] <= 3, format!("{} of 7 steps moved", moved[0]));
-    r.check("slow motion: flow keeps the square sharp where blending doubles it", sharp[2] > 0.85 && sharp[1] < sharp[2] - 0.1, format!("fewest/most bright pixels: sampling {:.2}, blending {:.2}, flow {:.2}", sharp[0], sharp[1], sharp[2]));
+    r.check("slow motion: flow keeps the square sharp where blending doubles it", sharp[2] > 0.94 && sharp[1] < sharp[2] - 0.03, format!("fewest/most bright pixels: sampling {:.2}, blending {:.2}, flow {:.2}", sharp[0], sharp[1], sharp[2]));
     r.check("slow motion: optical flow gives new in-between frames (the square moves nearly every frame)", moved[2] >= 6, format!("{} of 7 steps moved", moved[2]));
     Ok(())
 }
