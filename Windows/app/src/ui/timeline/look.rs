@@ -1,5 +1,5 @@
-//! How the timeline looks, as chosen in View > Timeline: the pictures on video clips, how a waveform is drawn and how
-//! tall the tracks are. Kept in the preferences, so it is the same in every project and the next time.
+//! How the timeline looks, as chosen in View > Timeline: the pictures on video clips, how a waveform is drawn, how
+//! tall the tracks are, and what a clip shows (its name, its media's label colour, an "fx" badge). Kept in the preferences, so it is the same in every project and the next time.
 
 use serde::{Deserialize, Serialize};
 
@@ -39,17 +39,29 @@ impl TrackSize {
     pub fn scale(self) -> f32 { match self { TrackSize::Small => 0.7, TrackSize::Medium => 1.0, TrackSize::Large => 1.6 } }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct TimelineLook {
     pub pictures: ClipPictures,
     pub wave: WaveStyle,
     pub size: TrackSize,
+    /// The clip's name (and speed) along its top.
+    pub names: bool,
+    /// A clip takes its media's label colour (Project panel) instead of its kind's.
+    pub label_colours: bool,
+    /// A small "fx" badge on clips with effects, a grade, masks or sound effects.
+    pub badges: bool,
+}
+
+impl Default for TimelineLook {
+    fn default() -> Self {
+        TimelineLook { pictures: ClipPictures::default(), wave: WaveStyle::default(), size: TrackSize::default(), names: true, label_colours: true, badges: true }
+    }
 }
 
 /// One choice in the View > Timeline menu.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum LookChange { Pictures(ClipPictures), Wave(WaveStyle), Size(TrackSize) }
+pub enum LookChange { Pictures(ClipPictures), Wave(WaveStyle), Size(TrackSize), Names(bool), LabelColours(bool), Badges(bool) }
 
 impl TimelineLook {
     pub fn with(mut self, change: LookChange) -> TimelineLook {
@@ -57,6 +69,9 @@ impl TimelineLook {
             LookChange::Pictures(p) => self.pictures = p,
             LookChange::Wave(w) => self.wave = w,
             LookChange::Size(s) => self.size = s,
+            LookChange::Names(on) => self.names = on,
+            LookChange::LabelColours(on) => self.label_colours = on,
+            LookChange::Badges(on) => self.badges = on,
         }
         self
     }
@@ -101,6 +116,17 @@ mod tests {
         let l = TimelineLook::default();
         assert_eq!((l.pictures, l.wave, l.size), (ClipPictures::Filmstrip, WaveStyle::Standard, TrackSize::Medium));
         assert_eq!(TrackSize::Medium.scale(), 1.0);
+        assert!(l.names && l.label_colours && l.badges);
+    }
+
+    #[test]
+    fn clip_display_options_switch_off_one_at_a_time_and_older_files_show_everything() {
+        let l = TimelineLook::default().with(LookChange::Names(false)).with(LookChange::Badges(false));
+        assert!(!l.names && l.label_colours && !l.badges);
+        let back: TimelineLook = serde_json::from_str(&serde_json::to_string(&l).unwrap()).unwrap();
+        assert_eq!(back, l);
+        let old: TimelineLook = serde_json::from_str(r#"{"pictures":"none","wave":"standard","size":"small"}"#).unwrap();
+        assert!(old.names && old.label_colours && old.badges);
     }
 
     #[test]
