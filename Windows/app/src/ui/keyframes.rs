@@ -13,6 +13,7 @@ use crate::editor::looks::{self, ClipProperty, Keyframe};
 use crate::editor::Editor;
 use editor_core::color_keyframes::ColorParameter;
 use editor_core::graphics::GraphicParameter;
+use editor_core::masks::{Mask, MaskParameter};
 use editor_core::{Clip, EditError, Easing, GraphicError, Id, Project, Time};
 use egui::{Color32, Pos2, Sense, Stroke, Vec2};
 
@@ -27,7 +28,11 @@ pub enum Target {
     Shape { shape: Id, parameter: GraphicParameter },
     /// A number of the clip's colour (the Color panel).
     Color(ColorParameter),
+    /// A number of one of the clip's masks.
+    Mask { mask: Id, parameter: MaskParameter },
 }
+
+fn mask_of(clip: &Clip, mask: Id) -> Option<Mask> { clip.mask_list().into_iter().flatten().find(|m| m.id == mask) }
 
 fn graphic_error(e: GraphicError) -> EditError { match e { GraphicError::Edit(x) => x, _ => EditError::NoSuchClip } }
 
@@ -44,6 +49,7 @@ impl Target {
             Target::Effect { effect, key } => P::Effect { id: effect, parameter: key.to_string() },
             Target::Shape { shape, parameter } => P::Shape { id: shape, parameter },
             Target::Color(parameter) => P::Color { parameter },
+            Target::Mask { mask, parameter } => P::Mask { id: mask, parameter },
         }
     }
 
@@ -54,6 +60,7 @@ impl Target {
                 .map(|e| e.keys(key).to_vec()).unwrap_or_default(),
             Target::Shape { shape, parameter } => shape_of(clip, shape).and_then(|s| s.parameters.get(parameter.key())).map(|a| a.keyframes.clone()).unwrap_or_default(),
             Target::Color(p) => clip.color_adjustment().keyframes.get(&p).cloned().unwrap_or_default(),
+            Target::Mask { mask, parameter } => mask_of(clip, mask).map(|m| m.get(parameter).keyframes.clone()).unwrap_or_default(),
         }
     }
 
@@ -65,6 +72,7 @@ impl Target {
                 .map(|e| e.value(key, clip.source_time(time))).unwrap_or(0.0),
             Target::Shape { shape, parameter } => shape_of(clip, shape).map_or(parameter.default_value(), |s| s.value(parameter, clip.source_time(time))),
             Target::Color(p) => clip.color_adjustment().value_of(p, clip.source_time(time)),
+            Target::Mask { mask, parameter } => mask_of(clip, mask).map_or(parameter.default_value(), |m| m.value(parameter, clip.source_time(time))),
         }
     }
 
@@ -76,6 +84,7 @@ impl Target {
                 .and_then(|e| e.info().and_then(|k| k.param(key))).map_or((0.0, 1.0), |p| (p.min, p.max)),
             Target::Shape { parameter, .. } => parameter.range(),
             Target::Color(p) => p.range(),
+            Target::Mask { parameter, .. } => parameter.range(),
         }
     }
 
@@ -86,6 +95,7 @@ impl Target {
             Target::Effect { .. } => self.value(clip, clip.start),
             Target::Shape { shape, parameter } => shape_of(clip, shape).and_then(|s| s.parameters.get(parameter.key())).map_or(parameter.default_value(), |a| a.value),
             Target::Color(p) => p.value(&clip.color_adjustment()),
+            Target::Mask { mask, parameter } => mask_of(clip, mask).map_or(parameter.default_value(), |m| m.get(parameter).value),
         }
     }
 
@@ -93,7 +103,8 @@ impl Target {
     pub fn display_factor(self) -> f64 {
         match self {
             Target::Property(ClipProperty::Rotation) | Target::Effect { .. } | Target::Shape { parameter: GraphicParameter::Rotation, .. }
-            | Target::Color(_) => 1.0,
+            | Target::Color(_) | Target::Mask { parameter: MaskParameter::Rotation | MaskParameter::Feather, .. } => 1.0,
+            Target::Mask { .. } => 100.0,
             Target::Shape { .. } => 100.0,
             Target::Property(_) => 100.0,
         }
@@ -107,6 +118,7 @@ pub fn easing_change(target: Target, clip_id: Id, at: Time, easing: Easing) -> i
         Target::Effect { effect, key } => looks::set_effect_keyframe_easing(p, easing, key, effect, clip_id, at),
         Target::Shape { shape, parameter } => p.set_shape_keyframe_easing(easing, parameter, shape, clip_id, at).map_err(graphic_error),
         Target::Color(c) => p.set_color_keyframe_easing(c, easing, clip_id, at),
+        Target::Mask { mask, parameter } => p.set_mask_keyframe_easing(easing, parameter, mask, clip_id, at),
     }
 }
 
@@ -211,6 +223,8 @@ fn toggle(editor: &mut Editor, clip: &Clip, target: Target, now: Time, filled: b
         Target::Color(c) if filled => p.remove_color_keyframe(c, id, now),
         Target::Color(c) if first => p.set_color_keyframing(c, true, id, now),
         Target::Color(c) => p.set_color_value(c, value, id, Some(now)),
+        Target::Mask { mask, parameter } if filled => p.remove_mask_keyframe(parameter, mask, id, now),
+        Target::Mask { mask, parameter } => p.set_mask_keyframe(parameter, mask, id, now, value, Easing::Linear),
     });
 }
 
@@ -229,6 +243,12 @@ fn clear(editor: &mut Editor, clip: &Clip, target: Target, now: Time) {
         Target::Effect { effect, key } => looks::set_effect_keyframing(p, false, key, effect, id, now),
         Target::Shape { shape, parameter } => p.set_shape_keyframing(false, parameter, shape, id, now).map_err(graphic_error),
         Target::Color(c) => p.set_color_keyframing(c, false, id, now),
+        Target::Mask { mask, parameter } => {
+            // As an effect setting: it keeps the value it has at the playhead.
+            let v = target.value(clip, now.clamped(clip.start, clip.end()));
+            p.clear_mask_keyframes(parameter, mask, id)?;
+            p.set_mask_parameter(parameter, mask, id, v, None)
+        }
     });
 }
 
