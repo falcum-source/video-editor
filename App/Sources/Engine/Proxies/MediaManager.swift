@@ -200,7 +200,9 @@ final class MediaManager: ObservableObject {
     /// frame timing.
     private func consider(_ items: [MediaItem]) {
         let generation = cacheGeneration
-        let partials = Set(cacheFiles().filter(ProxyCacheKey.isPartial).compactMap(ProxyCacheKey.mediaID(of:)))
+        let partials = Set(cacheFiles().filter {
+            ProxyCacheKey.isPartial($0) && !ProxyPublication.belongsToCurrentProcess($0)
+        }.compactMap(ProxyCacheKey.mediaID(of:)))
         for item in items where item.kind == .video {
             Task { @MainActor in
                 guard isCurrent(item), let entry = library.entry(item.id), let track = entry.video,
@@ -275,7 +277,8 @@ final class MediaManager: ObservableObject {
         running?.flag.cancel()
         let ids = Set(media.map(\.id))
         for name in cacheFiles() {
-            guard let id = ProxyCacheKey.mediaID(of: name), ids.contains(id), ProxyCacheKey.belongs(name, to: id) else { continue }
+            guard !ProxyPublication.belongsToCurrentProcess(name), let id = ProxyCacheKey.mediaID(of: name),
+                  ids.contains(id), ProxyCacheKey.belongs(name, to: id) else { continue }
             try? FileManager.default.removeItem(at: cacheFolder.appendingPathComponent(name))
         }
         let had = !proxies.isEmpty
@@ -349,7 +352,8 @@ final class MediaManager: ObservableObject {
             }
             let finalURL = cacheFolder.appendingPathComponent(MediaDerivativeKey.proxy(item, revision: revision, hdr: traits.isHDR))
             if self.traits[id] == nil { self.traits[id] = traits }
-            let partialURL = cacheFolder.appendingPathComponent(ProxyCacheKey.partialName(finalURL.lastPathComponent))
+            let publication = ProxyPublication(finalURL)
+            defer { publication.discard() }
             try? FileManager.default.createDirectory(at: cacheFolder, withIntermediateDirectories: true)
             let progress = MediaReadProgress.reporter { [weak self] p in
                 guard let self, !flag.isCancelled, self.running?.flag === flag else { return }
@@ -358,7 +362,7 @@ final class MediaManager: ObservableObject {
             let result: Result<Void, Error>
             do {
                 try await MediaReadWorker().proxy(entry.asset, id: track.trackID, traits: traits,
-                                                  to: partialURL, flag: flag, progress: progress)
+                                                  to: publication.partial, flag: flag, progress: progress)
                 result = .success(())
             } catch {
                 result = .failure(error)
@@ -367,25 +371,19 @@ final class MediaManager: ObservableObject {
             // resumes. Leave every finished proxy alone in that case.
             let verified = await MediaFileIdentity.read(entry.asset.url) == revision
             guard verified, !flag.isCancelled, isCurrent(item), library.entry(id)?.asset === entry.asset else {
-                try? FileManager.default.removeItem(at: partialURL)
                 finish(id, flag, nil, cancelled: true)
                 return
             }
             switch result {
             case .success:
-                try? FileManager.default.removeItem(at: finalURL)
-                // Other revisions of this ID may still be playing in another
-                // window or a duplicate project. Leave them for explicit cleanup.
-                if !flag.isCancelled, (try? FileManager.default.moveItem(at: partialURL, to: finalURL)) != nil {
+                if !flag.isCancelled, publication.publish() {
                     let opened = await openProxy(finalURL, for: id)
-                    finish(id, flag, opened, cancelled: !isCurrent(item) || library.entry(id)?.asset !== entry.asset)
+                    finish(id, flag, opened, cancelled: flag.isCancelled || !isCurrent(item) || library.entry(id)?.asset !== entry.asset)
                 } else {
-                    try? FileManager.default.removeItem(at: partialURL)
                     finish(id, flag, nil, cancelled: flag.isCancelled)
                 }
             case .failure(let error):
-                proxyLog.error("Proxy failed: \(String(describing: error), privacy: .public)")
-                try? FileManager.default.removeItem(at: partialURL)
+                proxyLog.error("Proxy failed: \(String(describing: error), privacy: .private)")
                 finish(id, flag, nil, cancelled: flag.isCancelled)
             }
         }
@@ -415,14 +413,17 @@ final class MediaManager: ObservableObject {
         guard let entry = library.entry(item.id), let revision = entry.fileIdentity else { return false }
         let name = MediaDerivativeKey.proxy(item, revision: revision, hdr: traits[item.id]?.isHDR ?? false)
         let url = cacheFolder.appendingPathComponent(name)
-        guard FileManager.default.fileExists(atPath: url.path) else { return false }
+        guard let identity = MediaFileIdentity.readOnWorker(url) else { return false }
         let generation = cacheGeneration
         let opened = await openProxy(url, for: item.id)
         guard generation == cacheGeneration, !status(item.id).isBusy,
               isCurrent(item), library.entry(item.id)?.asset === entry.asset else { return false }
         guard let proxy = opened else {
-            // Unreadable: made again when wanted.
-            try? FileManager.default.removeItem(at: url)
+            // Never remove another window’s replacement during this probe.
+            if MediaFileIdentity.readOnWorker(url) == identity,
+               MediaFileIdentity.readOnWorker(entry.asset.url) == revision {
+                try? FileManager.default.removeItem(at: url)
+            }
             return false
         }
         proxies[item.id] = (entry.asset, proxy)
@@ -434,19 +435,19 @@ final class MediaManager: ObservableObject {
     /// A proxy as the builder reads it: the proxy's picture with the original's sound, turn and length, so
     /// nothing about timing or placement differs from the original.
     func openProxy(_ url: URL, for id: UUID) async -> MediaLibrary.Loaded? {
-        guard let original = library.entry(id) else { return nil }
-        // A nil picture revision disables mask reuse. Verify the proxy itself,
-        // including regeneration at the same path, once when opening it.
-        let revision = await MediaFileIdentity.read(url)
+        guard let original = library.entry(id), let source = original.fileIdentity,
+              let revision = await MediaFileIdentity.read(url) else { return nil }
         let asset = AVURLAsset(url: url, options: [AVURLAssetPreferPreciseDurationAndTimingKey: true])
         guard let track = try? await asset.loadTracks(withMediaType: .video).first,
               let size = try? await track.load(.naturalSize) else { return nil }
         let hold = await PictureHold.load(track)
-        let current = await MediaFileIdentity.read(url)
+        guard await MediaFileIdentity.read(url) == revision,
+              MediaFileIdentity.readOnWorker(original.asset.url) == source,
+              library.entry(id)?.asset === original.asset else { return nil }
         // Every sound track comes from the original (proxies have none of their own).
         return MediaLibrary.Loaded(asset: asset, video: track, audio: original.audio, naturalSize: size,
                                    preferredTransform: original.preferredTransform, length: original.length,
-                                   audioTracks: original.audioTracks, fileIdentity: revision == current ? revision : nil,
+                                   audioTracks: original.audioTracks, fileIdentity: revision,
                                    hold: hold)
     }
 
@@ -456,6 +457,7 @@ final class MediaManager: ObservableObject {
 
     private func removeCacheFiles(of id: UUID, partialOnly: Bool) {
         for name in cacheFiles() where ProxyCacheKey.belongs(name, to: id) && (!partialOnly || ProxyCacheKey.isPartial(name)) {
+            guard !ProxyPublication.belongsToCurrentProcess(name) else { continue }
             try? FileManager.default.removeItem(at: cacheFolder.appendingPathComponent(name))
         }
     }
