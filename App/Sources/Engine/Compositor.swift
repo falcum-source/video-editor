@@ -36,6 +36,13 @@ struct FrameLayer {
     /// Identity of the picture used by Remove Background. Zero disables mask reuse.
     var maskSource: Int = 0
 
+    /// Animated placements happen after effects, so they can reuse the
+    /// original photo's first segmentation. A stabiliser changes its input.
+    var unchangedPhoto: Bool {
+        guard case .still = source, clip.stabilization == nil else { return false }
+        return clip.effects.first(where: \.enabled)?.kind == .removeBackground
+    }
+
     /// AVFoundation may reuse the last render for repeated input buffers unless we
     /// ask it to draw again. Even a single still photo can change between frames.
     var containsTweening: Bool {
@@ -421,6 +428,7 @@ class Compositor: NSObject, AVVideoCompositing, @unchecked Sendable {
                                                      sourceTime: sourceTime)
                 context.finalQuality = instruction.finalQuality
                 context.cacheKey = maskSource
+                context.unchangedPhoto = layer.unchangedPhoto
                 if case .track(let id, let orientation) = layer.source, let previous = layer.previous,
                    let quality = EffectRenderer.flowQuality(clip.effects, at: sourceTime) {
                     context.motion = self.motion.field(clip: clip, track: id, previous: previous, orientation: orientation,

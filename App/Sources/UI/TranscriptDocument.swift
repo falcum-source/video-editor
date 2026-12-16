@@ -14,6 +14,7 @@ struct TranscriptDocument: Sendable {
 
     let id = UUID()
     let timeline: [TimelineWord]
+    private let playback: TranscriptPlayback
     let words: [Word]
     let usedSpeakers: Set<Int>
     let usedByFile: [UUID: Set<Int>]
@@ -33,6 +34,7 @@ struct TranscriptDocument: Sendable {
          inferred: [UUID: Set<Int>] = [:]) {
         // Source documents use timeline occurrences for the review count only.
         self.timeline = source == nil ? timeline : []
+        playback = TranscriptPlayback(self.timeline)
         var counts: [UUID: [Int: Int]] = [:]
         for word in timeline {
             counts[word.mediaID, default: [:]][word.index, default: 0] += 1
@@ -97,6 +99,8 @@ struct TranscriptDocument: Sendable {
 
         updateDetected(inferred)
     }
+
+    func playingWord(at time: Time) -> Int? { playback.index(at: time) }
 
     /// Confirmation preserves the native text view, selection handles and
     /// existing text offsets. Only the navigation ranges need to change.
@@ -258,6 +262,41 @@ struct TranscriptDocument: Sendable {
         var last = low
         while last + 1 < ranges.count && ranges[last + 1].location < NSMaxRange(characters) { last += 1 }
         return low...last
+    }
+}
+
+/// Build once with the transcript, off the playback thread. Each word enters
+/// and leaves the stack once. When a short interjection ends, the longer word
+/// underneath it resumes. Gaps and zero-duration words have no highlight.
+private struct TranscriptPlayback: Sendable {
+    private var changes: [(start: Time, index: Int?)] = []
+
+    init(_ words: [TimelineWord]) {
+        var active: [Int] = []
+        var i = 0
+        while i < words.count || !active.isEmpty {
+            if let top = active.last, i == words.count || words[top].end < words[i].start {
+                let end = words[top].end
+                while let j = active.last, words[j].end <= end { active.removeLast() }
+                changes.append((end, active.last))
+                continue
+            }
+            let first = i, start = words[i].start
+            while i < words.count, words[i].start == start { i += 1 }
+            // Core orders simultaneous voices with the higher track first.
+            while let j = active.last, words[j].end <= start { active.removeLast() }
+            for j in (first..<i).reversed() where words[j].end > start { active.append(j) }
+            changes.append((start, active.last))
+        }
+    }
+
+    func index(at time: Time) -> Int? {
+        var low = 0, high = changes.count
+        while low < high {
+            let mid = (low + high) / 2
+            if changes[mid].start <= time { low = mid + 1 } else { high = mid }
+        }
+        return low == 0 ? nil : changes[low - 1].index
     }
 }
 

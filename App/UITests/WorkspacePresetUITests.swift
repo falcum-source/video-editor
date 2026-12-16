@@ -44,12 +44,19 @@ final class WorkspacePresetUITests: XCTestCase {
         XCTAssertTrue(home.isHittable)
         let before = program.frame
         let grip = app.descendants(matching: .any)["Resize stacked panels"].firstMatch
-        XCTAssertTrue(grip.waitForHittable())
+        // The split disappears when both panes are at the header + 44 pt
+        // content minimum. Require the grip and a real move whenever there is travel.
         let oldY = effects.frame.minY
-        let start = grip.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
-        start.press(forDuration: 0.1, thenDragTo: start.withOffset(CGVector(dx: 0, dy: -45)))
+        let travel = max(0, oldY - project.frame.minY - 89 - 3)
+        if travel > 1 || grip.exists {
+            XCTAssertTrue(grip.waitForHittable())
+            let start = grip.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+            start.press(forDuration: 0.1, thenDragTo: start.withOffset(CGVector(dx: 0, dy: -45)))
+            if travel > 1 {
+                XCTAssertLessThan(effects.frame.minY, oldY - min(15, travel - 1))
+            }
+        }
         let y = effects.frame.minY
-        XCTAssertLessThan(y, oldY - 15)
         XCTAssertEqual(program.frame, before)
         let shot = XCTAttachment(screenshot: app.screenshot())
         shot.name = "Studio with Project above Effects"

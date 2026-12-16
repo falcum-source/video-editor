@@ -9,12 +9,12 @@ final class AnalysisCancelFlag: @unchecked Sendable {
     func cancel() { lock.lock(); cancelled = true; lock.unlock() }
 }
 
-/// Reads a media file's sound for analysis (beats, sync by sound): its first sound track, resampled by the reader
+/// Reads a media file's sound for analysis (beats, sync by sound): a selected sound track, resampled by the reader
 /// to `AnalysisSignal.standardRate`, the channels averaged into one. Runs on the calling thread: call it off the
 /// main thread.
 enum AnalysisAudioReader {
     /// nil when the file has no sound, can't be read, or the read was cancelled. `progress` gets 0…1 as it reads.
-    /// `length`: how long the file plays, for the progress.
+    /// `length`: the imported playable duration, which can end before the audio track does.
     static func read(_ asset: AVAsset, track: AVAssetTrack, length: Time, rate: Double = AnalysisSignal.standardRate,
                      range: TimeRange? = nil,
                      cancel: AnalysisCancelFlag, progress: (Double) -> Void) -> AnalysisSignal? {
@@ -38,7 +38,8 @@ enum AnalysisAudioReader {
 
         let total = max(0.001, length.seconds)
         var mono: [Float] = []
-        mono.reserveCapacity(Int(total * rate) + 1024)
+        guard rate.isFinite, rate > 0, let capacity = Int(exactly: (total * rate).rounded(.down)) else { return nil }
+        mono.reserveCapacity(capacity + (range == nil ? 0 : 1024))
         var channels = 0
         var outRate = rate
         var scratch: [Float] = []
@@ -51,14 +52,18 @@ enum AnalysisAudioReader {
                 return nil
             }
             guard let block = CMSampleBufferGetDataBuffer(buffer) else { continue }
+            guard let format = CMSampleBufferGetFormatDescription(buffer),
+                  let basic = CMAudioFormatDescriptionGetStreamBasicDescription(format)?.pointee,
+                  basic.mSampleRate.isFinite, basic.mSampleRate > 0, basic.mChannelsPerFrame > 0 else { return nil }
             if channels == 0 {
-                guard let format = CMSampleBufferGetFormatDescription(buffer),
-                      let basic = CMAudioFormatDescriptionGetStreamBasicDescription(format)?.pointee,
-                      basic.mSampleRate > 0, basic.mChannelsPerFrame > 0 else { return nil }
                 channels = Int(basic.mChannelsPerFrame)
                 outRate = basic.mSampleRate
             }
-            let count = CMBlockBufferGetDataLength(block) / MemoryLayout<Float>.size
+            // Never reinterpret a format change as extra frames of the original track.
+            let bytes = CMBlockBufferGetDataLength(block)
+            guard channels == Int(basic.mChannelsPerFrame), outRate == basic.mSampleRate,
+                  bytes.isMultiple(of: channels * MemoryLayout<Float>.size) else { return nil }
+            let count = bytes / MemoryLayout<Float>.size
             guard count > 0 else { continue }
             if scratch.count < count { scratch = [Float](repeating: 0, count: count) }
             let status: OSStatus = scratch.withUnsafeMutableBytes { bytes in
@@ -66,12 +71,12 @@ enum AnalysisAudioReader {
                 return CMBlockBufferCopyDataBytes(block, atOffset: 0, dataLength: count * MemoryLayout<Float>.size,
                                                   destination: base)
             }
-            guard status == kCMBlockBufferNoErr else { continue }
+            guard status == kCMBlockBufferNoErr else { return nil }
             let frames = count / channels
             // Remix and sync use media time. A secondary track can start
             // late or have gaps. Never collapse those holes or count codec
             // preroll as song time. Range reads have their own local clock.
-            var skip = 0
+            var accepted = 0..<frames
             if range == nil {
                 let pts = CMSampleBufferGetPresentationTimeStamp(buffer).seconds
                 guard let alignment = AnalysisSampleAlignment(pts: pts, rate: outRate, length: total,
@@ -83,13 +88,13 @@ enum AnalysisAudioReader {
                     mono.append(contentsOf: repeatElement(0, count: batch))
                     gap -= batch
                 }
-                skip = alignment.skip
+                accepted = alignment.accepted
             }
             if channels == 1 {
-                mono.append(contentsOf: scratch[skip..<frames])
+                mono.append(contentsOf: scratch[accepted])
             } else {
                 let scale = 1 / Float(channels)
-                for f in skip..<frames {
+                for f in accepted {
                     var sum: Float = 0
                     for c in 0..<channels { sum += scratch[f * channels + c] }
                     mono.append(sum * scale)
@@ -158,7 +163,7 @@ final class AnalysisAudioCache {
         }
         guard let read, current() else { return nil }
         cache.setObject(Box(read, source: asset, trackID: id), forKey: key,
-                        cost: read.samples.count * MemoryLayout<Float>.size)
+                        cost: read.samples.capacity * MemoryLayout<Float>.size)
         return read
     }
 
@@ -171,15 +176,22 @@ final class AnalysisAudioCache {
 }
 
 struct AnalysisSampleAlignment {
-    let gap, skip: Int
+    let gap: Int
+    let accepted: Range<Int>
+    var skip: Int { accepted.lowerBound }
 
     init?(pts: Double, rate: Double, length: Double, written: Int, frames: Int) {
         guard pts.isFinite, abs(pts) <= length + 1, rate.isFinite, rate > 0,
-              let start = Int(exactly: (pts * rate).rounded()) else { return nil }
+              let limit = Int(exactly: (length * rate).rounded(.down)), limit >= 0,
+              written >= 0, frames >= 0, let start = Int(exactly: (pts * rate).rounded()) else { return nil }
         // Resampling may put consecutive timestamps a sample apart.
         let (offset, overflow) = start.subtractingReportingOverflow(written)
         guard !overflow, offset > Int.min else { return nil }
-        gap = offset > 1 ? offset : 0
-        skip = offset < -1 ? min(frames, -offset) : 0
+        // Movie import trims a short trailing audio overrun to the final picture.
+        // Planning a remix against that tail would lose it again on placement.
+        let remaining = max(0, limit - written)
+        gap = offset > 1 ? min(remaining, offset) : 0
+        let first = offset < -1 ? min(frames, -offset) : 0
+        accepted = first..<(first + min(frames - first, remaining - gap))
     }
 }

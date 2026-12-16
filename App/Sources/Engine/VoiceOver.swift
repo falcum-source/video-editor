@@ -56,7 +56,6 @@ final class VoiceOverRecorder: NSObject, AVAudioRecorderDelegate {
         defer {
             if recorder == nil {
                 restoreSession()
-                try? FileManager.default.removeItem(at: url)
             }
         }
         let session = AVAudioSession.sharedInstance()
@@ -109,12 +108,6 @@ final class VoiceOverRecorder: NSObject, AVAudioRecorderDelegate {
         restoreSession()
         onChange?(false, 0)
         return url
-    }
-
-    /// Stops and deletes the file.
-    func cancel() {
-        if let url = stop() { try? FileManager.default.removeItem(at: url) }
-        url = nil
     }
 
     private func meter() {

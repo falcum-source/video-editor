@@ -29,6 +29,47 @@ final class WorkspacePresetTests: XCTestCase {
         }
     }
 
+    func testStudioShrinksContinuouslyAndProtectsBothHalvesOfTheStack() throws {
+        for threeRows in [false, true] {
+            var panels = try XCTUnwrap(WorkspacePreset.studio.layout.panels)
+            if threeRows { panels.move(.controls, to: .middle) }
+            let effects = try XCTUnwrap(panels.dock(of: .effects))
+            for first in [false, true] {
+                var previous = [PanelDock: CGRect]()
+                for height in 0...720 {
+                    let canvas = PanelLayout(size: CGSize(width: 720, height: height),
+                                             rowFraction: 0.58, sideFraction: 40.0 / 168, timelineFirst: first)
+                    let frames = canvas.frames(panels)
+                    for (dock, rect) in frames {
+                        XCTAssertGreaterThanOrEqual(rect.minY, -0.001)
+                        XCTAssertLessThanOrEqual(rect.maxY, CGFloat(height) + 0.001)
+                        for (other, frame) in frames where other != dock {
+                            XCTAssertTrue(frame.intersection(rect).isEmpty)
+                        }
+                        if let old = previous[dock] {
+                            XCTAssertEqual(old.minY, rect.minY, accuracy: 1.001)
+                            XCTAssertEqual(old.maxY, rect.maxY, accuracy: 1.001)
+                        }
+                    }
+                    // Every pane has room for a header and a 44 pt target once
+                    // the window fits all three (or four) vertically aligned panes.
+                    if height >= (threeRows ? 365 : 273) {
+                        for dock in [PanelDock.left, effects, .bottom] {
+                            XCTAssertGreaterThanOrEqual(try XCTUnwrap(frames[dock]).height, 89)
+                        }
+                    }
+                    if !threeRows && height == 330 {
+                        XCTAssertEqual(frames[.bottom]?.height, 146)
+                    }
+                    if !threeRows && height == 720 {
+                        XCTAssertEqual(try XCTUnwrap(frames[.centre]).height, 720 * 0.58, accuracy: 0.001)
+                    }
+                    previous = frames
+                }
+            }
+        }
+    }
+
     func testResizeStackWithoutMovingNeighbouringPanelsOrTimeline() throws {
         let config = WorkspacePreset.studio.layout
         for size in sizes {

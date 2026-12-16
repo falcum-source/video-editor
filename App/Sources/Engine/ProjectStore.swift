@@ -219,9 +219,31 @@ final class ProjectStore: ObservableObject {
         let making = root.appendingPathComponent(".duplicate-" + newID.uuidString, isDirectory: true)
         do {
             VersionKeeper.flush(projectFolder: folder(id))
-            try files.copyItem(at: folder(id), to: making)
+            let recovery = VoiceOverRecovery(project: id, media: mediaFolder(id))
+            guard let snapshot = savedProject(id) else { throw Failure.noSuchProject }
+            let excluded = try recovery.privateRecordings(in: snapshot)
+            if excluded.isEmpty {
+                try files.copyItem(at: folder(id), to: making)
+            } else {
+                // Skip private takes before copying. Even a failed duplicate
+                // must not leave another recording without a recovery receipt.
+                try files.createDirectory(at: making, withIntermediateDirectories: false)
+                for source in try files.contentsOfDirectory(at: folder(id), includingPropertiesForKeys: nil) {
+                    let target = making.appendingPathComponent(source.lastPathComponent)
+                    if source.lastPathComponent.caseInsensitiveCompare("Media") == .orderedSame {
+                        try files.createDirectory(at: target, withIntermediateDirectories: false)
+                        for file in try files.contentsOfDirectory(at: source, includingPropertiesForKeys: nil)
+                        where !excluded.contains(file.lastPathComponent.lowercased()) {
+                            try files.copyItem(at: file, to: target.appendingPathComponent(file.lastPathComponent))
+                        }
+                    } else {
+                        try files.copyItem(at: source, to: target)
+                    }
+                }
+            }
             let projectFile = making.appendingPathComponent("project.json", isDirectory: false)
             var project = try ProjectFile.decode(Data(contentsOf: projectFile))
+            guard excluded.isEmpty || project == snapshot else { throw Failure.changed }
             project.id = newID
             project.name = ProjectStore.copyName(project.name)
             try ProjectStore.write(ProjectFile.encode(project), to: projectFile)

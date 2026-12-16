@@ -1,4 +1,5 @@
 import CoreImage
+import CoreVideo
 import EditorCore
 import Foundation
 import Vision
@@ -12,15 +13,16 @@ import Vision
 ///   uses Vision's fast level on a picture at most 512 pixels long; export the accurate level at up to 1024. Fast is
 ///   a few milliseconds on recent iPhones; accurate can be tens of milliseconds a frame, so export is slower.
 /// - Masks are kept per clip, picture and frame time, not on adjustment layers or compound clips, whose picture
-///   other clips change (`MaskCache`, about 150 frames, each a small 8-bit picture),
+///   other clips change (`MaskCache`, up to 150 frames within the buffer byte budget),
 ///   so scrubbing back over a stretch or a paused frame being redrawn costs nothing.
 /// - Each frame is cut out on its own, so edges can flicker a little; the feather softens that.
 enum BackgroundRemoval {
     static func apply(_ effect: Effect, to image: CIImage, _ c: EffectRenderer.Context) -> CIImage {
         let extent = image.extent
         func v(_ key: String) -> Double { effect.value(key, at: c.sourceTime) }
-        let anySubject = v("subject") >= 0.5
-        let key = MaskCache.Key(picture: c.cacheKey, time: c.sourceTime.flicks, anySubject: anySubject,
+        guard let plan = SubjectMaskPlan(effect, at: c.sourceTime, scale: c.pixelScale,
+                                         unchangedPhoto: c.unchangedPhoto) else { return image }
+        let key = MaskCache.Key(picture: c.cacheKey, time: plan.pictureTime.flicks, anySubject: plan.anySubject,
                                 accurate: c.finalQuality, width: Int(extent.width), height: Int(extent.height))
         let kept = c.cacheKey == 0 ? nil : MaskCache.shared.mask(key)
         guard var mask = kept ?? make(image, key: key, keep: c.cacheKey != 0) else { return image }
@@ -37,11 +39,9 @@ enum BackgroundRemoval {
         mask = mask.cropped(to: extent)
 
         let background: CIImage
-        switch Int(v("background").rounded()) {
+        switch plan.background {
         case 1:
-            let blur = CGFloat(v("blur")) * c.pixelScale
-            background = blur >= 0.3
-                ? image.clampedToExtent().applyingGaussianBlur(sigma: Double(blur)).cropped(to: extent) : image
+            background = image.clampedToExtent().applyingGaussianBlur(sigma: Double(plan.blur)).cropped(to: extent)
         case 2:
             background = CIImage(color: GamingEffectRenderer.hsb(v("hue"), v("saturation"), v("brightness"))).cropped(to: extent)
         default:
@@ -64,31 +64,35 @@ enum BackgroundRemoval {
         let small = image.transformed(by: CGAffineTransform(translationX: -extent.minX, y: -extent.minY)
             .concatenating(CGAffineTransform(scaleX: scale, y: scale)), highQualityDownsample: true)
         let handler = VNImageRequestHandler(ciImage: small, options: [:])
-        var mask: CIImage?
+        var mask: CVPixelBuffer?
         if key.anySubject, #available(iOS 17.0, *) {
             mask = subjectMask(handler)
         }
         if mask == nil { mask = personMask(handler, accurate: key.accurate) }
         guard let mask else { return nil }
-        if keep { MaskCache.shared.keep(mask, for: key) }
-        return mask
+        let bitmap = CIImage(cvPixelBuffer: mask)
+        if keep {
+            let bytes = max(CVPixelBufferGetDataSize(mask), CVPixelBufferGetBytesPerRow(mask) * CVPixelBufferGetHeight(mask))
+            MaskCache.shared.keep(bitmap, for: key, bytes: bytes)
+        }
+        return bitmap
     }
 
-    private static func personMask(_ handler: VNImageRequestHandler, accurate: Bool) -> CIImage? {
+    private static func personMask(_ handler: VNImageRequestHandler, accurate: Bool) -> CVPixelBuffer? {
         let request = VNGeneratePersonSegmentationRequest()
         request.qualityLevel = accurate ? .accurate : .fast
         request.outputPixelFormat = kCVPixelFormatType_OneComponent8
         guard (try? handler.perform([request])) != nil, let buffer = request.results?.first?.pixelBuffer else { return nil }
-        return CIImage(cvPixelBuffer: buffer)
+        return buffer
     }
 
     /// Every foreground subject Vision finds (people, pets, objects), as one mask.
     @available(iOS 17.0, *)
-    private static func subjectMask(_ handler: VNImageRequestHandler) -> CIImage? {
+    private static func subjectMask(_ handler: VNImageRequestHandler) -> CVPixelBuffer? {
         let request = VNGenerateForegroundInstanceMaskRequest()
         guard (try? handler.perform([request])) != nil, let observation = request.results?.first,
               let buffer = try? observation.generateMask(forInstances: observation.allInstances) else { return nil }
-        return CIImage(cvPixelBuffer: buffer)
+        return buffer
     }
 }
 
@@ -108,28 +112,39 @@ final class MaskCache: @unchecked Sendable {
     static let limit = 150
 
     private let lock = NSLock()
-    private var masks: [Key: CIImage] = [:]
+    private let byteLimit: Int
+    private var used = 0
+    private var masks: [Key: (image: CIImage, bytes: Int)] = [:]
     private var order: [Key] = []
+
+    init(byteLimit: Int = min(48 << 20, max(16 << 20, CacheBudget.device.stills / 4))) {
+        self.byteLimit = max(0, byteLimit)
+    }
 
     /// The mask for a key; for the preview, an export's sharper mask of the same frame does too.
     func mask(_ key: Key) -> CIImage? {
         lock.withLock {
-            if let found = masks[key] { return found }
+            if let found = masks[key] { return found.image }
             guard !key.accurate else { return nil }
             var sharper = key
             sharper.accurate = true
-            return masks[sharper]
+            return masks[sharper]?.image
         }
     }
 
-    func keep(_ mask: CIImage, for key: Key) {
+    func keep(_ mask: CIImage, for key: Key, bytes: Int) {
+        guard bytes > 0, bytes <= byteLimit else { return }
         lock.withLock {
-            if masks.updateValue(mask, forKey: key) == nil { order.append(key) }
-            while order.count > MaskCache.limit { masks[order.removeFirst()] = nil }
+            if let old = masks.updateValue((mask, bytes), forKey: key) { used -= old.bytes }
+            else { order.append(key) }
+            used += bytes
+            while used > byteLimit || order.count > MaskCache.limit {
+                used -= masks.removeValue(forKey: order.removeFirst())?.bytes ?? 0
+            }
         }
     }
 
     func removeAll() {
-        lock.withLock { masks = [:]; order = [] }
+        lock.withLock { masks = [:]; order = []; used = 0 }
     }
 }
