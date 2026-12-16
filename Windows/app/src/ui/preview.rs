@@ -162,20 +162,28 @@ struct Adaptive {
 
 impl Adaptive {
     /// Called every draw: playing starting and stopping, and once a second while playing a measurement.
-    fn update(&mut self, stats: &PlaybackStats, playing: bool, rate: f64, now: Instant) {
+    /// `render_times` gives how long the full frames drawn since it was last called took (average and slowest, in
+    /// milliseconds; None when none was: a single picture is only decoded, which frames skipped tell of).
+    fn update(&mut self, stats: &PlaybackStats, playing: bool, rate: f64, now: Instant,
+              mut render_times: impl FnMut() -> Option<(f64, f64)>) {
         let seconds = now.duration_since(*self.clock.get_or_insert(now)).as_secs_f64();
         match (playing, self.playing) {
-            (true, false) => { self.policy.playback_started(seconds); self.last = Some(now); }
+            (true, false) => {
+                self.policy.playback_started(seconds);
+                self.last = Some(now);
+                // Frames drawn while paused or scrubbing don't count.
+                render_times();
+            }
             (false, true) => self.policy.playback_stopped(),
             _ => {}
         }
         self.playing = playing;
         if !playing || self.last.is_some_and(|l| now.duration_since(l) < Duration::from_secs(1)) { return; }
         self.last = Some(now);
-        // No drawing times are measured here: frames skipped and the pictures a second decide.
+        let (average, slowest) = render_times().unwrap_or((0.0, 0.0));
         let sample = editor_core::adaptive_preview::PlaybackSample {
-            frames_per_second: stats.fps(), target_frames_per_second: rate, average_render_milliseconds: 0.0,
-            slowest_render_milliseconds: 0.0, dropped_frames: stats.dropped as i64, frames_drawn: stats.count as i64,
+            frames_per_second: stats.fps(), target_frames_per_second: rate, average_render_milliseconds: average,
+            slowest_render_milliseconds: slowest, dropped_frames: stats.dropped as i64, frames_drawn: stats.count as i64,
         };
         self.policy.observe(&sample, seconds);
     }
@@ -275,7 +283,9 @@ impl Preview {
         let frame = editor.project().frame();
         self.stats.update(editor.is_playing(), editor.playhead(), frame, new_picture, Instant::now());
         if editor.is_playing() { self.stats.note_on_time(editor.playhead(), frame, self.on_time); }
-        self.adaptive.update(&self.stats, editor.is_playing(), editor.project().settings.frame_rate.per_second(), Instant::now());
+        let program = &self.program;
+        self.adaptive.update(&self.stats, editor.is_playing(), editor.project().settings.frame_rate.per_second(), Instant::now(),
+                             || program.as_ref().and_then(|p| p.take_render_times()));
         if self.show_stats { self.stats_overlay(&painter, screen, editor); }
         let transport = Rect::from_min_max(egui::pos2(full.min.x, screen.max.y), full.max);
         ui.painter().rect_filled(transport, 0, theme::SURFACE);
