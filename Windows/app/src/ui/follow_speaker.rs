@@ -101,9 +101,17 @@ fn speaker_of(clip: &editor_core::Clip) -> Option<i64> {
 }
 
 /// Gives each caption of each followed speaker on `captions` X and Y keyframes that keep it above its character,
-/// easing to and from the bottom centre (`rest_y`). Captions of speakers not followed are left as they are.
-pub fn follow(p: &mut Project, captions: Id, rest_y: f64) -> Result<(), String> {
-    let paths = kept(p, captions);
+/// easing to and from the bottom centre (the style's place). Each speaker's character is the one kept on the track,
+/// else their speaker style's `follow_path` (boxes in the frame, sequence time). Captions of speakers not followed
+/// are left as they are.
+pub fn follow(p: &mut Project, captions: Id, style: &crate::analysis::captions::CaptionStyle) -> Result<(), String> {
+    let rest_y = style.vertical_position;
+    let mut paths = kept(p, captions);
+    for s in &style.speaker_styles {
+        if let (false, Some(path)) = (paths.contains_key(&s.speaker), &s.follow_path) {
+            paths.insert(s.speaker, path.samples().iter().map(|x| (x.time, x.b)).collect());
+        }
+    }
     if paths.is_empty() { return Ok(()); }
     let rate = p.settings.frame_rate;
     let clips: Vec<(Id, Time, Time, i64, f64)> = p.track(captions).map(|t| t.clips.iter().filter_map(|c| {
@@ -178,7 +186,7 @@ impl Picker {
     pub fn progress_ui(&mut self, ui: &mut egui::Ui) { self.job.progress_ui(ui); }
 
     /// Puts a finished follow in.
-    pub fn poll(&mut self, editor: &mut crate::editor::Editor, rest_y: f64) {
+    pub fn poll(&mut self, editor: &mut crate::editor::Editor, style: &crate::analysis::captions::CaptionStyle) {
         let Some(end) = self.job.poll() else { return };
         let (Some((speaker, captions)), Some(tracked)) = (self.picking.take(), self.tracked.take()) else { return };
         match end {
@@ -186,7 +194,7 @@ impl Picker {
                 let done = editor.apply_change("Follow the speaker", |p| {
                     let framed = frame_path(p, &path, tracked).ok_or("The video clip is no longer there.")?;
                     keep(p, captions, speaker, Some(&framed));
-                    follow(p, captions, rest_y)
+                    follow(p, captions, style)
                 });
                 if done.is_none() { self.problem = Some("Couldn't make the captions follow.".into()); }
             }
@@ -244,7 +252,7 @@ mod tests {
             TranscribedWord::new("we", s(0.5), s(0.3), 1.0).said_by(Some(0)),
             TranscribedWord::new("go", s(3.0), s(0.4), 1.0).said_by(Some(1)),
         ];
-        let style = super::super::game_captions::preset().style;
+        let style = super::super::game_captions::find(super::super::game_captions::ID).unwrap().style;
         let lines = captions::timed_caption_lines(&words, &style, p.settings.frame_rate);
         let track = captions::add_captions(&mut p, &lines, &style).unwrap();
         (p, track)
@@ -268,7 +276,7 @@ mod tests {
         // Speaker 0's character stands right of centre, head top at y = −0.15, the whole time.
         let path: FramePath = (0..=60).map(|i| (s(i as f64 / 30.0), PictureBox::new(0.25, 0.0, 0.1, 0.3))).collect();
         keep(&mut p, track, 0, Some(&path));
-        follow(&mut p, track, 0.3).unwrap();
+        follow(&mut p, track, &super::super::game_captions::find(super::super::game_captions::ID).unwrap().style).unwrap();
         let clips = &p.track(track).unwrap().clips;
         let first = &clips[0];
         let mid = first.start + Time((first.duration.0) / 2);
