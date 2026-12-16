@@ -587,7 +587,7 @@ struct AutoCaptionSheet: View {
         let saved = trackID == nil && source != .audio
         // Detection transcribes missing files. Only review coverage once those words have arrived.
         let warning = saved && !(detecting && needsSpeech) ? model.captionTranscriptWarning : nil
-        if let warning, model.timelineTranscript.isEmpty {
+        if let warning, model.savedCaptionWords.isEmpty {
             error = warning
             return
         }

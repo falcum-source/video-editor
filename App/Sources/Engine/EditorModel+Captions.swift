@@ -142,7 +142,7 @@ extension EditorModel {
             message = warning + " Open Auto captions and choose Timeline audio to listen again."
             return false
         }
-        let spoken = timelineTranscript
+        let spoken = savedCaptionWords
         do {
             try transcripts.checkCurrent(Set(spoken.map(\.mediaID)))
         } catch {
@@ -166,6 +166,10 @@ extension EditorModel {
             return false
         }
         return addReviewedCaptions(captions, style: style, hiding: previous)
+    }
+
+    var savedCaptionWords: [TimelineWord] {
+        CaptionTranscript.words(project, files: transcripts.all)
     }
 
     var captionTranscriptWarning: String? {
@@ -342,13 +346,13 @@ enum CaptionGenerationReview {
     /// Short speech or long silence can be intentional. Ask before trusting a partial cached recording.
     static func warning(in project: Project, transcripts: [UUID: Transcript]) -> String? {
         var missing = false, found = false, saved = false
-        for (clip, trackID) in project.transcribedClips() {
-            guard let file = transcripts[clip.mediaID] else { missing = true; continue }
+        for passage in CaptionTranscript.passages(in: project) {
+            guard let file = transcripts[passage.first.mediaID] else { missing = true; continue }
             saved = true
-            let words = clip.timelineWords(file, trackID: trackID)
+            let words = passage.words(file)
             guard let first = words.first, let last = words.last else { missing = true; continue }
             found = true
-            if clip.duration >= Time(seconds: 20), last.end - first.start < clip.duration.scaled(by: 0.25) {
+            if passage.duration >= Time(seconds: 20), last.end - first.start < passage.duration.scaled(by: 0.25) {
                 return "Saved words cover only a short part of a recording. The rest may be silent or missing."
             }
         }

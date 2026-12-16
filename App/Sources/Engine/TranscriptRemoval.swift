@@ -53,7 +53,10 @@ enum TimelineSpeech {
     }
 
     static func words(_ project: Project, files: [UUID: Transcript]) -> [TimelineWord] {
-        let words = project.timelineWords(files)
+        unique(project.timelineWords(files))
+    }
+
+    static func unique(_ words: [TimelineWord]) -> [TimelineWord] {
         var seen = Set<Occurrence>()
         return words.filter { seen.insert(Occurrence(media: $0.mediaID, index: $0.index, span: $0.range)).inserted }
     }
