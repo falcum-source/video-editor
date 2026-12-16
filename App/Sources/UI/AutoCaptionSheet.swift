@@ -73,6 +73,7 @@ struct AutoCaptionSheet: View {
     private enum Source: String {
         case audio = "Timeline audio"
         case transcript = "Labelled transcript"
+        case nested = "Nested transcript"
         case detect = "Detect speakers"
     }
 
@@ -99,6 +100,7 @@ struct AutoCaptionSheet: View {
     @State private var review: GenerationReview?
 
     private struct GenerationReview {
+        let source: Source
         let path: [UUID]
         let project: Project
         let tracks: [Track]
@@ -224,6 +226,13 @@ struct AutoCaptionSheet: View {
         .alert("Captions unavailable", isPresented: Binding(
             get: { error != nil }, set: { if !$0 { error = nil } }
         )) {
+            if source == .nested || (source == .transcript && NestedCaptionInput.offered(in: model.project)) {
+                Button("Switch to Timeline audio") {
+                    error = nil
+                    listen = .everything
+                    source = .audio
+                }
+            }
             Button("OK") { error = nil }
         } message: {
             Text(error ?? "")
@@ -549,6 +558,9 @@ struct AutoCaptionSheet: View {
         Menu {
             Button(Source.audio.rawValue) { source = .audio }
             Button(Source.transcript.rawValue) { source = .transcript }
+            if NestedCaptionInput.offered(in: model.project) {
+                Button(Source.nested.rawValue) { source = .nested }
+            }
             Button(Source.detect.rawValue) { source = .detect }
                 .disabled(!model.supportsSpeakerDetection)
         } label: {
@@ -784,7 +796,13 @@ struct AutoCaptionSheet: View {
                 + " Similar voices may be grouped together. Labels and manual clears stay. Review unlabelled passages in Transcript."
         }
         let availability = model.supportsSpeakerDetection ? "" : " Automatic speaker detection is unavailable."
+        if source == .nested {
+            return "Uses one nested recording with locally reviewed speakers and the same microphone. No new listening. For mixed or protected edits, choose Timeline audio."
+        }
         if source == .transcript {
+            if NestedCaptionInput.offered(in: model.project) {
+                return "Labelled transcript skips nested sequences. Choose Nested transcript for one reviewed recording or Timeline audio for the full edit."
+            }
             return "Uses saved words and speaker colours. Choose Timeline audio to listen again. Assign speakers in Layout → Transcript." + availability
         }
         let privacy = onDeviceOnly ? "Speech stays on this device. No server fallback."
@@ -890,7 +908,7 @@ struct AutoCaptionSheet: View {
         let visible = trackID == nil ? model.project.captionTracks.filter { !$0.hidden } : []
         let saved = trackID == nil && source != .audio
         // Detection transcribes missing files. Only review coverage once those words have arrived.
-        let warning = saved && !(detecting && needsSpeech) ? model.captionTranscriptWarning : nil
+        let warning = saved && source != .nested && !(detecting && needsSpeech) ? model.captionTranscriptWarning : nil
         if let warning, CaptionTranscript.spokenRecordings(model.project, files: model.transcripts.all).isEmpty {
             error = warning
             return
@@ -899,7 +917,7 @@ struct AutoCaptionSheet: View {
         // track, but only the explicit choice confirms a microphone for censoring.
         let microphones = detecting ? microphoneChoices.resolved(in: model.project,
                                                                    missing: Set(model.untranscribedMedia)) : nil
-        let checked = GenerationReview(path: model.timelinePath, project: model.project, tracks: visible, warning: warning,
+        let checked = GenerationReview(source: source, path: model.timelinePath, project: model.project, tracks: visible, warning: warning,
                                        files: saved ? model.transcripts.all : nil,
                                        localOnly: privateSpeech || CaptionSpeechPrivacy.localOnly(), listening: listen,
                                        microphones: microphones, stereo: detecting ? stereoChoices : [])
@@ -909,7 +927,8 @@ struct AutoCaptionSheet: View {
 
     private func submit(_ checked: GenerationReview, hiding previous: [Track] = []) {
         guard !busy else { return }
-        guard checked.path == model.timelinePath, CaptionInputs.match(model.project, checked.project), checked.files == nil || checked.files == model.transcripts.all else {
+        guard checked.source == source, checked.path == model.timelinePath, CaptionInputs.match(model.project, checked.project),
+              checked.files == nil || checked.files == model.transcripts.all else {
             error = "The timeline or transcript changed. Review the tracks again."
             return
         }
@@ -972,7 +991,8 @@ struct AutoCaptionSheet: View {
                     finish(added)
                 }
             }
-        case .transcript:
+        case .transcript, .nested:
+            let nested = source == .nested
             submitting = true
             generation = Task { @MainActor in
                 defer { generation = nil }
@@ -983,7 +1003,7 @@ struct AutoCaptionSheet: View {
                     error = "The timeline or transcript changed. Review the tracks again."
                     return
                 }
-                await addTranscript(style, allowPartial: checked.warning != nil, hiding: previous)
+                await addTranscript(style, allowPartial: checked.warning != nil, hiding: previous, nested: nested)
             }
         case .detect:
             guard model.supportsSpeakerDetection else {
@@ -1037,15 +1057,16 @@ struct AutoCaptionSheet: View {
         }
     }
 
-    private func addTranscript(_ style: CaptionStyle, allowPartial: Bool, hiding previous: [Track]) async {
+    private func addTranscript(_ style: CaptionStyle, allowPartial: Bool, hiding previous: [Track], nested: Bool = false) async {
         // IDs may be sparse or unnamed. Cover the full range supported by the palette.
         guard !model.transcripts.all.isEmpty else {
             submitting = false
-            error = "Transcribe your recordings in Layout → Transcript first."
+            error = nested ? "No saved words were found. Choose Timeline audio to listen to this edit." :
+                "Transcribe your recordings in Layout → Transcript first."
             return
         }
         let added = await model.generateTranscriptCaptions(style: style.withSpeakerColors(count: 64),
-                                                           allowPartial: allowPartial, hiding: previous)
+                                                           allowPartial: allowPartial, hiding: previous, nested: nested)
         finish(added)
     }
 

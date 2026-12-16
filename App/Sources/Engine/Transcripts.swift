@@ -103,6 +103,15 @@ final class TranscriptStore: ObservableObject {
     var confirmedMicrophones: [UUID: [Int]] { routes.filter { confirmed.contains($0.key) } }
     func sourceStreams(_ id: UUID) -> [Int]? { routes[id] }
 
+    /// Used only after checkForAudition verifies the current disk state.
+    /// The planner requires a labelled word. Missing or invalid receipts
+    /// make all such labels unconfirmed, even after a cold reopen.
+    func reviewedNestedSource(_ id: UUID, url: URL, revision: MediaFileIdentity, route: [Int]) -> Bool {
+        guard sources[id] == url.lastPathComponent, routes[id] == route,
+              inferredSpeakerWords[id]?.isEmpty != false, let review = reviews[id] else { return false }
+        return review.binds(url, revision: revision)
+    }
+
     // Unverified includes older/imported labels without local review history.
     private var reviews: [UUID: SpeakerReviewReceipt] = [:]
     @Published private(set) var inferredSpeakerWords: [UUID: Set<Int>] = [:] {

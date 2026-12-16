@@ -64,6 +64,12 @@ struct SpeakerReviewReceipt: Sendable {
         binding = Self.digest(Data(header.utf8) + hash.bytes)
     }
 
+    /// A document without a recording is still readable. It must never
+    /// establish consent to reuse a voice outside the original sequence.
+    func binds(_ source: URL, revision: MediaFileIdentity) -> Bool {
+        recording?.standardizedFileURL == source.standardizedFileURL && media == revision
+    }
+
     var currentDocument: Bool {
         MediaFileIdentity.readOnWorker(transcript) == owner && MediaFileIdentity.readOnWorker(file) == revision
     }

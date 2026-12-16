@@ -245,11 +245,14 @@ extension EditorModel {
     /// The panel and command both run the expensive placement off the main actor.
     @MainActor
     func generateTranscriptCaptions(style: CaptionStyle, allowPartial: Bool = false,
-                                    hiding previous: [Track] = []) async -> Bool {
+                                    hiding previous: [Track] = [], nested: Bool = false) async -> Bool {
         guard !isGone, !Task.isCancelled, captionProgress.begin() else { return false }
         defer { captionProgress.end() }
+        let routes = nested ? Dictionary(uniqueKeysWithValues: transcripts.all.keys.compactMap { id in
+            transcripts.sourceStreams(id).map { (id, $0) }
+        }) : nil
         let request = CaptionGeneration(project: project, path: timelinePath, style: style, previous: previous,
-                                        files: transcripts.all)
+                                        files: transcripts.all, nestedRoutes: routes)
         return await prepareCaptions(request, allowPartial: allowPartial)
     }
 
@@ -295,6 +298,14 @@ extension EditorModel {
             for id in result.recordings {
                 guard !isGone, !progress.isCancelled, !Task.isCancelled else { return false }
                 try await transcripts.checkForAudition(id)
+                if let routes = request.nestedRoutes {
+                    guard let route = routes[id], let item = request.project.mediaItem(id),
+                          let tracks = item.audioStreams, !tracks.isEmpty, tracks.allSatisfy({ $0.trackID > 0 }),
+                          let entry = library.reviewedAudio(item, streams: route), entry.matchesCensorTracks(of: item),
+                          let revision = entry.fileIdentity,
+                          transcripts.reviewedNestedSource(id, url: library.url(item), revision: revision, route: route)
+                    else { throw NestedCaptionInput.Issue.changed }
+                }
             }
             if let sources, !(await sources.isCurrent()) { throw CaptionAudioGuard.Changed() }
             guard !isGone, !progress.isCancelled, !Task.isCancelled else { return false }

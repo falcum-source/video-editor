@@ -20,6 +20,7 @@ struct CaptionGeneration: Sendable {
     let style: CaptionStyle
     let previous: [Track]
     let files: [UUID: Transcript]?
+    var nestedRoutes: [UUID: [Int]]? = nil
 
     func isCurrent(in current: Project, path currentPath: [UUID], transcripts: [UUID: Transcript]) -> Bool {
         path == currentPath && current == project && (files == nil || files == transcripts)
@@ -30,13 +31,18 @@ struct CaptionGeneration: Sendable {
         var style = style
         var words = heard
         var recordings = Set<UUID>()
+        var timing = project
         if let files {
-            if !allowPartial, let warning = CaptionGenerationReview.warning(in: project, transcripts: files) {
+            if let nestedRoutes {
+                timing = try NestedCaptionInput.timeline(project, files: files, routes: nestedRoutes)
+            }
+            if (!allowPartial || nestedRoutes != nil), let warning = CaptionGenerationReview.warning(in: timing, transcripts: files) {
                 throw Issue(reason: warning + " Open Auto captions and choose Timeline audio to listen again.")
             }
-            let spoken = CaptionTranscript.words(project, files: files)
+            let spoken = CaptionTranscript.words(timing, files: files)
             recordings = Set(spoken.map(\.mediaID))
             words = Project.captionWords(spoken)
+            if nestedRoutes != nil && words.isEmpty { throw NestedCaptionInput.Issue.silent }
             if words.isEmpty && !project.untranscribedMedia(files).isEmpty {
                 throw Issue(reason: "Transcribe the timeline first (Text panel), then make captions from it.")
             }
@@ -48,7 +54,7 @@ struct CaptionGeneration: Sendable {
         let lines = Project.timedCaptionLines(words, style: style, frameRate: project.settings.frameRate)
         guard !lines.isEmpty else { throw Issue(reason: "No speech was found on the timeline.") }
         try Task.checkCancellation()
-        let captions = CaptionTimelineBounds.fit(lines, in: project)
+        let captions = CaptionTimelineBounds.fit(lines, in: timing)
         guard !captions.isEmpty else { throw Issue(reason: "No captions fit in the current edit.") }
         let match = CaptionGenerationReview.duplicate(captions, in: project, fromTranscript: files != nil)
         if let match, !(previous.contains(match) && previous.count > 1) {
