@@ -222,6 +222,12 @@ final class TranscriptStore: ObservableObject {
         originals[id.uuidString + "/" + source] ?? source
     }
 
+    /// Only the same file or copies explicitly paired by the optimiser qualify.
+    /// A different media ID, a similar name or matching stream numbers cannot link files.
+    func sameRecording(id: UUID, source: String, candidate: String) -> Bool {
+        !source.isEmpty && !candidate.isEmpty && recording(id, source) == recording(id, candidate)
+    }
+
     private func backupName(_ id: UUID, _ source: String) -> String {
         let digest = TransferHashing.sha256(Array(recording(id, source).utf8))
         return id.uuidString + "-" + TransferEncoding.hex(digest) + ".json"

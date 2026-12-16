@@ -189,6 +189,20 @@ final class TranscriptRelinkTests: XCTestCase {
         XCTAssertEqual(TranscriptStore(folder: folder).transcript(id), correction)
     }
 
+    func testOnlyVerifiedOptimizedCopiesOfOneMediaItemShareARecording() throws {
+        let id = UUID()
+        let store = TranscriptStore(folder: folder)
+        try store.useOptimizedCopy(id, from: "host.mov", to: "first.mov")
+        try store.useOptimizedCopy(id, from: "first.mov", to: "second.mov")
+        let reopened = TranscriptStore(folder: folder)
+        XCTAssertTrue(reopened.sameRecording(id: id, source: "host.mov", candidate: "second.mov"))
+        XCTAssertTrue(reopened.sameRecording(id: id, source: "second.mov", candidate: "first.mov"))
+        XCTAssertFalse(reopened.sameRecording(id: UUID(), source: "host.mov", candidate: "second.mov"))
+        XCTAssertFalse(reopened.sameRecording(id: id, source: "host.mov", candidate: "host copy.mov"))
+        XCTAssertFalse(reopened.sameRecording(id: id, source: "", candidate: "second.mov"))
+        XCTAssertFalse(reopened.sameRecording(id: id, source: "", candidate: ""))
+    }
+
     func testDamagedBackupCannotDisplaceActiveTranscript() throws {
         let store = TranscriptStore(folder: folder)
         let id = UUID()
