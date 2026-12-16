@@ -282,6 +282,18 @@ enum TimelineTranscriber {
             onDeviceOnly || (watchPrivacy && CaptionSpeechPrivacy.localOnly())
         }
         if requiresDevice(), !onDevice { throw Failure.notOnDevice }
+        // The temporary WAV may have just read a replacement at the same
+        // path. Before any network request, recheck the sources that were
+        // pinned when building this mix, then recheck consent after the hop.
+        func verifyUpload() async throws {
+            do { try await built.exportAudio?.verify() }
+            catch {
+                try Task.checkCancellation()
+                throw CaptionAudioGuard.Changed()
+            }
+            try Task.checkCancellation()
+            if requiresDevice() { throw Failure.notOnDevice }
+        }
         guard recognizer.isAvailable else {
             throw onDevice ? Failure.unavailable : Failure.needsInternet(language: name(of: used))
         }
@@ -321,8 +333,8 @@ enum TimelineTranscriber {
                 // Nothing to hear: not worth the recogniser's time (and it would only say "no speech").
                 pieces.append((chunk: chunk, words: []))
             } else {
+                if !onDevice { try await verifyUpload() }
                 do {
-                    if !onDevice && requiresDevice() { throw Failure.notOnDevice }
                     pieces.append((chunk: chunk, words: try await recognize(url, with: recognizer, onDevice: onDevice)))
                 } catch {
                     try Task.checkCancellation()
@@ -330,6 +342,7 @@ enum TimelineTranscriber {
                     var failure: Error? = isNoSpeech(error) ? nil : error
                     if onDevice, !requiresDevice(), failure != nil {
                         // The device's recogniser failed: Apple's server may do better (needs the internet).
+                        try await verifyUpload()
                         if let again = try? await recognize(url, with: recognizer, onDevice: false) {
                             answer = again
                             failure = nil
