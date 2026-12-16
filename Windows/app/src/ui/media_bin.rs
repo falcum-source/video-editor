@@ -518,12 +518,20 @@ impl MediaBin {
         let _ = crate::prefs::set(prefs);
     }
 
-    /// Kind, use and label chips under the search box; each narrows what the list shows, the project over.
+    /// One quiet row under the search box: the kinds as text toggles, then a Filters menu with use and labels (a
+    /// count on it while any is on), and Clear while anything narrows the list. Each narrows what the list shows,
+    /// the project over.
     fn filter_bar(&mut self, ui: &mut egui::Ui) {
         ui.horizontal_wrapped(|ui| {
-            ui.spacing_mut().item_spacing = egui::vec2(4.0, 4.0);
-            let mut chip = |ui: &mut egui::Ui, text: &str, on: bool, tip: &str| {
-                let r = ui.add(egui::Button::new(RichText::new(text).size(theme::SMALL_SIZE)).selected(on).min_size(egui::vec2(0.0, 22.0)));
+            ui.spacing_mut().item_spacing = egui::vec2(2.0, 4.0);
+            let chip = |ui: &mut egui::Ui, text: &str, on: bool, tip: &str| {
+                let galley = ui.painter().layout_no_wrap(text.to_string(), egui::FontId::proportional(theme::SMALL_SIZE), Color32::WHITE);
+                let (rect, r) = ui.allocate_exact_size(egui::vec2(galley.size().x + 14.0, 22.0), Sense::click());
+                let fill = if on { *theme::ACCENT_DIM } else if r.hovered() { *theme::HOVER } else { Color32::TRANSPARENT };
+                ui.painter().rect_filled(rect, theme::RADIUS, fill);
+                let ink = if on { Color32::WHITE } else if r.hovered() { *theme::TEXT } else { *theme::TEXT_DIM };
+                ui.painter().galley_with_override_text_color(rect.center() - galley.size() / 2.0, galley, ink);
+                widgets::focus_ring(ui, &r, rect);
                 r.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::Button, true, on, tip));
                 r.on_hover_text(tip).clicked()
             };
@@ -535,21 +543,32 @@ impl MediaBin {
                 let on = cats.iter().all(|c| self.categories.contains(c));
                 if chip(ui, text, on, tip) { for c in cats { if on { self.categories.remove(c); } else { self.categories.insert(*c); } } }
             }
-            ui.separator();
-            for (text, u, tip) in [("Used", UsageFilter::Used, "Show only media that is on a timeline"), ("Unused", UsageFilter::Unused, "Show only media that is on no timeline")] {
-                let on = self.usage == u;
-                if chip(ui, text, on, tip) { self.usage = if on { UsageFilter::Any } else { u }; }
-            }
-            ui.separator();
-            for l in MediaLabel::ALL {
-                let on = self.label_filter.contains(l);
-                let (rect, r) = ui.allocate_exact_size(egui::vec2(18.0, 22.0), Sense::click());
-                ui.painter().circle_filled(rect.center(), if on { 7.0 } else { 5.0 }, label_colour(*l));
-                if on { ui.painter().circle_stroke(rect.center(), 8.5, egui::Stroke::new(1.5_f32, Color32::WHITE)); }
-                widgets::focus_ring(ui, &r, rect);
-                r.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::Button, true, on, format!("Show only {} items", l.title())));
-                if r.on_hover_text(format!("Show only {} items", l.title())).clicked() { if on { self.label_filter.remove(l); } else { self.label_filter.insert(*l); } }
-            }
+            // Use and labels, in a menu: sixteen colour dots in the panel were more noise than help.
+            let count = usize::from(self.usage != UsageFilter::Any) + self.label_filter.len();
+            let caption = if count > 0 { format!("Filters · {count}") } else { "Filters".to_string() };
+            let button = egui::Button::new(RichText::new(format!("{caption}  {}", icons::DOWN)).size(theme::SMALL_SIZE)
+                .color(if count > 0 { Color32::WHITE } else { *theme::TEXT_DIM })).frame_when_inactive(count > 0)
+                .fill(if count > 0 { *theme::ACCENT_DIM } else { Color32::TRANSPARENT }).min_size(egui::vec2(0.0, 22.0));
+            let (r, _) = egui::containers::menu::MenuButton::from_button(button).ui(ui, |ui| {
+                ui.set_min_width(190.0);
+                widgets::menu_heading(ui, "Use");
+                for (text, u) in [("On a timeline", UsageFilter::Used), ("On no timeline", UsageFilter::Unused)] {
+                    let on = self.usage == u;
+                    if widgets::menu_check(ui, text, "", on) { self.usage = if on { UsageFilter::Any } else { u }; }
+                }
+                ui.separator();
+                widgets::menu_heading(ui, "Label");
+                for l in MediaLabel::ALL {
+                    let on = self.label_filter.contains(l);
+                    let row_top = ui.cursor().min.y;
+                    if widgets::menu_check(ui, &l.title(), "", on) { if on { self.label_filter.remove(l); } else { self.label_filter.insert(*l); } }
+                    // The label's colour at the row's right end.
+                    let right = ui.max_rect().right() - 12.0;
+                    ui.painter().circle_filled(egui::pos2(right, row_top + 11.0), 4.5, label_colour(*l));
+                }
+            });
+            r.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, "Filter by use and label"));
+            r.on_hover_text("Show only media on (or not on) a timeline, or with a label");
             if self.is_filtering() && chip(ui, "Clear", false, "Remove the search and every filter") {
                 self.filter.clear();
                 self.categories.clear();

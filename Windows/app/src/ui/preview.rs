@@ -35,6 +35,9 @@ type ProgramTimeline = (Arc<Project>, Arc<crate::export::plan::Timeline>, u64);
 
 #[derive(Default)]
 pub struct Preview {
+    /// The room at the right end of the transport bar where the panel puts the monitor's View and settings menus
+    /// (they belong to the panel, not to the picture), this frame.
+    pub settings_slot: Option<Rect>,
     /// One texture, updated in place with each new picture.
     texture: Option<TextureHandle>,
     /// The decoded picture on screen, before its look (the Color panel's scopes draw the grade themselves).
@@ -338,7 +341,7 @@ impl Preview {
         let transport = Rect::from_min_max(egui::pos2(full.min.x, screen.max.y), full.max);
         ui.painter().rect_filled(transport, 0, theme::SURFACE);
         ui.painter().hline(transport.x_range(), transport.min.y + 0.5, egui::Stroke::new(1.0_f32, theme::LINE));
-        transport_ui(ui, transport, editor);
+        self.settings_slot = Some(transport_ui(ui, transport, editor));
         ui.advance_cursor_after_rect(full);
         area
     }
@@ -874,7 +877,9 @@ impl TransportFit {
 /// The timecode at the left, the controls in the middle (or just after the timecode when narrow), Undo and Redo
 /// and the sound level at the right. Narrower windows get smaller buttons, then lose the length of the project and
 /// the frame step buttons, so it always fits.
-fn transport_ui(ui: &mut egui::Ui, rect: Rect, editor: &mut Editor) {
+/// The bar under the picture: the playhead's time at the left, the transport in the middle, the sound level and
+/// room for the monitor's menus at the right (given back, for the panel to fill).
+fn transport_ui(ui: &mut egui::Ui, rect: Rect, editor: &mut Editor) -> Rect {
     let rate = editor.project().settings.frame_rate;
     let end = editor.project().duration();
     let now = widgets::time_text(rate, editor.playhead());
@@ -904,21 +909,21 @@ fn transport_ui(ui: &mut egui::Ui, rect: Rect, editor: &mut Editor) {
     let has_markers = !editor.project().markers.is_empty();
     let w = fit.button;
     if transport_button(&mut c, icons::SKIP_BACK, &super::shortcuts::tip("Go to the start", super::shortcuts::Action::GoToStart), true, w, *theme::TEXT).clicked() { editor.seek(Time::ZERO); }
-    if transport_button(&mut c, icons::FIRST, &super::shortcuts::tip("Previous marker", super::shortcuts::Action::PreviousMarker), has_markers, w, theme::AMBER).clicked() { editor.go_to_marker(false); }
+    if transport_button(&mut c, icons::FIRST, &super::shortcuts::tip("Previous marker", super::shortcuts::Action::PreviousMarker), has_markers, w, *theme::TEXT).clicked() { editor.go_to_marker(false); }
     if fit.frame_steps && transport_button(&mut c, icons::LEFT, &super::shortcuts::tip("Previous frame", super::shortcuts::Action::FrameBack), true, w, *theme::TEXT).clicked() { editor.step_frames(-1); }
     if play_button(&mut c, editor.is_playing()).clicked() { editor.toggle_play(); }
     if fit.frame_steps && transport_button(&mut c, icons::RIGHT, &super::shortcuts::tip("Next frame", super::shortcuts::Action::FrameForward), true, w, *theme::TEXT).clicked() { editor.step_frames(1); }
-    if transport_button(&mut c, icons::LAST, &super::shortcuts::tip("Next marker", super::shortcuts::Action::NextMarker), has_markers, w, theme::AMBER).clicked() { editor.go_to_marker(true); }
+    if transport_button(&mut c, icons::LAST, &super::shortcuts::tip("Next marker", super::shortcuts::Action::NextMarker), has_markers, w, *theme::TEXT).clicked() { editor.go_to_marker(true); }
     if transport_button(&mut c, icons::SKIP_FORWARD, &super::shortcuts::tip("Go to the end", super::shortcuts::Action::GoToEnd), true, w, *theme::TEXT).clicked() { editor.pause(); editor.seek(end); }
 
     let mut right = ui.new_child(egui::UiBuilder::new().max_rect(rect.shrink2(egui::vec2(10.0, 0.0))).layout(egui::Layout::right_to_left(egui::Align::Center)));
     right.spacing_mut().item_spacing.x = fit.gap;
     super::voice_over::meter(&mut right, &editor.meters(), egui::vec2(METER_WIDTH, 22.0));
     right.add_space(6.0);
-    let redo_tip = editor.redo_name().map(|n| super::shortcuts::tip(&format!("Redo {n}"), super::shortcuts::Action::Redo)).unwrap_or_else(|| "Nothing to redo".into());
-    if transport_button(&mut right, icons::REDO, &redo_tip, editor.can_redo(), w, *theme::TEXT).clicked() { editor.redo(); }
-    let undo_tip = editor.undo_name().map(|n| super::shortcuts::tip(&format!("Undo {n}"), super::shortcuts::Action::Undo)).unwrap_or_else(|| "Nothing to undo".into());
-    if transport_button(&mut right, icons::UNDO, &undo_tip, editor.can_undo(), w, *theme::TEXT).clicked() { editor.undo(); }
+    // Two buttons' room: Premiere keeps its monitor settings at this end of the bar (undo and redo are in the
+    // Edit menu, Ctrl+Z and Ctrl+Shift+Z).
+    let (slot, _) = right.allocate_exact_size(egui::vec2(2.0 * w + fit.gap, theme::CONTROL), egui::Sense::hover());
+    slot
 }
 
 fn transport_button(ui: &mut egui::Ui, icon: &str, label: &str, enabled: bool, width: f32, colour: Color32) -> egui::Response {
@@ -932,16 +937,16 @@ fn transport_button(ui: &mut egui::Ui, icon: &str, label: &str, enabled: bool, w
 fn play_button(ui: &mut egui::Ui, playing: bool) -> egui::Response {
     let label = &super::shortcuts::tip(if playing { "Pause" } else { "Play" }, super::shortcuts::Action::PlayPause);
     let (rect, r) = ui.allocate_exact_size(egui::vec2(PLAY_SIZE, PLAY_SIZE), egui::Sense::click());
-    // A light-blue disc with a dark symbol: the one button the eye should find first.
-    let fill = if r.is_pointer_button_down_on() { Color32::from_rgb(130, 184, 238) } else if r.hovered() { Color32::from_rgb(190, 226, 255) } else { theme::ACCENT_FILL };
+    // A quiet disc with a white symbol: found first by its size and place, not by a loud colour.
+    let fill = if r.is_pointer_button_down_on() { *theme::PRESSED } else if r.hovered() { *theme::HOVER } else { *theme::RAISED };
     let p = ui.painter();
-    p.circle_filled(rect.center() + egui::vec2(0.0, 1.5), PLAY_SIZE / 2.0, Color32::from_black_alpha(90));
     p.circle_filled(rect.center(), PLAY_SIZE / 2.0, fill);
+    p.circle_stroke(rect.center(), PLAY_SIZE / 2.0 - 0.5, egui::Stroke::new(1.0_f32, theme::LINE_STRONG));
     if r.has_focus() { p.circle_stroke(rect.center(), PLAY_SIZE / 2.0 + 2.0, egui::Stroke::new(1.5_f32, theme::ACCENT)); }
     // The play triangle looks centred a little right of the middle.
     let nudge = if playing { 0.0 } else { 1.5 };
     p.text(rect.center() + egui::vec2(nudge, 0.0), Align2::CENTER_CENTER, if playing { icons::PAUSE } else { icons::PLAY },
-        FontId::proportional(15.0), *theme::BG);
+        FontId::proportional(15.0), Color32::WHITE);
     r.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, label));
     r.on_hover_text(label)
 }

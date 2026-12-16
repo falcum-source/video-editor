@@ -56,7 +56,7 @@ pub fn tool_toggle(ui: &mut Ui, icon: &str, label: &str, on: bool) -> Response {
 /// A filled light-blue button with dark words: the one thing to do next (the default button of a dialog).
 pub fn accent_button(ui: &mut Ui, text: &str, label: &str, enabled: bool) -> Response {
     let button = Button::new(RichText::new(text).font(theme::bold(theme::TEXT_SIZE)).color(if enabled { theme::BG } else { theme::TEXT_FAINT }))
-        .fill(if enabled { theme::ACCENT_FILL } else { *theme::RAISED })
+        .fill(if enabled { theme::PRIMARY } else { *theme::RAISED })
         .corner_radius(theme::RADIUS)
         .min_size(egui::vec2(84.0, theme::CONTROL + 4.0));
     let r = ui.add_enabled(enabled, button);
