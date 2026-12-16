@@ -207,14 +207,15 @@ pub struct Grade {
     pub lift: Wheel,
     pub gamma: Wheel,
     pub gain: Wheel,
-    pub secondary: Option<Secondary>,
+    /// The HSL secondaries, drawn in order, each keyed on the colour the ones before it gave.
+    pub secondaries: Vec<Secondary>,
 }
 
 impl Grade {
     pub fn wheels_neutral(&self) -> bool { self.lift.is_neutral() && self.gamma.is_neutral() && self.gain.is_neutral() }
     pub fn is_identity(&self) -> bool {
         self.color_match.is_none() && self.curves.is_identity() && self.wheels_neutral()
-            && self.secondary.is_none_or(|s| s.is_identity())
+            && self.secondaries.iter().all(|s| s.is_identity())
             && self.tone.is_identity() && self.creative.is_identity() && self.vignette.is_identity()
     }
 }
@@ -272,7 +273,7 @@ impl ColorAdjustment {
                 color_match: g.color_match.as_ref().map(ColorMatch::from_core),
                 curves: Curves::from_core(&g.curves),
                 lift: Wheel::from_core(&g.lift), gamma: Wheel::from_core(&g.gamma), gain: Wheel::from_core(&g.gain),
-                secondary: g.secondary.as_ref().map(Secondary::from_core),
+                secondaries: g.secondaries.iter().map(Secondary::from_core).collect(),
             },
             animated: None,
         }
@@ -599,7 +600,7 @@ mod tests {
         assert_eq!(c.grade.curves.luma.points, vec![(0.0, 0.2), (1.0, 1.0)]);
         // A hue point at 1 is the same hue as 0.
         assert_eq!(c.grade.curves.hue_vs_saturation.points, vec![(0.0, 2.0)]);
-        let s = c.grade.secondary.unwrap();
+        let s = c.grade.secondaries[0];
         assert_eq!((s.hue, s.saturation_low, s.saturation_high), (330.0, 0.2, 0.9));
         let m = c.grade.color_match.unwrap();
         assert_eq!((m.strength, m.matches_lightness, m.target.mean[0]), (0.7, false, 60.0));

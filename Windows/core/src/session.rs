@@ -206,6 +206,8 @@ struct Request {
     colors: Option<Vec<Vec<f64>>>,
     /// A frame's statistics for Auto (autoTone), in place of measuring `colors`.
     color_stats: Option<crate::auto_tone::FrameColorStats>,
+    /// Entries a side of an exported colour table (exportLUT).
+    lut_size: Option<usize>,
     aspect: Option<f64>,
     // Project settings (settings_change.rs).
     width: Option<i64>,
@@ -871,11 +873,25 @@ impl Session {
                 let mut values = vec![toned[0], toned[1], toned[2], creative[0], creative[1], creative[2], strength, v[0], v[1], v[2]];
                 // The curves and the HSL secondary on the same colour.
                 values.extend(grade.curves.apply(c));
-                if let Some(secondary) = grade.secondary {
-                    values.push(secondary.mask(c));
-                    values.extend(secondary.apply(c));
+                if let Some(first) = grade.secondaries.first() {
+                    // The first one's key, then all of them in order.
+                    let mut keyed = c;
+                    for s in grade.secondaries.iter().filter(|s| !s.is_identity()) { keyed = s.apply(keyed); }
+                    values.push(first.mask(c));
+                    values.extend(keyed);
                 }
                 out["values"] = json!(values);
+                changes = false;
+            }
+            // A clip's colour as a table (color_export.rs): its numbers, for checks.
+            "exportLUT" => {
+                let project = view(h, open);
+                let clip = project.clip(need(r.clip_id)?).ok_or_else(|| EditError::NoSuchClip.to_string())?;
+                let color = clip.color_adjustment();
+                let table = color.lut.as_ref().and_then(|l| l.built_in_look()).map(|look| look.cube(crate::color_export::CubeTable::BUILT_IN_SIZE));
+                let source = r.time.map(|t| clip.source_time(t));
+                let lut = color.exported_lut(r.lut_size.unwrap_or(3), table.as_ref(), source, None);
+                out["values"] = json!(lut.values.iter().map(|&v| v as f64).collect::<Vec<_>>());
                 changes = false;
             }
             // Auto in the Basic correction (auto_tone.rs).
@@ -897,7 +913,7 @@ impl Session {
             }
             "pickSecondary" => {
                 let samples = sampled(&need(r.colors.clone())?);
-                let base = r.grade.as_ref().and_then(|g| g.secondary).unwrap_or_default();
+                let base = r.grade.as_ref().and_then(|g| g.secondary()).unwrap_or_default();
                 out["values"] = match base.picked(&samples) {
                     Some(s) => json!([s.hue, s.hue_range, s.saturation_low, s.saturation_high, s.luma_low, s.luma_high]),
                     None => json!([]),

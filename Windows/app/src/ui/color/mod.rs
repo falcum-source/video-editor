@@ -10,6 +10,7 @@
 //! step for the whole drag. The clip's `color` is written exactly as the Swift core writes it (model.rs).
 
 mod curves;
+mod export_lut;
 mod hsl;
 mod lumetri;
 mod luts;
@@ -47,6 +48,7 @@ pub struct ColorPanel {
     measuring: Option<Measuring>,
     match_reference: Option<Id>,
     picker: hsl::Picker,
+    lut_export: export_lut::LutExport,
 }
 
 /// Auto or Match, waiting for the frames they measure to be decoded.
@@ -80,6 +82,7 @@ impl ColorPanel {
         self.luts.window(ui.ctx(), editor);
         self.keep_measuring(ui.ctx(), editor, frames);
         self.keep_picture_to_pick(ui.ctx(), editor, frames);
+        self.lut_export.poll(editor);
         if !self.scopes_elsewhere && ui.available_width() >= SIDE_BY_SIDE {
             ui.horizontal_top(|ui| {
                 let width = (ui.available_width() * 0.42).clamp(260.0, 460.0);
@@ -169,11 +172,11 @@ impl ColorPanel {
             ui.label(RichText::new("Animated vignette (effect)").font(theme::bold(12.5)).color(theme::TEXT_DIM));
             vignette::ui(ui, editor, clip);
         });
-        if color.grade.secondary.is_some_and(|s| s.show_mask) {
+        if color.grade.secondaries.iter().any(|s| s.show_mask) {
             ui.label(RichText::new(format!("{}  The HSL mask shows in exports until you hide it.", icons::ALERT)).color(theme::AMBER).size(12.0));
             if ui.button("Hide HSL mask").clicked() {
                 let mut next = color.clone();
-                if let Some(s) = next.grade.secondary.as_mut() { s.show_mask = false; }
+                for s in &mut next.grade.secondaries { s.show_mask = false; }
                 commit(editor, clip.id, "Hide HSL mask", &next);
             }
         }
@@ -186,6 +189,9 @@ impl ColorPanel {
                 next.grade = Default::default();
                 commit(editor, clip.id, "Reset grade", &next);
             }
+            let export = ui.add_enabled(!self.lut_export.busy(), egui::Button::new("Export .cube…"))
+                .on_hover_text("The clip's colour as a 33-point look file for other apps (sharpen, the vignette and a blurred key can't be in one)");
+            if export.clicked() { self.lut_export.start(ui.ctx(), editor, clip); }
             let all = ui.add_enabled(color != ColorAdjustment::default(), egui::Button::new("Reset all colour"))
                 .on_hover_text("The clip's colour as it was imported");
             if all.clicked() { commit(editor, clip.id, "Reset colour", &ColorAdjustment::default()); }
@@ -244,8 +250,9 @@ impl ColorPanel {
     fn keep_picture_to_pick(&mut self, ctx: &egui::Context, editor: &Editor, frames: &FrameServer) {
         if !self.picker.on { return; }
         let Some(clip) = editor.selected_clip().cloned() else { return };
+        // What the edited secondary's key sees: the colour with the secondaries before it, not it or the ones after.
         let mut before = ColorAdjustment::of(&clip);
-        before.grade.secondary = None;
+        before.grade.secondaries.truncate(self.picker.selected);
         let encoded = before.encode();
         let key = hash(&(editor.playhead().0, encoded.to_string()));
         if self.picker.has(clip.id, key) { return; }
