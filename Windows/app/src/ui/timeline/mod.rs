@@ -1035,6 +1035,11 @@ impl Timeline {
                 if item(ui, Action::DetectBeats, !locked) { self.asks.push(Action::DetectBeats); }
                 if item(ui, Action::SplitAtScenes, !locked) { self.asks.push(Action::SplitAtScenes); }
                 if item(ui, Action::RemoveSilences, true) { self.asks.push(Action::RemoveSilences); }
+                // Cutting out the subject (the Clip menu has it too); greyed with the reason when it can't run.
+                let blocked = super::subject_masker::SubjectMasker::cutout_blocked(editor, Some(clip.id));
+                let r = ui.add_enabled_ui(blocked.is_none(), |ui| item(ui, Action::PrepareRemoveBackground, blocked.is_none()));
+                if r.inner { self.asks.push(Action::PrepareRemoveBackground); }
+                if let Some(why) = blocked { r.response.on_disabled_hover_text(why); }
                 if widgets::menu_item(ui, "Add transition from the clip before", "", can_transition) {
                     let rate = editor.project().settings.frame_rate;
                     let length = crate::prefs::transition_length(rate);
