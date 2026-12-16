@@ -420,6 +420,23 @@ final class ReplaceClipTests: XCTestCase {
         XCTAssertTrue(inside.allSatisfy { $0.mediaID == other })
         XCTAssertEqual(p.problems(), [])
     }
+
+    func testASequencePutInAtTheSameSourceTimeStartsOnAFrame() throws {
+        var (p, video, other, _, _, _, v1) = project()
+        let clip = try p.insert(media: video, inTrack: v1, at: .zero)
+        let nested = try p.nest(clipIDs: [clip.id])
+        let seq = try XCTUnwrap(p.clip(nested)).mediaID
+        let take = try p.insert(media: other, inTrack: v1, at: s(20))
+        // Between two of the project's frames in its media (made at another rate).
+        let t = p.tracks.firstIndex { $0.id == v1 }!, c = p.tracks[t].clips.firstIndex { $0.id == take.id }!
+        p.tracks[t].clips[c].sourceStart = Time(flicks: s(1).flicks + 12_345)
+        p.tracks[t].clips[c].duration = s(2)
+        let ids = try p.replaceClipMedia(take.id, with: seq, alignment: .sameSourceTime, linkedSound: false)
+        let compound = try XCTUnwrap(p.clip(ids[0]))
+        XCTAssertEqual(compound.sourceStart, s(1), "on the frame before")
+        try p.unnest(compound.id)
+        XCTAssertEqual(p.problems(), [], "its content lands on frames")
+    }
 }
 
 // MARK: - Layouts

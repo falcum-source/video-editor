@@ -18,9 +18,11 @@ pub use editor_core::Keyframe;
 pub fn read_keys(v: Option<&Value>) -> Vec<Keyframe> {
     let Some(list) = v.and_then(Value::as_array) else { return vec![] };
     let mut keys: Vec<Keyframe> = list.iter().filter_map(|k| {
+        // As the core reads it (handles and all); one it can't read whole keeps its time, value and easing.
+        if let Ok(key) = serde_json::from_value::<Keyframe>(k.clone()) { return key.value.is_finite().then_some(key); }
         let time = Time(k.get("time")?.as_i64()?);
         let value = k.get("value")?.as_f64().filter(|v| v.is_finite())?;
-        Some(Keyframe { time, value, easing: Easing::from_json(k.get("easing")) })
+        Some(Keyframe::new(time, value, Easing::from_json(k.get("easing"))))
     }).collect();
     // Stable: of two keys at the same time the later one in the file wins, as the edits keep them.
     keys.sort_by_key(|k| k.time);
@@ -126,7 +128,7 @@ mod tests {
     use serde_json::json;
 
     fn s(x: f64) -> Time { Time::seconds(x) }
-    fn key(t: f64, v: f64, easing: Easing) -> Keyframe { Keyframe { time: s(t), value: v, easing } }
+    fn key(t: f64, v: f64, easing: Easing) -> Keyframe { Keyframe::new(s(t), v, easing) }
 
     #[test]
     fn named_curves() {

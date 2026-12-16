@@ -89,6 +89,17 @@ final class FitTests: XCTestCase {
         XCTAssertEqual(p.settings.frameRate, .ntsc60)
     }
 
+    func testNotInsideAnEmptyNestedSequence() throws {
+        var (p, video, _, _, v1, _) = makeProject()
+        let clip = try p.insert(media: video, inTrack: v1, at: .zero)
+        let nested = try p.nest(clipIDs: [clip.id])
+        var view = try XCTUnwrap(p.focused(on: try XCTUnwrap(p.clip(nested)).mediaID))
+        for t in view.tracks.indices { view.tracks[t].clips = [] }
+        let other = MediaItem(name: "b", kind: .video, fileName: "b.mov", duration: s(2), width: 1280, height: 720,
+                              frameRate: .fps25)
+        XCTAssertFalse(view.matchFirstVideo(other), "the main timeline has clips on the project's frames")
+    }
+
     func testA59_98RecordingIs60() {
         XCTAssertEqual(FrameRate.nearestStandard(to: 59.98), .fps60)
     }

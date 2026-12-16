@@ -9,8 +9,8 @@ const CMD: KeyModifiers = KeyModifiers::COMMAND;
 
 #[test]
 fn ids_are_unique() {
-    let ids: Vec<&str> = ACTION_DEFAULTS.iter().map(|(id, _)| *id).collect();
-    let set: std::collections::HashSet<&&str> = ids.iter().collect();
+    let ids: Vec<String> = default_actions().into_iter().map(|(id, _)| id).collect();
+    let set: std::collections::HashSet<&String> = ids.iter().collect();
     assert_eq!(set.len(), ids.len());
 }
 

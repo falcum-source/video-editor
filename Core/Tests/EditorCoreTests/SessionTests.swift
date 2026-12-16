@@ -591,6 +591,53 @@ final class SessionTests: XCTestCase {
         XCTAssertEqual(try undoName(), "Add lower third")
     }
 
+    func testSubmixesSendsAndStripEffects() throws {
+        try ok(["op": "new"])
+        let a1 = session.project.audioTracks[0].id.uuidString
+        let bus = try XCTUnwrap(try ok(["op": "addSubmix"])["itemID"] as? String)
+        XCTAssertEqual(session.project.mix.submixes.first?.name, "Submix 1")
+        try ok(["op": "setTrackOutput", "trackID": a1, "output": bus])
+        try ok(["op": "setSubmixVolume", "submixID": bus, "volume": 9])
+        XCTAssertEqual(session.project.mix.submixes[0].volume, 4, "kept in range")
+        XCTAssertEqual(try send(["op": "setSubmixOutput", "submixID": bus, "output": bus])["ok"] as? Bool, false,
+                       "a submix can't go into itself")
+        let send = try XCTUnwrap(try ok(["op": "addSend", "trackID": a1, "submixID": bus, "level": 0.5])["itemID"] as? String)
+        try ok(["op": "setSendPreFader", "sendID": send, "trackID": a1, "preFader": true])
+        XCTAssertEqual(session.project.trackMix(UUID(uuidString: a1)!).sends.first?.preFader, true)
+        let effect = try XCTUnwrap(try ok(["op": "addMixEffect", "strip": "submix", "submixID": bus,
+                                           "effectKind": "enhanceVoice"])["effectID"] as? String)
+        try ok(["op": "setMixVoiceMic", "strip": "submix", "submixID": bus, "effectID": effect, "voiceMic": "headset"])
+        XCTAssertEqual(session.project.mix.submixes[0].effects.first?.voiceMic, .headset)
+        XCTAssertEqual(try undoName(), "Microphone")
+        try ok(["op": "removeSubmix", "submixID": bus])
+        XCTAssertTrue(session.project.mix.isEmpty, "the track's routing and send go with it")
+    }
+
+    func testAutoCensorBleepsTheSoundAndMasksTheCaption() throws {
+        try ok(["op": "new"])
+        try ok(["op": "addMedia", "media": [video(seconds: 10)], "time": 0])
+        let words: [[String: Any]] = ["oh", "Fuck!", "this", "shit"].enumerated().map { i, w in
+            ["text": w, "start": Int64(i) * second, "duration": second / 2]
+        }
+        // A caption over the clip, on a video track of its own.
+        try ok(["op": "addTrack", "kind": "video"])
+        let captions = try XCTUnwrap(session.project.videoTracks.first { $0.clips.isEmpty }).id
+        try ok(["op": "insertTitle", "time": 0, "trackID": captions.uuidString,
+                "title": ["text": "oh Fuck! this shit", "fontName": "Futura-Medium", "size": 0.08, "alignment": "center",
+                          "color": ["red": 1, "green": 1, "blue": 1, "alpha": 1],
+                          "background": ["red": 0, "green": 0, "blue": 0, "alpha": 0], "words": words]])
+        try ok(["op": "autoCensor", "transcript": ["mediaID": UUID().uuidString, "locale": "en", "words": words],
+                "cleanup": ["profanity": "mask"], "censorSound": "bleep", "pitch": 99999])
+        let sound = try XCTUnwrap(session.project.audioTracks[0].clips.first)
+        XCTAssertEqual(sound.censors?.count, 2)
+        XCTAssertEqual(sound.censors?.first?.pitch, 4000, "kept in range")
+        let caption = try XCTUnwrap(session.project.tracks.flatMap(\.clips).first { $0.title != nil }?.title)
+        XCTAssertEqual(caption.text, "oh F***! this s***")
+        XCTAssertEqual(try undoName(), "Censor words")
+        XCTAssertEqual(try send(["op": "autoCensor", "transcript": ["mediaID": UUID().uuidString, "words": words],
+                                 "censorSound": "custom"])["ok"] as? Bool, false, "a custom sound needs its samples")
+    }
+
     func testReplaceClipAndAttributes() throws {
         try ok(["op": "new"])
         try ok(["op": "addMedia", "media": [video(seconds: 4), video(seconds: 8)], "time": 0])

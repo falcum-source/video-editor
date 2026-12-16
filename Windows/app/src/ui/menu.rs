@@ -61,26 +61,26 @@ pub fn bar(ui: &mut egui::Ui, s: &MenuState) -> Option<Chosen> {
     let o = &mut out;
     egui::MenuBar::new().ui(ui, |ui| {
         ui.menu_button("File", |ui| items(ui, s, &[Some(NewProject), Some(NewSequence), Some(OpenProject), None, Some(Save), None, Some(Import),
-            Some(ImportProject), Some(ImportSubtitles), Some(RelinkMedia), Some(Export), Some(ExportQueue), Some(ExportFrame), Some(ExportGif), Some(ExportForEditors), Some(ExportChapters), Some(ExportSubtitles), None, Some(ArchiveProject), Some(Versions), None,
+            Some(ImportProject), Some(ImportSubtitles), Some(RelinkMedia), Some(Export), Some(ExportQueue), Some(ExportFrame), Some(ExportGif), Some(ExportForEditors), Some(ExportChapters), Some(ExportSubtitles), None, Some(ArchiveProject), Some(Versions), Some(Caches), None,
             Some(CloseProject), None, Some(Exit)], o));
         ui.menu_button("Edit", |ui| items(ui, s, &[Some(Undo), Some(Redo), None, Some(Cut), Some(Copy), Some(Paste), Some(PasteAttributes), Some(RemoveAttributes), None,
             Some(Delete), Some(RippleDelete), None, Some(SelectAll), Some(Deselect), None, Some(Preferences)], o));
         ui.menu_button("Clip", |ui| items(ui, s, &[Some(Split), Some(SplitAll), None, Some(RippleTrimPrevious),
             Some(RippleTrimNext), None, Some(Speed), Some(Duplicate), None, Some(DetachAudio), Some(Unlink), None,
             Some(AddTransition), Some(AddAudioTransition), Some(AddTitle), None, Some(Nest), Some(Unnest), Some(OpenCompound),
-            Some(AddAdjustmentLayer), Some(CreateMulticam), None, Some(DetectBeats), Some(SplitAtScenes), Some(RemoveSilences), Some(AutoDuck), Some(ReduceNoise), Some(PrepareRemoveBackground), None, Some(AutoCaptions), Some(Stabilize),
+            Some(AddAdjustmentLayer), Some(CreateMulticam), None, Some(DetectBeats), Some(ClearBeats), Some(SplitAtScenes), Some(RemoveSilences), Some(AutoDuck), Some(ReduceNoise), Some(PrepareRemoveBackground), None, Some(AutoCaptions), Some(Stabilize),
             Some(TrackObject), Some(ReverseClip), None, Some(InsertSource), Some(OverwriteSource), None, Some(Group), Some(Ungroup),
             Some(PipLayout), Some(ReplaceClip)], o));
         ui.menu_button("Sequence", |ui| {
             items(ui, s, &[Some(AddVideoTrack), Some(AddAudioTrack), Some(AddMarker), None, Some(MarkIn), Some(MarkOut), Some(MarkClip),
-                Some(ClearInOut), Some(Lift), Some(Extract), None, Some(MatchFrame), Some(RevealInBin), None, Some(TrimMode), None, Some(ReframeSequence), None, Some(RenderInToOut), Some(RenderAll), Some(DeleteRenderFiles), None, Some(NextEdit), Some(PreviousEdit), Some(NextMarker), Some(PreviousMarker), None], o);
+                Some(GoToIn), Some(GoToOut), Some(ClearIn), Some(ClearOut), Some(ClearInOut), Some(RemoveMarker), Some(SelectClipAtPlayhead), Some(Lift), Some(Extract), None, Some(VoiceOver), Some(MatchFrame), Some(RevealInBin), None, Some(TrimMode), None, Some(ReframeSequence), None, Some(RenderInToOut), Some(RenderAll), Some(DeleteRenderFiles), None, Some(NextEdit), Some(PreviousEdit), Some(NextMarker), Some(PreviousMarker), None], o);
             ui.menu_button("Playback", |ui| items(ui, s, &[Some(PlayPause), Some(Stop), Some(ShuttleBack), Some(ShuttleForward),
                 None, Some(FrameBack), Some(FrameForward), Some(FiveFramesBack), Some(FiveFramesForward), None, Some(GoToStart),
                 Some(GoToEnd)], o));
             ui.menu_button("Tools", |ui| items(ui, s, &[Some(ToolSelect), Some(ToolRazor), Some(ToolRipple), Some(ToolRoll),
                 Some(ToolSlip), Some(ToolSlide)], o));
             ui.separator();
-            items(ui, s, &[Some(ZoomIn), Some(ZoomOut), Some(ZoomFit), None, Some(ToggleSnap), None, Some(CloseCompound)], o);
+            items(ui, s, &[Some(ZoomIn), Some(ZoomOut), Some(ZoomFit), None, Some(ToggleSnap), Some(SnapToBeats), None, Some(CloseCompound)], o);
         });
         ui.menu_button("View", |ui| {
             items(ui, s, &[Some(TogglePlaybackStats)], o);
@@ -109,7 +109,7 @@ pub fn bar(ui: &mut egui::Ui, s: &MenuState) -> Option<Chosen> {
             // The panels, as Premiere lists them; ticked when they show in front.
             items(ui, s, &[Some(ToggleProjectPanel), Some(ToggleEffectsPanel), Some(ToggleMarkersPanel), Some(ToggleHistoryPanel), Some(ToggleSourcePanel), Some(ToggleProgramPanel), Some(ToggleTimelinePanel),
                 Some(ToggleControlsPanel), Some(ToggleColorPanel), Some(ToggleMixer), Some(ToggleScopesPanel), Some(ShowCaptions),
-                Some(ShowProxies), Some(ShowTranscript), Some(ShowTemplates), Some(ShowLibrary), None, Some(ToggleMulticamView), Some(MaximizePanel), None, Some(CommandPalette)], o);
+                Some(ShowProxies), Some(ShowTranscript), Some(ShowTemplates), Some(ShowLibrary), None, Some(ToggleMulticamView), Some(MaximizePanel), Some(ProgramOutput), None, Some(CommandPalette)], o);
         });
         ui.menu_button("Help", |ui| items(ui, s, &[Some(GettingStarted), Some(Shortcuts), Some(CheckUpdates), None, Some(About)], o));
     });
