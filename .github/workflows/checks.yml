@@ -163,8 +163,12 @@ jobs:
                   tests = json.load(file)
               for test in tests:
                   for attachment in test.get("attachments", []):
-                      old = os.path.join(folder, attachment.get("exportedFileName", ""))
+                      old = os.path.join(folder, os.path.basename(attachment.get("exportedFileName", "")))
                       long = os.path.basename(attachment.get("suggestedHumanReadableName", ""))
+                      # XCTest can include quoted button labels. One invalid name rejects the entire artifact.
+                      long = re.sub(r'[\\:"<>|?*\x00-\x1f]', "_", long)
+                      if len(long.encode()) > 255:
+                          continue
                       # "editor_0_<a long id>.png" is kept as "editor.png" where that name is still free.
                       short = re.sub(r"_\d+_[0-9A-Fa-f-]{8,}(?=\.\w+$)", "", long)
                       for name in (short, long):
