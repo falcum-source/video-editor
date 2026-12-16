@@ -464,8 +464,10 @@ pub struct Gain {
     pub mix: f32,
     /// Left and right gains of the track's pan.
     pub pan: (f32, f32),
-    /// The track, for its meter.
+    /// Its track in the played project, for its lane.
     pub track: usize,
+    /// The timeline track whose meter shows it.
+    pub meter: usize,
 }
 
 impl Gain {
@@ -478,6 +480,7 @@ impl Gain {
             mix: if clip.mix.gain.is_finite() { clip.mix.gain.max(0.0) as f32 } else { 1.0 },
             pan: (l as f32, r as f32),
             track: clip.track,
+            meter: clip.meter,
         }
     }
 
@@ -823,11 +826,12 @@ impl Default for TrackPeaks {
 #[allow(clippy::too_many_arguments)]
 pub fn mix_block(
     voices: &[(Arc<Voice>, Gain)], from: Time, rate: u32, ch: usize, first: i64, out: &mut [f32],
-    scratch: &mut Vec<f32>, peaks: &mut TrackPeaks,
+    scratch: &mut Vec<f32>, peaks: &mut TrackPeaks, mut lanes: Option<&mut super::lanes::LaneMixer>,
 ) {
     out.iter_mut().for_each(|s| *s = 0.0);
     let n = (out.len() / ch.max(1)) as i64;
     let flicks_per_frame = Time::PER_SECOND as f64 / rate.max(1) as f64;
+    if let Some(l) = lanes.as_deref_mut() { l.begin(n as usize); }
     for (voice, gain) in voices {
         let a = first.max(voice.start_frame);
         let b = (first + n).min(voice.end_frame);
@@ -851,6 +855,13 @@ pub fn mix_block(
             }
         }
         let o = ((at - first) as usize) * ch;
+        // With routing the clip goes into its track's lane; the lane's paths give it fader, pan and meter.
+        if let Some(l) = lanes.as_deref_mut() {
+            if let Some(lane) = l.lane(gain.track) {
+                for (d, s) in lane[o..o + heard.len()].iter_mut().zip(heard.iter()) { *d += s; }
+            }
+            continue;
+        }
         let (pl, pr) = gain.pan;
         let mut peak = [0.0f32; 2];
         for (i, frame) in heard.chunks_exact(ch).enumerate() {
@@ -862,11 +873,12 @@ pub fn mix_block(
             }
         }
         if ch == 1 { peak[1] = peak[0]; }
-        if let Some(slot) = peaks.0.get_mut(gain.track) {
+        if let Some(slot) = peaks.0.get_mut(gain.meter) {
             slot[0] = slot[0].max(peak[0]);
             slot[1] = slot[1].max(peak[1]);
         }
     }
+    if let Some(l) = lanes { l.finish(out, time_of_frame(from, first, rate), flicks_per_frame, Some(peaks)); }
 }
 
 /// What the meters gather on the sound thread between readings (the iPad's `AudioMeterBus`).
@@ -1227,17 +1239,17 @@ mod tests {
         let voices = vec![(voice.clone(), Gain::of(&c))];
         let mut out = vec![0.0; 4];
         let mut scratch = Vec::new();
-        mix_block(&voices, from, rate, 1, 0, &mut out, &mut scratch, &mut TrackPeaks::new());
+        mix_block(&voices, from, rate, 1, 0, &mut out, &mut scratch, &mut TrackPeaks::new(), None);
         assert_eq!(out, vec![0.0, 0.0, 0.5, 0.5]);
-        mix_block(&voices, from, rate, 1, 4, &mut out, &mut scratch, &mut TrackPeaks::new());
+        mix_block(&voices, from, rate, 1, 4, &mut out, &mut scratch, &mut TrackPeaks::new(), None);
         assert_eq!(out, vec![0.5, 0.5, 0.5, 0.0]);
         // A voice whose sound arrives late is skipped forward to the right frame.
         let late = Arc::new(Voice { start_frame: 0, end_frame: 10, ring: Ring::new(1, 16), effects: Default::default(), censors: vec![] });
         let voices = vec![(late.clone(), Gain::of(&clip(0.0, 1.0)))];
-        mix_block(&voices, from, rate, 1, 0, &mut out, &mut scratch, &mut TrackPeaks::new()); // nothing decoded yet: silence
+        mix_block(&voices, from, rate, 1, 0, &mut out, &mut scratch, &mut TrackPeaks::new(), None); // nothing decoded yet: silence
         assert_eq!(out, vec![0.0; 4]);
         late.ring.push(&[0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0]);
-        mix_block(&voices, from, rate, 1, 4, &mut out, &mut scratch, &mut TrackPeaks::new());
+        mix_block(&voices, from, rate, 1, 4, &mut out, &mut scratch, &mut TrackPeaks::new(), None);
         assert_eq!(out, vec![4.0, 5.0, 6.0, 0.0]);
     }
 
