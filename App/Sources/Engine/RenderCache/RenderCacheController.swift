@@ -73,6 +73,7 @@ final class RenderCacheController: ObservableObject {
     private var requested: Set<String> = []
     private let buildQueue = DispatchQueue(label: "editor.render-cache-build", qos: .utility)
     private var preparing: UUID?
+    private var sizeScan: UUID?
     private var job: (unit: RenderUnit, job: RenderUnitJob, task: Task<Void, Never>)?
     /// The units last worked out (for the builds and for `followed`).
     private var plan: (project: Project, settings: RenderCacheSettings, units: [RenderUnit])?
@@ -393,25 +394,24 @@ final class RenderCacheController: ObservableObject {
         let token = UUID()
         opening[hash] = token
         let store = self.store
-        Task { [weak self] in
+        Task { @MainActor [weak self] in
+            guard self?.opening[hash] == token else { return }
             let file = await store.open(hash)
-            await MainActor.run {
-                guard let self, self.opening[hash] == token else { return }
-                self.opening[hash] = nil
-                defer { self.openPending() }
-                guard self.onDisk.contains(hash) else { return }
-                if let file {
-                    self.files[hash] = file
-                    DispatchQueue.global(qos: .utility).async { store.markUsed([hash]) }
-                    self.activity.filesChanged(at: ProcessInfo.processInfo.systemUptime)
-                } else {
-                    self.onDisk.remove(hash)
-                    store.delete(hash)
-                }
-                // Batch completions into the next tick. Rebuilding the entire player for
-                // every file makes reopening a fully rendered timeline quadratic.
-                self.barNeedsRefresh = true
+            guard let self, self.opening[hash] == token else { return }
+            self.opening[hash] = nil
+            defer { self.openPending() }
+            guard self.onDisk.contains(hash) else { return }
+            if let file {
+                self.files[hash] = file
+                DispatchQueue.global(qos: .utility).async { store.markUsed([hash]) }
+                self.activity.filesChanged(at: ProcessInfo.processInfo.systemUptime)
+            } else {
+                self.onDisk.remove(hash)
+                store.delete(hash)
             }
+            // Batch completions into the next tick. Rebuilding the entire player for
+            // every file makes reopening a fully rendered timeline quadratic.
+            self.barNeedsRefresh = true
         }
     }
 
@@ -431,7 +431,7 @@ final class RenderCacheController: ObservableObject {
             } else {
                 made = nil
             }
-            DispatchQueue.main.async {
+            DispatchQueue.main.async { [weak self] in
                 guard let self, self.preparing == token else { return }
                 self.preparing = nil
                 guard let model = self.model, model.isOpen, !model.isDragging, !model.player.isPlaying,
@@ -452,13 +452,13 @@ final class RenderCacheController: ObservableObject {
     private func run(_ made: RenderUnitJob) {
         let unit = made.unit
         made.onProgress = { [weak self, weak made] value in
-            DispatchQueue.main.async {
+            DispatchQueue.main.async { [weak self, weak made] in
                 guard let self, let made, self.job?.job === made, let current = self.current else { return }
                 // Small steps only: every change redraws whatever shows it.
                 if value - current.progress >= 0.02 || value >= 1 { self.current = (unit.range, value) }
             }
         }
-        let task = Task(priority: .utility) { [weak self] in
+        let task = Task(priority: .utility) { @MainActor [weak self] in
             let outcome: Error?
             do {
                 try await made.run()
@@ -466,7 +466,7 @@ final class RenderCacheController: ObservableObject {
             } catch {
                 outcome = error
             }
-            await MainActor.run { self?.finished(made, error: outcome) }
+            self?.finished(made, error: outcome)
         }
         job = (unit, made, task)
         current = (unit.range, 0)
@@ -541,11 +541,14 @@ final class RenderCacheController: ObservableObject {
     }
 
     private func refreshBytes() {
-        let store = self.store
+        let store = self.store, token = UUID()
+        sizeScan = token
         DispatchQueue.global(qos: .utility).async { [weak self] in
             let mine = store.bytes, all = store.totalBytes
-            DispatchQueue.main.async {
-                guard let self else { return }
+            DispatchQueue.main.async { [weak self] in
+                // An older scan can finish after a render or a delete.
+                guard let self, self.sizeScan == token else { return }
+                self.sizeScan = nil
                 if self.bytes != mine { self.bytes = mine }
                 if self.totalBytes != all { self.totalBytes = all }
             }
