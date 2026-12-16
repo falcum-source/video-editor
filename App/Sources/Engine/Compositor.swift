@@ -9,7 +9,7 @@ import UIKit
 struct FrameLayer {
     enum Source {
         case track(CMPersistentTrackID, orientation: CGImagePropertyOrientation)
-        case still(URL)
+        case still(URL, ticket: StillTicket = StillTicket())
         case title(TitleContent)
         /// A moving picture (an animated GIF, APNG or WebP): its frame at the clip's own time (AnimatedImages.swift).
         case animated(URL, StillAnimation)
@@ -385,7 +385,19 @@ class Compositor: NSObject, AVVideoCompositing, @unchecked Sendable {
             }
             guard strength > 0.001 else { continue }
             let found: CIImage?
+            var maskSource = layer.maskSource
             switch layer.source {
+            case .still(let url, let ticket):
+                let side = StillDecode.side(canvas: Int(max(size.width, size.height)), budget: CacheBudget.device.stills,
+                                            finalQuality: instruction.finalQuality)
+                guard let still = StillCache.shared.frame(url, side: side, ticket: ticket) else { continue }
+                found = still.bitmap
+                if maskSource != 0 {
+                    var hasher = Hasher()
+                    hasher.combine(maskSource)
+                    hasher.combine(still.revision)
+                    maskSource = hasher.finalize()
+                }
             case .adjustment:
                 // What is drawn so far is its picture.
                 found = image
@@ -408,7 +420,7 @@ class Compositor: NSObject, AVVideoCompositing, @unchecked Sendable {
                                                                                        original: layer.original),
                                                      sourceTime: sourceTime)
                 context.finalQuality = instruction.finalQuality
-                context.cacheKey = layer.maskSource
+                context.cacheKey = maskSource
                 if case .track(let id, let orientation) = layer.source, let previous = layer.previous,
                    let quality = EffectRenderer.flowQuality(clip.effects, at: sourceTime) {
                     context.motion = self.motion.field(clip: clip, track: id, previous: previous, orientation: orientation,
@@ -538,8 +550,6 @@ class Compositor: NSObject, AVVideoCompositing, @unchecked Sendable {
                 image = HDRRenderer.toneMap(image, layer.clip.toneMapping ?? .automatic)
             }
             return image
-        case .still(let url):
-            return StillCache.shared.image(url, maxSide: max(size.width, size.height) * 2)
         case .title(let content):
             // Its animation runs on the clip's own clock (see `TitleContent.layout`).
             let state = content.layout(at: time - layer.clip.start, clipDuration: layer.clip.duration,
@@ -562,8 +572,8 @@ class Compositor: NSObject, AVVideoCompositing, @unchecked Sendable {
                 }
             }
             return picture
-        case .adjustment, .nested:
-            return nil   // drawn by `draw` from the layers under it or inside it
+        case .still, .adjustment, .nested:
+            return nil   // handled directly by `draw`
         }
     }
 
@@ -670,47 +680,6 @@ final class HLGCompositor: Compositor, @unchecked Sendable {
 /// An HDR project, or export, in PQ.
 final class PQCompositor: Compositor, @unchecked Sendable {
     override class var pipeline: ColorPipeline { .hdr(.pq) }
-}
-
-/// Still pictures decoded once, no larger than needed. Only as many as fit in the device's budget for them are kept
-/// (`CacheBudget.stills`: 64–384 MB; a 12-megapixel photo is about 45 MB decoded); one that was dropped is decoded
-/// again when it comes back.
-final class StillCache {
-    static let shared = StillCache()
-
-    private final class Entry {
-        let image: CIImage
-        /// The longest side it was decoded at.
-        let side: Int
-        init(image: CIImage, side: Int) { self.image = image; self.side = side }
-    }
-
-    // NSCache is safe from several threads and empties itself when the system runs short of memory.
-    private let images = NSCache<NSURL, Entry>()
-
-    init() {
-        images.totalCostLimit = CacheBudget.device.stills
-    }
-
-    func image(_ url: URL, maxSide: CGFloat) -> CIImage? {
-        let side = max(256, Int(maxSide))
-        // Decoded at least this large already: reused (a larger project asks for a larger decode).
-        if let entry = images.object(forKey: url as NSURL), entry.side >= side { return entry.image }
-        let options: [CFString: Any] = [
-            kCGImageSourceCreateThumbnailFromImageAlways: true,
-            kCGImageSourceCreateThumbnailWithTransform: true,
-            kCGImageSourceThumbnailMaxPixelSize: side,
-            // Decoded now, on the compositor's queue, not later in the middle of drawing.
-            kCGImageSourceShouldCacheImmediately: true,
-        ]
-        guard let source = CGImageSourceCreateWithURL(url as CFURL, nil),
-              let cg = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) else { return nil }
-        let image = CIImage(cgImage: cg)
-        images.setObject(Entry(image: image, side: side), forKey: url as NSURL, cost: cg.bytesPerRow * cg.height)
-        return image
-    }
-
-    func clear() { images.removeAllObjects() }
 }
 
 extension UIColor {

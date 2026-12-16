@@ -174,6 +174,7 @@ enum CompositionBuilder {
             if covered { fillerID = track.trackID } else { composition.removeTrack(track) }
         }
 
+        var stillTickets: [UUID: StillTicket] = [:]
         func frameLayer(_ layer: RenderSegment.Layer) -> FrameLayer? {
             let clip = layer.clip
             guard let item = project.mediaItem(clip.mediaID) else { return nil }
@@ -184,7 +185,9 @@ enum CompositionBuilder {
                     source = .animated(library.url(item), animation)
                 } else {
                     let url = library.url(item)
-                    source = .still(url)
+                    let ticket = stillTickets[item.id] ?? StillTicket()
+                    stillTickets[item.id] = ticket
+                    source = .still(url, ticket: ticket)
                     if clip.effects.contains(where: { $0.enabled && $0.kind == .removeBackground }) {
                         maskSources[clip.id] = Compositor.pictureKey(clip, url: url, pipeline: pipeline)
                     }

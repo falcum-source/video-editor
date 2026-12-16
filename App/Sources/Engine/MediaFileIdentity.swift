@@ -28,13 +28,21 @@ struct MediaFileIdentity: Hashable, Sendable {
         changedNanos = Int64(changed.tv_nsec)
     }
 
+    /// Deterministic across launches. Only the render plan's SHA-256 digest reaches disk.
+    var renderToken: String {
+        "\(device):\(inode):\(size):\(modifiedSeconds):\(modifiedNanos):\(changedSeconds):\(changedNanos)"
+    }
+
     static func read(_ url: URL) async -> Self? {
+        await Task.detached(priority: Task.currentPriority) { readOnWorker(url) }.value
+    }
+
+    /// For non-main decoding queues. Never called on a warm frame.
+    static func readOnWorker(_ url: URL) -> Self? {
         guard url.isFileURL else { return nil }
-        return await Task.detached(priority: Task.currentPriority) { () -> Self? in
-            var info = stat()
-            guard lstat(url.path, &info) == 0 else { return nil }
-            return Self(info)
-        }.value
+        var info = stat()
+        guard lstat(url.path, &info) == 0 else { return nil }
+        return Self(info)
     }
 
     #if canImport(Darwin)
