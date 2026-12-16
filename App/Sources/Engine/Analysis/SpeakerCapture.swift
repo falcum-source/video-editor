@@ -10,6 +10,38 @@ struct SpeakerCapture {
         let reading: SpeakerReading?
         let complete: Bool
         let envelope: [Double]
+        let lowBand: [Float]
+
+        /// Two people can have the same pitch and word envelope. A delayed copy
+        /// should also correlate in the lower speech band, even with polarity
+        /// reversed. This check can only veto, never rescue a rejected word.
+        func unrelated(to other: Input) -> Bool {
+            guard !lowBand.isEmpty, lowBand.count == other.lowBand.count else { return false }
+            let a = lowBand.reduce(0) { $0 + $1 * $1 }
+            let b = other.lowBand.reduce(0) { $0 + $1 * $1 }
+            // Ignore broadband hiss (little low-band energy) and steady mains
+            // hum (little sample-to-sample variation relative to its energy).
+            let count = Float(lowBand.count)
+            guard a > 0.12 * Float(power) * count, b > 0.12 * Float(other.power) * count else { return false }
+            var change: Float = 0
+            for i in 1..<lowBand.count {
+                let d = other.lowBand[i] - other.lowBand[i - 1]
+                change += d * d
+            }
+            guard change > 0.05 * b else { return false }
+            // Allow the weaker mic to lag by 50 ms or lead by 20 ms.
+            // Check the common short delays first at 2.4 kHz.
+            let threshold = 0.32 * sqrt(a * b)
+            for offset in 0...168 {
+                let lag = offset <= 120 ? offset : 120 - offset
+                var dot: Float = 0
+                for i in max(0, -lag)..<min(lowBand.count, lowBand.count - lag) {
+                    dot += lowBand[i] * other.lowBand[i + lag]
+                }
+                if abs(dot) >= threshold { return false }
+            }
+            return true
+        }
 
         /// A quieter copy has roughly the same rise and fall even at a different gain.
         /// Compare RMS per block, allowing for small changes from delay and room noise.
@@ -82,8 +114,21 @@ struct SpeakerCapture {
         if complete, reading == nil, mean < 1e-5, peak > SpeechOverlap.quietMicMeanSquare, peak > 1.6 * mean {
             reading = SpeakerReading.measure(pcm, quietMic: true)
         }
+        // At most 4,800 block averages per mic for the current analysis
+        // window. These are discarded at resolution and never enter a reading.
+        var lowBand: [Float] = []
+        if complete, (5_760...96_000).contains(pcm.count), mean > 0 {
+            lowBand.reserveCapacity(pcm.count / 20)
+            for i in stride(from: pcm.startIndex, through: pcm.endIndex - 20, by: 20) {
+                var sum: Float = 0
+                for j in i..<(i + 20) { sum += pcm[j] }
+                lowBand.append(sum * 0.05)
+            }
+            let dc = lowBand.reduce(0, +) / Float(lowBand.count)
+            for i in lowBand.indices { lowBand[i] -= dc }
+        }
         inputs.append(Input(stream: stream, peak: peak, power: mean,
-                            reading: reading, complete: complete, envelope: envelope))
+                            reading: reading, complete: complete, envelope: envelope, lowBand: lowBand))
     }
 
     /// A lead of 18 dB in both measures is required for separate microphones. Even a quieter,
@@ -97,7 +142,8 @@ struct SpeakerCapture {
             // A quiet, unrelated voice need not produce a pitch. Ignore the noise floor
             // below -36 dB relative to the lead. Only a normal-confidence pitch
             // can veto an otherwise matching copy on another mic.
-            if separate, other.power * 4000 > best.power, !best.matchesEnvelope(of: other) { return nil }
+            if separate, other.power * 4000 > best.power,
+               !best.matchesEnvelope(of: other) || best.unrelated(to: other) { return nil }
             if let second = other.reading, !second.requiresIndependentMic, abs(second.pitch - reading.pitch) > 1
                 || abs(second.brightness - reading.brightness) > 3 { return nil }
         }

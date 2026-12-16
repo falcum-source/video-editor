@@ -113,10 +113,13 @@ final class EditorCommandTests: XCTestCase {
     private func previewTimeCommand(in app: XCUIApplication) {
         let search = app.textFields["commands.search"]
         search.tap()
-        search.typeText("go to time")
+        search.typeText("playback.gototime")
         let goToTime = app.buttons["command.playback.goToTime"]
         XCTAssertTrue(goToTime.appears(within: 5))
-        goToTime.tap()
+        XCTAssertEqual(search.label, "Search commands")
+        assertMinimumTouchTarget(goToTime)
+        // Return opens the unique prompt without running an edit.
+        search.typeText("\n")
         let seconds = app.textFields["commands.argument"]
         XCTAssertTrue(seconds.appears(within: 5))
         let run = app.buttons["Run"]
@@ -124,6 +127,7 @@ final class EditorCommandTests: XCTestCase {
         XCTAssertFalse(run.isEnabled)
         seconds.tap()
         seconds.typeText("2")
+        XCTAssertEqual(seconds.value as? String, "2")
         XCTAssertTrue(run.isEnabled)
         capture(app, "Go to time in seconds")
         app.buttons["Commands"].tap()

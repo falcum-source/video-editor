@@ -3,7 +3,7 @@ import UniformTypeIdentifiers
 import Network
 
 struct NearbySheet: View {
-    @StateObject private var transfer = NearbyTransfer()
+    @ObservedObject var transfer: NearbyTransfer
     @State private var choosing = false
     @Environment(\.dismiss) private var dismiss
 
@@ -65,6 +65,5 @@ struct NearbySheet: View {
         .fileImporter(isPresented: $choosing, allowedContentTypes: [.data], allowsMultipleSelection: true) { result in
             if case .success(let file) = result { transfer.browse(file) }
         }
-        .onDisappear { transfer.stop() }
     }
 }

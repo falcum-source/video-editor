@@ -205,7 +205,8 @@ private struct TemplateSettings: View {
         self.close = close
         _options = State(initialValue: .defaults(for: template))
         _seconds = State(initialValue: Int((template.defaultDuration ?? Project.stillDuration).seconds))
-        _toEnd = State(initialValue: template.defaultDuration == nil)
+        let start = model.project.settings.frameRate.snap(model.player.time)
+        _toEnd = State(initialValue: template.defaultDuration == nil && start < model.project.duration)
     }
 
     var body: some View {
@@ -231,7 +232,7 @@ private struct TemplateSettings: View {
             ToolbarItem(placement: .confirmationAction) {
                 Button("Add") { add() }
                     .accessibilityLabel("Add template")
-                    .disabled(!model.isOpen || model.isImporting)
+                    .disabled(!model.isOpen || model.isImporting || needsMoreTime)
             }
             ToolbarItemGroup(placement: .keyboard) {
                 Spacer()
@@ -249,6 +250,11 @@ private struct TemplateSettings: View {
     private var length: EditorCore.Time {
         TemplatePlayback.duration(duration, rate: model.project.settings.frameRate, at: model.player.time,
                                   end: model.project.duration)
+    }
+
+    private var needsMoreTime: Bool {
+        TemplatePlacementCheck.needsMoreTime(template, options: options,
+                                             settings: model.project.settings, duration: length)
     }
 
     private var monitor: some View {
@@ -273,13 +279,17 @@ private struct TemplateSettings: View {
             Section("At the playhead") {
                 if template.defaultDuration == nil {
                     Toggle("To end of sequence", isOn: $toEnd)
-                    if toEnd {
+                        .disabled(!canUseSequenceEnd)
+                    if needsMoreTime {
+                        Text("Only one frame remains. Turn off “To end of sequence” or move the playhead earlier to see this animation.")
+                            .font(.footnote).foregroundStyle(Studio.gold)
+                    } else if toEnd && canUseSequenceEnd {
                         LabeledContent("Duration", value: model.project.settings.frameRate.timecode(length))
                             .font(.caption.monospacedDigit())
                             .foregroundStyle(.secondary)
                     }
                 }
-                if !toEnd {
+                if !toEnd || !canUseSequenceEnd {
                     Stepper("Duration · \(seconds) s", value: $seconds, in: 1...600)
                 }
                 Toggle("Keep together as one clip", isOn: $nest)
@@ -346,12 +356,17 @@ private struct TemplateSettings: View {
         })
     }
 
+    private var canUseSequenceEnd: Bool {
+        model.project.settings.frameRate.snap(model.player.time) < model.project.duration
+    }
+
     private var duration: EditorCore.Time? {
-        toEnd ? nil : EditorCore.Time(seconds: Double(seconds))
+        toEnd && canUseSequenceEnd ? nil : EditorCore.Time(seconds: Double(seconds))
     }
 
     private func add() {
         editingField = nil
+        guard !needsMoreTime else { return }
         guard model.addTemplate(template, options: options, duration: length, nest: nest) else {
             failure = model.message ?? "Couldn’t add the template here."
             model.message = nil
@@ -377,6 +392,7 @@ private struct TemplateMonitor: View {
     @State private var speed = 1.0
 
     var body: some View {
+        let timing = TemplatePlayback.Timing(duration: duration, speed: speed)
         VStack(spacing: 0) {
             TemplateSample(model: model, template: template, options: options, duration: duration, cropped: false,
                            progress: playback.progress, backdrop: backdrop)
@@ -402,10 +418,16 @@ private struct TemplateMonitor: View {
                     .accessibilityLabel("Template preview position")
                     .accessibilityValue(timecode)
                     .accessibilityIdentifier("template.position")
-                Text(timecode).font(.caption.monospacedDigit()).foregroundStyle(Studio.sky)
-                    .minimumScaleFactor(0.65).lineLimit(1)
-                    .frame(maxWidth: 96)
-                    .accessibilityHidden(true)
+                VStack(spacing: 1) {
+                    Text(timecode).font(.caption.monospacedDigit()).foregroundStyle(Studio.sky)
+                        .accessibilityHidden(true)
+                    if let effective = timing.adjustedSpeed {
+                        Text("Preview \(effective, specifier: "%.2f")×")
+                            .font(.caption2.monospacedDigit()).foregroundStyle(.secondary)
+                    }
+                }
+                .minimumScaleFactor(0.65).lineLimit(1)
+                .frame(maxWidth: 96)
                 previewMenu
             }
             .background(WorkspaceStrip.surface)
@@ -415,15 +437,15 @@ private struct TemplateMonitor: View {
             if phase != .active, playback.playing { playback.toggle() }
         }
         .onDisappear { if playback.playing { playback.toggle() } }
-        .task(id: playback.playing ? speed : 0) {
+        .task(id: playback.playing ? timing.seconds : 0) {
             guard playback.playing else { return }
             let start = playback.progress
             let began = ProcessInfo.processInfo.systemUptime
             while playback.playing && !Task.isCancelled {
-                do { try await Task.sleep(nanoseconds: 66_666_667) } catch { return }
+                do { try await Task.sleep(nanoseconds: TemplatePlayback.Timing.tickNanoseconds) } catch { return }
                 guard !Task.isCancelled, scenePhase == .active else { return }
                 playback.advance(from: start, elapsed: ProcessInfo.processInfo.systemUptime - began,
-                                 length: duration.seconds / speed, loop: loop)
+                                 length: timing.seconds, loop: loop)
             }
         }
     }

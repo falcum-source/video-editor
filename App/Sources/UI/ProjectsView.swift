@@ -76,7 +76,9 @@ struct ProjectsView: View {
                 }
             }
         }
-        .sheet(isPresented: $transferring) { NearbySheet() }
+        .sheet(isPresented: $transferring, onDismiss: { session.nearby.sheetDismissed() }) {
+            NearbySheet(transfer: session.nearby)
+        }
         .sheet(item: $importRequest) { request in
             ProjectImportView(model: library, resuming: request.project) { project in
                 importRequest = nil

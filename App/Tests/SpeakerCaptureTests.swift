@@ -51,6 +51,41 @@ final class SpeakerCaptureTests: XCTestCase {
         XCTAssertNil(captured(voice, voice).resolve(mediaID: UUID(), microphoneCount: nil))
     }
 
+    func testQuietIndependentVoiceWithNearMatchingPitchAndEnvelope() {
+        let voice = tone(120)
+        let overlap = tone(125, gain: 0.06)
+        let id = UUID()
+        for pair in [captured(voice, overlap), captured(overlap, voice)] {
+            // The ordinary pitch and timbre check cannot tell these apart.
+            XCTAssertNotNil(pair.resolve(mediaID: id, microphoneCount: nil))
+            XCTAssertNil(pair.resolve(mediaID: id, microphoneCount: 2))
+        }
+    }
+
+    func testRapidAlternationKeepsRealDelayedCopiesWithEchoAndNoise() throws {
+        let file = UUID()
+        let direct = tone(120)
+        var bleed = [Float](repeating: 0, count: direct.count)
+        for i in bleed.indices {
+            let copy = i >= 443 ? -0.06 * direct[i - 443] : 0
+            let echo = i >= 775 ? 0.021 * direct[i - 775] : 0
+            bleed[i] = copy + echo + Float((i * 17) % 37 - 18) * 0.00004
+        }
+        // Non-zero slice bounds match the later words of a decoder window.
+        let streamA = direct + bleed, streamB = bleed + direct
+        var readings: [(SpeakerReading, Int?)] = []
+        for i in 0..<6 {
+            let offset = (i % 2) * direct.count
+            var capture = SpeakerCapture()
+            capture.add(streamA[offset..<(offset + direct.count)], stream: 0, complete: true)
+            capture.add(streamB[offset..<(offset + direct.count)], stream: 1, complete: true)
+            let reading = try XCTUnwrap(capture.resolve(mediaID: file, microphoneCount: 2))
+            XCTAssertEqual(reading.microphone?.stream, i % 2)
+            readings.append((reading, nil))
+        }
+        XCTAssertEqual(SpeakerReading.labels(readings, reserved: []), [0, 1, 0, 1, 0, 1])
+    }
+
     func testSeparateMicrophoneEvidenceIsScopedToTheFileAndNeedsAllInputs() throws {
         let voice = tone(120)
         let silent = [Float](repeating: 0, count: voice.count)

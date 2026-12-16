@@ -74,6 +74,44 @@ final class TemplatePlaybackTests: XCTestCase {
         }
     }
 
+    func testShortLoopsVisitEachFrameWithoutChangingDurationOrStepSize() throws {
+        let tick = Double(TemplatePlayback.Timing.tickNanoseconds) / 1e9
+        for rate in [FrameRate.fps60, .ntsc60, .ntsc30, .fps24] {
+            for frames in Int64(2)...5 {
+                let duration = rate.time(ofFrame: frames)
+                for speed in [1.0, 2.0] {
+                    let timing = TemplatePlayback.Timing(duration: duration, speed: speed)
+                    let adjusted = try XCTUnwrap(timing.adjustedSpeed)
+                    XCTAssertLessThan(adjusted, speed)
+                    XCTAssertEqual(adjusted * timing.seconds, duration.seconds, accuracy: 1e-10)
+                    var clock = TemplatePlayback()
+                    clock.toggle()
+                    var seen = Set<Int64>()
+                    for index in 0...12 {
+                        clock.advance(from: 0, elapsed: tick * Double(index), length: timing.seconds, loop: true)
+                        seen.insert(rate.frameIndex(at: duration.scaled(by: clock.progress)))
+                    }
+                    XCTAssertEqual(seen, Set(0..<frames))
+                    clock.scrub(1)
+                    clock.step(-1, duration: duration, rate: rate)
+                    XCTAssertEqual(duration.scaled(by: clock.progress), rate.time(ofFrame: frames - 2))
+                }
+            }
+        }
+    }
+
+    func testNormalPassesAndAlreadySlowPreviewsKeepRequestedSpeed() {
+        for speed in [0.25, 0.5, 1.0, 2.0] {
+            let duration = FrameRate.ntsc30.floor(Time(seconds: 1))
+            let timing = TemplatePlayback.Timing(duration: duration, speed: speed)
+            XCTAssertNil(timing.adjustedSpeed)
+            XCTAssertEqual(timing.seconds, duration.seconds / speed)
+        }
+        let short = TemplatePlayback.Timing(duration: FrameRate.fps60.time(ofFrame: 6), speed: 0.25)
+        XCTAssertNil(short.adjustedSpeed)
+        XCTAssertEqual(short.seconds, 0.4)
+    }
+
     func testSafeGuidesLeaveRoomForPortraitControls() {
         let wide = TemplateBackdrop.safeArea(in: CGSize(width: 1920, height: 1080))
         let tall = TemplateBackdrop.safeArea(in: CGSize(width: 1080, height: 1920))

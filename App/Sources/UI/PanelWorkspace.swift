@@ -30,7 +30,7 @@ struct PanelWorkspace<Content: View>: View {
             // Keep the content keyed by pane so moving the player preserves its surface.
             ForEach(PanelDock.allCases, id: \.self) { dock in
                 if let pane = arrangement.active(dock), !arrangement.usesOriginalHeader(pane), let rect = frames[dock] {
-                    toolbar(dock, pane: pane)
+                    toolbar(dock, pane: pane, width: rect.width)
                         .frame(width: rect.width)
                         .position(x: rect.midX, y: rect.minY + 22)
                 }
@@ -81,8 +81,8 @@ struct PanelWorkspace<Content: View>: View {
         .clipped()
     }
 
-    private func toolbar(_ dock: PanelDock, pane: EditorPane) -> some View {
-        let tabs = arrangement.groups[dock] ?? []
+    private func toolbar(_ dock: PanelDock, pane: EditorPane, width: CGFloat) -> some View {
+        let tabs = arrangement.visibleTabs(dock, width: width)
         return HStack(spacing: 0) {
             // A horizontal scroll gesture here competes with PanelTabDrag and
             // can commit a drop when the user is only trying to reveal a tab.
@@ -100,7 +100,7 @@ struct PanelWorkspace<Content: View>: View {
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
-            menu(pane, dock: dock)
+            menu(pane, dock: dock, overflow: tabs.count < (arrangement.groups[dock]?.count ?? 0))
         }
         .frame(height: 44)
         .background { WorkspaceStrip() }
@@ -111,7 +111,7 @@ struct PanelWorkspace<Content: View>: View {
         let result: PanelArrangement
     }
 
-    private func menu(_ pane: EditorPane, dock: PanelDock) -> some View {
+    private func menu(_ pane: EditorPane, dock: PanelDock, overflow: Bool = false) -> some View {
         let options = layout.insertions(pane, in: arrangement)
         let stackPlans = arrangement.columns.compactMap { top -> StackOption? in
             var next = arrangement
@@ -119,6 +119,14 @@ struct PanelWorkspace<Content: View>: View {
             return StackOption(label: upper.rawValue, result: next)
         }
         return Menu {
+            if overflow {
+                Section("Tabs") {
+                    ForEach(arrangement.groups[dock] ?? [], id: \.self) { item in
+                        Button(item.rawValue) { select(item) }
+                            .disabled(item == pane)
+                    }
+                }
+            }
             if !options.isEmpty {
                 Menu("Insert") {
                     ForEach(options, id: \.label) { plan in
@@ -133,11 +141,11 @@ struct PanelWorkspace<Content: View>: View {
                     }
                 }
             }
-            ForEach(PanelDock.allCases.filter { $0 != dock }, id: \.self) { target in
+            ForEach(arrangement.destinations.filter { $0 != dock }, id: \.self) { target in
                 Button("Move to \(target.rawValue)") { arrangement.move(pane, to: target) }
             }
             Menu("Swap with") {
-                ForEach(PanelDock.allCases.filter { $0 != dock }, id: \.self) { target in
+                ForEach(arrangement.destinations.filter { $0 != dock }, id: \.self) { target in
                     if let other = arrangement.active(target) {
                         Button(other.rawValue) { arrangement.move(pane, to: target, swap: true) }
                     }
@@ -147,6 +155,9 @@ struct PanelWorkspace<Content: View>: View {
             Divider()
             Button("Float \(pane.rawValue)", systemImage: "rectangle.on.rectangle") {
                 arrangement.float(pane)
+            }
+            if EditorPane.tools.contains(pane) {
+                Button("Close \(pane.rawValue)", systemImage: "xmark") { arrangement.closeTool(pane) }
             }
             if !arrangement.windows.isEmpty {
                 Menu("Bring to front") {
@@ -163,19 +174,35 @@ struct PanelWorkspace<Content: View>: View {
     }
 }
 
-struct PanelToolbar: ViewModifier {
-    let scroll: Bool
+/// Keep a grip out of the native scroll recognizer. Otherwise revealing a tool
+/// by swiping the title can also drop the panel on the neighbouring tab.
+struct PanelToolbar<Tools: View>: View {
+    let pane: EditorPane
+    let originalHeader: Bool
+    @ViewBuilder let tools: (CGFloat) -> Tools
 
-    func body(content: Content) -> some View {
-        if scroll {
+    var body: some View {
+        HStack(spacing: 0) {
+            if originalHeader {
+                WorkspaceTab(title: pane.rawValue, selected: true, adaptivePane: pane)
+                    .modifier(PanelTabDrag(pane: pane))
+                    .accessibilityLabel("Move \(pane.rawValue)")
+                    .accessibilityHint("Drag onto another panel or use the Layout menu.")
+                    .accessibilityAddTraits(.isHeader)
+                    .help(pane.rawValue)
+                    .layoutPriority(1)
+            }
             GeometryReader { area in
                 ScrollView(.horizontal, showsIndicators: false) {
-                    content.frame(minWidth: area.size.width)
+                    tools(area.size.width)
+                        .frame(minWidth: area.size.width, minHeight: 44, alignment: .trailing)
                 }
+                .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
+                .accessibilityIdentifier("panel.tools." + pane.rawValue)
             }
-            .frame(height: 44)
-        } else {
-            content
+            .frame(minWidth: 44)
         }
+        .frame(height: 44)
+        .padding(.trailing, originalHeader ? 44 : 0)
     }
 }

@@ -77,8 +77,12 @@ struct ProjectRecovery: Identifiable, Hashable {
         NSFileCoordinator().coordinate(writingItemAt: folder, options: [], error: &coordinationError) { directory in
             outcome = Result {
                 let versions = directory.appendingPathComponent(VersionIndex.folderName, isDirectory: true)
-                let data = try Self.readVersion(version, in: versions)
-                var project = try ProjectFile.decode(data)
+                // A newer snapshot may have become readable since the launch
+                // scan, or a removed version may still have a file on disk.
+                let index = VersionKeeper.readIndex(versions)
+                let latest = index.newestReadable { try? Self.readVersion($0, in: versions) }
+                guard let latest, latest.version == version else { throw Failure.changed }
+                var project = latest.project
                 project.id = self.id
                 let restored = try ProjectFile.encode(project)
 

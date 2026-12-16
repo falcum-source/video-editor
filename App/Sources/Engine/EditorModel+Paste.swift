@@ -89,18 +89,19 @@ extension EditorModel {
     private func handleClipDrop(_ providers: [NSItemProvider], at time: Time?, track: UUID?) async -> Bool {
         guard providers.contains(where: { $0.hasItemConformingToTypeIdentifier(ClipClipboard.typeIdentifier) })
         else { return false }
-        let destination = rootProject, path = timelinePath, at = time ?? player.time
+        player.pause()
+        let destination = rootProject, path = timelinePath, playhead = player.time
         guard let board = await clipboard(in: providers) else {
             message = "Couldn’t read the copied clips."
             return true
         }
         guard !Task.isCancelled, !retired else { return true }
-        guard destination == rootProject, path == timelinePath else {
+        guard !player.isPlaying, player.time == playhead, destination == rootProject, path == timelinePath else {
             message = "The timeline changed during paste. Try again."
             return true
         }
         let kind = track.flatMap { project.track($0)?.kind }
-        await pasteClips(board, at: at, videoTrack: kind == .video ? track : nil, audioTrack: kind == .audio ? track : nil)
+        await pasteClips(board, at: time ?? playhead, videoTrack: kind == .video ? track : nil, audioTrack: kind == .audio ? track : nil)
         return true
     }
 

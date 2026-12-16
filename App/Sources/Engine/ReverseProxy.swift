@@ -20,6 +20,8 @@ final class ReversedMedia {
         var audioStreams: [AVAssetTrack?] = []
         /// IDs on the original recording. A CAF gets its own unrelated track ID.
         var sourceTrackIDs: [Int] = []
+        var sourceRevision: MediaFileIdentity?
+        var sourceLength: Time?
         var hold = PictureHold()
 
         /// The reversed sound of a stream (AudioStreams.swift); nil when not made.
@@ -37,15 +39,6 @@ final class ReversedMedia {
     func set(_ copy: Copy, for mediaID: UUID) { lock.withLock { copies[mediaID] = copy } }
 
     func forget(_ mediaID: UUID) { lock.withLock { copies[mediaID] = nil } }
-
-    /// The project folder's place for the copies of a media file (by its file name, so a relinked file gets copies
-    /// of its own).
-    static func urls(for item: MediaItem, mediaFolder: URL) -> (video: URL, audio: URL) {
-        let folder = mediaFolder.deletingLastPathComponent()
-            .appendingPathComponent("Cache", isDirectory: true).appendingPathComponent("Reversed", isDirectory: true)
-        let base = (item.fileName as NSString).deletingPathExtension
-        return (folder.appendingPathComponent(base + "-reversed.mov"), folder.appendingPathComponent(base + "-reversed.caf"))
-    }
 
     /// Never read the old index-only CAFs. A file replaced at the same path
     /// can have a different microphone at the same stream index.

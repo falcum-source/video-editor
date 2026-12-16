@@ -22,14 +22,24 @@ extension NearbyLink {
 
     typealias Update = (TransferFileInfo, NearbyProgress) async -> Void
 
-    private func metadata(_ url: URL, index: Int) throws -> TransferFileInfo {
+    private struct Source: Equatable {
+        let file: TransferFileInfo
+        let identity: MediaFileIdentity
+    }
+
+    private func metadata(_ url: URL, index: Int) throws -> Source {
         let scoped = url.startAccessingSecurityScopedResource()
         defer { if scoped { url.stopAccessingSecurityScopedResource() } }
-        let info = try url.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey, .contentModificationDateKey])
-        guard info.isRegularFile == true, let size = info.fileSize else { throw TransferPlan.Failure.invalid }
+        var fresh = url
+        fresh.removeAllCachedResourceValues()
+        let info = try fresh.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey, .contentModificationDateKey])
+        guard info.isRegularFile == true, let size = info.fileSize,
+              let identity = MediaFileIdentity.readOnWorker(url), identity.byteCount == Int64(size)
+        else { throw TransferPlan.Failure.invalid }
         let name = url.lastPathComponent
-        return TransferFileInfo(i: index, name: name, size: Int64(size), kind: .init(fileName: name),
-                                modified: Int64((info.contentModificationDate?.timeIntervalSince1970 ?? 0) * 1000))
+        let file = TransferFileInfo(i: index, name: name, size: Int64(size), kind: .init(fileName: name),
+                                    modified: Int64((info.contentModificationDate?.timeIntervalSince1970 ?? 0) * 1000))
+        return Source(file: file, identity: identity)
     }
 
     /// Keep one visible basename per review line. Check raw scalars because a combining
@@ -51,7 +61,9 @@ extension NearbyLink {
 
     func upload(_ urls: [URL], progress: Update) async throws {
         guard supportsBatch || urls.count == 1 else { throw NearbyError.singleOnly }
-        let files = try urls.indices.map { try metadata(urls[$0], index: $0) }
+        let sources = try urls.indices.map { try metadata(urls[$0], index: $0) }
+        // Local identities never enter the wire manifest or change a retry ID.
+        let files = sources.map(\.file)
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys]
         let key = digest(try encoder.encode(files))
@@ -65,7 +77,7 @@ extension NearbyLink {
         var results = [TransferFileDigest]()
         for (i, plan) in batch.plans.enumerated() {
             try Task.checkCancellation()
-            let hash = try await sendFile(urls[i], plan: plan, start: starts[i], progress: progress)
+            let hash = try await sendFile(urls[i], source: sources[i], plan: plan, start: starts[i], progress: progress)
             results.append(.init(i: i, sha256: hash))
         }
         try Task.checkCancellation()
@@ -79,17 +91,24 @@ extension NearbyLink {
         }
     }
 
-    private func sendFile(_ url: URL, plan: TransferPlan, start: Int, progress: Update) async throws -> String {
+    private func sendFile(_ url: URL, source: Source, plan: TransferPlan, start: Int,
+                          progress: Update) async throws -> String {
         let scoped = url.startAccessingSecurityScopedResource()
         defer { if scoped { url.stopAccessingSecurityScopedResource() } }
-        let handle = try FileHandle(forReadingFrom: url)
+        // Files can replace the next item while the offer is being reviewed
+        // or earlier files are uploading. Never send bytes from its replacement.
+        let fd = Darwin.open(url.path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
+        guard fd >= 0 else { throw NearbyError.sourceChanged }
+        let handle = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
         defer { try? handle.close() }
+        guard MediaFileIdentity.readOnWorker(handle) == source.identity else { throw NearbyError.sourceChanged }
         var meter = NearbyProgress.Meter(size: plan.file.size, resumedChunks: start)
         if let initial = meter.sample(0) { await progress(plan.file, initial) }
         var hashes = SHA256()
         for i in 0..<plan.count {
             let chunk = try plan.chunk(i)
             let data = try read(handle, length: chunk.length)
+            guard MediaFileIdentity.readOnWorker(handle) == source.identity else { throw NearbyError.sourceChanged }
             let hash = digest(data)
             hashes.update(data: hash)
             if i >= start {
@@ -105,8 +124,8 @@ extension NearbyLink {
             if let sample = meter.sample(chunk.offset + Int64(chunk.length)) { await progress(plan.file, sample) }
         }
         try Task.checkCancellation()
-        guard try metadata(URL(fileURLWithPath: url.path), index: plan.file.i) == plan.file else {
-            throw TransferPlan.Failure.integrity
+        guard (try? metadata(url, index: plan.file.i)) == source else {
+            throw NearbyError.sourceChanged
         }
         return TransferEncoding.hex(Array(hashes.finalize()))
     }
@@ -247,4 +266,4 @@ extension NearbyLink {
     }
 }
 
-enum NearbyError: Error { case singleOnly, unconfirmed }
+enum NearbyError: Error { case singleOnly, unconfirmed, sourceChanged }
