@@ -6,7 +6,7 @@ final class FinalCutAudioImportTests: XCTestCase {
     private let second = #"<audio-channel-source srcCh="2"/>"#
 
     private func read(_ body: String, layout: String = #"audioSources="2" audioChannels="2""#,
-                      timecode: String = "0s", frame: String = "1/30s") throws -> ImportedProject {
+                      timecode: String = "0s", frame: String = "1/30s", extra: String = "") throws -> ImportedProject {
         let xml = """
         <fcpxml version="1.10">
           <resources>
@@ -14,6 +14,7 @@ final class FinalCutAudioImportTests: XCTestCase {
             <asset id="r2" name="Take" start="\(timecode)" duration="10s" hasAudio="1" \(layout)>
               <media-rep kind="original-media" src="Media/reel.wav"/>
             </asset>
+          \(extra)
           </resources>
           <library><event name="Event"><project name="Demo">
             <sequence format="r1" duration="10s"><spine>\(body)</spine></sequence>
@@ -72,6 +73,48 @@ final class FinalCutAudioImportTests: XCTestCase {
     }
 
     private let camera = #"hasVideo="1" format="r1" audioSources="2" audioChannels="2""#
+
+    func testVideoOnlyRequestNeverPlaysAnAudioOnlyAssetOrCompound() throws {
+        let audio = #"<asset-clip ref="r2" duration="2s" srcEnable="video"/>"#
+        let compound = #"<ref-clip ref="mix" duration="2s" srcEnable="video"/>"#
+        let extra = """
+        <media id="mix"><sequence format="r1" duration="2s"><spine>
+            <asset-clip ref="r2" duration="2s"/>
+        </spine></sequence></media>
+        """
+        for result in [try read(audio), try read(compound, extra: extra)] {
+            XCTAssertTrue(try XCTUnwrap(result.project.audioTracks.first?.clips.first).muted)
+            XCTAssertEqual(result.project.problems(), [])
+        }
+    }
+
+    func testConflictingChannelWidthsMuteEarlierAndLaterUsesIncludingCompoundEdits() throws {
+        let layout = #"hasVideo="1" format="r1" audioSources="2" audioChannels="3""#
+        let first = """
+        <asset-clip ref="r2" start="3s" duration="3s" audioDuration="2s">
+            \(disabled)<audio-channel-source srcCh="2,3"/>
+        </asset-clip>
+        """
+        let later = """
+        <asset-clip ref="r2" offset="3s" start="6s" duration="3s">
+            <audio-channel-source srcCh="1,2"/><audio-channel-source srcCh="3" enabled="0"/>
+        </asset-clip>
+        """
+        let extra = """
+        <media id="mix"><sequence format="r1" duration="3s"><spine>\(first)</spine></sequence></media>
+        """
+        let compound = #"<ref-clip ref="mix" duration="3s"/>"#
+        for nested in [false, true] {
+            let result = try read((nested ? compound : first) + later, layout: layout, extra: extra)
+            let project = result.project
+            let tracks = nested ? try XCTUnwrap(project.nested.first).tracks : project.tracks
+            XCTAssertTrue(try XCTUnwrap(tracks.first { $0.kind == .audio }?.clips.first).muted)
+            XCTAssertTrue(try XCTUnwrap(project.videoTracks.first?.clips.last).muted)
+            XCTAssertEqual(project.media.first { $0.kind == .video }?.audioStreams?.map(\.channels), [0, 0])
+            XCTAssertTrue(result.warnings.contains { $0.contains("conflicting") && $0.contains("muted") })
+            XCTAssertEqual(project.problems(), [])
+        }
+    }
 
     func testSplitCameraAndComponentEditsKeepOnlyTheChosenMicrophoneRange() throws {
         let short = #"<audio-channel-source srcCh="2" start="3603s" duration="1s"/>"#

@@ -40,6 +40,7 @@ enum FCPXMLImporter {
         var builder = ImportBuilder(name: "", settings: ProjectSettings())
         /// The compound clips' sequences being read, so one that holds itself isn't read for ever.
         var reading: Set<String> = []
+        private var conflictingLayouts: Set<String> = []
 
         init(root: XMLNode) {
             self.root = root
@@ -81,7 +82,34 @@ enum FCPXMLImporter {
             let tcStart = ImportTime.rational(sequence["tcStart"]) ?? .zero
             guard let spine = sequence.child("spine") else { throw ImportError.noSequence }
             walkSpine(spine, Context(map: Mapping(timeline: .zero, local: tcStart), lane: 0), lane: 0)
+            silenceConflictingLayouts()
             return builder
+        }
+
+        /// All edits of one asset share its source table. A later conflicting
+        /// layout would reinterpret earlier clips, even in a completed compound.
+        private mutating func silenceConflictingLayouts() {
+            let keys = conflictingLayouts
+            guard !keys.isEmpty else { return }
+            func mute(_ tracks: inout [Int: ImportBuilder.TrackDraft]) {
+                for (lane, var track) in tracks {
+                    for i in track.clips.indices {
+                        if let key = track.clips[i].media, keys.contains(key) { track.clips[i].muted = true }
+                    }
+                    tracks[lane] = track
+                }
+            }
+            mute(&builder.video)
+            mute(&builder.audio)
+            for i in builder.sequences.indices {
+                mute(&builder.sequences[i].video)
+                mute(&builder.sequences[i].audio)
+            }
+            for key in keys {
+                builder.updateMedia(key) { media in
+                    media.audioStreams = media.audioStreams?.indices.map { MediaAudioStream(index: $0) }
+                }
+            }
         }
 
         static func frameRate(_ duration: String?) -> FrameRate? {
@@ -266,7 +294,7 @@ enum FCPXMLImporter {
             raw.reversed = retime.reversed
             adjustments(el, into: &raw, label: label, localStart: localStart)
             let asVideo = a.video && enable != "audio"
-            if asVideo { raw.muted = raw.muted || enable == "video" || !a.audio }
+            if enable == "video" || (asVideo && !a.audio) { raw.muted = true }
             if a.audio, enable != "video" {
                 routeAudio(el, key: a.key, asset: assets[ref], raw: &raw, label: label)
             }
@@ -376,6 +404,13 @@ enum FCPXMLImporter {
                   active.count == 1 || active.count == declared else {
                 raw.muted = true
                 builder.warn("The microphone layout for \(label) can’t be represented. Its audio was muted.")
+                return
+            }
+            if let prior = builder.media(for: key)?.audioStreams?.map(\.channels),
+               !prior.contains(0), prior != widths {
+                conflictingLayouts.insert(key)
+                builder.warn("The microphone layouts on \(label) are conflicting. All uses of this recording were muted.")
+                raw.muted = true
                 return
             }
             builder.updateMedia(key) { media in
@@ -693,7 +728,7 @@ enum FCPXMLImporter {
             raw.reversed = retime.reversed
             adjustments(el, into: &raw, label: label, localStart: localStart)
             let asVideo = hasVideo && enable != "audio"
-            if asVideo { raw.muted = raw.muted || enable == "video" || !hasAudio }
+            if enable == "video" || (asVideo && !hasAudio) { raw.muted = true }
             if let role = el.children("audio-role-source").first(where: {
                 $0["enabled"] == "0" || $0["active"] == "0" || !$0.children.isEmpty || $0["duration"] != nil || $0["start"] != nil
             }) {
