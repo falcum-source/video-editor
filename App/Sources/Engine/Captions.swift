@@ -12,6 +12,22 @@ final class CaptionProgress: ObservableObject {
     /// Captions are being made (from the permission question until they are on the timeline or it failed).
     @Published private(set) var isRunning = false
 
+    /// Keep only time ranges while the editor is open. A cancelled or duplicate
+    /// retry leaves the earlier review available. An edit or sequence switch
+    /// makes these positions stale, including on Undo.
+    @Published private(set) var reviewGaps: [TimeRange] = []
+    private var invalidateReview: AnyCancellable?
+
+    func rememberGaps(_ ranges: [TimeRange], in model: EditorModel) {
+        invalidateReview = nil
+        reviewGaps = SpeechPass.reviewGaps(ranges, duration: model.project.duration)
+        guard !reviewGaps.isEmpty else { return }
+        invalidateReview = model.editorTimelineChanges
+            .merge(with: model.$timelinePath.dropFirst().map { _ in () })
+            .prefix(1)
+            .sink { [weak self] _ in self?.reviewGaps = [] }
+    }
+
     /// Cancels the job going on.
     private var cancelJob: (() -> Void)?
     /// Cancelled before its job had started (during the permission question).
@@ -160,7 +176,8 @@ enum TimelineTranscriber {
         var possibleGaps: [TimeRange] = []
         // A quiet retry is weaker evidence. Report an unresolved gap but leave
         // the choice to replace saved words to the quiet-gap review.
-        var firstQuietGap: Time? = nil
+        var quietGaps: [TimeRange] = []
+        var firstQuietGap: Time? { quietGaps.first?.start }
         var firstPossibleGap: Time? { [possibleGaps.first?.start, firstQuietGap].compactMap { $0 }.min() }
     }
 
@@ -378,7 +395,7 @@ enum TimelineTranscriber {
         let unresolved = SpeechPass.unresolvedGaps(gaps, after: words)
         let quiet = SpeechPass.unresolvedGaps(quietGaps, after: words)
         return Outcome(words: words, presence: SpeechPresence.combined(heard), locale: used,
-                       onDevice: onDevice, failure: nil, possibleGaps: unresolved, firstQuietGap: quiet.first?.start)
+                       onDevice: onDevice, failure: nil, possibleGaps: unresolved, quietGaps: quiet)
     }
 
     // MARK: Steps

@@ -89,6 +89,23 @@ struct SpeechPass {
         }
     }
 
+    /// Overlapping requests can flag the same missing phrase twice. Merge
+    /// their timeline intervals for review only, keeping the stronger evidence
+    /// separate when protecting a saved transcript.
+    static func reviewGaps(_ ranges: [TimeRange], duration: Time) -> [TimeRange] {
+        var result: [TimeRange] = []
+        for gap in ranges.sorted(by: { $0.start < $1.start }) {
+            let start = max(.zero, gap.start), end = min(duration, gap.end)
+            guard end > start else { continue }
+            if let last = result.last, start <= last.end {
+                result[result.count - 1] = TimeRange(start: last.start, end: max(last.end, end))
+            } else {
+                result.append(TimeRange(start: start, end: end))
+            }
+        }
+        return result
+    }
+
     static func recovered(_ pieces: [(chunk: TranscriptionChunk, words: [TranscribedWord])],
                           retaining original: [TranscribedWord], duration: Time) -> [TranscribedWord] {
         guard !pieces.isEmpty else { return original }

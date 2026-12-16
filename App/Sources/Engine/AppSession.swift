@@ -70,6 +70,19 @@ final class AppSession: ObservableObject {
                 }
                 try model.transcripts.save(Transcript(mediaID: mediaID, locale: "en-US", words: words))
             }
+            if ProcessInfo.processInfo.arguments.contains("-demoCaptionGaps"), let model = session.current {
+                // Finish metadata discovery before pinning the sample timecodes.
+                await model.fillMediaDetails()
+                await model.fillAudioStreams()
+                await model.open()
+                let line = TimeRange(start: Time(seconds: 8), duration: Time(seconds: 1))
+                if model.edit("Captions", { _ = try $0.addCaptions([(text: "Closing.", range: line)]) }) {
+                    model.captionProgress.rememberGaps([
+                        TimeRange(start: Time(seconds: 1), end: Time(seconds: 3)),
+                        TimeRange(start: Time(seconds: 5), end: Time(seconds: 7))
+                    ], in: model)
+                }
+            }
             #endif
         } catch {
             let model = EditorModel(project: Project(name: "Demo"), store: store)

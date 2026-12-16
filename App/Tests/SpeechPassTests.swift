@@ -7,6 +7,14 @@ final class SpeechPassTests: XCTestCase {
         TranscribedWord(text: text, start: Time(seconds: seconds), duration: Time(seconds: 0.3))
     }
 
+    func testGapReviewConsolidatesOverlappingRequestsAndClampsToEdit() {
+        func gap(_ start: Double, _ end: Double) -> TimeRange {
+            TimeRange(start: Time(seconds: start), end: Time(seconds: end))
+        }
+        let reported = [gap(14, 20), gap(10, 15), gap(12, 14), gap(20, 21), gap(-1, 1), gap(7, 7), gap(55, 58)]
+        XCTAssertEqual(SpeechPass.reviewGaps(reported, duration: Time(seconds: 56)), [gap(0, 1), gap(10, 21), gap(55, 56)])
+    }
+
     func testKeepsUtterancesAcrossPausesAndReplacesRevisions() {
         var pass = SpeechPass()
         pass.receive([word("Hello", 0.2), word("word", 0.6)])

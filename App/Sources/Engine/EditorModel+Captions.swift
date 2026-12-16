@@ -19,7 +19,7 @@ extension EditorModel {
     func generateCaptions(locale: Locale = .current, style: CaptionStyle = CaptionStyle(),
                           listenTo choice: CaptionAudioChoice = .automatic,
                           onDeviceOnly: Bool = CaptionSpeechPrivacy.localOnly(),
-                          hiding previous: [Track] = []) async -> Bool {
+                          hiding previous: [Track] = [], reviewInSheet: Bool = false) async -> Bool {
         var style = style
         let progress = captionProgress
         guard progress.begin() else { return false }
@@ -53,7 +53,7 @@ extension EditorModel {
         let rate = timeline.settings.frameRate
         let report = progress.reporter()
         var words: [TranscribedWord] = []
-        var firstGap: Time?
+        var gaps: [TimeRange] = []
         var failure: Error?
         for (n, listening) in tries.enumerated() {
             guard !progress.isCancelled, !Task.isCancelled, !isGone else { return false }
@@ -88,7 +88,7 @@ extension EditorModel {
                     style.cleanup.language = outcome.locale.identifier
                 }
                 words = outcome.words
-                firstGap = outcome.firstPossibleGap
+                gaps = outcome.possibleGaps + outcome.quietGaps
                 failure = TimelineTranscriber.explain(outcome)
             } catch is CancellationError {
                 return false
@@ -122,7 +122,8 @@ extension EditorModel {
             return false
         }
         let added = addReviewedCaptions(captions, style: style, hiding: previous)
-        if added, let firstGap {
+        if added { progress.rememberGaps(gaps, in: self) }
+        if added, !reviewInSheet, let firstGap = progress.reviewGaps.first?.start {
             message = "Captions added. Check \(rate.timecode(firstGap)) for possible missed speech. Try another audio track if words are missing."
         }
         return added
