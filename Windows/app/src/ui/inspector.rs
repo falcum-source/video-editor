@@ -125,6 +125,32 @@ fn clip_ui(ui: &mut egui::Ui, editor: &mut Editor, clip: &Clip, title: &mut Titl
                 move |p, v| looks::set_clip_value(p, ClipProperty::X, id, v / 100.0, playhead), anim(ClipProperty::X));
             param(ui, editor, "Position Y", at(ClipProperty::Y) * 100.0, -100.0..=100.0, 0.0, |v| format!("{v:.1}%"),
                 move |p, v| looks::set_clip_value(p, ClipProperty::Y, id, v / 100.0, playhead), anim(ClipProperty::Y));
+            // A motion path: the position follows a smooth curve through its keyframes, as the iPad's.
+            let keys = clip.clip_keyframes();
+            if keys.x.len() >= 2 {
+                let on = keys.motion_path.is_some();
+                let mut want = on;
+                if ui.checkbox(&mut want, "Smooth motion path").on_hover_text("The position follows a curve through its keyframes instead of straight lines").changed() {
+                    editor.edit("Motion path", |p| p.set_motion_path(want, id));
+                }
+                if on {
+                    // How the path goes through the keyframe at the playhead.
+                    let at_playhead = keys.x.iter().find(|k| clip.key_position(k) == Some(playhead));
+                    let current = at_playhead.and_then(|k| k.spatial).map(|s| s.interpolation).unwrap_or_default();
+                    ui.horizontal(|ui| {
+                        ui.label("Path point");
+                        let mut chosen = None;
+                        ui.add_enabled_ui(at_playhead.is_some(), |ui| {
+                            egui::ComboBox::from_id_salt("path point kind").selected_text(current.title()).show_ui(ui, |ui| {
+                                for kind in looks::SpatialInterpolation::ALL {
+                                    if ui.selectable_label(kind == current, kind.title()).clicked() { chosen = Some(kind); }
+                                }
+                            });
+                        });
+                        if let Some(kind) = chosen { editor.edit("Path point", |p| p.set_spatial_interpolation(kind, id, &[playhead])); }
+                    });
+                }
+            }
             param(ui, editor, "Rotation", at(ClipProperty::Rotation), -180.0..=180.0, 0.0, |v| format!("{v:.0}°"),
                 move |p, v| looks::set_clip_value(p, ClipProperty::Rotation, id, v, playhead), anim(ClipProperty::Rotation));
             ui.horizontal(|ui| {
