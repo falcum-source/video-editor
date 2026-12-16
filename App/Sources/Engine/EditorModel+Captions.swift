@@ -198,7 +198,7 @@ extension EditorModel {
             message = "No speech was found on the timeline."
             return false
         }
-        return addReviewedCaptions(captions, style: style, hiding: previous)
+        return addReviewedCaptions(captions, style: style, hiding: previous, fromTranscript: true)
     }
 
     var savedCaptionWords: [TimelineWord] {
@@ -209,13 +209,14 @@ extension EditorModel {
         CaptionGenerationReview.warning(in: project, transcripts: transcripts.all)
     }
 
-    private func addReviewedCaptions(_ captions: [TimedCaption], style: CaptionStyle, hiding previous: [Track]) -> Bool {
+    private func addReviewedCaptions(_ captions: [TimedCaption], style: CaptionStyle, hiding previous: [Track],
+                                     fromTranscript: Bool = false) -> Bool {
         let captions = CaptionTimelineBounds.fit(captions, in: project)
         guard !captions.isEmpty else {
             message = "No captions fit in the current edit."
             return false
         }
-        let match = CaptionGenerationReview.duplicate(captions, in: project)
+        let match = CaptionGenerationReview.duplicate(captions, in: project, fromTranscript: fromTranscript)
         if let match, !(previous.contains(match) && previous.count > 1) {
             message = "These captions already exist on “\(match.name)”" + (match.hidden ? " (hidden)." : ".")
                 + " Choose the track to change its style or timing. No track was added."
@@ -261,27 +262,7 @@ extension EditorModel {
         return project.captionTracks.first?.id
     }
 
-    /// Caption words only keep a speaker number. When recordings disagree, avoid attributing
-    /// everyone's words to whichever recording happened to be read first.
-    var captionSpeakerNames: [Int: String] {
-        var names: [Int: String] = [:]
-        var conflicts = Set<Int>()
-        for transcript in transcripts.all.values {
-            for (index, name) in transcript.speakers.prefix(64).enumerated() {
-                let clean = name.trimmingCharacters(in: .whitespacesAndNewlines)
-                let fallback = "Speaker \(index + 1)"
-                guard !clean.isEmpty, !conflicts.contains(index) else { continue }
-                if let known = names[index], known != fallback, known != clean {
-                    guard clean != fallback else { continue }
-                    conflicts.insert(index)
-                    names[index] = fallback
-                } else {
-                    names[index] = clean
-                }
-            }
-        }
-        return names
-    }
+    var captionSpeakerNames: [Int: String] { transcripts.captionSpeakerNames }
 
     // MARK: Swear words
 
@@ -340,10 +321,12 @@ enum CaptionGenerationReview {
     }
 
     /// The recogniser can return a slightly different start or punctuation after a second listen.
-    static func duplicate(_ captions: [TimedCaption], in project: Project) -> Track? {
+    /// Saved words can carry intentional case and punctuation corrections.
+    static func duplicate(_ captions: [TimedCaption], in project: Project, fromTranscript: Bool = false) -> Track? {
         let tracks = project.captionTracks
         guard !tracks.isEmpty, let first = captions.first, let last = captions.last else { return nil }
         func normalized(_ text: String) -> String {
+            if fromTranscript { return text.split(whereSeparator: \.isWhitespace).joined(separator: " ") }
             let punctuation = CharacterSet(charactersIn: ".,!?。！？")
             return text.lowercased().split(whereSeparator: \.isWhitespace)
                 .map { $0.trimmingCharacters(in: punctuation) }.joined(separator: " ")
