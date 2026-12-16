@@ -74,6 +74,8 @@ pub struct Editor {
 
 impl Editor {
     pub fn new(folder: PathBuf, project: Project, audio: AudioPlayer, waker: Waker) -> Editor {
+        // Remove background's saved cutouts are read from this project's folder.
+        crate::analysis::subject_masks::Mattes::open_project(&folder, &store::media_folder(&folder));
         let (imports_tx, imports_rx) = crossbeam_channel::unbounded();
         let saver = Saver::start(folder.clone(), waker.clone());
         // Found at the next start if the app doesn't get to `close`: then the start page offers this project back.

@@ -486,7 +486,7 @@ impl GpuRenderer {
         // An HDR file's picture is read as what it is first (render/hdr.rs).
         let t = match &look.hdr { Some(h) => layer::hdr(e, t, h), None => t };
         let t = layer::effects(e, t, &look.effects, pixel_scale, l.source_time,
-                               look.subject.as_ref().map(|s| &*s.0));
+                               look.subject.as_ref().map(|s| &*s.0 as &dyn crate::render::effects::SubjectMatte));
         // An HDR clip drawn for HDR keeps its light above white through the grade, as on the processor.
         let keep = look.hdr.as_ref().is_some_and(|h| h.mapping.is_none());
         // Animated colour numbers are taken at this frame (color_keyframes.rs).

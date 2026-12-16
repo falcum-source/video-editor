@@ -1127,7 +1127,7 @@ impl EditorScreen {
             ExportForEditors => self.exchange.open_editors(),
             AutoDuck => self.ducking.open(&self.editor),
             ReduceNoise => self.noise.start(&self.editor),
-            PrepareRemoveBackground => self.masker.start(&self.editor),
+            PrepareRemoveBackground => self.masker.start(&mut self.editor),
             ExportChapters => self.exchange.open_chapters(&self.editor),
             OpenArchive => {}
             Versions => self.versions.open(),
