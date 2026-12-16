@@ -80,6 +80,27 @@ final class VoiceOverRecoveryTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: owner.recording(id).path))
     }
 
+    func testDuplicateExclusionAndDiscardRespectCurrentAndVersionMedia() throws {
+        let owner = journal
+        let recording = try record(owner), failed = try record(owner)
+        let saved = try record(owner), historical = try record(owner)
+        for id in [failed, saved, historical] {
+            owner.stopped(id)
+            owner.release(id)
+        }
+        project.media = [file(saved)]
+        let versions = root.appendingPathComponent(VersionIndex.folderName)
+        try FileManager.default.createDirectory(at: versions, withIntermediateDirectories: true)
+        var previous = project
+        previous.media.append(file(historical))
+        try ProjectFile.encode(previous).write(to: versions.appendingPathComponent(UUID().uuidString + ".json"))
+        XCTAssertEqual(try journal.privateRecordings(in: project),
+                       Set([recording, failed].map { file($0).fileName.lowercased() }))
+        let old = try XCTUnwrap(journal.pending(in: project).first { $0.id == historical })
+        XCTAssertThrowsError(try journal.discard(old, in: project))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: owner.recording(historical).path))
+    }
+
     func testDiscardRejectsReplacementAndReferencedFilesEvenUnderDifferentMediaID() throws {
         let owner = journal
         let id = try record(owner)

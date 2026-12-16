@@ -201,6 +201,7 @@ extension EditorModel {
         guard readyToLeave, ownsSavedSource(), let saved = store.savedProject(rootProject.id),
               !take.receipt.referenced(in: saved) else { return false }
         do {
+            versionKeeper.flush()
             try voiceOverRecovery.discard(take, in: rootProject)
             return true
         } catch { return false }

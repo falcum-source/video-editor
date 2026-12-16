@@ -183,8 +183,46 @@ final class VoiceOverRecovery {
         held.contains(take.id) && candidate(take.id, in: snapshot) == take
     }
 
+    /// A version can reference a take even after it has left the current
+    /// timeline. Check only when a matching unfinished recording exists.
+    private func unversioned(_ names: Set<String>) throws -> Set<String> {
+        var result = names
+        let folder = media.deletingLastPathComponent().appendingPathComponent(VersionIndex.folderName)
+        guard !names.isEmpty, FileManager.default.fileExists(atPath: folder.path) else { return result }
+        for file in try FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil) {
+            guard file.pathExtension == "json", UUID(uuidString: file.deletingPathExtension().lastPathComponent) != nil
+            else { continue }
+            let version = try ProjectFile.decode(Data(contentsOf: file))
+            for item in version.media { result.remove(item.fileName.lowercased()) }
+            if result.isEmpty { break }
+        }
+        return result
+    }
+
+    /// Include recordings in progress in other windows, which are deliberately
+    /// hidden from the recovery UI. Never classify ordinary unused media as a take.
+    func privateRecordings(in snapshot: Project) throws -> Set<String> {
+        guard snapshot.id == project else { throw CocoaError(.fileReadCorruptFile) }
+        var receipts = Self.lock.withLock { Self.captures.filter { $0.value.project == project } }
+        if FileManager.default.fileExists(atPath: directory.path) {
+            for name in try FileManager.default.contentsOfDirectory(atPath: directory.path) {
+                guard name.hasSuffix(".json"), let id = UUID(uuidString: String(name.dropLast(5))),
+                      marker(id).lastPathComponent == name, receipts[id] == nil else { continue }
+                receipts[id] = read(id)
+            }
+        }
+        let names = receipts.values.compactMap { receipt -> String? in
+            guard !receipt.referenced(in: snapshot), let current = file(receipt.id),
+                  current.fileID == receipt.fileID,
+                  receipt.closedFile == nil || receipt.closedFile == current.identity.renderToken else { return nil }
+            return receipt.name.lowercased()
+        }
+        return try unversioned(Set(names))
+    }
+
     func discard(_ take: PendingVoiceOver, in snapshot: Project) throws {
-        guard reserve(take, in: snapshot) else { throw CocoaError(.fileReadUnknown) }
+        guard try !unversioned([take.receipt.name.lowercased()]).isEmpty,
+              reserve(take, in: snapshot) else { throw CocoaError(.fileReadUnknown) }
         defer { release(take.id) }
         try FileManager.default.removeItem(at: recording(take.id))
         forget(take.id)
