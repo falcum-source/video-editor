@@ -80,6 +80,8 @@ final class RelinkCopyTests: XCTestCase {
             reopened.thumbnailer.cancel(project.id)
         }
         let version = try XCTUnwrap(editor.versions.first { $0.id == versionID })
+        let thumbnail = reopened.thumbnailURL(project.id)
+        try Data("new picture".utf8).write(to: thumbnail)
         let copyID = try await editor.restoreVersion(version, asCopy: true)
         XCTAssertNotEqual(copyID, project.id)
         XCTAssertEqual(editor.transcripts.transcript(item.id), second)
@@ -87,6 +89,9 @@ final class RelinkCopyTests: XCTestCase {
 
         let disk = ProjectStore(root: store.root)
         let copy = try disk.open(copyID)
+        XCTAssertNil(disk.summary(copyID)?.thumbnailURL)
+        XCTAssertEqual(try Data(contentsOf: thumbnail), Data("new picture".utf8))
+        XCTAssertTrue(VersionKeeper(projectFolder: disk.folder(copyID)).versions.isEmpty)
         let restored = TranscriptStore(folder: disk.folder(copyID).appendingPathComponent("Transcripts"))
         XCTAssertEqual(copy.mediaItem(item.id)?.fileName, item.fileName)
         XCTAssertEqual(restored.transcript(item.id), first)
@@ -99,5 +104,94 @@ final class RelinkCopyTests: XCTestCase {
         XCTAssertEqual(current.mediaItem(item.id)?.fileName, newFile)
         XCTAssertEqual(active.transcript(item.id), second)
         XCTAssertEqual(active.confirmedMicrophones[item.id], [0])
+    }
+
+    @MainActor
+    func testCopyReadsActualSavedSourceWithoutOverwritingAnotherWindow() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = ProjectStore(root: root)
+        var project = try store.create(name: "Interview")
+        let item = MediaItem(name: "Host", kind: .audio, fileName: "a.m4a", duration: Time(seconds: 1))
+        project.media = [item]
+        try Data([0]).write(to: store.mediaFolder(project.id).appendingPathComponent(item.fileName))
+        try store.save(project)
+        let editor = EditorModel(project: project, store: store)
+        let version = try XCTUnwrap(editor.saveVersion(name: "First"))
+        editor.versionKeeper.flush()
+
+        // A different window relinks the same media ID. The open editor still
+        // shows A, but its copy must not apply recording B’s old-format words to A.
+        project.media[0].fileName = "b.m4a"
+        try Data([1]).write(to: store.mediaFolder(project.id).appendingPathComponent("b.m4a"))
+        try store.save(project)
+        let folder = store.folder(project.id).appendingPathComponent("Transcripts")
+        let records = TranscriptStore(folder: folder)
+        let newer = Transcript(mediaID: item.id, locale: "en", words: [], speakers: ["Replacement"])
+        try records.saveDetected([item.id: newer], streams: [item.id: [0]], chosen: [item.id])
+        let copyID = try await editor.restoreVersion(version, asCopy: true)
+        let disk = ProjectStore(root: root)
+        XCTAssertEqual(try disk.open(project.id), project)
+        XCTAssertEqual(try disk.open(copyID).media, [item])
+        let copy = TranscriptStore(folder: disk.folder(copyID).appendingPathComponent("Transcripts"))
+        XCTAssertNil(copy.transcript(item.id))
+        XCTAssertNil(copy.confirmedMicrophones[item.id])
+        XCTAssertEqual(TranscriptStore(folder: folder).transcript(item.id), newer)
+    }
+
+    @MainActor
+    func testCopyDoesNotFlushOrDiscardPendingTimelineChanges() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = ProjectStore(root: root)
+        let project = try store.create(name: "Interview")
+        let editor = EditorModel(project: project, store: store)
+        let version = try XCTUnwrap(editor.saveVersion(name: "First"))
+        XCTAssertTrue(editor.edit("Add audio track") { _ = $0.addTrack(.audio) })
+        let pending = editor.rootProject
+        XCTAssertNotEqual(pending.tracks, project.tracks)
+        let copyID = try await editor.restoreVersion(version, asCopy: true)
+        XCTAssertEqual(editor.rootProject, pending)
+        let disk = ProjectStore(root: root)
+        XCTAssertEqual(try disk.open(project.id), project)
+        XCTAssertEqual(try disk.open(copyID).tracks, project.tracks)
+        editor.close()
+        editor.versionKeeper.flush()
+        store.thumbnailer.cancel(project.id)
+        XCTAssertEqual(try disk.open(project.id), pending)
+    }
+
+    @MainActor
+    func testUnreadableBackupLeavesNoPartialCopy() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = ProjectStore(root: root)
+        var project = try store.create(name: "Interview")
+        let item = MediaItem(name: "Host", kind: .audio, fileName: "a.m4a", duration: Time(seconds: 1))
+        project.media = [item]
+        try Data([0]).write(to: store.mediaFolder(project.id).appendingPathComponent(item.fileName))
+        try store.save(project)
+        let folder = store.folder(project.id)
+        let keeper = VersionKeeper(projectFolder: folder)
+        let version = try XCTUnwrap(keeper.take(project, kind: .manual, name: "First"))
+        keeper.flush()
+        let records = TranscriptStore(folder: folder.appendingPathComponent("Transcripts"), media: [item])
+        let old = Transcript(mediaID: item.id, locale: "en", words: [], speakers: ["Host"])
+        try records.saveDetected([item.id: old], streams: [item.id: [0]], chosen: [item.id])
+        project.media[0].fileName = "b.m4a"
+        try records.archiveForRelink(item.id, from: item.fileName, restoring: project.media[0].fileName)
+        try store.save(project)
+        let backups = folder.appendingPathComponent("Previous Transcripts")
+        let backup = try XCTUnwrap(FileManager.default.contentsOfDirectory(at: backups, includingPropertiesForKeys: nil).first)
+        try Data("invalid".utf8).write(to: backup)
+        let editor = EditorModel(project: project, store: store)
+        do {
+            _ = try await editor.restoreVersion(version, asCopy: true)
+            XCTFail("Should reject an unreadable saved transcript")
+        } catch is DecodingError {}
+        XCTAssertEqual(store.summaries.map(\.id), [project.id])
+        XCTAssertEqual(store.projects.map(\.id), [project.id])
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: root.path), [project.id.uuidString])
+        XCTAssertEqual(try ProjectStore(root: root).open(project.id), project)
     }
 }

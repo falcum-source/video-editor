@@ -502,6 +502,7 @@ final class EditorModel: ObservableObject {
         }
         projectChanged()
         prepareReversedMedia()
+        warnAboutMutedCensors()
         isOpen = true
         // Dates and codecs for the Project panel, for media from before they were kept (EditorModel+Bins.swift),
         // and the sound tracks of files from before those were noted (EditorModel+AudioStreams.swift).
@@ -509,6 +510,19 @@ final class EditorModel: ObservableObject {
             await self.fillMediaDetails()
             await self.fillAudioStreams()
         }
+    }
+
+    // Only on opening the editor. Preview rebuilds must not interrupt editing.
+    private func warnAboutMutedCensors() {
+        guard message == nil else { return }
+        let protected = rootProject.censoredMediaIDs
+        guard !protected.isEmpty else { return }
+        let muted = rootProject.media.filter { item in
+            protected.contains(item.id) && library.entry(item.id)?.matchesCensorTracks(of: item) == false
+        }
+        guard let first = muted.first else { return }
+        let source = muted.count == 1 ? "“\(first.name)”" : "\(muted.count) recordings"
+        message = "Audio muted for \(source) because the tracks changed. Restore the original media and reopen the project to keep censored words hidden."
     }
 
     @MainActor

@@ -229,6 +229,59 @@ final class AudioStreamEngineTests: XCTestCase {
     }
 
     @MainActor
+    func testAlreadyCensoredRecordingCannotLeakThroughSwappedSiblingTrack() async throws {
+        let store = ProjectStore(root: root.appendingPathComponent("Projects"))
+        var original = try store.create(name: "Protected speech")
+        let model = EditorModel(project: original, store: store)
+        defer { model.close() }
+        let library = model.library
+        let recording = try await gameRecording()
+        let item = try await library.importFile(at: recording, name: "Match")
+        let tone = root.appendingPathComponent("Other.m4a")
+        try SampleMedia.makeTone(at: tone, seconds: 1)
+        let other = try await library.importFile(at: tone)
+        original.media.append(contentsOf: [item, other])
+        let entry = try XCTUnwrap(library.entry(item.id))
+        XCTAssertEqual(entry.audioTracks.count, 2)
+        var swapped = entry
+        swapped.audioTracks.reverse()
+        let word = TranscriptWord(text: "secret", start: Time(seconds: 1), duration: Time(seconds: 0.3))
+        let files = [item.id: Transcript(mediaID: item.id, locale: "en", words: [word])]
+        let cleanup = CaptionCleanup(profanity: .mask, extraProfanity: ["secret"])
+        let mic = [item.id: [1]]
+        for layout in [AudioStreamLayout.separate, .merged] {
+            var project = original
+            let picture = try project.insert(media: item.id, inTrack: project.videoTracks[0].id, at: .zero, streams: layout)
+            let later = try project.insert(media: other.id, inTrack: project.audioTracks[0].id, at: picture.range.end)
+            let hit = try XCTUnwrap(project.censorHits(files, cleanup: cleanup, sourceStreams: mic).first)
+            try project.autoCensor(files, choices: [hit.id: .bleep], cleanup: cleanup, pitch: 880,
+                                   level: 0.35, sourceStreams: mic)
+            library.install(entry, for: item.id)
+            try model.validateExportSources(project, range: picture.range, video: true, audio: true)
+            let good = try XCTUnwrap(CompositionBuilder.build(project, library: library, filler: nil))
+            XCTAssertEqual(good.composition.tracks(withMediaType: .audio).count, 2)
+
+            library.install(swapped, for: item.id)
+            let built = try XCTUnwrap(CompositionBuilder.build(project, library: library, filler: nil))
+            XCTAssertFalse(built.composition.tracks(withMediaType: .video).isEmpty)
+            let heard = built.composition.tracks(withMediaType: .audio).flatMap { $0.segments.filter { !$0.isEmpty } }
+            XCTAssertEqual(heard.map { $0.sourceURL?.lastPathComponent }, [other.fileName])
+            try model.validateExportSources(project, range: picture.range, video: true, audio: false)
+            try model.validateExportSources(project, range: later.range, video: false, audio: true)
+            // Test the sibling alone. A check restricted to the muted mic would miss the leak.
+            if layout == .separate {
+                let micTrack = try XCTUnwrap(project.audioTracks.first { $0.clips.first?.audioStreamIndex == 1 })
+                try project.setTrackMuted(micTrack.id, true)
+            }
+            for video in [false, true] {
+                XCTAssertThrowsError(try model.validateExportSources(project, range: word.range, video: video, audio: true)) {
+                    XCTAssertTrue($0.localizedDescription.contains("censored"), $0.localizedDescription)
+                }
+            }
+        }
+    }
+
+    @MainActor
     func testChoosingAnOccupiedStreamSwapsLanesAndUndoRestoresPlayback() async throws {
         var (project, library, item) = try await importGame()
         let picture = try project.insert(media: item.id, inTrack: project.videoTracks[0].id, at: .zero)

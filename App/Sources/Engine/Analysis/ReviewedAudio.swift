@@ -14,3 +14,35 @@ extension MediaLibrary {
         return entry
     }
 }
+
+extension Project {
+    /// A microphone moved to another index could come through an uncensored
+    /// sibling strip. Protect every strip of that recording, even across nests.
+    var censoredMediaIDs: Set<UUID> {
+        var ids = Set<UUID>()
+        func collect(_ timeline: [Track]) {
+            for track in timeline {
+                for clip in track.clips where clip.censors?.isEmpty == false {
+                    ids.insert(clip.mediaID)
+                }
+            }
+        }
+        collect(tracks)
+        for sequence in nested { collect(sequence.tracks) }
+        return ids
+    }
+}
+
+extension MediaLibrary.Loaded {
+    /// Proxies keep the original sound tracks. Compare those tracks, not the
+    /// proxy video URL or the IDs of separately generated reverse audio files.
+    func matchesCensorTracks(of item: MediaItem) -> Bool {
+        guard let saved = item.audioStreams, !saved.isEmpty else { return true }
+        let actual = streams
+        guard actual.count == saved.count else { return false }
+        return saved.allSatisfy { stream in
+            actual.indices.contains(stream.index)
+                && (stream.trackID == 0 || stream.trackID == Int(actual[stream.index].trackID))
+        }
+    }
+}
