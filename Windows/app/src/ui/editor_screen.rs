@@ -33,7 +33,7 @@ const MEDIA_EXTENSIONS: &[&str] = &[
 ];
 
 /// The Window menu's command for each panel (Shift+1 and its neighbours).
-const PANEL_ACTIONS: [(Action, Panel); 15] = [
+const PANEL_ACTIONS: [(Action, Panel); 16] = [
     (Action::ToggleHistoryPanel, Panel::History),
     (Action::ToggleSourcePanel, Panel::Source),
     (Action::ToggleProjectPanel, Panel::Project), (Action::ToggleEffectsPanel, Panel::Effects), (Action::ToggleMarkersPanel, Panel::Markers),
@@ -41,7 +41,7 @@ const PANEL_ACTIONS: [(Action, Panel); 15] = [
     (Action::ToggleControlsPanel, Panel::EffectControls), (Action::ToggleColorPanel, Panel::Color),
     (Action::ToggleMixer, Panel::Mixer), (Action::ToggleScopesPanel, Panel::Scopes),
     (Action::ShowCaptions, Panel::Captions), (Action::ShowProxies, Panel::Proxies),
-    (Action::ShowTranscript, Panel::Transcript), (Action::ShowTemplates, Panel::Templates),
+    (Action::ShowTranscript, Panel::Transcript), (Action::ShowTemplates, Panel::Templates), (Action::ShowLibrary, Panel::Library),
 ];
 
 /// What a file dialog running on its own thread gives back.
@@ -70,6 +70,8 @@ pub struct EditorScreen {
     noise: super::ducking_dialog::NoiseLearner,
     markers_panel: super::markers_panel::MarkersPanel,
     templates: super::templates_panel::TemplatesPanel,
+    library: super::library::LibraryPanel,
+    title_edit: super::title_edit::TitleMonitorEdit,
     /// The preview's quality and statistics.
     layout: Layout,
     /// The layout as last written to disk.
@@ -128,7 +130,11 @@ impl EditorScreen {
         let saved_workspaces = workspaces.to_json();
         EditorScreen {
             editor, timeline: Timeline::default(), preview: Preview::default(), bin: MediaBin::default(),
+<<<<<<< HEAD
             inspector: Inspector::default(), voice: Default::default(), color: Default::default(), name, picked: None, export: ExportDialog::default(), archive: Default::default(), versions: Default::default(), stills: Default::default(), exchange: Default::default(), ducking: Default::default(), noise: Default::default(), markers_panel: Default::default(), templates: Default::default(),
+=======
+            inspector: Inspector::default(), voice: Default::default(), color: Default::default(), name, picked: None, export: ExportDialog::default(), archive: Default::default(), versions: Default::default(), stills: Default::default(), exchange: Default::default(), markers_panel: Default::default(), templates: Default::default(), library: Default::default(), title_edit: Default::default(),
+>>>>>>> origin/claude/win-screens
             layout, saved_layout: layout, workspaces, saved_workspaces, remember: true, maximized: None, panel_rects: HashMap::new(),
             new_workspace: None, speed: None, show_about: false,
             clipboard: Default::default(), shuttle: 0.0, go: None, analysis: Default::default(), source: Default::default(), clip_tools: Default::default(), relink: Default::default(),
@@ -163,6 +169,7 @@ impl EditorScreen {
         let scene = super::demo_scene::apply(&mut self.editor);
         if scene.effects_tab { self.workspaces.focus(Panel::Effects); }
         if scene.name == "markers" { self.workspaces.focus(Panel::Markers); }
+        if scene.name == "library" { self.workspaces.focus(Panel::Library); }
         if scene.name == "templates" { self.workspaces.focus(Panel::Templates); }
         if scene.name == "transcript" { self.workspaces.focus(Panel::Transcript); }
         if let Some(marker) = scene.marker { self.timeline.open_marker(&self.editor, marker); }
@@ -533,6 +540,7 @@ impl EditorScreen {
             let mut program = ui.new_child(egui::UiBuilder::new().max_rect(right));
             let frame = self.preview.ui(&mut program, &mut self.editor, frames);
             self.analysis.preview_overlay(&mut program, &self.editor, frame);
+            self.title_edit.overlay(&mut program, &mut self.editor, frame);
             shuttle_badge(&program, frame, self.shuttle);
             proxy_tag(&program, frame, &self.editor, &self.preview.proxies);
         } else if self.source.is_open() {
@@ -546,12 +554,14 @@ impl EditorScreen {
             let mut program = ui.new_child(egui::UiBuilder::new().max_rect(right));
             let frame = self.preview.ui(&mut program, &mut self.editor, frames);
             self.analysis.preview_overlay(&mut program, &self.editor, frame);
+            self.title_edit.overlay(&mut program, &mut self.editor, frame);
             shuttle_badge(&program, frame, self.shuttle);
             proxy_tag(&program, frame, &self.editor, &self.preview.proxies);
         } else {
             let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect));
             let frame = self.preview.ui(&mut child, &mut self.editor, frames);
             self.analysis.preview_overlay(&mut child, &self.editor, frame);
+            self.title_edit.overlay(&mut child, &mut self.editor, frame);
             shuttle_badge(&child, frame, self.shuttle);
             proxy_tag(&child, frame, &self.editor, &self.preview.proxies);
         }
@@ -945,7 +955,7 @@ impl EditorScreen {
             ToolSlip => self.timeline.tool = Tool::Slip,
             ToolSlide => self.timeline.tool = Tool::Slide,
             ToggleProjectPanel | ToggleControlsPanel | ToggleMixer | ToggleEffectsPanel | ToggleProgramPanel | ToggleTimelinePanel
-            | ToggleColorPanel | ToggleScopesPanel | ToggleMarkersPanel | ToggleSourcePanel | ToggleHistoryPanel | ShowCaptions | ShowProxies | ShowTranscript | ShowTemplates => {
+            | ToggleColorPanel | ToggleScopesPanel | ToggleMarkersPanel | ToggleSourcePanel | ToggleHistoryPanel | ShowCaptions | ShowProxies | ShowTranscript | ShowTemplates | ShowLibrary => {
                 if let Some((_, p)) = PANEL_ACTIONS.iter().find(|(x, _)| *x == a) { self.workspaces.toggle(*p); }
                 if self.maximized.is_some_and(|m| !self.workspaces.shows(m)) { self.maximized = None; }
             }
@@ -1258,6 +1268,7 @@ impl egui_dock::TabViewer for Viewer<'_> {
             Panel::Markers => s.markers_panel.ui(ui, &mut s.editor),
             Panel::History => super::history_panel::ui(ui, &mut s.editor),
             Panel::Templates => s.templates.ui(ui, &mut s.editor),
+            Panel::Library => s.library.ui(ui, &mut s.editor, waveforms),
             Panel::Transcript => s.analysis.transcript.ui(ui, &mut s.editor),
             Panel::Program => s.program_panel(ui, frames, waveforms),
             Panel::Source => {
