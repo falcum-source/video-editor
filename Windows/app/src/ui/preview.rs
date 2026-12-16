@@ -512,7 +512,8 @@ impl Preview {
             let m = crate::media::stats();
             // Which renderer drew the last full frame (several layers, a look, a transition), and why not the card.
             let drawn = match self.program.as_ref().and_then(|p| p.renderer()) {
-                Some(r) => format!("\nfull frames: {}, {:.1} ms{}", r.name, r.last.as_secs_f64() * 1000.0,
+                Some(r) => format!("\nfull frames: {}, {:.1} ms{}{}", r.name, r.last.as_secs_f64() * 1000.0,
+                    if r.pool.1 > 0 { format!(", {:.0} MB kept on the card ({} pictures)", r.pool.0 as f64 / 1_048_576.0, r.pool.1) } else { String::new() },
                     r.why.map(|w| format!("\n  ({w})")).unwrap_or_default()),
                 None => String::new(),
             };
