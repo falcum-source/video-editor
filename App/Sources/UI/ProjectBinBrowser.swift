@@ -19,20 +19,26 @@ struct ProjectBinBrowser<Grid: View>: View {
                 let bin = folder.flatMap { model.panel.bin($0) }
                 let smart = folder.flatMap { model.panel.smartBin($0) }
                 let current = bin?.id ?? smart?.id
+                let title = bin?.name ?? smart?.name ?? "Bins"
                 HStack(spacing: 0) {
                     Button {
                         folder = bin?.parent ?? smart?.parent
                         if current == nil { browsing = false }
                     } label: {
-                        Image(systemName: "chevron.left").frame(width: 44, height: 44)
+                        HStack(spacing: 3) {
+                            Image(systemName: "chevron.left").font(.system(size: 12, weight: .semibold))
+                            Text(title)
+                                .font(.caption.weight(.semibold))
+                                .truncationMode(.middle)
+                                .lineLimit(1)
+                        }
+                        .padding(.leading, 5)
+                        .frame(minWidth: 44, maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                        .contentShape(Rectangle())
                     }
                     .accessibilityLabel(current == nil ? "Back to project media" : "Back to parent bin")
-                    Text(bin?.name ?? smart?.name ?? "Bins")
-                        .font(.footnote.weight(.semibold))
-                        .truncationMode(.middle)
-                        .lineLimit(1)
-                        .accessibilityAddTraits(.isHeader)
-                    Spacer(minLength: 0)
+                    .accessibilityValue(title)
+                    .help(title)
                     Button { search = true } label: {
                         Image(systemName: "magnifyingglass").frame(width: 44, height: 44)
                     }.accessibilityLabel("Find project media")
@@ -288,7 +294,8 @@ private struct BinList: View {
                         }
                         if item.flag == .favorite { Image(systemName: "heart.fill").foregroundStyle(.pink) }
                         if item.flag == .reject { Image(systemName: "xmark.circle").foregroundStyle(.orange) }
-                        Text(item.name).font(.caption.weight(.medium)).truncationMode(.middle)
+                        Text(item.name).font(.caption.weight(.medium))
+                            .lineLimit(showThumbnail ? 1 : 2).truncationMode(.middle)
                     }
                     ViewThatFits(in: .horizontal) {
                         if item.duration > .zero {
@@ -303,13 +310,13 @@ private struct BinList: View {
                 }
                 .lineLimit(1)
                 .minimumScaleFactor(0.8)
-                Spacer(minLength: 0)
+                .frame(maxWidth: .infinity, alignment: .leading)
                 if showThumbnail {
                     Image(systemName: source.isEmptySequence ? "arrow.up.right.square" : "plus")
                         .foregroundStyle(.tint).font(.caption)
                 }
             }
-            .padding(.horizontal, 6)
+            .padding(.horizontal, showThumbnail ? 6 : 1)
             .frame(maxWidth: .infinity, minHeight: 46)
             .contentShape(Rectangle())
         }
@@ -317,6 +324,7 @@ private struct BinList: View {
         .accessibilityLabel(source.isEmptySequence ? "Open \(item.name)" : "Add \(item.name) at playhead")
         .disabled(source.isEmptySequence && !model.canManageSequences)
         .accessibilityValue(details)
+        .help(item.name + " · " + details)
         .disabled(item.isSubclip && item.sourceRange == nil)
         .modifier(ProjectItemDrag(model: model, itemID: item.id, source: source))
     }
