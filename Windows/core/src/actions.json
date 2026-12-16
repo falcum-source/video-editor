@@ -1,0 +1,3080 @@
+{
+ "actions": [
+  {
+   "category": "file",
+   "effect": "interface",
+   "id": "file.export",
+   "shortcut": {
+    "key": "e",
+    "modifiers": 1
+   },
+   "summary": "Opens the export settings.",
+   "symbol": "square.and.arrow.up",
+   "title": "Export…"
+  },
+  {
+   "category": "file",
+   "effect": "interface",
+   "id": "file.import",
+   "shortcut": {
+    "key": "i",
+    "modifiers": 1
+   },
+   "summary": "Opens the media picker to add videos, pictures and sound.",
+   "symbol": "square.and.arrow.down",
+   "title": "Import Media…"
+  },
+  {
+   "category": "file",
+   "effect": "interface",
+   "id": "file.exportFCPXML",
+   "summary": "Opens the export for other editors with FCPXML chosen: the timeline and its media, for Final Cut Pro or DaVinci Resolve on a Mac.",
+   "symbol": "film.stack",
+   "title": "Export for Final Cut Pro / Resolve…"
+  },
+  {
+   "category": "file",
+   "effect": "interface",
+   "id": "file.exportPremiereXML",
+   "summary": "Opens the export for other editors with Premiere Pro XML (Final Cut Pro 7 XML) chosen.",
+   "symbol": "film.stack",
+   "title": "Export for Premiere Pro…"
+  },
+  {
+   "category": "file",
+   "effect": "interface",
+   "id": "file.exportEDL",
+   "summary": "Opens the export for other editors with a CMX 3600 EDL chosen: the first video track and the sound, cuts and dissolves.",
+   "symbol": "list.bullet.rectangle",
+   "title": "Export EDL…"
+  },
+  {
+   "category": "file",
+   "effect": "navigation",
+   "id": "file.save",
+   "shortcut": {
+    "key": "s",
+    "modifiers": 1
+   },
+   "summary": "Writes the project to the device now (it also saves by itself).",
+   "symbol": "externaldrive",
+   "title": "Save"
+  },
+  {
+   "category": "media",
+   "effect": "edit",
+   "id": "media.paste",
+   "shortcut": {
+    "key": "v",
+    "modifiers": 1
+   },
+   "summary": "Pastes the clips copied in the editor over what is at the playhead; or adds the pictures, GIFs, videos or sound copied in another app, at the playhead.",
+   "symbol": "doc.on.clipboard",
+   "title": "Paste"
+  },
+  {
+   "category": "media",
+   "effect": "edit",
+   "id": "media.replaceEverywhere",
+   "parameter": {
+    "description": "The media item to use instead.",
+    "name": "media",
+    "required": true,
+    "type": "media"
+   },
+   "summary": "Puts a media item in place of every use of the selected clip's media, at the same media times.",
+   "symbol": "arrow.triangle.2.circlepath",
+   "title": "Replace Media Everywhere"
+  },
+  {
+   "category": "media",
+   "effect": "background",
+   "id": "media.highlightSubclips",
+   "parameter": {
+    "description": "The recording; the selected clip's when left out.",
+    "name": "media",
+    "required": false,
+    "type": "media"
+   },
+   "summary": "Finds the best moments in a recording and makes a subclip of each in a new bin \"Highlights\".",
+   "symbol": "star.square.on.square",
+   "title": "Make Highlight Subclips"
+  },
+  {
+   "category": "edit",
+   "effect": "navigation",
+   "id": "edit.undo",
+   "shortcut": {
+    "key": "z",
+    "modifiers": 1
+   },
+   "summary": "Takes back the last change.",
+   "symbol": "arrow.uturn.backward",
+   "title": "Undo"
+  },
+  {
+   "category": "edit",
+   "effect": "navigation",
+   "id": "edit.redo",
+   "shortcut": {
+    "key": "z",
+    "modifiers": 3
+   },
+   "summary": "Makes the change taken back again.",
+   "symbol": "arrow.uturn.forward",
+   "title": "Redo"
+  },
+  {
+   "category": "edit",
+   "effect": "edit",
+   "id": "edit.split",
+   "shortcut": {
+    "key": "k",
+    "modifiers": 1
+   },
+   "summary": "Cuts the selected clip at the playhead, or every clip under the playhead when the selected one isn't there.",
+   "symbol": "scissors",
+   "title": "Split at Playhead"
+  },
+  {
+   "category": "edit",
+   "effect": "edit",
+   "id": "edit.razor",
+   "shortcut": {
+    "key": "c",
+    "modifiers": 0
+   },
+   "summary": "Cuts every clip under the playhead, on every unlocked track.",
+   "symbol": "scissors.badge.ellipsis",
+   "title": "Razor All Tracks"
+  },
+  {
+   "category": "edit",
+   "effect": "edit",
+   "id": "edit.delete",
+   "shortcut": {
+    "key": "delete",
+    "modifiers": 0
+   },
+   "summary": "Removes the selected clip and leaves a gap.",
+   "symbol": "trash",
+   "title": "Delete"
+  },
+  {
+   "category": "edit",
+   "effect": "edit",
+   "id": "edit.rippleDelete",
+   "shortcut": {
+    "key": "delete",
+    "modifiers": 2
+   },
+   "summary": "Removes the selected clip and closes the gap.",
+   "symbol": "trash.slash",
+   "title": "Ripple Delete"
+  },
+  {
+   "category": "edit",
+   "effect": "edit",
+   "id": "edit.lift",
+   "shortcut": {
+    "key": ";",
+    "modifiers": 0
+   },
+   "summary": "Removes in to out from every unlocked track, leaving a gap.",
+   "symbol": "rectangle.dashed",
+   "title": "Lift"
+  },
+  {
+   "category": "edit",
+   "effect": "edit",
+   "id": "edit.extract",
+   "shortcut": {
+    "key": "'",
+    "modifiers": 0
+   },
+   "summary": "Removes in to out from every unlocked track and closes the gap.",
+   "symbol": "rectangle.compress.vertical",
+   "title": "Extract"
+  },
+  {
+   "category": "edit",
+   "effect": "edit",
+   "id": "edit.insert",
+   "parameter": {
+    "description": "The media item to insert (its marked part).",
+    "name": "media",
+    "required": true,
+    "type": "media"
+   },
+   "shortcut": {
+    "key": ",",
+    "modifiers": 0
+   },
+   "summary": "Inserts the marked part of a media item at the in mark or the playhead; what follows moves later.",
+   "symbol": "arrow.right.to.line",
+   "title": "Insert"
+  },
+  {
+   "category": "edit",
+   "effect": "edit",
+   "id": "edit.overwrite",
+   "parameter": {
+    "description": "The media item to place (its marked part).",
+    "name": "media",
+    "required": true,
+    "type": "media"
+   },
+   "shortcut": {
+    "key": ".",
+    "modifiers": 0
+   },
+   "summary": "Places the marked part of a media item at the in mark or the playhead, over what is there.",
+   "symbol": "arrow.down.to.line",
+   "title": "Overwrite"
+  },
+  {
+   "category": "edit",
+   "effect": "navigation",
+   "id": "edit.selectClipAtPlayhead",
+   "shortcut": {
+    "key": "d",
+    "modifiers": 0
+   },
+   "summary": "Selects the topmost clip under the playhead.",
+   "symbol": "cursorarrow.rays",
+   "title": "Select Clip at Playhead"
+  },
+  {
+   "category": "edit",
+   "effect": "navigation",
+   "id": "edit.deselect",
+   "shortcut": {
+    "key": "a",
+    "modifiers": 3
+   },
+   "summary": "Clears the selection.",
+   "symbol": "cursorarrow.slash",
+   "title": "Deselect"
+  },
+  {
+   "category": "edit",
+   "effect": "navigation",
+   "id": "edit.selectAll",
+   "shortcut": {
+    "key": "a",
+    "modifiers": 1
+   },
+   "summary": "Selects every clip of the timeline.",
+   "symbol": "checklist.checked",
+   "title": "Select All"
+  },
+  {
+   "category": "edit",
+   "effect": "navigation",
+   "id": "edit.copy",
+   "shortcut": {
+    "key": "c",
+    "modifiers": 1
+   },
+   "summary": "Copies the selected clips (with their linked and grouped clips) to the clipboard.",
+   "symbol": "doc.on.doc",
+   "title": "Copy"
+  },
+  {
+   "category": "edit",
+   "effect": "edit",
+   "id": "edit.cut",
+   "shortcut": {
+    "key": "x",
+    "modifiers": 1
+   },
+   "summary": "Copies the selected clips to the clipboard and removes them, leaving a gap.",
+   "symbol": "scissors",
+   "title": "Cut"
+  },
+  {
+   "category": "edit",
+   "effect": "edit",
+   "id": "edit.paste",
+   "summary": "Pastes the copied clips at the playhead, over what is there.",
+   "symbol": "doc.on.clipboard",
+   "title": "Paste Clips"
+  },
+  {
+   "category": "edit",
+   "effect": "edit",
+   "id": "edit.pasteInsert",
+   "shortcut": {
+    "key": "v",
+    "modifiers": 3
+   },
+   "summary": "Pastes the copied clips at the playhead; what comes later moves along to make room.",
+   "symbol": "arrow.right.doc.on.clipboard",
+   "title": "Paste Insert"
+  },
+  {
+   "category": "edit",
+   "effect": "edit",
+   "id": "edit.pasteAttributes",
+   "parameter": {
+    "description": "Which settings, comma-separated: motion, opacity, effects, color, speed, volume, audioEffects, masks, titleStyle, fades, or all. Left out: the screens ask.",
+    "name": "attributes",
+    "required": false,
+    "type": "text"
+   },
+   "shortcut": {
+    "key": "v",
+    "modifiers": 5
+   },
+   "summary": "Puts settings of the copied clip (motion, effects, colour, speed…) on the selected clips.",
+   "symbol": "paintbrush",
+   "title": "Paste Attributes…"
+  },
+  {
+   "category": "edit",
+   "effect": "edit",
+   "id": "edit.removeAttributes",
+   "parameter": {
+    "description": "Which settings, comma-separated (as for Paste Attributes), or all. Left out: the screens ask.",
+    "name": "attributes",
+    "required": false,
+    "type": "text"
+   },
+   "summary": "Puts settings of the selected clips (motion, effects, colour, speed…) back to their defaults.",
+   "symbol": "paintbrush.slash",
+   "title": "Remove Attributes…"
+  },
+  {
+   "category": "edit",
+   "effect": "edit",
+   "id": "edit.duplicate",
+   "shortcut": {
+    "key": "d",
+    "modifiers": 3
+   },
+   "summary": "Puts copies of the selected clips right after them; what comes later moves along.",
+   "symbol": "plus.square.on.square",
+   "title": "Duplicate"
+  },
+  {
+   "category": "edit",
+   "effect": "edit",
+   "id": "edit.group",
+   "shortcut": {
+    "key": "g",
+    "modifiers": 1
+   },
+   "summary": "Groups the selected clips, so they are selected, moved, trimmed and deleted together.",
+   "symbol": "square.stack.3d.up",
+   "title": "Group"
+  },
+  {
+   "category": "edit",
+   "effect": "edit",
+   "id": "edit.ungroup",
+   "shortcut": {
+    "key": "g",
+    "modifiers": 3
+   },
+   "summary": "Ungroups the groups the selected clips are in.",
+   "symbol": "square.stack.3d.up.slash",
+   "title": "Ungroup"
+  },
+  {
+   "category": "trim",
+   "effect": "edit",
+   "id": "trim.rippleStartToPlayhead",
+   "shortcut": {
+    "key": "q",
+    "modifiers": 0
+   },
+   "summary": "Trims the start of the clip under the playhead to the playhead; what follows moves up.",
+   "symbol": "arrow.left.to.line.compact",
+   "title": "Ripple Trim Start to Playhead"
+  },
+  {
+   "category": "trim",
+   "effect": "edit",
+   "id": "trim.rippleEndToPlayhead",
+   "shortcut": {
+    "key": "w",
+    "modifiers": 0
+   },
+   "summary": "Trims the end of the clip under the playhead to the playhead; what follows moves up.",
+   "symbol": "arrow.right.to.line.compact",
+   "title": "Ripple Trim End to Playhead"
+  },
+  {
+   "category": "trim",
+   "effect": "edit",
+   "id": "trim.rollLeft",
+   "parameter": {
+    "default": {
+     "type": "integer",
+     "value": 1
+    },
+    "description": "How many frames.",
+    "maximum": 1000,
+    "minimum": 1,
+    "name": "frames",
+    "required": false,
+    "type": "integer"
+   },
+   "shortcut": {
+    "key": "leftArrow",
+    "modifiers": 4
+   },
+   "summary": "Moves the cut at the end of the selected clip earlier, the next clip starting earlier with it.",
+   "symbol": "arrow.left.and.line.vertical.and.arrow.right",
+   "title": "Roll Edit Left"
+  },
+  {
+   "category": "trim",
+   "effect": "edit",
+   "id": "trim.rollRight",
+   "parameter": {
+    "default": {
+     "type": "integer",
+     "value": 1
+    },
+    "description": "How many frames.",
+    "maximum": 1000,
+    "minimum": 1,
+    "name": "frames",
+    "required": false,
+    "type": "integer"
+   },
+   "shortcut": {
+    "key": "rightArrow",
+    "modifiers": 4
+   },
+   "summary": "Moves the cut at the end of the selected clip later, the next clip starting later with it.",
+   "symbol": "arrow.right.and.line.vertical.and.arrow.left",
+   "title": "Roll Edit Right"
+  },
+  {
+   "category": "trim",
+   "effect": "edit",
+   "id": "trim.slipLeft",
+   "parameter": {
+    "default": {
+     "type": "integer",
+     "value": 1
+    },
+    "description": "How many frames.",
+    "maximum": 1000,
+    "minimum": 1,
+    "name": "frames",
+    "required": false,
+    "type": "integer"
+   },
+   "shortcut": {
+    "key": ",",
+    "modifiers": 4
+   },
+   "summary": "Shows an earlier part of the selected clip's media in the same place.",
+   "symbol": "arrow.left.square",
+   "title": "Slip Left"
+  },
+  {
+   "category": "trim",
+   "effect": "edit",
+   "id": "trim.slipRight",
+   "parameter": {
+    "default": {
+     "type": "integer",
+     "value": 1
+    },
+    "description": "How many frames.",
+    "maximum": 1000,
+    "minimum": 1,
+    "name": "frames",
+    "required": false,
+    "type": "integer"
+   },
+   "shortcut": {
+    "key": ".",
+    "modifiers": 4
+   },
+   "summary": "Shows a later part of the selected clip's media in the same place.",
+   "symbol": "arrow.right.square",
+   "title": "Slip Right"
+  },
+  {
+   "category": "trim",
+   "effect": "edit",
+   "id": "trim.slideLeft",
+   "parameter": {
+    "default": {
+     "type": "integer",
+     "value": 1
+    },
+    "description": "How many frames.",
+    "maximum": 1000,
+    "minimum": 1,
+    "name": "frames",
+    "required": false,
+    "type": "integer"
+   },
+   "shortcut": {
+    "key": ",",
+    "modifiers": 6
+   },
+   "summary": "Moves the selected clip earlier between its neighbours, which are trimmed to keep touching it.",
+   "symbol": "arrow.left.circle",
+   "title": "Slide Left"
+  },
+  {
+   "category": "trim",
+   "effect": "edit",
+   "id": "trim.slideRight",
+   "parameter": {
+    "default": {
+     "type": "integer",
+     "value": 1
+    },
+    "description": "How many frames.",
+    "maximum": 1000,
+    "minimum": 1,
+    "name": "frames",
+    "required": false,
+    "type": "integer"
+   },
+   "shortcut": {
+    "key": ".",
+    "modifiers": 6
+   },
+   "summary": "Moves the selected clip later between its neighbours, which are trimmed to keep touching it.",
+   "symbol": "arrow.right.circle",
+   "title": "Slide Right"
+  },
+  {
+   "category": "marks",
+   "effect": "edit",
+   "id": "marks.in",
+   "shortcut": {
+    "key": "i",
+    "modifiers": 0
+   },
+   "summary": "Marks in at the playhead.",
+   "symbol": "chevron.left.to.line",
+   "title": "Mark In"
+  },
+  {
+   "category": "marks",
+   "effect": "edit",
+   "id": "marks.out",
+   "shortcut": {
+    "key": "o",
+    "modifiers": 0
+   },
+   "summary": "Marks out at the playhead, the frame under it included.",
+   "symbol": "chevron.right.to.line",
+   "title": "Mark Out"
+  },
+  {
+   "category": "marks",
+   "effect": "edit",
+   "id": "marks.clip",
+   "shortcut": {
+    "key": "x",
+    "modifiers": 0
+   },
+   "summary": "Marks in and out around the selected clip.",
+   "symbol": "rectangle.and.arrow.up.right.and.arrow.down.left",
+   "title": "Mark Clip"
+  },
+  {
+   "category": "marks",
+   "effect": "edit",
+   "id": "marks.clearIn",
+   "shortcut": {
+    "key": "i",
+    "modifiers": 4
+   },
+   "summary": "Takes the in mark away.",
+   "symbol": "chevron.left",
+   "title": "Clear In"
+  },
+  {
+   "category": "marks",
+   "effect": "edit",
+   "id": "marks.clearOut",
+   "shortcut": {
+    "key": "o",
+    "modifiers": 4
+   },
+   "summary": "Takes the out mark away.",
+   "symbol": "chevron.right",
+   "title": "Clear Out"
+  },
+  {
+   "category": "marks",
+   "effect": "edit",
+   "id": "marks.clear",
+   "shortcut": {
+    "key": "x",
+    "modifiers": 4
+   },
+   "summary": "Takes both marks away.",
+   "symbol": "xmark",
+   "title": "Clear In and Out"
+  },
+  {
+   "category": "marks",
+   "effect": "navigation",
+   "id": "marks.goToIn",
+   "shortcut": {
+    "key": "i",
+    "modifiers": 2
+   },
+   "summary": "Moves the playhead to the in mark.",
+   "symbol": "arrow.left.to.line",
+   "title": "Go to In"
+  },
+  {
+   "category": "marks",
+   "effect": "navigation",
+   "id": "marks.goToOut",
+   "shortcut": {
+    "key": "o",
+    "modifiers": 2
+   },
+   "summary": "Moves the playhead to the out mark.",
+   "symbol": "arrow.right.to.line",
+   "title": "Go to Out"
+  },
+  {
+   "category": "playback",
+   "effect": "navigation",
+   "id": "playback.playPause",
+   "shortcut": {
+    "key": "space",
+    "modifiers": 0
+   },
+   "summary": "Plays from the playhead, or stops.",
+   "symbol": "playpause",
+   "title": "Play/Pause"
+  },
+  {
+   "category": "playback",
+   "effect": "navigation",
+   "id": "playback.shuttleBackward",
+   "shortcut": {
+    "key": "j",
+    "modifiers": 0
+   },
+   "summary": "Plays backward; again for 2×, 4×, 8×.",
+   "symbol": "backward",
+   "title": "Shuttle Backward"
+  },
+  {
+   "category": "playback",
+   "effect": "navigation",
+   "id": "playback.stop",
+   "shortcut": {
+    "key": "k",
+    "modifiers": 0
+   },
+   "summary": "Stops playing.",
+   "symbol": "stop",
+   "title": "Stop"
+  },
+  {
+   "category": "playback",
+   "effect": "navigation",
+   "id": "playback.shuttleForward",
+   "shortcut": {
+    "key": "l",
+    "modifiers": 0
+   },
+   "summary": "Plays forward; again for 2×, 4×, 8×.",
+   "symbol": "forward",
+   "title": "Shuttle Forward"
+  },
+  {
+   "category": "playback",
+   "effect": "navigation",
+   "id": "playback.stepBackward",
+   "parameter": {
+    "default": {
+     "type": "integer",
+     "value": 1
+    },
+    "description": "How many frames.",
+    "maximum": 100000,
+    "minimum": 1,
+    "name": "frames",
+    "required": false,
+    "type": "integer"
+   },
+   "shortcut": {
+    "key": "leftArrow",
+    "modifiers": 0
+   },
+   "summary": "Stops and moves the playhead back by frames.",
+   "symbol": "backward.frame",
+   "title": "Step Back One Frame"
+  },
+  {
+   "category": "playback",
+   "effect": "navigation",
+   "id": "playback.stepForward",
+   "parameter": {
+    "default": {
+     "type": "integer",
+     "value": 1
+    },
+    "description": "How many frames.",
+    "maximum": 100000,
+    "minimum": 1,
+    "name": "frames",
+    "required": false,
+    "type": "integer"
+   },
+   "shortcut": {
+    "key": "rightArrow",
+    "modifiers": 0
+   },
+   "summary": "Stops and moves the playhead forward by frames.",
+   "symbol": "forward.frame",
+   "title": "Step Forward One Frame"
+  },
+  {
+   "category": "playback",
+   "effect": "navigation",
+   "id": "playback.stepBackward5",
+   "shortcut": {
+    "key": "leftArrow",
+    "modifiers": 2
+   },
+   "summary": "Moves the playhead back five frames.",
+   "symbol": "backward.end.alt",
+   "title": "Step Back Five Frames"
+  },
+  {
+   "category": "playback",
+   "effect": "navigation",
+   "id": "playback.stepForward5",
+   "shortcut": {
+    "key": "rightArrow",
+    "modifiers": 2
+   },
+   "summary": "Moves the playhead forward five frames.",
+   "symbol": "forward.end.alt",
+   "title": "Step Forward Five Frames"
+  },
+  {
+   "category": "playback",
+   "effect": "navigation",
+   "id": "playback.previousEdit",
+   "shortcut": {
+    "key": "upArrow",
+    "modifiers": 0
+   },
+   "summary": "Moves the playhead to the previous place a clip starts or ends.",
+   "symbol": "arrow.up.to.line",
+   "title": "Previous Edit Point"
+  },
+  {
+   "category": "playback",
+   "effect": "navigation",
+   "id": "playback.nextEdit",
+   "shortcut": {
+    "key": "downArrow",
+    "modifiers": 0
+   },
+   "summary": "Moves the playhead to the next place a clip starts or ends.",
+   "symbol": "arrow.down.to.line",
+   "title": "Next Edit Point"
+  },
+  {
+   "category": "playback",
+   "effect": "navigation",
+   "id": "playback.goToStart",
+   "shortcut": {
+    "key": "home",
+    "modifiers": 0
+   },
+   "summary": "Moves the playhead to the start.",
+   "symbol": "backward.end",
+   "title": "Go to Start"
+  },
+  {
+   "category": "playback",
+   "effect": "navigation",
+   "id": "playback.goToEnd",
+   "shortcut": {
+    "key": "end",
+    "modifiers": 0
+   },
+   "summary": "Moves the playhead to the end.",
+   "symbol": "forward.end",
+   "title": "Go to End"
+  },
+  {
+   "category": "playback",
+   "effect": "navigation",
+   "id": "playback.goToTime",
+   "parameter": {
+    "description": "Where on the timeline.",
+    "minimum": 0,
+    "name": "time",
+    "required": true,
+    "type": "time"
+   },
+   "summary": "Moves the playhead to a time of the timeline.",
+   "symbol": "clock",
+   "title": "Go to Time"
+  },
+  {
+   "category": "markers",
+   "effect": "edit",
+   "id": "markers.add",
+   "parameter": {
+    "default": {
+     "type": "text",
+     "value": ""
+    },
+    "description": "The marker's name.",
+    "name": "name",
+    "required": false,
+    "type": "text"
+   },
+   "shortcut": {
+    "key": "m",
+    "modifiers": 0
+   },
+   "summary": "Adds a marker at the playhead.",
+   "symbol": "bookmark",
+   "title": "Add Marker"
+  },
+  {
+   "category": "markers",
+   "effect": "navigation",
+   "id": "markers.next",
+   "shortcut": {
+    "key": "m",
+    "modifiers": 2
+   },
+   "summary": "Moves the playhead to the next marker.",
+   "symbol": "chevron.forward.2",
+   "title": "Next Marker"
+  },
+  {
+   "category": "markers",
+   "effect": "navigation",
+   "id": "markers.previous",
+   "shortcut": {
+    "key": "m",
+    "modifiers": 3
+   },
+   "summary": "Moves the playhead to the previous marker.",
+   "symbol": "chevron.backward.2",
+   "title": "Previous Marker"
+  },
+  {
+   "category": "markers",
+   "effect": "edit",
+   "id": "markers.remove",
+   "parameter": {
+    "description": "The marker; the one at the playhead when left out.",
+    "name": "marker",
+    "required": false,
+    "type": "marker"
+   },
+   "shortcut": {
+    "key": "m",
+    "modifiers": 4
+   },
+   "summary": "Removes a marker.",
+   "symbol": "bookmark.slash",
+   "title": "Remove Marker"
+  },
+  {
+   "category": "markers",
+   "effect": "background",
+   "id": "markers.addSceneMarkers",
+   "parameter": {
+    "description": "The clip to act on; the selected clip when left out.",
+    "name": "clip",
+    "required": false,
+    "type": "clip"
+   },
+   "summary": "Finds the cuts between shots in a video clip and puts a marker at each.",
+   "symbol": "bookmark.square",
+   "title": "Add Markers at Scene Changes"
+  },
+  {
+   "category": "markers",
+   "effect": "background",
+   "id": "markers.addHighlightMarkers",
+   "parameter": {
+    "description": "The clip to act on; the selected clip when left out.",
+    "name": "clip",
+    "required": false,
+    "type": "clip"
+   },
+   "summary": "Finds the best moments in a clip's recording (shots, shouts, excited words) and puts a marker at each.",
+   "symbol": "star.square",
+   "title": "Add Highlight Markers"
+  },
+  {
+   "category": "clip",
+   "effect": "edit",
+   "id": "clip.unlink",
+   "shortcut": {
+    "key": "l",
+    "modifiers": 1
+   },
+   "summary": "Unlinks the selected clip from its picture or sound.",
+   "symbol": "link.badge.plus",
+   "title": "Unlink"
+  },
+  {
+   "category": "clip",
+   "effect": "edit",
+   "id": "clip.freezeFrame",
+   "parameter": {
+    "default": {
+     "type": "number",
+     "value": 2
+    },
+    "description": "How long the still lasts.",
+    "maximum": 600,
+    "minimum": 0.1,
+    "name": "seconds",
+    "required": false,
+    "type": "number"
+   },
+   "summary": "Holds the frame under the playhead as a still.",
+   "symbol": "snowflake",
+   "title": "Freeze Frame"
+  },
+  {
+   "category": "clip",
+   "effect": "background",
+   "id": "clip.stabilize",
+   "parameter": {
+    "description": "The clip to act on; the selected clip when left out.",
+    "name": "clip",
+    "required": false,
+    "type": "clip"
+   },
+   "summary": "Analyses a video clip's shake and steadies it.",
+   "symbol": "camera.metering.center.weighted",
+   "title": "Stabilise"
+  },
+  {
+   "category": "clip",
+   "effect": "edit",
+   "id": "clip.removeStabilization",
+   "parameter": {
+    "description": "The clip to act on; the selected clip when left out.",
+    "name": "clip",
+    "required": false,
+    "type": "clip"
+   },
+   "summary": "Takes a clip's stabilisation away.",
+   "symbol": "camera.metering.none",
+   "title": "Remove Stabilisation"
+  },
+  {
+   "category": "clip",
+   "effect": "background",
+   "id": "clip.blurFaces",
+   "parameter": {
+    "description": "The clip to act on; the selected clip when left out.",
+    "name": "clip",
+    "required": false,
+    "type": "clip"
+   },
+   "summary": "Finds every face in a video clip and blurs it, following it.",
+   "symbol": "face.dashed",
+   "title": "Blur Faces"
+  },
+  {
+   "category": "clip",
+   "effect": "background",
+   "id": "clip.autoReframe",
+   "parameter": {
+    "description": "The clip to act on; the selected clip when left out.",
+    "name": "clip",
+    "required": false,
+    "type": "clip"
+   },
+   "summary": "Fills the frame with the clip and keeps its subject in the middle (for vertical video).",
+   "symbol": "crop",
+   "title": "Auto Reframe"
+  },
+  {
+   "category": "clip",
+   "effect": "edit",
+   "id": "clip.resetColor",
+   "summary": "Puts the selected clip's colour (correction, look and grade) back to none.",
+   "symbol": "paintpalette",
+   "title": "Reset Colour"
+  },
+  {
+   "category": "clip",
+   "effect": "background",
+   "id": "clip.sceneEditDetection",
+   "parameter": {
+    "description": "The clip to act on; the selected clip when left out.",
+    "name": "clip",
+    "required": false,
+    "type": "clip"
+   },
+   "summary": "Finds the cuts between shots in a video clip and splits it there, its sound too.",
+   "symbol": "rectangle.split.3x1",
+   "title": "Scene Edit Detection"
+  },
+  {
+   "category": "clip",
+   "effect": "edit",
+   "id": "clip.replaceWithMedia",
+   "parameter": {
+    "description": "The media item to use, from its source in mark.",
+    "name": "media",
+    "required": true,
+    "type": "media"
+   },
+   "summary": "Puts a media item in the selected clip's place, keeping its effects, keyframes, colour, speed and length.",
+   "symbol": "arrow.left.arrow.right.square",
+   "title": "Replace with Clip"
+  },
+  {
+   "category": "clip",
+   "effect": "edit",
+   "id": "clip.resetLayout",
+   "summary": "Puts the selected clip back to the whole frame: no layout position, scale or crop.",
+   "symbol": "arrow.up.left.and.arrow.down.right",
+   "title": "Reset Layout"
+  },
+  {
+   "category": "clip",
+   "effect": "edit",
+   "id": "clip.layout.sideBySide",
+   "summary": "Arranges the clips under the playhead (top track first) side by side.",
+   "symbol": "rectangle.split.2x1",
+   "title": "Split Screen: Side by side"
+  },
+  {
+   "category": "clip",
+   "effect": "edit",
+   "id": "clip.layout.stacked",
+   "summary": "Arranges the clips under the playhead (top track first) stacked.",
+   "symbol": "rectangle.split.1x2",
+   "title": "Split Screen: Stacked"
+  },
+  {
+   "category": "clip",
+   "effect": "edit",
+   "id": "clip.layout.threeColumns",
+   "summary": "Arranges the clips under the playhead (top track first) three columns.",
+   "symbol": "rectangle.split.3x1",
+   "title": "Split Screen: Three columns"
+  },
+  {
+   "category": "clip",
+   "effect": "edit",
+   "id": "clip.layout.threeRows",
+   "summary": "Arranges the clips under the playhead (top track first) three rows.",
+   "symbol": "rectangle.grid.1x2",
+   "title": "Split Screen: Three rows"
+  },
+  {
+   "category": "clip",
+   "effect": "edit",
+   "id": "clip.layout.oneAndTwo",
+   "summary": "Arranges the clips under the playhead (top track first) one big, two small.",
+   "symbol": "rectangle.leadinghalf.inset.filled",
+   "title": "Split Screen: One big, two small"
+  },
+  {
+   "category": "clip",
+   "effect": "edit",
+   "id": "clip.layout.grid",
+   "summary": "Arranges the clips under the playhead (top track first) grid of four.",
+   "symbol": "rectangle.split.2x2",
+   "title": "Split Screen: Grid of four"
+  },
+  {
+   "category": "clip",
+   "effect": "edit",
+   "id": "clip.pip.topLeft",
+   "summary": "Shrinks the selected clip into the top left corner over what is under it.",
+   "symbol": "pip",
+   "title": "Picture in Picture: Top left"
+  },
+  {
+   "category": "clip",
+   "effect": "edit",
+   "id": "clip.pip.topRight",
+   "summary": "Shrinks the selected clip into the top right corner over what is under it.",
+   "symbol": "pip",
+   "title": "Picture in Picture: Top right"
+  },
+  {
+   "category": "clip",
+   "effect": "edit",
+   "id": "clip.pip.bottomLeft",
+   "summary": "Shrinks the selected clip into the bottom left corner over what is under it.",
+   "symbol": "pip",
+   "title": "Picture in Picture: Bottom left"
+  },
+  {
+   "category": "clip",
+   "effect": "edit",
+   "id": "clip.pip.bottomRight",
+   "summary": "Shrinks the selected clip into the bottom right corner over what is under it.",
+   "symbol": "pip",
+   "title": "Picture in Picture: Bottom right"
+  },
+  {
+   "category": "clip",
+   "effect": "edit",
+   "id": "clip.fit.fit",
+   "summary": "Sizes the selected clip's picture to the frame: fit.",
+   "symbol": "aspectratio",
+   "title": "Fit: Fit"
+  },
+  {
+   "category": "clip",
+   "effect": "edit",
+   "id": "clip.fit.fill",
+   "summary": "Sizes the selected clip's picture to the frame: fill.",
+   "symbol": "aspectratio",
+   "title": "Fit: Fill"
+  },
+  {
+   "category": "clip",
+   "effect": "edit",
+   "id": "clip.fit.stretch",
+   "summary": "Sizes the selected clip's picture to the frame: stretch.",
+   "symbol": "aspectratio",
+   "title": "Fit: Stretch"
+  },
+  {
+   "category": "clip",
+   "effect": "edit",
+   "id": "clip.fit.original",
+   "summary": "Sizes the selected clip's picture to the frame: original size.",
+   "symbol": "aspectratio",
+   "title": "Fit: Original size"
+  },
+  {
+   "category": "speed",
+   "effect": "edit",
+   "id": "speed.set",
+   "parameter": {
+    "description": "1 is normal, 0.5 half speed, 2 double.",
+    "maximum": 20,
+    "minimum": 0.05,
+    "name": "speed",
+    "required": true,
+    "type": "number"
+   },
+   "summary": "Plays the selected clip at one steady speed.",
+   "symbol": "speedometer",
+   "title": "Set Speed"
+  },
+  {
+   "category": "speed",
+   "effect": "edit",
+   "id": "speed.normal",
+   "summary": "Back to 1× on the selected clip.",
+   "symbol": "1.circle",
+   "title": "Normal Speed"
+  },
+  {
+   "category": "speed",
+   "effect": "edit",
+   "id": "speed.half",
+   "summary": "0.5× on the selected clip.",
+   "symbol": "tortoise",
+   "title": "Half Speed"
+  },
+  {
+   "category": "speed",
+   "effect": "edit",
+   "id": "speed.double",
+   "summary": "2× on the selected clip.",
+   "symbol": "hare",
+   "title": "Double Speed"
+  },
+  {
+   "category": "speed",
+   "effect": "edit",
+   "id": "speed.reverse",
+   "parameter": {
+    "description": "Backwards (true) or forwards again (false); switches when left out.",
+    "name": "on",
+    "required": false,
+    "type": "flag"
+   },
+   "summary": "Plays the selected clip backwards, or forwards again.",
+   "symbol": "arrow.uturn.left.circle",
+   "title": "Reverse"
+  },
+  {
+   "category": "speed",
+   "effect": "edit",
+   "id": "speed.clearRamp",
+   "summary": "Back to one steady speed on the selected clip.",
+   "symbol": "line.diagonal",
+   "title": "Remove Speed Ramp"
+  },
+  {
+   "category": "speed",
+   "effect": "edit",
+   "id": "speed.ramp.rampUp",
+   "summary": "Puts the ramp up speed ramp on the selected clip.",
+   "symbol": "chart.line.uptrend.xyaxis",
+   "title": "Speed Ramp: Ramp up"
+  },
+  {
+   "category": "speed",
+   "effect": "edit",
+   "id": "speed.ramp.rampDown",
+   "summary": "Puts the ramp down speed ramp on the selected clip.",
+   "symbol": "chart.line.uptrend.xyaxis",
+   "title": "Speed Ramp: Ramp down"
+  },
+  {
+   "category": "speed",
+   "effect": "edit",
+   "id": "speed.ramp.speedUpMiddle",
+   "summary": "Puts the speed up middle speed ramp on the selected clip.",
+   "symbol": "chart.line.uptrend.xyaxis",
+   "title": "Speed Ramp: Speed up middle"
+  },
+  {
+   "category": "speed",
+   "effect": "edit",
+   "id": "speed.ramp.slowMoHit",
+   "summary": "Puts the slow-mo hit speed ramp on the selected clip.",
+   "symbol": "chart.line.uptrend.xyaxis",
+   "title": "Speed Ramp: Slow-mo hit"
+  },
+  {
+   "category": "effects",
+   "effect": "edit",
+   "id": "effects.preset.hitShake",
+   "parameter": {
+    "description": "The clip to act on; the selected clip when left out.",
+    "name": "clip",
+    "required": false,
+    "type": "clip"
+   },
+   "summary": "Adds the Hit shake effects to a clip, starting at the playhead.",
+   "symbol": "sparkles",
+   "title": "Hit shake"
+  },
+  {
+   "category": "effects",
+   "effect": "edit",
+   "id": "effects.preset.glitchHit",
+   "parameter": {
+    "description": "The clip to act on; the selected clip when left out.",
+    "name": "clip",
+    "required": false,
+    "type": "clip"
+   },
+   "summary": "Adds the Glitch hit effects to a clip, starting at the playhead.",
+   "symbol": "sparkles",
+   "title": "Glitch hit"
+  },
+  {
+   "category": "effects",
+   "effect": "edit",
+   "id": "effects.preset.velocityPunch",
+   "parameter": {
+    "description": "The clip to act on; the selected clip when left out.",
+    "name": "clip",
+    "required": false,
+    "type": "clip"
+   },
+   "summary": "Adds the Velocity punch effects to a clip, starting at the playhead.",
+   "symbol": "sparkles",
+   "title": "Velocity punch"
+  },
+  {
+   "category": "effects",
+   "effect": "edit",
+   "id": "effects.preset.flashHit",
+   "parameter": {
+    "description": "The clip to act on; the selected clip when left out.",
+    "name": "clip",
+    "required": false,
+    "type": "clip"
+   },
+   "summary": "Adds the Flash hit effects to a clip, starting at the playhead.",
+   "symbol": "sparkles",
+   "title": "Flash hit"
+  },
+  {
+   "category": "effects",
+   "effect": "edit",
+   "id": "effects.preset.beatPulse",
+   "parameter": {
+    "description": "The clip to act on; the selected clip when left out.",
+    "name": "clip",
+    "required": false,
+    "type": "clip"
+   },
+   "summary": "Adds the Beat pulse effects to a clip.",
+   "symbol": "sparkles",
+   "title": "Beat pulse"
+  },
+  {
+   "category": "effects",
+   "effect": "edit",
+   "id": "effects.preset.cinematicBars",
+   "parameter": {
+    "description": "The clip to act on; the selected clip when left out.",
+    "name": "clip",
+    "required": false,
+    "type": "clip"
+   },
+   "summary": "Adds the Cinematic bars effects to a clip.",
+   "symbol": "sparkles",
+   "title": "Cinematic bars"
+  },
+  {
+   "category": "effects",
+   "effect": "edit",
+   "id": "effects.preset.vhsTape",
+   "parameter": {
+    "description": "The clip to act on; the selected clip when left out.",
+    "name": "clip",
+    "required": false,
+    "type": "clip"
+   },
+   "summary": "Adds the VHS tape effects to a clip.",
+   "symbol": "sparkles",
+   "title": "VHS tape"
+  },
+  {
+   "category": "effects",
+   "effect": "edit",
+   "id": "effects.preset.fisheyeCam",
+   "parameter": {
+    "description": "The clip to act on; the selected clip when left out.",
+    "name": "clip",
+    "required": false,
+    "type": "clip"
+   },
+   "summary": "Adds the Fisheye cam effects to a clip.",
+   "symbol": "sparkles",
+   "title": "Fisheye cam"
+  },
+  {
+   "category": "effects",
+   "effect": "edit",
+   "id": "effects.preset.neonCutout",
+   "parameter": {
+    "description": "The clip to act on; the selected clip when left out.",
+    "name": "clip",
+    "required": false,
+    "type": "clip"
+   },
+   "summary": "Adds the Neon cut-out effects to a clip.",
+   "symbol": "sparkles",
+   "title": "Neon cut-out"
+  },
+  {
+   "category": "effects",
+   "effect": "edit",
+   "id": "effects.preset.hitFlashShake",
+   "parameter": {
+    "description": "The clip to act on; the selected clip when left out.",
+    "name": "clip",
+    "required": false,
+    "type": "clip"
+   },
+   "summary": "Adds the Hit flash + shake effects to a clip, starting at the playhead.",
+   "symbol": "sparkles",
+   "title": "Hit flash + shake"
+  },
+  {
+   "category": "effects",
+   "effect": "edit",
+   "id": "effects.preset.slowMoPunch",
+   "parameter": {
+    "description": "The clip to act on; the selected clip when left out.",
+    "name": "clip",
+    "required": false,
+    "type": "clip"
+   },
+   "summary": "Adds the Slow-mo punch effects to a clip, starting at the playhead.",
+   "symbol": "sparkles",
+   "title": "Slow-mo punch"
+  },
+  {
+   "category": "effects",
+   "effect": "edit",
+   "id": "effects.preset.slowMoCinematic",
+   "parameter": {
+    "description": "The clip to act on; the selected clip when left out.",
+    "name": "clip",
+    "required": false,
+    "type": "clip"
+   },
+   "summary": "Adds the Slow-mo cinematic effects to a clip, starting at the playhead.",
+   "symbol": "sparkles",
+   "title": "Slow-mo cinematic"
+  },
+  {
+   "category": "effects",
+   "effect": "edit",
+   "id": "effects.preset.cinematicLook",
+   "parameter": {
+    "description": "The clip to act on; the selected clip when left out.",
+    "name": "clip",
+    "required": false,
+    "type": "clip"
+   },
+   "summary": "Adds the Cinematic look effects to a clip.",
+   "symbol": "sparkles",
+   "title": "Cinematic look"
+  },
+  {
+   "category": "effects",
+   "effect": "edit",
+   "id": "effects.preset.retroVhsGlitch",
+   "parameter": {
+    "description": "The clip to act on; the selected clip when left out.",
+    "name": "clip",
+    "required": false,
+    "type": "clip"
+   },
+   "summary": "Adds the Retro VHS glitch effects to a clip.",
+   "symbol": "sparkles",
+   "title": "Retro VHS glitch"
+  },
+  {
+   "category": "effects",
+   "effect": "edit",
+   "id": "effects.preset.glitchTransition",
+   "parameter": {
+    "description": "The clip to act on; the selected clip when left out.",
+    "name": "clip",
+    "required": false,
+    "type": "clip"
+   },
+   "summary": "Adds the Glitch transition effects to a clip, starting at the playhead.",
+   "symbol": "sparkles",
+   "title": "Glitch transition"
+  },
+  {
+   "category": "effects",
+   "effect": "edit",
+   "id": "effects.preset.headshotPop",
+   "parameter": {
+    "description": "The clip to act on; the selected clip when left out.",
+    "name": "clip",
+    "required": false,
+    "type": "clip"
+   },
+   "summary": "Adds the Headshot pop effects to a clip, starting at the playhead.",
+   "symbol": "sparkles",
+   "title": "Headshot pop"
+  },
+  {
+   "category": "effects",
+   "effect": "edit",
+   "id": "effects.preset.dreamGlow",
+   "parameter": {
+    "description": "The clip to act on; the selected clip when left out.",
+    "name": "clip",
+    "required": false,
+    "type": "clip"
+   },
+   "summary": "Adds the Dream glow effects to a clip.",
+   "symbol": "sparkles",
+   "title": "Dream glow"
+  },
+  {
+   "category": "effects",
+   "effect": "edit",
+   "id": "effects.preset.invertFlash",
+   "parameter": {
+    "description": "The clip to act on; the selected clip when left out.",
+    "name": "clip",
+    "required": false,
+    "type": "clip"
+   },
+   "summary": "Adds the Invert flash effects to a clip, starting at the playhead.",
+   "symbol": "sparkles",
+   "title": "Invert flash"
+  },
+  {
+   "category": "effects",
+   "effect": "edit",
+   "id": "effects.preset.warpSpeed",
+   "parameter": {
+    "description": "The clip to act on; the selected clip when left out.",
+    "name": "clip",
+    "required": false,
+    "type": "clip"
+   },
+   "summary": "Adds the Warp speed effects to a clip.",
+   "symbol": "sparkles",
+   "title": "Warp speed"
+  },
+  {
+   "category": "effects",
+   "effect": "edit",
+   "id": "effects.preset.dizzyCam",
+   "parameter": {
+    "description": "The clip to act on; the selected clip when left out.",
+    "name": "clip",
+    "required": false,
+    "type": "clip"
+   },
+   "summary": "Adds the Dizzy cam effects to a clip.",
+   "symbol": "sparkles",
+   "title": "Dizzy cam"
+  },
+  {
+   "category": "effects",
+   "effect": "edit",
+   "id": "effects.preset.bodycam",
+   "parameter": {
+    "description": "The clip to act on; the selected clip when left out.",
+    "name": "clip",
+    "required": false,
+    "type": "clip"
+   },
+   "summary": "Adds the Bodycam effects to a clip.",
+   "symbol": "sparkles",
+   "title": "Bodycam"
+  },
+  {
+   "category": "effects",
+   "effect": "edit",
+   "id": "effects.preset.retroArcade",
+   "parameter": {
+    "description": "The clip to act on; the selected clip when left out.",
+    "name": "clip",
+    "required": false,
+    "type": "clip"
+   },
+   "summary": "Adds the Retro arcade effects to a clip.",
+   "symbol": "sparkles",
+   "title": "Retro arcade"
+  },
+  {
+   "category": "effects",
+   "effect": "edit",
+   "id": "effects.preset.posterPop",
+   "parameter": {
+    "description": "The clip to act on; the selected clip when left out.",
+    "name": "clip",
+    "required": false,
+    "type": "clip"
+   },
+   "summary": "Adds the Poster pop effects to a clip.",
+   "symbol": "sparkles",
+   "title": "Poster pop"
+  },
+  {
+   "category": "effects",
+   "effect": "edit",
+   "id": "effects.preset.beatFlash",
+   "parameter": {
+    "description": "The clip to act on; the selected clip when left out.",
+    "name": "clip",
+    "required": false,
+    "type": "clip"
+   },
+   "summary": "Adds the Beat flash effects to a clip.",
+   "symbol": "sparkles",
+   "title": "Beat flash"
+  },
+  {
+   "category": "effects",
+   "effect": "edit",
+   "id": "effects.preset.mirrorSplit",
+   "parameter": {
+    "description": "The clip to act on; the selected clip when left out.",
+    "name": "clip",
+    "required": false,
+    "type": "clip"
+   },
+   "summary": "Adds the Mirror split effects to a clip.",
+   "symbol": "sparkles",
+   "title": "Mirror split"
+  },
+  {
+   "category": "effects",
+   "effect": "edit",
+   "id": "effects.preset.kaleidoTrip",
+   "parameter": {
+    "description": "The clip to act on; the selected clip when left out.",
+    "name": "clip",
+    "required": false,
+    "type": "clip"
+   },
+   "summary": "Adds the Kaleido trip effects to a clip, starting at the playhead.",
+   "symbol": "sparkles",
+   "title": "Kaleido trip"
+  },
+  {
+   "category": "effects",
+   "effect": "edit",
+   "id": "effects.preset.dashBlur",
+   "parameter": {
+    "description": "The clip to act on; the selected clip when left out.",
+    "name": "clip",
+    "required": false,
+    "type": "clip"
+   },
+   "summary": "Adds the Dash blur effects to a clip, starting at the playhead.",
+   "symbol": "sparkles",
+   "title": "Dash blur"
+  },
+  {
+   "category": "effects",
+   "effect": "edit",
+   "id": "effects.preset.replayLook",
+   "parameter": {
+    "description": "The clip to act on; the selected clip when left out.",
+    "name": "clip",
+    "required": false,
+    "type": "clip"
+   },
+   "summary": "Adds the Replay look effects to a clip.",
+   "symbol": "sparkles",
+   "title": "Replay look"
+  },
+  {
+   "category": "effects",
+   "effect": "edit",
+   "id": "effects.preset.heartbeat",
+   "parameter": {
+    "description": "The clip to act on; the selected clip when left out.",
+    "name": "clip",
+    "required": false,
+    "type": "clip"
+   },
+   "summary": "Adds the Heartbeat effects to a clip.",
+   "symbol": "sparkles",
+   "title": "Heartbeat"
+  },
+  {
+   "category": "effects",
+   "effect": "edit",
+   "id": "effects.preset.powerUp",
+   "parameter": {
+    "description": "The clip to act on; the selected clip when left out.",
+    "name": "clip",
+    "required": false,
+    "type": "clip"
+   },
+   "summary": "Adds the Power up effects to a clip, starting at the playhead.",
+   "symbol": "sparkles",
+   "title": "Power up"
+  },
+  {
+   "category": "effects",
+   "effect": "edit",
+   "id": "effects.preset.rgbWobble",
+   "parameter": {
+    "description": "The clip to act on; the selected clip when left out.",
+    "name": "clip",
+    "required": false,
+    "type": "clip"
+   },
+   "summary": "Adds the RGB wobble effects to a clip, starting at the playhead.",
+   "symbol": "sparkles",
+   "title": "RGB wobble"
+  },
+  {
+   "category": "effects",
+   "effect": "edit",
+   "id": "effects.preset.screenTear",
+   "parameter": {
+    "description": "The clip to act on; the selected clip when left out.",
+    "name": "clip",
+    "required": false,
+    "type": "clip"
+   },
+   "summary": "Adds the Screen tear effects to a clip.",
+   "symbol": "sparkles",
+   "title": "Screen tear"
+  },
+  {
+   "category": "transitions",
+   "effect": "edit",
+   "id": "transitions.default",
+   "shortcut": {
+    "key": "d",
+    "modifiers": 1
+   },
+   "summary": "A one-second cross dissolve into the selected clip from the clip it touches before it.",
+   "symbol": "square.on.square",
+   "title": "Apply Default Transition"
+  },
+  {
+   "category": "transitions",
+   "effect": "edit",
+   "id": "transitions.remove",
+   "summary": "Takes away the transition into the selected clip.",
+   "symbol": "square.slash",
+   "title": "Remove Transition"
+  },
+  {
+   "category": "transitions",
+   "effect": "edit",
+   "id": "transitions.crossDissolve",
+   "parameter": {
+    "default": {
+     "type": "number",
+     "value": 1
+    },
+    "description": "How long it lasts.",
+    "maximum": 10,
+    "minimum": 0.05,
+    "name": "seconds",
+    "required": false,
+    "type": "number"
+   },
+   "summary": "A cross dissolve transition into the selected clip.",
+   "symbol": "square.on.square.dashed",
+   "title": "Cross dissolve"
+  },
+  {
+   "category": "transitions",
+   "effect": "edit",
+   "id": "transitions.dipToBlack",
+   "parameter": {
+    "default": {
+     "type": "number",
+     "value": 1
+    },
+    "description": "How long it lasts.",
+    "maximum": 10,
+    "minimum": 0.05,
+    "name": "seconds",
+    "required": false,
+    "type": "number"
+   },
+   "summary": "A dip to black transition into the selected clip.",
+   "symbol": "square.on.square.dashed",
+   "title": "Dip to black"
+  },
+  {
+   "category": "transitions",
+   "effect": "edit",
+   "id": "transitions.dipToWhite",
+   "parameter": {
+    "default": {
+     "type": "number",
+     "value": 1
+    },
+    "description": "How long it lasts.",
+    "maximum": 10,
+    "minimum": 0.05,
+    "name": "seconds",
+    "required": false,
+    "type": "number"
+   },
+   "summary": "A dip to white transition into the selected clip.",
+   "symbol": "square.on.square.dashed",
+   "title": "Dip to white"
+  },
+  {
+   "category": "transitions",
+   "effect": "edit",
+   "id": "transitions.wipeLeft",
+   "parameter": {
+    "default": {
+     "type": "number",
+     "value": 1
+    },
+    "description": "How long it lasts.",
+    "maximum": 10,
+    "minimum": 0.05,
+    "name": "seconds",
+    "required": false,
+    "type": "number"
+   },
+   "summary": "A wipe left transition into the selected clip.",
+   "symbol": "square.on.square.dashed",
+   "title": "Wipe left"
+  },
+  {
+   "category": "transitions",
+   "effect": "edit",
+   "id": "transitions.wipeRight",
+   "parameter": {
+    "default": {
+     "type": "number",
+     "value": 1
+    },
+    "description": "How long it lasts.",
+    "maximum": 10,
+    "minimum": 0.05,
+    "name": "seconds",
+    "required": false,
+    "type": "number"
+   },
+   "summary": "A wipe right transition into the selected clip.",
+   "symbol": "square.on.square.dashed",
+   "title": "Wipe right"
+  },
+  {
+   "category": "transitions",
+   "effect": "edit",
+   "id": "transitions.zoomIn",
+   "parameter": {
+    "default": {
+     "type": "number",
+     "value": 1
+    },
+    "description": "How long it lasts.",
+    "maximum": 10,
+    "minimum": 0.05,
+    "name": "seconds",
+    "required": false,
+    "type": "number"
+   },
+   "summary": "A zoom in transition into the selected clip.",
+   "symbol": "square.on.square.dashed",
+   "title": "Zoom in"
+  },
+  {
+   "category": "transitions",
+   "effect": "edit",
+   "id": "transitions.zoomOut",
+   "parameter": {
+    "default": {
+     "type": "number",
+     "value": 1
+    },
+    "description": "How long it lasts.",
+    "maximum": 10,
+    "minimum": 0.05,
+    "name": "seconds",
+    "required": false,
+    "type": "number"
+   },
+   "summary": "A zoom out transition into the selected clip.",
+   "symbol": "square.on.square.dashed",
+   "title": "Zoom out"
+  },
+  {
+   "category": "transitions",
+   "effect": "edit",
+   "id": "transitions.spin",
+   "parameter": {
+    "default": {
+     "type": "number",
+     "value": 1
+    },
+    "description": "How long it lasts.",
+    "maximum": 10,
+    "minimum": 0.05,
+    "name": "seconds",
+    "required": false,
+    "type": "number"
+   },
+   "summary": "A spin transition into the selected clip.",
+   "symbol": "square.on.square.dashed",
+   "title": "Spin"
+  },
+  {
+   "category": "transitions",
+   "effect": "edit",
+   "id": "transitions.glitch",
+   "parameter": {
+    "default": {
+     "type": "number",
+     "value": 1
+    },
+    "description": "How long it lasts.",
+    "maximum": 10,
+    "minimum": 0.05,
+    "name": "seconds",
+    "required": false,
+    "type": "number"
+   },
+   "summary": "A glitch transition into the selected clip.",
+   "symbol": "square.on.square.dashed",
+   "title": "Glitch"
+  },
+  {
+   "category": "transitions",
+   "effect": "edit",
+   "id": "transitions.flash",
+   "parameter": {
+    "default": {
+     "type": "number",
+     "value": 1
+    },
+    "description": "How long it lasts.",
+    "maximum": 10,
+    "minimum": 0.05,
+    "name": "seconds",
+    "required": false,
+    "type": "number"
+   },
+   "summary": "A flash transition into the selected clip.",
+   "symbol": "square.on.square.dashed",
+   "title": "Flash"
+  },
+  {
+   "category": "transitions",
+   "effect": "edit",
+   "id": "transitions.lightLeak",
+   "parameter": {
+    "default": {
+     "type": "number",
+     "value": 1
+    },
+    "description": "How long it lasts.",
+    "maximum": 10,
+    "minimum": 0.05,
+    "name": "seconds",
+    "required": false,
+    "type": "number"
+   },
+   "summary": "A light leak transition into the selected clip.",
+   "symbol": "square.on.square.dashed",
+   "title": "Light leak"
+  },
+  {
+   "category": "transitions",
+   "effect": "edit",
+   "id": "transitions.lumaFade",
+   "parameter": {
+    "default": {
+     "type": "number",
+     "value": 1
+    },
+    "description": "How long it lasts.",
+    "maximum": 10,
+    "minimum": 0.05,
+    "name": "seconds",
+    "required": false,
+    "type": "number"
+   },
+   "summary": "A luma fade transition into the selected clip.",
+   "symbol": "square.on.square.dashed",
+   "title": "Luma fade"
+  },
+  {
+   "category": "transitions",
+   "effect": "edit",
+   "id": "transitions.whipPanLeft",
+   "parameter": {
+    "default": {
+     "type": "number",
+     "value": 1
+    },
+    "description": "How long it lasts.",
+    "maximum": 10,
+    "minimum": 0.05,
+    "name": "seconds",
+    "required": false,
+    "type": "number"
+   },
+   "summary": "A whip pan left transition into the selected clip.",
+   "symbol": "square.on.square.dashed",
+   "title": "Whip pan left"
+  },
+  {
+   "category": "transitions",
+   "effect": "edit",
+   "id": "transitions.whipPanRight",
+   "parameter": {
+    "default": {
+     "type": "number",
+     "value": 1
+    },
+    "description": "How long it lasts.",
+    "maximum": 10,
+    "minimum": 0.05,
+    "name": "seconds",
+    "required": false,
+    "type": "number"
+   },
+   "summary": "A whip pan right transition into the selected clip.",
+   "symbol": "square.on.square.dashed",
+   "title": "Whip pan right"
+  },
+  {
+   "category": "transitions",
+   "effect": "edit",
+   "id": "transitions.whipPanUp",
+   "parameter": {
+    "default": {
+     "type": "number",
+     "value": 1
+    },
+    "description": "How long it lasts.",
+    "maximum": 10,
+    "minimum": 0.05,
+    "name": "seconds",
+    "required": false,
+    "type": "number"
+   },
+   "summary": "A whip pan up transition into the selected clip.",
+   "symbol": "square.on.square.dashed",
+   "title": "Whip pan up"
+  },
+  {
+   "category": "transitions",
+   "effect": "edit",
+   "id": "transitions.whipPanDown",
+   "parameter": {
+    "default": {
+     "type": "number",
+     "value": 1
+    },
+    "description": "How long it lasts.",
+    "maximum": 10,
+    "minimum": 0.05,
+    "name": "seconds",
+    "required": false,
+    "type": "number"
+   },
+   "summary": "A whip pan down transition into the selected clip.",
+   "symbol": "square.on.square.dashed",
+   "title": "Whip pan down"
+  },
+  {
+   "category": "transitions",
+   "effect": "edit",
+   "id": "transitions.slideLeft",
+   "parameter": {
+    "default": {
+     "type": "number",
+     "value": 1
+    },
+    "description": "How long it lasts.",
+    "maximum": 10,
+    "minimum": 0.05,
+    "name": "seconds",
+    "required": false,
+    "type": "number"
+   },
+   "summary": "A slide left transition into the selected clip.",
+   "symbol": "square.on.square.dashed",
+   "title": "Slide left"
+  },
+  {
+   "category": "transitions",
+   "effect": "edit",
+   "id": "transitions.slideRight",
+   "parameter": {
+    "default": {
+     "type": "number",
+     "value": 1
+    },
+    "description": "How long it lasts.",
+    "maximum": 10,
+    "minimum": 0.05,
+    "name": "seconds",
+    "required": false,
+    "type": "number"
+   },
+   "summary": "A slide right transition into the selected clip.",
+   "symbol": "square.on.square.dashed",
+   "title": "Slide right"
+  },
+  {
+   "category": "transitions",
+   "effect": "edit",
+   "id": "transitions.slideUp",
+   "parameter": {
+    "default": {
+     "type": "number",
+     "value": 1
+    },
+    "description": "How long it lasts.",
+    "maximum": 10,
+    "minimum": 0.05,
+    "name": "seconds",
+    "required": false,
+    "type": "number"
+   },
+   "summary": "A slide up transition into the selected clip.",
+   "symbol": "square.on.square.dashed",
+   "title": "Slide up"
+  },
+  {
+   "category": "transitions",
+   "effect": "edit",
+   "id": "transitions.slideDown",
+   "parameter": {
+    "default": {
+     "type": "number",
+     "value": 1
+    },
+    "description": "How long it lasts.",
+    "maximum": 10,
+    "minimum": 0.05,
+    "name": "seconds",
+    "required": false,
+    "type": "number"
+   },
+   "summary": "A slide down transition into the selected clip.",
+   "symbol": "square.on.square.dashed",
+   "title": "Slide down"
+  },
+  {
+   "category": "transitions",
+   "effect": "edit",
+   "id": "transitions.pushLeft",
+   "parameter": {
+    "default": {
+     "type": "number",
+     "value": 1
+    },
+    "description": "How long it lasts.",
+    "maximum": 10,
+    "minimum": 0.05,
+    "name": "seconds",
+    "required": false,
+    "type": "number"
+   },
+   "summary": "A push left transition into the selected clip.",
+   "symbol": "square.on.square.dashed",
+   "title": "Push left"
+  },
+  {
+   "category": "transitions",
+   "effect": "edit",
+   "id": "transitions.pushRight",
+   "parameter": {
+    "default": {
+     "type": "number",
+     "value": 1
+    },
+    "description": "How long it lasts.",
+    "maximum": 10,
+    "minimum": 0.05,
+    "name": "seconds",
+    "required": false,
+    "type": "number"
+   },
+   "summary": "A push right transition into the selected clip.",
+   "symbol": "square.on.square.dashed",
+   "title": "Push right"
+  },
+  {
+   "category": "transitions",
+   "effect": "edit",
+   "id": "transitions.pushUp",
+   "parameter": {
+    "default": {
+     "type": "number",
+     "value": 1
+    },
+    "description": "How long it lasts.",
+    "maximum": 10,
+    "minimum": 0.05,
+    "name": "seconds",
+    "required": false,
+    "type": "number"
+   },
+   "summary": "A push up transition into the selected clip.",
+   "symbol": "square.on.square.dashed",
+   "title": "Push up"
+  },
+  {
+   "category": "transitions",
+   "effect": "edit",
+   "id": "transitions.pushDown",
+   "parameter": {
+    "default": {
+     "type": "number",
+     "value": 1
+    },
+    "description": "How long it lasts.",
+    "maximum": 10,
+    "minimum": 0.05,
+    "name": "seconds",
+    "required": false,
+    "type": "number"
+   },
+   "summary": "A push down transition into the selected clip.",
+   "symbol": "square.on.square.dashed",
+   "title": "Push down"
+  },
+  {
+   "category": "text",
+   "effect": "edit",
+   "id": "text.addTitle",
+   "parameter": {
+    "default": {
+     "type": "text",
+     "value": "Title"
+    },
+    "description": "The title's words.",
+    "name": "text",
+    "required": false,
+    "type": "text"
+   },
+   "shortcut": {
+    "key": "t",
+    "modifiers": 1
+   },
+   "summary": "Adds a title at the playhead on an upper video track.",
+   "symbol": "textformat",
+   "title": "Add Title"
+  },
+  {
+   "category": "text",
+   "effect": "background",
+   "id": "text.captions",
+   "summary": "Listens to the timeline's speech and puts it on as captions.",
+   "symbol": "captions.bubble",
+   "title": "Generate Captions"
+  },
+  {
+   "category": "text",
+   "effect": "background",
+   "id": "text.captionsFromTranscript",
+   "summary": "Puts the timeline's transcript on as captions, each speaker in their own colour.",
+   "symbol": "text.bubble",
+   "title": "Captions from Transcript"
+  },
+  {
+   "category": "text",
+   "effect": "edit",
+   "id": "text.captionMode",
+   "parameter": {
+    "default": {
+     "type": "choice",
+     "value": "shortPhrases"
+    },
+    "description": "Full lines, short phrases or one word at a time.",
+    "enum": [
+     "lines",
+     "shortPhrases",
+     "singleWord"
+    ],
+    "name": "mode",
+    "required": false,
+    "type": "choice"
+   },
+   "summary": "Cuts the selected (or top) captions track again, keeping fixes typed into it.",
+   "symbol": "rectangle.split.3x1",
+   "title": "Recut Captions"
+  },
+  {
+   "category": "text",
+   "effect": "edit",
+   "id": "text.bleepMarkers",
+   "summary": "Puts a red marker where each swear word of the top captions track is said.",
+   "symbol": "exclamationmark.bubble",
+   "title": "Mark Swear Words"
+  },
+  {
+   "category": "color",
+   "effect": "background",
+   "id": "color.auto",
+   "summary": "Balances the selected clip's exposure and colour.",
+   "symbol": "wand.and.stars",
+   "title": "Auto Colour"
+  },
+  {
+   "category": "color",
+   "effect": "edit",
+   "id": "color.resetGrade",
+   "summary": "Takes the selected clip's grade (wheels and curves) away; correction and look stay.",
+   "symbol": "circle.lefthalf.filled",
+   "title": "Reset Grade"
+  },
+  {
+   "category": "audio",
+   "effect": "interface",
+   "id": "audio.autoCensor",
+   "summary": "Review words to bleep or mute and mask in timed captions.",
+   "symbol": "speaker.slash",
+   "title": "Auto Censor…"
+  },
+  {
+   "category": "audio",
+   "effect": "background",
+   "id": "audio.normalizeClip",
+   "parameter": {
+    "default": {
+     "type": "number",
+     "value": -14
+    },
+    "description": "The loudness to reach: −14 streaming, −16 podcast, −23 broadcast.",
+    "maximum": -5,
+    "minimum": -40,
+    "name": "lufs",
+    "required": false,
+    "type": "number"
+   },
+   "summary": "Brings the selected clip's sound to a loudness.",
+   "symbol": "speaker.wave.2",
+   "title": "Normalise Clip Loudness"
+  },
+  {
+   "category": "audio",
+   "effect": "background",
+   "id": "audio.normalizeMix",
+   "parameter": {
+    "default": {
+     "type": "number",
+     "value": -14
+    },
+    "description": "The loudness to reach: −14 streaming, −16 podcast, −23 broadcast.",
+    "maximum": -5,
+    "minimum": -40,
+    "name": "lufs",
+    "required": false,
+    "type": "number"
+   },
+   "summary": "Brings the whole mix to a loudness with the master fader.",
+   "symbol": "speaker.wave.3",
+   "title": "Normalise Mix Loudness"
+  },
+  {
+   "category": "audio",
+   "effect": "background",
+   "id": "audio.voiceOver",
+   "shortcut": {
+    "key": "r",
+    "modifiers": 3
+   },
+   "summary": "Starts recording a voice-over at the playhead, or stops and places it.",
+   "symbol": "mic",
+   "title": "Record Voice-Over"
+  },
+  {
+   "category": "audio",
+   "effect": "background",
+   "id": "audio.detectBeats",
+   "parameter": {
+    "description": "The clip to act on; the selected clip when left out.",
+    "name": "clip",
+    "required": false,
+    "type": "clip"
+   },
+   "summary": "Finds the tempo, beats and bars of the selected clip's music.",
+   "symbol": "metronome",
+   "title": "Detect Beats"
+  },
+  {
+   "category": "audio",
+   "effect": "navigation",
+   "id": "audio.snapToBeats",
+   "parameter": {
+    "description": "On or off; switches when left out.",
+    "name": "on",
+    "required": false,
+    "type": "flag"
+   },
+   "summary": "Lets dragged clips and edges snap to the music's beats.",
+   "symbol": "metronome.fill",
+   "title": "Snap to Beats"
+  },
+  {
+   "category": "audio",
+   "effect": "edit",
+   "id": "audio.beatMarkers",
+   "parameter": {
+    "default": {
+     "type": "integer",
+     "value": 1
+    },
+    "description": "How many beats apart.",
+    "maximum": 64,
+    "minimum": 1,
+    "name": "beats",
+    "required": false,
+    "type": "integer"
+   },
+   "summary": "Puts a marker on every beat (or every few) of the selected music clip.",
+   "symbol": "bookmark.circle",
+   "title": "Add Beat Markers"
+  },
+  {
+   "category": "audio",
+   "effect": "edit",
+   "id": "audio.cutToBeats",
+   "parameter": {
+    "default": {
+     "type": "integer",
+     "value": 1
+    },
+    "description": "How many beats apart.",
+    "maximum": 64,
+    "minimum": 1,
+    "name": "beats",
+    "required": false,
+    "type": "integer"
+   },
+   "summary": "Trims the selected clip and the ones after it on its track so every cut lands on a beat.",
+   "symbol": "scissors.circle",
+   "title": "Cut to the Beat"
+  },
+  {
+   "category": "audio",
+   "effect": "edit",
+   "id": "audio.splitAtBeats",
+   "parameter": {
+    "default": {
+     "type": "integer",
+     "value": 1
+    },
+    "description": "How many beats apart.",
+    "maximum": 64,
+    "minimum": 1,
+    "name": "beats",
+    "required": false,
+    "type": "integer"
+   },
+   "summary": "Cuts the selected clip on the music's beats.",
+   "symbol": "square.split.2x1",
+   "title": "Split at Beats"
+  },
+  {
+   "category": "audio",
+   "effect": "background",
+   "id": "audio.remix",
+   "parameter": {
+    "default": {
+     "type": "choice",
+     "value": "videoEnd"
+    },
+    "description": "Where the music should end: the video's end, the playhead or the out mark.",
+    "enum": [
+     "videoEnd",
+     "playhead",
+     "marks"
+    ],
+    "name": "to",
+    "required": false,
+    "type": "choice"
+   },
+   "summary": "Cuts and rejoins the selected song on the beat so it ends naturally where the video ends (or loops it longer).",
+   "symbol": "music.note.list",
+   "title": "Remix Music"
+  },
+  {
+   "category": "audio",
+   "effect": "background",
+   "id": "audio.syncBySound",
+   "parameter": {
+    "description": "The clip to line up with; the one playing beside the selected clip when left out.",
+    "name": "clip",
+    "required": false,
+    "type": "clip"
+   },
+   "summary": "Moves the selected clip so its sound lines up with another recording of the same moment.",
+   "symbol": "waveform.path.badge.plus",
+   "title": "Sync by Sound"
+  },
+  {
+   "category": "audio",
+   "effect": "background",
+   "id": "audio.removeSilences",
+   "parameter": {
+    "default": {
+     "type": "number",
+     "value": -40
+    },
+    "description": "Quieter than this (dB) is silence.",
+    "maximum": -10,
+    "minimum": -70,
+    "name": "threshold",
+    "required": false,
+    "type": "number"
+   },
+   "summary": "Cuts out the quiet stretches (between the marks, else everywhere) and closes the gaps.",
+   "symbol": "waveform.badge.minus",
+   "title": "Remove Silences"
+  },
+  {
+   "category": "audio",
+   "effect": "edit",
+   "id": "audio.enhanceVoice",
+   "parameter": {
+    "default": {
+     "type": "number",
+     "value": 0.7
+    },
+    "description": "How much: 0 untouched, 1 the whole clean-up.",
+    "maximum": 1,
+    "minimum": 0,
+    "name": "strength",
+    "required": false,
+    "type": "number"
+   },
+   "summary": "Cleans up the selected clip's voice in one go: hum, rumble, noise, echo, muddiness, harsh s sounds and uneven level.",
+   "symbol": "waveform.and.mic",
+   "title": "Enhance Voice"
+  },
+  {
+   "category": "audio",
+   "effect": "background",
+   "id": "audio.makeVoiceLevel",
+   "parameter": {
+    "default": {
+     "type": "number",
+     "value": -16
+    },
+    "description": "The loudness to reach; −16 suits speech.",
+    "maximum": -10,
+    "minimum": -30,
+    "name": "lufs",
+    "required": false,
+    "type": "number"
+   },
+   "summary": "Sets the gain of the selected voice clips so they all reach the same loudness.",
+   "symbol": "dial.medium",
+   "title": "Make Voice Level"
+  },
+  {
+   "category": "audio",
+   "effect": "edit",
+   "id": "audio.mood.behindWall",
+   "parameter": {
+    "description": "The clip to act on; the selected clip when left out.",
+    "name": "clip",
+    "required": false,
+    "type": "clip"
+   },
+   "summary": "Adds the behind a wall sound mood to the selected clip's sound: Dull and quiet, as if heard through a wall.",
+   "symbol": "square.split.2x1",
+   "title": "Sound Mood: Behind a wall"
+  },
+  {
+   "category": "audio",
+   "effect": "edit",
+   "id": "audio.mood.nextRoom",
+   "parameter": {
+    "description": "The clip to act on; the selected clip when left out.",
+    "name": "clip",
+    "required": false,
+    "type": "clip"
+   },
+   "summary": "Adds the next room sound mood to the selected clip's sound: Softer and roomier, from the room next door.",
+   "symbol": "door.left.hand.open",
+   "title": "Sound Mood: Next room"
+  },
+  {
+   "category": "audio",
+   "effect": "edit",
+   "id": "audio.mood.underwater",
+   "parameter": {
+    "description": "The clip to act on; the selected clip when left out.",
+    "name": "clip",
+    "required": false,
+    "type": "clip"
+   },
+   "summary": "Adds the underwater sound mood to the selected clip's sound: Deep muffle with a slow wobble and bubbles.",
+   "symbol": "drop",
+   "title": "Sound Mood: Underwater"
+  },
+  {
+   "category": "audio",
+   "effect": "edit",
+   "id": "audio.mood.muffled",
+   "parameter": {
+    "description": "The clip to act on; the selected clip when left out.",
+    "name": "clip",
+    "required": false,
+    "type": "clip"
+   },
+   "summary": "Adds the muffled sound mood to the selected clip's sound: Strongly muffled, like covered ears.",
+   "symbol": "ear.trianglebadge.exclamationmark",
+   "title": "Sound Mood: Muffled"
+  },
+  {
+   "category": "audio",
+   "effect": "edit",
+   "id": "audio.mood.earRinging",
+   "parameter": {
+    "description": "The clip to act on; the selected clip when left out.",
+    "name": "clip",
+    "required": false,
+    "type": "clip"
+   },
+   "summary": "Adds the ears ringing sound mood to the selected clip's sound: Muffled with a high ringing, like after a flashbang; fades back from the playhead.",
+   "symbol": "burst",
+   "title": "Sound Mood: Ears ringing"
+  },
+  {
+   "category": "audio",
+   "effect": "edit",
+   "id": "audio.mood.phoneCall",
+   "parameter": {
+    "description": "The clip to act on; the selected clip when left out.",
+    "name": "clip",
+    "required": false,
+    "type": "clip"
+   },
+   "summary": "Adds the phone call sound mood to the selected clip's sound: Thin, narrow and a little crunchy.",
+   "symbol": "phone",
+   "title": "Sound Mood: Phone call"
+  },
+  {
+   "category": "audio",
+   "effect": "edit",
+   "id": "audio.mood.walkieTalkie",
+   "parameter": {
+    "description": "The clip to act on; the selected clip when left out.",
+    "name": "clip",
+    "required": false,
+    "type": "clip"
+   },
+   "summary": "Adds the walkie-talkie sound mood to the selected clip's sound: Narrow and distorted, with hiss and a squelch at the end.",
+   "symbol": "antenna.radiowaves.left.and.right",
+   "title": "Sound Mood: Walkie-talkie"
+  },
+  {
+   "category": "audio",
+   "effect": "edit",
+   "id": "audio.mood.megaphone",
+   "parameter": {
+    "description": "The clip to act on; the selected clip when left out.",
+    "name": "clip",
+    "required": false,
+    "type": "clip"
+   },
+   "summary": "Adds the megaphone sound mood to the selected clip's sound: Loud, honky and distorted with a short slap.",
+   "symbol": "megaphone",
+   "title": "Sound Mood: Megaphone"
+  },
+  {
+   "category": "audio",
+   "effect": "edit",
+   "id": "audio.mood.carRadio",
+   "parameter": {
+    "description": "The clip to act on; the selected clip when left out.",
+    "name": "clip",
+    "required": false,
+    "type": "clip"
+   },
+   "summary": "Adds the car radio sound mood to the selected clip's sound: Boomy little speakers in a car.",
+   "symbol": "car",
+   "title": "Sound Mood: Car radio"
+  },
+  {
+   "category": "audio",
+   "effect": "edit",
+   "id": "audio.mood.smallSpeaker",
+   "parameter": {
+    "description": "The clip to act on; the selected clip when left out.",
+    "name": "clip",
+    "required": false,
+    "type": "clip"
+   },
+   "summary": "Adds the small speaker sound mood to the selected clip's sound: From a phone or laptop speaker in the room.",
+   "symbol": "hifispeaker",
+   "title": "Sound Mood: Small speaker"
+  },
+  {
+   "category": "audio",
+   "effect": "edit",
+   "id": "audio.mood.farAway",
+   "parameter": {
+    "description": "The clip to act on; the selected clip when left out.",
+    "name": "clip",
+    "required": false,
+    "type": "clip"
+   },
+   "summary": "Adds the far away sound mood to the selected clip's sound: Quieter, duller and further back in a big space.",
+   "symbol": "mountain.2",
+   "title": "Sound Mood: Far away"
+  },
+  {
+   "category": "audio",
+   "effect": "edit",
+   "id": "audio.mood.helmet",
+   "parameter": {
+    "description": "The clip to act on; the selected clip when left out.",
+    "name": "clip",
+    "required": false,
+    "type": "clip"
+   },
+   "summary": "Adds the inside a helmet sound mood to the selected clip's sound: Boxy and close, inside a helmet or mask.",
+   "symbol": "theatermasks",
+   "title": "Sound Mood: Inside a helmet"
+  },
+  {
+   "category": "audio",
+   "effect": "edit",
+   "id": "audio.mood.smallRoom",
+   "parameter": {
+    "description": "The clip to act on; the selected clip when left out.",
+    "name": "clip",
+    "required": false,
+    "type": "clip"
+   },
+   "summary": "Adds the small room sound mood to the selected clip's sound: A short, close room.",
+   "symbol": "square",
+   "title": "Sound Mood: Small room"
+  },
+  {
+   "category": "audio",
+   "effect": "edit",
+   "id": "audio.mood.bigHall",
+   "parameter": {
+    "description": "The clip to act on; the selected clip when left out.",
+    "name": "clip",
+    "required": false,
+    "type": "clip"
+   },
+   "summary": "Adds the big hall sound mood to the selected clip's sound: A long, wide hall.",
+   "symbol": "building.columns",
+   "title": "Sound Mood: Big hall"
+  },
+  {
+   "category": "audio",
+   "effect": "edit",
+   "id": "audio.mood.cave",
+   "parameter": {
+    "description": "The clip to act on; the selected clip when left out.",
+    "name": "clip",
+    "required": false,
+    "type": "clip"
+   },
+   "summary": "Adds the cave sound mood to the selected clip's sound: Dark tail and echoes off the rock.",
+   "symbol": "circle.bottomhalf.filled",
+   "title": "Sound Mood: Cave"
+  },
+  {
+   "category": "audio",
+   "effect": "edit",
+   "id": "audio.mood.stadium",
+   "parameter": {
+    "description": "The clip to act on; the selected clip when left out.",
+    "name": "clip",
+    "required": false,
+    "type": "clip"
+   },
+   "summary": "Adds the stadium sound mood to the selected clip's sound: Huge space with echoes from the stands.",
+   "symbol": "sportscourt",
+   "title": "Sound Mood: Stadium"
+  },
+  {
+   "category": "audio",
+   "effect": "edit",
+   "id": "audio.mood.slowed",
+   "parameter": {
+    "description": "The clip to act on; the selected clip when left out.",
+    "name": "clip",
+    "required": false,
+    "type": "clip"
+   },
+   "summary": "Adds the slowed and dreamy sound mood to the selected clip's sound: A little lower with a soft, wide tail.",
+   "symbol": "moon.zzz",
+   "title": "Sound Mood: Slowed and dreamy"
+  },
+  {
+   "category": "audio",
+   "effect": "edit",
+   "id": "audio.mood.chipmunk",
+   "parameter": {
+    "description": "The clip to act on; the selected clip when left out.",
+    "name": "clip",
+    "required": false,
+    "type": "clip"
+   },
+   "summary": "Adds the chipmunk sound mood to the selected clip's sound: Pitched way up.",
+   "symbol": "hare",
+   "title": "Sound Mood: Chipmunk"
+  },
+  {
+   "category": "audio",
+   "effect": "edit",
+   "id": "audio.mood.deepVoice",
+   "parameter": {
+    "description": "The clip to act on; the selected clip when left out.",
+    "name": "clip",
+    "required": false,
+    "type": "clip"
+   },
+   "summary": "Adds the deep voice sound mood to the selected clip's sound: Pitched down with more body.",
+   "symbol": "tortoise",
+   "title": "Sound Mood: Deep voice"
+  },
+  {
+   "category": "audio",
+   "effect": "edit",
+   "id": "audio.mood.robot",
+   "parameter": {
+    "description": "The clip to act on; the selected clip when left out.",
+    "name": "clip",
+    "required": false,
+    "type": "clip"
+   },
+   "summary": "Adds the robot sound mood to the selected clip's sound: Metallic ring-modulated voice.",
+   "symbol": "cpu",
+   "title": "Sound Mood: Robot"
+  },
+  {
+   "category": "audio",
+   "effect": "edit",
+   "id": "audio.mood.alien",
+   "parameter": {
+    "description": "The clip to act on; the selected clip when left out.",
+    "name": "clip",
+    "required": false,
+    "type": "clip"
+   },
+   "summary": "Adds the alien sound mood to the selected clip's sound: Warbling, ringing and a little higher.",
+   "symbol": "sparkles",
+   "title": "Sound Mood: Alien"
+  },
+  {
+   "category": "audio",
+   "effect": "edit",
+   "id": "audio.mood.monster",
+   "parameter": {
+    "description": "The clip to act on; the selected clip when left out.",
+    "name": "clip",
+    "required": false,
+    "type": "clip"
+   },
+   "summary": "Adds the monster sound mood to the selected clip's sound: Very low, rough and big.",
+   "symbol": "flame",
+   "title": "Sound Mood: Monster"
+  },
+  {
+   "category": "tracks",
+   "effect": "edit",
+   "id": "tracks.addVideo",
+   "summary": "Adds a video track on top.",
+   "symbol": "plus.rectangle.on.rectangle",
+   "title": "Add Video Track"
+  },
+  {
+   "category": "tracks",
+   "effect": "edit",
+   "id": "tracks.addAudio",
+   "summary": "Adds an audio track.",
+   "symbol": "plus.square.on.square",
+   "title": "Add Audio Track"
+  },
+  {
+   "category": "sequence",
+   "effect": "edit",
+   "id": "sequence.nest",
+   "summary": "Turns the selected clip and its linked clips into one compound clip.",
+   "symbol": "square.stack.3d.down.right",
+   "title": "Nest"
+  },
+  {
+   "category": "sequence",
+   "effect": "edit",
+   "id": "sequence.unnest",
+   "summary": "Puts the selected compound clip's content back on the timeline.",
+   "symbol": "square.stack.3d.up.slash",
+   "title": "Unnest"
+  },
+  {
+   "category": "sequence",
+   "effect": "navigation",
+   "id": "sequence.open",
+   "parameter": {
+    "description": "The clip to act on; the selected clip when left out.",
+    "name": "clip",
+    "required": false,
+    "type": "clip"
+   },
+   "summary": "Edits a compound clip's sequence on its own timeline.",
+   "symbol": "arrow.down.right.square",
+   "title": "Open Nested Sequence"
+  },
+  {
+   "category": "sequence",
+   "effect": "navigation",
+   "id": "sequence.close",
+   "summary": "Back to the timeline the nested sequence was opened from.",
+   "symbol": "arrow.up.left.square",
+   "title": "Close Nested Sequence"
+  },
+  {
+   "category": "sequence",
+   "effect": "edit",
+   "id": "sequence.adjustmentLayer",
+   "summary": "Adds an adjustment layer at the playhead: its effects and colour act on everything under it.",
+   "symbol": "square.3.layers.3d",
+   "title": "Add Adjustment Layer"
+  },
+  {
+   "category": "sequence",
+   "effect": "background",
+   "id": "sequence.assembleHighlights",
+   "parameter": {
+    "description": "The recording; the selected clip's when left out.",
+    "name": "media",
+    "required": false,
+    "type": "media"
+   },
+   "summary": "Finds the best moments in a recording and puts them in order in a new sequence, with short crossfades.",
+   "symbol": "star.leadinghalf.filled",
+   "title": "Assemble Highlights"
+  },
+  {
+   "category": "transcript",
+   "effect": "background",
+   "id": "transcript.transcribe",
+   "summary": "Writes down what is said in every media file on the timeline.",
+   "symbol": "text.bubble",
+   "title": "Transcribe Timeline"
+  },
+  {
+   "category": "transcript",
+   "effect": "background",
+   "id": "transcript.removeFillers",
+   "summary": "Cuts out \"um\", \"uh\" and long silences, from the transcripts.",
+   "symbol": "text.badge.minus",
+   "title": "Remove Filler Words"
+  },
+  {
+   "category": "view",
+   "effect": "interface",
+   "id": "view.zoomIn",
+   "shortcut": {
+    "key": "=",
+    "modifiers": 0
+   },
+   "summary": "Zooms the timeline in around the playhead.",
+   "symbol": "plus.magnifyingglass",
+   "title": "Zoom In"
+  },
+  {
+   "category": "view",
+   "effect": "interface",
+   "id": "view.zoomOut",
+   "shortcut": {
+    "key": "-",
+    "modifiers": 0
+   },
+   "summary": "Zooms the timeline out around the playhead.",
+   "symbol": "minus.magnifyingglass",
+   "title": "Zoom Out"
+  },
+  {
+   "category": "view",
+   "effect": "interface",
+   "id": "view.zoomToFit",
+   "shortcut": {
+    "key": "\\",
+    "modifiers": 0
+   },
+   "summary": "Shows the whole timeline.",
+   "symbol": "arrow.left.and.right.square",
+   "title": "Zoom to Sequence"
+  },
+  {
+   "category": "view",
+   "effect": "interface",
+   "id": "view.commandPalette",
+   "shortcut": {
+    "key": "p",
+    "modifiers": 3
+   },
+   "summary": "Opens a searchable list of every action.",
+   "symbol": "command",
+   "title": "Command Palette…"
+  },
+  {
+   "category": "view",
+   "effect": "interface",
+   "id": "view.shortcuts",
+   "shortcut": {
+    "key": "k",
+    "modifiers": 5
+   },
+   "summary": "Opens the shortcuts editor.",
+   "symbol": "keyboard",
+   "title": "Keyboard Shortcuts…"
+  }
+ ],
+ "categories": [
+  {
+   "id": "file",
+   "title": "File"
+  },
+  {
+   "id": "media",
+   "title": "Media"
+  },
+  {
+   "id": "edit",
+   "title": "Edit"
+  },
+  {
+   "id": "trim",
+   "title": "Trim"
+  },
+  {
+   "id": "marks",
+   "title": "Marks"
+  },
+  {
+   "id": "playback",
+   "title": "Playback"
+  },
+  {
+   "id": "markers",
+   "title": "Markers"
+  },
+  {
+   "id": "clip",
+   "title": "Clip"
+  },
+  {
+   "id": "speed",
+   "title": "Speed"
+  },
+  {
+   "id": "effects",
+   "title": "Effects"
+  },
+  {
+   "id": "transitions",
+   "title": "Transitions"
+  },
+  {
+   "id": "text",
+   "title": "Titles and captions"
+  },
+  {
+   "id": "color",
+   "title": "Colour"
+  },
+  {
+   "id": "audio",
+   "title": "Audio"
+  },
+  {
+   "id": "tracks",
+   "title": "Tracks"
+  },
+  {
+   "id": "sequence",
+   "title": "Sequence"
+  },
+  {
+   "id": "transcript",
+   "title": "Transcript"
+  },
+  {
+   "id": "view",
+   "title": "View"
+  }
+ ],
+ "conventions": [
+  "Run an action by its id, with at most one argument written as {\"type\": <parameter type>, \"value\": <value>}.",
+  "Times are whole flicks: 705600000 flicks are one second. Ids are UUID strings.",
+  "Actions act on the selected clip and the playhead unless their parameter says otherwise.",
+  "Effect 'edit' and 'background' actions are one undo step each; 'edit.undo' takes the last one back."
+ ],
+ "format": 1
+}

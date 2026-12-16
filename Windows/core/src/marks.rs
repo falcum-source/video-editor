@@ -231,23 +231,27 @@ impl Project {
                 .or_else(|| Some(crate::title::default_title(&item.name)));
             clip.graphic = self.placed_graphic(media_id);
         }
-        let mut items: Vec<(Clip, usize)> = vec![];
-        if let Some(v) = v {
-            let mut picture = clip.clone();
-            if item.kind == MediaKind::Video && item.has_audio && a.is_none() { picture.muted = true; }
-            items.push((picture, v));
-        }
-        if let Some(a) = a {
-            let mut sound = clip.clone();
-            sound.id = Id::new();
-            sound.transform = ClipTransform::default();
-            items.push((sound, a));
-        }
-        if items.len() > 1 {
-            let link = Id::new();
-            for item in items.iter_mut() { item.0.link_id = Some(link); }
-        }
         let place = if mode == SourceEditMode::Insert { PlaceMode::Ripple } else { PlaceMode::Overwrite };
-        self.transact(|p| p.place_together(items, place))
+        self.transact(|p| {
+            let mut items: Vec<(Clip, usize)> = vec![];
+            if let Some(v) = v {
+                let mut picture = clip.clone();
+                if item.kind == MediaKind::Video && item.has_audio && a.is_none() { picture.muted = true; }
+                items.push((picture, v));
+            }
+            if let Some(a) = a {
+                let mut sound = clip.clone();
+                sound.id = Id::new();
+                sound.transform = ClipTransform::default();
+                // A file with several sound tracks: one clip per stream from `a` down, or one of them all.
+                let layout = p.settings.audio_stream_layout;
+                items.extend(p.stream_sound_clips(sound, &item, layout, Some(a), None));
+            }
+            if items.len() > 1 {
+                let link = Id::new();
+                for item in items.iter_mut() { item.0.link_id = Some(link); }
+            }
+            p.place_together(items, place)
+        })
     }
 }
