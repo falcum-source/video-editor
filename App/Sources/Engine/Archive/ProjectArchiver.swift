@@ -301,6 +301,7 @@ enum ProjectArchiver {
         let validHighlights = Set(unchanged.map(HighlightLibrary.fileName))
         let validScenes = Set(unchanged.map(SceneLibrary.fileName))
         var out: [SideFile] = []
+        var transcriptIDs = Set<UUID>()
         let root = folder.standardizedFileURL.resolvingSymlinksInPath().path
         let keys: [URLResourceKey] = [.isRegularFileKey, .isDirectoryKey]
         guard let walker = files.enumerator(at: folder, includingPropertiesForKeys: keys) else { return [] }
@@ -320,33 +321,29 @@ enum ProjectArchiver {
             let folderName = relative.split(separator: "/").first.map(String.init) ?? ""
             // Transcripts and analyses are in their file's time: moved for trimmed files, left out for media that
             // isn't in the archive's project.
-            if folderName == "Transcripts", url.pathExtension == "json" {
+            if folderName == "Transcripts" {
+                // Share only a retained recording's active sidecar. Backups,
+                // rejected edits and nested copies may contain private words.
+                guard relative == "Transcripts/" + url.lastPathComponent,
+                      let id = StoredTranscript.fileID(url.lastPathComponent), kept.contains(id) else { continue }
                 let data = try Data(contentsOf: url)
-                // Keep the recognition route and explicit microphone choice with the
-                // words. Re-encoding just Transcript would silently switch to Automatic.
-                if let record = try? JSONDecoder().decode(StoredTranscript.self, from: data) {
-                    let id = record.value.mediaID
-                    guard kept.contains(id), !record.value.words.isEmpty else { continue }
-                    // A relink can complete while the archive is being prepared.
-                    // Never attach another recording's words to this snapshot.
-                    if let source = record.source, source != project.mediaItem(id)?.fileName {
-                        throw CocoaError(.fileReadCorruptFile)
-                    }
-                    if let trim = trims[id] {
-                        let transcript = record.value.trimmed(to: trim.range)
-                        // An empty record prevents another transcription after import.
-                        guard !transcript.words.isEmpty else { continue }
-                        let cut = try StoredTranscript(transcript, streams: record.streams, confirmed: record.confirmed,
-                                                       source: trim.fileName)
-                        out.append(SideFile(path: relative, data: try cut.encoded()))
-                        continue
-                    }
-                } else if let id = UUID(uuidString: url.deletingPathExtension().lastPathComponent) {
-                    guard kept.contains(id) else { continue }
-                    // Never include a full, unreadable transcript alongside cut media.
-                    if trims[id] != nil { throw CocoaError(.fileReadCorruptFile) }
+                guard let record = try? JSONDecoder().decode(StoredTranscript.self, from: data),
+                      record.value.mediaID == id,
+                      record.source == nil || record.source == project.mediaItem(id)?.fileName else {
+                    throw CocoaError(.fileReadCorruptFile)
                 }
-                out.append(SideFile(path: relative, data: data))
+                guard !record.value.words.isEmpty else { continue }
+                let path = "Transcripts/" + id.uuidString + ".json"
+                guard transcriptIDs.insert(id).inserted else { throw CocoaError(.fileReadCorruptFile) }
+                if let trim = trims[id] {
+                    let transcript = record.value.trimmed(to: trim.range)
+                    guard !transcript.words.isEmpty else { continue }
+                    let cut = try StoredTranscript(transcript, streams: record.streams, confirmed: record.confirmed,
+                                                   source: trim.fileName)
+                    out.append(SideFile(path: path, data: try cut.encoded()))
+                } else {
+                    out.append(SideFile(path: path, data: data))
+                }
                 continue
             } else if folderName == StabilizationLibrary.folderName, url.pathExtension == "json",
                       url.lastPathComponent.hasPrefix("highlights-") {
@@ -410,9 +407,14 @@ enum ProjectArchiver {
             _ = try ArchiveManifest.decode(reader.data(manifestEntry))
             let project = try ProjectFile.decode(reader.data(projectEntry))
 
+            let mediaIDs = Set(project.media.map(\.id))
             let wanted = reader.entries.filter { entry in
                 guard !entry.isDirectory, let parts = try? ZipPath.components(entry.path) else { return false }
                 if parts.count == 2, parts[0] == ProjectArchive.mediaFolder { return !parts[1].hasPrefix(".") }
+                if parts.first == "Transcripts" {
+                    guard parts.count == 2, let id = StoredTranscript.fileID(parts[1]) else { return false }
+                    return mediaIDs.contains(id)
+                }
                 return ProjectArchive.includes(entry.path)
             }
             var total: UInt64 = 0
@@ -443,10 +445,20 @@ enum ProjectArchiver {
                 // Use raw separators too. A combining mark can hide a slash
                 // from a split on Swift Characters, but not from the filesystem.
                 guard parts.allSatisfy({ !$0.unicodeScalars.contains("/") }) else { throw ArchiveFailure.damaged }
-                let target = parts.reduce(making) { $0.appendingPathComponent($1) }
+                // Normalise UUID case for older archives before checking aliases.
+                let transcriptID = parts.first == "Transcripts" ? StoredTranscript.fileID(parts[1]) : nil
+                let names = transcriptID.map { ["Transcripts", $0.uuidString + ".json"] } ?? parts
+                let target = names.reduce(making) { $0.appendingPathComponent($1) }
                 // Check the real volume, including case and Unicode aliases.
                 guard !files.fileExists(atPath: target.path) else { throw ArchiveFailure.damaged }
                 try reader.extract(entry, to: target) { update(Double(done + $0) / Double(max(1, total))) }
+                if let id = transcriptID {
+                    let record = try JSONDecoder().decode(StoredTranscript.self, from: Data(contentsOf: target))
+                    guard record.value.mediaID == id,
+                          record.source == nil || record.source == project.mediaItem(id)?.fileName else {
+                        throw ArchiveFailure.damaged
+                    }
+                }
                 done += entry.uncompressedSize
                 if parts.count == 2, parts[0] == ProjectArchive.mediaFolder { present.insert(parts[1]) }
             }
