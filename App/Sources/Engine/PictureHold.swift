@@ -7,6 +7,15 @@ struct PictureHold: Sendable {
     var minimum: Time?
     var nominal: Time?
 
+    /// The shortest verified interval between different pictures, used
+    /// only for playback telemetry. No inference from an average VFR rate,
+    /// fractional repeats (e.g. 24 into 60) or a missing timing property.
+    func uniqueFrame(for frame: Time) -> Time? {
+        guard frame > .zero, let minimum, minimum == nominal, minimum > frame,
+              minimum.flicks % frame.flicks == 0 else { return nil }
+        return minimum
+    }
+
     /// Never increase the previous maximum read, including on unknown files.
     var limit: Time {
         var duration = FrameRate.fps60.frame

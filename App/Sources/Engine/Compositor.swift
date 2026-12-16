@@ -106,7 +106,12 @@ final class FrameInstruction: NSObject, AVVideoCompositionInstructionProtocol, @
     /// Drawn for export (or a thumbnail), not the preview: slow effects use their best quality.
     let finalQuality: Bool
 
-    init(timeRange: CMTimeRange, layers: [FrameLayer], frame: Time, filler: CMPersistentTrackID, finalQuality: Bool = false) {
+    /// A plain, continuous recording may repeat one decoded picture over
+    /// several project ticks. Never used for time mapping or drawing.
+    let sourceFrame: Time?
+
+    init(timeRange: CMTimeRange, layers: [FrameLayer], frame: Time, filler: CMPersistentTrackID,
+         finalQuality: Bool = false, sourceFrame: Time? = nil) {
         self.timeRange = timeRange
         self.layers = layers
         let tweens = layers.contains(where: \.containsTweening)
@@ -117,6 +122,7 @@ final class FrameInstruction: NSObject, AVVideoCompositionInstructionProtocol, @
         } else {
             plain = nil
         }
+        self.sourceFrame = plain != nil && !finalQuality ? sourceFrame : nil
         self.frame = frame
         self.finalQuality = finalQuality
         // Nested layers' tracks too.
@@ -282,7 +288,7 @@ class Compositor: NSObject, AVVideoCompositing, @unchecked Sendable {
             let time = Time(request.compositionTime)
             let pipeline = self.pipeline
             let context = Compositor.context(for: instruction, pipeline: pipeline)
-            self.stats.asked(time, frame: instruction.frame, began: began)
+            self.stats.asked(time, frame: instruction.frame, sourceFrame: instruction.sourceFrame, began: began)
             if Compositor.passesFramesThrough, pipeline == .sdr, let source = Compositor.passthroughFrame(instruction, request: request, at: time) {
                 // Through the finisher, so frames are handed back in the order they were asked for.
                 self.requests.finisher.async {

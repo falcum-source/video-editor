@@ -280,7 +280,7 @@ final class PlayerEngine: ObservableObject {
         guard current.instructions.count == 1, next.instructions.count == 1,
               let old = current.instructions.first as? FrameInstruction,
               let new = next.instructions.first as? FrameInstruction,
-              !old.finalQuality, !new.finalQuality, old.frame == new.frame,
+              !old.finalQuality, !new.finalQuality, old.frame == new.frame, old.sourceFrame == new.sourceFrame,
               old.timeRange.start == new.timeRange.start, old.timeRange.duration == new.timeRange.duration,
               let plain = old.plain, plain == new.plain,
               let a = current.customVideoCompositorClass, let b = next.customVideoCompositorClass,
@@ -634,7 +634,9 @@ final class PlayerEngine: ObservableObject {
     private func refreshStats() {
         guard var new = meter.sample(at: ProcessInfo.processInfo.systemUptime, from: compositorStats) else { return }
         let frameSeconds = Double(frame.flicks) / Double(Time.perSecond)
-        if frameSeconds > 0 { new.targetFramesPerSecond = abs(shuttleRate) / frameSeconds }
+        if new.targetFramesPerSecond == 0, frameSeconds > 0 {
+            new.targetFramesPerSecond = abs(shuttleRate) / frameSeconds
+        }
         if new != stats { stats = new }
     }
 
