@@ -83,27 +83,8 @@ extension ClipKeyframes {
 /// The flows measured lately are kept too, so a paused frame drawn again (a slider being dragged) isn't measured
 /// again. Only used on the compositor's queue: no locking.
 final class MotionTracker {
-    private struct Shot: Hashable {
-        let clipID: UUID
-        /// The media time shown, in flicks.
-        let sourceTime: Int64
-        /// The stabilisation it was steadied with (its hash), since that changes the picture.
-        let variant: Int
-        let width: Int
-        let height: Int
-    }
-
-    private struct FlowKey: Hashable {
-        let from: Shot
-        let to: Shot
-        let quality: Int
-    }
-
-    /// Small copies, oldest first.
-    private var shots: [(Shot, CVPixelBuffer)] = []
-    private var flows: [(FlowKey, CIImage)] = []
-    private static let keptShots = 8
-    private static let keptFlows = 4
+    private typealias Cache = MotionFieldCache<CVPixelBuffer, CIImage>
+    private let cache = Cache()
     private var pools: [String: CVPixelBufferPool] = [:]
     private let colorSpace = CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
     /// Failures logged so far (only some are, so a failing device doesn't log every frame).
@@ -127,42 +108,34 @@ final class MotionTracker {
         let earlier = clip.reversed ? sourceTime + mediaFrame : sourceTime - mediaFrame
         // The clip's first media frame: nothing before it, so nothing to blur (that track holds the same frame).
         guard earlier >= .zero, earlier < lane.mediaLength else { return nil }
-        guard let nowBuffer = request.sourceFrame(byTrackID: track),
-              let beforeBuffer = request.sourceFrame(byTrackID: lane.track) else {
-            fail("no frame from the clip's track or its previous-frame track at \(time.seconds) s")
-            return nil
-        }
-        let now = AnalysisRenderer.stabilize(CIImage(cvPixelBuffer: nowBuffer).oriented(orientation), clip.stabilization,
-                                             sourceTime: sourceTime)
-        let before = AnalysisRenderer.stabilize(CIImage(cvPixelBuffer: beforeBuffer).oriented(orientation),
-                                                clip.stabilization, sourceTime: earlier)
-
         let share: CGFloat = quality >= 3 ? 0.5 : 0.25
         let width = max(16, Int((extent.width * share / 2).rounded()) * 2)
         let height = max(16, Int((extent.height * share / 2).rounded()) * 2)
-        let variant = clip.stabilization?.hashValue ?? 0
-        let from = Shot(clipID: clip.id, sourceTime: earlier.flicks, variant: variant, width: width, height: height)
-        let to = Shot(clipID: clip.id, sourceTime: sourceTime.flicks, variant: variant, width: width, height: height)
-        let key = FlowKey(from: from, to: to, quality: quality)
+        func shot(_ time: Time) -> Cache.Shot {
+            Cache.Shot(clipID: clip.id, loadID: lane.loadID, orientation: orientation.rawValue, sourceTime: time,
+                       stabilization: clip.stabilization, width: width, height: height)
+        }
 
-        let raw: CIImage
-        if let kept = flows.first(where: { $0.0 == key })?.1 {
-            raw = kept
-        } else {
-            guard let smallBefore = small(before, as: from, context: context),
-                  let smallNow = small(now, as: to, context: context) else {
-                fail("couldn't make the small copies of the frames")
+        let field = cache.field(before: shot(earlier), now: shot(sourceTime), quality: quality) { shot, previous in
+            guard let buffer = request.sourceFrame(byTrackID: previous ? lane.track : track) else {
+                fail("no frame from the clip's track or its previous-frame track at \(time.seconds) s")
                 return nil
             }
-            guard let measured = measure(now: smallNow, before: smallBefore, quality: quality) else {
+            let picture = AnalysisRenderer.stabilize(CIImage(cvPixelBuffer: buffer).oriented(orientation),
+                                                     clip.stabilization, sourceTime: shot.sourceTime)
+            guard let small = shrink(picture, width: width, height: height, context: context) else {
+                fail("couldn't make a small copy of the frame")
+                return nil
+            }
+            return small
+        } measure: { now, before in
+            guard let result = measure(now: now, before: before, quality: quality) else {
                 fail("couldn't measure motion between the frames")
                 return nil
             }
-            raw = measured
-            flows.append((key, measured))
-            if flows.count > Self.keptFlows { flows.removeFirst() }
+            return result
         }
-
+        guard let raw = field else { return nil }
         let flowWidth = raw.extent.width, flowHeight = raw.extent.height
         guard flowWidth > 0, flowHeight > 0 else { return nil }
         let image = raw
@@ -199,15 +172,6 @@ final class MotionTracker {
         if failures <= 5 || failures % 500 == 0 {
             motionBlurLog.error("Motion blur: \(what, privacy: .public) (\(self.failures) so far)")
         }
-    }
-
-    /// A small copy of a frame, kept for a moment (playing, this frame is the next one's previous frame).
-    private func small(_ picture: CIImage, as shot: Shot, context: CIContext) -> CVPixelBuffer? {
-        if let kept = shots.first(where: { $0.0 == shot })?.1 { return kept }
-        guard let buffer = shrink(picture, width: shot.width, height: shot.height, context: context) else { return nil }
-        shots.append((shot, buffer))
-        if shots.count > Self.keptShots { shots.removeFirst() }
-        return buffer
     }
 
     /// The picture drawn small into a buffer of our own (the decoder's frames go back to it at once).

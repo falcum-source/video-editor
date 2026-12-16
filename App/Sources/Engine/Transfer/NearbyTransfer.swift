@@ -17,7 +17,8 @@ final class NearbyTransfer: ObservableObject {
     }
     @Published private(set) var question: Prompt?
     @Published var progress: NearbyProgress?
-    @Published var received: [URL] = []
+    @Published private(set) var receipt: NearbyLink.Receipt?
+    var received: [URL] { receipt?.files ?? [] }
     @Published var busy = false
     private var browser: NWBrowser?
     private var listener: NWListener?
@@ -132,7 +133,7 @@ final class NearbyTransfer: ObservableObject {
     func browse(_ urls: [URL]) {
         guard !busy, applicationState() != .background else { return }
         guard !urls.isEmpty, urls.count <= TransferBatch.limit else { stop("Choose 1 to 64 files."); return }
-        received = []
+        receipt = nil
         files = urls
         count = urls.count
         let title = count == 1 ? urls[0].lastPathComponent : "\(count) files"
@@ -162,7 +163,7 @@ final class NearbyTransfer: ObservableObject {
 
     func receive() {
         guard !busy, applicationState() != .background else { return }
-        received = []
+        receipt = nil
         do {
             let server = try NWListener(using: .tcp)
             listener = server
@@ -279,7 +280,7 @@ final class NearbyTransfer: ObservableObject {
     }
 
     func finishReceiving(_ result: NearbyLink.Receipt) {
-        received = result.files
+        receipt = result
         let folder = result.files.first?.deletingLastPathComponent().lastPathComponent
         let location = folder.map { " in Destinova Studio/\($0)" } ?? " under Destinova Studio"
         let warning = result.confirmed ? "" : " The sender may not have received confirmation."

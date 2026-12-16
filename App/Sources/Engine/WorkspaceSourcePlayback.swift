@@ -7,7 +7,8 @@ extension EditorModel {
     /// UI holds a weak identity, never a player item or an extra decoder.
     func sourceRecording(_ media: UUID) -> AnyObject? {
         guard let item = rootProject.mediaItem(media), let loaded = library.entry(media),
-              loaded.canPlay(item), loaded.asset.url.standardizedFileURL == library.url(item).standardizedFileURL
+              loaded.canPlay(item), loaded.matchesCensorTracks(of: item),
+              loaded.asset.url.standardizedFileURL == library.url(item).standardizedFileURL
         else { return nil }
         return loaded.asset
     }
