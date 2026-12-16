@@ -202,6 +202,15 @@ impl EditorScreen {
         if scene.name == "templates" { self.workspaces.focus(Panel::Templates); }
         if scene.name == "transcript" { self.workspaces.focus(Panel::Transcript); }
         if scene.name == "remix" { self.remix.set_up_demo(&mut self.editor); }
+        if scene.name == "track-keys" {
+            // The music track's fader written down under the voice and back up, shown as track keyframes.
+            if let Some(track) = self.editor.project().tracks.iter().find(|t| t.kind == TrackKind::Audio && !t.clips.is_empty()).map(|t| t.id) {
+                let s = Time::seconds;
+                let strip = editor_core::mix::MixStrip::Track(track);
+                self.editor.edit("Demo", |p| p.set_mix_automation(&[(s(9.0), 1.0), (s(10.0), 0.3), (s(13.0), 0.3), (s(14.0), 1.0)], editor_core::mix::MixAutomation::Volume, strip));
+                self.timeline.track_keys = Some(editor_core::mix::MixAutomation::Volume);
+            }
+        }
         if let Some(marker) = scene.marker { self.timeline.open_marker(&self.editor, marker); }
         self.analysis.set_up_demo(&mut self.editor, &scene.name);
         self.focus_analysis_tab();
