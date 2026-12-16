@@ -252,6 +252,8 @@ public final class EditorSession {
         /// speaks, and translations (in the order of `clipIDs`) with their language (`name`).
         var captionWords: [TranscribedWord]?
         var captionStyle: CaptionStyle?
+        /// A ready-made caption look by its id, when `captionStyle` isn't given.
+        var captionPreset: String?
         var keepLooks: Bool?
         var speaker: Int?
         var translations: [String]?
@@ -814,7 +816,8 @@ public final class EditorSession {
                 _ = try p.pasteKeyframes(board, into: target, of: id, at: time)
             }
         case "addCaptions":
-            let words = try need(r.captionWords), style = r.captionStyle ?? CaptionStyle()
+            let words = try need(r.captionWords)
+            let style = r.captionStyle ?? r.captionPreset.flatMap { CaptionStyle.preset(id: $0)?.style } ?? CaptionStyle()
             let lines = Project.timedCaptionLines(words, style: style, frameRate: project.settings.frameRate)
             try perform("Add captions") { _ = try $0.addCaptions(timed: lines, style: style, name: r.name ?? "Captions") }
         case "restyleCaptions":

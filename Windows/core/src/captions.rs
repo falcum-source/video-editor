@@ -312,7 +312,34 @@ pub fn presets() -> Vec<CaptionPreset> {
             "background": rgba(1.0, 1.0, 1.0, 1.0), "backgroundStyle": "pill", "animation": animation("pop", "fade", 0.2, 0.15)})),
         preset("minimalLower", "Minimal lower", 0.42, 42, 1, json!({"text": "", "fontName": "AvenirNext-DemiBold", "size": 0.04,
             "shadow": soft_shadow, "shadowRadius": 0.25, "shadowOffsetY": 0.04, "animation": animation("fade", "fade", 0.2, 0.2)})),
+        game_dialogue(),
     ]
+}
+
+/// The speakers' outline colours in the game-dialogue look, in order: red, cyan, then yellow, green, purple,
+/// orange.
+pub fn speaker_outlines() -> [Value; 6] {
+    [rgba(0.878, 0.063, 0.118, 1.0), rgba(0.098, 0.784, 0.902, 1.0), rgba(1.0, 0.82, 0.1, 1.0), rgba(0.2, 0.8, 0.25, 1.0),
+     rgba(0.6, 0.3, 0.95, 1.0), rgba(1.0, 0.5, 0.1, 1.0)]
+}
+
+/// The owner's reference style (docs/captions-reference-style.md): heavy white capitals, an outline in the
+/// speaker's colour with a darker solid offset shadow, a glow for cyan, a soft dark shadow, snapping in word by
+/// word, one to three words on one line, following the speaker.
+pub fn game_dialogue() -> CaptionPreset {
+    let outlines = speaker_outlines();
+    let title = title_content(json!({"text": "", "fontName": "AvenirNext-Heavy", "size": 0.055, "backgroundStyle": "none",
+        "outline": outlines[0], "outlineWidth": 0.07, "shadow": rgba(0.0, 0.0, 0.0, 0.55), "shadowRadius": 0.3,
+        "shadowOffsetX": 0.02, "shadowOffsetY": 0.08, "uppercase": true, "animation": animation("wordSnap", "fade", 0.04, 0.25),
+        "extrude": CaptionSpeakerStyle::extrusion(&outlines[0])}));
+    let speaker_styles = outlines.iter().enumerate().map(|(n, c)| CaptionSpeakerStyle {
+        speaker: n as i64, outline: Some(c.clone()), glow: (n == 1).then(|| c.clone()), ..Default::default()
+    }).collect();
+    CaptionPreset { id: "gameDialogue", name: "Game dialogue", style: CaptionStyle {
+        max_characters_per_line: 24, max_lines: 1, min_duration: Time::seconds(0.5), gap_to_split: Time::seconds(0.5), title,
+        vertical_position: 0.3, mode: CaptionMode::ShortPhrases, max_words_per_caption: 3, close_gaps_under: Time::seconds(0.5),
+        speaker_styles, follow_speaker: true, ..CaptionStyle::default()
+    } }
 }
 
 pub fn preset(id: &str) -> Option<CaptionPreset> { presets().into_iter().find(|p| p.id == id) }
@@ -1475,7 +1502,9 @@ mod tests {
         assert_eq!(title["fontName"], "AvenirNext-Heavy");
         assert_eq!(title["text"], clip.title.as_ref().unwrap()["text"]);
         assert_eq!(title["words"], clip.title.as_ref().unwrap()["words"]);
-        assert_eq!(presets().len(), 12);
+        assert_eq!(presets().len(), 13);
+        assert_eq!(presets()[12].id, "gameDialogue");
+        assert!(preset("gameDialogue").unwrap().style.follow_speaker);
         assert_eq!(presets()[0].id, "clean");
         assert_eq!(preset("minimalLower").unwrap().style.max_lines, 1);
         // The layout times each word on the timeline, and finds the one being said.

@@ -290,6 +290,69 @@ impl<'a> Drawer<'a> {
     }
 
     /// Opens a clip's file or title the first time it is drawn.
+    /// A title's words drawn the frame's size (with their outline, extrusion, glow and shadow), kept while used.
+    fn title_raster(&mut self, look: &TitleLook, decor: Option<&crate::render::caption_look::Decor>, media: &mut dyn Media) -> Option<Arc<Image>> {
+        let (w, h) = (self.size.0 as u32, self.size.1 as u32);
+        let key = {
+            use std::hash::{Hash, Hasher};
+            let mut hasher = std::collections::hash_map::DefaultHasher::new();
+            (format!("{look:?}{decor:?}"), w, h).hash(&mut hasher);
+            hasher.finish()
+        };
+        if let Some(img) = self.titles.get(&key) { return Some(img.clone()); }
+        let p = media.title(look, w, h).ok()?;
+        let mut img = Image::from_bgra_premultiplied(p.width as usize, p.height as usize, &p.bgra);
+        if let Some(d) = decor { img = crate::render::caption_look::decorate(&img, d, look.font_size(h)); }
+        let img = Arc::new(img);
+        self.titles.insert(key, img.clone());
+        Some(img)
+    }
+
+    /// A snapping title at `t`. A whole snap moves the whole picture; a
+    /// word snap (one line) shows the words said so far where the whole line puts them, the newest snapping in, as
+    /// TitleAnimation.swift lays out `.wordSnap`.
+    fn snap_words(&mut self, look: &TitleLook, decor: Option<&crate::render::caption_look::Decor>, s: crate::render::caption_look::Snap,
+                  clip: &Clip, t: Time, media: &mut dyn Media) -> Option<Arc<Image>> {
+        use crate::render::caption_look as cl;
+        let title = clip.title.as_ref()?;
+        let at = clip.source_time(t);
+        let elapsed = at - clip.source_time(clip.start);
+        let font = look.font_size(self.size.1 as u32);
+        let words = s.words(title);
+        if words.len() <= 1 || look.text.contains('\n') {
+            let rest = self.title_raster(look, decor, media)?;
+            let since = words.first().map_or(elapsed, |w| at - w.1);
+            if words.first().is_some_and(|w| at < w.1) { return None; }
+            return Some(match s.progress(since) { Some(p) => Arc::new(cl::snapped(&rest, p, font)), None => rest });
+        }
+        let k = cl::said(&words, at);
+        if k == 0 { return None; }
+        let settling = s.progress(at - words[k - 1].1);
+        if k == words.len() && settling.is_none() { return self.title_raster(look, decor, media); }
+        // The first `n` words, leading-aligned, moved to where the whole line has them.
+        let full = self.title_raster(look, None, media)?;
+        let left = cl::ink_columns(&full)?.0 as isize;
+        let mut prefix = |this: &mut Self, n: usize| -> Option<Image> {
+            if n == 0 { return Some(Image::new(full.width, full.height)); }
+            let mut part = look.clone();
+            part.text = words[..n].iter().map(|w| w.0.as_str()).collect::<Vec<_>>().join(" ");
+            part.align = crate::export::title::Align::Leading;
+            let img = this.title_raster(&part, None, media)?;
+            let dx = cl::ink_columns(&img).map_or(0, |c| left - c.0 as isize);
+            Some(cl::shifted_across(&img, dx))
+        };
+        let now = prefix(self, k)?;
+        let letters = match settling {
+            None => now,
+            Some(p) => {
+                let before = prefix(self, k - 1)?;
+                let from = cl::ink_columns(&before).map_or(0, |c| c.1 + 1);
+                cl::over(&before, &cl::snapped(&cl::from_column(&now, from), p, font))
+            }
+        };
+        Some(Arc::new(match decor { Some(d) => cl::decorate(&letters, d, font), None => letters }))
+    }
+
     fn open_visual(&mut self, clip: &Clip, item: &MediaItem, t: Time, media: &mut dyn Media) {
         self.used.insert(clip.id);
         let (w, h) = (self.size.0 as u32, self.size.1 as u32);
@@ -330,34 +393,10 @@ impl<'a> Drawer<'a> {
                 MediaKind::Title => {
                     let mut look = TitleLook::read(clip.title.as_ref());
                     if let Some(g) = &clip.graphic { look.text = g.words(&look.text, t - clip.start, clip.duration); }
-                    // A snapping caption shows the words said so far, and snaps from when the latest appeared.
-                    let mut snapping = None;
-                    if let (Some(s), Some(title)) = (snap, clip.title.as_ref()) {
-                        let (text, since) = s.shown(title, &look.text, clip.source_time(t), clip.source_time(clip.start));
-                        look.text = text;
-                        snapping = Some((clip.source_time(t) - since, s.length));
-                    }
                     let decor = clip.title.as_ref().and_then(crate::render::caption_look::Decor::read);
-                    let key = {
-                        use std::hash::{Hash, Hasher};
-                        let mut hasher = std::collections::hash_map::DefaultHasher::new();
-                        (format!("{look:?}{decor:?}"), w, h).hash(&mut hasher);
-                        hasher.finish()
-                    };
-                    let words = match self.titles.get(&key) {
-                        Some(img) => Some(img.clone()),
-                        None => media.title(&look, w, h).ok().map(|p| {
-                            let mut img = Image::from_bgra_premultiplied(p.width as usize, p.height as usize, &p.bgra);
-                            if let Some(d) = &decor { img = crate::render::caption_look::decorate(&img, d, look.font_size(h)); }
-                            let img = Arc::new(img);
-                            self.titles.insert(key, img.clone());
-                            img
-                        }),
-                    };
-                    let words = match (words, snapping) {
-                        (Some(img), Some((elapsed, length))) if elapsed < length =>
-                            Some(Arc::new(crate::render::caption_look::snapped(&img, elapsed, length))),
-                        (words, _) => words,
+                    let words = match snap {
+                        Some(s) => self.snap_words(&look, decor.as_ref(), s, clip, t, media),
+                        None => self.title_raster(&look, decor.as_ref(), media),
                     };
                     Ok(match (words, clip.graphic.as_ref().filter(|g| !g.shapes.is_empty())) {
                         // The shapes under the words, as the iPad draws a graphic.

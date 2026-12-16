@@ -965,6 +965,12 @@ fn random_caption_request(rng: &mut Rng) -> (Value, Vec<(&'static str, Target)>)
         0..=3 => {
             let mut r = json!({"op": "addCaptions", "captionWords": random_words(rng), "captionStyle": random_caption_style(rng)});
             if rng.chance(20) { r["name"] = json!("Captions (nl)"); }
+            // A ready-made look by its id, each side's own: the presets must agree (the game-dialogue look often).
+            if rng.chance(30) {
+                let ids: Vec<&str> = editor_core::captions::presets().iter().map(|p| p.id).collect();
+                r.as_object_mut().unwrap().remove("captionStyle");
+                r["captionPreset"] = json!(if rng.chance(50) { "gameDialogue" } else { ids[rng.below(ids.len())] });
+            }
             (r, vec![])
         }
         4 => (json!({"op": "restyleCaptions", "captionStyle": random_caption_style(rng)}), vec![("trackID", track)]),

@@ -153,15 +153,25 @@ impl Custom {
         if let Some(f) = self.remove_fillers { base.cleanup.remove_fillers = f; }
         if let Some(p) = self.profanity { base.cleanup.profanity = p; }
         if let Some(n) = self.speaker_colours { base = base.with_speaker_colors(n); }
+        let outlined = super::game_captions::colours_outline(&base);
         for e in &self.speakers {
             let at = match base.speaker_styles.iter().position(|s| s.speaker == e.speaker) {
                 Some(i) => i,
                 None => { base.speaker_styles.push(captions::CaptionSpeakerStyle { speaker: e.speaker, ..Default::default() }); base.speaker_styles.len() - 1 }
             };
-            if let Some(c) = e.colour { base.speaker_styles[at].color = Some(json_colour(c)); }
+            if let Some(c) = e.colour {
+                // The game-dialogue look colours each speaker's outline (and glow), not the letters.
+                let s = &mut base.speaker_styles[at];
+                if s.outline.is_some() || outlined {
+                    s.outline = Some(json_colour(c));
+                    if s.glow.is_some() { s.glow = Some(json_colour(c)); }
+                } else {
+                    s.color = Some(json_colour(c));
+                }
+            }
             if let Some(v) = e.vertical { base.speaker_styles[at].vertical_position = Some(v); }
         }
-        if let Some(f) = self.follow { base.title["followSpeaker"] = serde_json::json!(f); }
+        if let Some(f) = self.follow { base.follow_speaker = f; }
         if let Some(s) = self.size { base.title["size"] = serde_json::json!(s); }
         if let Some(u) = self.uppercase { base.title["uppercase"] = serde_json::json!(u); }
         if let Some(p) = self.position { base.vertical_position = p; }
@@ -210,7 +220,7 @@ impl CaptionsPanel {
 
     /// The chosen look.
     pub fn style(&self) -> CaptionStyle {
-        self.custom.apply(self.base_style())
+        self.custom.apply(super::game_captions::upgraded(&self.base_style()))
     }
 
     /// The look before changes: a saved one when one is chosen, else the ready-made one.
@@ -282,8 +292,8 @@ impl CaptionsPanel {
     pub fn poll(&mut self, editor: &mut Editor) {
         // A drag takes every change into its own undo step: wait for it to end.
         if editor.is_dragging() { return; }
-        let rest = self.style().vertical_position;
-        self.follow.poll(editor, rest);
+        let style = self.style();
+        self.follow.poll(editor, &style);
         if let Some(end) = self.job.poll() {
             let style = self.job_style.take().unwrap_or_default();
             match end {
@@ -1076,8 +1086,9 @@ fn speakers_ui(ui: &mut egui::Ui, editor: &mut Editor, state: &mut CaptionsPanel
     egui::CollapsingHeader::new("Speakers").default_open(false).show(ui, |ui| {
         for speaker in 0..speakers.min(8) as i64 {
             let now = style.speaker_styles.iter().find(|s| s.speaker == speaker);
-            let mut colour = now.and_then(|s| colour_of(s.color.as_ref()))
-                .or_else(|| if super::game_captions::colours_outline(&style) { colour_of(Some(&super::game_captions::speaker_colour(speaker))) }
+            let outlined = super::game_captions::colours_outline(&style);
+            let mut colour = now.and_then(|s| colour_of(if outlined { s.outline.as_ref() } else { s.color.as_ref() }))
+                .or_else(|| if outlined { colour_of(Some(&super::game_captions::speaker_colour(speaker))) }
                     else { colour_of(Some(&palette[speaker as usize % palette.len()])) }).unwrap_or(Color32::WHITE);
             let mut height = now.and_then(|s| s.vertical_position).unwrap_or(style.vertical_position) * 100.0;
             let edit = |custom: &mut Custom| -> usize {

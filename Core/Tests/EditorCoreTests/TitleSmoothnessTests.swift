@@ -93,7 +93,8 @@ final class TitleSmoothnessTests: XCTestCase {
     }
 
     func testEveryCaptionLookMovesWithoutJumps() {
-        for preset in CaptionStyle.presets {
+        // Word snap cuts each word in at full strength on purpose (the game-dialogue look); it has its own tests.
+        for preset in CaptionStyle.presets where preset.style.title.animation.inStyle != .wordSnap {
             for timed in [true, false] {
                 let t = caption(preset, timed: timed)
                 let frame = biggestStep(t, step: 1.0 / 60)

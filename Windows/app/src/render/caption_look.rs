@@ -228,37 +228,77 @@ impl Snap {
         Some(Snap { per_word, length: length.clamp(Time::ZERO, Time::seconds(1.0)) })
     }
 
-    /// The words shown `at` (the clip's source time) and when the latest of them appeared (source time). The whole
-    /// text from the start when it isn't built up by words, or its words have no timing.
-    pub fn shown(&self, title: &Value, text: &str, at: Time, clip_start: Time) -> (String, Time) {
-        let words: Vec<(String, Time)> = title.get("words").and_then(Value::as_array).map(|ws| ws.iter().filter_map(|w| {
-            Some((w.get("text")?.as_str()?.to_string(), serde_json::from_value::<Time>(w.get("start")?.clone()).ok()?))
-        }).collect()).unwrap_or_default();
-        if !self.per_word || words.is_empty() { return (text.to_string(), clip_start); }
-        // The first word shows from the start of the clip, however late it is said.
-        let said: Vec<&(String, Time)> = words.iter().enumerate().filter(|(i, w)| *i == 0 || w.1 <= at).map(|(_, w)| w).collect();
-        let since = if said.len() <= 1 { clip_start } else { said.last().map_or(clip_start, |w| w.1) };
+    /// The title's timed words (as shown: in capitals when it asks for them) and when each is said (its source
+    /// time). Empty when it isn't built up by words or its words have no timing.
+    pub fn words(&self, title: &Value) -> Vec<(String, Time)> {
+        if !self.per_word { return vec![]; }
         let upper = title.get("uppercase").and_then(Value::as_bool) == Some(true);
-        let line = said.iter().map(|w| w.0.as_str()).collect::<Vec<_>>().join(" ");
-        (if upper { line.to_uppercase() } else { line }, since)
+        title.get("words").and_then(Value::as_array).map(|ws| ws.iter().filter_map(|w| {
+            let text = w.get("text")?.as_str()?;
+            Some((if upper { text.to_uppercase() } else { text.to_string() }, serde_json::from_value::<Time>(w.get("start")?.clone()).ok()?))
+        }).collect()).unwrap_or_default()
+    }
+
+    /// How far a snap that started `since` ago has settled (0…1); None once it has.
+    pub fn progress(&self, since: Time) -> Option<f64> {
+        (since >= Time::ZERO && since < self.length && self.length > Time::ZERO).then(|| since.as_seconds() / self.length.as_seconds())
     }
 }
 
-/// The picture `elapsed` after a snap started: 5 % larger and blurred towards its middle at first, at rest from
-/// `length` on.
-pub fn snapped(img: &Image, elapsed: Time, length: Time) -> Image {
-    if elapsed >= length || length <= Time::ZERO { return img.clone(); }
-    let p = (elapsed.as_seconds() / length.as_seconds()).clamp(0.0, 1.0) as f32;
-    let ease = 1.0 - (1.0 - p) * (1.0 - p);
-    let k = 1.0 + 0.05 * (1.0 - ease);
+/// How many of `words` are said `at` (as TitleAnimation.swift: a word shows from when it is said).
+pub fn said(words: &[(String, Time)], at: Time) -> usize { words.iter().take_while(|w| w.1 <= at).count() }
+
+/// The first and last column with something drawn in them.
+pub fn ink_columns(img: &Image) -> Option<(usize, usize)> {
+    let (mut a, mut b) = (usize::MAX, 0);
+    for y in 0..img.height {
+        for x in 0..img.width {
+            if img.at(x, y)[3] > 0.004 { a = a.min(x); b = b.max(x); }
+        }
+    }
+    (a <= b).then_some((a, b))
+}
+
+/// The picture moved `dx` whole pixels across (clear where it comes from outside).
+pub fn shifted_across(img: &Image, dx: isize) -> Image {
+    if dx == 0 { return img.clone(); }
+    Image::generate(img.width, img.height, |x, y| img.or_clear(x as isize - dx, y as isize))
+}
+
+/// `top` over `under` (premultiplied), the same size.
+pub fn over(under: &Image, top: &Image) -> Image {
+    let mut out = under.clone();
+    for (d, s) in out.px.iter_mut().zip(&top.px) {
+        let k = 1.0 - s[3];
+        for i in 0..4 { d[i] = s[i] + d[i] * k; }
+    }
+    out
+}
+
+/// Only the columns from `from` on.
+pub fn from_column(img: &Image, from: usize) -> Image {
+    Image::generate(img.width, img.height, |x, y| if x >= from { img.at(x, y) } else { [0.0; 4] })
+}
+
+/// A snap `p` (0…1) of the way through: 5 % larger and motion-blurred outwards from its middle at first (the blur
+/// about 4 % of the letters' size), settling with an out-cubic ease, as TitleAnimation.swift's `.snap`.
+pub fn snapped(img: &Image, p: f64, font: f32) -> Image {
+    let settle = 1.0 - (1.0 - p.clamp(0.0, 1.0)).powi(3);
+    if settle >= 1.0 { return img.clone(); }
+    let k = (1.0 + 0.05 * (1.0 - settle)) as f32;
+    let blur = (1.0 - settle) as f32 * 0.04 * font;
     let Some((mx, my)) = super::title_motion::words_centre(img) else { return img.clone() };
-    // The blur is the zoom itself: copies from 100 % to the scale now, averaged, which smears the letters outwards.
-    let taps = if ease < 0.999 { 6 } else { 1 };
+    let taps = if blur >= 0.5 { 7 } else { 1 };
     Image::generate(img.width, img.height, |x, y| {
+        // Where this pixel comes from at the scale now, then smeared back towards the middle along its ray.
+        let (dx, dy) = (x as f32 + 0.5 - mx, y as f32 + 0.5 - my);
+        let (sx, sy) = (dx / k + mx, dy / k + my);
+        let len = (dx * dx + dy * dy).sqrt().max(1e-3);
+        let (ux, uy) = (dx / len, dy / len);
         let mut sum = [0.0f32; 4];
         for i in 0..taps {
-            let s = if taps == 1 { k } else { k - (k - 1.0) * 0.8 * i as f32 / (taps - 1) as f32 };
-            let c = img.sample_clear((x as f32 + 0.5 - mx) / s + mx, (y as f32 + 0.5 - my) / s + my);
+            let d = if taps == 1 { 0.0 } else { blur * i as f32 / (taps - 1) as f32 };
+            let c = img.sample_clear(sx - ux * d, sy - uy * d);
             for j in 0..4 { sum[j] += c[j]; }
         }
         sum.map(|v| v / taps as f32)
@@ -340,15 +380,22 @@ mod tests {
                       {"text": "go", "start": Time::seconds(1.5), "duration": Time::seconds(0.2)}]});
         let s = Snap::read(&t).unwrap();
         assert!(s.per_word);
-        assert_eq!(s.shown(&t, "here we go", Time::seconds(1.0), Time::seconds(1.0)), ("HERE".into(), Time::seconds(1.0)));
-        assert_eq!(s.shown(&t, "here we go", Time::seconds(1.4), Time::seconds(1.0)), ("HERE WE".into(), Time::seconds(1.3)));
-        assert_eq!(s.shown(&t, "here we go", Time::seconds(2.0), Time::seconds(1.0)).0, "HERE WE GO");
+        let words = s.words(&t);
+        assert_eq!(words[0], ("HERE".to_string(), Time::seconds(1.0)));
+        assert_eq!(said(&words, Time::seconds(0.99)), 0);
+        assert_eq!(said(&words, Time::seconds(1.4)), 2);
+        assert_eq!(said(&words, Time::seconds(2.0)), 3);
+        assert_eq!(s.progress(Time::seconds(0.02)), Some(0.5));
+        assert_eq!(s.progress(Time::seconds(0.04)), None);
         let img = letter();
-        assert_eq!(snapped(&img, Time::seconds(0.05), s.length).px, img.px);
-        let first = snapped(&img, Time::ZERO, s.length);
+        assert_eq!(snapped(&img, 1.0, 20.0).px, img.px);
+        let first = snapped(&img, 0.0, 20.0);
         // Larger at first: covers a little past the letter's edge.
         assert!(first.at(29, 30)[3] > 0.0 && first.px != img.px);
         assert!(Snap::read(&json!({"animation": {"inStyle": "pop"}})).is_none());
+        assert_eq!(ink_columns(&img), Some((30, 49)));
+        assert_eq!(ink_columns(&shifted_across(&img, -5)), Some((25, 44)));
+        assert_eq!(ink_columns(&from_column(&img, 40)), Some((40, 49)));
     }
 }
 
@@ -373,7 +420,7 @@ mod look_check {
         for (row, speaker) in [(0usize, 0i64), (1, 1)] {
             let (r, g, b) = if speaker == 0 { (0.878, 0.063, 0.118) } else { (0.098, 0.784, 0.902) };
             let c = serde_json::json!({"red": r, "green": g, "blue": b, "alpha": 1.0});
-            let dark = serde_json::json!({"red": r * 0.45, "green": g * 0.45, "blue": b * 0.45, "alpha": 1.0});
+            let dark = serde_json::json!({"red": r * 0.55, "green": g * 0.55, "blue": b * 0.55, "alpha": 1.0});
             let mut title = serde_json::json!({"outline": c, "outlineWidth": 0.07, "extrude": dark, "extrudeOffsetX": 0.05,
                 "extrudeOffsetY": 0.05, "shadow": {"red": 0, "green": 0, "blue": 0, "alpha": 0.55}, "shadowRadius": 0.3,
                 "shadowOffsetX": 0.02, "shadowOffsetY": 0.08});
