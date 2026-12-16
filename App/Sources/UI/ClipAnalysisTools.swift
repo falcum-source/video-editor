@@ -338,7 +338,11 @@ struct HighlightPanel: View {
         let options: HighlightOptions
         let fade: Double
     }
-    @State private var confirmOriginal: PickRequest?
+    private struct OriginalDecision {
+        let request: PickRequest
+        let review: HighlightOriginalReview
+    }
+    @State private var confirmOriginal: OriginalDecision?
     @State private var context: HighlightContext?
     @State private var identity: MediaFileIdentity?
     @State private var ranking: HighlightRanking?
@@ -378,8 +382,8 @@ struct HighlightPanel: View {
         .navigationTitle("Find highlights")
         .confirmationDialog("Use the unedited recording?", isPresented: Binding(
             get: { confirmOriginal != nil }, set: { if !$0 { confirmOriginal = nil } }
-        ), titleVisibility: .visible, presenting: confirmOriginal) { request in
-            Button("Use original recording", role: .destructive) { apply(request, confirmed: true) }
+        ), titleVisibility: .visible, presenting: confirmOriginal) { decision in
+            Button("Use original recording", role: .destructive) { confirm(decision) }
             Button("Cancel", role: .cancel) {}
         } message: { _ in
             Text("This recording has censored sound or tracked masks. New subclips and sequences can reveal the original sound or picture. Add markers to keep the current edit.")
@@ -457,7 +461,22 @@ struct HighlightPanel: View {
         }
     }
 
-    private func apply(_ request: PickRequest, confirmed: Bool = false) {
+    private func accepts(_ request: PickRequest) -> Bool {
+        current && model.selection == clip.id && request.excluded == omitted && review?.id == request.result.id
+            && scored == options && request.options == options && request.fade == fade
+    }
+
+    private func confirm(_ decision: OriginalDecision) {
+        guard applying == nil else { return }
+        applying = Task { @MainActor in
+            defer { applying = nil }
+            let made = await model.confirmHighlightOriginal(decision.review) { accepts(decision.request) }
+            if made { close() }
+            else if !Task.isCancelled { error = "The recording or picks changed. Review them again." }
+        }
+    }
+
+    private func apply(_ request: PickRequest) {
         guard applying == nil, let entry = model.library.entry(clip.mediaID) else { return }
         applying = Task { @MainActor in
             defer { applying = nil }
@@ -470,16 +489,21 @@ struct HighlightPanel: View {
             }
             let file = await MediaFileIdentity.read(entry.asset.url)
             guard !Task.isCancelled else { return }
-            guard current, file == identity, request.excluded == omitted, review?.id == request.result.id,
-                  scored == options, request.options == options, request.fade == fade else {
+            guard file == identity, accepts(request) else {
                 error = "The clip or picks changed. Review them again."
                 return
             }
-            if request.destination != .markers, !confirmed, model.highlightSourceNeedsReview(clip.mediaID) {
-                confirmOriginal = request
+            let picks = request.result.items.filter { !request.excluded.contains($0.peak) }
+            if request.destination != .markers, model.highlightSourceNeedsReview(clip.mediaID) {
+                let destination: HighlightOriginalReview.Destination = request.destination == .sequence
+                    ? .sequence(crossfade: Time(seconds: request.fade)) : .subclips
+                guard let context, let review = model.reviewHighlightOriginal(picks, in: context, destination: destination) else {
+                    error = "The clip or picks changed. Review them again."
+                    return
+                }
+                confirmOriginal = OriginalDecision(request: request, review: review)
                 return
             }
-            let picks = request.result.items.filter { !request.excluded.contains($0.peak) }
             switch request.destination {
             case .markers:
                 model.addHighlightMarkers(picks, mediaID: clip.mediaID, clipID: clip.id)

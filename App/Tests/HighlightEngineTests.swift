@@ -146,6 +146,60 @@ final class HighlightEngineTests: XCTestCase {
         XCTAssertFalse(model.highlightSourceNeedsReview(first.mediaID))
     }
 
+    @MainActor
+    func testProtectedSourceRequiresAnExactOneUseDecisionIncludingRegistryAndNestedRepeats() async throws {
+        let model = try await openDemo()
+        defer { model.close() }
+        let first = try XCTUnwrap(model.project.videoTracks.first?.clips.first)
+        let picks = [Highlight(range: TimeRange(start: .zero, end: Time(seconds: 2)),
+                               peak: Time(seconds: 1), score: 1)]
+        let nested = try XCTUnwrap(model.assembleHighlights(picks, mediaID: first.mediaID))
+        model.openSequence(nested)
+        let repeatClip = try XCTUnwrap(model.project.videoTracks.first?.clips.first)
+        let location = try XCTUnwrap(model.project.locate(repeatClip.id))
+        var mask = Mask(shape: .rectangle)
+        mask.mode = .blur
+        mask.centerX.keyframes = [Keyframe(time: .zero, value: 0.5)]
+        XCTAssertTrue(model.edit("Protect nested picture") { p in
+            p.tracks[location.track].clips[location.clip].masks = [mask]
+        })
+        model.closeSequence()
+        model.selection = first.id
+        let before = model.rootProject
+        XCTAssertNil(model.makeHighlightSubclips(picks, mediaID: first.mediaID))
+        XCTAssertNil(model.assembleHighlights(picks, mediaID: first.mediaID))
+        for id in ["media.highlightSubclips", "sequence.assembleHighlights"] {
+            model.message = nil
+            let action = try XCTUnwrap(EditorAction.named(id))
+            let result = await action.performAndWait(model, argument: .id(first.mediaID))
+            XCTAssertFalse(result)
+            XCTAssertTrue(model.message?.contains("Find highlights") == true)
+            XCTAssertFalse(model.highlightProgress.isRunning)
+        }
+        model.message = nil
+        let context = try XCTUnwrap(model.highlightContext(first))
+        let stale = try XCTUnwrap(model.reviewHighlightOriginal(picks, in: context, destination: .subclips))
+        model.openSequence(nested)
+        let staleResult = await model.confirmHighlightOriginal(stale)
+        XCTAssertFalse(staleResult)
+        model.closeSequence()
+        model.selection = first.id
+        let changed = try XCTUnwrap(model.reviewHighlightOriginal(picks, in: context, destination: .subclips))
+        let changedResult = await model.confirmHighlightOriginal(changed) { false }
+        XCTAssertFalse(changedResult)
+        XCTAssertEqual(model.rootProject, before)
+        let confirmed = try XCTUnwrap(model.reviewHighlightOriginal(picks, in: context, destination: .subclips))
+        let made = await model.confirmHighlightOriginal(confirmed)
+        XCTAssertTrue(made)
+        XCTAssertEqual(model.undoName, "Make highlight subclips")
+        model.undo()
+        model.selection = first.id
+        let replayed = await model.confirmHighlightOriginal(confirmed)
+        XCTAssertFalse(replayed)
+        XCTAssertNil(model.assembleHighlights(picks, mediaID: first.mediaID))
+        XCTAssertEqual(model.rootProject, before)
+    }
+
     func testActionsAreThere() async throws {
         let model = try await openDemo()
         await MainActor.run {

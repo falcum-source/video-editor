@@ -85,6 +85,29 @@ final class HighlightProgress: ObservableObject {
     }
 }
 
+/// One decision about exactly one set of unsanitized source ranges. No
+/// persistent exemption, no effect on recording reviews for rendering.
+final class HighlightOriginalReview {
+    enum Destination { case subclips, sequence(crossfade: Time) }
+    fileprivate weak var owner: EditorModel?
+    fileprivate let project: Project
+    fileprivate let context: HighlightContext
+    fileprivate let original: MediaFileIdentity
+    fileprivate let highlights: [Highlight]
+    fileprivate let destination: Destination
+    fileprivate var used = false
+
+    fileprivate init(_ owner: EditorModel, context: HighlightContext, original: MediaFileIdentity,
+                     highlights: [Highlight], destination: Destination) {
+        self.owner = owner
+        self.project = owner.rootProject
+        self.context = context
+        self.original = original
+        self.highlights = highlights
+        self.destination = destination
+    }
+}
+
 extension EditorModel {
     // MARK: Finding
 
@@ -204,7 +227,55 @@ extension EditorModel {
     /// the same physical recording and uses inside other nested sequences.
     func highlightSourceNeedsReview(_ mediaID: UUID) -> Bool {
         guard let item = rootProject.mediaItem(mediaID) else { return true }
-        return RecordingReviews.protectedSources(rootProject).contains { $0.name == item.fileName }
+        let identity = library.entry(mediaID)?.fileIdentity
+        return RecordingReviews.protectedSources(rootProject).contains { source in
+            if source.media == mediaID || source.name == item.fileName { return true }
+            if let identity, library.entry(source.media)?.fileIdentity == identity { return true }
+            return transcripts.sameRecording(id: source.media, source: source.name, candidate: item.fileName)
+                || transcripts.sameRecording(id: mediaID, source: item.fileName, candidate: source.name)
+        }
+    }
+
+    private func allowOriginalHighlights(_ mediaID: UUID) -> Bool {
+        guard !highlightSourceNeedsReview(mediaID) else {
+            message = "This recording has censored sound or tracked masks. Select its clip and open Clip actions → Find highlights to review picks before using the original. Markers keep your edits."
+            return false
+        }
+        return !isGone
+    }
+
+    func reviewHighlightOriginal(_ highlights: [Highlight], in context: HighlightContext,
+                                 destination: HighlightOriginalReview.Destination) -> HighlightOriginalReview? {
+        guard !highlights.isEmpty, acceptsHighlights(context), selection == context.clip.id,
+              let original = library.entry(context.media.id)?.fileIdentity,
+              highlights.allSatisfy({ !$0.range.isEmpty && $0.range.start >= context.clip.sourceRange.start
+                  && $0.range.end <= context.clip.sourceRange.end }) else { return nil }
+        return HighlightOriginalReview(self, context: context, original: original,
+                                       highlights: highlights, destination: destination)
+    }
+
+    /// Called only by the explicit decision in Find highlights. Re-read the
+    /// source after the dialog, and bind the edit to the exact reviewed picks.
+    @MainActor
+    func confirmHighlightOriginal(_ review: HighlightOriginalReview,
+                                  stillCurrent: () -> Bool = { true }) async -> Bool {
+        guard !review.used, review.owner === self else { return false }
+        review.used = true
+        let context = review.context, id = context.media.id
+        guard let entry = library.entry(id), entry.fileIdentity == review.original else { return false }
+        if context.transcript != nil {
+            do { try await transcripts.checkForAudition(id) } catch { return false }
+        }
+        guard await MediaFileIdentity.read(entry.asset.url) == review.original,
+              !Task.isCancelled, library.entry(id)?.asset === entry.asset,
+              selection == context.clip.id, acceptsHighlights(context),
+              rootProject == review.project, stillCurrent() else { return false }
+        switch review.destination {
+        case .subclips:
+            return insertHighlightSubclips(review.highlights, mediaID: id) != nil
+        case .sequence(let fade):
+            return insertHighlightSequence(review.highlights, mediaID: id, name: nil, crossfade: fade, open: true) != nil
+        }
     }
 
     /// Puts a marker "Highlight 1"… where each highlight starts on the timeline being edited, in the clips that
@@ -221,6 +292,11 @@ extension EditorModel {
     /// panel. One undo step ("Make highlight subclips").
     @discardableResult
     func makeHighlightSubclips(_ highlights: [Highlight], mediaID: UUID) -> (bin: UUID?, subclips: [UUID])? {
+        guard allowOriginalHighlights(mediaID) else { return nil }
+        return insertHighlightSubclips(highlights, mediaID: mediaID)
+    }
+
+    private func insertHighlightSubclips(_ highlights: [Highlight], mediaID: UUID) -> (bin: UUID?, subclips: [UUID])? {
         var made: (bin: UUID?, subclips: [UUID])?
         let now = Date()
         let done = editProject("Make highlight subclips") { made = try $0.makeHighlightSubclips(highlights, mediaID: mediaID, addedAt: now) }
@@ -237,6 +313,12 @@ extension EditorModel {
     @discardableResult
     func assembleHighlights(_ highlights: [Highlight], mediaID: UUID, name: String? = nil,
                             crossfade: Time = Time(seconds: 0.5), open: Bool = false) -> UUID? {
+        guard allowOriginalHighlights(mediaID) else { return nil }
+        return insertHighlightSequence(highlights, mediaID: mediaID, name: name, crossfade: crossfade, open: open)
+    }
+
+    private func insertHighlightSequence(_ highlights: [Highlight], mediaID: UUID, name: String?,
+                                         crossfade: Time, open: Bool) -> UUID? {
         var made: UUID?
         let done = editProject("Assemble highlights") {
             made = try $0.assembleHighlights(highlights, mediaID: mediaID, name: name, crossfade: crossfade)
@@ -264,7 +346,8 @@ extension EditorModel {
     @MainActor
     @discardableResult
     func makeHighlightSubclips(ofMedia mediaID: UUID, options: HighlightOptions = HighlightOptions()) async -> Bool {
-        guard let found = await findHighlights(inMedia: mediaID, options: options), !found.isEmpty else { return false }
+        guard allowOriginalHighlights(mediaID),
+              let found = await findHighlights(inMedia: mediaID, options: options), !found.isEmpty else { return false }
         return makeHighlightSubclips(found, mediaID: mediaID) != nil
     }
 
@@ -273,7 +356,8 @@ extension EditorModel {
     @discardableResult
     func assembleHighlights(ofMedia mediaID: UUID, options: HighlightOptions = HighlightOptions(),
                             crossfade: Time = Time(seconds: 0.5)) async -> UUID? {
-        guard let found = await findHighlights(inMedia: mediaID, options: options), !found.isEmpty else { return nil }
+        guard allowOriginalHighlights(mediaID),
+              let found = await findHighlights(inMedia: mediaID, options: options), !found.isEmpty else { return nil }
         return assembleHighlights(found, mediaID: mediaID, crossfade: crossfade)
     }
 
