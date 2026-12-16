@@ -9,6 +9,7 @@ struct AutoDuckSheet: View {
     @State private var musicID: UUID
     @State private var settings = DuckingSettings()
     @State private var busy = false
+    @State private var task: Task<Void, Never>?
     @State private var problem: String?
 
     init(model: EditorModel, music: Track) {
@@ -22,7 +23,9 @@ struct AutoDuckSheet: View {
     private static func sourceTracks(in project: Project) -> [Track] {
         // Linked video plays through its audio partner. Older timelines may play sound directly on V1.
         (project.audioTracks + project.videoTracks).filter { track in
-            !track.muted && track.clips.contains { !$0.muted && project.playsOwnSound($0) }
+            !project.mixPaths(for: track).isEmpty && track.clips.contains {
+                $0.isEnabled && !$0.muted && project.playsOwnSound($0)
+            }
         }
     }
 
@@ -32,7 +35,7 @@ struct AutoDuckSheet: View {
         }
         if music.locked { return "Unlock \(music.name) or choose a different music track." }
         guard sources.contains(where: { $0.id == musicID }) else {
-            return "Add music to \(music.name) and make sure it’s unmuted."
+            return "Add music to \(music.name) and check mute, solo and routing."
         }
         guard let dialogueID, dialogueID != musicID, sources.contains(where: { $0.id == dialogueID }) else {
             return "Put dialogue and music on separate tracks. Both need unmuted audio."
@@ -70,11 +73,11 @@ struct AutoDuckSheet: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("Cancel") { dismiss() }.frame(minHeight: 44).disabled(busy)
+                    Button("Cancel") { task?.cancel(); dismiss() }.frame(minHeight: 44)
                 }
             }
         }
-        .interactiveDismissDisabled(busy)
+        .onDisappear { task?.cancel() }
         .tint(Color(red: 0.62, green: 0.82, blue: 1))
         .onChange(of: model.project) { _, project in sources = Self.sourceTracks(in: project) }
         .onChange(of: settings) { _, _ in problem = nil }
@@ -175,9 +178,10 @@ struct AutoDuckSheet: View {
         guard canApply, let dialogueID, let before = model.project.track(musicID) else { return }
         busy = true
         problem = nil
-        Task { @MainActor in
+        task = Task { @MainActor in
             defer { busy = false }
             let done = await model.autoDuck(dialogueTrack: dialogueID, musicTrack: before.id, settings: settings)
+            guard !Task.isCancelled else { return }
             if !done {
                 problem = model.message ?? "No speech detected. Check the dialogue track or lower the threshold."
                 model.message = nil

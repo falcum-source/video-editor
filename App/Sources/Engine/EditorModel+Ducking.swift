@@ -10,15 +10,48 @@ extension EditorModel {
     @MainActor
     @discardableResult
     func autoDuck(dialogueTrack: UUID, musicTrack: UUID, settings: DuckingSettings = DuckingSettings()) async -> Bool {
-        guard let track = project.track(dialogueTrack) else { return false }
-        // The streams the dialogue's clips play (a game recording's microphone, not its game sound).
-        let found = await streamWaveforms(for: track.clips)
-        var regions: [TimeRange] = []
-        let done = proEdit("Auto duck") {
-            regions = try $0.autoDuck(dialogueTrack: dialogueTrack, musicTrack: musicTrack, waveforms: found,
-                                      settings: settings)
+        let snapshot = project, path = timelinePath
+        do {
+            let input = try await Task.detached(priority: .userInitiated) {
+                try DuckingInput(snapshot, dialogue: dialogueTrack, music: musicTrack)
+            }.value
+            var waves: [UUID: Waveform] = [:]
+            for (route, key) in input.routes {
+                guard !Task.isCancelled, !isGone else { return false }
+                guard let item = snapshot.mediaItem(route.mediaID) else { throw EditError.noSound }
+                let wave: Waveform? = await withCheckedContinuation { done in
+                    if let ready = waveforms.waveform(for: item, streams: route.streams, completion: {
+                        done.resume(returning: $0)
+                    }) { done.resume(returning: ready) }
+                }
+                guard let wave, !wave.isEmpty else { throw EditError.noSound }
+                waves[key] = wave
+            }
+            guard !Task.isCancelled, !isGone else { return false }
+            let result = try await Task.detached(priority: .userInitiated) { [waves] in
+                try input.duck(waves, settings: settings)
+            }.value
+            guard !Task.isCancelled, !isGone else { return false }
+            guard !isDragging, timelinePath == path, project == snapshot else {
+                message = "The timeline changed. Run Auto duck again."
+                return false
+            }
+            guard let result else {
+                message = "No speech was found on that track, so the music wasn't lowered."
+                return false
+            }
+            return proEdit("Auto duck") { p in
+                guard let index = p.tracks.firstIndex(where: { $0.id == musicTrack }) else {
+                    throw EditError.noSuchTrack
+                }
+                p.tracks[index] = result
+            }
+        } catch {
+            guard !Task.isCancelled, !isGone else { return false }
+            message = (error as? EditError) == .noSound
+                ? "Couldn’t read all dialogue tracks. Check for offline files and try again."
+                : EditorModel.describe(error)
+            return false
         }
-        if done, regions.isEmpty { message = "No speech was found on that track, so the music wasn't lowered." }
-        return done && !regions.isEmpty
     }
 }
