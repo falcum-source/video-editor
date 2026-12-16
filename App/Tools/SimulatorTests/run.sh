@@ -18,7 +18,9 @@ case "$1" in
     # Keep the first simulator screenshots available while the rest runs.
     run=(test-without-building -destination "id=$IPAD_UDID" -resultBundlePath "$out/Layout.xcresult"
          -only-testing:EditorUITests/WorkspacePresetUITests
-         -only-testing:EditorUITests/EffectControlsWindowTests)
+         -only-testing:EditorUITests/EffectControlsWindowTests
+         -only-testing:EditorUITests/GameDialogueUITests
+         -only-testing:EditorUITests/DialogueSubjectUITests)
     ;;
   ipad)
     # These exercises cover docking and controls that a phone never displays.

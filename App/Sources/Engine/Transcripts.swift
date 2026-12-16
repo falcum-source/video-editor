@@ -60,7 +60,7 @@ final class TranscriptStore: ObservableObject {
     let folder: URL
     /// By media id.
     @Published private(set) var all: [UUID: Transcript] = [:] {
-        didSet { cachedCaptionNames = nil }
+        didSet { cachedCaptionNames = nil; cachedTimelineNames = nil }
     }
 
     // Caption words retain only a number. One recording's name cannot safely
@@ -69,8 +69,14 @@ final class TranscriptStore: ObservableObject {
     private var cachedCaptionNames: [Int: String]?
     var captionSpeakerNames: [Int: String] {
         if let cachedCaptionNames { return cachedCaptionNames }
+        let names = Self.resolveNames(all)
+        cachedCaptionNames = names
+        return names
+    }
+
+    private static func resolveNames(_ files: [UUID: Transcript]) -> [Int: String] {
         var names: [Int: String] = [:], conflicts = Set<Int>()
-        for transcript in all.values {
+        for transcript in files.values {
             var named = Set<Int>()
             for (index, value) in transcript.speakers.prefix(64).enumerated() {
                 let name = value.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -92,7 +98,140 @@ final class TranscriptStore: ObservableObject {
             }
         }
         for index in conflicts { names[index] = "Speaker \(index + 1)" }
-        cachedCaptionNames = names
+        return names
+    }
+
+    // A cut, nested focus or Undo can change the owners without a transcript edit.
+    // Keep one copy-on-write snapshot so the picker needn't remap every playback tick.
+    private var cachedTimelineNames: (project: Project, track: UUID?, names: [Int: String])?
+
+    // Use the same accepted UUID spellings for import, initial preview and
+    // disclosure. Two conflicting files for one ID cannot establish a name.
+    static func captionFiles(in folder: URL) throws -> [UUID: URL] {
+        var result: [UUID: URL] = [:]
+        for entry in try FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil) {
+            guard let id = StoredTranscript.fileID(entry.lastPathComponent) else { continue }
+            guard result[id] == nil else { throw CocoaError(.fileReadCorruptFile) }
+            result[id] = entry
+        }
+        return result
+    }
+
+    // A copy-on-write snapshot for a subtitle worker. No observable store or
+    // mutable editor state crosses the task boundary.
+    struct CaptionSources: Sendable {
+        let folder: URL
+        let all: [UUID: Transcript]
+        let sources: [UUID: String]
+        let routes: [UUID: [Int]]
+        let confirmed: Set<UUID>
+        let reviews: [UUID: SpeakerReviewReceipt]
+
+        func names(in project: Project, track: UUID, range: ExportRange) -> [Int: String] {
+            guard !all.isEmpty, let window = range.resolve(in: project) else { return [:] }
+            let passages = CaptionTranscript.passages(in: project)
+            let names = TranscriptStore.timelineNames(in: project, track: track, window: window, all: all,
+                                                      passages: passages)
+            guard !names.isEmpty, !Task.isCancelled else { return [:] }
+            do {
+                let files = try TranscriptStore.captionFiles(in: folder)
+                var ids = Set(passages.map { $0.first.mediaID })
+                if TranscriptStore.usesDetachedNames(in: project, all: all) {
+                    // A second window can also add a conflicting standalone dictionary.
+                    let saved = Set(files.keys)
+                    guard saved == Set(all.keys) else { return [:] }
+                    ids.formUnion(saved)
+                }
+                for id in ids {
+                    try Task.checkCancellation()
+                    guard let url = files[id] else {
+                        if all[id] != nil { return [:] }
+                        continue
+                    }
+                    if let review = reviews[id] {
+                        // Exact file and recording stamps for the loaded words.
+                        // Avoid decoding the podcast a second time on export.
+                        guard review.current else { return [:] }
+                        continue
+                    }
+                    _ = try TranscriptStore.checkedOriginal(at: url, expected: all[id], source: sources[id],
+                                                           streams: routes[id], confirmed: confirmed.contains(id))
+                }
+                return names
+            } catch { return [:] }
+        }
+    }
+
+    var captionSources: CaptionSources {
+        CaptionSources(folder: folder, all: all, sources: sources, routes: routes, confirmed: confirmed, reviews: reviews)
+    }
+
+    func captionSpeakerNames(in project: Project, track: UUID? = nil) -> [Int: String] {
+        if let cached = cachedTimelineNames, cached.track == track, cached.project == project { return cached.names }
+        let names = Self.timelineNames(in: project, track: track, window: nil, all: all)
+        if !Task.isCancelled { cachedTimelineNames = (project, track, names) }
+        return names
+    }
+
+    private static func usesDetachedNames(in project: Project, all: [UUID: Transcript]) -> Bool {
+        all.values.allSatisfy { $0.words.isEmpty } && project.media.allSatisfy { all[$0.id] == nil }
+    }
+
+    private static func timelineNames(in project: Project, track: UUID?,
+                                      window: TimeRange?, all: [UUID: Transcript],
+                                      passages: [CaptionTranscript.Passage]? = nil) -> [Int: String] {
+        // Standalone titles can have a name dictionary without any recording.
+        if all.isEmpty { return [:] }
+        if usesDetachedNames(in: project, all: all) {
+            return resolveNames(all)
+        }
+        let rate = project.settings.frameRate
+        var sources: [UUID: Transcript] = [:], owners = Set<Int>(), starts: [Int64: Int] = [:]
+        let nested = Set(project.media.lazy.filter { $0.kind == .sequence }.map(\.id))
+        for passage in passages ?? CaptionTranscript.passages(in: project) {
+            if Task.isCancelled { return [:] }
+            let id = passage.first.mediaID
+            guard let file = all[id], !nested.contains(id) else { continue }
+            let words = passage.words(file)
+            if !words.isEmpty { sources[id] = file }
+            for word in words {
+                let speaker = word.speaker ?? -1
+                if (0..<64).contains(speaker) { owners.insert(speaker) }
+                // Simultaneous conflicting or unidentified speech has no safe name.
+                let frame = rate.frameIndex(at: word.start)
+                starts[frame] = (starts[frame] ?? speaker) == speaker ? speaker : -1
+            }
+        }
+        var names = Self.resolveNames(sources).filter { owners.contains($0.key) }
+        guard let track else { return names }
+        guard let captions = project.track(track) else { return [:] }
+        // Title words keep only an integer, including after their source has
+        // been relinked or corrected. Require evidence for every occurrence
+        // before naming that number. Allow frame snapping and spelling edits.
+        for clip in captions.clips where clip.graphic == nil && clip.isEnabled {
+            if Task.isCancelled { return [:] }
+            if let window, clip.start >= window.end || clip.end <= window.start { continue }
+            guard let title = clip.title else { continue }
+            // Split and trim retain the original title words on both sides.
+            // Hidden onsets must not masquerade as speech at the cut. Each
+            // number still needs independent evidence inside this copy.
+            var used = Set<Int>(), visible = Set<Int>()
+            for word in title.words {
+                guard let id = word.speaker, names[id] != nil else { continue }
+                used.insert(id)
+                let time = clip.timelineTime(atSource: word.start)
+                guard time >= clip.start && time < clip.end else { continue }
+                visible.insert(id)
+                let frame = rate.frameIndex(at: time)
+                if let exact = starts[frame] {
+                    if exact != id { names[id] = nil }
+                } else {
+                    let before = starts[frame - 1], after = starts[frame + 1]
+                    if (before ?? after) != id || (after ?? before) != id { names[id] = nil }
+                }
+            }
+            for id in used.subtracting(visible) { names[id] = nil }
+        }
         return names
     }
 
@@ -824,7 +963,8 @@ enum MediaTranscriber {
     }
 
     static func listen(_ entry: MediaLibrary.Loaded, locale: Locale, streams: [Int]? = nil, onDeviceOnly: Bool,
-                       watchPrivacy: Bool = false, progress: @escaping (Double) -> Void) async throws -> TimelineTranscriber.Outcome {
+                       watchPrivacy: Bool = false, gameDialogue: Bool = false,
+                       progress: @escaping (Double) -> Void) async throws -> TimelineTranscriber.Outcome {
         let all = entry.streams
         let indices = streams ?? Array(all.indices)
         guard !indices.isEmpty, indices.allSatisfy(all.indices.contains), Set(indices).count == indices.count
@@ -849,7 +989,8 @@ enum MediaTranscriber {
         let built = BuiltTimeline(composition: composition, videoComposition: AVMutableVideoComposition(),
                                   audioMix: AVMutableAudioMix(), duration: Time(range.end))
         let outcome = try await TimelineTranscriber.listen(built, locale: locale, onDeviceOnly: onDeviceOnly,
-                                                           watchPrivacy: watchPrivacy, progress: progress)
+                                                           watchPrivacy: watchPrivacy, gameDialogue: gameDialogue,
+                                                           detectMixedSpeakers: false, progress: progress)
         if let failure = TimelineTranscriber.explain(outcome) { throw failure }
         return outcome
     }

@@ -5,6 +5,9 @@ struct TitleInspector: View {
     @ObservedObject var model: EditorModel
     let clipID: UUID?
     @State private var content: TitleContent
+    @State private var opening: Clip?
+    @State private var previous: Clip?
+    @State private var issue: String?
     @State private var editing = false
     @State private var shape: ShapeKind?
     @Environment(\.dismiss) private var dismiss
@@ -16,6 +19,7 @@ struct TitleInspector: View {
         self.model = model
         self.clipID = clipID
         _content = State(initialValue: content)
+        _opening = State(initialValue: clipID.flatMap { model.project.clip($0) })
     }
 
     var body: some View {
@@ -40,6 +44,9 @@ struct TitleInspector: View {
                         .frame(minHeight: 88)
                         .accessibilityLabel("Title text")
                         .accessibilityIdentifier("title.text")
+                    if let issue {
+                        Text(issue).font(.footnote).foregroundStyle(.orange)
+                    }
                 }
                 Section("Style") {
                     if hasGraphic && content.text.isEmpty {
@@ -87,17 +94,12 @@ struct TitleInspector: View {
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Done") { save() }
-                        .disabled(!hasGraphic && content.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                        .disabled(issue != nil || (!hasGraphic && content.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty))
                 }
             }
         }
         .onChange(of: content) { _, value in
-            guard let clipID, model.selection == clipID else { return }
-            if !editing {
-                model.beginDrag()
-                editing = true
-            }
-            model.setSelectedTitle(value)
+            if clipID != nil { _ = preview(value) }
         }
         .onDisappear { cancelEdits() }
         .onChange(of: phase) { _, value in
@@ -134,11 +136,32 @@ struct TitleInspector: View {
         })
     }
 
+    private func preview(_ draft: TitleContent) -> Bool {
+        guard let clipID, let opening, opening.id == clipID, model.selection == clipID,
+              model.isDragging == editing else {
+            issue = CaptionDraft.Issue.changed.localizedDescription
+            return false
+        }
+        do {
+            let result = try CaptionDraft.titleEdit(draft, original: opening, previous: previous, live: model.selectedClip)
+            if !editing {
+                model.beginDrag()
+                editing = true
+            }
+            model.setSelectedTitle(result)
+            previous = model.selectedClip
+            issue = nil
+            return true
+        } catch {
+            issue = error.localizedDescription
+            return false
+        }
+    }
+
     private func save() {
-        if let clipID {
-            guard model.selection == clipID else { dismiss(); return }
-            // Reapply the draft if the app went into the background while this sheet was open.
-            model.setSelectedTitle(content)
+        if clipID != nil {
+            // Recheck even after the app backgrounded and cancelled live edits.
+            guard preview(content) else { return }
             if editing {
                 editing = false
                 model.endDrag("Edit title")
@@ -159,6 +182,7 @@ struct TitleInspector: View {
     private func cancelEdits() {
         guard editing else { return }
         editing = false
+        previous = nil
         model.cancelDrag()
     }
 }

@@ -5,9 +5,10 @@ import Foundation
 /// A result is private until the owner rechecks the sequence and source words.
 struct CaptionGeneration: Sendable {
     struct Result: Sendable {
-        let project: Project
+        var project: Project
         let undoName: String
         let recordings: Set<UUID>
+        var newTrackID: UUID?
     }
 
     struct Issue: LocalizedError {
@@ -51,7 +52,8 @@ struct CaptionGeneration: Sendable {
             }
         }
         try Task.checkCancellation()
-        let lines = Project.timedCaptionLines(words, style: style, frameRate: project.settings.frameRate)
+        let lines = GameDialogue.lines(words, style: style, frameRate: project.settings.frameRate,
+                                       settings: project.settings)
         guard !lines.isEmpty else { throw Issue(reason: "No speech was found on the timeline.") }
         try Task.checkCancellation()
         let captions = CaptionTimelineBounds.fit(lines, in: timing)
@@ -70,12 +72,13 @@ struct CaptionGeneration: Sendable {
             }
             next.tracks[index].hidden = true
         }
+        var newTrackID: UUID?
         if match == nil {
-            do { try CaptionTimelineBounds.add(captions, style: style, to: &next) }
+            do { newTrackID = try CaptionTimelineBounds.add(captions, style: style, to: &next) }
             catch { throw Issue(reason: "Couldn't put the captions on the timeline. Check the existing tracks and try again.") }
         }
         try Task.checkCancellation()
         return Result(project: next, undoName: match == nil ? "Add captions" : "Show matching captions",
-                      recordings: recordings)
+                      recordings: recordings, newTrackID: newTrackID)
     }
 }

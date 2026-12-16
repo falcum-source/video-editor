@@ -53,9 +53,12 @@ enum CaptionTimelineBounds {
         return result
     }
 
-    static func add(_ captions: [TimedCaption], style: CaptionStyle, to project: inout Project) throws {
+    @discardableResult
+    static func add(_ captions: [TimedCaption], style: CaptionStyle, to project: inout Project) throws -> UUID {
         let id = try project.addCaptions(timed: captions, style: style)
+        GameDialogue.finish(in: &project, trackID: id, style: style)
         ensureVisible(trackID: id, in: &project)
+        return id
     }
 
     /// A later split or trim can leave just the transparent first frame of
@@ -63,6 +66,7 @@ enum CaptionTimelineBounds {
     /// the clip restores its original animation and speech times.
     static func drawingTitle(for clip: Clip, frame: Time) -> TitleContent? {
         guard var title = clip.title, clip.graphic == nil, clip.duration <= frame, clip.duration > .zero,
+              !GameDialogue.matches(title),
               !title.words.isEmpty, title.animation.inStyle != .none else { return clip.title }
         let end = clip.sourceStart + clip.duration
         guard title.words.contains(where: { $0.start < end }) else { return title }
@@ -94,9 +98,9 @@ enum CaptionTimelineBounds {
         let frame = project.settings.frameRate.frame
         for index in project.tracks[track].clips.indices {
             let clip = project.tracks[track].clips[index]
-            guard let title = clip.title else { continue }
+            guard let title = clip.title, !GameDialogue.matches(title) else { continue }
             let entrance = title.animation.inStyle
-            let revealsWords = entrance == .typewriter || entrance == .wordPop || entrance == .punch
+            let revealsWords = entrance == .typewriter || entrance == .wordPop || entrance == .wordSnap || entrance == .punch
             if clip.duration <= frame || (revealsWords && title.words.last.map({ $0.start - clip.sourceStart >= clip.duration - frame }) == true) {
                 project.tracks[track].clips[index].title?.animation.inStyle = .none
             }

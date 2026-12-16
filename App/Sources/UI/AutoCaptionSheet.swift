@@ -1,6 +1,62 @@
 import EditorCore
 import SwiftUI
 
+/// Only Automatic may use original recordings. Keep Full mix and selected
+/// timeline tracks on the reviewed composition, even after a style change.
+struct CaptionListeningPlan: Equatable {
+    enum Source: String {
+        case audio = "Timeline audio"
+        case transcript = "Labelled transcript"
+        case nested = "Nested transcript"
+        case detect = "Detect speakers"
+
+        var saved: Bool { self == .transcript || self == .nested }
+    }
+
+    let source: Source
+    let listening: CaptionAudioChoice
+    let dialogue: Bool
+    let follow: Bool
+
+    init(source: Source, listening: CaptionAudioChoice, dialogue: Bool, follow: Bool = true) {
+        if dialogue && !source.saved {
+            self.source = listening == .automatic ? .detect : .audio
+        } else {
+            self.source = source
+        }
+        self.listening = listening
+        self.dialogue = dialogue
+        self.follow = dialogue && follow
+    }
+
+    var requiresLocal: Bool { dialogue || source == .detect }
+
+    func needsSpeech(missing: @autoclosure () -> Bool) -> Bool {
+        source == .audio || (source == .detect && missing())
+    }
+}
+
+struct CaptionPickerLayout {
+    let area: CGSize
+    let largeText: Bool
+    let actionLine: CGFloat
+
+    var tileWidth: CGFloat {
+        // Fit both leading presets. Leave a tappable part of the next style
+        // at ordinary text sizes, without shortening a large-text label.
+        let available = area.width - 24
+        let spacing: CGFloat = largeText ? 8 : 60
+        let preferred: CGFloat = largeText ? 210 : 124
+        return max(44, min(preferred, floor((available - spacing) / 2)))
+    }
+
+    var pinAction: Bool {
+        // A large wrapped action must still leave room to drag the form.
+        let lines: CGFloat = largeText ? 4 : 2
+        return area.height >= max(46, actionLine * lines) + 12 + 104
+    }
+}
+
 struct AutoCaptionButton: View {
     @ObservedObject var model: EditorModel
     let showsLabel: Bool
@@ -70,13 +126,8 @@ struct AutoCaptionSheet: View {
 
     @Environment(\.dismiss) private var dismiss
     @Environment(\.dynamicTypeSize) private var typeSize
-    private enum Source: String {
-        case audio = "Timeline audio"
-        case transcript = "Labelled transcript"
-        case nested = "Nested transcript"
-        case detect = "Detect speakers"
-    }
-
+    private typealias Source = CaptionListeningPlan.Source
+    @State private var followSpeaker = true
     @State private var source = Source.audio
     @State private var listen = CaptionAudioChoice.automatic
     @State private var detection: Task<Void, Never>?
@@ -107,7 +158,7 @@ struct AutoCaptionSheet: View {
         let warning: String?
         let files: [UUID: Transcript]?
         let localOnly: Bool
-        let listening: CaptionAudioChoice
+        let plan: CaptionListeningPlan
         let microphones: [UUID: Set<Int>]?
         let stereo: Set<CaptionStereoInput>
 
@@ -125,11 +176,20 @@ struct AutoCaptionSheet: View {
         }
     }
 
-    private var needsSpeech: Bool {
-        trackID == nil && (source == .audio || (detecting && !model.untranscribedMedia.isEmpty))
+    private var dialogue: Bool {
+        if let custom { return GameDialogue.matches(custom) }
+        return selected == GameDialogue.preset.id
     }
 
-    private var privateSpeech: Bool { detecting || onDeviceOnly }
+    private var plan: CaptionListeningPlan {
+        CaptionListeningPlan(source: source, listening: listen, dialogue: dialogue, follow: followSpeaker)
+    }
+
+    private var needsSpeech: Bool {
+        trackID == nil && plan.needsSpeech(missing: !model.untranscribedMedia.isEmpty)
+    }
+
+    private var privateSpeech: Bool { plan.requiresLocal || onDeviceOnly }
 
     private var selectedLanguage: RecognitionLanguage? {
         languages.first { $0.id == language }
@@ -145,13 +205,14 @@ struct AutoCaptionSheet: View {
     // Compact presentations measured 42.25 pt for a 44 pt row. Keep the actual
     // target at least 44 pt after the system scales the sheet.
     private let controlHeight: CGFloat = 46
+    @ScaledMetric(relativeTo: .subheadline) private var actionLine: CGFloat = 20
     private let slate = Color(red: 0.106, green: 0.118, blue: 0.149)
     private let sky = Color(red: 0.49, green: 0.75, blue: 1)
     private var busy: Bool { submitting || progress.isRunning }
-    private var detecting: Bool { trackID == nil && source == .detect }
+    private var detecting: Bool { trackID == nil && plan.source == .detect }
     private var submitTitle: String {
         if trackID != nil { return "Apply to track" }
-        return detecting ? "Detect & generate captions" : "Generate captions"
+        return detecting || (dialogue && !source.saved) ? "Detect & generate captions" : "Generate captions"
     }
 
     var body: some View {
@@ -421,17 +482,19 @@ struct AutoCaptionSheet: View {
 
     private var options: some View {
         GeometryReader { area in
-            // In a short window a large, wrapped action can cover the fields.
-            optionList(pinAction: !typeSize.isAccessibilitySize || area.size.height >= 260)
+            let layout = CaptionPickerLayout(area: area.size, largeText: typeSize.isAccessibilitySize,
+                                             actionLine: actionLine)
+            optionList(layout)
         }
     }
 
-    private func optionList(pinAction: Bool) -> some View {
+    private func optionList(_ layout: CaptionPickerLayout) -> some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 6) {
+                presets(width: layout.tileWidth)
                 VStack(spacing: 0) {
                     if let warning = progress.draftWarning { Text(warning).foregroundStyle(.orange) }
-                    if trackID == nil, source == .audio, progress.reviewCount > 0 {
+                    if trackID == nil, plan.source == .audio, progress.reviewCount > 0 {
                         Button { reviewingGaps = true } label: {
                             HStack {
                                 Label(progress.reviewDrafts.isEmpty ? "Review possible gaps" : "Review captions", systemImage: "waveform").foregroundStyle(.orange)
@@ -465,9 +528,8 @@ struct AutoCaptionSheet: View {
                         }
                         .accessibilityLabel("Regroup captions")
                     }
-                    if let clip = model.selectedClip, clip.title?.words.isEmpty == false,
-                       trackID == nil || trackID == model.targetCaptionTrack {
-                        CaptionSpeakerPicker(model: model, clip: clip)
+                    if let id = trackID ?? model.targetCaptionTrack {
+                        CaptionSpeakerPicker(model: model, trackID: id)
                     }
                     if trackID == nil { sourceOptions }
                     if let id = trackID ?? model.targetCaptionTrack {
@@ -497,24 +559,24 @@ struct AutoCaptionSheet: View {
                     }
                 }
                 .background(Color.white.opacity(0.055), in: .rect(cornerRadius: 10))
-                if !detecting { presets }
                 if let languageProblem {
                     Text(languageProblem).font(.caption).foregroundStyle(.orange)
                         .fixedSize(horizontal: false, vertical: true)
                 }
-                Text(guidance)
-                    .font(.caption).foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .padding(.top, 4)
-                    .accessibilityIdentifier("captions.guidance")
-                if detecting { presets }
+                if !dialogue || trackID != nil || source.saved {
+                    Text(guidance)
+                        .font(.caption).foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .padding(.top, 4)
+                        .accessibilityIdentifier("captions.guidance")
+                }
             }
             .padding(.horizontal, 12).padding(.vertical, 6)
-            if !pinAction { submitButton }
+            if !layout.pinAction { submitButton }
         }
         .scrollBounceBehavior(.basedOnSize)
         .safeAreaInset(edge: .bottom, spacing: 0) {
-            if pinAction { submitButton }
+            if layout.pinAction { submitButton }
         }
     }
 
@@ -532,8 +594,9 @@ struct AutoCaptionSheet: View {
             get: { review != nil }, set: { if !$0 { review = nil } }
         ), titleVisibility: .visible, presenting: review) { checked in
             if checked.warning != nil {
-                Button("Switch to Timeline audio") {
-                    onDeviceOnly = true
+                Button(checked.plan.dialogue ? "Listen to full mix on device" : "Switch to Timeline audio") {
+                    if checked.plan.dialogue { listen = .everything }
+                    else { onDeviceOnly = true }
                     source = .audio
                 }
             }
@@ -553,24 +616,54 @@ struct AutoCaptionSheet: View {
         .background(slate)
     }
 
+    private var sourceName: String {
+        dialogue && !source.saved ? Source.detect.rawValue : source.rawValue
+    }
+
     @ViewBuilder
     private var sourceOptions: some View {
+        if dialogue {
+            Toggle(isOn: $followSpeaker) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Follow the speaker")
+                    Text(followSpeaker ? "On device · Bottom centre if no match" : "On device · Bottom centre")
+                        .font(.caption).foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            .toggleStyle(.switch).controlSize(.small)
+            .padding(.horizontal, 10).padding(.vertical, 4).frame(minHeight: controlHeight)
+            .accessibilityLabel("Follow the speaker")
+            .accessibilityHint("Uses on-device tracking. Without a match the caption stays at bottom centre.")
+            .accessibilityIdentifier("captions.followSpeaker")
+        }
         Menu {
-            Button(Source.audio.rawValue) { source = .audio }
+            Button(dialogue ? Source.detect.rawValue : Source.audio.rawValue) { source = .audio }
             Button(Source.transcript.rawValue) { source = .transcript }
             if NestedCaptionInput.offered(in: model.project) {
                 Button(Source.nested.rawValue) { source = .nested }
             }
-            Button(Source.detect.rawValue) { source = .detect }
-                .disabled(!model.supportsSpeakerDetection)
+            if !dialogue {
+                Button(Source.detect.rawValue) { source = .detect }
+                    .disabled(!model.supportsSpeakerDetection)
+            }
         } label: {
-            field("Source", value: source.rawValue)
+            field("Source", value: sourceName)
         }
         .accessibilityLabel("Source")
-        .accessibilityValue(source.rawValue)
+        .accessibilityValue(sourceName)
         .accessibilityIdentifier("captions.source")
-        if source == .audio {
+        if source == .audio || (dialogue && source == .detect) {
             listeningOptions
+            if dialogue {
+                Text(guidance)
+                    .font(.caption).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.horizontal, 10).padding(.bottom, 6)
+                    .accessibilityIdentifier("captions.guidance")
+            }
+        }
+        if source == .audio && !dialogue {
             Toggle(isOn: $onDeviceOnly) {
                 VStack(alignment: .leading, spacing: 1) {
                     Text("On-device only")
@@ -759,13 +852,15 @@ struct AutoCaptionSheet: View {
         }
         .accessibilityLabel("Listen to")
         .accessibilityValue(label)
-        .accessibilityHint("Automatic favours voice tracks. Explicitly selected tracks include muted audio.")
+        .accessibilityHint(dialogue
+            ? "Automatic uses original recordings, even on muted tracks. Full mix uses playback audio."
+            : "Automatic favours voice tracks. Explicitly selected tracks include muted audio.")
         .accessibilityIdentifier("captions.listen")
     }
 
     private func listeningLabel(_ sources: [CaptionAudioSource]) -> String {
         switch listen {
-        case .automatic: return "Automatic"
+        case .automatic: return dialogue ? "Automatic · Originals" : "Automatic"
         case .everything: return "Full mix"
         case .tracks(let ids):
             let chosen = sources.filter { ids.contains($0.id) }
@@ -787,6 +882,20 @@ struct AutoCaptionSheet: View {
     }
 
     private var guidance: String {
+        if dialogue {
+            if trackID != nil {
+                return "Apply speaker outlines to the existing words and timing. Generate a new track for speaker detection and tracking."
+            }
+            if source == .nested { return "Uses one reviewed nested recording. No new listening. Speaker colours follow the saved labels." }
+            if source == .transcript { return "Uses saved words and speaker labels. No new recognition." }
+            if detecting {
+                return needsSpeech
+                    ? "Keeps saved words. Checks original recordings on device, even on muted tracks."
+                    : "Uses saved words. Checks voices in original recordings on device, even on muted tracks."
+            }
+            if case .tracks = listen { return "On device · Only selected tracks, even when muted." }
+            return "On device · Listens to the timeline as it plays."
+        }
         if trackID != nil {
             return "Update the style and position of all titles on this track. Words, timing and speaker colours stay the same."
         }
@@ -841,23 +950,23 @@ struct AutoCaptionSheet: View {
         .accessibilityValue(value)
     }
 
-    private var presets: some View {
+    private func presets(width: CGFloat) -> some View {
         ScrollViewReader { reader in
             ScrollView(.horizontal) {
                 HStack(alignment: .top, spacing: 8) {
                     if let custom {
-                        Button { editingStyle = true } label: { sample("Custom", custom, active: true) }
+                        Button { editingStyle = true } label: { sample("Custom", custom, active: true, width: width) }
                             .accessibilityLabel("Edit custom style")
                             .accessibilityAddTraits(.isSelected)
                             .id("custom")
                     }
-                    ForEach(EditorModel.captionPresets) { preset in
+                    ForEach(CaptionStyles.ordered(EditorModel.captionPresets)) { preset in
                         let active = custom == nil && selected == preset.id
                         Button {
                             selected = preset.id
                             custom = nil
                         } label: {
-                            sample(preset.name, preset.style.title, active: active)
+                            sample(preset.name, preset.style.title, active: active, width: width)
                         }
                         .accessibilityLabel(preset.name)
                         .accessibilityAddTraits(active ? .isSelected : [])
@@ -870,18 +979,23 @@ struct AutoCaptionSheet: View {
         }
     }
 
-    private func sample(_ name: String, _ look: TitleContent, active: Bool) -> some View {
+    private func sample(_ name: String, _ look: TitleContent, active: Bool, width: CGFloat) -> some View {
         VStack(spacing: 0) {
-            CaptionSample(look: look, animate: active).frame(height: 54).clipped()
-            HStack(spacing: 4) {
-                Text(name)
-                Spacer(minLength: 0)
-                if active { Image(systemName: "checkmark").foregroundStyle(sky) }
-            }
-            .font(.caption.weight(.medium))
-            .padding(8)
+            CaptionSample(look: look, animate: active, height: 54)
+                .overlay(alignment: .topTrailing) {
+                    if active {
+                        Image(systemName: "checkmark").font(.system(size: 11, weight: .bold))
+                            .foregroundStyle(sky).padding(5)
+                    }
+                }
+            Text(name)
+                .font(.caption.weight(.medium))
+                .multilineTextAlignment(.leading)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(8)
         }
-        .frame(width: typeSize.isAccessibilitySize ? 210 : 124)
+        .frame(width: width)
         .background(active ? sky.opacity(0.15) : Color.white.opacity(0.06))
         .clipShape(.rect(cornerRadius: 5))
         .overlay {
@@ -891,7 +1005,8 @@ struct AutoCaptionSheet: View {
     }
 
     private var style: CaptionStyle {
-        var result = EditorModel.captionPresets.first { $0.id == selected }?.style ?? CaptionStyle()
+        let id = dialogue ? GameDialogue.preset.id : (selected == GameDialogue.preset.id ? "clean" : selected)
+        var result = EditorModel.captionPresets.first { $0.id == id }?.style ?? CaptionStyle()
         if let custom { result.title = custom }
         return result
     }
@@ -906,7 +1021,7 @@ struct AutoCaptionSheet: View {
     private func reviewGeneration() {
         guard !busy, pendingRecordings.isEmpty else { return }
         let visible = trackID == nil ? model.project.captionTracks.filter { !$0.hidden } : []
-        let saved = trackID == nil && source != .audio
+        let saved = trackID == nil && plan.source != .audio
         // Detection transcribes missing files. Only review coverage once those words have arrived.
         let warning = saved && source != .nested && !(detecting && needsSpeech) ? model.captionTranscriptWarning : nil
         if let warning, CaptionTranscript.spokenRecordings(model.project, files: model.transcripts.all).isEmpty {
@@ -919,7 +1034,7 @@ struct AutoCaptionSheet: View {
                                                                    missing: Set(model.untranscribedMedia)) : nil
         let checked = GenerationReview(source: source, path: model.timelinePath, project: model.project, tracks: visible, warning: warning,
                                        files: saved ? model.transcripts.all : nil,
-                                       localOnly: privateSpeech || CaptionSpeechPrivacy.localOnly(), listening: listen,
+                                       localOnly: privateSpeech || CaptionSpeechPrivacy.localOnly(), plan: plan,
                                        microphones: microphones, stereo: detecting ? stereoChoices : [])
         if !visible.isEmpty || warning != nil { review = checked }
         else { submit(checked) }
@@ -927,7 +1042,8 @@ struct AutoCaptionSheet: View {
 
     private func submit(_ checked: GenerationReview, hiding previous: [Track] = []) {
         guard !busy else { return }
-        guard checked.source == source, checked.path == model.timelinePath, CaptionInputs.match(model.project, checked.project),
+        guard checked.plan == plan, checked.source == source,
+              checked.path == model.timelinePath, CaptionInputs.match(model.project, checked.project),
               checked.files == nil || checked.files == model.transcripts.all else {
             error = "The timeline or transcript changed. Review the tracks again."
             return
@@ -948,28 +1064,17 @@ struct AutoCaptionSheet: View {
         cancelling = false
         let style = self.style
         if let trackID {
-            var restyled = style
-            // Keep the existing colour for each labelled voice, including manual corrections.
-            var seen = Set<Int>()
-            if let track = model.project.tracks.first(where: { $0.id == trackID }) {
-                for clip in track.clips {
-                    guard let title = clip.title else { continue }
-                    let speakers = Set(title.words.compactMap(\.speaker))
-                    guard speakers.count == 1, let speaker = speakers.first,
-                          seen.insert(speaker).inserted else { continue }
-                    restyled.speakerStyles.append(CaptionSpeakerStyle(speaker: speaker, color: title.color))
-                }
-            }
-            finish(model.restyleCaptions(trackID: trackID, style: restyled.withSpeakerColors(count: 64)))
+            let clips = model.project.tracks.first { $0.id == trackID }?.clips ?? []
+            let restyled = CaptionRestyle.applying(style, to: clips.compactMap(\.title))
+            finish(model.restyleCaptions(trackID: trackID, style: restyled))
             return
         }
-        switch source {
+        switch checked.plan.source {
         case .audio:
-            if case .tracks(let ids) = checked.listening {
+            if case .tracks(let ids) = checked.plan.listening {
                 let available = Set(model.captionAudioSources.map(\.id))
                 guard !ids.isEmpty && ids.allSatisfy(available.contains) else {
                     error = "An audio track changed. Choose what to listen to again."
-                    listen = .automatic
                     return
                 }
             }
@@ -982,8 +1087,9 @@ struct AutoCaptionSheet: View {
                     error = "The timeline changed. Review the tracks again."
                     return
                 }
-                let added = await model.generateCaptions(locale: locale, style: style, listenTo: checked.listening,
-                                                         onDeviceOnly: localOnly, hiding: previous, reviewInSheet: true)
+                let added = await model.generateCaptions(locale: locale, style: style, listenTo: checked.plan.listening,
+                                                         onDeviceOnly: localOnly, hiding: previous, reviewInSheet: true,
+                                                         followSpeaker: checked.plan.follow)
                 if added, progress.reviewCount > 0 {
                     submitting = false
                     reviewingGaps = true
@@ -992,7 +1098,6 @@ struct AutoCaptionSheet: View {
                 }
             }
         case .transcript, .nested:
-            let nested = source == .nested
             submitting = true
             generation = Task { @MainActor in
                 defer { generation = nil }
@@ -1003,7 +1108,7 @@ struct AutoCaptionSheet: View {
                     error = "The timeline or transcript changed. Review the tracks again."
                     return
                 }
-                await addTranscript(style, allowPartial: checked.warning != nil, hiding: previous, nested: nested)
+                await addTranscript(style, allowPartial: checked.warning != nil, hiding: previous, plan: checked.plan)
             }
         case .detect:
             guard model.supportsSpeakerDetection else {
@@ -1036,10 +1141,14 @@ struct AutoCaptionSheet: View {
                     return
                 }
                 let detected = await model.detectTimelineSpeakers(locale: locale, microphones: microphones,
-                                                                   splitStereo: Set(checked.stereo.map(\.id)))
+                                                                   splitStereo: Set(checked.stereo.map(\.id)),
+                                                                   gameDialogue: checked.plan.dialogue)
                 guard !Task.isCancelled, !cancelling else { return }
                 guard detected, model.isOpen else {
-                    finish(false, fallback: "Couldn’t group speakers. Check the labels in Transcript or try Timeline audio.")
+                    let fallback = checked.plan.dialogue
+                        ? "Couldn’t find speech. Check the microphones or choose Full mix."
+                        : "Couldn’t group speakers. Check the labels in Transcript or try Timeline audio."
+                    finish(false, fallback: fallback)
                     return
                 }
                 guard checked.path == model.timelinePath, CaptionInputs.match(model.project, checked.project) else {
@@ -1049,24 +1158,29 @@ struct AutoCaptionSheet: View {
                 if let warning = model.captionTranscriptWarning, checked.warning != warning {
                     // Show the newly saved words for review without running detection again.
                     source = .transcript
-                    error = warning + " Review the saved transcript or switch to Timeline audio to listen again."
+                    error = warning + (checked.plan.dialogue
+                        ? " Review saved words or choose Detect speakers, then Full mix, to listen again."
+                        : " Review the saved transcript or switch to Timeline audio to listen again.")
                     return
                 }
-                await addTranscript(style, allowPartial: checked.warning != nil, hiding: previous)
+                await addTranscript(style, allowPartial: checked.warning != nil, hiding: previous, plan: checked.plan)
             }
         }
     }
 
-    private func addTranscript(_ style: CaptionStyle, allowPartial: Bool, hiding previous: [Track], nested: Bool = false) async {
-        // IDs may be sparse or unnamed. Cover the full range supported by the palette.
+    private func addTranscript(_ style: CaptionStyle, allowPartial: Bool, hiding previous: [Track],
+                               plan: CaptionListeningPlan) async {
+        // Ordinary labels may be sparse. Dialogue repeats its own six inks for higher IDs.
+        let nested = plan.source == .nested
         guard !model.transcripts.all.isEmpty else {
             submitting = false
             error = nested ? "No saved words were found. Choose Timeline audio to listen to this edit." :
                 "Transcribe your recordings in Layout → Transcript first."
             return
         }
-        let added = await model.generateTranscriptCaptions(style: style.withSpeakerColors(count: 64),
-                                                           allowPartial: allowPartial, hiding: previous, nested: nested)
+        let palette = plan.dialogue ? style : style.withSpeakerColors(count: 64)
+        let added = await model.generateTranscriptCaptions(style: palette, allowPartial: allowPartial,
+                                                           hiding: previous, followSpeaker: plan.follow, nested: nested)
         finish(added)
     }
 
@@ -1092,11 +1206,12 @@ private struct CaptionJobProgress: View {
     let rate: FrameRate
 
     var body: some View {
-        let label = progress.isPlacing ? "Preparing captions…" :
+        let label = progress.isPreparingAudio ? "Preparing reversed audio…" :
+            progress.isFollowing ? "Following speakers…" : progress.isPlacing ? "Preparing captions…" :
             (detecting ? "Detecting speakers…" : "Transcribing timeline audio…")
-        let window = detecting || cancelling || progress.isPlacing ? nil : progress.listeningWindow
+        let window = detecting || cancelling || progress.isPreparingAudio || progress.isPlacing ? nil : progress.listeningWindow
         let status = cancelling ? "Cancelling…" : (window?.checking == true ? "Checking a gap on device…" : label)
-        if progress.isRunning && !progress.isPlacing {
+        if progress.isRunning && !progress.isPreparingAudio && (!progress.isPlacing || progress.isFollowing) {
             ProgressView(value: progress.fraction) {
                 Text(status)
             } currentValueLabel: {

@@ -12,6 +12,8 @@ final class CaptionProgress: ObservableObject {
     /// Captions are being made (from the permission question until they are on the timeline or it failed).
     @Published private(set) var isRunning = false
     @Published private(set) var isPlacing = false
+    @Published private(set) var isFollowing = false
+    @Published var isPreparingAudio = false
     @Published private(set) var listeningWindow: SpeechPass.Window?
 
     /// Keep only time ranges while the editor is open. A cancelled or duplicate
@@ -62,18 +64,19 @@ final class CaptionProgress: ObservableObject {
         return true
     }
 
-    func attach<T>(_ job: Task<T, Error>, placing: Bool = false) {
+    func attach<T>(_ job: Task<T, Error>, placing: Bool = false, following: Bool = false) {
         isPlacing = placing
+        isFollowing = following
         listeningWindow = nil
         cancelJob = { job.cancel() }
         if isCancelled { job.cancel() }
     }
 
     /// A reporter that can be called from any thread; it only moves the bar forward.
-    func reporter() -> (Double) -> Void {
+    func reporter() -> @Sendable (Double) -> Void {
         let run = self.run
         return { [weak self] value in
-            DispatchQueue.main.async {
+            DispatchQueue.main.async { [weak self] in
                 guard let self, self.isRunning, self.run == run else { return }
                 let next = min(1, max(self.fraction, value))
                 if next != self.fraction { self.fraction = next }
@@ -101,6 +104,8 @@ final class CaptionProgress: ObservableObject {
         cancelJob = nil
         listeningWindow = nil
         isPlacing = false
+        isFollowing = false
+        isPreparingAudio = false
         isRunning = false
         fraction = 0
     }
@@ -304,7 +309,8 @@ enum TimelineTranscriber {
     /// tried once more with Apple's server, unless `onDeviceOnly` (then a language that needs the server is refused
     /// with `notOnDevice`).
     static func listen(_ built: BuiltTimeline, locale: Locale, onDeviceOnly: Bool = false,
-                       watchPrivacy: Bool = false, onWindow: @escaping (SpeechPass.Window) -> Void = { _ in },
+                       watchPrivacy: Bool = false, gameDialogue: Bool = false, detectMixedSpeakers: Bool = true,
+                       onWindow: @escaping (SpeechPass.Window) -> Void = { _ in },
                        progress: @escaping (Double) -> Void) async throws -> Outcome {
         guard built.composition.tracks.contains(where: { $0.mediaType == .audio }) else { throw Failure.noSound }
         guard let found = makeRecognizer(for: locale) else { throw Failure.unsupportedLanguage }
@@ -312,7 +318,7 @@ enum TimelineTranscriber {
         let onDevice = recognizer.supportsOnDeviceRecognition
         // The shared setting may tighten while waiting for permission or processing earlier chunks.
         func requiresDevice() -> Bool {
-            onDeviceOnly || (watchPrivacy && CaptionSpeechPrivacy.localOnly())
+            gameDialogue || onDeviceOnly || (watchPrivacy && CaptionSpeechPrivacy.localOnly())
         }
         if requiresDevice(), !onDevice { throw Failure.notOnDevice }
         // The temporary WAV may have just read a replacement at the same
@@ -345,6 +351,7 @@ enum TimelineTranscriber {
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: folder) }
 
+        var voices = GameDialogueVoices()
         var pieces: [(chunk: TranscriptionChunk, words: [TranscribedWord])] = []
         var provisional: [(chunk: TranscriptionChunk, words: [TranscribedWord])] = []
         var heard: [SpeechPresence] = []
@@ -380,7 +387,11 @@ enum TimelineTranscriber {
                     // Retry the missing speech locally first. Never upload it
                     // because of a blank result or let a draft override a final.
                     try Task.checkCancellation()
-                    provisional.append(blank.draft(in: chunk))
+                    var draft = blank.draft(in: chunk)
+                    if gameDialogue {
+                        draft.words = GameDialogueSpeech.filter(draft.words, samples: samples, sampleRate: listenRate)
+                    }
+                    if !draft.words.isEmpty { provisional.append(draft) }
                     pieces.append((chunk, []))
                 } catch Failure.timedOut {
                     // A missing callback is not a reason to upload the recording.
@@ -480,7 +491,11 @@ enum TimelineTranscriber {
                         // A retry can also withdraw its final answer. Keep
                         // only draft evidence, never count it as a successful
                         // retry or let it hide a gap or a confirmed word.
-                        provisional.append(blank.draft(in: attempt, offset: chunk.range.start))
+                        var draft = blank.draft(in: attempt, offset: chunk.range.start)
+                        if gameDialogue {
+                            draft.words = GameDialogueSpeech.filter(draft.words, samples: audio.samples, sampleRate: listenRate)
+                        }
+                        if !draft.words.isEmpty { provisional.append(draft) }
                     } catch Failure.timedOut {
                         // Keep collecting review windows without repeatedly
                         // waiting for a stalled optional recognition service.
@@ -495,12 +510,22 @@ enum TimelineTranscriber {
                     pieces[i].words = SpeechPass.recovered(retries, retaining: first, duration: chunk.range.duration)
                 }
             }
+            if gameDialogue {
+                try Task.checkCancellation()
+                pieces[i].words = GameDialogueSpeech.filter(pieces[i].words, samples: samples, sampleRate: listenRate)
+                if detectMixedSpeakers {
+                    try voices.observe(pieces[i].words, samples: samples, sampleRate: listenRate, offset: chunk.range.start)
+                }
+            }
             try? FileManager.default.removeItem(at: url)
             done += share
             progress(done)
         }
         try Task.checkCancellation()
-        let confirmed = SpeechPass.join(pieces)
+        var confirmed = SpeechPass.join(pieces)
+        // A provisional phrase can fill a quiet space for review. It cannot
+        // supply a voice sample or change an identified speaker's colours.
+        if gameDialogue && detectMixedSpeakers { confirmed = try voices.assigning(confirmed) }
         try Task.checkCancellation()
         let result = SpeechPass.reviewed(confirmed: confirmed, provisional: provisional, duration: built.duration)
         let unresolved = SpeechPass.unresolvedGaps(gaps, after: confirmed)

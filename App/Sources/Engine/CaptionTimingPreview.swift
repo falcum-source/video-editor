@@ -52,7 +52,8 @@ struct CaptionTimingPreview: Sendable {
         guard let words = try? project.captionTrackWords(trackID: request.trackID), !words.isEmpty else {
             return ([], 0, "No caption words to regroup.")
         }
-        let raw = Project.timedCaptionLines(words.map(\.word), style: request.style, frameRate: project.settings.frameRate)
+        let raw = GameDialogue.lines(words.map(\.word), style: request.style,
+                                     frameRate: project.settings.frameRate, settings: project.settings)
         let lines = CaptionTimelineBounds.fit(raw, in: project)
         let before = words.map { $0.word.text }
         let after = lines.flatMap { line in TitleContent.wordRanges(in: line.text).map { String(line.text[$0]) } }
@@ -95,6 +96,7 @@ struct CaptionTimingPreview: Sendable {
             }
         }
         updated.tracks[track].clips = clips
+        if !keepLooks { GameDialogue.finish(in: &updated, trackID: id, style: request.style) }
         CaptionTimelineBounds.ensureVisible(trackID: id, in: &updated)
         if focus == nil { root = updated } else { root.absorb(updated) }
         Self.removeReplacedTitles(old.clips, from: &root)

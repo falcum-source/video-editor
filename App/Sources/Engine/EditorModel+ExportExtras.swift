@@ -175,37 +175,36 @@ extension EditorModel {
         }
     }
 
-    private var subtitleSpeakerNames: [Int: String] {
-        // The caption picker also works without a transcript. Only assigned words use these labels.
-        var names = captionSpeakerNames.mapValues { $0.components(separatedBy: .newlines).joined(separator: " ") }
-        for index in 0..<64 where names[index] == nil { names[index] = "Speaker \(index + 1)" }
-        return names
+    func subtitleRequest(format: SubtitleFormat, track: UUID?, keepStyling: Bool, range: ExportRange,
+                         speakerVoices: Bool) -> SubtitlePreview.Request {
+        SubtitlePreview.Request(project: rootProject, folder: store.folder(rootProject.id),
+                                sources: transcripts.captionSources, format: format, track: track,
+                                keepStyling: keepStyling, range: range, speakerVoices: speakerVoices)
     }
 
-    /// The captions as SRT, WebVTT or a transcript. `track`: nil for the top captions track. For a range export,
-    /// pass the same range: the cues are cut to it and timed from its start. The cues are the captions' own clips,
-    /// so the file always matches the burned-in captions. With `speakerVoices`, WebVTT names each caption's
-    /// speaker (`<v Name>`, from `captionSpeakerNames`).
+    /// The captions as SRT, WebVTT or a transcript. A nil track selects the top captions track.
     func subtitleText(format: SubtitleFormat, track: UUID? = nil, keepStyling: Bool = false,
-                      range: ExportRange = .whole, speakerVoices: Bool = false) -> String {
-        let options = SubtitleOptions(
-            trackID: track, keepStyling: keepStyling, range: range,
-            speakerNames: format == .webVTT && speakerVoices ? subtitleSpeakerNames : [:])
-        return SubtitleWriter.text(CaptionExport.cues(in: rootProject, options: options), format: format)
+                      range: ExportRange = .whole, speakerVoices: Bool = false,
+                      reviewedNames: [Int: String]? = nil) -> String {
+        let request = subtitleRequest(format: format, track: track, keepStyling: keepStyling, range: range,
+                                      speakerVoices: speakerVoices)
+        return (try? request.render(reviewedNames: reviewedNames).checkedText()) ?? ""
     }
 
-    /// `subtitleText` written to a file (UTF-8) named after the project, for sharing. Throws when there are no
-    /// captions to write.
+    /// Write the subtitle text in UTF-8 for sharing. Throws when there are no captions to write.
     func exportSubtitles(format: SubtitleFormat, track: UUID? = nil, keepStyling: Bool = false,
-                         range: ExportRange = .whole, speakerVoices: Bool = false) throws -> URL {
-        let options = SubtitleOptions(trackID: track, keepStyling: keepStyling, range: range,
-                                      speakerNames: format == .webVTT && speakerVoices ? subtitleSpeakerNames : [:])
-        let cues = CaptionExport.cues(in: rootProject, options: options)
-        guard !cues.isEmpty else {
+                         range: ExportRange = .whole, speakerVoices: Bool = false,
+                         reviewedNames: [Int: String]? = nil) throws -> URL {
+        let request = subtitleRequest(format: format, track: track, keepStyling: keepStyling, range: range,
+                                      speakerVoices: speakerVoices)
+        return try exportSubtitles(preview: request.render(reviewedNames: reviewedNames), format: format)
+    }
+
+    func exportSubtitles(preview: SubtitlePreview, format: SubtitleFormat) throws -> URL {
+        guard preview.hasCues else {
             throw ExportError.failed("There are no captions to export. Add captions first, or choose another track.")
         }
-        let text = SubtitleWriter.text(cues, format: format)
-        return try CaptionExport.write(text, name: EditorModel.fileName(for: rootProject.name), format: format)
+        return try CaptionExport.write(preview.checkedText(), name: EditorModel.fileName(for: rootProject.name), format: format)
     }
 
     // MARK: Chapters
