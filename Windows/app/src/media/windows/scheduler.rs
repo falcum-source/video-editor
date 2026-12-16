@@ -94,7 +94,7 @@ pub fn warm_times(length: Time) -> Vec<Time> {
 }
 
 /// What the screen asked of a file.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug)]
 pub struct Request {
     pub t: Time,
     pub playing: bool,
@@ -103,6 +103,13 @@ pub struct Request {
     pub prefetch: bool,
     /// When it was asked: playback's speed is measured from these, not from when the decoder got to them.
     pub asked: Instant,
+}
+
+/// The same picture asked for again is the same request, whenever it was asked: a lane is sent it only once.
+impl PartialEq for Request {
+    fn eq(&self, o: &Self) -> bool {
+        (self.t, self.playing, self.max_width, self.prefetch) == (o.t, o.playing, o.max_width, o.prefetch)
+    }
 }
 
 /// A decoded picture not yet copied out of the decoder (most aren't: skipping them is what makes seeking quick).
@@ -1123,6 +1130,14 @@ mod tests {
         // A jump starts again at 1; stopping too.
         assert_eq!(m.note(&Request { asked: ms(700), ..play(5000) }), 1);
         assert_eq!(m.note(&Request { asked: ms(733), ..scrub(10) }), 1);
+    }
+
+    #[test]
+    fn a_request_asked_again_later_is_the_same_request() {
+        let a = play(10);
+        let b = Request { asked: a.asked + Duration::from_millis(500), ..a };
+        assert_eq!(a, b);
+        assert_ne!(a, play(11));
     }
 
     #[test]
