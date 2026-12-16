@@ -309,3 +309,37 @@ after. With the first measurable clean token per speaker as an anchor,
 neither version assigned a speaker to an overlap in these clips. The check
 demonstrates safer evidence selection. It cannot establish higher recognition
 accuracy or detect simultaneous speech omitted by the transcript.
+
+### A quiet reply during a long take on another microphone
+
+This is a simulated two-mic test using solo speech from the same meeting
+fixtures. It measures whether `SpeakerCapture.resolve` accepts a lead as
+evidence, before grouping or applying corrections. Compare with `a79aac8d`.
+Keep trn00–05 for development and the remaining eight files for validation.
+The two sets share no annotated speaker IDs. Freeze the rule before validation.
+
+Decode mono at 48 kHz. In recording ID and RTTM row order, start at each
+turn onset and step by 400 ms for leads of 2040, 2400, 3200, 4800 and 8000 ms.
+For replies use 180 ms at 120 ms steps. Only use complete windows without
+any other annotated speaker. Keep leads measurable after scaling to 0.06 RMS
+and replies measurable before scaling. For each lead index `i` within a
+duration (before filtering for measurability), exclude its speaker from the
+reply pool. Center a reply at 10%, 50%, 85% and the loudest sample, clamping
+it inside the lead. For each position `k` and `j` from 0 to 2, pick reply
+`(19*i + 13*k + 5*j) % pool.count` with zero-based indices. Scale to 2.5%
+and 4% of lead RMS and zero-pad the rest of the second mic.
+
+For each position substitute gated copies delayed 0/5/10/20 ms, compressed
+inverted echoes at −20/5/20/35/50 ms (all at 0.0024 RMS), 50/60/120 Hz hum,
+noise and noise with a click. Also test full-length inverted bleed with and
+without an echo at 0/5/10/20/30/40/50 ms.
+
+| Split | Leads | Accepted during reply before → after | Accepted controls in both |
+|---|---:|---:|---:|
+| Development | 117 | 2,804 → 1,921 of 2,808 | 8,172 of 8,190 |
+| Validation | 18 | 432 → 312 of 432 | 1,260 of 1,260 |
+
+The 120 additional withheld readings span four lead speakers, ten reply
+speakers and 66 distinct reply windows. Most simultaneous replies still
+pass. Windows overlap and the validation leads only reached 2.4 s. These
+counts do not establish final speaker accuracy on live microphone pairs.

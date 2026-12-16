@@ -210,4 +210,33 @@ final class SpeakerCaptureTests: XCTestCase {
             XCTAssertFalse(SpeakerCapture.individualMic(channels: 1, name: name))
         }
     }
+
+    func testLongVoiceDoesNotHideAnIndependentReplyBelowWholeWordFloor() {
+        let direct = Array(repeating: tone(120), count: 10).flatMap { $0 }.map { $0 * 0.4 }
+        let id = UUID()
+        for start in [0, 54321, direct.count - 8640] {
+            var reply = [Float](repeating: 0, count: direct.count)
+            reply.replaceSubrange(start..<(start + 8640), with: tone(205, gain: 0.014).prefix(8640))
+            // The whole word is over 36 dB down, but locally this is real speech.
+            XCTAssertLessThan(reply.reduce(0) { $0 + $1 * $1 } * 4000, direct.reduce(0) { $0 + $1 * $1 })
+            for pair in [captured(direct, reply), captured(reply, direct)] {
+                XCTAssertNotNil(pair.resolve(mediaID: id, microphoneCount: nil))
+                XCTAssertNil(pair.resolve(mediaID: id, microphoneCount: 2))
+            }
+        }
+    }
+
+    func testLongWordGatedCopiesAndTonalHumDoNotCostTheLead() {
+        let direct = Array(repeating: tone(120), count: 10).flatMap { $0 }.map { $0 * 0.4 }
+        for hz in [120, 205] {
+            var gated = [Float](repeating: 0, count: direct.count)
+            for i in 30000..<38640 {
+                gated[i] = hz == 120 ? -0.035 * direct[i - 960] :
+                    Float(0.0028 * sin(2 * Double.pi * Double(i * hz) / 48000))
+            }
+            let file = UUID()
+            XCTAssertEqual(captured(gated, direct).resolve(mediaID: file, microphoneCount: 2)?.microphone?.stream, 5)
+            XCTAssertEqual(captured(direct, gated).resolve(mediaID: file, microphoneCount: 2)?.microphone?.stream, 2)
+        }
+    }
 }
