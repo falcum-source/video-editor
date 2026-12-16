@@ -206,6 +206,8 @@ fn draw_clip(p: &Painter, ctx: &egui::Context, s: &Scene, project: &Project, tra
     let dim = (track.hidden && track.kind == TrackKind::Video) || track.muted || (track.kind == TrackKind::Audio && !project.is_audible(track))
         || (clip.muted && track.kind == TrackKind::Audio);
     if dim { base = base.gamma_multiply(0.45); }
+    // Switched off (Shift+E): kept in place, shown faded.
+    if !clip.enabled { base = base.gamma_multiply(0.5); }
     // Lighter under the pointer.
     let hovered = ctx.pointer_hover_pos().is_some_and(|q| rect.contains(q) && s.areas.lanes.contains(q));
     if hovered { base = base.lerp_to_gamma(Color32::WHITE, 0.08); }
@@ -316,7 +318,7 @@ fn draw_clip(p: &Painter, ctx: &egui::Context, s: &Scene, project: &Project, tra
     }
     if !narrow && kind != MediaKind::Title && s.look.names {
         let inner = inner.with_clip_rect(inner.clip_rect().intersect(Rect::from_x_y_ranges(rect.min.x..=name_end, rect.y_range())));
-        let name = item.map(|i| i.name.clone()).unwrap_or_else(|| "Missing media".into());
+        let name = clip.name.clone().or_else(|| item.map(|i| i.name.clone())).unwrap_or_else(|| "Missing media".into());
         // The name stays in sight when the clip starts left of the view.
         let mut x = rect.min.x.max(s.areas.lanes.min.x) + 6.0;
         if clip.link_id.is_some() {
@@ -333,7 +335,11 @@ fn draw_clip(p: &Painter, ctx: &egui::Context, s: &Scene, project: &Project, tra
             .and_then(|m| m.angles.get(clip.multicam_angle.unwrap_or(0).max(0) as usize)).map(|a| a.name.clone());
         let name = match angle { Some(a) => format!("{name} · {a}"), None => name };
         let text = if (clip.speed - 1.0).abs() > 1e-6 { format!("{name}  {}×", trim_number(clip.speed)) } else { name };
-        inner.text(egui::pos2(x, rect.min.y + strip / 2.0), Align2::LEFT_CENTER, text, theme::bold(11.0), Color32::from_white_alpha(if dim { 150 } else { 245 }));
+        inner.text(egui::pos2(x, rect.min.y + strip / 2.0), Align2::LEFT_CENTER, text, theme::bold(11.0), Color32::from_white_alpha(if dim || !clip.enabled { 150 } else { 245 }));
+    }
+    // The label: a coloured bar along the clip's bottom edge.
+    if let Some(colour) = clip.label.as_deref().and_then(label_colour) {
+        inner.rect_filled(Rect::from_min_max(egui::pos2(rect.min.x, rect.max.y - 4.0), rect.max), 0, colour);
     }
 
     // A compound clip looks like a stack: two thin edges along its bottom.
@@ -557,4 +563,14 @@ fn playhead(painter: &Painter, s: &Scene) {
         egui::pos2(x + w / 2.0, top + 3.0), egui::pos2(x + w / 2.0, mid), egui::pos2(x, tip), egui::pos2(x - w / 2.0, mid)];
     p.add(egui::Shape::convex_polygon(shape, theme::PLAYHEAD, Stroke::new(1.0_f32, Color32::from_black_alpha(140))));
     p.hline(egui::Rangef::new(x - 3.0, x + 3.0), top + 6.0, Stroke::new(1.0_f32, Color32::from_white_alpha(120)));
+}
+
+/// A clip label's colour (`clip_appearance::CLIP_LABELS`).
+pub fn label_colour(label: &str) -> Option<Color32> {
+    Some(match label {
+        "red" => Color32::from_rgb(229, 72, 77), "orange" => Color32::from_rgb(245, 140, 50), "yellow" => Color32::from_rgb(240, 200, 60),
+        "green" => Color32::from_rgb(70, 190, 100), "teal" => Color32::from_rgb(50, 190, 190), "blue" => Color32::from_rgb(70, 130, 240),
+        "purple" => Color32::from_rgb(150, 100, 230), "pink" => Color32::from_rgb(235, 110, 180),
+        _ => return None,
+    })
 }

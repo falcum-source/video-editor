@@ -153,6 +153,8 @@ pub struct SourceMonitor {
 
 impl SourceMonitor {
     pub fn media(&self) -> Option<Id> { self.media }
+    /// Where the monitor is, in the file's own time.
+    pub fn time(&self) -> Time { self.time }
     pub fn is_open(&self) -> bool { self.media.is_some() }
 
     /// Opens a media file (from the Project panel), at its in mark.

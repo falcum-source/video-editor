@@ -168,6 +168,9 @@ public final class EditorSession {
         /// Files with several sound tracks: how to place them (`place`), and the stream a clip plays.
         var streams: AudioStreamLayout?
         var audioStream: Int?
+        /// `setClipEnabled`, `setClipLabel` (a `ClipLabel` name, none clears it); `renameClip` uses `name`.
+        var clipEnabled: Bool?
+        var clipLabel: String?
         /// The mixer's routing (MixRouting.swift): a submix, where something goes (nil: the master), a send, its
         /// level and pre-fader switch, and a strip ("master", "track" with `trackID`, "submix" with `submixID`).
         var submixID: UUID?
@@ -176,6 +179,8 @@ public final class EditorSession {
         var level: Double?
         var preFader: Bool?
         var strip: String?
+        /// A pass of a strip's fader or pan automation, for `setMixAutomation` (`parameter`: "volume" or "pan").
+        var points: [AutomationPoint]?
         /// `autoCensor` (AutoCensor.swift): a transcript used for every media file, the clean-up rules, the sound
         /// for every swear word found, the bleep's pitch, the replacement's samples (for reverse and custom), and
         /// whether the censors whose word is gone are removed too.
@@ -251,6 +256,11 @@ public final class EditorSession {
         var height: Int?
         /// For `analyze` (Analysis.swift): an analysis to run on the numbers sent.
         var analysis: AnalysisRequest?
+    }
+
+    struct AutomationPoint: Decodable {
+        var time: Time
+        var value: Double
     }
 
     /// A keyframed number of a clip: `{"kind": "clip", "property": "x"}`, `{"kind": "effect", "id", "parameter"}`,
@@ -1011,6 +1021,21 @@ public final class EditorSession {
             out.itemIDs = report.skipped
 
         // MARK: Graphics (Graphics.swift)
+        // MARK: Enable, name and label (ClipAppearance.swift)
+        case "setClipEnabled":
+            let id = try need(r.clipID), on = try need(r.clipEnabled)
+            try perform(on ? "Enable clip" : "Disable clip") { try $0.setClipEnabled(id, to: on) }
+        case "renameClip":
+            let id = try need(r.clipID)
+            try perform("Rename clip") { try $0.renameClip(id, to: r.name) }
+        case "setClipLabel":
+            let id = try need(r.clipID)
+            let label = try r.clipLabel.map { raw -> ClipLabel in
+                guard let l = ClipLabel(rawValue: raw) else { throw EditError.outOfRange }
+                return l
+            }
+            try perform("Label clip") { try $0.setClipLabel(id, to: label) }
+
         // MARK: Sound tracks of a file (AudioStreams.swift)
         case "setAudioStream":
             let id = try need(r.clipID)
@@ -1099,6 +1124,14 @@ public final class EditorSession {
         case "removeMixEffectKeyframe":
             let strip = try mixStrip(r), effect = try need(r.effectID), key = try need(r.key), time = try need(r.time)
             try perform("Remove mix keyframe") { try $0.removeMixEffectKeyframe(parameter: key, of: effect, in: strip, at: time) }
+        case "setMixAutomation":
+            let strip = try mixStrip(r), parameter = try mixAutomationParameter(r), points = try need(r.points)
+            try perform("Mix automation") {
+                try $0.setMixAutomation(points.map { ($0.time, $0.value) }, parameter: parameter, strip: strip)
+            }
+        case "clearMixAutomation":
+            let strip = try mixStrip(r), parameter = try mixAutomationParameter(r)
+            try perform("Clear mix automation") { try $0.clearMixAutomation(parameter: parameter, strip: strip) }
         case "setMixVoiceMic":
             let strip = try mixStrip(r), effect = try need(r.effectID)
             guard let mic = VoiceMic(rawValue: try need(r.voiceMic)) else { throw EditError.outOfRange }
@@ -1280,6 +1313,12 @@ public final class EditorSession {
         case "submix": return .submix(try need(r.submixID))
         default: throw Unknown.missing
         }
+    }
+
+    private func mixAutomationParameter(_ r: Request) throws -> MixAutomationParameter {
+        let name = try need(r.parameter)
+        guard let parameter = MixAutomationParameter(rawValue: name) else { throw Unknown.op("parameter \(name)") }
+        return parameter
     }
 
     private func clipProperty(_ name: String?) throws -> ClipProperty {

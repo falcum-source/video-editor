@@ -58,6 +58,7 @@ pub fn played_transitions(project: &Project, track: usize) -> Vec<PlayedTransiti
     for i in 1..clips.len() {
         let Some(transition) = clips[i].transition_in else { continue };
         if clips[i - 1].end() != clips[i].start { continue; }
+        if !clips[i - 1].enabled || !clips[i].enabled { continue; }
         let free = clips[i].start - clips[i - 1].start.max(out.last().map(|p| p.window.end()).unwrap_or(Time::ZERO));
         let mut d = rate.floor(transition.duration.min(clips[i - 1].duration).min(clips[i].duration).min(Time(free.0 * 2 + 1)));
         while d > Time::ZERO && rate.floor(Time(d.0 / 2)) > free { d -= frame; }
@@ -179,6 +180,8 @@ impl Timeline {
                 out.push(Layer { track, clip: i, transition: None });
             }
         }
+        // A switched-off clip keeps its time but shows nothing.
+        out.retain(|l| project.tracks[l.track].clips[l.clip].enabled);
         out
     }
 }
@@ -319,7 +322,7 @@ pub fn sounds(project: &Project, timeline: &Timeline) -> Vec<Sound> {
         let played = timeline.transitions(ti);
         for (ci, clip) in track.clips.iter().enumerate() {
             // A clip at volume 0 can still be heard through its volume keyframes: Envelope::new decides.
-            if clip.muted { continue; }
+            if clip.muted || !clip.enabled { continue; }
             let Some(item) = project.media_item(clip.media_id) else { continue };
             if !matches!(item.kind, MediaKind::Video | MediaKind::Audio) || !project.plays_own_sound(clip) { continue; }
             let into = played.iter().find(|p| p.incoming == ci).map(|p| p.window);

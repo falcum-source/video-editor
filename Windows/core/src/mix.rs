@@ -11,7 +11,7 @@
 use crate::audio_effects::{audio_effect_kind, AudioEffect};
 use crate::easing::Easing;
 use crate::edits::{EditError, EditResult};
-use crate::keyframes::{Keyframe, KeyframeList, Animatable};
+use crate::keyframes::{keyframe_value, Keyframe, KeyframeList, Animatable};
 use crate::mixer::{clamp, VOLUME_MAX, VOLUME_MIN};
 use crate::model::*;
 use crate::time::Time;
@@ -55,6 +55,12 @@ pub struct TrackMix {
     pub output: Option<Id>,
     #[serde(default)]
     pub sends: Vec<AudioSend>,
+    /// The fader's and the pan's automation, at timeline times; when there are any they take over from the track's
+    /// own volume and pan. Saved only when there are some, so projects without them save as before.
+    #[serde(rename = "volumeKeyframes", default, skip_serializing_if = "Vec::is_empty")]
+    pub volume_keyframes: Vec<Keyframe>,
+    #[serde(rename = "panKeyframes", default, skip_serializing_if = "Vec::is_empty")]
+    pub pan_keyframes: Vec<Keyframe>,
     /// Only on a project made for playing: the content of a compound clip is metered as the track the compound
     /// clip is on. Never saved.
     #[serde(skip)]
@@ -62,9 +68,14 @@ pub struct TrackMix {
 }
 
 impl TrackMix {
-    pub fn new(track_id: Id) -> TrackMix { TrackMix { track_id, effects: vec![], output: None, sends: vec![], meter_track: None } }
+    pub fn new(track_id: Id) -> TrackMix {
+        TrackMix { track_id, effects: vec![], output: None, sends: vec![], volume_keyframes: vec![], pan_keyframes: vec![], meter_track: None }
+    }
     /// Nothing set: the track goes straight to the master with no effects.
-    pub fn is_default(&self) -> bool { self.effects.is_empty() && self.output.is_none() && self.sends.is_empty() }
+    pub fn is_default(&self) -> bool {
+        self.effects.is_empty() && self.output.is_none() && self.sends.is_empty() && self.volume_keyframes.is_empty()
+            && self.pan_keyframes.is_empty()
+    }
 }
 
 fn submix_name() -> String { "Submix".into() }
@@ -88,11 +99,17 @@ pub struct Submix {
     /// Another submix; None: the master. Never a loop.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub output: Option<Id>,
+    /// The fader's and the pan's automation, at timeline times, as a track's.
+    #[serde(rename = "volumeKeyframes", default, skip_serializing_if = "Vec::is_empty")]
+    pub volume_keyframes: Vec<Keyframe>,
+    #[serde(rename = "panKeyframes", default, skip_serializing_if = "Vec::is_empty")]
+    pub pan_keyframes: Vec<Keyframe>,
 }
 
 impl Submix {
     pub fn new(name: String) -> Submix {
-        Submix { id: Id::new(), name, effects: vec![], volume: 1.0, pan: 0.0, muted: false, solo: false, output: None }
+        Submix { id: Id::new(), name, effects: vec![], volume: 1.0, pan: 0.0, muted: false, solo: false, output: None,
+                 volume_keyframes: vec![], pan_keyframes: vec![] }
     }
 }
 
@@ -108,14 +125,61 @@ pub struct MixRouting {
     /// After every track and submix, before the master fader.
     #[serde(rename = "masterEffects", default)]
     pub master_effects: Vec<AudioEffect>,
+    /// The master fader's automation, at timeline times. The master has no pan.
+    #[serde(rename = "masterVolumeKeyframes", default, skip_serializing_if = "Vec::is_empty")]
+    pub master_volume_keyframes: Vec<Keyframe>,
 }
 
 impl MixRouting {
     pub fn is_empty(&self) -> bool {
-        self.submixes.is_empty() && self.master_effects.is_empty() && self.tracks.iter().all(TrackMix::is_default)
+        self.submixes.is_empty() && self.master_effects.is_empty() && self.master_volume_keyframes.is_empty()
+            && self.tracks.iter().all(TrackMix::is_default)
     }
     pub fn track(&self, id: Id) -> Option<&TrackMix> { self.tracks.iter().find(|t| t.track_id == id) }
     pub fn submix(&self, id: Id) -> Option<&Submix> { self.submixes.iter().find(|s| s.id == id) }
+}
+
+/// What a strip's automation moves: its fader or its pan (`MixAutomationParameter`, "volume" / "pan").
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum MixAutomation { Volume, Pan }
+
+impl MixAutomation {
+    pub fn from_raw(raw: &str) -> Option<MixAutomation> {
+        match raw { "volume" => Some(MixAutomation::Volume), "pan" => Some(MixAutomation::Pan), _ => None }
+    }
+    /// Kept inside the fader's range (0…4) or the pan's (−1…1).
+    pub fn clamp(self, v: f64) -> f64 { if self == MixAutomation::Volume { clamp(v) } else { clamp_pan(v) } }
+    /// How far a thinned pass may stray from what was recorded: a hundredth of unity gain, half a hundredth of the
+    /// pan's swing.
+    fn thinning_tolerance(self) -> f64 { if self == MixAutomation::Volume { 0.01 } else { 0.005 } }
+}
+
+/// Ramer–Douglas–Peucker on the values: keeps the ends and every keyframe that the straight line between the kept
+/// ones around it misses by more than `tolerance`. The same sums in the same order as the Swift core, so both keep
+/// the same keyframes.
+pub(crate) fn thinned(keys: &[Keyframe], tolerance: f64) -> Vec<Keyframe> {
+    if keys.len() <= 2 { return keys.to_vec(); }
+    let mut keep = vec![false; keys.len()];
+    keep[0] = true;
+    keep[keys.len() - 1] = true;
+    let mut spans = vec![(0usize, keys.len() - 1)];
+    while let Some((a, b)) = spans.pop() {
+        if b - a <= 1 { continue; }
+        let (ta, tb) = (keys[a].time.0 as f64, keys[b].time.0 as f64);
+        let (va, vb) = (keys[a].value, keys[b].value);
+        let (mut worst, mut worst_miss) = (a, -1.0);
+        for (i, k) in keys.iter().enumerate().take(b).skip(a + 1) {
+            let f = (k.time.0 as f64 - ta) / (tb - ta);
+            let miss = (k.value - (va + (vb - va) * f)).abs();
+            if miss > worst_miss { worst = i; worst_miss = miss; }
+        }
+        if worst_miss <= tolerance { continue; }
+        keep[worst] = true;
+        spans.push((a, worst));
+        spans.push((worst, b));
+    }
+    keys.iter().zip(keep).filter(|(_, k)| *k).map(|(k, _)| *k).collect()
 }
 
 /// What a step on the way to the speakers is.
@@ -133,15 +197,30 @@ pub struct MixStage {
     pub effects: Vec<AudioEffect>,
     pub gain: f64,
     pub pan: f64,
+    /// The fader's and the pan's automation at timeline times. When there are any they give the gain or the pan
+    /// over time instead of `gain` / `pan`, which stay as the fader's values without automation.
+    pub gain_keyframes: Vec<Keyframe>,
+    pub pan_keyframes: Vec<Keyframe>,
     /// Whether the sound after this stage counts on the strip's meter.
     pub metered: bool,
 }
 
 impl MixStage {
     fn new(role: MixRole, effects: Vec<AudioEffect>, gain: f64, pan: f64, metered: bool) -> MixStage {
-        MixStage { role, effects, gain, pan, metered }
+        MixStage { role, effects, gain, pan, gain_keyframes: vec![], pan_keyframes: vec![], metered }
+    }
+    fn automated(mut self, gain_keyframes: &[Keyframe], pan_keyframes: &[Keyframe]) -> MixStage {
+        self.gain_keyframes = gain_keyframes.to_vec();
+        self.pan_keyframes = pan_keyframes.to_vec();
+        self
     }
     pub fn strip(&self) -> Option<MixStrip> { if let MixRole::Strip(s) = self.role { Some(s) } else { None } }
+    pub fn has_automation(&self) -> bool { !self.gain_keyframes.is_empty() || !self.pan_keyframes.is_empty() }
+    /// What decides whether sound gets through this stage: its fader, or, with automation, 1 when any keyframe is
+    /// above 0 (it opens at some point) and 0 when none is.
+    fn audible_gain(&self) -> f64 {
+        if self.gain_keyframes.is_empty() { self.gain } else if self.gain_keyframes.iter().any(|k| k.value > 0.0) { 1.0 } else { 0.0 }
+    }
 }
 
 /// One way a track's sound reaches the master: its output, or one of its sends.
@@ -156,10 +235,13 @@ impl MixPath {
     /// All the stages' gains multiplied.
     pub fn gain(&self) -> f64 { self.stages.iter().fold(1.0, |g, s| g * s.gain) }
     pub fn has_effects(&self) -> bool { self.stages.iter().any(|s| !s.effects.is_empty()) }
-    /// With no effects anywhere the order of gains doesn't matter: the path with every gain at 1 and their
-    /// product, to be put in the clips' volume. With effects, unchanged and 1.
+    /// Whether a fader or a pan on the way moves over time.
+    pub fn has_automation(&self) -> bool { self.stages.iter().any(MixStage::has_automation) }
+    /// With no effects and no automation anywhere the order of gains doesn't matter: the path with every gain at 1
+    /// and their product, to be put in the clips' volume. Otherwise unchanged and 1 (a gain that moves over time
+    /// can't be folded into one number).
     pub fn folding_gains(&self) -> (MixPath, f64) {
-        if self.has_effects() { return (self.clone(), 1.0); }
+        if self.has_effects() || self.has_automation() { return (self.clone(), 1.0); }
         let mut out = self.clone();
         for s in out.stages.iter_mut() { s.gain = 1.0; }
         (out, self.gain())
@@ -210,7 +292,7 @@ impl Project {
     }
 
     /// Every way a heard track's sound reaches the master: its output first (when heard), then its heard sends.
-    /// A path with a fader at 0 on the way is left out.
+    /// A path with a fader at 0 on the way, and no automation bringing it up, is left out.
     pub fn mix_paths(&self, track: &Track) -> Vec<MixPath> {
         if track.muted { return vec![]; }
         let routing = self.mix();
@@ -218,17 +300,21 @@ impl Project {
         let solo = self.has_solo();
         let effects = enabled(&entry.effects);
         let strip = MixStrip::Track(entry.meter_track.unwrap_or(track.id));
-        let master = MixStage::new(MixRole::Strip(MixStrip::Master), enabled(&routing.master_effects), clamp(self.master_volume), 0.0, true);
+        let master = MixStage::new(MixRole::Strip(MixStrip::Master), enabled(&routing.master_effects), clamp(self.master_volume), 0.0, true)
+            .automated(&routing.master_volume_keyframes, &[]);
         let tail = |chain: &[Submix]| -> Vec<MixStage> {
             let mut out: Vec<MixStage> = chain.iter().map(|s| MixStage::new(MixRole::Strip(MixStrip::Submix(s.id)), enabled(&s.effects),
-                clamp(s.volume), clamp_pan(s.pan), true)).collect();
+                clamp(s.volume), clamp_pan(s.pan), true).automated(&s.volume_keyframes, &s.pan_keyframes)).collect();
             out.push(master.clone());
             out
         };
+        // The track's fader and pan, on its output and on its post-fader sends.
+        let faded = |metered: bool| MixStage::new(MixRole::Strip(strip), effects.clone(), clamp(track.volume), clamp_pan(track.pan), metered)
+            .automated(&entry.volume_keyframes, &entry.pan_keyframes);
         let mut out = vec![];
         let main = self.submix_chain(entry.output);
         if self.is_audible_through(track, &main, solo) {
-            let mut stages = vec![MixStage::new(MixRole::Strip(strip), effects.clone(), clamp(track.volume), clamp_pan(track.pan), true)];
+            let mut stages = vec![faded(true)];
             stages.extend(tail(&main));
             out.push(MixPath { send: None, stages });
         }
@@ -236,16 +322,15 @@ impl Project {
             let level = clamp(send.level);
             let chain = self.submix_chain(Some(send.submix));
             if level <= 0.0 || !self.is_audible_through(track, &chain, solo) { continue; }
-            let own = if send.pre_fader {
-                MixStage::new(MixRole::Strip(strip), effects.clone(), 1.0, 0.0, false)
-            } else {
-                MixStage::new(MixRole::Strip(strip), effects.clone(), clamp(track.volume), clamp_pan(track.pan), false)
-            };
+            // Taken before the fader, so its automation doesn't reach it either.
+            let own = if send.pre_fader { MixStage::new(MixRole::Strip(strip), effects.clone(), 1.0, 0.0, false) } else { faded(false) };
             let mut stages = vec![own, MixStage::new(MixRole::Send(send.id), vec![], level, 0.0, false)];
             stages.extend(tail(&chain));
             out.push(MixPath { send: Some(send.id), stages });
         }
-        out.retain(|p| p.gain() > 0.0);
+        // Without automation this is the product of the gains, as before; a stage with automation counts by
+        // whether any of its keyframes is above 0.
+        out.retain(|p| p.stages.iter().fold(1.0, |g, s| g * s.audible_gain()) > 0.0);
         out
     }
 
@@ -558,6 +643,77 @@ impl Project {
         })
     }
 
+    // Fader and pan automation (timeline times, linear between keyframes).
+
+    /// Changes the keyframes of a strip's fader or pan. The master has no pan: refused with `OutOfRange`.
+    fn change_mix_automation(&mut self, param: MixAutomation, strip: MixStrip, body: impl FnOnce(&mut Vec<Keyframe>)) -> EditResult<()> {
+        match strip {
+            MixStrip::Master => {
+                if param == MixAutomation::Pan { return Err(EditError::OutOfRange); }
+                let mut routing = self.mix();
+                body(&mut routing.master_volume_keyframes);
+                self.set_mix(routing);
+                Ok(())
+            }
+            MixStrip::Track(id) => self.change_track_mix(id, |t| {
+                body(if param == MixAutomation::Volume { &mut t.volume_keyframes } else { &mut t.pan_keyframes });
+                Ok(())
+            }),
+            MixStrip::Submix(id) => self.change_submix(id, |s| {
+                body(if param == MixAutomation::Volume { &mut s.volume_keyframes } else { &mut s.pan_keyframes });
+                Ok(())
+            }),
+        }
+    }
+
+    /// A strip's fader or pan keyframes ([] for a strip that isn't there, and for the master's pan).
+    pub fn mix_automation(&self, param: MixAutomation, strip: MixStrip) -> Vec<Keyframe> {
+        let Some(m) = &self.mix_store else { return vec![] };
+        let pick = |volume: &Vec<Keyframe>, pan: &Vec<Keyframe>| if param == MixAutomation::Volume { volume.clone() } else { pan.clone() };
+        match strip {
+            MixStrip::Master => if param == MixAutomation::Volume { m.master_volume_keyframes.clone() } else { vec![] },
+            MixStrip::Track(id) => m.track(id).map(|t| pick(&t.volume_keyframes, &t.pan_keyframes)).unwrap_or_default(),
+            MixStrip::Submix(id) => m.submix(id).map(|s| pick(&s.volume_keyframes, &s.pan_keyframes)).unwrap_or_default(),
+        }
+    }
+
+    /// Writes one pass of a fader or a pan, as a mixer's touch or latch mode records it while the timeline plays.
+    /// Each point goes on a frame (the last of several on one frame wins) and inside the range. The keyframes the
+    /// pass covers (its first to its last point) are replaced by it, then the whole list is thinned. Refused with
+    /// `OutOfRange` with no points, a value that isn't a number, a time before the start, or the master's pan.
+    pub fn set_mix_automation(&mut self, points: &[(Time, f64)], param: MixAutomation, strip: MixStrip) -> EditResult<()> {
+        if points.is_empty() || points.iter().any(|p| !p.1.is_finite()) { return Err(EditError::OutOfRange); }
+        if strip == MixStrip::Master && param == MixAutomation::Pan { return Err(EditError::OutOfRange); }
+        let mut pass: Vec<Keyframe> = vec![];
+        for &(time, value) in points {
+            let t = self.mix_keyframe_time(time)?;
+            let v = param.clamp(value);
+            match pass.iter_mut().find(|k| k.time == t) {
+                Some(k) => k.value = v,
+                None => pass.push(Keyframe::new(t, v, Easing::Linear)),
+            }
+        }
+        pass.sort_by_key(|k| k.time);
+        let (first, last) = (pass[0].time, pass[pass.len() - 1].time);
+        self.change_mix_automation(param, strip, |keys| {
+            keys.retain(|k| k.time < first || k.time > last);
+            keys.extend(pass);
+            keys.sort_by_key(|k| k.time);
+            *keys = thinned(keys, param.thinning_tolerance());
+        })
+    }
+
+    /// Removes all of a strip's fader or pan automation (fine when there is none). The master's pan is refused.
+    pub fn clear_mix_automation(&mut self, param: MixAutomation, strip: MixStrip) -> EditResult<()> {
+        self.change_mix_automation(param, strip, Vec::clear)
+    }
+
+    /// The automated value of a strip's fader or pan at a timeline time; None when it has no automation.
+    pub fn mix_automation_value(&self, param: MixAutomation, strip: MixStrip, time: Time) -> Option<f64> {
+        let keys = self.mix_automation(param, strip);
+        if keys.is_empty() { None } else { Some(keyframe_value(&keys, time, 0.0)) }
+    }
+
     /// For `flattened_for_playback`: each compound clip's content track goes where the track the compound clip
     /// is on goes, with its effects and sends, and is metered as that track. `pairs` (child, host) in the order
     /// they were made (outer before inner).
@@ -608,6 +764,9 @@ impl Project {
             if !in_range(s.volume, VOLUME_MIN, VOLUME_MAX) { out.push(format!("volume out of range on {}", s.name)); }
             if !in_range(s.pan, -1.0, 1.0) { out.push(format!("pan out of range on {}", s.name)); }
             if let Some(o) = s.output { if !submix_ids.contains(&o) { out.push(format!("{} goes to a submix that isn't there", s.name)); } }
+            if !s.volume_keyframes.is_sound(VOLUME_MIN, VOLUME_MAX) || !s.pan_keyframes.is_sound(-1.0, 1.0) {
+                out.push(format!("automation out of range or out of order on {}", s.name));
+            }
             if self.submix_chain(s.output).iter().any(|c| c.id == s.id) || s.output == Some(s.id) {
                 out.push(format!("{} goes round in a loop", s.name));
             }
@@ -618,6 +777,9 @@ impl Project {
             if !track_ids.insert(t.track_id) { out.push("track mix entry used twice".into()); }
             if t.is_default() { out.push("empty track mix entry".into()); }
             if let Some(o) = t.output { if !submix_ids.contains(&o) { out.push("a track goes to a submix that isn't there".into()); } }
+            if !t.volume_keyframes.is_sound(VOLUME_MIN, VOLUME_MAX) || !t.pan_keyframes.is_sound(-1.0, 1.0) {
+                out.push("automation out of range or out of order on a track's mix".into());
+            }
             let mut send_ids = HashSet::new();
             for send in &t.sends {
                 if !send_ids.insert(send.id) { out.push("send id used twice".into()); }
@@ -627,6 +789,9 @@ impl Project {
             check(&t.effects, "a track's mix", &mut out);
         }
         check(&routing.master_effects, "the master", &mut out);
+        if !routing.master_volume_keyframes.is_sound(VOLUME_MIN, VOLUME_MAX) {
+            out.push("automation out of range or out of order on the master".into());
+        }
         out
     }
 }
@@ -679,5 +844,137 @@ mod tests {
         p.remove_mix_effect(e.id, MixStrip::Master).unwrap();
         assert!(p.mix_store.is_none());
         assert!(serde_json::to_value(&p).unwrap().get("mix").is_none());
+    }
+
+    fn at(p: &Project, n: i64) -> Time { Time(p.frame().0 * n) }
+
+    #[test]
+    fn automation_is_written_on_frames_clamped_and_replaces_what_a_pass_covers() {
+        let mut p = Project::new("Mix");
+        let track = p.tracks[1].id;
+        let quarter = Time(p.frame().0 / 4);
+        p.set_mix_automation(&[(at(&p, 20), 5.0), (at(&p, 10) + quarter, 0.2), (at(&p, 10), 0.4), (at(&p, 0), -1.0)],
+            MixAutomation::Volume, MixStrip::Track(track)).unwrap();
+        let keys = p.mix_automation(MixAutomation::Volume, MixStrip::Track(track));
+        assert_eq!(keys.iter().map(|k| k.time).collect::<Vec<_>>(), vec![at(&p, 0), at(&p, 10), at(&p, 20)]);
+        assert_eq!(keys.iter().map(|k| k.value).collect::<Vec<_>>(), vec![0.0, 0.4, 4.0]);
+        assert!((p.mix_automation_value(MixAutomation::Volume, MixStrip::Track(track), at(&p, 5)).unwrap() - 0.2).abs() < 1e-12);
+        assert_eq!(p.mix_automation_value(MixAutomation::Pan, MixStrip::Track(track), at(&p, 5)), None);
+
+        let bus = p.add_submix(None).id;
+        let pan = MixStrip::Submix(bus);
+        let pass: Vec<(Time, f64)> = [(0, 1.0), (10, 0.0), (20, 1.0), (30, 0.0), (40, 1.0)].iter().map(|&(n, v)| (at(&p, n), v)).collect();
+        p.set_mix_automation(&pass, MixAutomation::Pan, pan).unwrap();
+        p.set_mix_automation(&[(at(&p, 30), -0.5), (at(&p, 10), 0.2)], MixAutomation::Pan, pan).unwrap();
+        let keys = p.mix_automation(MixAutomation::Pan, pan);
+        assert_eq!(keys.iter().map(|k| k.time).collect::<Vec<_>>(), vec![at(&p, 0), at(&p, 10), at(&p, 30), at(&p, 40)]);
+        assert_eq!(keys.iter().map(|k| k.value).collect::<Vec<_>>(), vec![1.0, 0.2, -0.5, 1.0]);
+        assert!(p.problems().is_empty());
+    }
+
+    #[test]
+    fn a_steady_fade_thins_to_its_ends_and_a_bend_keeps_its_corner() {
+        let mut p = Project::new("Mix");
+        let ramp: Vec<(Time, f64)> = (0..=60).map(|n| (at(&p, n), 1.0 - n as f64 / 60.0)).collect();
+        p.set_mix_automation(&ramp, MixAutomation::Volume, MixStrip::Master).unwrap();
+        let times = |p: &Project| p.mix_automation(MixAutomation::Volume, MixStrip::Master).iter().map(|k| k.time).collect::<Vec<_>>();
+        assert_eq!(times(&p), vec![at(&p, 0), at(&p, 60)]);
+        p.clear_mix_automation(MixAutomation::Volume, MixStrip::Master).unwrap();
+        let bend: Vec<(Time, f64)> = (0..=20).map(|n| {
+            let line = (if n <= 10 { n } else { 20 - n }) as f64 / 10.0;
+            let wobble = if n == 5 { 0.009 } else if n == 15 { 0.02 } else { 0.0 };
+            (at(&p, n), line + wobble)
+        }).collect();
+        p.set_mix_automation(&bend, MixAutomation::Volume, MixStrip::Master).unwrap();
+        assert_eq!(times(&p), [0, 10, 14, 15, 16, 20].iter().map(|&n| at(&p, n)).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn automation_refusals_and_clearing() {
+        let mut p = Project::new("Mix");
+        let track = p.tracks[1].id;
+        let before = p.clone();
+        let one = [(Time::ZERO, 1.0)];
+        assert_eq!(p.set_mix_automation(&[], MixAutomation::Volume, MixStrip::Master), Err(EditError::OutOfRange));
+        assert_eq!(p.set_mix_automation(&[(Time::ZERO, f64::NAN)], MixAutomation::Volume, MixStrip::Track(track)), Err(EditError::OutOfRange));
+        assert_eq!(p.set_mix_automation(&one, MixAutomation::Pan, MixStrip::Master), Err(EditError::OutOfRange));
+        assert_eq!(p.set_mix_automation(&[(Time(-Time::PER_SECOND), 1.0)], MixAutomation::Volume, MixStrip::Master), Err(EditError::OutOfRange));
+        assert_eq!(p.clear_mix_automation(MixAutomation::Pan, MixStrip::Master), Err(EditError::OutOfRange));
+        assert_eq!(p.set_mix_automation(&one, MixAutomation::Volume, MixStrip::Track(Id::new())), Err(EditError::NoSuchTrack));
+        assert_eq!(p.set_mix_automation(&one, MixAutomation::Volume, MixStrip::Submix(Id::new())), Err(EditError::NoSuchTrack));
+        assert_eq!(p, before);
+        p.clear_mix_automation(MixAutomation::Pan, MixStrip::Track(track)).unwrap();
+        p.set_mix_automation(&[(Time::ZERO, 0.5), (Time::seconds(1.0), 1.0)], MixAutomation::Volume, MixStrip::Track(track)).unwrap();
+        assert!(p.mix_store.is_some());
+        p.clear_mix_automation(MixAutomation::Volume, MixStrip::Track(track)).unwrap();
+        assert!(p.mix_store.is_none());
+        assert_eq!(p, before);
+    }
+
+    #[test]
+    fn paths_carry_automation_except_before_a_pre_fader_send() {
+        let mut p = Project::new("Mix");
+        let a1 = p.tracks[1].id;
+        let (bus, verb) = (p.add_submix(None).id, p.add_submix(None).id);
+        p.set_track_output(a1, Some(bus)).unwrap();
+        let post = p.add_send(a1, verb, 0.5, false).unwrap().id;
+        let pre = p.add_send(a1, verb, 0.5, true).unwrap().id;
+        let s = Time::seconds;
+        p.set_mix_automation(&[(Time::ZERO, 0.5), (s(1.0), 1.0)], MixAutomation::Volume, MixStrip::Track(a1)).unwrap();
+        p.set_mix_automation(&[(Time::ZERO, -1.0), (s(1.0), 1.0)], MixAutomation::Pan, MixStrip::Track(a1)).unwrap();
+        p.set_mix_automation(&[(Time::ZERO, 2.0), (s(2.0), 0.0)], MixAutomation::Volume, MixStrip::Submix(bus)).unwrap();
+        p.set_mix_automation(&[(s(3.0), 0.75), (s(4.0), 1.0)], MixAutomation::Volume, MixStrip::Master).unwrap();
+        let track = p.mix_automation(MixAutomation::Volume, MixStrip::Track(a1));
+        let track_pan = p.mix_automation(MixAutomation::Pan, MixStrip::Track(a1));
+        let master = p.mix_automation(MixAutomation::Volume, MixStrip::Master);
+        let bus_keys = p.mix_automation(MixAutomation::Volume, MixStrip::Submix(bus));
+
+        let paths = p.mix_paths(&p.tracks[1].clone());
+        assert_eq!(paths.iter().map(|p| p.send).collect::<Vec<_>>(), vec![None, Some(post), Some(pre)]);
+        assert!(paths.iter().all(MixPath::has_automation));
+        let gains = |path: &MixPath| path.stages.iter().map(|s| s.gain_keyframes.clone()).collect::<Vec<_>>();
+        assert_eq!(gains(&paths[0]), vec![track.clone(), bus_keys, master.clone()]);
+        assert_eq!(paths[0].stages[0].pan_keyframes, track_pan);
+        assert_eq!(paths[0].stages.iter().map(|s| s.gain).collect::<Vec<_>>(), vec![1.0, 1.0, 1.0]);
+        assert_eq!(gains(&paths[1]), vec![track, vec![], vec![], master.clone()]);
+        assert_eq!(paths[1].stages[0].pan_keyframes, track_pan);
+        assert_eq!(gains(&paths[2]), vec![vec![], vec![], vec![], master]);
+        assert!(paths[2].stages[0].pan_keyframes.is_empty());
+        assert_eq!(paths[0].folding_gains(), (paths[0].clone(), 1.0));
+    }
+
+    #[test]
+    fn automation_keeps_a_path_whose_fader_is_down() {
+        let mut p = Project::new("Mix");
+        let a1 = p.tracks[1].id;
+        p.set_track_volume(a1, 0.0).unwrap();
+        assert!(p.mix_paths(&p.tracks[1].clone()).is_empty());
+        p.set_mix_automation(&[(Time::ZERO, 0.0), (Time::seconds(1.0), 1.0)], MixAutomation::Volume, MixStrip::Track(a1)).unwrap();
+        assert_eq!(p.mix_paths(&p.tracks[1].clone()).len(), 1);
+        p.set_mix_automation(&[(Time::ZERO, 0.0), (Time::seconds(1.0), 0.0)], MixAutomation::Volume, MixStrip::Track(a1)).unwrap();
+        assert!(p.mix_paths(&p.tracks[1].clone()).is_empty());
+        p.set_mix_automation(&[(Time::ZERO, 1.0)], MixAutomation::Volume, MixStrip::Track(a1)).unwrap();
+        p.set_master_volume(0.0).unwrap();
+        assert!(p.mix_paths(&p.tracks[1].clone()).is_empty());
+    }
+
+    #[test]
+    fn automation_is_saved_only_when_set() {
+        let mut p = Project::new("Mix");
+        let a1 = p.tracks[1].id;
+        let bus = p.add_submix(Some("Bus")).id;
+        p.set_track_output(a1, Some(bus)).unwrap();
+        let plain = serde_json::to_string(&p).unwrap();
+        assert!(!plain.contains("Keyframes\""));
+        p.set_mix_automation(&[(Time::ZERO, 0.5), (Time::seconds(1.0), 1.0)], MixAutomation::Volume, MixStrip::Track(a1)).unwrap();
+        p.set_mix_automation(&[(Time::ZERO, -1.0), (Time::seconds(1.0), 1.0)], MixAutomation::Pan, MixStrip::Submix(bus)).unwrap();
+        p.set_mix_automation(&[(Time::ZERO, 2.0)], MixAutomation::Volume, MixStrip::Master).unwrap();
+        let text = serde_json::to_string(&p).unwrap();
+        for key in ["volumeKeyframes", "panKeyframes", "masterVolumeKeyframes"] { assert!(text.contains(key), "{key}"); }
+        assert_eq!(serde_json::from_str::<Project>(&text).unwrap(), p);
+        p.clear_mix_automation(MixAutomation::Volume, MixStrip::Track(a1)).unwrap();
+        p.clear_mix_automation(MixAutomation::Pan, MixStrip::Submix(bus)).unwrap();
+        p.clear_mix_automation(MixAutomation::Volume, MixStrip::Master).unwrap();
+        assert_eq!(serde_json::to_string(&p).unwrap(), plain);
     }
 }
