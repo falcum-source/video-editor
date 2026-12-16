@@ -52,11 +52,16 @@ public struct ExchangeOptions: Hashable, Sendable {
     public var mediaBaseURL: URL?
     /// The timecode hour the timeline starts at in an EDL and Final Cut Pro 7 XML (1: 01:00:00:00, the usual).
     public var startHour: Int
+    /// Preferred media basenames, by media ID. Missing or blank entries use the display name.
+    /// The file being exported supplies its extension. Labels in the timeline keep their original spelling.
+    public var exportedNames: [UUID: String]
 
-    public init(mediaFolder: String = "Media", mediaBaseURL: URL? = nil, startHour: Int = 1) {
+    public init(mediaFolder: String = "Media", mediaBaseURL: URL? = nil, startHour: Int = 1,
+                exportedNames: [UUID: String] = [:]) {
         self.mediaFolder = mediaFolder
         self.mediaBaseURL = mediaBaseURL
         self.startHour = max(0, min(23, startHour))
+        self.exportedNames = exportedNames
     }
 }
 
@@ -95,7 +100,7 @@ public enum ExchangeExporter {
     /// Writes the project's main timeline (`rootProject`'s tracks; nested sequences go in as compound clips).
     public static func export(_ project: Project, format: ExchangeFormat,
                               options: ExchangeOptions = ExchangeOptions()) -> ExchangeExport {
-        var context = ExchangeContext(project: project, options: options)
+        var context = ExchangeContext(project: project, format: format, options: options)
         let text: String
         switch format {
         case .fcpxml: text = FCPXMLExporter.write(&context)
@@ -110,7 +115,7 @@ public enum ExchangeExporter {
             context.warnings.note(context.unlinked == 1 ? "1 media file isn't linked; the file names it, but it can't be included"
                                   : "\(context.unlinked) media files aren't linked; the file names them, but they can't be included", nil)
         }
-        return ExchangeExport(format: format, fileName: ExchangeContext.safeFileName(project.name) + "." + format.fileExtension,
+        return ExchangeExport(format: format, fileName: ExchangeFileNames.timeline(project.name, format: format),
                               data: Data(text.utf8), media: used, warnings: context.warnings.list)
     }
 }
@@ -141,6 +146,7 @@ struct ExchangeWarnings {
 /// made ready to write (`timeline(_:)`).
 struct ExchangeContext {
     let project: Project
+    let format: ExchangeFormat
     let options: ExchangeOptions
     /// The exported file name for every media item with a file.
     let names: [UUID: String]
@@ -149,38 +155,11 @@ struct ExchangeContext {
     private var usedSet = Set<UUID>()
     var unlinked = 0
 
-    init(project: Project, options: ExchangeOptions) {
+    init(project: Project, format: ExchangeFormat, options: ExchangeOptions) {
         self.project = project
+        self.format = format
         self.options = options
-        var names: [UUID: String] = [:]
-        var taken = Set<String>()
-        for item in project.media where item.hasFile {
-            let ext = (item.fileName as NSString).pathExtension
-            var base = ExchangeContext.safeFileName(item.name)
-            if !ext.isEmpty, (base as NSString).pathExtension.lowercased() == ext.lowercased() {
-                base = (base as NSString).deletingPathExtension
-            }
-            if base.isEmpty { base = "Media" }
-            var name = ext.isEmpty ? base : base + "." + ext
-            var n = 2
-            while taken.contains(name.lowercased()) {
-                name = ext.isEmpty ? "\(base) \(n)" : "\(base) \(n).\(ext)"
-                n += 1
-            }
-            taken.insert(name.lowercased())
-            names[item.id] = name
-        }
-        self.names = names
-    }
-
-    /// A name a file can have on any computer: no slashes, colons or control characters, not starting with a dot.
-    static func safeFileName(_ name: String) -> String {
-        let bad = CharacterSet(charactersIn: "/\\:*?\"<>|").union(.controlCharacters)
-        var out = String(String.UnicodeScalarView(name.unicodeScalars.map { bad.contains($0) ? "-" : $0 }))
-        out = out.trimmingCharacters(in: .whitespacesAndNewlines)
-        while out.hasPrefix(".") { out.removeFirst() }
-        if out.count > 120 { out = String(out.prefix(120)) }
-        return out.isEmpty ? "Project" : out
+        self.names = ExchangeFileNames.media(project.media, preferred: options.exportedNames)
     }
 
     mutating func use(_ item: MediaItem) {
@@ -215,7 +194,7 @@ struct ExchangeContext {
     /// A timeline as the exporters write it: a video clip that plays its own sound gets that sound as a linked clip
     /// of its own on an extra audio track (every editor these files are for keeps picture and sound apart), and
     /// it is silenced.
-    func timeline(_ tracks: [Track]) -> [Track] {
+    mutating func timeline(_ tracks: [Track], nested: Bool = false) -> [Track] {
         var out = tracks
         var extra: [Int: Track] = [:]   // by video track index
         for t in out.indices where out[t].kind == .video {
@@ -232,10 +211,34 @@ struct ExchangeContext {
                 out[t].clips[c].linkID = link
                 out[t].clips[c].muted = true
                 out[t].clips[c].audioEffects = []
-                extra[t, default: Track(kind: .audio, name: out[t].name + " sound")].clips.append(sound)
+                // Audio detached for interchange still runs through the
+                // original channel fader, even inside a nested sequence.
+                if extra[t] == nil {
+                    var channel = Track(kind: .audio, name: out[t].name + " sound", muted: out[t].muted)
+                    channel.volume = out[t].volume
+                    channel.pan = out[t].pan
+                    channel.solo = out[t].solo
+                    extra[t] = channel
+                }
+                extra[t]?.clips.append(sound)
             }
         }
-        for t in extra.keys.sorted() { out.append(extra[t]!) }
+        var mixer = project
+        if nested {
+            // Inside a compound, solo applies to its siblings. The host
+            // already carries its own routing and the master fader.
+            mixer.tracks = tracks
+            mixer.mix = MixRouting()
+            mixer.masterVolume = 1
+        }
+        for t in tracks.indices where tracks[t].kind == .audio {
+            routeSound(&out[t], on: tracks[t], mixer: mixer)
+        }
+        for t in extra.keys.sorted() {
+            var sound = extra[t]!
+            routeSound(&sound, on: tracks[t], mixer: mixer)
+            out.append(sound)
+        }
         return out
     }
 
@@ -331,6 +334,17 @@ extension ClipProperty {
         case .scale: return "size"
         case .x, .y: return "position"
         case .rotation: return "rotation"
+        }
+    }
+}
+
+extension MediaItem {
+    /// Exchange files describe channels in file order, not AVFoundation track
+    /// IDs. Old projects without channel metadata keep their stereo default.
+    var exchangeChannelCounts: [Int] {
+        guard let streams = audioStreams, !streams.isEmpty else { return [2] }
+        return streams.sorted { $0.index < $1.index }.map {
+            (1...64).contains($0.channels) ? $0.channels : (streams.count == 1 ? 2 : 1)
         }
     }
 }

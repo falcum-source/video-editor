@@ -8,6 +8,12 @@ import Foundation
 /// from and to black for fades. Each file is described in full once and referred to by id after that; a picture
 /// and its sound are linked with `link` elements.
 enum XMEMLExporter {
+    // Clip-local metadata. A later editor can keep the tag while changing the
+    // timing, so bind it to the actual in, out and speed written in this file.
+    static func sourceFrames(_ start: Int64, _ end: Int64, percent: Double) -> String {
+        "source-frames-v1 \(start) \(end) \(FCPXMLExporter.Writer.number(percent))"
+    }
+
     static func write(_ context: inout ExchangeContext) -> String {
         var writer = Writer(context: context)
         let text = writer.document()
@@ -60,7 +66,6 @@ enum XMEMLExporter {
         mutating func document() -> String {
             let root = XMLOut("xmeml", [("version", "4")])
             root.add(sequence(context.timeline(project.tracks), name: project.name, key: "main", markers: project.markers))
-            if project.masterVolume != 1 { context.warnings.note("The master volume isn't in the file", nil) }
             return root.document(doctype: "xmeml")
         }
 
@@ -68,7 +73,38 @@ enum XMEMLExporter {
 
         struct Place { var id: String; var video: Bool; var track: Int; var index: Int }
 
-        mutating func sequence(_ tracks: [Track], name: String, key: String, markers: [Marker]) -> XMLOut {
+        /// A clipitem can select one source track. Expand a mix on parallel
+        /// tracks with the original timing and gain rather than drop microphones.
+        mutating func separateMixes(_ input: [Track]) -> [Track] {
+            var result = input
+            for t in input.indices where input[t].kind == .audio {
+                var extra: [Track] = []
+                for c in input[t].clips.indices {
+                    let clip = input[t].clips[c]
+                    guard clip.playsAllAudioStreams, let item = project.mediaItem(clip.mediaID),
+                          item.audioStreamCount > 1 else { continue }
+                    context.warnings.note("Mixed microphones are on separate tracks. Check the mix", item.name)
+                    result[t].clips[c].audioStream = nil
+                    for i in 1..<item.audioStreamCount {
+                        if extra.count < i {
+                            var track = input[t]
+                            track.id = UUID()
+                            track.clips = []
+                            extra.append(track)
+                        }
+                        var part = clip
+                        part.id = UUID()
+                        part.audioStream = i
+                        extra[i - 1].clips.append(part)
+                    }
+                }
+                result += extra
+            }
+            return result
+        }
+
+        mutating func sequence(_ input: [Track], name: String, key: String, markers: [Marker]) -> XMLOut {
+            let tracks = separateMixes(input)
             let id = "sequence-\(nextSequence)"
             nextSequence += 1
             sequenceIDs[key] = id
@@ -136,7 +172,14 @@ enum XMEMLExporter {
         mutating func track(_ t: Int, in tracks: [Track], places: [UUID: Place], groups: [UUID: [Clip]]) -> XMLOut {
             let track = tracks[t]
             let node = XMLOut("track")
-            if track.kind == .audio { node.set("premiereTrackType", "Stereo") }
+            if track.kind == .audio {
+                let mono = !track.clips.isEmpty && track.clips.allSatisfy { clip in
+                    guard let widths = project.mediaItem(clip.mediaID)?.exchangeChannelCounts,
+                          widths.indices.contains(clip.audioStreamIndex) else { return false }
+                    return widths[clip.audioStreamIndex] == 1
+                }
+                node.set("premiereTrackType", mono ? "Mono" : "Stereo")
+            }
             let played = context.transitions(tracks, track: t)
             for clip in track.clips where !writable(clip) {
                 context.warnings.note("Adjustment layers aren't in the file", context.label(clip))
@@ -215,7 +258,8 @@ enum XMEMLExporter {
             let node = XMLOut(item.kind == .title ? "generatoritem" : "clipitem", [("id", place.id)])
             if item.hasFile { node.add("masterclipid", "masterclip-" + fileID(item).dropFirst("file-".count)) }
             node.add("name", name)
-            node.add("enabled", !video && clip.muted ? "FALSE" : "TRUE")
+            let unavailable = !video && clip.audioStreamIndex > 0 && clip.audioStreamIndex >= item.audioStreamCount
+            node.add("enabled", !clip.isEnabled || (!video && clip.muted) || unavailable ? "FALSE" : "TRUE")
             if !video, clip.muted { context.warnings.note("Muted clips are written as disabled clips", name) }
 
             let clipFrames = frames(clip.duration)
@@ -223,6 +267,11 @@ enum XMEMLExporter {
             switch item.kind {
             case .video, .audio, .sequence:
                 inFrame = frames(clip.sourceStart)
+                // A one-frame J or L cut at half speed moves the source by
+                // half a frame. Premiere XML only has whole-frame in points.
+                if !clip.freeze, clip.isEnabled, project.settings.frameRate.snap(clip.sourceStart) != clip.sourceStart {
+                    context.warnings.note("Premiere XML rounds source starts to whole frames. Check sync", name)
+                }
                 outFrame = clip.freeze ? inFrame + clipFrames : inFrame + max(1, frames(clip.sourceDuration))
                 let length = item.kind == .sequence ? (project.nestedSequence(item.id)?.duration ?? item.duration) : item.duration
                 mediaFrames = max(frames(max(length, usedEnd[item.id] ?? .zero)), outFrame)
@@ -241,14 +290,16 @@ enum XMEMLExporter {
                 if !video {
                     let source = node.element("sourcetrack")
                     source.add("mediatype", "audio")
-                    source.add("trackindex", "1")
+                    let index = clip.audioStreamIndex
+                    if unavailable { context.warnings.note("Unavailable microphone silenced", name) }
+                    source.add("trackindex", String((index < item.audioStreamCount ? index : 0) + 1))
                 }
             case .sequence:
                 let key = clip.mediaID.uuidString + (clip.multicamAngle.map { "#\($0)" } ?? "")
                 if let id = sequenceIDs[key] {
                     node.add(XMLOut("sequence", [("id", id)]))
                 } else if let inner = context.sequenceTracks(of: clip) {
-                    node.add(sequence(context.timeline(inner), name: item.name, key: key, markers: []))
+                    node.add(sequence(context.timeline(inner, nested: true), name: item.name, key: key, markers: []))
                 }
             case .title:
                 if let title = clip.title { node.add(generator(title)) }
@@ -260,6 +311,13 @@ enum XMEMLExporter {
             let speed = context.averageSpeed(clip)
             let retimed = item.kind == .video || item.kind == .audio || item.kind == .sequence
             if retimed, speed != 1 {
+                // A one-frame edit can also span one whole source frame
+                // after rounding. Length alone cannot identify its clock.
+                if !clip.freeze, abs(speed) != 1, outFrame - inFrame == clipFrames {
+                    let metadata = node.element("appspecificdata")
+                    metadata.add("appname", "Destinova Studio")
+                    metadata.add("data", XMEMLExporter.sourceFrames(inFrame, outFrame, percent: abs(speed) * 100))
+                }
                 node.add(filter("Time Remap", id: "timeremap", category: "motion", type: "motion", media: "video", parameters: [
                     parameter("variablespeed", "variablespeed", "0", min: "0", max: "1"),
                     parameter("speed", "speed", FCPXMLExporter.Writer.number(abs(speed) * 100), min: "-100000", max: "100000"),
@@ -355,11 +413,16 @@ enum XMEMLExporter {
                 chars.add("fielddominance", "none")
             }
             if FCPXMLExporter.Writer.hasAudio(item) {
-                let audio = media.element("audio")
-                let chars = audio.element("samplecharacteristics")
-                chars.add("depth", "16")
-                chars.add("samplerate", "48000")
-                audio.add("channelcount", "2")
+                if item.audioStreamCount > 1, item.audioStreams?.contains(where: { !(1...64).contains($0.channels) }) == true {
+                    context.warnings.note("Unknown microphone widths are written as mono. Check channel assignments", item.name)
+                }
+                for width in item.exchangeChannelCounts {
+                    let audio = media.element("audio")
+                    let chars = audio.element("samplecharacteristics")
+                    chars.add("depth", "16")
+                    chars.add("samplerate", "48000")
+                    audio.add("channelcount", String(width))
+                }
             }
             return node
         }

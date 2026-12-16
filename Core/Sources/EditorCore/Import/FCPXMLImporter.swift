@@ -40,6 +40,7 @@ enum FCPXMLImporter {
         var builder = ImportBuilder(name: "", settings: ProjectSettings())
         /// The compound clips' sequences being read, so one that holds itself isn't read for ever.
         var reading: Set<String> = []
+        private var conflictingLayouts: Set<String> = []
 
         init(root: XMLNode) {
             self.root = root
@@ -81,7 +82,34 @@ enum FCPXMLImporter {
             let tcStart = ImportTime.rational(sequence["tcStart"]) ?? .zero
             guard let spine = sequence.child("spine") else { throw ImportError.noSequence }
             walkSpine(spine, Context(map: Mapping(timeline: .zero, local: tcStart), lane: 0), lane: 0)
+            silenceConflictingLayouts()
             return builder
+        }
+
+        /// All edits of one asset share its source table. A later conflicting
+        /// layout would reinterpret earlier clips, even in a completed compound.
+        private mutating func silenceConflictingLayouts() {
+            let keys = conflictingLayouts
+            guard !keys.isEmpty else { return }
+            func mute(_ tracks: inout [Int: ImportBuilder.TrackDraft]) {
+                for (lane, var track) in tracks {
+                    for i in track.clips.indices {
+                        if let key = track.clips[i].media, keys.contains(key) { track.clips[i].muted = true }
+                    }
+                    tracks[lane] = track
+                }
+            }
+            mute(&builder.video)
+            mute(&builder.audio)
+            for i in builder.sequences.indices {
+                mute(&builder.sequences[i].video)
+                mute(&builder.sequences[i].audio)
+            }
+            for key in keys {
+                builder.updateMedia(key) { media in
+                    media.audioStreams = media.audioStreams?.indices.map { MediaAudioStream(index: $0) }
+                }
+            }
         }
 
         static func frameRate(_ duration: String?) -> FrameRate? {
@@ -153,10 +181,12 @@ enum FCPXMLImporter {
             let duration = (ImportTime.rational(el["duration"]) ?? .zero).scaled(by: 1 / ctx.map.speed)
             if el["enabled"] == "0" {
                 builder.warn("The disabled clip \(label) was left out.")
-                return nil
+                // Connected lanes can still be live when just the picture is
+                // disabled. Keep their time anchor, without restoring its sound.
+                guard el.name == "asset-clip" || el.name == "ref-clip" else { return nil }
             }
             var added: Added?
-            switch el.name {
+            switch el["enabled"] == "0" ? "gap" : el.name {
             case "gap":
                 break
             case "asset-clip":
@@ -227,12 +257,18 @@ enum FCPXMLImporter {
             let path = rep?["src"] ?? asset["src"] ?? ""
             let duration = ImportTime.rational(asset["duration"])
             let hasVideo = asset["hasVideo"] == "1", hasAudio = asset["hasAudio"] == "1"
-            let image = ImportBuilder.looksLikeImage(path) || (hasVideo && (duration ?? .zero) == .zero)
+            let fileName = ImportedMedia.fileName(in: path) ?? ""
+            let image = ImportBuilder.looksLikeImage(fileName) || (hasVideo && (duration ?? .zero) == .zero)
             if !builder.hasMedia(key) {
-                var d = ImportBuilder.MediaDraft(key: key, name: asset["name"] ?? (path as NSString).lastPathComponent, path: path)
+                var d = ImportBuilder.MediaDraft(key: key, name: asset["name"] ?? fileName, path: path)
                 d.kind = image ? .image : hasVideo ? .video : hasAudio ? .audio : nil
                 d.duration = image ? nil : duration.flatMap { $0 > .zero ? $0 : nil }
                 d.hasAudio = hasAudio
+                if hasAudio, let count = asset["audioSources"].flatMap(Int.init), (2...256).contains(count) {
+                    d.audioStreams = (0..<count).map { MediaAudioStream(index: $0) }
+                } else if hasAudio, asset["audioChannels"] == "1" {
+                    d.audioStreams = [MediaAudioStream(index: 0, channels: 1)]
+                }
                 if let format = asset["format"].flatMap({ formats[$0] }) {
                     d.width = format["width"].flatMap(Int.init) ?? 0
                     d.height = format["height"].flatMap(Int.init) ?? 0
@@ -258,11 +294,153 @@ enum FCPXMLImporter {
             raw.reversed = retime.reversed
             adjustments(el, into: &raw, label: label, localStart: localStart)
             let asVideo = a.video && enable != "audio"
-            if asVideo { raw.muted = raw.muted || enable == "video" || !a.audio }
-            return add(raw, video: asVideo, ctx)
+            if enable == "video" || (asVideo && !a.audio) { raw.muted = true }
+            if a.audio, enable != "video" {
+                routeAudio(el, key: a.key, asset: assets[ref], raw: &raw, label: label)
+            }
+            return addTimed(raw, video: asVideo, element: el, localStart: localStart, context: ctx)
         }
 
-        /// `clip` (a clip holding `video` and `audio` pieces), or a bare `video` or `audio` element.
+        /// A component's gain is safe on the whole clip only when every active
+        /// component has the same constant gain. Never drop a timed mute.
+        static func commonGain(_ components: [XMLNode]) -> Double? {
+            var common: Double?
+            for component in components {
+                guard component.child("mute") == nil else { return nil }
+                var gain = 1.0
+                if let volume = component.child("adjust-volume") {
+                    guard volume.children.isEmpty, let db = decibels(volume["amount"]) else { return nil }
+                    gain = pow(10, db / 20)
+                    guard gain.isFinite else { return nil }
+                }
+                if let common, common != gain { return nil }
+                common = gain
+            }
+            return common ?? 1
+        }
+
+        /// One component per source, described by consecutive, 1-based
+        /// channel numbers. A stereo pair is one source, not two microphones.
+        mutating func routeAudio(_ element: XMLNode, key: String, asset: XMLNode?,
+                                 raw: inout ImportBuilder.RawClip, label: String, audio: XMLNode? = nil) {
+            var components = element.children("audio-channel-source")
+            let declared = asset?["audioSources"].flatMap(Int.init) ?? 1
+            let total = asset?["audioChannels"].flatMap(Int.init)
+            var active = components.filter { $0["enabled"] != "0" && $0["active"] != "0" }
+            if !components.isEmpty && active.isEmpty {
+                raw.muted = true
+                return
+            }
+            if !(1...256).contains(declared) ||
+                (asset?["audioSources"] != nil && asset?["audioSources"].flatMap(Int.init) == nil) ||
+                (asset?["audioChannels"] != nil && (total ?? 0) < declared) {
+                raw.muted = true
+                builder.warn("The audio source counts on \(label) are invalid. Its audio was muted.")
+                return
+            }
+            guard let gain = Self.commonGain(active), (gain * raw.volume).isFinite,
+                  gain == 1 || raw.keyframes.volume.isEmpty else {
+                raw.muted = true
+                builder.warn("The separate channel mutes or levels on \(label) can’t be represented. Its audio was muted.")
+                return
+            }
+            raw.volume *= gain
+
+            // A bare audio piece can carry its own channel selector. Its
+            // adjust-volume has already been read, unlike a component's.
+            if let audio {
+                if components.isEmpty, audio["srcCh"] != nil {
+                    components = [audio]
+                    active = components
+                } else if let channels = audio["srcCh"],
+                          channels != active.compactMap({ $0["srcCh"] }).joined(separator: ",") {
+                    raw.muted = true
+                    builder.warn("The channel selections on \(label) disagree. Its audio was muted.")
+                    return
+                }
+                if let id = audio["srcID"] {
+                    // Track identifiers alone need not be consecutive channel
+                    // numbers. Accept only an independently verifiable match.
+                    let selected = active.first?["srcCh"] ?? audio["srcCh"]
+                    guard (declared == 1 && id == "1") ||
+                            (declared == total && active.count <= 1 && selected == id) else {
+                        raw.muted = true
+                        builder.warn("The source track on \(label) is unclear. Its audio was muted.")
+                        return
+                    }
+                }
+            }
+            guard declared > 1 else {
+                if active.count < components.count || (!components.isEmpty && (total == nil ||
+                    Self.sourceWidths(components, declared: components.count, total: total) == nil)) {
+                    raw.muted = true
+                    builder.warn("Individual channels of a single source on \(label) can’t be selected. Its audio was muted.")
+                }
+                return
+            }
+            if components.isEmpty, builder.media(for: key)?.audioStreams != nil {
+                // An audio piece represents one source. Only a whole asset
+                // without any channel selection can play the default mix.
+                if audio != nil {
+                    raw.muted = true
+                    builder.warn("The source track on \(label) is unclear. Its audio was muted.")
+                    return
+                }
+                raw.audioStream = Clip.allAudioStreams
+                return
+            }
+            // A file of mono sources also has an unambiguous mapping when
+            // Final Cut lists just the one selected channel.
+            if declared == total, (2...256).contains(declared), components.count == 1,
+               let channel = components[0]["srcCh"].flatMap(Int.init), (1...declared).contains(channel) {
+                raw.audioStream = channel == 1 ? nil : channel - 1
+                builder.updateMedia(key) { media in
+                    media.audioStreams = (0..<declared).map { MediaAudioStream(index: $0, channels: 1) }
+                }
+                return
+            }
+            guard (total != nil || active.count == declared),
+                  let widths = Self.sourceWidths(components, declared: declared, total: total),
+                  active.count == 1 || active.count == declared else {
+                raw.muted = true
+                builder.warn("The microphone layout for \(label) can’t be represented. Its audio was muted.")
+                return
+            }
+            if let prior = builder.media(for: key)?.audioStreams?.map(\.channels),
+               !prior.contains(0), prior != widths {
+                conflictingLayouts.insert(key)
+                builder.warn("The microphone layouts on \(label) are conflicting. All uses of this recording were muted.")
+                raw.muted = true
+                return
+            }
+            builder.updateMedia(key) { media in
+                media.audioStreams = widths.enumerated().map { MediaAudioStream(index: $0.offset, channels: $0.element) }
+            }
+            if active.count == declared {
+                raw.audioStream = Clip.allAudioStreams
+            } else if let selected = components.firstIndex(where: { $0["enabled"] != "0" && $0["active"] != "0" }) {
+                raw.audioStream = selected == 0 ? nil : selected
+            }
+        }
+
+        static func sourceWidths(_ components: [XMLNode], declared: Int, total: Int?) -> [Int]? {
+            guard declared <= 256, components.count == declared else { return nil }
+            var next = 1, widths: [Int] = []
+            for component in components {
+                guard let list = component["srcCh"] else { return nil }
+                let channels = list.split(separator: ",", omittingEmptySubsequences: false)
+                guard (1...64).contains(channels.count) else { return nil }
+                for channel in channels {
+                    guard Int(channel.trimmingCharacters(in: .whitespaces)) == next else { return nil }
+                    next += 1
+                }
+                widths.append(channels.count)
+            }
+            if let total, next - 1 != total { return nil }
+            return widths
+        }
+
+        /// A clip holding video and audio pieces, or a bare video or audio element.
         mutating func plainClip(_ el: XMLNode, start: Time, duration: Time, _ ctx: Context, transition: Transition?,
                                 label: String) -> Added? {
             let piece = el.name == "clip" ? (el.child("video") ?? el.child("audio")) : el
@@ -291,13 +469,29 @@ enum FCPXMLImporter {
                                             sourceStart: source - a.start, speed: retime.speed)
             raw.transitionIn = transition
             raw.reversed = retime.reversed
-            adjustments(el, into: &raw, label: label, localStart: localStart)
+            let pieces = el.name == "audio" ? [el] : el.children("audio").filter { $0["lane"] == nil }
+            let origin = el.name == "clip" ? pieces.first.flatMap { Self.audioOrigin(of: $0, assetStart: a.start) } : nil
+            adjustments(el, into: &raw, label: label, localStart: localStart, audioOrigin: origin)
             if el.name == "clip" {
-                for p in el.children where p.name == "video" || p.name == "audio" { adjustments(p, into: &raw, label: label, localStart: localStart) }
+                for p in el.children where (p.name == "video" || p.name == "audio") && p["lane"] == nil {
+                    // The audio element's own keys use recording timecode, unlike its parent's.
+                    adjustments(p, into: &raw, label: label, localStart: localStart,
+                                audioOrigin: p.name == "audio" ? a.start : nil)
+                }
             }
             let isVideo = (el.name == "video" || (el.name == "clip" && el.child("video") != nil)) && a.video
-            if isVideo { raw.muted = raw.muted || !a.audio || el["srcEnable"] == "video" }
-            return add(raw, video: isVideo, ctx)
+            if isVideo && (!a.audio || el.name == "video" || el["srcEnable"] == "video" || pieces.isEmpty) {
+                raw.muted = true
+            } else if pieces.count > 1 || pieces.first.map({ $0["ref"] != ref }) == true {
+                raw.muted = true
+                builder.warn("The separate sound pieces on \(label) can’t be represented. Its audio was muted.")
+            } else if pieces.first?["enabled"] == "0" {
+                raw.muted = true
+            } else {
+                routeAudio(el, key: a.key, asset: assets[ref], raw: &raw, label: label, audio: pieces.first)
+            }
+            return addTimed(raw, video: isVideo, element: el, localStart: localStart, context: ctx,
+                            audioPiece: el.name == "clip" ? pieces.first : nil, assetStart: a.start)
         }
 
         mutating func add(_ raw: ImportBuilder.RawClip, video: Bool, _ ctx: Context) -> Added? {
@@ -354,17 +548,42 @@ enum FCPXMLImporter {
 
         /// Volume, opacity and position, where simple; anything else is named in a warning. `localStart` is the
         /// clip's own time at its start, which keyframe times count from.
-        mutating func adjustments(_ el: XMLNode, into raw: inout ImportBuilder.RawClip, label: String, localStart: Time = .zero) {
+        mutating func adjustments(_ el: XMLNode, into raw: inout ImportBuilder.RawClip, label: String,
+                                  localStart: Time = .zero, audioOrigin: Time? = nil) {
             for adj in el.children {
                 switch adj.name {
                 case "adjust-volume":
-                    if let db = Self.decibels(adj["amount"]) { raw.volume *= pow(10, db / 20) }
-                    let list = animation(adj, raw: raw, localStart: localStart) { Self.decibels($0).map { pow(10, $0 / 20) } }
-                    if let list { raw.keyframes.volume = list } else { builder.warn("Volume changes over time on \(label) weren't brought in.") }
+                    let parentGain = raw.volume
+                    let gain = Self.decibels(adj["amount"]).map { pow(10, $0 / 20) } ?? 1
+                    raw.volume *= gain
+                    // A J cut can start earlier than the picture. Retain the
+                    // signed delta until after mapping the key to its file.
+                    let list = animation(adj, sourceTime: { time in
+                        if let audioOrigin { return max(.zero, time - audioOrigin) }
+                        return max(.zero, raw.sourceStart + (time - localStart).scaled(by: raw.speed))
+                    }) { Self.decibels($0).map { pow(10, $0 / 20) } }
+                    guard let list else {
+                        builder.warn("Volume changes over time on \(label) weren't brought in.")
+                        continue
+                    }
+                    // A wrapped piece and its parent both affect the sound. A
+                    // static level scales the other's envelope, even at unity.
+                    guard list.isEmpty || raw.keyframes.volume.isEmpty else {
+                        raw.muted = true
+                        builder.warn("Two volume animations on \(label) can’t be combined. Its audio was muted.")
+                        continue
+                    }
+                    let scale = list.isEmpty ? gain : parentGain
+                    if !list.isEmpty { raw.keyframes.volume = list }
+                    if scale != 1 {
+                        for i in raw.keyframes.volume.indices { raw.keyframes.volume[i].value *= scale }
+                    }
                 case "adjust-blend":
                     if let a = adj["amount"].flatMap(Double.init) { raw.opacity = a }
                     if adj["mode"] != nil && adj["mode"] != "0" { builder.warn("The blend mode on \(label) wasn't brought in.") }
-                    let list = animation(adj, raw: raw, localStart: localStart) { Double($0) }
+                    let list = animation(adj, sourceTime: { time in
+                        raw.sourceStart + max(.zero, time - localStart).scaled(by: raw.speed)
+                    }) { Double($0) }
                     if let list { raw.keyframes.opacity = list } else { builder.warn("Opacity changes over time on \(label) weren't brought in.") }
                 case "adjust-transform":
                     // FCPXML positions are in hundredths of the frame's height, y up; turns are anticlockwise.
@@ -394,7 +613,7 @@ enum FCPXMLImporter {
         /// The keyframes of an adjustment's `amount`, at the clip's source times, straight lines between them: [] when
         /// it has none, nil when it changes over time in a way that can't be read (other parameters, or a keyframe
         /// that isn't a number). Fades are read with the transitions.
-        func animation(_ adj: XMLNode, raw: ImportBuilder.RawClip, localStart: Time, value: (String) -> Double?) -> [Keyframe]? {
+        func animation(_ adj: XMLNode, sourceTime: (Time) -> Time, value: (String) -> Double?) -> [Keyframe]? {
             var out: [Keyframe] = []
             for param in adj.children("param") {
                 guard param["name"] == "amount" else { return nil }
@@ -402,8 +621,7 @@ enum FCPXMLImporter {
                     guard child.name == "keyframeAnimation" else { return nil }
                     for k in child.children("keyframe") {
                         guard let time = ImportTime.rational(k["time"]), let v = k["value"].flatMap(value), v.isFinite else { return nil }
-                        let source = raw.sourceStart + max(.zero, time - localStart).scaled(by: raw.speed)
-                        out.append(Keyframe(time: source, value: v))
+                        out.append(Keyframe(time: sourceTime(time), value: v))
                     }
                 }
             }
@@ -539,8 +757,14 @@ enum FCPXMLImporter {
             raw.reversed = retime.reversed
             adjustments(el, into: &raw, label: label, localStart: localStart)
             let asVideo = hasVideo && enable != "audio"
-            if asVideo { raw.muted = raw.muted || enable == "video" || !hasAudio }
-            return add(raw, video: asVideo, ctx)
+            if enable == "video" || (asVideo && !hasAudio) { raw.muted = true }
+            if let role = el.children("audio-role-source").first(where: {
+                $0["enabled"] == "0" || $0["active"] == "0" || !$0.children.isEmpty || $0["duration"] != nil || $0["start"] != nil
+            }) {
+                raw.muted = true
+                builder.warn("The individual audio role \(role["role"] ?? "") on \(label) can’t be represented. Its audio was muted.")
+            }
+            return addTimed(raw, video: asVideo, element: el, localStart: localStart, context: ctx)
         }
 
         /// Synchronised and multicam clips: their contents are laid out on the timeline in their place.

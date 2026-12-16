@@ -46,29 +46,6 @@ enum OtherEditorExporter {
         return root
     }()
 
-    // FCPXML uses absolute levels for volume keyframes. Fold an animated track's
-    // fader into every clip once, including static neighbours on the same track.
-    private static func foldFaders(_ tracks: inout [Track], notes: inout [String]) {
-        let ceiling = pow(10.0, 12.0 / 20.0)
-        for t in tracks.indices {
-            let gain = tracks[t].volume
-            guard gain != 1, tracks[t].clips.contains(where: { !$0.keyframes.volume.isEmpty }) else { continue }
-            var limited = false
-            for c in tracks[t].clips.indices {
-                var clip = tracks[t].clips[c]
-                clip.volume *= gain
-                if clip.volume > ceiling { limited = true }
-                for k in clip.keyframes.volume.indices {
-                    clip.keyframes.volume[k].value *= gain
-                    if clip.keyframes.volume[k].value > ceiling { limited = true }
-                }
-                tracks[t].clips[c] = clip
-            }
-            tracks[t].volume = 1
-            if limited { notes.append("FCPXML limits volume on \(tracks[t].name) to +12 dB.") }
-        }
-    }
-
     static func export(_ original: Project, mediaFolder: URL, format: ExchangeFormat, media: ArchiveMediaMode,
                        handle: Time, mediaBaseURL: URL?,
                        progress: @escaping @Sendable (Double) -> Void) async throws -> OtherEditorExport {
@@ -98,6 +75,7 @@ enum OtherEditorExporter {
         }
         var exported = project
         var trimmed: [UUID: URL] = [:]
+        var exportNames: [UUID: String] = [:]
         if media == .trimmed {
             let wanted = project.usedMediaRanges(handle: handle)
             let used = project.usedMediaRanges(handle: .zero)
@@ -116,6 +94,14 @@ enum OtherEditorExporter {
                                           fileName: cut.url.lastPathComponent)
                     trimmed[id] = cut.url
                     streams[id] = cut.streams
+                    // A trimmed MP4 may now be a MOV. Keep the display label,
+                    // but give the copy a single extension for its new container.
+                    let original = (item.fileName as NSString).pathExtension
+                    let label = item.name as NSString
+                    if !original.isEmpty, label.pathExtension.lowercased() == original.lowercased(),
+                       cut.url.pathExtension.lowercased() != original.lowercased() {
+                        exportNames[id] = label.deletingPathExtension + "." + cut.url.pathExtension
+                    }
                 } else {
                     notes.append("\(item.name) couldn't be trimmed without re-encoding, so all of it is included.")
                 }
@@ -125,14 +111,8 @@ enum OtherEditorExporter {
             MediaTrimmer.updateStreams(streams, in: &exported)
         }
 
-        // 2. The file.
-        if format == .fcpxml {
-            foldFaders(&exported.tracks, notes: &notes)
-            for i in exported.nested.indices {
-                foldFaders(&exported.nested[i].tracks, notes: &notes)
-            }
-        }
-        let options = ExchangeOptions(mediaBaseURL: mediaBaseURL)
+        // 2. Leave faders intact until the writer resolves sends and automation.
+        let options = ExchangeOptions(mediaBaseURL: mediaBaseURL, exportedNames: exportNames)
         let result = ExchangeExporter.export(exported, format: format, options: options)
         let disclosure = review.disclosure(media: media, referencesFiles: !result.media.isEmpty)
         if media == .none {

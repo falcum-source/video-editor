@@ -14,6 +14,7 @@ struct ImportBuilder {
         var width = 0, height = 0
         var frameRate: FrameRate?
         var hasAudio: Bool?
+        var audioStreams: [MediaAudioStream]?
         /// A nested sequence's: whether anything in it has a picture.
         var hasVideo: Bool?
         var reel: String?
@@ -35,6 +36,7 @@ struct ImportBuilder {
         var volume = 1.0
         var opacity = 1.0
         var muted = false
+        var audioStream: Int?
         var transform = ClipTransform.identity
         /// Opacity and volume over time, at source times (the others aren't read).
         var keyframes = ClipKeyframes()
@@ -70,8 +72,8 @@ struct ImportBuilder {
     var audio: [Int: TrackDraft] = [:]
     var markers: [Marker] = []
     private(set) var warnings: [String] = []
-    /// Stereo files often come as the same clip on two audio tracks (one per channel): keep one, or it plays twice
-    /// as loud.
+    /// EDLs can repeat a clip once per channel. XML importers resolve channel
+    /// selectors themselves; equal edit times alone never identify a stereo pair.
     var mergeChannelCopies = false
     /// In Final Cut Pro 7 XML and EDLs a video clip's sound is its own clip on an audio track, so the video clip
     /// itself is silent.
@@ -135,6 +137,7 @@ struct ImportBuilder {
             if kind == .audio { hasAudio = true }
             items[key] = MediaItem(id: d.id, name: d.name, kind: kind, fileName: "", duration: d.duration ?? .zero,
                                    width: d.width, height: d.height, frameRate: d.frameRate, hasAudio: hasAudio)
+            if hasAudio { items[key]?.audioStreams = d.audioStreams }
         }
 
         var tooShort = 0, overlaps = 0, wrongTrack = 0, beforeMedia = 0
@@ -190,6 +193,7 @@ struct ImportBuilder {
                 if item.kind == .video || item.kind == .audio {
                     clip.keyframes.volume = raw.keyframes.volume.map { k in var k = k; k.value = min(max(k.value, 0), 4); return k }
                 }
+                clip.audioStream = raw.audioStream
                 clip.reversed = raw.reversed && (item.kind == .video || item.kind == .audio || item.kind == .sequence)
                 if kind == .audio { clip.opacity = 1; clip.transform = .identity }
                 if item.kind == .title { titleItems.append(item) }

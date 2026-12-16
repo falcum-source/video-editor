@@ -85,7 +85,6 @@ enum FCPXMLExporter {
             let tracks = context.timeline(project.tracks)
             let markerEnd = project.markers.map { $0.time + rate.frame }.max() ?? .zero
             let (spine, length) = storyline(tracks, markers: project.markers, minimumEnd: markerEnd)
-            if project.masterVolume != 1 { context.warnings.note("The master volume isn't in the file", nil) }
 
             let root = XMLOut("fcpxml", [("version", "1.10")])
             let resources = root.element("resources")
@@ -179,8 +178,12 @@ enum FCPXMLExporter {
             }
             if Self.hasAudio(item) {
                 a.set("hasAudio", "1")
-                a.set("audioSources", "1")
-                a.set("audioChannels", "2")
+                let widths = item.exchangeChannelCounts
+                a.set("audioSources", String(widths.count))
+                a.set("audioChannels", String(widths.reduce(0, +)))
+                if item.audioStreamCount > 1, item.audioStreams?.contains(where: { !(1...64).contains($0.channels) }) == true {
+                    context.warnings.note("Unknown microphone widths are written as mono. Check channel assignments", item.name)
+                }
                 a.set("audioRate", "48000")
             }
             a.add(XMLOut("media-rep", [("kind", "original-media"), ("src", context.mediaURL(item))]))
@@ -195,7 +198,7 @@ enum FCPXMLExporter {
             if let id = sequenceIDs[key] { return id }
             let id = newID()
             sequenceIDs[key] = id
-            let (spine, length) = storyline(context.timeline(tracks), markers: [], minimumEnd: .zero)
+            let (spine, length) = storyline(context.timeline(tracks, nested: true), markers: [], minimumEnd: .zero)
             let m = XMLOut("media", [("id", id), ("name", name)])
             m.element("sequence", sequenceAttributes(length)).add(spine)
             // After the sequences it holds, so every resource is described before it is used.
@@ -215,10 +218,14 @@ enum FCPXMLExporter {
             var taken = Set<UUID>()
             for v in videos {
                 for clip in tracks[v].clips {
-                    guard let link = clip.linkID else { continue }
-                    for a in audios where !tracks[a].muted {
+                    // A combined picture and sound clip loses the source choice
+                    // when the other microphones have their own connected lanes.
+                    guard clip.isEnabled, !tracks[v].hidden, let link = clip.linkID,
+                          (project.mediaItem(clip.mediaID)?.audioStreamCount ?? 0) <= 1 else { continue }
+                    for a in audios where !tracks[a].muted && tracks[a].volume > 0 {
                         if let sound = tracks[a].clips.first(where: {
-                            $0.linkID == link && $0.mediaID == clip.mediaID && !$0.muted && !taken.contains($0.id)
+                            $0.isEnabled && $0.audioStreamIndex == 0 && $0.linkID == link && $0.mediaID == clip.mediaID
+                                && !$0.muted && !taken.contains($0.id)
                                 && $0.start == clip.start && $0.duration == clip.duration && $0.sourceStart == clip.sourceStart
                                 && $0.speed == clip.speed && $0.reversed == clip.reversed && $0.freeze == clip.freeze
                                 && $0.speedRamp == clip.speedRamp
@@ -382,8 +389,12 @@ enum FCPXMLExporter {
                 if kind == .audio { el.set("srcEnable", "audio") } else if partner == nil, Self.hasAudio(item) { el.set("srcEnable", "video") }
             }
             let hidden = kind == .video && track.hidden
-            let silent = kind == .audio && (track.muted || clip.muted)
-            if hidden || silent {
+            let unavailable = kind == .audio && clip.audioStreamIndex > 0 && clip.audioStreamIndex >= item.audioStreamCount
+            if unavailable { context.warnings.note("Unavailable microphone silenced", name) }
+            // The decibel floor is still audible at high gain. Keep a track
+            // with its fader at zero silent independently of clip automation.
+            let silent = kind == .audio && (track.muted || track.volume == 0 || clip.muted || unavailable)
+            if hidden || silent || !clip.isEnabled {
                 el.set("enabled", "0")
                 context.warnings.note("Clips on hidden or muted tracks, and muted clips, are written as disabled clips", name)
             }
@@ -395,7 +406,7 @@ enum FCPXMLExporter {
             if kind == .audio || partner != nil {
                 let sound = partner?.clip ?? clip
                 let soundTrack = partner?.track ?? track
-                volume(sound, gain: sound.volume * soundTrack.volume, el, localStart: localStart,
+                volume(sound, fader: soundTrack.volume, el, localStart: localStart,
                        fadeIn: !fadeInByTransition, fadeOut: !fadeOutByTransition)
                 if soundTrack.pan != 0 { context.warnings.note("Track pan isn't in the file", soundTrack.name) }
                 context.noteUnsupported(sound, kind: .audio, rampsWritten: true, keyframesWritten: [.volume], easedKeyframesWritten: false)
@@ -405,6 +416,17 @@ enum FCPXMLExporter {
                                         easedKeyframesWritten: false)
             }
             let result = Item(el: el, offset: clip.start, duration: clip.duration, localStart: localStart)
+            if kind == .audio, item.audioStreamCount > 1 {
+                let widths = item.exchangeChannelCounts
+                var first = 1
+                for (index, width) in widths.enumerated() {
+                    let channels = (first..<(first + width)).map(String.init).joined(separator: ",")
+                    let active = clip.playsAllAudioStreams || clip.audioStreamIndex == index
+                    result.tail.append(XMLOut("audio-channel-source", [("srcCh", channels),
+                        ("active", active ? "1" : "0"), ("enabled", active ? "1" : "0")]))
+                    first += width
+                }
+            }
             if let title = clip.title { result.tail = titleText(title) }
             return result
         }
@@ -477,8 +499,13 @@ enum FCPXMLExporter {
             }
         }
 
-        mutating func volume(_ clip: Clip, gain: Double, _ el: XMLOut, localStart: Time, fadeIn: Bool, fadeOut: Bool) {
-            let animation = keyframes(clip.keyframes.volume, of: clip, localStart: localStart) { Self.decibels($0) }
+        mutating func volume(_ clip: Clip, fader: Double, _ el: XMLOut, localStart: Time, fadeIn: Bool, fadeOut: Bool) {
+            let gain = clip.volume * fader
+            let ceiling = pow(10.0, 12.0 / 20.0)
+            if gain > ceiling || clip.keyframes.volume.contains(where: { $0.value * fader > ceiling }) {
+                context.warnings.note("FCPXML limits volume to +12 dB", context.label(clip))
+            }
+            let animation = keyframes(clip.keyframes.volume, of: clip, localStart: localStart) { Self.decibels($0 * fader) }
             let fades = (fadeIn && clip.fadeIn > .zero) || (fadeOut && clip.fadeOut > .zero)
             guard gain != 1 || animation != nil || fades else { return }
             let adjust = el.element("adjust-volume", [("amount", Self.decibels(gain))])
