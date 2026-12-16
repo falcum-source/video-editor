@@ -163,6 +163,9 @@ public final class EditorSession {
         /// the linked sound follows.
         var alignment: String?
         var linkedSound: Bool?
+        /// For `setAudioStream` (nil: the first, -1: all of them) and `place` (how several sound tracks go down).
+        var stream: Int?
+        var streams: AudioStreamLayout?
         /// For `pasteAttributes` and `removeAttributes` (`ClipAttributes`' bits).
         var attributes: ClipAttributes?
         /// For `addTemplate`.
@@ -274,7 +277,7 @@ public final class EditorSession {
                 guard let item = project.mediaItem(id) else { throw EditError.noSuchMedia }
                 guard let track = EditorSession.track(for: item.kind, in: project) else { throw EditError.trackLocked }
                 _ = project.matchFirstVideo(item)
-                return try project.insert(media: id, inTrack: track, at: time).id
+                return try project.insert(media: id, inTrack: track, at: time, streams: r.streams).id
             }
         case "move":
             let mode = try placeMode(r.mode)
@@ -301,6 +304,12 @@ public final class EditorSession {
             out.clipID = try perform("Detach audio") { try $0.detachAudio(try need(r.clipID)).id }
         case "unlink":
             try perform("Unlink") { try $0.unlink(try need(r.clipID)) }
+        case "setAudioStream":
+            try perform("Audio track") { try $0.setAudioStream(try need(r.clipID), to: r.stream) }
+        case "mergeAudioStreams":
+            out.clipID = try perform("Merge audio tracks") { try $0.mergeAudioStreams(try need(r.clipID)).id }
+        case "separateAudioStreams":
+            try perform("Separate audio tracks") { _ = try $0.separateAudioStreams(try need(r.clipID)) }
         case "setSpeed":
             let speed = try need(r.speed)
             guard speed.isFinite else { throw EditError.outOfRange }

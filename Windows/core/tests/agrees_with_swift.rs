@@ -342,11 +342,17 @@ fn media(rate: Option<(i64, i64)>) -> Value {
     let fr = |r: Option<(i64, i64)>| r.map(|(n, d)| json!({"numerator": n, "denominator": d}));
     json!([
         {"id": Id::new(), "name": "a.mp4", "kind": "video", "fileName": "a.mp4", "duration": 10 * s + 12345,
-         "width": 1280, "height": 720, "hasAudio": true, "frameRate": fr(rate)},
+         "width": 1280, "height": 720, "hasAudio": true, "frameRate": fr(rate),
+         // A game recording: the game, a microphone and voice chat on sound tracks of their own.
+         "audioStreams": [{"index": 0, "trackID": 2, "channels": 2, "name": "Game", "duration": 10 * s + 12345, "enabled": true},
+                          {"index": 1, "trackID": 3, "channels": 1, "name": "Mic", "duration": 10 * s, "enabled": true},
+                          {"index": 2, "trackID": 4, "channels": 2, "duration": 9 * s, "enabled": false}]},
         {"id": Id::new(), "name": "b.mov", "kind": "video", "fileName": "b.mov", "duration": 6 * s,
          "width": 1920, "height": 1080, "hasAudio": false},
         {"id": Id::new(), "name": "c.m4a", "kind": "audio", "fileName": "c.m4a", "duration": 7 * s + s / 3,
-         "width": 0, "height": 0, "hasAudio": true},
+         "width": 0, "height": 0, "hasAudio": true,
+         "audioStreams": [{"index": 0, "trackID": 1, "channels": 2, "duration": 7 * s + s / 3, "enabled": true},
+                          {"index": 1, "trackID": 2, "channels": 1, "language": "en", "duration": 7 * s, "enabled": true}]},
         {"id": Id::new(), "name": "d.png", "kind": "image", "fileName": "d.png", "duration": 0,
          "width": 800, "height": 600, "hasAudio": false},
     ])
@@ -385,7 +391,9 @@ fn random_request(rng: &mut Rng, dragging: bool) -> (Value, Vec<(&'static str, T
                 1 | 2 => Target::MulticamMedia(rng.below(4)),
                 _ => Target::Media(rng.below(8)),
             };
-            (json!({"op": "place", "time": rng.time(30)}), vec![("mediaID", media)])
+            let mut r = json!({"op": "place", "time": rng.time(30)});
+            if rng.chance(30) { r["streams"] = json!(if rng.chance(50) { "merged" } else { "separate" }); }
+            (r, vec![("mediaID", media)])
         }
         2 | 3 => (json!({"op": "move", "start": rng.time(30), "mode": modes[rng.below(3)]}),
                   vec![("clipID", clip), ("trackID", Target::Track(rng.below(8)))]),
@@ -665,6 +673,16 @@ fn random_request(rng: &mut Rng, dragging: bool) -> (Value, Vec<(&'static str, T
             (json!({"op": "setColorMatch", "colorMatch": if rng.chance(75) { color_match(rng) } else { Value::Null }}), vec![("clipID", clip)])
         },
         64..=93 => random_newer_request(rng),
+        // Files with several sound tracks.
+        94 => match rng.below(3) {
+            0 => {
+                let mut r = json!({"op": "setAudioStream"});
+                if rng.chance(80) { r["stream"] = json!(rng.below(6) as i64 - 1); }
+                (r, vec![("clipID", clip)])
+            }
+            1 => (json!({"op": "mergeAudioStreams"}), vec![("clipID", clip)]),
+            _ => (json!({"op": "separateAudioStreams"}), vec![("clipID", clip)]),
+        },
         // Audio effects.
         96 => {
             let kinds: Vec<&str> = editor_core::audio_effects::AUDIO_EFFECTS.iter().map(|k| k.raw).chain(["unsupported"]).collect();

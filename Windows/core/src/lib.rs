@@ -11,6 +11,7 @@ pub mod bins;
 pub mod chapters;
 pub mod clipboard;
 pub mod color;
+pub mod audio_streams;
 pub mod ducking;
 pub mod easing;
 pub mod edits;

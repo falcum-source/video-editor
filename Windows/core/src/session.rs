@@ -73,6 +73,9 @@ struct Request {
     sync: Option<String>,
     times: Option<Vec<Time>>,
     angle: Option<i64>,
+    /// For `setAudioStream` (None: the first, -1: all) and `place` (how several sound tracks go down).
+    stream: Option<i64>,
+    streams: Option<crate::audio_streams::AudioStreamLayout>,
     follows_video: Option<bool>,
     volume: Option<f64>,
     pan: Option<f64>,
@@ -253,7 +256,7 @@ impl Session {
                     let item = p.media_item(id).cloned().ok_or(EditError::NoSuchMedia)?;
                     let track = p.track_for(item.kind).ok_or(EditError::TrackLocked)?;
                     p.match_first_video(&item);
-                    p.insert(id, track, time, PlaceMode::NearestFree, true)
+                    p.insert_streams(id, track, time, PlaceMode::NearestFree, true, r.streams)
                 });
                 out["clipID"] = json!(edit(clip)?.id);
             }
@@ -285,6 +288,16 @@ impl Session {
             "duplicate" => { let c = need(r.clip_id)?; out["clipID"] = json!(edit(perform(h, open, "Duplicate", |p| p.duplicate(c)))?.id); }
             "detachAudio" => { let c = need(r.clip_id)?; out["clipID"] = json!(edit(perform(h, open, "Detach audio", |p| p.detach_audio(c)))?.id); }
             "unlink" => { let c = need(r.clip_id)?; edit(perform(h, open, "Unlink", |p| p.unlink(c)))?; }
+            "setAudioStream" => { let c = need(r.clip_id)?; edit(perform(h, open, "Audio track", |p| p.set_audio_stream(c, r.stream)))?; }
+            "mergeAudioStreams" => {
+                let c = need(r.clip_id)?;
+                let kept = edit(perform(h, open, "Merge audio tracks", |p| p.merge_audio_streams(c)))?;
+                out["clipID"] = json!(kept.id);
+            }
+            "separateAudioStreams" => {
+                let c = need(r.clip_id)?;
+                edit(perform(h, open, "Separate audio tracks", |p| p.separate_audio_streams(c).map(|_| ())))?;
+            }
             "setSpeed" => {
                 let (c, s) = (need(r.clip_id)?, need(r.speed)?);
                 if !s.is_finite() { return Err(EditError::OutOfRange.to_string()); }

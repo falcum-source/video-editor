@@ -106,6 +106,8 @@ impl Project {
         // Sound effects only on media with sound.
         let sounds = item.kind == MediaKind::Audio || ((item.kind == MediaKind::Video || item.kind == MediaKind::Sequence) && item.has_audio);
         if !sounds || clip.freeze { out.audio_effects.clear(); }
+        // A sound track the new media doesn't have: its first.
+        if clip.audio_stream().is_some_and(|st| st > 0 && st as usize >= item.audio_stream_count()) { out.set_audio_stream_value(None); }
         if item.has_no_length() {
             // A picture: normal speed from its start; keyframes stay where they were in the clip.
             out.speed = 1.0; out.speed_ramp = None; out.reversed = false; out.freeze = false;
@@ -157,7 +159,11 @@ impl Project {
                 let member = p.tracks[t].clips[c].clone();
                 if member.media_id != main.media_id { continue; }
                 let kind = p.tracks[t].kind;
-                if Self::fits(&item, kind) {
+                if kind == TrackKind::Audio && member.id != main.id && !member.plays_all_audio_streams()
+                    && member.audio_stream_index() > 0 && member.audio_stream_index() as usize >= item.audio_stream_count() {
+                    // The sound clip of a stream the new media doesn't have goes.
+                    gone.push(member.id);
+                } else if Self::fits(&item, kind) {
                     // Members play the same part of the same media, so they get the same start and stay in sync.
                     p.tracks[t].clips[c] = p.replaced(&member, kind, &item, alignment)?;
                     done.push(member.id);
