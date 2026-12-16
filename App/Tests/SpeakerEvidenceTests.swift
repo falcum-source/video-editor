@@ -26,6 +26,21 @@ final class SpeakerEvidenceTests: XCTestCase {
                                              reserved: []), [7, nil, 7, nil, nil, nil])
     }
 
+    func testNearbyCorrectionJustOutsidePeakRequiresRepeatedSupport() {
+        let a = SpeakerReading(pitch: 2, brightness: -10, level: -20)
+        let b = SpeakerReading(pitch: 5, brightness: -10, level: -20)
+        let far = SpeakerReading(pitch: 10, brightness: -10, level: -20)
+        // The second voice is outside the peak's two-semitone window but
+        // still too close to distinguish from a change in intonation.
+        var words: [(SpeakerReading, Int?)] = [(a, 4), (a, 4), (b, 7), (a, nil), (a, nil)]
+        XCTAssertEqual(SpeakerReading.labels(words, reserved: []), [4, 4, 7, nil, nil])
+        words[3].1 = 4
+        XCTAssertEqual(SpeakerReading.labels(words, reserved: []), [4, 4, 7, 4, 4])
+        words[3].1 = nil
+        words[2] = (far, 7)
+        XCTAssertEqual(SpeakerReading.labels(words, reserved: []), [4, 4, 7, 4, 4])
+    }
+
     func testClosePitchNeedsDistinctRepeatedSpectralEvidence() {
         let a = SpeakerReading(pitch: 4, brightness: -13, level: -20)
         let b = SpeakerReading(pitch: 4.5, brightness: -5, level: -20)
