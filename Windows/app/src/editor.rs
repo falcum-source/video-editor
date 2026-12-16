@@ -28,6 +28,8 @@ pub struct Message {
 /// What an import thread sends back once all its files are copied and read.
 struct ImportResult {
     items: Vec<MediaItem>,
+    /// What each item's file said about itself (codecs), kept in the Project panel's entries.
+    details: Vec<(Id, editor_core::bins::MediaDetails)>,
     failures: Vec<String>,
     /// Where to put them: a track and a time (None: where `add_media` puts media, at the playhead).
     place: Option<(Option<Id>, Time)>,
@@ -52,6 +54,8 @@ pub struct Editor {
     saver: Saver,
     imports_tx: Sender<ImportResult>,
     imports_rx: Receiver<ImportResult>,
+    /// Codec details of files just read, until `add_media` puts them in the project.
+    pending_details: std::collections::HashMap<Id, editor_core::bins::MediaDetails>,
     importing: usize,
     /// Media that finished importing during a drag: placed when the drag ends, as a drag takes every change into
     /// its own undo step.
@@ -78,7 +82,7 @@ impl Editor {
         crate::autosave::mark_open(&folder);
         Editor {
             history: History::new(project), folder, selection: None, extra_selection: vec![], extra_for: None, playhead: Time::ZERO, playing: false, audio,
-            sound_given: vec![], message: None, unsaved_since: None, saver, imports_tx, imports_rx, importing: 0,
+            sound_given: vec![], message: None, unsaved_since: None, saver, imports_tx, imports_rx, pending_details: Default::default(), importing: 0,
             waiting_media: vec![], drag_origin: None, waker, sequence_path: vec![], sequence_times: vec![], view: None,
             backups: Default::default(),
         }
@@ -395,10 +399,10 @@ impl Editor {
         let tx = self.imports_tx.clone();
         let waker = self.waker.clone();
         std::thread::spawn(move || {
-            let mut result = ImportResult { items: vec![], failures: vec![], place };
+            let mut result = ImportResult { items: vec![], details: vec![], failures: vec![], place };
             for file in files {
                 match import_one(&file, &media) {
-                    Ok(item) => result.items.push(item),
+                    Ok((item, details)) => { result.details.push((item.id, details)); result.items.push(item) }
                     Err(e) => result.failures.push(e),
                 }
             }
@@ -412,8 +416,10 @@ impl Editor {
         if self.history.is_dragging() { self.waiting_media.push((items, place)); return; }
         let playhead = place.map_or(self.playhead, |(_, at)| at.max(Time::ZERO));
         let mut left_out = vec![];
+        let mut details = std::mem::take(&mut self.pending_details);
         self.edit("Add media", |p| {
             p.media.extend(items.iter().cloned());
+            for item in &items { if let Some(d) = details.remove(&item.id) { p.set_details(Some(d), item.id); } }
             let before: std::collections::HashSet<Id> = p.tracks.iter().flat_map(|t| &t.clips).map(|c| c.id).collect();
             let wanted = place.and_then(|(t, _)| t).filter(|&t| items.len() == 1 && p.track(t).is_some_and(|tr| Project::fits(&items[0], tr.kind) && !tr.locked));
             left_out = match wanted {
@@ -483,6 +489,7 @@ impl Editor {
                 let text = if more == 0 { first.clone() } else { format!("{first} (and {more} more)") };
                 self.show_message(text);
             }
+            self.pending_details.extend(result.details);
             self.add_media(result.items, result.place);
         }
         if let Some(e) = self.saver.take_error() { self.show_message(e); }
@@ -833,7 +840,7 @@ fn locked_message(kind: MediaKind) -> String {
 }
 
 /// Copies one file into the media folder under a name no other file there has, and reads what it is.
-fn import_one(file: &Path, media: &Path) -> Result<MediaItem, String> {
+fn import_one(file: &Path, media: &Path) -> Result<(MediaItem, editor_core::bins::MediaDetails), String> {
     let shown = file.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "the file".into());
     let probe = media::probe(file).map_err(|e| format!("Couldn't open {shown}: {e}"))?;
     std::fs::create_dir_all(media).map_err(|e| store::friendly(&format!("Couldn't add {shown}"), &e))?;
@@ -844,7 +851,8 @@ fn import_one(file: &Path, media: &Path) -> Result<MediaItem, String> {
         store::friendly(&format!("Couldn't copy {shown}"), &e)
     })?;
     let name = file.file_stem().map(|n| n.to_string_lossy().into_owned()).unwrap_or(shown);
-    Ok(probe.media_item(name, file_name))
+    let details = editor_core::bins::MediaDetails { added: Some(crate::archive::now()), created: None, video_codec: probe.video_codec.clone(), audio_codec: probe.audio_codec.clone() };
+    Ok((probe.media_item(name, file_name), details))
 }
 
 /// What the sound player plays: every heard clip with its loudness, track mix and effects (see

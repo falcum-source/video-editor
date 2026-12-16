@@ -57,6 +57,9 @@ pub struct Probe {
     pub has_audio: bool,
     /// A video's colour, as its file says (HDR: PQ or HLG); None when it says nothing or isn't a video.
     pub color: Option<editor_core::hdr::MediaColorInfo>,
+    /// The picture's and the sound's codec in plain words ("H.264", "HEVC", "AAC", "PCM"…), as the file says.
+    pub video_codec: Option<String>,
+    pub audio_codec: Option<String>,
 }
 
 impl Probe {

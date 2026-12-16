@@ -155,6 +155,9 @@ pub struct ClipVoice {
     mix: TrackMix,
     effects: EffectChain,
     scratch: Vec<f32>,
+    /// The words censored on the clip (bleeps, mutes, replacements): where each sounds on the timeline, and what it
+    /// plays in place.
+    censors: Vec<(editor_core::censor::WordCensor, TimeRange, Vec<f32>)>,
 }
 
 impl ClipVoice {
@@ -167,6 +170,7 @@ impl ClipVoice {
             mix,
             effects: EffectChain::new(&AudioEffect::of_clip(clip), SAMPLE_RATE, 2),
             scratch: vec![],
+            censors: clip.censors().into_iter().filter_map(|c| { let at = c.interval(clip)?; let pcm = c.decoded(); Some((c, at, pcm)) }).collect(),
         }
     }
 
@@ -228,6 +232,19 @@ impl ClipVoice {
             let (l1, r1) = self.sample(index + 1);
             pair[0] = (l0 + (l1 - l0) * frac) * gain;
             pair[1] = (r0 + (r1 - r0) * frac) * gain;
+        }
+        // Censored words: the original fades out and the bleep (or the replacement) comes in, 3 ms each way.
+        if !self.censors.is_empty() {
+            for (k, pair) in scratch.as_chunks_mut::<2>().0.iter_mut().enumerate() {
+                let t = Time((first + (a + k) as i64) * FLICKS_PER_SAMPLE);
+                let gain = (self.shape.at(t) * self.mix.gain) as f32;
+                for (censor, at, pcm) in &self.censors {
+                    if t < at.start || t >= at.end() { continue; }
+                    let (keep, put) = censor.gains((t - at.start).as_seconds(), at.duration.as_seconds(), pcm);
+                    pair[0] = pair[0] * keep + put * gain;
+                    pair[1] = pair[1] * keep + put * gain;
+                }
+            }
         }
         // After the volume, as the iPad (its effects sit after the mix's volume): the effects, then the pan.
         let start = Time((first + a as i64) * FLICKS_PER_SAMPLE);

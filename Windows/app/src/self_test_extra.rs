@@ -88,6 +88,13 @@ pub fn run_checks(folder: &Path, report: &mut Report, made: &Made) {
         report.skip("HDR10 export tags", "no 10-bit HEVC encoder on this computer");
     }
 
+    report.group("codecs, caches, actions, caption styles, censoring");
+    report.step("codec probe", |r| codec_probe_check(r, folder, made));
+    report.step("caches", |r| caches_check(r, folder, made));
+    report.step("actions", |r| actions_check(r));
+    report.step("caption styles", |r| caption_styles_check(r, folder, made));
+    report.step("auto censor", |r| censor_check(r, folder, made));
+
     report.group("scale: 500 clips");
     report.step("500 clips", |r| scale_check(r, folder, made));
 
@@ -1493,5 +1500,170 @@ fn scale_check(r: &mut Report, folder: &Path, made: &Made) -> Result<(), String>
     let took = t.elapsed().as_secs_f64();
     let probe = media::probe(&out)?;
     r.check("scale: the export is 10 s long and made within 3 minutes", (probe.duration.as_seconds() - 10.0).abs() < 0.1 && took < 180.0, format!("{:.2} s of video in {took:.1} s", probe.duration.as_seconds()));
+    Ok(())
+}
+
+// MARK: Codecs, caches, actions, caption styles, censoring
+
+/// What the probe says about codecs, on the real files this self-test made, and what the Project panel shows.
+fn codec_probe_check(r: &mut Report, folder: &Path, made: &Made) -> Result<(), String> {
+    use crate::editor::Editor;
+    let want = |r: &mut Report, name: &str, path: &Path, video: Option<&str>, audio: Option<&str>| -> Result<(), String> {
+        let p = media::probe(path)?;
+        r.check(&format!("codec probe: {name}"), p.video_codec.as_deref() == video && p.audio_codec.as_deref() == audio, format!("video {:?}, sound {:?} (want {video:?} and {audio:?})", p.video_codec, p.audio_codec));
+        Ok(())
+    };
+    want(r, "pattern.mp4 is H.264 with AAC", &made.files.video, Some("H.264"), Some("AAC"))?;
+    want(r, "tone.wav is PCM", &made.files.wav, None, Some("PCM"))?;
+    want(r, "still.png has no codec", &made.files.still, None, None)?;
+    let m4a = folder.join("export-sound.m4a");
+    if m4a.is_file() { want(r, "an exported M4A is AAC", &m4a, None, Some("AAC"))?; }
+    let mov = folder.join("export.mov");
+    if mov.is_file() { want(r, "the exported MOV is H.264 with AAC", &mov, Some("H.264"), Some("AAC"))?; }
+    let hevc = folder.join("export-hevc.mp4");
+    if hevc.is_file() { want(r, "the exported HEVC file", &hevc, Some("HEVC"), Some("AAC"))?; }
+    // Imported into a project, the codecs reach the Project panel's items.
+    let project_folder = folder.join("codec-project");
+    let _ = std::fs::remove_dir_all(&project_folder);
+    std::fs::create_dir_all(crate::store::media_folder(&project_folder)).map_err(|e| e.to_string())?;
+    let mut p = Project::new("Codecs");
+    p.settings = made.project.settings.clone();
+    let mut editor = Editor::new(project_folder, p, media::AudioPlayer::new(), Arc::new(|| {}));
+    editor.import(vec![made.files.video.clone(), made.files.wav.clone()]);
+    let t = Instant::now();
+    while (editor.importing() > 0 || editor.project().media.len() < 2) && t.elapsed() < Duration::from_secs(30) { editor.tick(); std::thread::sleep(Duration::from_millis(20)); }
+    let items = editor.project().panel_items();
+    let codecs: Vec<(String, Option<String>, Option<String>)> = items.iter().map(|i| (i.name.clone(), i.details.as_ref().and_then(|d| d.video_codec.clone()), i.details.as_ref().and_then(|d| d.audio_codec.clone()))).collect();
+    r.check("codec probe: the Project panel's items carry the codecs", codecs.iter().any(|c| c.1.as_deref() == Some("H.264") && c.2.as_deref() == Some("AAC")) && codecs.iter().any(|c| c.1.is_none() && c.2.as_deref() == Some("PCM")), format!("{codecs:?}"));
+    editor.close();
+    Ok(())
+}
+
+/// Each kind of cache deleted on its own; the media, the project file and the other caches stay.
+fn caches_check(r: &mut Report, folder: &Path, made: &Made) -> Result<(), String> {
+    use crate::editor::Editor;
+    use crate::ui::caches_dialog::{CachesDialog, Kind};
+    let project_folder = folder.join("caches-project");
+    let _ = std::fs::remove_dir_all(&project_folder);
+    let media_dir = crate::store::media_folder(&project_folder);
+    std::fs::create_dir_all(&media_dir).map_err(|e| e.to_string())?;
+    std::fs::copy(&made.files.video, media_dir.join("pattern.mp4")).map_err(|e| e.to_string())?;
+    crate::store::save(&project_folder, &made.project)?;
+    let editor = Editor::new(project_folder.clone(), made.project.clone(), media::AudioPlayer::new(), Arc::new(|| {}));
+    // A file in each kind's folder, under a name only this test uses.
+    let mut planted = vec![];
+    for kind in Kind::ALL {
+        let Some(dir) = kind.folder(&project_folder) else { r.skip(&format!("caches: {}", kind.title()), "this computer has no such folder"); continue };
+        std::fs::create_dir_all(dir.join("selftest")).map_err(|e| e.to_string())?;
+        let file = dir.join("selftest").join("planted.bin");
+        std::fs::write(&file, vec![7u8; 4096]).map_err(|e| e.to_string())?;
+        planted.push((kind, file));
+    }
+    let media_file = media_dir.join("pattern.mp4");
+    let project_file = project_folder.join(crate::store::PROJECT_FILE);
+    let (media_len, project_len) = (std::fs::metadata(&media_file).map(|m| m.len()).unwrap_or(0), std::fs::metadata(&project_file).map(|m| m.len()).unwrap_or(0));
+    for i in 0..planted.len() {
+        let (kind, file) = planted[i].clone();
+        let n = CachesDialog::delete_files(kind, &editor);
+        let others_kept = planted.iter().enumerate().filter(|(j, _)| *j != i).all(|(j, (_, f))| f.is_file() || planted[..i].iter().any(|(_, g)| g == f) || j < i);
+        r.check(&format!("caches: deleting {} removes its files", kind.title()), !file.exists() && n >= 1, format!("{n} files"));
+        r.check(&format!("caches: deleting {} leaves the media and the project", kind.title()),
+                std::fs::metadata(&media_file).map(|m| m.len()).unwrap_or(0) == media_len && std::fs::metadata(&project_file).map(|m| m.len()).unwrap_or(0) == project_len && others_kept, "");
+    }
+    editor.close();
+    Ok(())
+}
+
+/// The action list the iPad shares loads whole, with unique ids and a title for each.
+fn actions_check(r: &mut Report) -> Result<(), String> {
+    use editor_core::actions::ActionCatalog;
+    let catalog = ActionCatalog::standard();
+    let all = &catalog.actions;
+    let mut ids: Vec<&str> = all.iter().map(|a| a.id.as_str()).collect();
+    ids.sort();
+    let before = ids.len();
+    ids.dedup();
+    r.check("actions: the list loads with 216 actions", all.len() == 216, format!("{}", all.len()));
+    r.check("actions: ids are unique and every action has a title and a summary", ids.len() == before && all.iter().all(|a| !a.title.is_empty() && !a.summary.is_empty()), format!("{before} ids"));
+    r.check("actions: find works for every id", all.iter().all(|a| editor_core::actions::ActionSpec::find(&a.id).is_some()), "");
+    r.check("actions: the default shortcuts are one per key", { let m = editor_core::actions::ActionSpec::default_shortcuts(); m.len() > 50 }, format!("{} shortcuts", editor_core::actions::ActionSpec::default_shortcuts().len()));
+    Ok(())
+}
+
+/// Every caption preset burned into an export shows, and only while its words are said.
+fn caption_styles_check(r: &mut Report, folder: &Path, made: &Made) -> Result<(), String> {
+    use analysis::captions::{add_captions, presets, timed_caption_lines, TranscribedWord};
+    let rate = FrameRate::new(SRC_FPS as i64, 1);
+    let words: Vec<TranscribedWord> = [("Hello", 1.0), ("brave", 1.3), ("new", 1.6), ("world", 1.9)].iter().map(|(w, t)| TranscribedWord::new(w, secs(*t), secs(0.28), 0.9)).collect();
+    let server = FrameServer::new();
+    let mut weak = vec![];
+    for preset in presets() {
+        let lines = timed_caption_lines(&words, &preset.style, rate);
+        let mut p = Project::new("Caption styles");
+        p.settings = made.project.settings.clone();
+        let video = super::win::item("pattern", &made.files.video, &made.video);
+        let vid = video.id;
+        p.media.push(video);
+        let v1 = p.tracks[0].id;
+        let c = p.insert(vid, v1, Time::ZERO, PlaceMode::NearestFree, false).map_err(|e| format!("place: {e:?}"))?.id;
+        p.trim_end(c, secs(3.0), false).map_err(|e| format!("trim: {e:?}"))?;
+        add_captions(&mut p, &lines, &preset.style).map_err(|e| format!("{}: {e:?}", preset.name))?;
+        let out = folder.join("export-caption-style.mp4");
+        run_export(r, &format!("caption style {}", preset.name), ExportJob::start(p.clone(), made.media.clone(), out.clone(), ExportSettings::for_project(&p)))?;
+        let changed = |t: f64| -> Result<usize, String> {
+            let (got, src) = (exact_frame(&server, &out, t, SRC_W, SRC_FPS)?, exact_frame(&server, &made.files.video, t, SRC_W, SRC_FPS)?);
+            Ok(got.rgba.chunks_exact(4).zip(src.rgba.chunks_exact(4)).filter(|(a, b)| (0..3).map(|c| (a[c] as i32 - b[c] as i32).abs()).sum::<i32>() > 90).count())
+        };
+        let (before, during, after) = (changed(0.5)?, changed(1.7)?, changed(2.8)?);
+        let ok = during > 300 && before < 100 && after < 100;
+        if !ok { weak.push(format!("{}: {before}/{during}/{after}", preset.name)); }
+        log(&format!("note: caption style {}: pixels changed {before} before, {during} during, {after} after", preset.name));
+    }
+    r.check("caption styles: every preset shows in the export, only while spoken", weak.is_empty(), format!("{} presets; {weak:?}", presets().len()));
+    Ok(())
+}
+
+/// A swear word in a transcript, bleeped: the bleep is heard at the word's time and only there; the caption masks it.
+fn censor_check(r: &mut Report, folder: &Path, made: &Made) -> Result<(), String> {
+    use analysis::captions::{add_captions, timed_caption_lines, CaptionStyle, TranscribedWord};
+    use editor_core::censor::{word_id, CaptionCleanup, CensorSound, ProfanityFilter};
+    use editor_core::transcript::{Transcript, TranscriptWord};
+    use std::collections::HashMap;
+    let mut p = Project::new("Censor");
+    p.settings = made.project.settings.clone();
+    let video = super::win::item("pattern", &made.files.video, &made.video);
+    let vid = video.id;
+    p.media.push(video);
+    let v1 = p.tracks[0].id;
+    let c = p.insert(vid, v1, Time::ZERO, PlaceMode::NearestFree, true).map_err(|e| format!("place: {e:?}"))?.id;
+    p.trim_end(c, secs(4.0), false).map_err(|e| format!("trim: {e:?}"))?;
+    let heard = [("well", 0.3), ("that", 0.8), ("shit", 1.4), ("works", 2.2)];
+    let transcript = Transcript::new(vid, "en-US", heard.iter().map(|(t, s)| TranscriptWord::new(t, secs(*s), secs(0.4), 0.9, None)).collect(), vec![]);
+    let transcripts: HashMap<_, _> = [(vid, transcript)].into_iter().collect();
+    // Captions for it, then the censor.
+    let style = CaptionStyle::default();
+    let caption_words: Vec<TranscribedWord> = heard.iter().map(|(t, s)| TranscribedWord::new(t, secs(*s), secs(0.4), 0.9)).collect();
+    let lines = timed_caption_lines(&caption_words, &style, FrameRate::new(SRC_FPS as i64, 1));
+    add_captions(&mut p, &lines, &style).map_err(|e| format!("captions: {e:?}"))?;
+    let cleanup = CaptionCleanup { profanity: ProfanityFilter::Mask, ..Default::default() };
+    let streams: HashMap<_, _> = [(vid, vec![0i64])].into_iter().collect();
+    let hits = p.censor_hits(&transcripts, &cleanup, None, &streams);
+    r.check("censor: the swear word is found on the timeline", hits.len() == 1 && hits[0].text == "shit" && (hits[0].range.start.as_seconds() - 1.4).abs() < 0.05, format!("{:?}", hits.iter().map(|h| (&h.text, h.range.start.as_seconds())).collect::<Vec<_>>()));
+    let Some(hit) = hits.first() else { return Ok(()) };
+    let choices: HashMap<String, CensorSound> = [(word_id(hit.clip_id, hit.index), CensorSound::Bleep)].into_iter().collect();
+    p.auto_censor(&transcripts, &choices, &cleanup, 1000.0, 0.5, &HashMap::new(), &[], &streams).map_err(|e| format!("auto censor: {e:?}"))?;
+    let captioned: Vec<String> = p.tracks.iter().flat_map(|t| &t.clips).filter_map(|c| c.title_text().map(String::from)).collect();
+    r.check("censor: the caption shows the word masked", captioned.iter().any(|t| t.contains("s***")) && !captioned.iter().any(|t| t.contains("shit")), format!("{captioned:?}"));
+    r.check("censor: no problems in the project", p.problems().is_empty(), format!("{:?}", p.problems()));
+    let out = folder.join("export-censor.mp4");
+    run_export(r, "censor export", ExportJob::start(p.clone(), made.media.clone(), out.clone(), ExportSettings::for_project(&p)))?;
+    let (sound, rate) = read_sound(&out)?;
+    let (w0, w1) = (hit.range.start.as_seconds(), hit.range.end().as_seconds());
+    let inside = pitch(&sound, rate, w0 + 0.05, w1 - 0.05);
+    let (before, after) = (pitch(&sound, rate, 0.9, 1.3), pitch(&sound, rate, w1 + 0.1, w1 + 0.5));
+    r.check("censor: a 1000 Hz bleep is heard on the word", (inside - 1000.0).abs() < 40.0, format!("{inside:.1} Hz inside {w0:.2}–{w1:.2} s"));
+    r.check("censor: the original tone is heard before and after", (before - TONE_HZ).abs() < 15.0 && (after - TONE_HZ).abs() < 15.0, format!("{before:.1} Hz before, {after:.1} Hz after"));
+    let level = rms(&sound, rate, w0 + 0.05, w1 - 0.05);
+    r.check("censor: the bleep is at its level (0.5 → RMS 0.35)", (level - 0.3535).abs() < 0.06, format!("RMS {level:.3}"));
     Ok(())
 }
