@@ -45,6 +45,7 @@ pub fn run_checks(folder: &Path, report: &mut Report) {
         if !made { continue; }
         report.step("scrub", |r| { scrub_check(r, &path, false); Ok(()) });
         report.step("scrub, warmed", |r| { scrub_check(r, &path, true); Ok(()) });
+        report.step("scrub back and forth", |r| { scrub_around_check(r, &path); Ok(()) });
         // As the preview plays (decoded on the graphics chip, kept there), then with the pictures copied to memory,
         // then decoded on the processor (no hardware decoder).
         for how in [Decoding::Card, Decoding::Memory, Decoding::Processor] {
@@ -210,6 +211,36 @@ fn scrub_check(r: &mut Report, path: &Path, warm: bool) {
     r.check(&format!("scrub{}: exact frame", if warm { ", warmed" } else { "" }), e_med.is_finite(),
             format!("median {e_med:.0} ms, worst {e_max:.0} ms; opening the file took {open_ms:.0} ms; {} on the graphics chip, {} on the processor",
                     m.gpu_decoders, m.cpu_decoders));
+}
+
+/// Scrubbing back and forth near one place, as an editor finds a cut: a picture is shown, a moment later the
+/// frames a few either side are asked for. How long each takes to show its own picture, and how many pictures
+/// that decoded (the ones around a scrub are decoded while nothing else is asked, so none should be).
+fn scrub_around_check(r: &mut Report, path: &Path) {
+    let server = FrameServer::new();
+    let centre = FRAMES / 2;
+    if wait_for(Duration::from_secs(30), || server.frame(path, frame_time(centre), false, PREVIEW_WIDTH).filter(|f| f.time == frame_time(centre))).is_none() {
+        r.check("scrub back and forth", false, "the first picture never came");
+        return;
+    }
+    // A moment on the picture, as an editor looks at it (4K decodes slowly on GitHub's machine).
+    std::thread::sleep(Duration::from_millis(1500));
+    let before = media::stats();
+    let mut ms = vec![];
+    for d in [3i32, -2, 5, -6, 1, -1, 7, -8, 4, -3] {
+        let n = (centre as i32 + d) as u32;
+        let t = Instant::now();
+        if wait_for(Duration::from_secs(10), || server.frame(path, frame_time(n), false, PREVIEW_WIDTH).filter(|f| f.time == frame_time(n))).is_none() {
+            r.check("scrub back and forth", false, format!("frame {n} never came"));
+            return;
+        }
+        ms.push(t.elapsed().as_secs_f64() * 1000.0);
+        std::thread::sleep(Duration::from_millis(80));
+    }
+    let decoded = media::stats().frames_decoded.saturating_sub(before.frames_decoded);
+    let (median, worst) = spread(ms);
+    r.check("scrub back and forth", worst < 50.0,
+            format!("10 frames up to 8 either side: median {median:.0} ms, worst {worst:.0} ms to the exact picture; {decoded} pictures decoded meanwhile"));
 }
 
 /// Where the preview's pictures are decoded and kept, in a playback check.
