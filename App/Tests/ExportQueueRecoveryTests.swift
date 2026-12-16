@@ -26,17 +26,28 @@ final class ExportQueueRecoveryTests: XCTestCase {
             project.media = [file]
             try project.append(media: file.id, toTrack: project.tracks[0].id)
             try store.save(project)
+            try Data("old".utf8).write(to: store.mediaFolder(project.id).appendingPathComponent(file.fileName))
             self.project = project
             self.store = store
         }
 
-        func runner() -> ExportQueueRunner {
+        var take: URL { store.mediaFolder(project.id).appendingPathComponent("take.mov") }
+
+        func runner(succeeding: Bool = false) -> ExportQueueRunner {
             ExportQueueRunner(store: store, folder: root.appendingPathComponent("Queue"),
                               outputFolder: root.appendingPathComponent("Exports"),
-                              applicationState: { self.state }) { _, settings, _ in
+                              applicationState: { self.state }) { _, settings, url in
                 self.launched.append(settings)
                 let job = ExportJob(kind: .video)
-                job.fail(self.error)
+                if succeeding {
+                    job.start(work: {
+                        ExportJob.PreparedWork(url: url, estimatedBytes: 3) { _ in
+                            try Data(contentsOf: self.take).write(to: url)
+                        }
+                    })
+                } else {
+                    job.fail(self.error)
+                }
                 return job
             }
         }
@@ -48,6 +59,119 @@ final class ExportQueueRecoveryTests: XCTestCase {
         }
 
         func cleanUp() { try? FileManager.default.removeItem(at: root) }
+    }
+
+    func testInterruptedAndWaitingJobsRejectReplacedSourceButFreshJobFinishes() async throws {
+        let f = try Fixture()
+        defer { f.cleanUp() }
+        let runner = f.runner()
+        runner.pause()
+        let master = try runner.add(project: f.project, settings: .init(codec: .hevc), title: "Master")
+        let delivery = try runner.add(project: f.project, settings: .init(), title: "Delivery")
+        f.error = CancellationError()
+        runner.resume()
+        runner.pause()
+        runner.background.onExpired?()
+        try await f.settle(runner)
+        XCTAssertEqual(runner.queue.waiting.map(\.id), [master.id, delivery.id])
+
+        try Data("new".utf8).write(to: f.take, options: .atomic)
+        let reopened = f.runner(succeeding: true)
+        reopened.startIfNeeded()
+        let fresh = try reopened.add(project: f.project, settings: .init(), title: "New")
+        reopened.resume()
+        let deadline = Date().addingTimeInterval(5)
+        while reopened.queue.hasPending && Date() < deadline { try await Task.sleep(nanoseconds: 10_000_000) }
+        for id in [master.id, delivery.id] {
+            guard case .failed(let reason) = reopened.queue.item(id)?.status else { return XCTFail("Used replacement") }
+            XCTAssertTrue(reason.contains("take.mov"))
+        }
+        XCTAssertEqual(f.launched, [master.settings, fresh.settings])
+        let newFile = try XCTUnwrap(reopened.fileURL(for: XCTUnwrap(reopened.queue.item(fresh.id))))
+        XCTAssertEqual(try Data(contentsOf: newFile), Data("new".utf8))
+        reopened.retry(master.id)
+        XCTAssertEqual(f.launched.count, 2)
+    }
+
+    func testReplacementWhileRenderingIsNeverPublished() async throws {
+        let f = try Fixture()
+        defer { f.cleanUp() }
+        let runner = f.runner(succeeding: true)
+        let item = try runner.add(project: f.project, settings: .init(), title: "Master")
+        XCTAssertNotNil(runner.job)
+        try Data("new".utf8).write(to: f.take, options: .atomic)
+        try await f.settle(runner)
+        guard case .failed = runner.queue.item(item.id)?.status else { return XCTFail("Published replacement") }
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: runner.outputFolder.path), [])
+    }
+
+    func testMovedOutputNameStaysReservedAndReplacementCannotBeSharedOrDeleted() async throws {
+        let f = try Fixture()
+        defer { f.cleanUp() }
+        let runner = f.runner(succeeding: true)
+        let first = try runner.add(project: f.project, settings: .init(), title: "Master")
+        try await f.settle(runner)
+        let prior = try XCTUnwrap(runner.queue.item(first.id))
+        let original = try XCTUnwrap(runner.fileURL(for: prior))
+        try FileManager.default.moveItem(at: original, to: f.root.appendingPathComponent("Moved"))
+        let reopened = f.runner(succeeding: true)
+        let second = try reopened.add(project: f.project, settings: .init(), title: "Master")
+        try await f.settle(reopened)
+        let next = try XCTUnwrap(reopened.fileURL(for: XCTUnwrap(reopened.queue.item(second.id))))
+        XCTAssertNotEqual(next.lastPathComponent, original.lastPathComponent)
+        XCTAssertNil(reopened.fileURL(for: prior))
+        try Data("new".utf8).write(to: original, options: .atomic)
+        XCTAssertNil(reopened.fileURL(for: prior))
+        reopened.remove(first.id, deleteFile: true)
+        XCTAssertEqual(try Data(contentsOf: original), Data("new".utf8))
+        XCTAssertEqual(try Data(contentsOf: next), Data("old".utf8))
+    }
+
+    func testSourceChecksExcludeUnrelatedTimelineRanges() async throws {
+        let f = try Fixture()
+        defer { f.cleanUp() }
+        let other = MediaItem(name: "Other", kind: .video, fileName: "other.mov", duration: Time(seconds: 2),
+                              width: 640, height: 360, frameRate: .fps30)
+        f.project.media.append(other)
+        let track = f.project.tracks[0].id
+        try f.project.append(media: other.id, toTrack: track)
+        var settings = ExportSettings()
+        settings.range = .range(TimeRange(start: .zero, duration: Time(seconds: 0.5)))
+        let folder = f.store.mediaFolder(f.project.id)
+        let files = try ExportQueueFiles(project: f.project, settings: settings, folder: folder)
+        XCTAssertNil(files.problem(in: folder))
+        let whole = try ExportQueueFiles(project: f.project, settings: .init(), folder: folder)
+        try Data("new".utf8).write(to: folder.appendingPathComponent(other.fileName))
+        XCTAssertNotNil(whole.problem(in: folder))
+        XCTAssertNil(files.problem(in: folder))
+    }
+
+    func testLegacyQueueBindsPendingJobsAtOpenAndLeavesExistingFilesAlone() async throws {
+        let f = try Fixture()
+        defer { f.cleanUp() }
+        let runner = f.runner(succeeding: true)
+        let done = try ExportQueueItem(project: f.project, settings: .init(), title: "Previous")
+        let pending = try ExportQueueItem(project: f.project, settings: .init(), title: "Waiting")
+        var legacy = ExportQueue(items: [done, pending])
+        legacy.start(done.id)
+        legacy.finish(done.id, fileName: "Previous.mp4")
+        legacy.isPaused = true
+        for folder in [runner.outputFolder, runner.folder] {
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        }
+        let file = runner.outputFolder.appendingPathComponent("Previous.mp4")
+        let json = runner.folder.appendingPathComponent("queue.json")
+        try Data("old".utf8).write(to: file)
+        try ExportQueue.encode(legacy).write(to: json)
+        runner.startIfNeeded()
+        XCTAssertEqual(try ExportQueue.decode(Data(contentsOf: json)).items.map(\.id), [done.id, pending.id])
+        XCTAssertNil(runner.fileURL(for: try XCTUnwrap(runner.queue.item(done.id))))
+        runner.remove(done.id, deleteFile: true)
+        XCTAssertEqual(try Data(contentsOf: file), Data("old".utf8))
+        try Data("new".utf8).write(to: f.take, options: .atomic)
+        runner.resume()
+        XCTAssertTrue(f.launched.isEmpty)
+        guard case .failed = runner.queue.item(pending.id)?.status else { return XCTFail("Used replacement") }
     }
 
     func testFullDiskPreservesBatchAndHDRSettingsAcrossRelaunch() async throws {
