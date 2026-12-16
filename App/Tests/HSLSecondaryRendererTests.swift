@@ -39,6 +39,27 @@ final class HSLSecondaryRendererTests: XCTestCase {
         }
     }
 
+    func testPointAndSpatialKernelsAgreeOnUniformTranslucentKeys() throws {
+        // Uniform keys are unchanged by blur. Exercise both paths, including
+        // the case where a fractional selection is shown as an overlay.
+        let library = try XCTUnwrap(EffectRenderer.library)
+        _ = try CIColorKernel(functionName: "secondaryPoint", fromMetalLibraryData: library)
+        let patch = CIImage(color: CIColor(red: 0.75, green: 0.4, blue: 0.2, alpha: 0.5)).cropped(to: frame)
+        var key = HSLSecondary(hue: 0, hueRange: 10, hueSoftness: 30)
+        key.hueShift = 55
+        key.temperature = -0.4
+        key.brightness = 0.08
+        for preview in [nil, SecondaryPreview.colorOnGray, .colorOnBlack, .whiteOnBlack] {
+            key.showMask = preview != nil
+            key.maskPreview = preview ?? .colorOnGray
+            key.blur = 0
+            let direct = pixel(HSLSecondaryRenderer.apply(patch, key))
+            key.blur = 0.5
+            let softened = pixel(HSLSecondaryRenderer.apply(patch, key))
+            for i in 0..<4 { XCTAssertEqual(direct[i], softened[i], accuracy: 0.003) }
+        }
+    }
+
     func testBlurSoftensOnlyTheKeyInPreviewAndCorrection() {
         let left = CIImage(color: CIColor(red: 1, green: 0, blue: 0))
             .cropped(to: CGRect(x: frame.minX, y: frame.minY, width: 64, height: frame.height))

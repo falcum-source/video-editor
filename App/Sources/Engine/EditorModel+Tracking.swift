@@ -1,3 +1,4 @@
+import AVFoundation
 import CoreImage
 import EditorCore
 import Foundation
@@ -172,19 +173,81 @@ extension EditorModel {
 
     // MARK: Auto reframe
 
-    /// Fills the frame with the clip and moves it so its subject (faces first, else what draws the eye) stays in
-    /// the middle: for a 16:9 clip in a 9:16 project (set the project's shape first). Position keyframes, smoothed
-    /// by `smoothness` 0…100. One undo step ("Auto reframe").
+    /// Capture the edit and the recording, excluding unrelated media metadata
+    /// that may be filled in when the project first opens.
+    struct ReframeTarget: Equatable {
+        let clip: Clip
+        let trackID: UUID
+        let sequence: [UUID]
+        let selection: UUID?
+        let settings: ProjectSettings
+        let source: URL
+        let width: Int
+        let height: Int
+        let duration: Time
+    }
+
+    /// Read-only eligibility snapshot shared with the command palette.
+    func reframeTarget(_ id: UUID) -> ReframeTarget? {
+        let view = project
+        guard let location = view.locate(id) else { return nil }
+        let track = view.tracks[location.track]
+        let clip = track.clips[location.clip]
+        guard !track.locked, track.kind == .video, let item = view.mediaItem(clip.mediaID),
+              item.kind == .video, !item.fileName.isEmpty else { return nil }
+        return ReframeTarget(clip: clip, trackID: track.id, sequence: timelinePath, selection: selection,
+                             settings: view.settings, source: library.url(item).standardizedFileURL,
+                             width: item.width, height: item.height, duration: item.duration)
+    }
+
+    /// Optional zoom targets the face height as a fraction of the frame (0.2…0.9).
+    /// Position-only reframing retains existing scale animation.
     @MainActor
     @discardableResult
-    func autoReframe(clipID: UUID, smoothness: Double = 50) async -> Bool {
-        guard let clip = project.clip(clipID) else { return false }
-        let range = clip.sourceRange
-        guard let found = await analyse(.reframe, clipID: clipID, work: { reader, report in
-            try VisionAnalysis.findSubject(reader, range: range, perSecond: 8, progress: report)
-        }) else { return false }
-        let subject = stabilized(found, in: clipID)
-        let done = edit("Auto reframe") { try $0.autoReframe(clipID, subject: subject, smoothness: smoothness) }
+    func autoReframe(clipID: UUID, smoothness: Double = 50, zoom: Double? = nil) async -> Bool {
+        guard !Task.isCancelled, !isGone else { return false }
+        guard !isDragging, let target = reframeTarget(clipID) else {
+            message = "Choose a video clip on an unlocked track."
+            return false
+        }
+        let range = target.clip.sourceRange
+        guard let result = await analyse(.reframe, clipID: clipID, work: { reader, report in
+            let subject = try VisionAnalysis.findSubject(reader, range: range, perSecond: 8, progress: report)
+            return (subject, reader.asset)
+        }), !Task.isCancelled else { return false }
+        guard let current = library.entry(target.clip.mediaID), current.asset === result.1,
+              current.asset.url.standardizedFileURL == target.source else {
+            message = "The recording changed. Run Auto Reframe again."
+            return false
+        }
+        return applyReframe(result.0, to: target, smoothness: smoothness, zoom: zoom)
+    }
+
+    @MainActor
+    @discardableResult
+    func applyReframe(_ found: TrackedPath, to target: ReframeTarget, smoothness: Double, zoom: Double?) -> Bool {
+        guard !Task.isCancelled, !isGone else { return false }
+        let clip = target.clip
+        guard !isDragging, reframeTarget(clip.id) == target else {
+            message = "The clip or track changed. Run Auto Reframe again."
+            return false
+        }
+        var subject = stabilized(found, in: clip.id)
+        if let zoom {
+            // Vision's saliency fallback reports a point with no size. Feeding
+            // these points to the scale smoother can force a spurious 4× zoom.
+            let range = clip.sourceRange
+            subject = TrackedPath(subject.samples.filter {
+                (range.start...range.end).contains($0.time) && $0.box.width > 0 && $0.box.height > 0
+            })
+            guard zoom.isFinite, !subject.isEmpty else {
+                message = "No face size was detected. Turn off zoom to reframe position only."
+                return false
+            }
+        }
+        let done = edit("Auto reframe") {
+            try $0.autoReframe(clip.id, subject: subject, smoothness: smoothness, zoom: zoom)
+        }
         if !done { message = "Couldn't reframe the clip." }
         return done
     }
@@ -276,8 +339,12 @@ extension EditorModel {
             return nil
         case .success(let value):
             // A drag takes every change into its own undo step: the result waits for its end.
-            while isDragging { try? await Task.sleep(nanoseconds: 100_000_000) }
-            guard !isGone, !progress.isCancelled else { return nil }
+            while isDragging {
+                guard !progress.isCancelled, !isGone else { return nil }
+                do { try await Task.sleep(nanoseconds: 100_000_000) }
+                catch { return nil }
+            }
+            guard !Task.isCancelled, !isGone, !progress.isCancelled else { return nil }
             return value
         }
     }

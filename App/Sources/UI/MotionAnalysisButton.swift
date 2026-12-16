@@ -49,6 +49,8 @@ private struct MotionAnalysisPanel: View {
     @State private var mode: StabilizationMode
     @State private var smoothing: Double
     @State private var reframe = 50.0
+    @State private var autoZoom = false
+    @State private var faceHeight = 55.0
     @State private var autoScale: Bool
     @State private var crop: Double
     @State private var limit: Double
@@ -85,8 +87,13 @@ private struct MotionAnalysisPanel: View {
         }
     }
     private var target: Clip? { sources.first { $0.id == targetID } ?? sources.first }
+    private var canReframe: Bool {
+        video && model.selection == clip.id && model.reframeTarget(clip.id)?.clip.mediaID == clip.mediaID
+    }
+
     private var canApply: Bool {
         guard job == nil, !progress.isRunning, !model.isDragging else { return false }
+        if action == .reframe { return canReframe }
         if action != .attach { return true }
         guard let target else { return false }
         if let maskID { return target.masks.contains { $0.id == maskID } }
@@ -103,7 +110,8 @@ private struct MotionAnalysisPanel: View {
 
     private var tools: some View {
         ClipToolPanel(title: "Motion analysis", action: "Apply", enabled: canApply,
-                      height: action == .attach ? 462 : 370, anchored: true, apply: run) {
+                      height: action == .attach ? 462 : (action == .reframe && autoZoom ? 426 : 370),
+                      anchored: true, apply: run) {
             if job != nil {
                 Text(action.kind.title)
                 ProgressView(value: progress.fraction)
@@ -111,7 +119,9 @@ private struct MotionAnalysisPanel: View {
             } else {
                 if video {
                     Picker("Tool", selection: $action) {
-                        ForEach(MotionAction.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+                        ForEach(MotionAction.allCases, id: \.self) { tool in
+                            Text(tool.rawValue).tag(tool).disabled(tool == .reframe && !canReframe)
+                        }
                     }
                     .pickerStyle(.menu)
                     .frame(minHeight: 44)
@@ -119,9 +129,7 @@ private struct MotionAnalysisPanel: View {
                 }
                 switch action {
                 case .steady: stabilization
-                case .reframe:
-                    Text("Fills the project frame and follows the subject. Replaces position keyframes and motion paths.")
-                    slider("Smoothness", $reframe, 0...100, zoom: false)
+                case .reframe: reframing
                 case .attach: attachment
                 }
                 if video, let item = model.project.mediaItem(clip.mediaID) {
@@ -133,11 +141,39 @@ private struct MotionAnalysisPanel: View {
                     .disabled(progress.isRunning)
                 }
                 if progress.isRunning { Text("Another analysis is running.").foregroundStyle(Studio.gold) }
-                if let failure { Text(failure).foregroundStyle(Studio.gold) }
+                if action != .reframe, let failure { Text(failure).foregroundStyle(Studio.gold) }
             }
         }
         .onChange(of: action) { _, _ in failure = nil }
         .onDisappear(perform: stop)
+    }
+
+    @ViewBuilder private var reframing: some View {
+        if canReframe {
+            if let failure { Text(failure).foregroundStyle(Studio.gold) }
+            slider("Smoothness", $reframe, 0...100, zoom: false)
+            Toggle("Auto zoom", isOn: $autoZoom)
+                .frame(minHeight: 44)
+                .accessibilityIdentifier("reframe.zoom")
+                .onChange(of: autoZoom) { _, _ in failure = nil }
+            if autoZoom {
+                slider("Face height", $faceHeight, 20...90, zoom: false)
+            }
+            VStack(alignment: .leading, spacing: 4) {
+                Text(autoZoom
+                     ? "Follows detected faces. Set the target face height as a percentage of the frame. Zoom stops at 4×."
+                     : "Fills the frame and follows the subject. Keeps scale and its keyframes.")
+                    .foregroundStyle(Studio.muted)
+                Text(autoZoom
+                     ? "Replaces position and scale keyframes. Removes the motion path."
+                     : "Replaces position keyframes. Removes the motion path.")
+                    .foregroundStyle(Studio.gold)
+                    .accessibilityIdentifier("reframe.warning")
+            }
+            .fixedSize(horizontal: false, vertical: true)
+        } else {
+            Text("Select a video clip on an unlocked track.").foregroundStyle(Studio.gold)
+        }
     }
 
     @ViewBuilder private var stabilization: some View {
@@ -260,7 +296,15 @@ private struct MotionAnalysisPanel: View {
                     done = await model.stabilize(clip.id, smoothness: smoothing, mode: mode)
                 }
             case .reframe:
-                done = await model.autoReframe(clipID: clip.id, smoothness: reframe)
+                guard canReframe else { return }
+                let previous = model.message
+                done = await model.autoReframe(clipID: clip.id, smoothness: reframe,
+                                               zoom: autoZoom ? faceHeight / 100 : nil)
+                if !done, !Task.isCancelled, !progress.isCancelled {
+                    failure = model.message ?? "Couldn’t reframe this clip."
+                    if model.message != previous { model.message = nil }
+                    return
+                }
             case .attach:
                 guard let source else { return }
                 done = await model.attach(clipID: clip.id, toTrackOf: source.id, maskID: maskID,

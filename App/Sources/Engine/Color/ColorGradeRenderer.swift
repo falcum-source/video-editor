@@ -3,7 +3,7 @@ import EditorCore
 import Foundation
 
 /// After basic correction, follow ColorAdjustment.applyGrade in display space. Apply
-/// spatial detail after the secondary and finish with the vignette.
+/// spatial detail after all secondaries and finish with the vignette.
 /// Safe from any thread.
 enum ColorGradeRenderer {
     /// The space the grade works in: display colours, as colourists' tools and `.cube` files expect.
@@ -16,7 +16,8 @@ enum ColorGradeRenderer {
         let grade = color.at(sourceTime).grade.active
         guard color.lut != nil || !grade.isIdentity else { return image }
         if keepHighlights {
-            return HDRRenderer.gradeKeepingHighlights(image, showingMask: grade.secondary?.showMask == true) {
+            let showingMask = grade.secondaries.prefix(ColorGrade.maxSecondaries).contains(where: \.showMask)
+            return HDRRenderer.gradeKeepingHighlights(image, showingMask: showingMask) {
                 draw($0, grade: grade, lut: color.lut, sourceTime: sourceTime)
             }
         }
@@ -65,7 +66,11 @@ enum ColorGradeRenderer {
             }
             out = kernel.apply(extent: out.extent, arguments: [out, v(grade.lift), v(grade.gamma), v(grade.gain)]) ?? out
         }
-        if let s = grade.secondary, !s.isIdentity { out = HSLSecondaryRenderer.apply(out, s) }
+        // The previous correction changes the next key, including its blurred edges.
+        // Stay in display space throughout the stack, retaining the source alpha.
+        for key in grade.secondaries.prefix(ColorGrade.maxSecondaries) where !key.isIdentity {
+            out = HSLSecondaryRenderer.apply(out, key)
+        }
         if look.sharpen.isFinite, look.sharpen != 0, let kernel = detailKernel {
             let amount = min(max(look.sharpen, -1), 1)
             out = kernel.apply(extent: extent, roiCallback: { _, rect in rect.insetBy(dx: -1, dy: -1) },
