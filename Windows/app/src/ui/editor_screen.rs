@@ -1404,7 +1404,7 @@ impl EditorScreen {
             GettingStarted => self.go = Some(Go::ShowWelcome),
             CheckUpdates => crate::update::open_check_window(),
             About => self.show_about = true,
-            DetectBeats | SplitAtScenes | RemoveSilences | AutoCaptions | Stabilize | TrackObject | ReverseClip | ImportSubtitles | ExportSubtitles => {
+            DetectBeats | SplitAtScenes | RemoveSilences | FitMusic | AutoCaptions | Stabilize | TrackObject | ReverseClip | ImportSubtitles | ExportSubtitles => {
                 if self.analysis.run(a, &mut self.editor, ctx) { self.focus_analysis_tab(); }
             }
             MakeSubclip => {

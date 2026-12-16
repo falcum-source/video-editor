@@ -287,7 +287,6 @@ is closed (see the appendix above). What is still missing on Windows:
 |---|---|---|---|---|
 | 1 | Fit music to length (remix) | `EditorModel+Remix.swift` | core has it (`music_remix.rs`); no screen | M |
 | 2 | Copy and paste keyframes | `KeyframeGraphSheet`, `EditorModel+KeyframeGraph` | core has it (`copy_keyframes`); no buttons | S |
-| 3 | Marquee select (drag on an empty lane) | `EditorTimeline`, `TimelineDrag` | missing | S |
 | 4 | Motion path and spatial keyframes on the preview | `MotionPathTools`, `MotionOverlay` | core has it (`set_motion_path`…); no preview handles | M |
 | 5 | Find highlights in long recordings | `EditorModel+Highlights` | core has the scoring (`highlights.rs`); no analysis job or screen | L |
 | 6 | HDR: per-clip tone mapping, project dynamic range suggestion | `EditorModel+HDR` | core `hdr.rs`; only the project setting is shown | M |
@@ -299,3 +298,7 @@ is closed (see the appendix above). What is still missing on Windows:
 | 12 | Preview quality indicator (automatic quality and why) | `PerformanceMonitor.swift` | missing; manual quality only | S |
 | 13 | Sound review of the timeline (silence and sync suggestions on a screen) | `TimelineSoundReview` | silences and duck exist as dialogs; no combined review | M |
 | n/a | Photo gallery, Nearby (AirDrop), gallery transfer, haptics | `PhotoBrowser`, `NearbySheet`, `GalleryTransfer` | not applicable on a desktop (files and the clipboard cover it) | - |
+
+Built from this audit (Dec 16): #1 Fit music to length (Clip menu), #2 copy and paste keyframes (a value's graph), and the
+core of #4: "Smooth motion path" and the path point kind in Motion (the preview already draws along the path; dragging the
+path's points and tangents on the preview is still missing, M).
