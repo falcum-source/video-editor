@@ -100,6 +100,15 @@ final class VoiceOverCaptureTests: XCTestCase {
         let take = try XCTUnwrap(pending.first)
         XCTAssertEqual(take.id, id)
         XCTAssertEqual(model.rootProject, p)
+        var rendering = p
+        rendering.media = [MediaItem(id: id, name: "Voice-over", kind: .audio, fileName: url.lastPathComponent,
+                                     duration: Time(seconds: 0.8), hasAudio: true)]
+        store.exportSources.saved(ExportQueue(), rendering: rendering)
+        XCTAssertTrue(model.voiceOverInExport(take))
+        XCTAssertFalse(model.discardVoiceOver(take))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: url.path))
+        store.exportSources.saved(ExportQueue(), rendering: nil)
+        XCTAssertFalse(model.voiceOverInExport(take))
         let recovered = await model.recoverVoiceOver(take)
         XCTAssertTrue(recovered)
         XCTAssertEqual(model.rootProject.tracks, p.tracks)

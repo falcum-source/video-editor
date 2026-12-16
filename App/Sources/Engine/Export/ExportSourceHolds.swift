@@ -21,6 +21,12 @@ final class ExportSourceHolds: @unchecked Sendable {
         lock.withLock { persisted.contains(id) || active.contains(id) }
     }
 
+    /// A pending snapshot can contain a take never saved in project.json.
+    /// Use the same holds as media cleanup, including a cancelled job's reader.
+    func protectsRecording(project: UUID, name: String) -> Bool {
+        lock.withLock { uncertain || queued[project]?.contains(name.uppercased()) == true }
+    }
+
     /// A failed save leaves two possible queues, in memory and on disk. Defer
     /// cleanup until a successful save reconciles them. Also covers unreadable JSON.
     func deferCleanup(queue: ExportQueue? = nil, rendering: Project? = nil) {
