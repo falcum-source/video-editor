@@ -70,6 +70,7 @@ struct AutoCaptionSheet: View {
     @State private var choosingLanguage = false
     @State private var submitting = false
     @State private var cancelling = false
+    @State private var reviewingGaps = false
     @State private var error: String?
     @State private var review: GenerationReview?
 
@@ -165,6 +166,9 @@ struct AutoCaptionSheet: View {
             loadedLanguages = true
         }
         .onDisappear(perform: cancelDetection)
+        .onChange(of: progress.reviewGaps.isEmpty) { _, empty in
+            if empty { reviewingGaps = false }
+        }
         .alert("Captions unavailable", isPresented: Binding(
             get: { error != nil }, set: { if !$0 { error = nil } }
         )) {
@@ -182,9 +186,10 @@ struct AutoCaptionSheet: View {
         VStack(spacing: 0) {
             HStack(spacing: 8) {
                 if !typeSize.isAccessibilitySize { Image(systemName: "captions.bubble").foregroundStyle(sky) }
-                Text("Auto captions").font(.subheadline.bold()).accessibilityAddTraits(.isHeader)
+                Text(reviewingGaps ? "Check possible gaps" : "Auto captions")
+                    .font(.subheadline.bold()).accessibilityAddTraits(.isHeader)
                 Spacer(minLength: 0)
-                if !busy && !regroup {
+                if !busy && !regroup && !reviewingGaps {
                     Button { editingStyle = true } label: {
                         Image(systemName: "slider.horizontal.3")
                             .foregroundStyle(sky).frame(width: controlHeight, height: controlHeight).contentShape(Rectangle())
@@ -202,12 +207,64 @@ struct AutoCaptionSheet: View {
             Divider()
             if busy {
                 transcription
+            } else if reviewingGaps {
+                gapReview
             } else if regroup, let trackID {
                 CaptionTimingPanel(model: model, trackID: trackID, back: { regroup = false }, done: { dismiss() })
             } else {
                 options
             }
         }
+    }
+
+    private var gapReview: some View {
+        let rate = model.project.settings.frameRate
+        return ScrollView {
+            LazyVStack(alignment: .leading, spacing: 4) {
+                Text("Captions are on the timeline. Tap a range to check for missed speech.")
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                Button {
+                    reviewingGaps = false
+                } label: {
+                    Label("Change listening settings", systemImage: "slider.horizontal.3")
+                        .foregroundStyle(sky)
+                        .frame(maxWidth: .infinity, minHeight: controlHeight, alignment: .leading)
+                        .contentShape(Rectangle())
+                }
+                .accessibilityHint("Review the language or audio tracks before generating captions again.")
+                ForEach(progress.reviewGaps, id: \.start) { gap in
+                    let start = rate.timecode(gap.start)
+                    let end = rate.timecode(rate.ceil(gap.end))
+                    Button {
+                        guard model.isOpen, !model.isDragging, progress.reviewGaps.contains(gap) else { return }
+                        model.player.pause()
+                        model.editorSeek(rate.floor(gap.start))
+                        dismiss()
+                    } label: {
+                        HStack(spacing: 6) {
+                            Image(systemName: "waveform").foregroundStyle(.orange)
+                            Text("\(start) – \(end)").monospacedDigit()
+                                .fixedSize(horizontal: false, vertical: true)
+                            Spacer(minLength: 0)
+                            Image(systemName: "arrow.up.right").foregroundStyle(sky)
+                        }
+                        .padding(.horizontal, 10).padding(.vertical, 4)
+                        .frame(maxWidth: .infinity, minHeight: controlHeight, alignment: .leading)
+                        .background(Color.white.opacity(0.055), in: .rect(cornerRadius: 6))
+                        .contentShape(Rectangle())
+                    }
+                    .accessibilityLabel("Check \(start) to \(end)")
+                    .accessibilityIdentifier("captions.gap.\(start)")
+                    .accessibilityHint("Closes Auto captions and moves the playhead to the start.")
+                }
+                Text("You can reopen this list in Auto captions until you edit the timeline or switch sequences.")
+                    .font(.caption).foregroundStyle(.secondary).padding(.top, 4)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .padding(12)
+        }
+        .scrollBounceBehavior(.basedOnSize)
     }
 
     private var transcription: some View {
@@ -244,6 +301,20 @@ struct AutoCaptionSheet: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 6) {
                 VStack(spacing: 0) {
+                    if trackID == nil, source == .audio, !progress.reviewGaps.isEmpty {
+                        Button { reviewingGaps = true } label: {
+                            HStack {
+                                Label("Review possible gaps", systemImage: "waveform").foregroundStyle(.orange)
+                                Spacer(minLength: 0)
+                                Text("\(progress.reviewGaps.count)").monospacedDigit()
+                                Image(systemName: "chevron.right").font(.caption2)
+                            }
+                            .padding(.horizontal, 10)
+                            .frame(maxWidth: .infinity, minHeight: controlHeight)
+                            .contentShape(Rectangle())
+                        }
+                        .accessibilityIdentifier("captions.reviewGaps")
+                    }
                     Menu {
                         Picker("Track", selection: $trackID) {
                             Text("New captions track").tag(nil as UUID?)
@@ -770,8 +841,13 @@ struct AutoCaptionSheet: View {
                     return
                 }
                 let added = await model.generateCaptions(locale: locale, style: style, listenTo: checked.listening,
-                                                         onDeviceOnly: localOnly, hiding: previous)
-                finish(added)
+                                                         onDeviceOnly: localOnly, hiding: previous, reviewInSheet: true)
+                if added, !progress.reviewGaps.isEmpty {
+                    submitting = false
+                    reviewingGaps = true
+                } else {
+                    finish(added)
+                }
             }
         case .transcript:
             addTranscript(style, allowPartial: checked.warning != nil, hiding: previous)
