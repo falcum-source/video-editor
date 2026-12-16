@@ -34,6 +34,13 @@ fn in_rgba8(@builtin(global_invocation_id) id: vec3<u32>) {
     put(id, vec4<f32>(to_linear3(c) * a, a));
 }
 
+// 16 bits a channel (an HDR video's frame in its file's coding), opaque, read with Rec. 709's curve.
+@compute @workgroup_size(8, 8)
+fn in_rgba16(@builtin(global_invocation_id) id: vec3<u32>) {
+    if (outside(id)) { return; }
+    put(id, vec4<f32>(to_linear3(here(id).rgb), 1.0));
+}
+
 // NV12: a brightness plane (A, one channel) and a half-size plane of colour pairs (B, two channels).
 // 0: BT.601 instead of BT.709, 1: full range instead of video range.
 @compute @workgroup_size(8, 8)

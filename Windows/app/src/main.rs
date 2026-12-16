@@ -183,7 +183,7 @@ fn graphics_setup() -> WgpuConfiguration {
     let egui_descriptor = create.device_descriptor.clone();
     create.device_descriptor = Arc::new(move |adapter| {
         let mut d = egui_descriptor(adapter);
-        d.required_features |= adapter.features() & wgpu::Features::TEXTURE_FORMAT_NV12;
+        d.required_features |= adapter.features() & (wgpu::Features::TEXTURE_FORMAT_NV12 | wgpu::Features::TEXTURE_FORMAT_16BIT_NORM);
         d
     });
     WgpuConfiguration { wgpu_setup: WgpuSetup::CreateNew(create), ..Default::default() }

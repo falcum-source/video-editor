@@ -54,6 +54,9 @@ pub enum Encoding {
 pub enum LayerSource<'a> {
     /// 8-bit pixels in Rec. 709's curve, rows of `width × 4` bytes: RGBA or BGRA, straight or premultiplied.
     Rgba8 { size: (u32, u32), pixels: &'a [u8], bgra: bool, premultiplied: bool },
+    /// An HDR video's frame read in 10 bits (`Picture::deep`): RGBA, 16 bits a channel, opaque, in the file's own
+    /// coding (read as Rec. 709's curve, as `Image::from_rgba16` does; the clip's HDR step then reads it as PQ or HLG).
+    Rgba16 { size: (u32, u32), pixels: &'a [u16] },
     /// NV12 in memory: a brightness plane (`size`, rows `luma_stride` bytes apart) and a half-size plane of colour
     /// pairs (rows `chroma_stride` apart).
     Nv12 { size: (u32, u32), luma: &'a [u8], luma_stride: u32, chroma: &'a [u8], chroma_stride: u32, yuv: Yuv },
@@ -175,7 +178,7 @@ pub fn headless(allow_software: bool) -> Result<GpuRenderer, String> {
         return Err("Only a software graphics card: drawing on the processor is quicker.".into());
     }
     // NV12 textures, where the card has them: a hardware decoder's pictures go in without a copy.
-    let required_features = adapter.features() & wgpu::Features::TEXTURE_FORMAT_NV12;
+    let required_features = adapter.features() & (wgpu::Features::TEXTURE_FORMAT_NV12 | wgpu::Features::TEXTURE_FORMAT_16BIT_NORM);
     let desc = wgpu::DeviceDescriptor { label: Some("render"), required_limits: adapter.limits(), required_features, ..Default::default() };
     let (device, queue) = engine::pollster_free_wait(adapter.request_device(&desc)).map_err(|e| e.to_string())?;
     engine::trace(|| "device made".into());
@@ -360,6 +363,21 @@ impl GpuRenderer {
                 e.release(up);
                 out
             }
+            LayerSource::Rgba16 { size: s, pixels } => {
+                let n = (s.0 * s.1 * 4) as usize;
+                if s.0 == 0 || s.1 == 0 || pixels.len() < n { return None; }
+                let up = if e.device.features().contains(wgpu::Features::TEXTURE_FORMAT_16BIT_NORM) {
+                    // Sent as it is.
+                    let bytes: Vec<u8> = pixels[..n].iter().flat_map(|v| v.to_le_bytes()).collect();
+                    e.upload(*s, wgpu::TextureFormat::Rgba16Unorm, &bytes, s.0 * 8)
+                } else {
+                    // As half floats: their 11 bits keep a 10-bit picture's steps.
+                    e.upload(*s, engine::WORK, &unorm16_as_half(&pixels[..n]), s.0 * 8)
+                };
+                let out = e.run("in_rgba16", Some(up), None, *s, Params::new());
+                e.release(up);
+                out
+            }
             LayerSource::Nv12 { size: s, luma, luma_stride, chroma, chroma_stride, yuv } => {
                 if s.0 == 0 || s.1 == 0 { return None; }
                 let half = (s.0.div_ceil(2), s.1.div_ceil(2));
@@ -455,6 +473,17 @@ fn upload_linear(e: &mut Engine, img: &Image) -> Tex {
     let out = e.run("copy", Some(t), None, size, Params::new());
     e.release(t);
     out
+}
+
+fn unorm16_as_half(values: &[u16]) -> Vec<u8> {
+    use rayon::prelude::*;
+    let mut bytes = vec![0u8; values.len() * 2];
+    bytes.par_chunks_mut(2 * 16384).zip(values.par_chunks(16384)).for_each(|(out, vs)| {
+        for (o, v) in out.as_chunks_mut::<2>().0.iter_mut().zip(vs) {
+            *o = f32_to_half(*v as f32 / 65535.0).to_le_bytes();
+        }
+    });
+    bytes
 }
 
 fn half_bytes(img: &Image) -> Vec<u8> {

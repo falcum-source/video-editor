@@ -87,8 +87,8 @@ pub struct Engine {
 }
 
 /// Every pass, for `warm_up` and the background compile.
-const ENTRIES: [&str; 49] = [
-    "in_rgba8", "in_nv12", "copy", "scale", "gauss", "box_blur", "comb_line", "comb_zoom", "spin", "grow", "bloom", "sharpen",
+const ENTRIES: [&str; 50] = [
+    "in_rgba8", "in_rgba16", "in_nv12", "copy", "scale", "gauss", "box_blur", "comb_line", "comb_zoom", "spin", "grow", "bloom", "sharpen",
     "vignette", "chroma_key", "grain", "pixelate", "warp", "rgb_split", "glitch", "rgb_apart", "vhs", "flash", "whiten",
     "mirror", "kaleidoscope", "lens", "posterize", "invert", "letterbox", "pad", "colourise", "outline_under",
     "outline_over", "hdr_in", "colour", "mask_cut", "mask_redact", "subject_stretch", "subject_mix", "halve", "place", "light_leak", "luma_fade", "finish",
@@ -455,7 +455,7 @@ impl Engine {
     /// Bytes of working pictures held (in use or kept for reuse), and how many.
     pub fn pool_bytes(&self) -> (u64, usize) {
         let per = |f: wgpu::TextureFormat| match f {
-            wgpu::TextureFormat::Rgba16Float => 8, wgpu::TextureFormat::Rgba32Float => 16, wgpu::TextureFormat::R8Unorm => 1,
+            wgpu::TextureFormat::Rgba16Float | wgpu::TextureFormat::Rgba16Unorm => 8, wgpu::TextureFormat::Rgba32Float => 16, wgpu::TextureFormat::R8Unorm => 1,
             wgpu::TextureFormat::Rg8Unorm => 2, _ => 4,
         };
         let live: Vec<&Slot> = self.slots.iter().flatten().filter(|s| !s.borrowed).collect();

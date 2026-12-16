@@ -179,6 +179,37 @@ fn hdr_clips_are_read_and_tone_mapped_alike() {
     }
 }
 
+/// An HDR video's frame read in 10 bits (16-bit RGBA in the file's coding) is drawn as the processor draws it, its
+/// fine steps kept: a ramp's neighbouring 10-bit codes stay apart after the PQ reading.
+#[test]
+fn ten_bit_hdr_frames_are_read_alike() {
+    use crate::render::hdr::HdrSource;
+    use editor_core::hdr::{ColorPrimariesKind, HdrToneMapping, TransferFunction};
+    let luts = LutLibrary::new(None);
+    // 10-bit codes (shifted up to 16 bits as P010 is), a slow ramp across, a colour down.
+    let (w, h) = SIZE;
+    let pixels: Vec<u16> = (0..h).flat_map(|y| (0..w).flat_map(move |x| {
+        let code = |v: u32| ((v.min(1023)) << 6) as u16 | ((v.min(1023)) >> 4) as u16;
+        [code(300 + x * 4), code(200 + y * 6), code(700 - x * 3), 65535]
+    })).collect();
+    // Only its size is used: the layer's placing.
+    let shape = Image::new(w as usize, h as usize);
+    let mut steps = 0;
+    for (transfer, mapping) in [(TransferFunction::Pq, Some(HdrToneMapping::Natural)), (TransferFunction::Hlg, None)] {
+        for look_json in [json!({}), json!({"exposure": 0.4, "contrast": 1.2})] {
+            let base = ClipLook::read(&clip_with(vec![], look_json.clone(), vec![], "normal"));
+            let look = ClipLook { hdr: Some(HdrSource::new(transfer, ColorPrimariesKind::Rec2020, mapping)), ..base };
+            let mut l = layer(&shape, &look, &luts, SIZE);
+            l.source = LayerSource::Rgba16 { size: SIZE, pixels: &pixels };
+            let frame = cpu_frame(std::slice::from_ref(&l), SIZE);
+            // Not all one colour: the ramp shows.
+            steps += frame.chunks(4).take(w as usize).collect::<std::collections::HashSet<_>>().len();
+            check(&format!("16 bits {transfer:?} {look_json}"), &[l], SIZE, 0.002);
+        }
+    }
+    assert!(steps > 40, "{steps}");
+}
+
 #[test]
 fn titles_animate_on_the_card_alike() {
     use crate::render::title_motion::{words_centre, TitleState};

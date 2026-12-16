@@ -970,7 +970,7 @@ mod tests {
     }
 
     fn frame(t: f64, w: u32) -> Arc<Frame> {
-        Arc::new(Frame { width: w, height: 1, rgba: vec![0; (w * 4) as usize], card: None, time: Time::seconds(t) })
+        Arc::new(Frame { width: w, height: 1, rgba: vec![0; (w * 4) as usize], card: None, deep: None, time: Time::seconds(t) })
     }
 
     #[test]
