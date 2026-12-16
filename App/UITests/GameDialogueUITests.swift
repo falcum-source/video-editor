@@ -29,13 +29,25 @@ final class GameDialogueUITests: XCTestCase {
     /// Compact height can hide the last rows. Start the drag inside the
     /// vertical form rather than in the horizontal preset strip.
     @MainActor
-    private func reveal(_ row: XCUIElement, in app: XCUIApplication) {
+    private func reveal(_ row: XCUIElement, in app: XCUIApplication, action: String = "Generate captions") {
         XCTAssertTrue(row.appears(within: 5))
-        for _ in 0..<3 where !row.isHittable {
-            let form = app.scrollViews.containing(.button, identifier: "captions.track").firstMatch
+        // A partially exposed row can be hittable even though the pinned
+        // Generate button covers its label or the switch on the right.
+        let submit = app.buttons[action]
+        XCTAssertTrue(submit.appears(within: 5))
+        XCTAssertTrue(app.buttons["caption.speakers"].appears(within: 5))
+        let form = app.scrollViews.containing(.button, identifier: "caption.speakers").firstMatch
+        for _ in 0..<3 {
+            let missing = row.frame.maxY - submit.frame.minY
+            if missing <= 1 && row.isHittable { break }
             XCTAssertTrue(form.appears(within: 5))
-            let start = form.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.85))
-            start.press(forDuration: 0.05, thenDragTo: start.withOffset(CGVector(dx: 0, dy: -145)))
+            let height = min(form.frame.maxY, submit.frame.minY) - form.frame.minY
+            XCTAssertGreaterThan(height, 0)
+            let start = form.coordinate(withNormalizedOffset: .zero)
+                .withOffset(CGVector(dx: 7, dy: height * 0.8))
+            let distance = min(height * 0.5, max(48, missing + 12))
+            let end = start.withOffset(CGVector(dx: 0, dy: -distance))
+            start.press(forDuration: 0.08, thenDragTo: end, withVelocity: .slow, thenHoldForDuration: 0.2)
         }
         XCTAssertTrue(row.waitForHittable())
     }
@@ -55,7 +67,7 @@ final class GameDialogueUITests: XCTestCase {
         preset.tap()
         XCTAssertTrue(preset.isSelected)
         let toggle = app.switches["captions.followSpeaker"]
-        reveal(toggle, in: app)
+        reveal(toggle, in: app, action: "Detect & generate captions")
         XCTAssertEqual(toggle.value as? String, "1")
         capture("Game dialogue - preset and tracking", in: app)
         toggle.tap()
