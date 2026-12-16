@@ -214,13 +214,15 @@ extension EditorModel {
             }
             return nil
         case .success(let signal):
+            // A restore or relink can keep the media ID while the reader finishes.
+            guard rootProject.mediaItem(mediaID)?.fileName == item.fileName else { return nil }
             do {
                 try SceneLibrary.shared.save(signal, in: folder)
             } catch {
                 // Still usable now; it is read again next time.
             }
             while isDragging { try? await Task.sleep(nanoseconds: 100_000_000) }
-            guard !isGone, !progress.isCancelled else { return nil }
+            guard !isGone, !progress.isCancelled, rootProject.mediaItem(mediaID)?.fileName == item.fileName else { return nil }
             return signal
         }
     }
