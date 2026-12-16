@@ -926,11 +926,14 @@ final class EditorModel: ObservableObject {
                 return false
             }
             do {
-                try store.save(snapshot)
+                try store.saveChanges(snapshot, from: saveBase)
                 voiceOverRecovery.committed(snapshot)
                 saveBase = snapshot
                 versionKeeper.projectSaved(snapshot)
                 store.thumbnailer.schedule(self)
+            } catch ProjectStore.Failure.changed {
+                saveConflict = saved == nil ? .removed : .changed
+                return false
             } catch {
                 message = EditorModel.isOutOfSpace(error) ? "Couldn't save the project: the storage is full."
                     : "Couldn't save the project."

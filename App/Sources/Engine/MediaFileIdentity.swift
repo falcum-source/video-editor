@@ -28,6 +28,13 @@ struct MediaFileIdentity: Hashable, Sendable {
         changedNanos = Int64(changed.tv_nsec)
     }
 
+    /// A same-volume rename can update ctime. Only use this across the
+    /// publication of a private draft, never to approve a changed recording.
+    func matchesAfterRename(_ published: Self) -> Bool {
+        device == published.device && inode == published.inode && size == published.size
+            && modifiedSeconds == published.modifiedSeconds && modifiedNanos == published.modifiedNanos
+    }
+
     var byteCount: Int64 { Int64(size) }
 
     /// Deterministic across launches. Only the render plan's SHA-256 digest reaches disk.
