@@ -36,6 +36,29 @@ extension EditorModel {
 
 /// The work behind `exportForOtherEditor`, off the main thread.
 enum OtherEditorExporter {
+    // FCPXML uses absolute levels for volume keyframes. Fold an animated track's
+    // fader into every clip once, including static neighbours on the same track.
+    private static func foldFaders(_ tracks: inout [Track], notes: inout [String]) {
+        let ceiling = pow(10.0, 12.0 / 20.0)
+        for t in tracks.indices {
+            let gain = tracks[t].volume
+            guard gain != 1, tracks[t].clips.contains(where: { !$0.keyframes.volume.isEmpty }) else { continue }
+            var limited = false
+            for c in tracks[t].clips.indices {
+                var clip = tracks[t].clips[c]
+                clip.volume *= gain
+                if clip.volume > ceiling { limited = true }
+                for k in clip.keyframes.volume.indices {
+                    clip.keyframes.volume[k].value *= gain
+                    if clip.keyframes.volume[k].value > ceiling { limited = true }
+                }
+                tracks[t].clips[c] = clip
+            }
+            tracks[t].volume = 1
+            if limited { notes.append("FCPXML limits volume on \(tracks[t].name) to +12 dB.") }
+        }
+    }
+
     static func export(_ project: Project, mediaFolder: URL, format: ExchangeFormat, media: ArchiveMediaMode,
                        handle: Time, mediaBaseURL: URL?,
                        progress: @escaping @Sendable (Double) -> Void) async throws -> OtherEditorExport {
@@ -80,13 +103,19 @@ enum OtherEditorExporter {
         }
 
         // 2. The file.
+        if format == .fcpxml {
+            foldFaders(&exported.tracks, notes: &notes)
+            for i in exported.nested.indices {
+                foldFaders(&exported.nested[i].tracks, notes: &notes)
+            }
+        }
         let options = ExchangeOptions(mediaBaseURL: mediaBaseURL)
         let result = ExchangeExporter.export(exported, format: format, options: options)
         if media == .none {
             let url = folder.appendingPathComponent(result.fileName, isDirectory: false)
             try result.data.write(to: url, options: .atomic)
             progress(1)
-            return OtherEditorExport(url: url, format: format, warnings: result.warnings)
+            return OtherEditorExport(url: url, format: format, warnings: result.warnings + notes)
         }
 
         // 3. The file and its media as one folder in a zip.

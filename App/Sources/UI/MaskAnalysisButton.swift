@@ -5,12 +5,12 @@ struct MaskTreatment: View {
     let model: EditorModel
     let clipID: UUID
     let mask: EditorCore.Mask
-    @State private var sliding = false
 
     var body: some View {
         Menu {
             ForEach(MaskMode.allCases, id: \.self) { mode in
                 Button(mode.title) {
+                    guard !model.isDragging else { return }
                     update("Mask treatment") { $0.mode = mode }
                 }
             }
@@ -24,40 +24,34 @@ struct MaskTreatment: View {
             MaskStrength(amount: Binding(
                 get: { mask.amount },
                 set: { amount in update("Mask strength") { $0.amount = amount } }
-            ), edit: drag)
-            .onDisappear { drag(false) }
+            ), model: model)
         }
     }
 
     private func update(_ name: String, _ apply: (inout EditorCore.Mask) -> Void) {
-        guard model.selection == clipID, !model.isDragging || sliding else { return }
+        guard model.selection == clipID else { return }
         model.edit(name) { try $0.updateMask(mask.id, in: clipID, apply) }
-    }
-
-    private func drag(_ active: Bool) {
-        guard active != sliding, !active || !model.isDragging else { return }
-        sliding = active
-        if active {
-            model.player.pause()
-            model.beginDrag()
-        } else {
-            model.endDrag("Mask strength")
-        }
     }
 }
 
 private struct MaskStrength: View {
     @Binding var amount: Double
-    var edit: (Bool) -> Void = { _ in }
+    var model: EditorModel? = nil
 
     var body: some View {
         let value = "\(Int(amount.rounded())) px"
         VStack(spacing: 0) {
             LabeledContent("Strength", value: value).monospacedDigit()
-            Slider(value: $amount, in: EditorCore.Mask.amountRange, step: 1, onEditingChanged: edit)
-                .frame(minHeight: 44)
-                .accessibilityLabel("Mask strength")
-                .accessibilityValue(value)
+            if let model {
+                InspectorSlider(model: model, label: "Mask strength", reading: value, value: $amount,
+                                limits: EditorCore.Mask.amountRange, step: 1)
+            } else {
+                // The face scan sheet only changes a local draft until the scan finishes.
+                Slider(value: $amount, in: EditorCore.Mask.amountRange, step: 1)
+                    .frame(minHeight: 44)
+                    .accessibilityLabel("Mask strength")
+                    .accessibilityValue(value)
+            }
         }
     }
 }

@@ -57,3 +57,58 @@ These slices use known turn boundaries and approximate word lengths. They do not
 real word timing, speech recognition, diarization error rate, multitrack routing,
 on-device speed or performance on an unseen population. Exact counts can change with
 the resampler or compiler. Inspect per-clip rows before drawing conclusions from totals.
+
+## Reusing corrected speaker numbers
+
+```bash
+CORRECTIONS=1 "$tool" "$audio" 0a1c81c1^  # before
+CORRECTIONS=1 "$tool" "$audio" 0a1c81c1   # after
+CORRECTIONS=12 "$tool" "$audio"          # vary where the corrections start
+```
+
+For each clip with at least two measurable speakers, supply the first one, two or
+three usable solo readings per speaker, or as many as available. Simulate correct,
+unnamed speaker numbers and check that grouping preserves them. Score the remaining
+measurable readings only. **Correct** and **wrong** count reuse of supplied numbers
+without remapping. **Anonymous** counts newly numbered solo readings. **OverlapLabeled**
+counts any label on a measured overlap. Unassigned readings are left for review.
+
+These counts pool the 200, 320 and 500 ms probes at original gain using one start and FFmpeg 7.1.5.
+
+| Max examples per speaker | Remaining solo | Correct before → after | Wrong before → after | Anonymous | Overlap labeled out of 53 |
+|---|---:|---:|---:|---:|---:|
+| 1 | 292 | 31 → 10 | 60 → 18 | 8 | 25 → 15 |
+| 2 | 248 | 15 → 6 | 14 → 0 | 8 | 7 → 2 |
+| 3 | 216 | 7 → 7 | 10 → 0 | 4 | 5 → 2 |
+
+With only one or two examples, the extra caution also costs correct labels.
+All probes reuse the same recordings used during development. Twelve starts
+rotate the choice of examples in the measured sequence, wrapping around without
+changing playback order. These repeated trials are correlated. The check assumes
+accurate corrections and cannot estimate accuracy for new speakers or recordings.
+
+## Rescanning after extending a cut
+
+```bash
+RESCAN=1 "$tool" "$audio"
+RESCAN=1 CORRECTIONS=12 "$tool" "$audio"
+```
+
+Scan the first 60% of measured observations, then the whole clip. Compare treating
+the first scan's labels as corrections with requiring each new assignment to agree
+when those guesses are withheld. Both passes preserve existing numbers. Score
+only new assignments, excluding supplied examples and the first scan's labels.
+This safeguard lasts while the editor is open. Saved transcripts lack provenance.
+
+The same recordings and probes with 12 correlated starts gave these pooled counts.
+
+| Max examples | Correct before → after | Wrong before → after | Anonymous before → after | Overlap labeled before → after |
+|---|---:|---:|---:|---:|
+| 0 | 0 → 0 | 0 → 0 | 372 → 312 | 132 → 120 |
+| 1 | 89 → 88 | 162 → 125 | 5 → 5 | 114 → 88 |
+| 2 | 46 → 46 | 15 → 0 | 0 → 0 | 42 → 24 |
+| 3 | 54 → 54 | 15 → 0 | 0 → 0 | 24 → 24 |
+
+Without corrections all numbers are anonymous and the 12 starts repeat identical
+observations. Fewer assignments leave more words for review. One example per
+speaker still produces many mistakes.

@@ -19,6 +19,8 @@ pub(crate) mod maths;
 #[allow(dead_code)]
 pub mod lanes;
 pub mod mix;
+/// Sound while scrubbing and shuttling.
+pub mod scrub_sound;
 // The preview's decode scheduling and pixel copying: used by the Windows engine, tested on every machine.
 #[cfg_attr(not(windows), allow(dead_code))]
 #[path = "windows/pixels.rs"]
@@ -36,7 +38,7 @@ mod windows_impl;
 use windows_impl as imp;
 /// The bridge that hands decoded pictures to a wgpu device (media/windows/card.rs), for the export's decoders.
 #[cfg(windows)]
-pub(crate) use windows_impl::CardShare;
+pub(crate) use windows_impl::{yuv_of, CardShare};
 /// This app's use of the graphics card's own memory and the share Windows lets it have, in bytes.
 #[cfg(windows)]
 pub(crate) use windows_impl::video_memory;
@@ -116,12 +118,15 @@ pub struct Frame {
     pub time: Time,
 }
 
-/// A decoded picture left on the graphics card: an NV12 texture (BT.709, video range) of `Frame`'s size, on the
+/// A decoded picture left on the graphics card: an NV12 texture (colours as `yuv` says) of `Frame`'s size, on the
 /// device given to `FrameServer::send_to_card`. Draw it with render::gpu's `LayerSource::Nv12Texture`. The
 /// decoder reuses the texture once every copy of this is dropped.
 #[derive(Clone, Debug)]
 pub struct CardFrame {
     pub texture: wgpu::Texture,
+    /// How the file's colours were stored: a full-range file (screen and game recordings often are) read as video
+    /// range looks far too contrasty.
+    pub yuv: crate::render::gpu::Yuv,
     /// Held while the picture is in use; the decoder's pool watches it.
     #[allow(dead_code)] // held, never read
     pub keep: Arc<()>,
@@ -364,13 +369,15 @@ pub struct AudioLevels {
     pub tracks: Vec<[f64; 2]>,
     /// Each submix's, by its place in the mixer (dBFS, left and right).
     pub submixes: Vec<[f64; 2]>,
+    /// Each send's, what it takes to its submix, by `mix::send_order`.
+    pub sends: Vec<[f64; 2]>,
 }
 
 impl AudioLevels {
     pub const FLOOR: f64 = -90.0;
     pub fn silent() -> AudioLevels {
         let c = ChannelLevel { peak: Self::FLOOR, rms: Self::FLOOR };
-        AudioLevels { channels: [c, c], momentary: None, tracks: vec![], submixes: vec![] }
+        AudioLevels { channels: [c, c], momentary: None, tracks: vec![], submixes: vec![], sends: vec![] }
     }
 }
 
@@ -407,6 +414,9 @@ impl AudioPlayer {
 
     /// Starts playing the mix from timeline time `from`. Replaces whatever was playing.
     pub fn play(&mut self, mix: impl Into<SoundMix>, from: Time) { self.inner.play(mix.into(), from) }
+
+    /// Plays the sound of scrubbing or shuttling (`scrub_sound`) until `play` or `stop`; `position` stays None.
+    pub fn scrub(&mut self, feed: std::sync::Arc<scrub_sound::ScrubFeed>) { self.inner.scrub(feed) }
 
     /// Changes the mix while playing (an edit was made), keeping the place.
     pub fn update(&mut self, mix: impl Into<SoundMix>) { self.inner.update(mix.into()) }

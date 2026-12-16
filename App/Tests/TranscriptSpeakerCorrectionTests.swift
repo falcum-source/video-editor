@@ -30,6 +30,22 @@ final class TranscriptSpeakerCorrectionTests: XCTestCase {
     }
 
     @MainActor
+    func testExplicitlyPickingTheCurrentNumberConfirmsOnlySelectedWords() throws {
+        let model = try twoRecordings()
+        defer { model.close(); model.versionKeeper.flush() }
+        let original = model.transcripts.all
+        for id in original.keys { model.transcripts.remove(id) }
+        try model.transcripts.saveDetected(original, inferred: true)
+        let first = model.project.media[0].id, second = model.project.media[1].id
+        XCTAssertEqual(model.transcripts.inferredSpeakerWords, [first: [0], second: [0]])
+        XCTAssertTrue(model.assignTranscriptSpeaker(mediaID: first, words: 0...0, speaker: 0))
+        XCTAssertEqual(model.transcripts.all, original)
+        XCTAssertEqual(model.transcripts.inferredSpeakerWords, [second: [0]])
+        XCTAssertTrue(model.assignTimelineSpeaker(1...1, speaker: 0))
+        XCTAssertTrue(model.transcripts.inferredSpeakerWords.isEmpty)
+    }
+
+    @MainActor
     func testStaleRecordingRejectsNamesAssignmentsAndClearsTogether() throws {
         let model = try twoRecordings()
         defer { model.close(); model.versionKeeper.flush() }

@@ -5,7 +5,7 @@
 
 use super::audio_fx::{AudioEffect, EffectChain, Loudness, TruePeakLimiter, VolumeCurve};
 use super::lanes::{LaneMixer, LanePlan, RoutingPlan, StagePlan};
-use super::maths::{MAX_METERED_SUBMIXES, SUBMIX_METERS};
+use super::maths::{MAX_METERED_SENDS, MAX_METERED_SUBMIXES, SEND_METERS, SUBMIX_METERS};
 use editor_core::mix::{MixRole, MixStrip};
 use editor_core::{Clip, Id, Project, Time, TimeRange, Track, TrackKind};
 use std::path::{Path, PathBuf};
@@ -84,9 +84,30 @@ pub struct Played {
     pub meters: Vec<usize>,
 }
 
+/// Solo safe (as Premiere's): a track that stays heard when others are soloed. Kept on the track among the
+/// fields the app keeps of its own (as its label colour), so it goes with the project.
+const SOLO_SAFE: &str = "soloSafe";
+
+pub fn solo_safe(track: &Track) -> bool { track.extra.get(SOLO_SAFE).and_then(|v| v.as_bool()) == Some(true) }
+
+pub fn set_solo_safe(p: &mut Project, track: Id, on: bool) -> Result<(), editor_core::EditError> {
+    let t = p.tracks.iter_mut().find(|t| t.id == track).ok_or(editor_core::EditError::NoSuchTrack)?;
+    if on { t.extra.insert(SOLO_SAFE.into(), serde_json::Value::Bool(true)); } else { t.extra.remove(SOLO_SAFE); }
+    Ok(())
+}
+
+/// The project as heard: while anything is soloed, a solo-safe track counts as soloed too.
+pub fn with_solo_safe(project: &Project) -> std::borrow::Cow<'_, Project> {
+    if !project.has_solo() || !project.tracks.iter().any(|t| solo_safe(t) && !t.solo) { return std::borrow::Cow::Borrowed(project); }
+    let mut p = project.clone();
+    for t in p.tracks.iter_mut().filter(|t| solo_safe(t)) { t.solo = true; }
+    std::borrow::Cow::Owned(p)
+}
+
 impl Played {
     pub fn of(project: &Project) -> Played {
-        let flat = project.flattened_for_playback();
+        let heard = with_solo_safe(project);
+        let flat = heard.flattened_for_playback();
         let index_of = |id| project.tracks.iter().position(|t| t.id == id);
         let meters = flat
             .tracks
@@ -159,6 +180,14 @@ pub fn heard_clips(played: &Played) -> Vec<HeardClip> {
 // Routing (MixRouting.swift)
 // ---------------------------------------------------------------------------------------------------------------
 
+/// Every send of the mix in the order of their meters: the tracks' entries in order, each one's sends in order
+/// (a send shared by a compound clip's content and its track counts once).
+pub fn send_order(project: &Project) -> Vec<Id> {
+    let mut out: Vec<Id> = vec![];
+    for t in project.mix().tracks { for s in t.sends { if !out.contains(&s.id) { out.push(s.id); } } }
+    out
+}
+
 /// Whether the project has anything past the faders: track or master effects, submixes or sends. Without, the
 /// faders go straight into the clips' gains (and sound exactly as before routing existed).
 pub fn is_routed(project: &Project) -> bool { project.mix_store.as_ref().is_some_and(|m| !m.is_empty()) }
@@ -168,6 +197,7 @@ pub fn routing_plan(played: &Played) -> Option<RoutingPlan> {
     let project = &played.project;
     if !is_routed(project) { return None; }
     let submixes: Vec<Id> = project.mix().submixes.iter().map(|s| s.id).collect();
+    let sends = send_order(project);
     let lanes = project
         .tracks
         .iter()
@@ -192,6 +222,9 @@ pub fn routing_plan(played: &Played) -> Option<RoutingPlan> {
                             // A track on its own output only (sends don't count twice on its meter); a submix on
                             // every path into it.
                             meter: match stage.role {
+                                // What a send takes to its submix, on the send's own meter (whatever `metered` says).
+                                MixRole::Send(id) => sends.iter().position(|s| *s == id)
+                                    .filter(|&k| k < MAX_METERED_SENDS).map(|k| SEND_METERS + k),
                                 _ if !stage.metered => None,
                                 MixRole::Strip(MixStrip::Track(_)) => Some(played.meter(ti)),
                                 MixRole::Strip(MixStrip::Submix(id)) => submixes.iter().position(|s| *s == id)
@@ -704,6 +737,40 @@ mod tests {
         let meters: Vec<Option<usize>> = lane.paths[0].iter().map(|s| s.meter).collect();
         // Its own stage on its track's meter, then the second submix's slot; the master has its own meter.
         assert_eq!(meters, vec![Some(1), Some(SUBMIX_METERS + 1), None]);
+    }
+
+    #[test]
+    fn each_send_has_a_meter_slot_of_its_own() {
+        let mut p = project(&[(0.0, 2.0), (0.0, 2.0)]);
+        let bus = p.add_submix(Some("Bus")).id;
+        let (a, b) = (p.tracks[0].id, p.tracks[1].id);
+        let first = p.add_send(a, bus, 0.5, false).unwrap().id;
+        let second = p.add_send(b, bus, 0.5, true).unwrap().id;
+        assert_eq!(send_order(&p), vec![first, second]);
+        let plan = routing_plan(&Played::of(&p)).unwrap();
+        let send_meter = |track: usize| plan.lanes.iter().find(|l| l.track == track).unwrap().paths[1][1].meter;
+        assert_eq!(send_meter(0), Some(SEND_METERS));
+        assert_eq!(send_meter(1), Some(SEND_METERS + 1), "pre-fader too");
+    }
+
+    #[test]
+    fn a_solo_safe_track_stays_heard_when_another_is_soloed() {
+        let mut p = project(&[(0.0, 2.0), (0.0, 2.0), (0.0, 2.0)]);
+        let (a, b) = (p.tracks[0].id, p.tracks[1].id);
+        set_solo_safe(&mut p, b, true).unwrap();
+        assert!(solo_safe(&p.tracks[1]) && !solo_safe(&p.tracks[0]));
+        // Nothing soloed: all heard, the project untouched.
+        assert!(matches!(with_solo_safe(&p), std::borrow::Cow::Borrowed(_)));
+        assert_eq!(heard_clips(&Played::of(&p)).len(), 3);
+        p.set_track_solo(a, true, false).unwrap();
+        let heard: Vec<usize> = heard_clips(&Played::of(&p)).iter().map(|h| h.track).collect();
+        assert_eq!(heard, vec![0, 1], "the soloed track and the solo-safe one");
+        // A muted solo-safe track stays muted.
+        p.tracks[1].muted = true;
+        assert_eq!(heard_clips(&Played::of(&p)).len(), 1);
+        set_solo_safe(&mut p, b, false).unwrap();
+        assert!(!p.tracks[1].extra.contains_key("soloSafe"));
+        assert!(p.problems().is_empty());
     }
 
     #[test]

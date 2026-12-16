@@ -67,6 +67,16 @@ impl Store {
         Ok((folder, project))
     }
 
+    /// A new, empty project of a chosen size and frame rate (the size counts as chosen: the first video doesn't change it).
+    pub fn create_with(&self, name: &str, width: i64, height: i64, rate: editor_core::FrameRate) -> Result<(PathBuf, Project), String> {
+        let mut project = Project::new(name);
+        project.change_settings(Some((width, height)), Some(rate)).map_err(|e| e.to_string())?;
+        let folder = self.root.join(project.id.to_string());
+        fs::create_dir_all(folder.join(MEDIA_FOLDER)).map_err(|e| friendly("Couldn't make the project's folder", &e))?;
+        save(&folder, &project)?;
+        Ok((folder, project))
+    }
+
     pub fn rename(&self, folder: &Path, name: &str) -> Result<(), String> {
         let mut project = open(folder)?;
         project.name = name.to_string();
@@ -311,6 +321,20 @@ fn civil_from_days(z: i64) -> (i64, i64, i64) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_project_made_with_a_size_and_rate_keeps_them_and_the_first_video_does_not_change_them() {
+        let dir = std::env::temp_dir().join(format!("destinova-create-with-{}", editor_core::Id::new()));
+        let store = Store::at(dir.clone());
+        let (folder, p) = store.create_with("Vertical", 1080, 1920, editor_core::FrameRate::FPS24).unwrap();
+        assert_eq!((p.settings.width, p.settings.height, p.settings.frame_rate), (1080, 1920, editor_core::FrameRate::FPS24));
+        assert!(p.settings.size_chosen);
+        let back = open(&folder).unwrap();
+        assert_eq!((back.settings.width, back.settings.height, back.settings.frame_rate), (1080, 1920, editor_core::FrameRate::FPS24));
+        assert!(back.problems().is_empty());
+        assert!(store.create_with("Bad", 0, 100, editor_core::FrameRate::FPS30).is_err());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     use super::*;
     use std::time::Duration;
 

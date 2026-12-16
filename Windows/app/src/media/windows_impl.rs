@@ -22,7 +22,7 @@ mod sound_file;
 mod video;
 
 pub use capture::{microphones, output_devices, start_capture};
-pub(crate) use card::{video_memory, CardShare};
+pub(crate) use card::{video_memory, yuv_of, CardShare};
 pub use frames::FrameServer;
 pub use probe::probe;
 pub use sound::{output_changed, AudioPlayer};

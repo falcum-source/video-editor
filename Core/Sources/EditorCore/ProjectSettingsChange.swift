@@ -69,7 +69,8 @@ extension Project {
             for c in tracks[t].clips.indices {
                 var clip = tracks[t].clips[c]
                 // A nested sequence's own time is on the project's frames too, so a compound clip starts in it on one.
-                if mediaItem(clip.mediaID)?.kind == .sequence { clip.sourceStart = max(.zero, rate.snap(clip.sourceStart)) }
+                let isSequence = mediaItem(clip.mediaID)?.kind == .sequence
+                if isSequence { clip.sourceStart = max(.zero, rate.snap(clip.sourceStart)) }
                 let start = max(rate.snap(clip.start), cursor)
                 var length = max(rate.snap(clip.end) - start, frame)
                 if let source = sourceLength(of: clip) {
@@ -84,6 +85,8 @@ extension Project {
                         length = frame
                         clip.duration = frame
                         clip.sourceStart = max(.zero, source - clip.sourceDuration)
+                        // In a nested sequence, on one of its frames (its end needn't be on one).
+                        if isSequence { clip.sourceStart = rate.floor(clip.sourceStart) }
                     }
                 }
                 clip.start = start

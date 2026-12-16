@@ -29,14 +29,16 @@ func bestMatch(_ counts: [Int: [String: Int]]) -> Int {
     return best.values.max() ?? 0
 }
 
+typealias Observation = (reading: SpeakerReading, speaker: Int?)
+
 struct Score {
     var solo = 0, measured = 0, labeled = 0, matched = 0, majority = 0
     var overlap = 0, overlapLabeled = 0, labeledClips = 0
     var clipped = 0, samples = 0
 
-    mutating func evaluate(_ meeting: Meeting, ms: Int, gain: Float) {
+    mutating func measure(_ meeting: Meeting, ms: Int, gain: Float) -> ([Observation], [String?]) {
         let edges = Set(meeting.turns.flatMap { [$0.range.lowerBound, $0.range.upperBound] }).sorted()
-        var observations: [(reading: SpeakerReading, speaker: Int?)] = []
+        var observations: [Observation] = []
         var references: [String?] = []
         for (start, end) in zip(edges, edges.dropFirst()) {
             let active = Set(meeting.turns.filter { $0.range.contains(start) }.map(\.speaker))
@@ -59,6 +61,11 @@ struct Score {
                 references.append(active.count == 1 ? active.first : nil)
             }
         }
+        return (observations, references)
+    }
+
+    mutating func evaluate(_ meeting: Meeting, ms: Int, gain: Float) {
+        let (observations, references) = measure(meeting, ms: ms, gain: gain)
         let labels = SpeakerReading.labels(observations, reserved: [])
         precondition(labels.count == references.count)
         var counts: [Int: [String: Int]] = [:]
@@ -77,6 +84,98 @@ struct Score {
 
     var summary: String {
         "\(solo) \(measured) \(labeled) \(matched) \(majority) \(overlap) \(overlapLabeled) \(labeledClips) \(clipped)/\(samples)"
+    }
+}
+
+struct CorrectionScore {
+    var solo = 0, correct = 0, wrong = 0, anonymous = 0
+    var overlap = 0, overlapLabeled = 0
+
+    #if RESCAN
+    var guardGuesses = false
+    #endif
+
+    mutating func evaluate(_ observations: [Observation], references: [String?], limit: Int, starts: Int) {
+        let voices = Set(references.compactMap { $0 }).sorted()
+        guard voices.count >= 2 else { return }
+        // Leave the low numbers free for newly assigned anonymous speakers.
+        let ids = Dictionary(uniqueKeysWithValues: voices.enumerated().map { ($1, 20 + $0) })
+        let truth = references.map { $0.flatMap { ids[$0] } }
+        for start in 0..<starts {
+            var words = observations
+            var counts: [Int: Int] = [:]
+            for j in words.indices {
+                let i = (j + start * words.count / starts) % words.count
+                guard let id = truth[i], counts[id, default: 0] < limit else { continue }
+                words[i].speaker = id
+                counts[id, default: 0] += 1
+            }
+            #if RESCAN
+            // Scan a shorter cut, then reveal the rest of the same recording.
+            // Only new assignments count. Supplied corrections and the first
+            // scan's guesses must both remain unchanged on the second pass.
+            let end = words.count * 3 / 5
+            let cut = Array(words.prefix(end))
+            let reserved = Set(words.dropFirst(end).compactMap(\.speaker)).subtracting(cut.compactMap(\.speaker))
+            let first = SpeakerReading.labels(cut, reserved: reserved)
+            var inferred = Set<Int>()
+            for i in first.indices where words[i].speaker == nil && first[i] != nil {
+                words[i].speaker = first[i]
+                inferred.insert(i)
+            }
+            let baseline = SpeakerReading.labels(words, reserved: [])
+            let labels = guardGuesses ? SpeakerReading.labels(words, reserved: [], inferred: inferred) : baseline
+            precondition(labels.indices.allSatisfy { labels[$0] == nil || labels[$0] == baseline[$0] })
+            #else
+            let labels = SpeakerReading.labels(words, reserved: [])
+            #endif
+            precondition(labels.count == words.count)
+            for i in words.indices {
+                if let seed = words[i].speaker {
+                    precondition(labels[i] == seed, "Changed a supplied correction")
+                    continue
+                }
+                guard let speaker = truth[i] else {
+                    overlap += 1
+                    if labels[i] != nil { overlapLabeled += 1 }
+                    continue
+                }
+                solo += 1
+                guard let label = labels[i] else { continue }
+                if label == speaker { correct += 1 }
+                else if counts[label] != nil { wrong += 1 }
+                else { anonymous += 1 }
+            }
+        }
+    }
+}
+
+func evaluateCorrections(_ meetings: [Meeting], starts: Int) {
+    #if RESCAN
+    var scores = (0..<8).map { CorrectionScore(guardGuesses: $0 % 2 == 1) }
+    let limits = scores.indices.map { $0 / 2 }
+    #else
+    var scores = [CorrectionScore](repeating: CorrectionScore(), count: 3)
+    let limits = [1, 2, 3]
+    #endif
+    for ms in [320, 200, 500] {
+        for meeting in meetings {
+            var score = Score()
+            let (words, references) = score.measure(meeting, ms: ms, gain: 1)
+            for i in scores.indices {
+                scores[i].evaluate(words, references: references, limit: limits[i], starts: starts)
+            }
+        }
+    }
+    #if RESCAN
+    print("mode", terminator: " ")
+    #endif
+    print("starts maxExamples measuredSolo correct wrong anonymous measuredOverlap overlapLabeled")
+    for (i, score) in scores.enumerated() {
+        #if RESCAN
+        print(score.guardGuesses ? "guarded" : "baseline", terminator: " ")
+        #endif
+        print(starts, limits[i], score.solo, score.correct, score.wrong, score.anonymous, score.overlap, score.overlapLabeled)
     }
 }
 
@@ -100,6 +199,19 @@ let meetings = try turns.keys.sorted().map { id in
 }
 
 print("Turn-based estimates only. No word timestamps. Samples outside ±1 are clipped.")
+#if RESCAN
+let correctionMode: String? = ProcessInfo.processInfo.environment["CORRECTIONS"] ?? "1"
+#else
+let correctionMode = ProcessInfo.processInfo.environment["CORRECTIONS"]
+#endif
+if let option = correctionMode {
+    guard let starts = Int(option), [1, 12].contains(starts) else {
+        FileHandle.standardError.write(Data("Use CORRECTIONS=1 or CORRECTIONS=12\n".utf8))
+        exit(2)
+    }
+    evaluateCorrections(meetings, starts: starts)
+    exit(0)
+}
 print("clip ms gain solo measured labeled matched majority overlap overlapLabeled labeledClips clipped/samples")
 let probes: [(Int, Float)] = [(320, 1), (200, 1), (500, 1), (320, 4), (320, 0.25), (320, 0.0625)]
 for (ms, gain) in probes {

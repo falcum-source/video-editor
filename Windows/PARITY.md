@@ -144,7 +144,7 @@ Only gaps (rows where Windows is partial or missing) are listed; 128 features ar
 | setTransitionEasing | partial: transition kind and length present; easing of the transition missing | ui/inspector.rs `transition_ui` | S | 2 |
 | clip.stabilize / removeStabilization | partial: stabilise present, remove only maybe in panel | `Stabilize`, `ui/stabilize.rs` | S | 2 |
 | clip.blurFaces | missing | none (no face detection) | L | 2 |
-| clip.autoReframe | missing | none | L | 2 |
+| clip.autoReframe | done: the Auto reframe card (follows the cutout when there is one, else what draws the eye; Calm; optional zoom with Scale keyframes; frame-shape buttons), core autoReframe(zoom:) compared in slots 59–60 | ui/reframe.rs, analysis/reframe.rs, core reframe.rs | – | – |
 | Motion/animation via MotionOverlay handles keyframing | see motion overlay row (keyframe diamonds, graph, curves are PRESENT) | ui/keyframes.rs, value_graph.rs, curve_editor.rs | n/a | n/a |
 
 ### colour
@@ -290,7 +290,7 @@ is closed (see the appendix above). What is still missing on Windows:
 | 4 | Motion path and spatial keyframes on the preview | `MotionPathTools`, `MotionOverlay` | core has it (`set_motion_path`…); no preview handles | M |
 | 5 | Find highlights in long recordings | `EditorModel+Highlights` | core has the scoring (`highlights.rs`); no analysis job or screen | L |
 | 6 | HDR: per-clip tone mapping, project dynamic range suggestion | `EditorModel+HDR` | core `hdr.rs`; only the project setting is shown | M |
-| 7 | Caption translation | `CaptionTranslation.swift` | core has the data; no translation engine | L |
+| 7 | Caption translation | `CaptionTranslation.swift` | needs a translation source: the iPad uses Apple's on-device Translation; Windows has no offline translator in the app, and a cloud service would send the owner's captions out, so it waits for the owner to choose one (a downloadable open model such as Opus-MT / NLLB needs the same licence check as the face models) | L |
 | 8 | Speaker labels: picker, review, per-speaker caption styles | `CaptionSpeakerPicker`, `TranscriptSpeakerReview` | done: per-line picker (win-screens), per-speaker colour and height and previous / next line buttons (Captions → Speakers); names (kept in the transcripts as the iPad does, written into WebVTT as voices) and play-first-line done | - |
 | 9 | Shot review: audition a whole recording beyond the clip's trims | `ShotReview.swift` | done: Clip → Source shots… (scan, choose, subclips in a new bin) | - |
 | 10 | Title and graphic style presets (save, apply) | `TitleStyleSheet`, `GraphicStyleSheet` | missing; only "My styles" for captions | M |
@@ -302,3 +302,17 @@ is closed (see the appendix above). What is still missing on Windows:
 Built from this audit (Dec 16): #1 Fit music to length (done on main as the Remix music screen), #2 copy and paste keyframes (a value's graph), and the
 core of #4: "Smooth motion path" and the path point kind in Motion (the preview already draws along the path; dragging the
 path's points and tangents on the preview is still missing, M).
+
+Subtitles (Dec 16): File → Export subtitles… now has the iPad's choices (track, SRT / WebVTT / plain transcript, keep styling,
+speaker names as voices, whole timeline or in to out); Import SRT / VTT can start the file later or earlier on the timeline;
+a test checks that the captions burned into the export are the track's own clips and match the subtitle cues (and that
+"Captions off" hides them). Still missing: "Embed switchable subtitles" (a text track inside the MP4 or MOV; the core has the
+sample writer in `subtitles::timed_text`, the Windows writer has no text track), and "Embed marker chapters" (M each).
+
+Embedded text tracks (Dec 16): the Export window has "In the file": Switchable subtitles (the top captions track as a tx3g
+`sbtl` track) and Chapters from markers (a tx3g chapter track the picture points at with `tref/chap`), for MP4 and MOV. They
+are added to the finished file (`export/mp4_text.rs`: new `trak` boxes in `moov`, the samples in a new `mdat` at the end,
+old chunk offsets moved when `moov` comes first), so the encoder is untouched. Tests write synthetic MP4 files (moov last and
+first), read the tracks back through the box tables and check the cues, chapters, the picture's bytes and the chapter
+reference. Not yet tried: a real export played in Windows Media Player, VLC, QuickTime and an iPhone; the subtitle track
+has no style (white text at the bottom), the name is "Subtitles" and the language "und".

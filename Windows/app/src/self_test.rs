@@ -223,12 +223,31 @@ struct Report {
     checks: Vec<Check>,
     started: Instant,
     group: String,
+    /// When the current group began, and how long each finished group took.
+    group_started: Instant,
+    group_times: Vec<(String, f64)>,
 }
 
 impl Report {
-    fn new() -> Report { Report { checks: vec![], started: Instant::now(), group: String::new() } }
+    fn new() -> Report { Report { checks: vec![], started: Instant::now(), group: String::new(), group_started: Instant::now(), group_times: vec![] } }
+
+    /// Notes how long the group that is ending took.
+    fn close_group(&mut self) {
+        if !self.group.is_empty() { self.group_times.push((self.group.clone(), self.group_started.elapsed().as_secs_f64())); }
+        self.group_started = Instant::now();
+    }
+
+    /// The groups' times, slowest first, as lines for the report and the log.
+    fn timing_lines(&self) -> Vec<String> {
+        let mut times = self.group_times.clone();
+        times.sort_by(|a, b| b.1.total_cmp(&a.1));
+        let mut out = vec!["Time per group, slowest first:".to_string()];
+        out.extend(times.iter().map(|(g, t)| format!("  {t:7.1} s  {g}")));
+        out
+    }
 
     fn group(&mut self, name: &str) {
+        self.close_group();
         self.group = name.to_string();
         log(&format!("== {name}"));
     }
@@ -290,6 +309,8 @@ impl Report {
             let mark = match c.ok { Some(true) => "PASS", Some(false) => "FAIL", None => "SKIP" };
             text.push_str(&format!("  {mark}  {}: {}\n", c.name, c.detail));
         }
+        text.push_str("\n");
+        for line in self.timing_lines() { text.push_str(&line); text.push('\n'); }
         std::fs::write(folder.join("self-test-report.txt"), text)
     }
 }
@@ -517,6 +538,8 @@ mod win {
         report.group("playing sound (WASAPI)");
         report.step("playback", |r| { playback_check(r, &project, &media); Ok(()) });
 
+        super::playback::stacked_check(report, folder);
+        super::playback::scrub_sound_check(report, &project, &media);
         super::playback::long_play_check(report, &project, &media);
         super::more::run_checks(folder, report, &super::more::Made { media, files, video: vp, still: sp, project });
         super::playback::run_checks(folder, report);

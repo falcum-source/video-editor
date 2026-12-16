@@ -21,6 +21,7 @@ pub struct Inspector {
     /// The title being typed or recoloured, if any.
     title: TitleState,
     graphic: super::graphics_inspector::GraphicState,
+    template: super::template_inspector::TemplateEditing,
 }
 
 const SPEEDS: [(f64, &str); 6] = [(0.25, "¼×"), (0.5, "½×"), (1.0, "1×"), (1.5, "1.5×"), (2.0, "2×"), (4.0, "4×")];
@@ -34,7 +35,7 @@ impl Inspector {
             return;
         };
         egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
-            clip_ui(ui, editor, &clip, &mut self.title, &mut self.graphic);
+            clip_ui(ui, editor, &clip, &mut self.title, &mut self.graphic, &mut self.template);
             cards(ui, editor);
         });
     }
@@ -63,7 +64,8 @@ fn nothing_selected(ui: &mut egui::Ui, p: &Project) {
     });
 }
 
-fn clip_ui(ui: &mut egui::Ui, editor: &mut Editor, clip: &Clip, title: &mut TitleState, graphic: &mut super::graphics_inspector::GraphicState) {
+fn clip_ui(ui: &mut egui::Ui, editor: &mut Editor, clip: &Clip, title: &mut TitleState, graphic: &mut super::graphics_inspector::GraphicState,
+           template: &mut super::template_inspector::TemplateEditing) {
     let p = editor.project();
     let Some(item) = p.media_item(clip.media_id).cloned() else { return };
     let Some((t, _)) = p.locate(clip.id) else { return };
@@ -108,6 +110,8 @@ fn clip_ui(ui: &mut egui::Ui, editor: &mut Editor, clip: &Clip, title: &mut Titl
         });
     ui.add_space(8.0);
 
+    // A placed template: its own card first, like Premiere's Essential Graphics.
+    super::template_inspector::ui(ui, editor, clip, template);
     if item.kind == MediaKind::Title && clip.title.is_some() {
         fold(ui, "Title", true, |ui| titles::ui(ui, editor, clip, title));
     }
@@ -154,8 +158,7 @@ fn clip_ui(ui: &mut egui::Ui, editor: &mut Editor, clip: &Clip, title: &mut Titl
             param(ui, editor, "Rotation", at(ClipProperty::Rotation), -180.0..=180.0, 0.0, |v| format!("{v:.0}°"),
                 move |p, v| looks::set_clip_value(p, ClipProperty::Rotation, id, v, playhead), anim(ClipProperty::Rotation));
             ui.horizontal(|ui| {
-                let (cell, _) = ui.allocate_exact_size(egui::vec2(LABEL_WIDTH, theme::ROW), egui::Sense::hover());
-                ui.painter().text(egui::pos2(cell.min.x, cell.center().y), egui::Align2::LEFT_CENTER, "Fit", egui::FontId::proportional(theme::LABEL_SIZE), theme::TEXT_DIM);
+                name_cell(ui, "Fit");
                 let tr = clip.transform;
                 let mut fit = tr.fit;
                 let combo = egui::ComboBox::from_id_salt(("fit", id)).selected_text(fit.title()).width(140.0).show_ui(ui, |ui| {
@@ -170,7 +173,7 @@ fn clip_ui(ui: &mut egui::Ui, editor: &mut Editor, clip: &Clip, title: &mut Titl
                 |v| format!("{v:.0}%"), move |p, v| looks::set_clip_value(p, ClipProperty::Opacity, id, v / 100.0, playhead),
                 anim(ClipProperty::Opacity));
             ui.horizontal(|ui| {
-                ui.label(RichText::new("Blend").color(theme::TEXT_DIM));
+                name_cell(ui, "Blend");
                 let current = clip.blend();
                 let mut mode = current;
                 let combo = egui::ComboBox::from_id_salt(("blend", id)).selected_text(mode.title()).width(140.0).show_ui(ui, |ui| {
@@ -181,6 +184,7 @@ fn clip_ui(ui: &mut egui::Ui, editor: &mut Editor, clip: &Clip, title: &mut Titl
             });
         });
         fold(ui, "Effects", true, |ui| effects_ui(ui, editor, clip, track.locked));
+        fold(ui, "Masks", true, |ui| super::mask_controls::ui(ui, editor, clip, track.locked));
     }
     if has_sound && plays_sound {
         fold(ui, "Volume", true, |ui| {
@@ -275,66 +279,115 @@ pub(super) fn param(ui: &mut egui::Ui, editor: &mut Editor, name: &str, value: f
     show: impl Fn(f64) -> String + Copy, change: impl Fn(&mut Project, f64) -> Result<(), editor_core::EditError> + Copy,
     anim: Option<(&Clip, Target)>) {
     let enabled = !anim.is_some_and(|(clip, target)| keyframes::locked_out(editor, clip, target));
-    let mut v = value;
-    // In a narrow panel (or a large interface size) the keyframe controls go on a line of their own under the
-    // name, so they never run into the value.
-    let narrow = ui.available_width() < LABEL_WIDTH + KEYFRAME_ROOM;
+    // Wide panels: one row — name, number, slider, then the keyframe controls and the reset in columns of their
+    // own at the right, so they line up down the panel. Narrow ones (compact): the name, the number and the reset
+    // on the first row; the keyframe controls and the slider on the second.
+    let compact = ui.available_width() < LABEL_WIDTH + VALUE_WIDTH + MIN_SLIDER + KEYFRAME_WIDTH + RESET_WIDTH + 24.0;
+    let mut slider_value = value;
+    let mut slider: Option<egui::Response> = None;
     ui.horizontal(|ui| {
         ui.set_min_height(theme::ROW);
-        // The names in a column of their own, so the keyframe controls line up from row to row.
-        let (cell, _) = ui.allocate_exact_size(egui::vec2(LABEL_WIDTH, theme::ROW), egui::Sense::hover());
-        let mut job = egui::text::LayoutJob::simple_singleline(name.to_string(), egui::FontId::proportional(theme::LABEL_SIZE), theme::TEXT_DIM);
-        job.wrap = egui::text::TextWrapping::truncate_at_width(LABEL_WIDTH - 4.0);
-        let g = ui.painter().layout_job(job);
-        ui.painter().galley(egui::pos2(cell.min.x, cell.center().y - g.size().y / 2.0), g, theme::TEXT_DIM);
-        if let Some((clip, target)) = anim.filter(|_| !narrow) {
-            ui.scope(|ui| keyframes::controls(ui, editor, clip, target, name));
-        }
+        name_cell(ui, name);
+        let mut v = value;
+        let r = scrub_number(ui, enabled, &mut v, range.clone(), show, name);
+        dragged(editor, &r, name, |p| change(p, v));
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            let changed = (value - default).abs() > 1e-9;
-            let can_reset = changed && enabled;
-            let reset = ui.add_enabled(can_reset, egui::Button::new(RichText::new(icons::RESET).size(theme::ICON_SIZE - 1.0)
-                .color(if can_reset { theme::TEXT_DIM } else { theme::TEXT_FAINT.gamma_multiply(0.6) })).frame_when_inactive(false)
-                .min_size(egui::vec2(theme::CONTROL - 2.0, theme::CONTROL - 2.0)));
-            reset.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, can_reset, format!("Reset {name}")));
-            let reset = reset.on_hover_text(format!("Reset {name}"));
-            if reset.clicked() { editor.edit(&format!("Reset {name}"), |p| change(p, default)); }
-            ui.scope(|ui| {
-                let s = ui.style_mut();
-                // The number on a small dark field, in the accent, every digit the same width.
-                s.drag_value_text_style = egui::TextStyle::Monospace;
-                s.visuals.override_text_color = Some(theme::ACCENT);
-                s.visuals.widgets.inactive.weak_bg_fill = egui::Color32::from_rgb(17, 21, 30);
-                s.visuals.widgets.inactive.bg_stroke = egui::Stroke::new(1.0_f32, theme::LINE);
-                s.visuals.widgets.hovered.weak_bg_fill = egui::Color32::from_rgb(22, 27, 38);
-                s.spacing.interact_size.x = 58.0;
-                let r = ui.add_enabled(enabled, egui::DragValue::new(&mut v).range(range.clone()).custom_formatter(move |v, _| show(v))
-                    .speed((range.end() - range.start()) / 400.0));
-                r.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::DragValue, enabled, name));
-                let r = r.on_hover_text("Drag to change, double-click to type");
-                dragged(editor, &r, name, |p| change(p, v));
-            });
+            reset_button(ui, editor, name, value, default, enabled, change);
+            if compact { return; }
+            keyframe_column(ui, editor, anim, name);
+            ui.spacing_mut().item_spacing.x = 8.0;
+            slider = Some(widgets::slider(ui, enabled, &mut slider_value, range.clone()));
         });
     });
-    if let Some((clip, target)) = anim.filter(|_| narrow) {
-        ui.horizontal(|ui| keyframes::controls(ui, editor, clip, target, name));
+    if compact {
+        ui.horizontal(|ui| {
+            ui.add_space(LABEL_WIDTH + ui.spacing().item_spacing.x);
+            if let Some((clip, target)) = anim { ui.scope(|ui| keyframes::controls(ui, editor, clip, target, name)); }
+            slider = Some(widgets::slider(ui, enabled, &mut slider_value, range.clone()));
+        });
     }
-    let mut s = value;
-    let r = widgets::slider(ui, enabled, &mut s, range);
-    r.widget_info(|| egui::WidgetInfo::slider(enabled, s, name));
-    let r = r.on_disabled_hover_text("Animated: move the playhead into the clip to change it");
-    dragged(editor, &r, name, |p| change(p, s));
+    if let Some(r) = slider {
+        r.widget_info(|| egui::WidgetInfo::slider(enabled, slider_value, name));
+        let r = r.on_disabled_hover_text("Animated: move the playhead into the clip to change it");
+        dragged(editor, &r, name, |p| change(p, slider_value));
+    }
     if let Some((clip, target)) = anim {
         let factor = target.display_factor();
         super::value_graph::ui(ui, editor, clip, target, name, |v| show(v * factor));
     }
-    ui.add_space(5.0);
+    ui.add_space(3.0);
+}
+
+/// A value's name in the names' column, grey, cut short to fit.
+fn name_cell(ui: &mut egui::Ui, name: &str) {
+    let (cell, _) = ui.allocate_exact_size(egui::vec2(LABEL_WIDTH, theme::ROW), egui::Sense::hover());
+    let mut job = egui::text::LayoutJob::simple_singleline(name.to_string(), egui::FontId::proportional(theme::LABEL_SIZE), theme::TEXT_DIM);
+    job.wrap = egui::text::TextWrapping::truncate_at_width(LABEL_WIDTH - 4.0);
+    let g = ui.painter().layout_job(job);
+    ui.painter().galley(egui::pos2(cell.min.x, cell.center().y - g.size().y / 2.0), g, theme::TEXT_DIM);
+}
+
+/// The number as Premiere shows it: blue, no box, a dotted line under it while the pointer is over it; drag
+/// sideways to change it, double-click to type.
+fn scrub_number(ui: &mut egui::Ui, enabled: bool, v: &mut f64, range: RangeInclusive<f64>, show: impl Fn(f64) -> String + Copy, name: &str) -> egui::Response {
+    ui.scope(|ui| {
+        let s = ui.style_mut();
+        s.drag_value_text_style = egui::TextStyle::Monospace;
+        s.visuals.override_text_color = Some(theme::ACCENT);
+        for w in [&mut s.visuals.widgets.inactive, &mut s.visuals.widgets.hovered, &mut s.visuals.widgets.active] {
+            w.weak_bg_fill = egui::Color32::TRANSPARENT;
+            w.bg_fill = egui::Color32::TRANSPARENT;
+            w.bg_stroke = egui::Stroke::NONE;
+        }
+        s.spacing.interact_size.x = VALUE_WIDTH;
+        s.spacing.button_padding.x = 0.0;
+        let r = ui.add_enabled(enabled, egui::DragValue::new(v).range(range.clone()).custom_formatter(move |v, _| show(v))
+            .speed((range.end() - range.start()) / 400.0));
+        if r.hovered() || r.dragged() {
+            // A dotted underline under the digits.
+            let y = r.rect.center().y + 7.0;
+            let mut x = r.rect.min.x + 2.0;
+            while x < r.rect.max.x - 2.0 {
+                ui.painter().hline(egui::Rangef::new(x, (x + 2.0).min(r.rect.max.x - 2.0)), y, egui::Stroke::new(1.0_f32, theme::ACCENT));
+                x += 4.0;
+            }
+            ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
+        }
+        r.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::DragValue, enabled, name));
+        r.on_hover_text("Drag sideways to change, double-click to type")
+    }).inner
+}
+
+/// The keyframe controls in a fixed-width column (laid out left to right inside it), or the same room left empty
+/// for a value that can't be animated, so the columns stay straight.
+fn keyframe_column(ui: &mut egui::Ui, editor: &mut Editor, anim: Option<(&Clip, Target)>, name: &str) {
+    ui.allocate_ui_with_layout(egui::vec2(KEYFRAME_WIDTH, theme::ROW), egui::Layout::left_to_right(egui::Align::Center), |ui| {
+        ui.set_min_width(KEYFRAME_WIDTH);
+        if let Some((clip, target)) = anim { keyframes::controls(ui, editor, clip, target, name); }
+    });
+}
+
+/// The reset button, the same size in every row; grey while the value is at its usual setting.
+fn reset_button(ui: &mut egui::Ui, editor: &mut Editor, name: &str, value: f64, default: f64, enabled: bool,
+    change: impl Fn(&mut Project, f64) -> Result<(), editor_core::EditError> + Copy) {
+    let changed = (value - default).abs() > 1e-9;
+    let can_reset = changed && enabled;
+    let reset = ui.add_enabled(can_reset, egui::Button::new(RichText::new(icons::RESET).size(theme::ICON_SIZE - 1.0)
+        .color(if can_reset { theme::TEXT_DIM } else { theme::TEXT_FAINT.gamma_multiply(0.6) })).frame_when_inactive(false)
+        .min_size(egui::vec2(RESET_WIDTH, theme::CONTROL - 2.0)));
+    reset.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, can_reset, format!("Reset {name}")));
+    let reset = reset.on_hover_text(format!("Reset {name}"));
+    if reset.clicked() { editor.edit(&format!("Reset {name}"), |p| change(p, default)); }
 }
 
 /// The width of the names' column in Effect Controls.
 const LABEL_WIDTH: f32 = 78.0;
-/// What a row needs right of the names for the keyframe controls, the value and its reset side by side.
-const KEYFRAME_ROOM: f32 = 250.0;
+/// The columns of a value's row: the number, the keyframe controls, the reset; and the narrowest a slider may be
+/// before the row goes compact.
+const VALUE_WIDTH: f32 = 64.0;
+const KEYFRAME_WIDTH: f32 = 112.0;
+const RESET_WIDTH: f32 = 22.0;
+const MIN_SLIDER: f32 = 90.0;
 
 // MARK: The effect stack
 
@@ -350,7 +403,7 @@ fn streams_ui(ui: &mut egui::Ui, editor: &mut Editor, clip: &Clip, item: &editor
     ui.add_enabled_ui(!locked, |ui| {
         let mut chosen: Option<Option<i64>> = None;
         ui.horizontal(|ui| {
-            ui.label(RichText::new("Plays").color(theme::TEXT_DIM));
+            name_cell(ui, "Plays");
             let combo = egui::ComboBox::from_id_salt(("streams", id)).selected_text(shown).width(ui.available_width() - 8.0).show_ui(ui, |ui| {
                 for i in 0..count { if ui.selectable_label(!clip.plays_all_audio_streams() && clip.audio_stream_index() == i, label_of(i)).clicked() { chosen = Some(Some(i)); } }
                 if ui.selectable_label(clip.plays_all_audio_streams(), "All tracks mixed").clicked() { chosen = Some(Some(Clip::ALL_AUDIO_STREAMS)); }
@@ -497,7 +550,7 @@ fn hdr_ui(ui: &mut egui::Ui, editor: &mut Editor, clip: &Clip, recorded: &str, l
     let id = clip.id;
     ui.label(RichText::new(format!("Recorded in {recorded}")).color(theme::TEXT_DIM));
     ui.horizontal(|ui| {
-        ui.label(RichText::new("Tone mapping").color(theme::TEXT_DIM));
+        name_cell(ui, "Tone mapping");
         let current = clip_tone_mapping(clip).unwrap_or(HdrToneMapping::Automatic);
         let mut method = current;
         ui.add_enabled_ui(!locked, |ui| {
@@ -529,7 +582,7 @@ fn retime_ui(ui: &mut egui::Ui, editor: &mut Editor, clip: &Clip, is_video: bool
         if b.clicked() { editor.edit("Clear speed ramp", |p| p.clear_speed_ramp(id).map(|_| ())); }
     });
     ui.horizontal(|ui| {
-        ui.label(RichText::new("Slow motion").color(theme::TEXT_DIM));
+        name_cell(ui, "Slow motion");
         let mut quality = clip.slow_motion_quality;
         let combo = egui::ComboBox::from_id_salt(("slowmo", id)).selected_text(quality.title()).width(140.0).show_ui(ui, |ui| {
             for q in SlowMotionQuality::ALL { ui.selectable_value(&mut quality, q, q.title()); }

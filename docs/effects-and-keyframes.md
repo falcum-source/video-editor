@@ -1644,7 +1644,8 @@ public struct ColorGrade {
     var curves: ColorCurves            // luma, red, green, blue: ToneCurve; hueVsSaturation, hueVsHue, hueVsLuma: HueCurve;
                                        // lumaVsSaturation, saturationVsSaturation: LevelCurve
     var lift, gamma, gain: ColorWheel  // red, green, blue, luma, each −1…1
-    var secondary: HSLSecondary?
+    var secondaries: [HSLSecondary]    // applied in order, each keyed on what the ones before gave; at most 8
+    var secondary: HSLSecondary?       // the first (setting nil removes them all), for code that knows only one
 }
 ToneCurve(points: [CurvePoint(x, y)])  // 0…1 both; up to 16 points; monotone cubic; empty or the two corners = none
 HueCurve(points:)                      // x = hue in turns (0 red, 1/3 green, 2/3 blue; wraps), y 0…2 (1 = no change):
@@ -1659,6 +1660,13 @@ HSLSecondary: hue, hueRange, hueSoftness (degrees); saturationLow/High/Softness,
               blurred by the renderer: 1 ≈ 2 % of the frame's height)
 secondary.picked(from: [SIMD3<Double>]) -> HSLSecondary?   // the eyedropper: ranges around sampled colours
 ```
+Files: one secondary is written as `secondary` (as before); more than one as `secondaries`, with the first also as
+`secondary` so older apps show it. Reading, `secondaries` wins.
+
+Export (Core: ColorExport.swift): `color.exportedLUT(size: 33, lut: table, at: sourceTime, title:) -> CubeLUT`, then
+`.cubeText()` to save. It is `colorFunction`: `applyBasic` (the basic correction in linear light: ×2^exposure,
+Core Image's colour controls, the white balance `whiteBalance(temperature:tint:)`), then `applyGrade`, each entry
+kept in 0…1. Sharpen, the vignette and a blurred key work on the picture and aren't in it.
 The references the renderers follow: `ColorCurves.apply` (RGB curves, then saturation ×hueVsSat×lumaVsSat×satVsSat,
 then hue vs hue, then hue vs luma, all read from the colour after the RGB curves) and `HSLSecondary.apply` / `mask`
 (the change: hue shift, saturation, brightness, contrast around 0.5, then temperature and tint).
@@ -1957,11 +1965,14 @@ model.blurFaces(clipID: UUID, mode: MaskMode = .blur, amount: Double = Mask.defa
 
 ### Auto reframe
 ```swift
-model.autoReframe(clipID: UUID, smoothness: Double = 50)   // "Auto reframe"
-// Core: Project.autoReframe(_:subject:smoothness:), Project.centringPosition(of:pictureX:pictureY:)
+model.autoReframe(clipID: UUID, smoothness: Double = 50, zoom: Double? = nil) async -> Bool
+// Project.autoReframe(_:subject:smoothness:zoom:), Project.centringPosition(of:pictureX:pictureY:)
 ```
-Sets the clip's fit to `.fill` and keyframes its x/y so the subject (largest face, else what draws the eye) stays in
-the middle without showing an edge. Change the project's shape first (e.g. 1080 × 1920); scale and turn stay.
+Choose the project shape first. Auto reframe fills the frame and replaces the position keys and
+motion path. With Auto zoom off, it follows the largest face or a point of interest, preserving scale
+animation. Auto zoom uses measured face heights and replaces scale keys in the same undo step.
+The target is 20–90% of frame height (`zoom` 0.2–0.9), capped at 4× scale. When no face size can be
+measured, the editor leaves the clip unchanged. Both modes retain rotation.
 
 ### Suggested interface
 - Inspector of a video clip, section "Stabilise": a Stabilise button (shows `model.analysis` progress with Cancel
@@ -1974,8 +1985,8 @@ the middle without showing an edge. Change the project's shape first (e.g. 1080 
 - A "Blur faces" one-tap button in the clip's toolbar or Effects browser.
 - On a title or overlay clip: "Follow…", then pick a tracked mask of a clip under it (or draw a box on the
   preview), calling `attach`.
-- "Auto reframe" next to the project's shape picker and in the clip's toolbar, with a Smoothness slider shown
-  after it ran (running it again replaces the keyframes).
+- In Motion, select Auto reframe on an unlocked video clip. Set Smoothness and optionally Auto zoom
+  before running the analysis. The command palette uses position-only mode.
 
 ## Loudness, noise reduction and mixer (Core: LoudnessMeter.swift, TruePeakLimiter.swift, SpectralDenoise.swift, DeEssHum.swift, Mixer.swift; engine: Audio/, Export/ExportAudioFinish.swift, EditorModel+Audio.swift)
 
@@ -2508,11 +2519,22 @@ Suggested interface: a "Gaming" group in the Effects browser (`EffectKind.gaming
 ### Transcripts and editing from the text (like Premiere's Text panel)
 Each media file with sound is transcribed once, with the same speech recogniser as the captions, heard alone (no
 music or other clips). Its words are timed in the FILE's own time and kept beside the project (the project's
-`Transcripts/<media id>.json`), not in it: nothing in a transcript is undone. The timeline's words are worked out
+`Transcripts/<media id>.json`). Correcting words adds no Undo step. The timeline's words are worked out
 from them through every clip's timing (speed, ramps, reverse, `Clip.timelineTime(atSource:)`), so they follow every
 edit. A word counts in a clip when at least half of it is in the clip's piece of the file. Words come from clips
 whose sound plays: sound clips and video clips that play their own sound (a linked picture gives its words once,
 through its sound clip); muted clips and freeze frames give none; compound clips aren't looked into.
+
+**iOS transcript metadata.** The optional `sourceMediaFile` stores the copied filename for this media ID.
+Relink, Undo, Redo and version restore switch the words and microphone choice together. Older records without
+a filename use the current media item. A trimmed archive retimes the words and binds them to the trimmed
+filename. Importing missing media or a project-only archive sets the matching binding to `""` (offline).
+
+`sourceAudioStreams` holds unique, nonnegative, zero-based stream indices in ascending order. An empty list
+is invalid. Without this field the app selects likely voice tracks automatically, falling back to all tracks.
+`microphoneChoiceConfirmed` records an explicit choice and requires a saved list. Transcription, speaker
+detection and censor audio replacement check each selected index against the media and loaded tracks.
+They reject a changed track ID at that position. Legacy tracks with a missing or zero ID get index checks only.
 
 ```swift
 // Core

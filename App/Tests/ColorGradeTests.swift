@@ -64,13 +64,60 @@ final class ColorGradeTests: XCTestCase {
     // MARK: Tests
 
     @MainActor
+    func testStillUsesOriginalWhilePlayerHasAProxy() async throws {
+        let store = ProjectStore(root: root.appendingPathComponent("Projects", isDirectory: true))
+        let settings = ProjectSettings(width: 640, height: 360, frameRate: .fps30)
+        var project = try store.create(name: "Original", settings: settings)
+        let library = MediaLibrary(folder: store.mediaFolder(project.id))
+        let source = root.appendingPathComponent("red.mov")
+        try await SampleMedia.makeVideo(at: source, width: 640, height: 360, seconds: 1,
+                                        color: SampleMedia.demoRed, marker: false)
+        let item = try await library.importFile(at: source)
+        project.media = [item]
+        try project.insert(media: item.id, inTrack: project.videoTracks[0].id, at: .zero)
+        try store.save(project)
+
+        // The proxy deliberately differs in colour, so even an upscaled proxy is caught.
+        let size = try XCTUnwrap(library.url(item).resourceValues(forKeys: [.fileSizeKey]).fileSize)
+        let name = ProxyCacheKey.fileName(mediaID: item.id, fileName: item.fileName, byteCount: Int64(size))
+        let folder = MediaManager.sharedCacheFolder
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let proxy = folder.appendingPathComponent(name)
+        defer { try? FileManager.default.removeItem(at: proxy) }
+        try await SampleMedia.makeVideo(at: proxy, width: 320, height: 180, seconds: 1,
+                                        color: SampleMedia.demoBlue, marker: false)
+        let saved = ProxyMode.saved
+        defer { ProxyMode.saved = saved }
+        ProxyMode.saved = .always
+        let model = EditorModel(project: project, store: store)
+        defer { model.close() }
+        await model.open()
+        @MainActor func playingProxy() -> Bool {
+            guard let composition = model.player.player.currentItem?.asset as? AVComposition else { return false }
+            return composition.tracks.contains { track in
+                track.mediaType == .video && track.segments.contains { $0.sourceURL?.lastPathComponent == name }
+            }
+        }
+        let deadline = Date().addingTimeInterval(10)
+        while !playingProxy(), Date() < deadline { try await Task.sleep(nanoseconds: 50_000_000) }
+        XCTAssertTrue(playingProxy())
+        let url = try await model.exportStill(at: Time(seconds: 0.5), settings: StillExportSettings(format: .png))
+        let png = try XCTUnwrap(CGImageSourceCreateWithURL(url as CFURL, nil))
+        let image = try XCTUnwrap(CGImageSourceCreateImageAtIndex(png, 0, nil))
+        XCTAssertEqual([image.width, image.height], [640, 360])
+        let pixel = try centerColor(image)
+        XCTAssertGreaterThan(pixel.r - pixel.b, 90, "The PNG should show the red original")
+        XCTAssertTrue(playingProxy(), "Still export should leave the preview alone")
+    }
+
+    @MainActor
     func testStillExportsTheGradedPictureWhileTheMaskIsVisible() async throws {
         var (project, store, clip) = try await pictureProject()
         var key = HSLSecondary(hue: 180)
         key.showMask = true
         key.maskPreview = .whiteOnBlack
         key.brightness = 0.2
-        try project.setGrade(ColorGrade(secondary: key), of: clip)
+        try project.setGrade(ColorGrade(secondaries: [HSLSecondary(), key]), of: clip)
         let model = EditorModel(project: project, store: store)
         defer { model.close() }
         let url = try await model.exportStill(at: Time(seconds: 1), settings: StillExportSettings(format: .png))
@@ -78,7 +125,7 @@ final class ColorGradeTests: XCTestCase {
         let color = try centerColor(XCTUnwrap(CGImageSourceCreateImageAtIndex(source, 0, nil)))
         XCTAssertGreaterThan(color.g - color.r, 80, "Expected teal instead of a monochrome mask")
         XCTAssertGreaterThan(color.g, 195, "The secondary brightness correction should still apply")
-        XCTAssertEqual(model.project.clip(clip)?.color.grade.secondary?.showMask, true)
+        XCTAssertEqual(model.project.clip(clip)?.color.grade.secondaries.last?.showMask, true)
     }
 
     func testBuiltInBlackAndWhiteMakesGrey() async throws {
@@ -264,6 +311,51 @@ extension ColorGradeTests {
         let color = try XCTUnwrap(CIColor(red: rgb.x, green: rgb.y, blue: rgb.z, alpha: alpha,
                                           colorSpace: ColorGradeRenderer.gradeSpace))
         return CIImage(color: color).cropped(to: rect)
+    }
+
+    func testEveryStackDepthUsesPreviousCorrectionsToSelectTheNextKey() throws {
+        let rgb = SIMD3(0.65, 0.2, 0.2)
+        let input = try patch(rgb, in: CGRect(x: -8, y: 20, width: 16, height: 8), alpha: 0.5)
+        var grade = ColorGrade()
+        for i in 0...ColorGrade.maxSecondaries {
+            let color = ColorAdjustment(grade: grade)
+            let actual = displayPixel(ColorGradeRenderer.apply(input, color, sourceTime: .zero), x: -2, y: 24)
+            let expected = grade.applyAfterLook(rgb) * 0.5
+            for c in 0..<3 { XCTAssertEqual(Double(actual[c]), expected[c], accuracy: 0.008, "Depth \(i)") }
+            XCTAssertEqual(actual.w, 0.5, accuracy: 0.001)
+            guard i < ColorGrade.maxSecondaries else { break }
+            var turn = HSLSecondary(hue: Double((i % 3) * 120))
+            turn.hueShift = 120
+            grade.secondaries.append(turn)
+        }
+    }
+
+    func testEachStackedKeyBlursItsOwnSelection() throws {
+        let frame = CGRect(x: -64, y: -80, width: 128, height: 200)
+        let left = try patch(SIMD3(0.8, 0.1, 0.1), in: CGRect(x: -64, y: -80, width: 64, height: 200))
+        let right = try patch(SIMD3(0.1, 0.1, 0.8), in: frame)
+        let input = left.composited(over: right)
+        func mask(_ firstBlur: Double, _ secondBlur: Double) -> CIImage {
+            var turn = HSLSecondary(hue: 0)
+            turn.hueShift = 120
+            turn.blur = firstBlur
+            var green = HSLSecondary(hue: 120, hueRange: 15, hueSoftness: 5)
+            green.showMask = true
+            green.maskPreview = .whiteOnBlack
+            green.blur = secondBlur
+            let color = ColorAdjustment(grade: ColorGrade(secondaries: [turn, green]))
+            return ColorGradeRenderer.apply(input, color, sourceTime: .zero)
+        }
+        // Red turns green. A soft first mask leaves an orange edge that the green key excludes.
+        XCTAssertGreaterThan(displayPixel(mask(0, 0), x: -1, y: 0).x, 0.95)
+        XCTAssertLessThan(displayPixel(mask(0.5, 0), x: -1, y: 0).x, 0.05)
+        let softened = mask(0.5, 1)
+        XCTAssertEqual(softened.extent, frame)
+        let edge = displayPixel(softened, x: -1, y: 0)
+        XCTAssertGreaterThan(edge.x, 0.08)
+        XCTAssertLessThan(edge.x, 0.8)
+        XCTAssertEqual(edge.x, edge.y, accuracy: 0.01)
+        XCTAssertEqual(edge.w, 1, accuracy: 0.001)
     }
 
     func testColorCurvesMatchCoreAcrossRedAndPreserveCoverage() throws {

@@ -98,6 +98,23 @@ struct SpeakerReading: Sendable {
         }
     }
 
+    /// Existing assignments always survive a rescan. A guess made earlier in
+    /// this editor session may veto a conflict but cannot by itself justify a new
+    /// label. Keep the same observations and withhold just those speaker numbers.
+    static func labels(_ words: [(reading: Self, speaker: Int?)], reserved: Set<Int>,
+                       inferred: Set<Int>) -> [Int?] {
+        var result = labels(words, reserved: reserved)
+        guard !inferred.isEmpty, !Task.isCancelled,
+              words.indices.contains(where: { words[$0].speaker == nil && result[$0] != nil }) else { return result }
+        var independent = words
+        for i in inferred where independent.indices.contains(i) { independent[i].speaker = nil }
+        let checked = labels(independent, reserved: reserved)
+        for i in words.indices where words[i].speaker == nil && result[i] != checked[i] {
+            result[i] = nil
+        }
+        return result
+    }
+
     /// Find peaks in the whole recording first. Changes in intonation and vowel brightness can
     /// fragment one person's speech into several small groups if we assign words as they arrive.
     static func labels(_ words: [(reading: Self, speaker: Int?)], reserved: Set<Int>) -> [Int?] {
@@ -286,6 +303,12 @@ struct SpeakerReading: Sendable {
             if !group.anchors.isEmpty {
                 let matching = group.indices.filter { words[$0].speaker == id }.count
                 guard matching == assigned.filter({ $0 == id }).count else { continue }
+                // A competing correction can fall just outside the peak's two-semitone
+                // window. Require repeated support before extending a number across
+                // similar voices, even when the competitor never forms its own peak.
+                if matching < 3, labelled.contains(where: {
+                    words[$0].speaker != id && abs(words[$0].reading.pitch - group.pitch) < separation
+                }) { continue }
             }
             used.insert(id)
             for i in group.indices where out[i] == nil { out[i] = id }

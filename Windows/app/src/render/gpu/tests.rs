@@ -302,6 +302,19 @@ fn colour_is_drawn_alike() {
         json!({"grade": {"secondary": {"hue": 20, "hueRange": 50, "hueSoftness": 10, "saturation": 0.2, "blur": 0.8}}}),
         json!({"grade": {"secondary": {"hue": 20, "hueRange": 50, "hueSoftness": 10, "brightness": 0.2, "blur": 1.0},
                          "creative": {"sharpen": 0.4}}}),
+        // Several secondaries, each keyed on what the ones before it left; a blurred key in the middle.
+        json!({"grade": {"secondaries": [
+            {"hue": 20, "hueRange": 40, "hueSoftness": 20, "hueShift": 120, "saturation": 1.3},
+            {"hue": 140, "hueRange": 40, "hueSoftness": 20, "brightness": -0.1, "invert": true},
+            {"hue": 200, "hueRange": 60, "hueSoftness": 20, "saturation": 0.3, "contrast": 0.4}]}}),
+        json!({"grade": {"secondaries": [
+            {"hue": 20, "hueRange": 40, "hueSoftness": 20, "hueShift": 120},
+            {"hue": 140, "hueRange": 50, "hueSoftness": 10, "saturation": 0.2, "blur": 0.8},
+            {"hue": 200, "hueRange": 60, "hueSoftness": 20, "temperature": 0.5, "tint": -0.3}],
+                         "creative": {"sharpen": 0.3}}}),
+        json!({"grade": {"secondaries": [
+            {"hue": 20, "hueRange": 50, "hueSoftness": 10, "brightness": 0.2, "blur": 0.6},
+            {"hue": 200, "hueRange": 60, "hueSoftness": 20, "showMask": true, "maskPreview": "colorOnGray"}]}}),
         json!({"grade": {"vignette": {"amount": 0.6, "midpoint": 0.5, "roundness": -0.8, "feather": 0.2},
                          "tone": {"shadows": 0.3}, "creative": {"vibrance": -0.5, "sharpen": 0.4}}}),
     ];
@@ -737,4 +750,60 @@ fn padded_nv12_is_the_same_nv12() {
     for y in 0..h / 2 { unpacked.extend_from_slice(&padded[chroma + y * pitch..chroma + y * pitch + w]); }
     assert_eq!(unpacked.len(), tight.len());
     assert!(unpacked == tight, "the padded NV12 differs");
+}
+
+/// The scopes counted on the card are the processor's (crate::scopes) of the same frame, shrunk the same way.
+#[test]
+fn scopes_counted_on_the_card_are_the_processors() {
+    use crate::scopes::{FramePixels, ScopeAnalysis, ScopeKind, SCOPE_WIDTH};
+    let Some(mut r) = renderer() else { return };
+    let r = r.lock();
+    let luts = LutLibrary::new(None);
+    for (w, h) in [(96u32, 64u32), (700, 300)] {
+        let img = picture(w as usize, h as usize, 7);
+        let look = ClipLook::read(&clip_with(vec![], json!({"saturation": 1.4, "temperature": 0.3}), vec![], "normal"));
+        let frame = r.render_frame(&[layer(&img, &look, &luts, (w, h))], (w, h));
+        let mut rgba = vec![];
+        r.read_rgba(&frame, &mut rgba);
+        let small = FramePixels::shrink(w as usize, h as usize, &rgba, SCOPE_WIDTH);
+        let kinds = ScopeKind::ALL;
+        let cpu = ScopeAnalysis::analyse(&small, &kinds, 128, 128);
+        let card = r.scopes(&frame, &kinds, SCOPE_WIDTH, 128, 128);
+        assert_eq!(card.waveform, cpu.waveform, "{w}×{h} waveform");
+        assert_eq!(card.parade, cpu.parade, "{w}×{h} parade");
+        assert_eq!(card.histogram, cpu.histogram, "{w}×{h} histogram");
+        // The vectorscope's cells are worked out in single precision on the card: a pixel may land next door.
+        let (a, b) = (card.vectorscope.unwrap(), cpu.vectorscope.unwrap());
+        let total: u32 = b.counts.iter().sum();
+        let moved: u32 = a.counts.iter().zip(&b.counts).map(|(x, y)| x.abs_diff(*y)).sum::<u32>() / 2;
+        assert_eq!(a.counts.iter().sum::<u32>(), total);
+        assert!(moved * 100 <= total, "{w}×{h}: {moved} of {total} vectorscope pixels moved");
+    }
+}
+
+/// `cargo test -p destinova-studio --release scope_timings -- --ignored --nocapture`: a scope of the program frame,
+/// as before (the frame read back, shrunk and counted on the processor) and on the card (only counts read back).
+#[test]
+#[ignore]
+fn scope_timings() {
+    use crate::scopes::{FramePixels, ScopeAnalysis, ScopeKind, SCOPE_LEVELS, SCOPE_VECTOR, SCOPE_WIDTH};
+    let Some(mut r) = renderer() else { return };
+    let r = r.lock();
+    let luts = LutLibrary::new(None);
+    let plain = ClipLook::read(&clip_with(vec![], json!({}), vec![], "normal"));
+    for (w, h) in [(1920u32, 1080u32), (3840, 2160)] {
+        let img = picture(w as usize, h as usize, 8);
+        let frame = r.render_frame(&[layer(&img, &plain, &luts, (w, h))], (w, h));
+        for kind in ScopeKind::ALL {
+            let time = |f: &mut dyn FnMut()| { f(); let s = std::time::Instant::now(); for _ in 0..5 { f(); } s.elapsed().as_secs_f64() * 200.0 };
+            let before = time(&mut || {
+                let mut rgba = vec![];
+                r.read_rgba(&frame, &mut rgba);
+                let small = FramePixels::shrink(w as usize, h as usize, &rgba, SCOPE_WIDTH);
+                let _ = ScopeAnalysis::analyse(&small, &[kind], SCOPE_LEVELS, SCOPE_VECTOR);
+            });
+            let after = time(&mut || { let _ = r.scopes(&frame, &[kind], SCOPE_WIDTH, SCOPE_LEVELS, SCOPE_VECTOR); });
+            eprintln!("scope {:?} {w}×{h}: before {before:.1} ms (read back, shrink, count), on the card {after:.1} ms", kind);
+        }
+    }
 }

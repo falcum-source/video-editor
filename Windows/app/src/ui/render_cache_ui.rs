@@ -3,12 +3,16 @@
 //! Delete render files, and a line in the status bar while it renders.
 
 use crate::editor::Editor;
-use crate::render_cache::{BarSegment, Cached, RenderCache, Unit};
+use crate::render_cache::{BarSegment, Cached, RenderCache, RenderStatus, Unit, Which};
 use editor_core::{Project, Time};
 use std::time::{Duration, Instant};
 
 /// After an edit, units are worked out again once the project has stayed the same this long (not during a drag).
 const SETTLE: Duration = Duration::from_millis(300);
+
+/// The heavy (red) stretches are rendered in the background once the app has been idle this long: not playing, no
+/// edits, no drag.
+const IDLE: Duration = Duration::from_secs(5);
 
 /// The bar is worked out again at most this often (the finished files are looked at once a second anyway).
 const BAR_EVERY: Duration = Duration::from_millis(250);
@@ -29,6 +33,10 @@ pub struct CacheUi {
     /// Units being worked out on a thread of their own (hashing every clip takes tens of ms on a long project),
     /// for the generation given.
     working: Option<(u64, crossbeam_channel::Receiver<Vec<Unit>>)>,
+    /// When the app was last busy (playing, an edit, a drag), for rendering while idle.
+    busy_at: Option<Instant>,
+    /// The render going on was started while idle (and stops when play starts).
+    auto: bool,
 }
 
 impl CacheUi {
@@ -37,6 +45,7 @@ impl CacheUi {
 
     /// Called every frame: notes edits and works the units out again once the project has settled.
     pub fn tick(&mut self, editor: &Editor, ctx: &egui::Context) {
+        self.render_while_idle(editor, ctx);
         let project = editor.root_project();
         if self.seen.as_ref() != Some(project) {
             // A project just opened is worked out at once; an edit waits until it settles.
@@ -77,6 +86,34 @@ impl CacheUi {
         } else {
             ctx.request_repaint_after(SETTLE);
         }
+    }
+
+    /// Renders the heavy (red) stretches in the background once the app has been idle for `IDLE`, nearest the
+    /// playhead first, as Premiere's background rendering does; such a render stops when play starts (a render
+    /// asked for from the menu doesn't).
+    fn render_while_idle(&mut self, editor: &Editor, ctx: &egui::Context) {
+        if !crate::prefs::render_while_idle() { return; }
+        let busy = editor.is_playing() || editor.is_dragging() || !self.fresh;
+        if busy {
+            self.busy_at = Some(Instant::now());
+            if editor.is_playing() && self.auto && self.cache.is_rendering() { self.cache.cancel(); self.auto = false; }
+            return;
+        }
+        let idle_for = self.busy_at.map_or(IDLE, |t| t.elapsed());
+        if idle_for < IDLE {
+            ctx.request_repaint_after(IDLE - idle_for);
+            return;
+        }
+        if self.cache.is_rendering() || !self.usable(editor) { return; }
+        let waiting = self.cache.bar(&self.units).iter().any(|b| b.status == RenderStatus::Unrendered);
+        if !waiting { return; }
+        let project = editor.root_project();
+        if self.cache.render(project, editor.media_folder(), &self.units, editor.playhead(), None, Which::Heavy) > 0 {
+            self.auto = true;
+            self.bar = None;
+        }
+        // Not again until something changes (a render that found nothing to do, or failed, isn't retried each frame).
+        self.busy_at = Some(Instant::now() + Duration::from_secs(3600));
     }
 
     /// Whether the units can be used now: none while an edit hasn't settled (an old unit could show an old picture).
@@ -121,7 +158,9 @@ impl CacheUi {
         let within = if in_to_out { project.marked_range() } else if selection { selected_span(editor) } else { None };
         if in_to_out && within.is_none() { return "Mark an in and an out point first (I and O).".into(); }
         if selection && within.is_none() { return "Select a clip first.".into(); }
-        let n = self.cache.render(project, editor.media_folder(), &self.units, editor.playhead(), within, !in_to_out && !selection);
+        let which = if in_to_out || selection { Which::Effects } else { Which::All };
+        let n = self.cache.render(project, editor.media_folder(), &self.units, editor.playhead(), within, which);
+        self.auto = false;
         self.bar = None;
         match n {
             0 => "Nothing there needs rendering.".into(),

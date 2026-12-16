@@ -222,10 +222,18 @@ pub(crate) fn measure_frame_times(gpu: Option<&mut crate::render::gpu::GpuRender
     ];
     clip.effects = all.iter().take(effects).cloned().collect();
     if grade {
+        // Every part of the Lumetri grade: tone, look, creative with sharpen, all the curves, wheels, an HSL
+        // secondary with its key blurred, and the vignette.
+        let pts = |p: &[(f64, f64)]| serde_json::json!({"points": p.iter().map(|(x, y)| serde_json::json!({"x": x, "y": y})).collect::<Vec<_>>()});
         clip.color = serde_json::json!({"exposure": 0.2, "lut": {"id": "builtin.tealOrange", "name": "Teal", "intensity": 0.6},
             "grade": {"tone": {"shadows": 0.3, "highlights": -0.2}, "creative": {"vibrance": 0.4, "sharpen": 0.3},
-                      "curves": {"luma": {"points": [{"x": 0, "y": 0}, {"x": 0.4, "y": 0.35}, {"x": 1, "y": 1}]}},
-                      "gain": {"red": 0.05, "green": 0, "blue": -0.03, "luma": 0}, "vignette": {"amount": -0.4}}});
+                      "curves": {"luma": pts(&[(0.0, 0.0), (0.4, 0.35), (1.0, 1.0)]), "red": pts(&[(0.0, 0.02), (1.0, 0.97)]),
+                                 "hueVsSaturation": pts(&[(0.0, 1.2), (0.5, 0.8)]), "hueVsHue": pts(&[(0.1, 1.1), (0.6, 0.95)]),
+                                 "hueVsLuma": pts(&[(0.3, 1.1)]), "lumaVsSaturation": pts(&[(0.0, 0.8), (1.0, 1.1)]),
+                                 "saturationVsSaturation": pts(&[(0.0, 1.2), (1.0, 0.9)])},
+                      "gain": {"red": 0.05, "green": 0, "blue": -0.03, "luma": 0},
+                      "secondary": {"hue": 25, "hueRange": 30, "hueSoftness": 15, "saturation": 0.8, "temperature": 0.2, "blur": 0.5},
+                      "vignette": {"amount": -0.4}}});
     }
     p.tracks[0].clips.push(clip);
     p.media.push(item);
@@ -504,6 +512,8 @@ impl Drop for CardFrame {
 pub struct Drawn {
     pub card: Option<CardFrame>,
     pub frame: Option<Arc<Frame>>,
+    /// The scope the Scopes panel asked for, measured on this frame (on the card when it was drawn there).
+    pub scopes: Option<Measured>,
 }
 
 /// Copies the renderer's frame (reused for the next one) into a texture of its own that egui shows. It is made
@@ -527,6 +537,32 @@ fn keep_on_card(state: &eframe::egui_wgpu::RenderState, frame: &wgpu::Texture) -
 
 fn has_neighbours(layers: &[LayerInput]) -> bool {
     layers.iter().any(|l| !l.neighbours.is_empty() || has_neighbours(&l.nested))
+}
+
+/// A frame's scopes as the Scopes panel shows them (`crate::scopes`): which scope, and its counts.
+pub type Measured = Arc<(crate::scopes::ScopeKind, crate::scopes::ScopeAnalysis)>;
+
+/// The scope the Scopes panel asks for, and when it last did (it asks while it is drawn).
+static WANTED: parking_lot::Mutex<Option<(crate::scopes::ScopeKind, std::time::Instant)>> = parking_lot::Mutex::new(None);
+/// The scopes of the full frame the program monitor shows (None while it shows a picture it draws itself).
+static SHOWN: parking_lot::Mutex<Option<Measured>> = parking_lot::Mutex::new(None);
+
+/// The Scopes panel wants this scope of the frames drawn: they are measured with each one for the next second.
+pub fn want_scopes(kind: crate::scopes::ScopeKind) { *WANTED.lock() = Some((kind, std::time::Instant::now())); }
+
+fn wanted_scopes() -> Option<crate::scopes::ScopeKind> {
+    WANTED.lock().filter(|(_, at)| at.elapsed() < std::time::Duration::from_secs(1)).map(|(k, _)| k)
+}
+
+/// The scopes of the frame on screen, set by the preview as it shows a full frame.
+pub fn set_shown_scopes(m: Option<Measured>) { *SHOWN.lock() = m; }
+pub fn shown_scopes() -> Option<Measured> { SHOWN.lock().clone() }
+
+/// The scopes of a frame in memory (no card), as the Scopes panel measures them.
+fn scopes_of(frame: &Frame, kind: crate::scopes::ScopeKind) -> Measured {
+    use crate::scopes::{FramePixels, ScopeAnalysis, SCOPE_LEVELS, SCOPE_VECTOR, SCOPE_WIDTH};
+    let small = FramePixels::shrink(frame.width as usize, frame.height as usize, &frame.rgba, SCOPE_WIDTH);
+    Arc::new((kind, ScopeAnalysis::analyse(&small, &[kind], SCOPE_LEVELS, SCOPE_VECTOR)))
 }
 
 /// Draws a frame. The one place that picks the renderer: the graphics card when there is one, the processor
@@ -564,22 +600,35 @@ fn render(scene: &Scene, luts: &Arc<LutLibrary>, titles: &mut Titles, gpu: &mut 
         (rgba.len() == c.width as usize * c.height as usize * 4)
             .then(|| Arc::new(Frame { width: c.width, height: c.height, rgba, time: scene.time, card: None, deep: None }))
     };
+    // The scope the Scopes panel shows, measured on the card from the frame drawn there: only its counts come back.
+    let on_card = |g: &mut crate::render::gpu::GpuRenderer, tex: &wgpu::Texture| wanted_scopes().map(|kind| {
+        use crate::scopes::{SCOPE_LEVELS, SCOPE_VECTOR, SCOPE_WIDTH};
+        Arc::new((kind, g.scopes(tex, &[kind], SCOPE_WIDTH, SCOPE_LEVELS, SCOPE_VECTOR)))
+    });
     match gpu {
         Gpu::Shared(g, state) => {
             let tex = card_frame(g, titles);
             let card = keep_on_card(state, &tex);
-            // Read back only when paused: the scopes look at it, and nothing else needs it.
+            let scopes = on_card(g, &tex);
+            // Read back only when paused: Auto and Match measure it, and nothing else needs it.
             let frame = if scene.read_back { read(g, &tex) } else { None };
-            Drawn { card: Some(card), frame }
+            Drawn { card: Some(card), frame, scopes }
         }
         Gpu::Headless(g) => {
             let tex = card_frame(g, titles);
+            let scopes = on_card(g, &tex);
             match read(g, &tex) {
-                Some(f) => Drawn { card: None, frame: Some(f) },
-                None => Drawn { card: None, frame: Some(Arc::new(draw_cpu(scene, luts, titles))) },
+                Some(f) => Drawn { card: None, frame: Some(f), scopes },
+                None => {
+                    let f = draw_cpu(scene, luts, titles);
+                    Drawn { scopes: wanted_scopes().map(|k| scopes_of(&f, k)), card: None, frame: Some(Arc::new(f)) }
+                }
             }
         }
-        Gpu::None => Drawn { card: None, frame: Some(Arc::new(draw_cpu(scene, luts, titles))) },
+        Gpu::None => {
+            let f = draw_cpu(scene, luts, titles);
+            Drawn { scopes: wanted_scopes().map(|k| scopes_of(&f, k)), card: None, frame: Some(Arc::new(f)) }
+        }
     }
 }
 
@@ -1112,7 +1161,7 @@ mod tests {
             format: if nv12 { wgpu::TextureFormat::NV12 } else { wgpu::TextureFormat::Rgba8Unorm },
             usage: wgpu::TextureUsages::TEXTURE_BINDING, view_formats: &[],
         });
-        let card = crate::media::CardFrame { texture, keep: Arc::new(()) };
+        let card = crate::media::CardFrame { texture, keep: Arc::new(()), yuv: Default::default() };
         let on_card = Arc::new(Frame { width: 16, height: 8, rgba: vec![], card: Some(card), deep: None, time: Time::ZERO });
         let p = project();
         let f = on_card.clone();

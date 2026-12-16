@@ -28,10 +28,11 @@ mod keyframes;
 mod keys_window;
 pub(crate) mod marker_extras;
 mod markers;
+mod mask_controls;
 pub mod layout;
 mod look_worker;
 mod media_bin;
-pub(crate) mod export_presets; mod project_settings; mod title_styles; mod graphic_styles; mod sound_review; mod keyboard_map; mod detect; mod export_queue; mod key_overlay; mod welcome; mod title_edit; pub(crate) mod library; mod effect_presets; mod graphics_inspector; mod markers_panel; mod templates_panel; mod transcript_panel; mod mixer; pub(crate) mod multi_select; pub(crate) mod recent; mod multicam; mod nesting; mod gaps; mod clip_rename; mod shot_review; mod facecam;
+pub(crate) mod export_presets; mod project_settings; mod title_styles; mod graphic_styles; mod sound_review; mod keyboard_map; mod detect; mod export_queue; mod key_overlay; mod welcome; mod title_edit; pub(crate) mod library; mod effect_presets; mod graphics_inspector; mod markers_panel; mod templates_panel; mod transcript_panel; mod mixer; pub(crate) mod multi_select; pub(crate) mod recent; mod multicam; mod nesting; mod gaps; mod clip_rename; mod shot_review; mod facecam; mod new_project; mod subtitle_export;
 #[cfg(test)]
 mod access_audit;
 mod menu;
@@ -40,6 +41,7 @@ mod audio_effects;
 mod preferences;
 mod preview;
 pub(crate) mod program;
+mod program_handles;
 mod program_output;
 pub(crate) mod render_cache_ui;
 mod project_import;
@@ -52,7 +54,7 @@ mod titles;
 mod value_graph;
 mod voice_over;
 mod widgets;
-mod analysis_jobs; mod analysis_panels; mod captions; mod source_monitor; pub(crate) mod clip_tools; pub(crate) mod relink; mod track_headers; mod proxies; mod reframe; mod highlights; pub(crate) mod caches_dialog; pub(crate) mod essential_sound; mod censor_section; mod reframe_copy; mod reverse; mod stabilize; mod tracking;
+mod analysis_jobs; mod analysis_panels; mod captions; mod source_monitor; pub(crate) mod clip_tools; pub(crate) mod relink; mod track_headers; mod title_motion; mod template_cards; mod template_inspector; mod proxies; mod reframe; mod highlights; pub(crate) mod caches_dialog; pub(crate) mod essential_sound; mod censor_section; mod reframe_copy; mod reverse; mod stabilize; mod tracking;
 
 use crate::editor::{Editor, Waker};
 use crate::media::{waveform::Waveforms, AudioPlayer, FrameServer};
@@ -107,6 +109,7 @@ pub struct StudioApp {
     keys: keys_window::KeysWindow,
     welcome: welcome::Welcome,
     importer: project_import::ProjectImport,
+    new_project: new_project::NewProjectDialog,
 }
 
 /// `--screenshot`: waits for the window to have drawn a few times, asks for a picture of it, saves it, quits.
@@ -132,7 +135,8 @@ impl StudioApp {
         // The build's screenshots show the default keys, whatever this machine has.
         if args.screenshot.is_none() { shortcuts::load_saved(); }
         crate::startup::mark("shortcuts loaded");
-        let projects = ProjectsScreen::new_lazy(&store);
+        // A screenshot is taken after a few frames: it waits for the list instead of catching it still being read.
+        let projects = if args.screenshot.is_some() { ProjectsScreen::new(&store) } else { ProjectsScreen::new_lazy(&store) };
         crate::startup::mark("project list read");
         let frames = FrameServer::new();
         let waveforms = Waveforms::new();
@@ -154,6 +158,7 @@ impl StudioApp {
             keys: Default::default(),
             welcome: Default::default(),
             importer: Default::default(),
+            new_project: Default::default(),
         };
         // The app didn't close properly last time: the start page offers the project that was open.
         if !args.demo {
@@ -189,6 +194,8 @@ impl StudioApp {
                 }
             }
         }
+        if demo_scene::scene_is("new-project") { app.new_project.set_up_demo(); }
+        if let (Some(scene), Screen::Projects(p)) = (std::env::var("DESTINOVA_DEMO_SCENE").ok(), &mut app.screen) { p.set_up_demo(&scene); }
         crate::startup::mark("project open");
         app
     }
@@ -215,9 +222,14 @@ impl StudioApp {
         }
     }
 
-    fn new_project(&mut self) {
+    /// New project: the window asks for the name and the shape first.
+    fn ask_new_project(&mut self) {
         let names: Vec<String> = self.store.list().into_iter().map(|p| p.name).collect();
-        match self.store.create(&projects::next_name(&names)) {
+        self.new_project.open(projects::next_name(&names), names);
+    }
+
+    fn create_project(&mut self, spec: new_project::NewSpec) {
+        match self.store.create_with(&spec.name, spec.width, spec.height, spec.rate) {
             Ok((folder, project)) => self.open_project(folder, Some(project)),
             Err(e) => if let Screen::Projects(p) = &mut self.screen { p.show_error(e) },
         }
@@ -294,7 +306,7 @@ impl eframe::App for StudioApp {
         if self.frames.take_news() | self.waveforms.take_news() { ctx.request_repaint(); }
         self.dropped_timelines(ctx);
         // While one of these windows is open, the keys are for it.
-        let blocked = self.keys.is_open() || self.importer.is_busy();
+        let blocked = self.keys.is_open() || self.importer.is_busy() || self.new_project.is_open();
         let go = match &mut self.screen {
             Screen::Projects(p) => p.ui(ctx, &self.store, blocked),
             Screen::Editor(e) => e.ui(ctx, &self.frames, &self.waveforms, blocked),
@@ -302,16 +314,17 @@ impl eframe::App for StudioApp {
         match go {
             Go::Stay => {}
             Go::Open(folder) => self.open_project(folder, None),
-            Go::NewProject => self.new_project(),
+            Go::NewProject => self.ask_new_project(),
             Go::BackToProjects => self.close_project(),
             Go::ImportProject => self.importer.start(ctx),
             Go::ShowShortcuts => self.keys.show(),
             Go::ShowWelcome => self.welcome.open(),
         }
         self.keys.ui(ctx);
+        if let Some(spec) = self.new_project.ui(ctx) { self.create_project(spec); }
         match self.welcome.ui(ctx) {
             Some(welcome::Choice::SampleProject) => self.open_sample(),
-            Some(welcome::Choice::NewProject) => self.new_project(),
+            Some(welcome::Choice::NewProject) => self.ask_new_project(),
             None => {}
         }
         if !self.welcome.is_open() { key_overlay::ui(ctx); }
@@ -322,12 +335,13 @@ impl eframe::App for StudioApp {
         self.drawn += 1;
     }
 
-    /// The presses of `--click` / `--right-click`, each a press and a release on its frame.
+    /// The presses of `--click` / `--right-click`, each a press and a release on its frame (`--hover` only moves).
     fn raw_input_hook(&mut self, _ctx: &egui::Context, raw: &mut egui::RawInput) {
         for c in self.clicks.iter().filter(|c| c.frame == self.drawn) {
             let pos = egui::pos2(c.x, c.y);
             let button = if c.right { egui::PointerButton::Secondary } else { egui::PointerButton::Primary };
             raw.events.push(egui::Event::PointerMoved(pos));
+            if !c.press { continue; }
             for pressed in [true, false] {
                 raw.events.push(egui::Event::PointerButton { pos, button, pressed, modifiers: Default::default() });
             }

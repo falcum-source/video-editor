@@ -77,6 +77,15 @@ supports mask modes, spatial blur, temperature, tint and contrast. The inspectio
 Rendered copies omit the mask and keep the correction, including queued snapshots. Verify HDR output
 on Apple hardware.
 
+## Changes after the TestFlight upload from c54b4bec
+- The grading inspector supports eight ordered HSL corrections. Each eyedropper sees preceding
+  corrections without masks. Hide all masks is one edit. Exported movies and stills omit every mask.
+- Export .cube saves a 33-point look at the playhead through Files. Check the imported look and
+  animated intensity in another editor. A LUT cannot represent vignette, sharpen or spatial mask blur.
+- Auto Reframe keeps scale by default. Its optional zoom uses measured face height and warns before
+  replacing scale keys. Verify on a video where a face disappears behind an object.
+- These changes still need an Apple build. The previous TestFlight upload does not contain them.
+
 ## When the owner says "stop" (or "Claude is back")
 1. Commit and push what you have, even if it's unfinished (say so in the commit message).
 2. Update each pull request's description: what is done, what is half done, and what you would do next.

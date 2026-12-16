@@ -330,3 +330,66 @@ fn auto_tone_lifts_dark_opens_flat_balances_casts_and_keeps_strong_colour() {
     assert_eq!((c.contrast, c.grade.tone.whites, c.grade.tone.blacks, c.temperature, c.tint), (1.2, 1.0, -0.4, 0.3, -0.1));
     assert!(p.problems().is_empty());
 }
+
+#[test]
+fn exported_tables_and_several_secondaries() {
+    use editor_core::color::{BuiltInLook, ColorAdjustment, ColorGrade, GradeSection, HslSecondary, LutReference};
+    use editor_core::color_export::white_balance;
+    // The same text the Swift core's test expects, so the two write the same file.
+    let identity = "TITLE \"Plain\"\nLUT_3D_SIZE 2\n0.000000 0.000000 0.000000\n1.000000 0.000000 0.000000\n0.000000 1.000000 0.000000\n\
+1.000000 1.000000 0.000000\n0.000000 0.000000 1.000000\n1.000000 0.000000 1.000000\n0.000000 1.000000 1.000000\n1.000000 1.000000 1.000000\n";
+    assert_eq!(ColorAdjustment::default().exported_lut(2, None, None, Some("Plain".into())).cube_text(), identity);
+    let grey = [0.5; 3];
+    assert!(ColorAdjustment { exposure: 1.0, ..Default::default() }.color_function(grey, None, None)[0] > 0.6);
+    let warm = ColorAdjustment { temperature: 0.5, ..Default::default() }.color_function(grey, None, None);
+    assert!(warm[0] > warm[2]);
+    let bw = ColorAdjustment { lut: Some(LutReference::built_in(BuiltInLook::BlackAndWhite)), ..Default::default() };
+    let table = bw.exported_lut(9, Some(&BuiltInLook::BlackAndWhite.cube(33)), None, None);
+    let red = table.apply([0.9, 0.1, 0.1]);
+    assert!((red[0] - red[1]).abs() < 0.02 && (red[1] - red[2]).abs() < 0.02);
+    let hot = ColorAdjustment { exposure: 3.0, ..Default::default() }.exported_lut(1, None, None, None);
+    assert!(hot.size == 2 && hot.values.iter().all(|&v| (0.0..=1.0).contains(&v)));
+    let m = white_balance(0.0, 0.0);
+    for i in 0..3 { for j in 0..3 { assert!((m[i][j] - if i == j { 1.0 } else { 0.0 }).abs() < 1e-6); } }
+
+    // One secondary reads as a list of one and is written the old way; two write the list and its first.
+    let one: ColorGrade = serde_json::from_value(json!({"secondary": {"hue": 120, "hueShift": 30}})).unwrap();
+    assert_eq!(one.secondaries.len(), 1);
+    let written = serde_json::to_value(&one).unwrap();
+    assert!(written.get("secondary").is_some() && written.get("secondaries").is_none());
+    let mut two = one.clone();
+    two.secondaries.push(HslSecondary { hue: 0.0, ..Default::default() });
+    let both = serde_json::to_value(&two).unwrap();
+    assert_eq!(both["secondaries"].as_array().unwrap().len(), 2);
+    assert_eq!(both["secondary"]["hue"], json!(120.0));
+    assert_eq!(serde_json::from_value::<ColorGrade>(both).unwrap(), two);
+    // Applied in order: the second is keyed on what the first gave.
+    let first = HslSecondary { hue: 0.0, hue_range: 20.0, hue_softness: 5.0, hue_shift: 120.0, ..Default::default() };
+    let second = HslSecondary { hue: 120.0, hue_range: 20.0, hue_softness: 5.0, brightness: -0.3, ..Default::default() };
+    let grade = ColorGrade { secondaries: vec![first, second], ..Default::default() };
+    let r = [0.8, 0.1, 0.1];
+    assert!(editor_core::color::luma(grade.apply_after_look(r)) < editor_core::color::luma(first.apply(r)));
+    let off = ColorGrade { secondaries: vec![first, second], off: vec![GradeSection::Secondary], ..Default::default() };
+    assert!(off.active().secondaries.is_empty());
+    let many = ColorGrade { secondaries: vec![first; 12], ..Default::default() };
+    assert_eq!(many.clamped().secondaries.len(), ColorGrade::MAX_SECONDARIES);
+}
+
+/// A frame-rate change: a compound clip showing only the last bit of its nested sequence (less than a new frame)
+/// starts on one of the sequence's frames, so unnesting it leaves no clip shorter than a frame.
+#[test]
+fn a_compound_clip_at_the_end_of_its_sequence_stays_on_the_new_frames() {
+    let (mut p, clip) = one_clip(FrameRate::FPS60);
+    let f = FrameRate::FPS60.frame();
+    p.trim_end(clip, secs(2.0) + f, false).unwrap();
+    let both: Vec<Id> = p.tracks.iter().flat_map(|t| &t.clips).map(|c| c.id).collect();
+    p.nest(&both, None).unwrap();
+    let compound = p.tracks[0].clips[0].clone();
+    p.trim_start(compound.id, compound.end() - f).unwrap();
+    p.change_settings(None, Some(FrameRate::FPS30)).unwrap();
+    let after = p.tracks[0].clips[0].clone();
+    assert_eq!(after.source_start, FrameRate::FPS30.snap(after.source_start));
+    assert!(p.problems().is_empty(), "{:?}", p.problems());
+    p.unnest(after.id).unwrap();
+    assert!(p.problems().is_empty(), "{:?}", p.problems());
+}

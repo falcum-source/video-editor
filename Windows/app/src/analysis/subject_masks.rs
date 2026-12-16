@@ -12,7 +12,7 @@
 //! Runtime's `onnxruntime.dll`), or where `CUTOUT_MODELS`, `CUTOUT_BEN2` and `CUTOUT_ORT` say; models/README.md
 //! says how they are made.
 
-use cutout::asset::{Generator, MatteAsset, PixelMapping, SourceIdentity, SubjectSeed};
+use cutout::asset::{CorrectionStroke, Generator, MatteAsset, PixelMapping, SourceIdentity, SubjectSeed};
 use cutout::backend::{BackendError, Prompt, SegmentationBackend};
 use cutout::image::RgbaImage;
 use cutout::job::{FrameSource as CutoutFrames, JobKey, JobRequest, JobResult, Propagation, Stop};
@@ -151,7 +151,7 @@ pub fn missing_models_message() -> String {
     let folder = model_folders().last().map(|p| p.display().to_string()).unwrap_or_else(|| "Models".into());
     format!("Remove background needs its models (SAM 2.1 and BEN2, about 480 MB) and ONNX Runtime in {folder}. \
              Put the sam2 folder, BEN2_Base.onnx and {} there{}, then try again.", runtime_name(),
-            if super::model_download::OFFERED { " (Clip > Get the cutout models… downloads all but SAM 2.1)" } else { "" })
+            if super::model_download::OFFERED { " (Clip > Get the cutout models… downloads them)" } else { "" })
 }
 
 /// The stacked SAM 2.1 + BEN2 backend, loaded once.
@@ -257,30 +257,51 @@ pub fn request(media_id: Id, source: &SourceIdentity, frame_count: usize, start:
     }
 }
 
-/// A correction's request: the subject chosen again on frame `at` and followed on to the clip's end, found afresh
-/// at every later correction (`later`, frame indexes and prompts) on the way. The frames before `at` aren't
-/// looked at: they are kept as they were (`save_corrected`).
+/// A correction's request: the subject chosen again on frame `at` and followed from there both ways: back to
+/// halfway to the cutout's previous pick or correction (`others`, frame indexes and prompts; the frames nearer it
+/// stay as they were), and on to the clip's end, found afresh at every later one on the way.
 pub fn correction_request(media_id: Id, source: &SourceIdentity, frame_count: usize, at: usize, prompt: Prompt,
-                          later: Vec<(usize, Prompt)>, revision: u32) -> JobRequest {
+                          others: Vec<(usize, Prompt)>, revision: u32) -> JobRequest {
     let mut r = request(media_id, source, frame_count, at, &prompt.include, &prompt.exclude);
     r.key.correction_revision = revision;
-    r.propagation = Propagation::Forward;
-    r.corrections = std::iter::once((r.start, prompt)).chain(later.into_iter().filter(|(i, _)| *i > at)).collect();
+    r.prompt = prompt.clone();
+    let at = r.start;
+    let earlier = others.iter().map(|(i, _)| *i).filter(|&i| i < at).max();
+    r.first = earlier.map_or(0, |p| (p + at) / 2 + 1);
+    r.propagation = if r.first < at { Propagation::Both } else { Propagation::Forward };
+    r.corrections = std::iter::once((at, prompt)).chain(others.into_iter().filter(|(i, _)| *i > at)).collect();
     r
 }
 
-/// The clicks saved with a cutout as prompts, one per frame time, in time order.
-pub fn prompts(seeds: &[SubjectSeed]) -> Vec<(Time, Prompt)> {
-    let mut out: Vec<(Time, Prompt)> = vec![];
-    let mut sorted: Vec<&SubjectSeed> = seeds.iter().collect();
-    sorted.sort_by_key(|s| s.time);
-    for s in sorted {
-        if out.last().is_none_or(|(t, _)| *t != s.time) { out.push((s.time, Prompt::default())); }
-        let prompt = &mut out.last_mut().expect("just pushed").1;
-        let point = (s.x as f32, s.y as f32);
-        if s.exclude { prompt.exclude.push(point) } else { prompt.include.push(point) }
-    }
-    out
+/// The clicks and brush strokes saved with a cutout as prompts, one per frame time, in time order. A frame with
+/// strokes is given its saved matte (`saved`, which has them painted in) to keep to.
+pub fn prompts(seeds: &[SubjectSeed], strokes: &[CorrectionStroke], saved: impl Fn(Time) -> Option<Matte>) -> Vec<(Time, Prompt)> {
+    let mut times: Vec<Time> = seeds.iter().map(|s| s.time).chain(strokes.iter().map(|s| s.time)).collect();
+    times.sort();
+    times.dedup();
+    times.into_iter().map(|t| {
+        let mut prompt = Prompt::default();
+        for s in seeds.iter().filter(|s| s.time == t) {
+            let point = (s.x as f32, s.y as f32);
+            if s.exclude { prompt.exclude.push(point) } else { prompt.include.push(point) }
+        }
+        if strokes.iter().any(|s| s.time == t) { prompt.corrected = saved(t); }
+        (t, prompt)
+    }).collect()
+}
+
+/// A saved cutout's matte on the frame at `time` exactly (as kept, strokes painted in).
+pub fn saved_matte(file: &cutout::dmat::DmatFile, time: Time) -> Option<Matte> {
+    let i = file.entries.iter().position(|e| e.time == time)?;
+    file.frame(i).ok()
+}
+
+/// The matte a brush correction starts from on the frame at `time`: the cutout's, or nothing chosen (where the
+/// subject was lost), with the strokes painted on.
+pub fn brushed(asset: &MatteAsset, file: &cutout::dmat::DmatFile, time: Time, strokes: &[CorrectionStroke]) -> Matte {
+    let base = file.entries.iter().position(|e| time >= e.time && time < e.time + e.duration).and_then(|i| file.frame(i).ok())
+        .unwrap_or_else(|| Matte::empty(asset.width, asset.height, asset.precision().unwrap_or(Precision::Bits8)));
+    cutout::brush::apply(&base, strokes)
 }
 
 /// The clicks of a prompt as saved seeds, on the frame at `time`.
@@ -291,8 +312,9 @@ pub fn seeds(time: Time, include: &[(f32, f32)], exclude: &[(f32, f32)]) -> Vec<
 
 /// Saves a correction's frames over an older cutout's as a new cutout (the old one stays, so undo goes back to
 /// it): the frames the correction made replace the old ones from its frame on, the earlier ones are kept, and its
-/// clicks replace any made on the same frame. Gives the new cutout's id.
-pub fn save_corrected(project_folder: &Path, old: Id, at: Time, clicks: Vec<SubjectSeed>, result: &JobResult) -> Result<Id, String> {
+/// clicks and strokes replace any made on the same frame. Gives the new cutout's id.
+pub fn save_corrected(project_folder: &Path, old: Id, at: Time, clicks: Vec<SubjectSeed>, brush: Vec<CorrectionStroke>,
+                      result: &JobResult) -> Result<Id, String> {
     match &result.stop {
         Stop::Cancelled => return Err("Cancelled.".into()),
         Stop::Failed(why) => return Err(why.clone()),
@@ -307,9 +329,11 @@ pub fn save_corrected(project_folder: &Path, old: Id, at: Time, clicks: Vec<Subj
     let (first, last) = (frames.first().expect("frames"), frames.last().expect("frames"));
     let mut seeds: Vec<SubjectSeed> = asset.seeds.iter().filter(|s| s.time != at).cloned().collect();
     seeds.extend(clicks);
+    let mut strokes: Vec<CorrectionStroke> = asset.strokes.iter().filter(|s| s.time != at).cloned().collect();
+    strokes.extend(brush);
     let corrected = MatteAsset {
         id: Id::new(), correction_revision: revision, frames: cutout::asset::frames_name(revision),
-        covered_start: first.entry.time, covered_end: last.entry.time + last.entry.duration, seeds, ..asset
+        covered_start: first.entry.time, covered_end: last.entry.time + last.entry.duration, seeds, strokes, ..asset
     };
     corrected.save(project_folder, &frames).map_err(|e| format!("The cutout couldn't be saved: {e}"))?;
     Ok(corrected.id)
@@ -480,19 +504,24 @@ mod tests {
         // Corrected on frame 3: from there the subject is fully covered.
         let backend = SuppliedMattes::new(8, 4, list.iter().map(|f| (f.0, flat(1.0))));
         let fix = Prompt { include: vec![(0.4, 0.4)], exclude: vec![(0.9, 0.9)], corrected: None };
-        let req = correction_request(media, &source, list.len(), 3, fix.clone(), vec![], 2);
+        // The first pick was on frame 0: going back, only frames past halfway (2 and on) are followed again.
+        let req = correction_request(media, &source, list.len(), 3, fix.clone(), vec![(0, Prompt::default())], 2);
+        assert_eq!((req.first, req.propagation), (2, Propagation::Both));
         let again = cutout::job::run(&backend, &mut frames, &list, &req, &Default::default(), &Default::default());
-        let new = save_corrected(&folder, old, list[3].0, seeds(list[3].0, &fix.include, &fix.exclude), &again).unwrap();
+        let stroke = CorrectionStroke { time: list[3].0, mode: cutout::asset::StrokeMode::Add, radius: 0.1, points: vec![[0.5, 0.5]] };
+        let new = save_corrected(&folder, old, list[3].0, seeds(list[3].0, &fix.include, &fix.exclude), vec![stroke], &again).unwrap();
         assert_ne!(new, old);
         let (asset, file) = MatteAsset::load(&folder, new).unwrap();
         let values: Vec<u16> = (0..file.entries.len()).map(|i| file.frame(i).unwrap().values[0]).collect();
         assert_eq!(values.len(), list.len());
-        assert!(values[..3].iter().all(|&v| v < 40000) && values[3..].iter().all(|&v| v == 65535), "{values:?}");
+        assert!(values[..2].iter().all(|&v| v < 40000) && values[2..].iter().all(|&v| v == 65535), "{values:?}");
         assert_eq!(asset.correction_revision, 2);
-        // Both clicks of both frames kept, Alt-clicks marked, and read back as prompts.
-        let p = prompts(&asset.seeds);
+        // Both clicks of both frames kept, Alt-clicks marked, and read back as prompts; the stroke's frame keeps to
+        // its saved matte.
+        let p = prompts(&asset.seeds, &asset.strokes, |t| saved_matte(&file, t));
         assert_eq!(p.len(), 2);
         assert_eq!((p[1].0, p[1].1.include.clone(), p[1].1.exclude.clone()), (list[3].0, vec![(0.4, 0.4)], vec![(0.9, 0.9)]));
+        assert!(p[0].1.corrected.is_none() && p[1].1.corrected.as_ref().is_some_and(|m| m.values[0] == 65535));
         // The old cutout is still there for undo.
         assert!(MatteAsset::load(&folder, old).is_ok());
         let _ = std::fs::remove_dir_all(folder);

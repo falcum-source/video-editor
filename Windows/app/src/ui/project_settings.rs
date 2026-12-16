@@ -142,7 +142,7 @@ fn explain(effect: &Option<Effect>, dynamic_changes: bool) -> Vec<String> {
     let Some(e) = effect else { return vec!["That size can't be used.".into()] };
     let mut out = vec![];
     if e.size_changes {
-        out.push("A new size: nothing on the timeline moves. Every clip keeps its Fit setting, so pictures are fitted to the new frame again (bars where the shapes differ).".into());
+        out.push("Existing clips will be fitted to the new frame: nothing on the timeline moves, and every clip keeps its Fit setting, so pictures are fitted again (bars where the shapes differ).".into());
     }
     if e.rate_changes {
         out.push(format!("A new frame rate: every clip and marker moves to the nearest frame of it ({} clip{} and {} marker{} here). Clips keep their order and never overlap; \

@@ -26,7 +26,12 @@ pub struct UserPreset {
     pub hardware: bool,
     pub captions: bool,
     pub burn_timecode: bool,
+    /// Which part of the timeline: "all", "inToOut" or "clip" (older files have none: all).
+    #[serde(default = "all_part")]
+    pub part: String,
 }
+
+fn all_part() -> String { "all".into() }
 
 #[derive(Serialize, Deserialize, Default)]
 struct File { presets: Vec<UserPreset> }

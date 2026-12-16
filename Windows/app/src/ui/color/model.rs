@@ -88,7 +88,7 @@ mod tests {
         assert_eq!(ColorAdjustment::read(&json!({"exposure": 0, "contrast": 1, "saturation": 1, "temperature": 0, "tint": 0})), ColorAdjustment::default());
         assert_eq!(ColorAdjustment::read(&json!("nonsense")), ColorAdjustment::default());
         let mut c = ColorAdjustment::default();
-        c.grade.secondary = Some(HslSecondary::default());
+        c.grade.secondaries = vec![HslSecondary::default()];
         c.lut = Some(LutReference::built_in(BuiltInLook::WarmFilm));
         let v = c.encode();
         // A grade that isn't exactly the identity is written whole, even when it changes nothing.
@@ -127,7 +127,7 @@ mod tests {
         let ours = ColorAdjustment::read(&messy).clamped();
         assert_eq!(ours.exposure, 3.0);
         assert_eq!(ours.grade.curves.luma.points.len(), 3);
-        assert_eq!(ours.grade.secondary.unwrap().hue, 330.0);
+        assert_eq!(ours.grade.secondary().unwrap().hue, 330.0);
         let Some(swift_color) = swift_set_clip(&messy) else { return };
         assert!(same_numbers(&ours.encode(), &swift_color), "ours {}\nSwift's {}", ours.encode(), swift_color);
     }

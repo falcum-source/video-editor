@@ -164,7 +164,8 @@ enum EDLImporter {
             if e.speed == nil, e.source.1 > e.source.0, e.source.1 - e.source.0 != length {
                 raw.speed = ImportTime.speed(Double(e.source.1 - e.source.0) / Double(length))
             }
-            if (e.speed ?? 1) < 0 { builder.warn("\(label) plays backwards in the original; it plays forwards here.") }
+            // A negative speed plays backwards, from the same source in (as the exporter writes it).
+            raw.reversed = (e.speed ?? 1) < 0
             if isTransition {
                 let d = min(e.transition, length)
                 if !fromBlack, extendPrevious(&builder, e, at: recordIn, by: d / 2, rate: rate, fadeOut: false) {

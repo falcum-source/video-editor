@@ -37,6 +37,8 @@ pub const ACCENT: Color32 = Color32::from_rgb(140, 200, 255);
 pub const ACCENT_FILL: Color32 = Color32::from_rgb(168, 212, 255);
 /// The fill of something chosen or highlighted.
 pub const ACCENT_DIM: Color32 = Color32::from_rgb(28, 54, 88);
+/// The band behind a hovered menu row or open menu: a clear blue, with white words on it.
+pub const HIGHLIGHT: Color32 = Color32::from_rgb(38, 86, 146);
 /// A stronger accent fill: sliders' filled part, a pressed chosen tool.
 pub const ACCENT_MID: Color32 = Color32::from_rgb(84, 150, 220);
 pub const AMBER: Color32 = Color32::from_rgb(245, 181, 68);
@@ -66,7 +68,7 @@ pub const ROW: f32 = 26.0;
 /// The tab strip at the top of each panel.
 pub const TAB_HEIGHT: f32 = 32.0;
 /// The menu bar (with the app's mark) and the status bar.
-pub const MENU_HEIGHT: f32 = 34.0;
+pub const MENU_HEIGHT: f32 = 30.0;
 pub const STATUS_HEIGHT: f32 = 24.0;
 /// Corner radius of buttons, fields and chips.
 pub const RADIUS: u8 = 5;
@@ -109,6 +111,8 @@ pub fn set_look(ctx: &egui::Context, scale: f32, high_contrast: bool) {
 pub fn apply(ctx: &egui::Context) {
     ctx.set_fonts(fonts());
     ctx.set_theme(egui::Theme::Dark);
+    // The window's own title bar dark too, whatever Windows' setting: a white bar over the navy app looks broken.
+    ctx.send_viewport_cmd(egui::ViewportCommand::SetTheme(egui::SystemTheme::Dark));
     // Ctrl and plus/minus zoom the timeline here, not the whole window.
     ctx.options_mut(|o| o.zoom_with_keyboard = false);
     ctx.style_mut_of(egui::Theme::Dark, style_widgets);
@@ -126,7 +130,8 @@ fn style_widgets(style: &mut egui::Style) {
     v.code_bg_color = BG;
     v.window_stroke = Stroke::new(1.0_f32, LINE_STRONG);
     v.window_corner_radius = CornerRadius::same(PANEL_RADIUS + 2);
-    v.menu_corner_radius = CornerRadius::same(PANEL_RADIUS);
+    // Menus and drop-downs: tighter corners and edges than the panels, as Windows menus have.
+    v.menu_corner_radius = CornerRadius::same(RADIUS + 1);
     // Soft, wide shadows: popups and windows float above the panels.
     v.window_shadow = egui::Shadow { offset: [0, 10], blur: 32, spread: 0, color: Color32::from_black_alpha(150) };
     v.popup_shadow = egui::Shadow { offset: [0, 6], blur: 20, spread: 0, color: Color32::from_black_alpha(140) };
@@ -170,7 +175,7 @@ fn style_widgets(style: &mut egui::Style) {
     let s = &mut style.spacing;
     s.item_spacing = egui::vec2(6.0, 4.0);
     s.button_padding = egui::vec2(8.0, 3.0);
-    s.menu_margin = egui::Margin::same(6);
+    s.menu_margin = egui::Margin::same(4);
     s.window_margin = egui::Margin::same(14);
     s.interact_size = egui::vec2(36.0, 20.0);
     s.icon_width = 13.0;
@@ -182,7 +187,6 @@ fn style_widgets(style: &mut egui::Style) {
     s.indent = 14.0;
     s.menu_spacing = 2.0;
     s.scroll = egui::style::ScrollStyle { bar_width: 8.0, floating_width: 3.0, ..egui::style::ScrollStyle::thin() };
-    style.visuals.menu_corner_radius = CornerRadius::same(PANEL_RADIUS);
     style.text_styles = [
         (TextStyle::Heading, FontId::new(HEADING_SIZE, FontFamily::Name("bold".into()))),
         (TextStyle::Body, FontId::new(TEXT_SIZE, FontFamily::Proportional)),

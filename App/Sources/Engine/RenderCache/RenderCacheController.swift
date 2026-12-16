@@ -58,7 +58,7 @@ final class RenderCacheController: ObservableObject {
     static let defaultLimitGB = 5.0
     private static let limitKey = "renderCacheLimitGB"
     /// Changing this throws every file away: raise it whenever the compositor draws differently.
-    static let rendererVersion = "r7"
+    static let rendererVersion = "r8"
 
     private weak var model: EditorModel?
     private let store: RenderCacheStore
@@ -76,8 +76,34 @@ final class RenderCacheController: ObservableObject {
     private var job: (unit: RenderUnit, job: RenderUnitJob, task: Task<Void, Never>)?
     /// The units last worked out (for the builds and for `followed`).
     private var plan: (project: Project, settings: RenderCacheSettings, units: [RenderUnit])?
+    /// At most one passive plan is in flight. A manual render or a player build can
+    /// supply the same plan before the worker returns.
+    private var planning = PassivePlanning.idle
+
+    /// Main-queue state. A memory warning invalidates the result, but the worker
+    /// still holds its project snapshot until it reports back.
+    enum PassivePlanning {
+        case idle, running, discarding
+
+        mutating func begin() -> Bool {
+            guard self == .idle else { return false }
+            self = .running
+            return true
+        }
+
+        mutating func invalidate() {
+            if self == .running { self = .discarding }
+        }
+
+        mutating func finish() -> Bool {
+            defer { self = .idle }
+            return self == .running
+        }
+    }
+
     /// The project and settings `tick` last took in.
     private var followed: (project: Project, settings: RenderCacheSettings)?
+    private var followedUnits: [RenderUnit] = []
     /// The last placements a build made, pinned during a drag (`RenderedUnits.pinned`).
     private var placements: [RenderPlacement] = []
     private var activity = RenderCacheActivity(now: ProcessInfo.processInfo.systemUptime)
@@ -169,6 +195,7 @@ final class RenderCacheController: ObservableObject {
     /// The units of a project, kept for the last one asked (every build and the bar ask for the same).
     private func units(_ project: Project, settings: RenderCacheSettings, hashing: ((TimeRange) -> Bool)? = nil) -> [RenderUnit] {
         if let plan, plan.settings == settings, plan.project == project { return plan.units }
+        if let followed, followed.settings == settings, followed.project == project { return followedUnits }
         // A few stretches only (a drag): not kept, it changes again in a moment.
         if let hashing { return RenderCachePlan.units(project, settings: settings, hashing: hashing) }
         let units = RenderCachePlan.units(project, settings: settings)
@@ -215,7 +242,7 @@ final class RenderCacheController: ObservableObject {
         files = [:]
         failed = []
         placements = []
-        followed = nil
+        trimMemory()
         refreshBytes()
         refreshBar()
         model?.rebuildPlayer()
@@ -232,15 +259,28 @@ final class RenderCacheController: ObservableObject {
     /// pauses or stops rendering. Twice a second, and on each of those changes.
     func tick() {
         guard let model, model.isOpen else { return }
-        let dragging = model.isDragging
-        if !dragging { follow(model.project) }
-        guard let followed else { return }
-        if barNeedsRefresh, !dragging, !model.player.isPlaying { refreshBar() }
-
         let exporting = model.exporter.isExporting
-        let busy = dragging || exporting || inBackground || model.player.isPlaying
+        let busy = model.isDragging || exporting || inBackground || model.player.isPlaying
+        // Planning hashes every visible layer on a cold timeline. A timer tick or a
+        // quality change during replay must not do that work on the player's thread.
+        if !busy, !follow(model.project) {
+            // Don't resume a previous edit's render until its hashes are verified.
+            preparing = nil
+            job?.job.setPaused(true)
+            return
+        }
+        guard let followed else { return }
+        if barNeedsRefresh, !busy { refreshBar() }
+
         let now = ProcessInfo.processInfo.systemUptime
-        if activity.takeUpdate(at: now, busy: busy) { model.rebuildPlayer() }
+        if activity.takeUpdate(at: now, busy: busy) {
+            // A file may have opened for a previous edit, or a quick quality change
+            // may already have been reversed. Keep the warm item in either case.
+            let wanted = followedUnits.lazy.filter { self.files[$0.hash] != nil }
+            if !wanted.elementsEqual(placements, by: { $0.hash == $1.hash && $0.range == $1.range }) {
+                model.rebuildPlayer()
+            }
+        }
 
         if let job, exporting || (!requested.contains(job.unit.hash) && (auto == .off || !requested.isEmpty)) {
             // A paused automatic unit must not block a different explicitly requested range.
@@ -290,22 +330,56 @@ final class RenderCacheController: ObservableObject {
 
     /// A memory warning: forgets the kept unit plan (worked out again when next needed). The opened files stay:
     /// the player's timeline plays them.
-    func trimMemory() { plan = nil }
+    func trimMemory() {
+        planning.invalidate()
+        plan = nil
+        preparing = nil
+        // An active job still needs its eviction protection and pause handling.
+        guard job == nil else { return }
+        followed = nil
+        followedUnits = []
+    }
 
     /// Takes in a new project (or preview quality): new units, files to open, a job that is no longer wanted.
-    private func follow(_ project: Project) {
+    private func follow(_ project: Project) -> Bool {
         let settings = self.settings(for: project)
-        if let followed, followed.settings == settings, followed.project == project { return }
+        if let followed, followed.settings == settings, followed.project == project { return true }
+        // The first pause may be immediately followed by replay. Keep a cold plan off
+        // the main thread even while stopped, and never queue up every intervening edit.
+        guard let plan, plan.settings == settings, plan.project == project else {
+            guard planning.begin() else { return false }
+            buildQueue.async { [weak self] in
+                let units = RenderCachePlan.units(project, settings: settings)
+                DispatchQueue.main.async { [weak self] in
+                    // A discarded plan leaves the next attempt to a normal tick.
+                    guard let self, self.planning.finish() else { return }
+                    guard let model = self.model, model.isOpen else { return }
+                    if self.settings(for: model.project) == settings, model.project == project {
+                        self.plan = (project, settings, units)
+                    }
+                    self.tick()
+                }
+            }
+            return false
+        }
+        let qualityChanged = followed?.settings != settings
         followed = (project, settings)
-        activity.interacted(at: ProcessInfo.processInfo.systemUptime)
-        let units = self.units(project, settings: settings)
-        let hashes = Set(units.map(\.hash))
+        followedUnits = plan.units
+        let now = ProcessInfo.processInfo.systemUptime
+        activity.interacted(at: now)
+        let hashes = Set(followedUnits.map(\.hash))
+        // Changing resolution can remove a placement or reuse an already open file.
+        // Neither case produces a file-open callback to refresh the preview.
+        if qualityChanged && (!placements.isEmpty || hashes.contains(where: { files[$0] != nil })) {
+            activity.filesChanged(at: now)
+        }
         if let job, !hashes.contains(job.unit.hash) { cancelJob() }
         requested.formIntersection(hashes)
         // Bound simultaneous AVAsset metadata reads when reopening a large cached timeline.
         pendingOpen = Array(hashes.filter { onDisk.contains($0) && files[$0] == nil && opening[$0] == nil })
         openPending()
         refreshBar()
+        return true
     }
 
     private func openPending() {
@@ -456,10 +530,6 @@ final class RenderCacheController: ObservableObject {
         job.job.cancel()
         job.task.cancel()
         refreshBar()
-    }
-
-    private var followedUnits: [RenderUnit] {
-        followed.map { units($0.project, settings: $0.settings) } ?? []
     }
 
     private func refreshBar() {

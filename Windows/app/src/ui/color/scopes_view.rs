@@ -53,8 +53,8 @@ impl Grader {
 }
 
 /// Rows of the waveforms and sides of the vectorscope.
-const LEVELS: usize = 128;
-const VECTOR: usize = 128;
+const LEVELS: usize = crate::scopes::SCOPE_LEVELS;
+const VECTOR: usize = crate::scopes::SCOPE_VECTOR;
 /// Brightens the traces a little, so a few pixels still show.
 const GAIN: f64 = 1.25;
 
@@ -67,6 +67,8 @@ pub struct ScopesView {
     texture: Option<TextureHandle>,
     /// Colour bars measured instead of a picture (the demo, where there are no real files).
     pattern: Option<Arc<Frame>>,
+    /// The program frame's scopes measured on the card that are drawn now.
+    measured_on_card: Option<crate::ui::program::Measured>,
 }
 
 impl ScopesView {
@@ -77,13 +79,21 @@ impl ScopesView {
         let options: Vec<(ScopeKind, &str)> = ScopeKind::ALL.iter().map(|k| (*k, k.title())).collect();
         choices(ui, &mut self.kind, &options, "Scope");
         let kind = self.kind;
+        // The program monitor's drawing thread measures this scope on the card with each frame it draws (while
+        // playing too); without that (one picture the window draws itself, or no card), the frame is measured here.
+        crate::ui::program::want_scopes(kind);
+        if let Some(m) = crate::ui::program::shown_scopes().filter(|m| m.0 == kind) {
+            self.draw_measured(ui, m);
+            return;
+        }
+        self.measured_on_card = None;
         // The picture on screen, while the playhead is on a picture (not over a gap or titles only).
         let under = super::super::preview::layers_at(editor.project(), editor.playhead()).picture.cloned();
-        let (frame, label) = match shown.filter(|_| under.is_some()) {
-            Some(f) => (Some(f), "The frame on screen, with its colour"),
+        let (frame, label, from_pattern) = match shown.filter(|_| under.is_some()) {
+            Some(f) => (Some(f), "The frame on screen, with its colour", false),
             None => match &self.pattern {
-                Some(p) => (Some(p.clone()), "Test pattern with the clip's colour (no picture here)"),
-                None => (None, ""),
+                Some(p) => (Some(p.clone()), "Test pattern with the clip's colour (no picture here)", true),
+                None => (None, "", false),
             },
         };
         // The clip whose colour the frame gets: the picture at the playhead (or, for the test pattern, the selection).
@@ -102,9 +112,7 @@ impl ScopesView {
         let (color, source) = clip.map_or((Value::Null, Time::ZERO), |c| (c.color.clone(), c.source_time(editor.playhead())));
         let key = (Arc::as_ptr(&frame) as usize, kind, color.to_string(), source);
         if self.measured.as_ref() != Some(&key) {
-            let small = FramePixels::shrink(frame.width as usize, frame.height as usize, &frame.rgba, SCOPE_WIDTH);
-            let small = if color.is_null() { small } else { grader.grade(&editor.folder, &small, &color, source) };
-            let analysis = ScopeAnalysis::analyse(&small, &[kind], LEVELS, VECTOR);
+            let analysis = measure(grader, &editor.folder, &frame, from_pattern.then_some(&color), source, kind);
             if let Some(image) = picture(&analysis) {
                 match &mut self.texture {
                     Some(t) => t.set(image, TextureOptions::LINEAR),
@@ -124,6 +132,48 @@ impl ScopesView {
         if kind == ScopeKind::Vectorscope { targets(&p, rect); }
         ui.label(egui::RichText::new(label).size(11.0).color(theme::TEXT_DIM));
     }
+}
+
+impl ScopesView {
+    /// The scopes measured on the card for the frame the program monitor shows (it already has its colour).
+    fn draw_measured(&mut self, ui: &mut egui::Ui, m: crate::ui::program::Measured) {
+        let kind = self.kind;
+        let width = ui.available_width();
+        let height = if kind == ScopeKind::Vectorscope { width.min(260.0) } else { (width / 1.65).min(220.0) };
+        let (outer, r) = ui.allocate_exact_size(egui::vec2(width, height), egui::Sense::hover());
+        let rect = if kind == ScopeKind::Vectorscope { Rect::from_center_size(outer.center(), egui::vec2(height, height)) } else { outer };
+        let p = ui.painter_at(outer);
+        p.rect_filled(rect, 3, Color32::BLACK);
+        r.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Other, true, kind.title()));
+        if !self.measured_on_card.as_ref().is_some_and(|old| Arc::ptr_eq(old, &m)) {
+            if let Some(image) = picture(&m.1) {
+                match &mut self.texture {
+                    Some(t) => t.set(image, TextureOptions::LINEAR),
+                    None => self.texture = Some(ui.ctx().load_texture("color-scope", image, TextureOptions::LINEAR)),
+                }
+            }
+            self.analysis = Some(m.1.clone());
+            self.measured = None;
+            self.measured_on_card = Some(m);
+        }
+        graticule(&p, rect, kind);
+        if kind == ScopeKind::Histogram {
+            if let Some(h) = self.analysis.as_ref().and_then(|a| a.histogram.as_ref()) { histogram(&p, rect.shrink(2.0), h); }
+        } else if let Some(t) = &self.texture {
+            p.image(t.id(), rect, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
+        }
+        if kind == ScopeKind::Vectorscope { targets(&p, rect); }
+        ui.label(egui::RichText::new("The frame on screen, with its colour (measured on the graphics card)").size(11.0).color(theme::TEXT_DIM));
+    }
+}
+
+/// A frame's scope. The frame on screen already has its colour (the program monitor draws it with its look; the
+/// window draws a picture itself only when its clip has none), so only the test pattern is given `color` here:
+/// grading the frame on screen again would show its colour twice.
+fn measure(grader: &mut Grader, project_folder: &Path, frame: &Frame, color: Option<&Value>, source: Time, kind: ScopeKind) -> ScopeAnalysis {
+    let small = FramePixels::shrink(frame.width as usize, frame.height as usize, &frame.rgba, SCOPE_WIDTH);
+    let small = match color.filter(|c| !c.is_null()) { Some(c) => grader.grade(project_folder, &small, c, source), None => small };
+    ScopeAnalysis::analyse(&small, &[kind], LEVELS, VECTOR)
 }
 
 /// The traces as a picture: the waveform in green-white, the parade's three side by side in their colours, the
@@ -243,6 +293,21 @@ pub fn colour_bars(width: u32, height: u32) -> Frame {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The frame on screen is measured as it is (its colour is already in it); only the test pattern gets the
+    /// clip's colour.
+    #[test]
+    fn the_frame_on_screen_is_not_graded_twice() {
+        let bars = colour_bars(64, 36);
+        let colour = serde_json::json!({"exposure": 1.0, "saturation": 0.2});
+        let folder = std::env::temp_dir();
+        let mut grader = Grader::default();
+        let plain = ScopeAnalysis::analyse(&FramePixels::shrink(64, 36, &bars.rgba, SCOPE_WIDTH), &[ScopeKind::Histogram], LEVELS, VECTOR);
+        let on_screen = measure(&mut grader, &folder, &bars, None, Time::ZERO, ScopeKind::Histogram);
+        assert_eq!(on_screen, plain, "the frame on screen is measured as it is");
+        let pattern = measure(&mut grader, &folder, &bars, Some(&colour), Time::ZERO, ScopeKind::Histogram);
+        assert_ne!(pattern, plain, "the test pattern gets the clip's colour");
+    }
 
     #[test]
     fn scope_pictures_have_the_grids_size() {
