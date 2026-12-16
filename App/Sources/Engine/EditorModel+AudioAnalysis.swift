@@ -106,7 +106,7 @@ extension EditorModel {
             message = "Check the recording and its sound tracks before detecting beats."
             return nil
         }
-        guard let signal = await analysisAudio.signal(for: item, cancel: flag, progress: { report(0.8 * $0) }) else {
+        guard let signal = await analysisAudio.signal(for: item, mix: .music, cancel: flag, progress: { report(0.8 * $0) }) else {
             if !flag.isCancelled, !Task.isCancelled { message = "The sound of \(item.name) couldn't be read." }
             return nil
         }

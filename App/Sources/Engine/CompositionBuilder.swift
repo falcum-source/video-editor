@@ -37,6 +37,7 @@ enum CompositionBuilder {
         /// Track and orientation from the same snapshot. Don't resolve the
         /// file again per render segment if a relink races this build.
         var laneOf: [UUID: (CMPersistentTrackID, CGImagePropertyOrientation)] = [:]
+        var continuousVideo: UUID?
         var maskSources: [UUID: SubjectMaskInputs] = [:]
         var sourceLoads: [UUID] = []
         var requiredLanes = Set<CMPersistentTrackID>()
@@ -105,6 +106,19 @@ enum CompositionBuilder {
                     }
                     if let to = videoLanes[lane], piece.insert(from, reversed: reversedCopy?.video, into: to, freezeEdges: true) {
                         laneOf[clip.id] = (to.trackID, Compositor.orientation(media.preferredTransform))
+                        // Trust the inserted timeline mapping, not the file's
+                        // advertised length or nominal frame rate. Keep filler
+                        // for cuts, missing media, handles and retimed pieces.
+                        if continuousVideo == nil, item.kind == .video, clip.start == .zero,
+                           clip.end == duration, before == .zero, after == .zero,
+                           clip.speed == 1, !clip.isRemapped {
+                            let pieces = to.segments
+                            if pieces.count == 1, let segment = pieces.first, !segment.isEmpty,
+                               segment.timeMapping.target.start == .zero,
+                               segment.timeMapping.target.duration == duration.cm {
+                                continuousVideo = clip.id
+                            }
+                        }
                         let pictureID: UUID
                         if let reversedCopy, reversedCopy.video != nil { pictureID = reversedCopy.loadID }
                         else { pictureID = media.loadID }
@@ -145,6 +159,8 @@ enum CompositionBuilder {
                     // The clip and its transition handles are the same for every
                     // microphone and send. Only the mixer's gain varies by path.
                     lazy var volume = Volume(clip, in: into?.window, out: outOf?.window)
+                    let ramp = AudioRampMap(clip, before: before, after: after, mediaLength: media.length,
+                                            hold: hold, step: Time(flicks: frame.flicks * TimeRemapRenderer.stepFrames))
                     for k in paths.indices {
                         for (n, source) in tracks.enumerated() {
                             let l = lane + 2 * n
@@ -159,14 +175,14 @@ enum CompositionBuilder {
                             let reversedFrom = reversedCopy?.audio(stream: source.stream)
                             if let to = audioLanes[k][l],
                                piece.insert(source.track, reversed: reversedFrom, into: to, freezeEdges: false,
-                                            requiredRange: required == nil ? nil : exportAudio?.range),
+                                            requiredRange: required == nil ? nil : exportAudio?.range, audioRamp: ramp),
                                let mix = mixes2[k][l] {
                                 if required != nil { requiredLanes.insert(to.trackID) }
                                 measuredSources?.include(item, source: media,
                                                          reverse: reversedFrom == nil ? nil : reversedCopy?.loadID)
                                 let boost = volume.shape(mix, gain: paths[k].rampGain)
                                 programs[k][l]?.add(clip, boost: boost, stream: source.stream, into: into, outOf: outOf,
-                                                    envelope: volume.points)
+                                                    envelope: volume.points, ramp: ramp)
                             } else if required != nil {
                                 // Preview can play a gap. A finished mix needs every
                                 // selected microphone on every audible mixer path.
@@ -216,8 +232,10 @@ enum CompositionBuilder {
 
         // A tiny black video repeated under everything: frames with no video in them (a gap, or only pictures)
         // need some track, or nothing is drawn. Repeated rather than stretched, so no piece plays at an odd speed.
+        let segments = RenderPlan.videoSegments(project)
         var fillerID = kCMPersistentTrackID_Invalid
         if let filler, let from = filler.video, filler.length > .zero,
+           !PlainPlayback.covers(segments, duration: duration, video: continuousVideo),
            let track = composition.addMutableTrack(withMediaType: .video, preferredTrackID: kCMPersistentTrackID_Invalid) {
             let length = filler.length
             var at = Time.zero
@@ -257,7 +275,7 @@ enum CompositionBuilder {
                     }
                 }
             case .title:
-                guard let title = clip.title else { return nil }
+                guard let title = CaptionTimelineBounds.drawingTitle(for: clip, frame: frame) else { return nil }
                 source = clip.graphic.map { FrameLayer.Source.graphic($0, title) } ?? .title(title)
             case .video:
                 guard let (id, orientation) = laneOf[clip.id] else { return nil }
@@ -274,7 +292,7 @@ enum CompositionBuilder {
                               blend: blendOf[clip.id], previous: previousOf[clip.id], maskInputs: maskSources[clip.id])
         }
 
-        var instructions: [FrameInstruction] = RenderPlan.videoSegments(project).map { segment in
+        var instructions: [FrameInstruction] = segments.map { segment in
             let layers: [FrameLayer] = segment.layers.compactMap(frameLayer)
             return FrameInstruction(timeRange: segment.range.cm, layers: layers, frame: project.settings.frameRate.frame,
                                     filler: fillerID, finalQuality: finalQuality)
@@ -365,7 +383,12 @@ private struct Handles {
     /// Puts it on a composition track (`reversed`: the same kind of track of the file's reversed copy, if made).
     /// False if nothing could be put there.
     func insert(_ from: AVAssetTrack, reversed: AVAssetTrack?, into to: AVMutableCompositionTrack,
-                freezeEdges: Bool, requiredRange: TimeRange? = nil) -> Bool {
+                freezeEdges: Bool, requiredRange: TimeRange? = nil, audioRamp: AudioRampMap? = nil) -> Bool {
+        if let audioRamp {
+            guard !clip.reversed || reversed != nil else { return false }
+            return TimeRemapRenderer.insert(audioRamp.pieces, from: from, reversedFrom: reversed, into: to,
+                                            video: false, requiredRange: requiredRange)
+        }
         // Ramps, reverse and freeze frames: many pieces (TimeRemapRenderer.swift).
         if clip.isRemapped {
             return TimeRemapRenderer.insert(clip, before: before, after: after, mediaLength: mediaLength, from: from,
@@ -380,7 +403,9 @@ private struct Handles {
         let earlierOnTimeline = speed == 1 ? earlier : earlier.scaled(by: 1 / speed)
         let laterOnTimeline = speed == 1 ? later : later.scaled(by: 1 / speed)
 
-        let source = CMTimeRange(start: (sourceStart - earlier).cm, duration: (clip.sourceDuration + earlier + later).cm)
+        let tail = freezeEdges ? hold.shortTail(clip, mediaLength: mediaLength, frame: frame) : nil
+        let missing = tail.map { clip.end - $0.end } ?? .zero
+        let source = CMTimeRange(start: (sourceStart - earlier).cm, duration: (clip.sourceDuration + earlier + later - missing).cm)
         let at = clip.start - earlierOnTimeline
         let length = clip.duration + earlierOnTimeline + laterOnTimeline
         // Insert in chronological order. Inserting a missing lead handle
@@ -395,7 +420,11 @@ private struct Handles {
         }
         guard insertHold(at: bounds.start, place: clip.start - before, duration: before - earlierOnTimeline),
               (try? to.insertTimeRange(source, of: from, at: at.cm)) != nil else { return false }
-        if source.duration != length.cm { to.scaleTimeRange(CMTimeRange(start: at.cm, duration: source.duration), toDuration: length.cm) }
+        if let tail {
+            to.scaleTimeRange(tail.cm, toDuration: (clip.end - tail.start).cm)
+        } else if source.duration != length.cm {
+            to.scaleTimeRange(CMTimeRange(start: at.cm, duration: source.duration), toDuration: length.cm)
+        }
         guard insertHold(at: bounds.end, place: clip.end + laterOnTimeline, duration: after - laterOnTimeline) else { return false }
         return true
     }

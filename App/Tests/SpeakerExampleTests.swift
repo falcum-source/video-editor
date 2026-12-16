@@ -10,6 +10,31 @@ final class SpeakerExampleTests: XCTestCase {
         return Transcript(mediaID: UUID(), locale: "en", words: words)
     }
 
+    func testPairOfReferenceVoicesExcludesTheReplyItsRepeatsAndOtherRecordings() throws {
+        let a = file([0, 1, 0, 1]), b = file([1])
+        let files = [a.mediaID: a, b.mediaID: b]
+        let clips = [a, a, b].enumerated().map { index, file in
+            Clip(mediaID: file.mediaID, start: Time(seconds: 4 * Double(index)), duration: Time(seconds: 4))
+        }
+        let track = UUID()
+        let words = clips.flatMap { $0.timelineWords(files[$0.mediaID]!, trackID: track) }
+        let doc = TranscriptDocument(timeline: words, source: nil, files: files, rate: .ntsc30)
+        func pin(_ index: Int) throws -> SpeakerExample {
+            try XCTUnwrap(SpeakerExample(index...index, in: doc, files: files, inferred: [:]))
+        }
+        let first = try pin(0), second = try pin(3)
+        XCTAssertTrue(first.canPair(with: second, selection: 1...1, in: doc))
+        XCTAssertTrue(second.canPair(with: first, selection: 5...5, in: doc))
+        XCTAssertFalse(second.canPair(with: first, selection: 7...7, in: doc))
+        XCTAssertFalse(first.canPair(with: first, selection: 1...1, in: doc))
+        XCTAssertFalse(first.canPair(with: try pin(2), selection: 1...1, in: doc))
+        XCTAssertFalse(first.canPair(with: try pin(8), selection: 1...1, in: doc))
+        XCTAssertFalse(first.canPair(with: second, selection: 8...8, in: doc))
+        let changed = TranscriptDocument(timeline: words, source: nil, files: files, rate: .ntsc30)
+        XCTAssertFalse(first.canPair(with: second, selection: 1...1, in: changed))
+        XCTAssertEqual(doc.words[1].speaker, 1)
+    }
+
     func testExampleRequiresOneShortLabelledPassage() throws {
         var voice = file([0, 0, nil, 1, 1, 63, 64])
         voice.words[3].duration = Time(seconds: 1.1)
@@ -28,6 +53,28 @@ final class SpeakerExampleTests: XCTestCase {
         let long = [voice.mediaID: voice]
         let current = TranscriptDocument(timeline: [], source: voice.mediaID, files: long, rate: .ntsc30)
         XCTAssertNil(SpeakerExample(6...6, in: current, files: long, inferred: [:]))
+    }
+
+    func testReferenceExplainsOnlyObservableRestrictionsAndRejectsRetimedRows() throws {
+        var voice = file([0, 1, 1, nil, 0, 2])
+        let id = voice.mediaID
+        voice.words[1].duration = Time(seconds: 1.4)
+        voice.words[5].duration = Time(seconds: 9)
+        let doc = TranscriptDocument(timeline: [], source: id, files: [id: voice], rate: .fps30)
+        func review(_ run: ClosedRange<Int>?, guessed: Set<Int> = []) -> Result<SpeakerExample, SpeakerExample.Restriction> {
+            SpeakerExample.review(run, in: doc, files: [id: voice], inferred: [id: guessed])
+        }
+        XCTAssertEqual(review(nil), .failure(.selection))
+        XCTAssertEqual(review(1...2), .failure(.overlap))
+        XCTAssertEqual(review(2...2), .failure(.overlap))
+        XCTAssertEqual(review(3...3), .failure(.unlabelled))
+        XCTAssertEqual(review(4...4, guessed: [4]), .failure(.detected))
+        XCTAssertEqual(review(5...5), .failure(.duration))
+        let clean = try review(0...0).get()
+        voice.words[0].duration = Time(seconds: 0.5)
+        XCTAssertNotEqual(try review(0...0).get(), clean)
+        voice.words[0].speaker = 2
+        XCTAssertEqual(review(0...0), .failure(.stale))
     }
 
     func testConfirmationUndoAndLaterEditsInvalidateExample() {

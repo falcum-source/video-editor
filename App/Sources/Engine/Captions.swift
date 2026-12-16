@@ -141,6 +141,7 @@ enum TimelineTranscriber {
         case speechNotRecognized(language: String)
         /// The recogniser failed, with its reason.
         case recognitionFailedBecause(String)
+        case timedOut
         /// The language can't be recognised on this device, and the recognition server couldn't be reached.
         case needsInternet(language: String)
 
@@ -153,6 +154,7 @@ enum TimelineTranscriber {
             case .noSound: return "There is no sound on the timeline to make captions from."
             case .mixdownFailed: return "Couldn't read the timeline's sound."
             case .recognitionFailed: return "Couldn't recognise the speech on the timeline."
+            case .timedOut: return "Speech recognition didn't finish. Check the language and audio tracks, then try again."
             case .silent:
                 return "Couldn't hear anything: the sound listened to is silent. Check that the voice's track and clip aren't muted, or pick the tracks to listen to."
             case .speechNotRecognized(let language):
@@ -317,6 +319,10 @@ enum TimelineTranscriber {
         var gaps: [TimeRange] = []
         var quietGaps: [TimeRange] = []
         var emptyRetries = 0
+        var retryTimedOut = false
+        #if compiler(>=6.2)
+        var localRecovery = LocalSpeechRecovery()
+        #endif
         var done = 0.0
         for (i, chunk) in chunks.enumerated() {
             try Task.checkCancellation()
@@ -336,6 +342,10 @@ enum TimelineTranscriber {
                 if !onDevice { try await verifyUpload() }
                 do {
                     pieces.append((chunk: chunk, words: try await recognize(url, with: recognizer, onDevice: onDevice)))
+                } catch Failure.timedOut {
+                    // A missing callback is not a reason to upload the recording.
+                    try Task.checkCancellation()
+                    throw Failure.timedOut
                 } catch {
                     try Task.checkCancellation()
                     var answer: [TranscribedWord] = []
@@ -388,7 +398,7 @@ enum TimelineTranscriber {
                                                            shortReply: audio.shortReply)
                     if audio.boosted { quietGaps += possible } else { gaps += possible }
                     // Bound extra work on music or game audio that resembles speech.
-                    guard onDevice, emptyRetries < 6 else { continue }
+                    guard onDevice, !retryTimedOut, emptyRetries < 6 else { continue }
                     try Task.checkCancellation()
                     emptyRetries += 1
                     let retry = folder.appendingPathComponent("retry-\(i)-\(index).wav")
@@ -396,9 +406,27 @@ enum TimelineTranscriber {
                     do {
                         try write(audio.samples, to: retry)
                         try Task.checkCancellation()
-                        let answer = try await recognize(retry, with: recognizer, onDevice: true)
+                        // Only these screened, already mixed gaps are eligible.
+                        // Keep the same recording, language and local-only route.
+                        var answer: [TranscribedWord] = []
+                        #if compiler(>=6.2)
+                        if #available(iOS 26.0, *) {
+                            answer = try await localRecovery.tryInstalled {
+                                try await InstalledSpeech.recognize(retry, locale: used, duration: attempt.range.duration)
+                            }
+                        }
+                        #endif
+                        if answer.isEmpty {
+                            try Task.checkCancellation()
+                            answer = try await recognize(retry, with: recognizer, onDevice: true)
+                        }
                         if !answer.isEmpty { emptyRetries = 0 }
                         retries.append((attempt, answer))
+                    } catch Failure.timedOut {
+                        // Keep collecting review windows without repeatedly
+                        // waiting for a stalled optional recognition service.
+                        try Task.checkCancellation()
+                        retryTimedOut = true
                     } catch {
                         try Task.checkCancellation()
                         // The first pass completed. Preserve it and flag unresolved gaps below.
@@ -519,7 +547,7 @@ enum TimelineTranscriber {
         let recognized = try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { (done: CheckedContinuation<[TranscribedWord], Error>) in
                 running.start(done) {
-                    recognizer.recognitionTask(with: request) { result, error in
+                    let task = recognizer.recognitionTask(with: request) { result, error in
                         if let result {
                             running.receive(words(in: result.bestTranscription), final: result.isFinal)
                             if result.isFinal { return }
@@ -528,6 +556,7 @@ enum TimelineTranscriber {
                             running.finish(.failure(error))
                         }
                     }
+                    return { task.cancel() }
                 }
             }
         } onCancel: {
@@ -571,47 +600,58 @@ enum TimelineTranscriber {
 
 /// A recognition task that may be cancelled from another thread before or after it exists. Its answer is passed
 /// on once: cancelling answers at once, even if the recogniser never calls back.
-private final class RunningRecognition {
+final class RunningRecognition {
     private let lock = NSLock()
-    private var task: SFSpeechRecognitionTask?
+    private let timeout: Duration
+    private var timer: Task<Void, Never>?
+    private var stop: (() -> Void)?
     private var waiting: CheckedContinuation<[TranscribedWord], Error>?
-    private var cancelled = false
+    private var stopped = false
     private var pass = SpeechPass()
+
+    // Each request has at most 15 seconds of audio. Partial results do not
+    // extend this deadline and must never become a successful transcript.
+    init(timeout: Duration = .seconds(90)) {
+        self.timeout = timeout
+    }
 
     func receive(_ words: [TranscribedWord], final: Bool) {
         lock.lock()
-        guard waiting != nil, !cancelled else { lock.unlock(); return }
+        guard waiting != nil else { lock.unlock(); return }
         pass.receive(words)
         let answer = pass.words
         lock.unlock()
         if final { finish(.success(answer)) }
     }
 
-    func start(_ continuation: CheckedContinuation<[TranscribedWord], Error>, _ make: () -> SFSpeechRecognitionTask) {
+    func start(_ continuation: CheckedContinuation<[TranscribedWord], Error>, _ make: () -> () -> Void) {
         lock.lock()
-        let cancelledAlready = cancelled
-        if !cancelledAlready { waiting = continuation }
+        guard !stopped else {
+            lock.unlock()
+            continuation.resume(throwing: CancellationError())
+            return
+        }
+        waiting = continuation
+        timer = Task { [weak self, timeout] in
+            do { try await Task.sleep(for: timeout) } catch { return }
+            self?.finish(.failure(TimelineTranscriber.Failure.timedOut), stopping: true)
+        }
         lock.unlock()
-        if cancelledAlready { continuation.resume(throwing: CancellationError()); return }
-        let made = make()
+        let cancelTask = make()
         lock.lock()
-        if waiting != nil { task = made }
-        let cancelNow = cancelled
+        if waiting != nil { stop = cancelTask }
+        let cancelNow = stopped
         lock.unlock()
-        if cancelNow { made.cancel() }
+        if cancelNow { cancelTask() }
     }
 
     func cancel() {
-        lock.lock()
-        cancelled = true
-        let task = self.task
-        lock.unlock()
-        task?.cancel()
-        finish(.failure(CancellationError()))
+        finish(.failure(CancellationError()), stopping: true)
     }
 
-    func finish(_ answer: Result<[TranscribedWord], Error>) {
+    func finish(_ answer: Result<[TranscribedWord], Error>, stopping: Bool = false) {
         lock.lock()
+        if stopping { stopped = true }
         let response: Result<[TranscribedWord], Error>
         if case .failure(let error) = answer, TimelineTranscriber.isNoSpeech(error), !pass.words.isEmpty {
             response = .failure(TimelineTranscriber.Failure.recognitionFailed)
@@ -619,9 +659,16 @@ private final class RunningRecognition {
             response = answer
         }
         let continuation = waiting
+        let timer = self.timer
+        let stop = self.stop
         waiting = nil
-        task = nil
+        self.timer = nil
+        self.stop = nil
         lock.unlock()
+        timer?.cancel()
+        // Detach the continuation first. Cancelling the recognizer may
+        // synchronously deliver an error or late final result.
+        if stopping { stop?() }
         continuation?.resume(with: response)
     }
 }

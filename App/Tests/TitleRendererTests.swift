@@ -113,4 +113,34 @@ final class TitleRendererTests: XCTestCase {
         XCTAssertEqual(drawn, lines.map(\.text))
         XCTAssertEqual(drawn, CaptionExport.cues(in: p, options: SubtitleOptions(trackID: id)).map(\.text))
     }
+
+    func testOneFrameSplitKeepsStarredCaptionVisibleInPreviewAndFinalComposition() throws {
+        var p = Project(name: "Closing word")
+        let style = try XCTUnwrap(CaptionStyle.presets.first { $0.id == "clean" }).style
+        let rate = p.settings.frameRate, size = CGSize(width: 640, height: 360)
+        let end = rate.time(ofFrame: 30)
+        let word = TranscribedWord(text: "s*****", start: .zero, duration: end)
+        let line = TimedCaption(text: word.text, range: TimeRange(start: .zero, duration: end), words: [word])
+        try CaptionTimelineBounds.add([line], style: style, to: &p)
+        let original = try XCTUnwrap(p.captionTracks.first?.clips.first)
+        let cut = try p.split(original.id, at: end - rate.frame)
+        let library = MediaLibrary(folder: FileManager.default.temporaryDirectory)
+        let renderer = TitleRenderer()
+        var frames: [[UInt8]] = []
+        for preview in [true, false] {
+            let built = try XCTUnwrap(CompositionBuilder.build(p, library: library, filler: nil,
+                                                              media: preview ? .originals(library) : nil))
+            let instructions = built.videoComposition.instructions.compactMap { $0 as? FrameInstruction }
+            let layer = try XCTUnwrap(instructions.flatMap(\.layers).first { $0.clip.id == cut.right })
+            guard case .title(let title) = layer.source else { return XCTFail("Missing caption") }
+            XCTAssertEqual(title.text, "s*****")
+            let image = try XCTUnwrap(renderer.image(title, size: size, preview: preview) {
+                title.layout(at: .zero, clipDuration: layer.clip.duration, wordClockOffset: layer.clip.sourceStart)
+            })
+            let data = try pixels(image, in: image.extent)
+            XCTAssertTrue(stride(from: 3, to: data.count, by: 4).contains { data[$0] > 128 })
+            frames.append(data)
+        }
+        XCTAssertEqual(frames.first, frames.last)
+    }
 }

@@ -20,3 +20,12 @@ struct MediaPanelLayout {
         return size.width < 208 && compactTiles ? 60 : 96
     }
 }
+
+/// Keep both first-use actions above the fold in a two-deck Studio column.
+struct MediaEntryLayout {
+    let size: CGSize
+    var inset: CGFloat { size.width < 280 ? 6 : 16 }
+    var showsHeading: Bool { size.width >= 280 && size.height >= 156 }
+    var spacing: CGFloat { showsHeading ? 10 : 2 }
+    var buttonWidth: CGFloat { max(44, (min(392, size.width - inset * 2) - 6) / 2) }
+}

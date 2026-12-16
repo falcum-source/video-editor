@@ -29,11 +29,37 @@ enum SpeechOverlap {
         }
     }
 
+    /// One digital click can be much louder than both voices. Compare the
+    /// highest peak to the third highest 1 ms block, allowing a short click
+    /// to straddle a block boundary. Keep the usual gate unless that difference
+    /// exceeds 12 dB. No extra buffer, even for a long recognition segment.
+    private static func peaks(_ pcm: ArraySlice<Float>) -> (maximum: Float, sustained: Float) {
+        var first: Float = 0, second: Float = 0, third: Float = 0
+        for start in stride(from: pcm.startIndex, to: pcm.endIndex, by: 48) {
+            var peak: Float = 0
+            for i in start..<min(pcm.endIndex, start + 48) { peak = max(peak, abs(pcm[i])) }
+            if peak >= first {
+                third = second
+                second = first
+                first = peak
+            } else if peak >= second {
+                third = second
+                second = peak
+            } else if peak > third {
+                third = peak
+            }
+        }
+        return (first, first.isFinite && first > 4 * third ? third : first)
+    }
+
     static func likely(_ pcm: ArraySlice<Float>, quietMic: Bool = false) -> Bool {
         guard pcm.count >= 5760 else { return false }
         var real = [Double](repeating: 0, count: n)
         var imaginary = real
-        let maximum = Double(pcm.reduce(Float(0)) { max($0, abs($1)) })
+        let (maximum, sustained) = peaks(pcm)
+        let floor = quietMic ? quietMicPower : 0.002
+        let ordinaryGate = max(floor, Double(maximum) * Double(maximum) * 1.8)
+        let sustainedGate = max(floor, Double(sustained) * Double(sustained) * 1.8)
         var previous: [Pair] = []
         let last = pcm.endIndex - n * 8
         // At most 24 frames per word, including its beginning and end.
@@ -50,7 +76,11 @@ enum SpeechOverlap {
                 real[order[i]] = sample
                 imaginary[i] = 0
             }
-            guard power.isFinite, power > max(quietMic ? quietMicPower : 0.002, maximum * maximum * 1.8) else { previous = []; continue }
+            // Never relax the gate for a frame containing the transient.
+            // Its broadband energy could itself look like competing pitches.
+            guard power.isFinite, power > sustainedGate,
+                  power > ordinaryGate || !pcm[start..<(start + n * 8)].contains(where: { abs($0) > sustained })
+            else { previous = []; continue }
             spectrum(&real, &imaginary)
             let current = pairs(real)
             if current.contains(where: { pair in previous.contains(where: pair.matches) }) { return true }

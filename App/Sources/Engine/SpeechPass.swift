@@ -183,11 +183,26 @@ struct SpeechPass {
 
     mutating func receive(_ hypothesis: [TranscribedWord]) {
         guard let first = hypothesis.first else { return }
-        // A small timestamp revision of the first word is not a new utterance.
+        // Keep completed words before a reset, even repeated syllables
+        // within 250 ms. An untimed partial can still be the same word.
         let cutoff = first.start - Time(seconds: 0.25)
-        words.removeAll {
-            $0.end > first.start || $0.start >= first.start ||
-            ($0.start >= cutoff && Self.token($0) == Self.token(first))
+        words.removeAll { old in
+            old.start >= first.start ||
+            (old.duration == .zero && old.start >= cutoff && Self.token(old) == Self.token(first))
+        }
+        while var last = words.last, last.end > first.start {
+            words.removeLast()
+            // Adjacent words can disagree by a frame at the phrase edge.
+            // Keep distinct, substantially disjoint words and trim only the
+            // edge. A same-word revision still replaces the earlier result.
+            let overlap = last.end - first.start
+            if overlap <= Time(seconds: 0.04),
+               overlap <= min(last.duration, first.duration).scaled(by: 0.25),
+               Self.token(last) != Self.token(first) {
+                last.duration = first.start - last.start
+                words.append(last)
+                break
+            }
         }
         words.append(contentsOf: hypothesis)
     }

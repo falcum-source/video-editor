@@ -34,6 +34,23 @@ struct PictureHold: Sendable {
         return TimeRange(start: at, duration: min(limit, end - at))
     }
 
+    /// The importer retains audio running up to 1 ms past the picture.
+    /// This can create one extra video tick, exactly at the exclusive
+    /// picture out point. Stretch only the final visible project interval
+    /// into that gap, preserving every earlier timestamp and all audio.
+    /// Returns the interval *before* stretching, in timeline coordinates.
+    func shortTail(_ clip: Clip, mediaLength: Time, frame: Time) -> TimeRange? {
+        guard !clip.isRemapped, clip.speed == 1, frame > .zero, let track,
+              track.end < mediaLength, mediaLength - track.end <= Time(seconds: 0.001),
+              clip.sourceStart + clip.sourceDuration == mediaLength else { return nil }
+        let end = clip.end - (mediaLength - track.end)
+        guard end > .zero else { return nil }
+        let start = Time(flicks: (end.flicks - 1) / frame.flicks * frame.flicks)
+        guard start >= clip.start, clip.sourceStart + (start - clip.start) >= track.start,
+              clip.end > start + frame else { return nil }
+        return TimeRange(start: start, end: end)
+    }
+
     /// Audio uses the same timeline pieces but omits every held interval.
     func pieces(_ clip: Clip, before: Time, after: Time, length: Time, step: Time) -> [RemapPiece] {
         var pieces = clip.remapPieces(before: before, after: after, mediaLength: length, step: step, holdFrame: limit)

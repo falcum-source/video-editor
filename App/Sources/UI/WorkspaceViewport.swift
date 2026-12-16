@@ -28,6 +28,15 @@ extension PanelArrangement {
         next.reveal(.sequence)
         return next
     }
+
+    /// An explicit switch in the compact viewer also chooses its tab when
+    /// the window widens. When grouped with Sequence the last choice wins.
+    func revealingCompactViewer(browser: Bool) -> PanelArrangement {
+        let viewer: EditorPane = browser ? .project : .program
+        var next = revealingCompactTimeline
+        if !next.isVisible(viewer) { next.reveal(viewer) }
+        return next
+    }
 }
 
 /// Keep tabs and panel actions above the scrollable tools. When there
