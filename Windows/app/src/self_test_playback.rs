@@ -766,20 +766,54 @@ pub fn stacked_check(report: &mut Report, folder: &Path) {
     };
     report.check("write the stacked clip", true, format!("{name} ({w}×{h}, {fps} fps, {seconds} s) in {took:.1} s{}",
         if refused.is_empty() { String::new() } else { format!("; not possible here: {}", refused.join("; ")) }));
-    report.step("stacked: decoding alone", |r| { stacked_decode(r, &path, fps); Ok(()) });
-    report.step("stacked: playing", |r| stacked_play(r, &media_dir, &path, (w, h, fps), name));
+    // Full frame under two half-size ones, each a second further into the file.
+    let layers = [Layer { at: 0.0, scale: 1.0, x: 0.0, y: 0.0 }, Layer { at: 1.0, scale: 0.5, x: -0.25, y: -0.25 },
+                  Layer { at: 2.0, scale: 0.5, x: 0.25, y: 0.25 }];
+    report.step("stacked: decoding alone", |r| { stacked_decode(r, "stacked", &path, fps, &layers); Ok(()) });
+    report.step("stacked: playing", |r| stacked_play(r, "stacked", &media_dir, &path, (w, h, fps), name, &layers));
 }
 
-/// The stacked layers' times (each a second further into the file) and their pictures' width while playing.
-fn stacked_layers() -> ([f64; 3], u32) { ([0.0, 1.0, 2.0], PREVIEW_WIDTH / 2) }
+/// The owner's case: a 1440p60 game recording with a facecam over it (a small layer of the same file at another
+/// moment, as a second recording would be), played at 60 fps. HEVC where Windows can write it, else H.264.
+pub fn facecam_check(report: &mut Report, folder: &Path) {
+    report.group("playback: 1440p60 with a facecam layer");
+    let media_dir = folder.join("media");
+    let path = media_dir.join("game-1440p60.mp4");
+    let (w, h, fps, seconds) = (2560u32, 1440u32, 60u32, 6u32);
+    let mut made = None;
+    let mut refused = vec![];
+    for (name, codec) in [("1440p60 HEVC", MFVideoFormat_HEVC), ("1440p60 H.264", MFVideoFormat_H264)] {
+        // SAFETY: Media Foundation calls on objects made there, on this thread.
+        match unsafe { write_bars_at(&path, &codec, w, h, seconds * fps, Some(fps), fps) } {
+            Ok(()) => { made = Some(name); break; }
+            Err(e) => refused.push(format!("{name}: {}", e.message())),
+        }
+    }
+    let Some(name) = made else {
+        report.check("write the 1440p60 clip", false, refused.join("; "));
+        return;
+    };
+    report.check("write the 1440p60 clip", true, format!("{name}, {seconds} s{}",
+        if refused.is_empty() { String::new() } else { format!("; not possible here: {}", refused.join("; ")) }));
+    let layers = [Layer { at: 0.0, scale: 1.0, x: 0.0, y: 0.0 }, Layer { at: 0.5, scale: 0.3, x: 0.33, y: 0.33 }];
+    report.step("facecam: decoding alone", |r| { stacked_decode(r, "facecam", &path, fps, &layers); Ok(()) });
+    report.step("facecam: playing", |r| stacked_play(r, "facecam", &media_dir, &path, (w, h, fps), name, &layers));
+}
 
-/// The three layers' pictures asked for as the preview asks (each output frame), with nothing drawn.
-fn stacked_decode(r: &mut Report, path: &Path, fps: u32) {
+/// A layer of a stacked check: where in the file it starts, and its size and place (as a clip's transform).
+struct Layer { at: f64, scale: f64, x: f64, y: f64 }
+
+/// The pictures' width while playing (the preview draws at half its width).
+const STACK_WIDTH: u32 = PREVIEW_WIDTH / 2;
+
+/// The layers' pictures asked for as the preview asks (each output frame), with nothing drawn.
+fn stacked_decode(r: &mut Report, tag: &str, path: &Path, fps: u32, layers: &[Layer]) {
     let server = FrameServer::new();
-    let (offsets, width) = stacked_layers();
+    let offsets: Vec<f64> = layers.iter().map(|l| l.at).collect();
+    let width = STACK_WIDTH;
     let at = |n: u64, o: f64| Time(Time::PER_SECOND * n as i64 / fps as i64) + Time::seconds(o);
     if wait_for(Duration::from_secs(30), || offsets.iter().all(|o| server.frame(path, at(0, *o), true, width).is_some_and(|f| f.time == at(0, *o))).then_some(())).is_none() {
-        r.check("stacked: decoding alone", false, "the first pictures never came");
+        r.check(&format!("{tag}: decoding alone"), false, "the first pictures never came");
         return;
     }
     let before = media::stats();
@@ -801,14 +835,14 @@ fn stacked_decode(r: &mut Report, path: &Path, fps: u32) {
     let secs = start.elapsed().as_secs_f64();
     let m = media::stats();
     let decoded = m.frames_decoded.saturating_sub(before.frames_decoded);
-    r.check("stacked: decoding alone", frames > 0,
-            format!("{late} of {frames} frames late ({:.1}%); {decoded} pictures decoded ({:.0} a second, {} needed); processor {:.0}% of one core; {} on the graphics chip, {} on the processor",
-                    late as f64 * 100.0 / frames.max(1) as f64, decoded as f64 / secs, 3 * fps, (cpu_seconds() - cpu) * 100.0 / secs,
-                    m.gpu_decoders, m.cpu_decoders));
+    r.check(&format!("{tag}: decoding alone"), frames > 0,
+            format!("{late} of {frames} frames late ({:.1}%); {decoded} pictures decoded ({:.0} a second, {} needed), {:.1} ms decoding and {:.1} ms handing over each; processor {:.0}% of one core; {} on the graphics chip, {} on the processor",
+                    late as f64 * 100.0 / frames.max(1) as f64, decoded as f64 / secs, layers.len() as u32 * fps, m.read_ms, m.picture_ms,
+                    (cpu_seconds() - cpu) * 100.0 / secs, m.gpu_decoders, m.cpu_decoders));
 }
 
-/// The three layers played through the preview's drawing thread at the file's frame rate.
-fn stacked_play(r: &mut Report, media_dir: &Path, path: &Path, (w, h, fps): (u32, u32, u32), name: &str) -> Result<(), String> {
+/// The layers played through the preview's drawing thread at the file's frame rate.
+fn stacked_play(r: &mut Report, tag: &str, media_dir: &Path, path: &Path, (w, h, fps): (u32, u32, u32), name: &str, stack: &[Layer]) -> Result<(), String> {
     use crate::export::plan::Timeline;
     use crate::ui::program::{build_layers, Canvas, Key, Program, Scene, Shown};
     use editor_core::{Clip, FrameRate, Project, TrackKind};
@@ -821,15 +855,16 @@ fn stacked_play(r: &mut Report, media_dir: &Path, path: &Path, (w, h, fps): (u32
     let id = item.id;
     p.media.push(item);
     let mut tracks: Vec<_> = p.tracks.iter().filter(|t| t.kind == TrackKind::Video).map(|t| t.id).collect();
-    while tracks.len() < 3 { tracks.push(p.add_track(TrackKind::Video)); }
-    let (offsets, width) = stacked_layers();
-    for (n, track) in tracks.iter().take(3).enumerate() {
+    while tracks.len() < stack.len() { tracks.push(p.add_track(TrackKind::Video)); }
+    let width = STACK_WIDTH;
+    let n_layers = stack.len();
+    for (layer, track) in stack.iter().zip(&tracks) {
         let mut c = Clip::new(id, Time::ZERO, Time::seconds(4.0));
-        c.source_start = Time::seconds(offsets[n]);
-        if n > 0 {
-            c.transform.scale = 0.5;
-            c.transform.x = if n == 1 { -0.25 } else { 0.25 };
-            c.transform.y = if n == 1 { -0.25 } else { 0.25 };
+        c.source_start = Time::seconds(layer.at);
+        if layer.scale != 1.0 {
+            c.transform.scale = layer.scale;
+            c.transform.x = layer.x;
+            c.transform.y = layer.y;
         }
         let i = p.tracks.iter().position(|t| t.id == *track).ok_or("no track")?;
         p.tracks[i].clips.push(c);
@@ -842,7 +877,7 @@ fn stacked_play(r: &mut Report, media_dir: &Path, path: &Path, (w, h, fps): (u32
     let at = |n: u64| Time(Time::PER_SECOND * n as i64 / fps as i64);
     let scene = |t: Time, layers| Scene { project: project.clone(), timeline: timeline.clone(), folder: media_dir.to_path_buf(),
                                           layers, canvas, time: t, read_back: false };
-    let exact = |layers: &[crate::ui::program::LayerInput], t: Time| layers.len() == 3
+    let exact = |layers: &[crate::ui::program::LayerInput], t: Time| layers.len() == n_layers
         && layers.iter().all(|l| l.picture.as_ref().is_some_and(|f| f.time == l.clip.source_time(t)));
     // The first frame decoded and drawn before the clock starts, as when play is pressed on a frame on screen.
     let first = wait_for(Duration::from_secs(30), || {
@@ -856,7 +891,7 @@ fn stacked_play(r: &mut Report, media_dir: &Path, path: &Path, (w, h, fps): (u32
         let layers = build_layers(&project, &timeline, at(0), media_dir, true, &mut |f: &Path, s: Time, _| server.frame(f, s, true, canvas.width));
         let seen: Vec<String> = layers.iter().map(|l| format!("{:?} for {:.3} s", l.picture.as_ref().map(|f| f.time.as_seconds()),
                                                               l.clip.source_time(at(0)).as_seconds())).collect();
-        r.check("stacked: playing", false, format!("the first frame wasn't drawn within 30 s: {} layers, pictures {}; drawn on the {}",
+        r.check(&format!("{tag}: playing"), false, format!("the first frame wasn't drawn within 30 s: {} layers, pictures {}; drawn on the {}",
                                            layers.len(), seen.join(", "), program.renderer().unwrap_or_default().name));
         return Ok(());
     }
@@ -866,7 +901,9 @@ fn stacked_play(r: &mut Report, media_dir: &Path, path: &Path, (w, h, fps): (u32
     let (mut frames, mut current, mut got, mut pictures_in_time) = (0u32, u64::MAX, false, false);
     let (mut waiting_decode, mut waiting_draw) = (0u32, 0u32);
     let mut draw_ms: Vec<f64> = vec![];
+    let mut own_ms: Vec<f64> = vec![];
     while start.elapsed().as_secs_f64() < 3.9 {
+        let began = Instant::now();
         let out = (start.elapsed().as_secs_f64() * fps as f64) as u64;
         let t = at(out);
         let layers = build_layers(&project, &timeline, t, media_dir, true, &mut |f: &Path, s: Time, _| server.frame(f, s, true, canvas.width));
@@ -882,6 +919,8 @@ fn stacked_play(r: &mut Report, media_dir: &Path, path: &Path, (w, h, fps): (u32
                 program.prepare(k, || scene(ahead, layers));
             }
         }
+        // What the window's thread did for this refresh (asking for pictures, laying out, sending to be drawn).
+        own_ms.push(began.elapsed().as_secs_f64() * 1000.0);
         if out != current {
             if current != u64::MAX {
                 frames += 1;
@@ -902,14 +941,15 @@ fn stacked_play(r: &mut Report, media_dir: &Path, path: &Path, (w, h, fps): (u32
     let decoded = m.frames_decoded.saturating_sub(before.frames_decoded);
     let dropped = waiting_decode + waiting_draw;
     let (draw_median, draw_worst) = spread(draw_ms);
+    let (own_median, own_worst) = spread(own_ms);
     let info = program.renderer().unwrap_or_default();
-    r.check("stacked: dropped frames", frames > 0,
-            format!("{name}, three layers, {fps} fps out: {dropped} of {frames} frames dropped ({:.1}%): {waiting_decode} waiting for decoding, {waiting_draw} for drawing",
+    r.check(&format!("{tag}: dropped frames"), frames > 0,
+            format!("{name}, {n_layers} layers, {fps} fps out: {dropped} of {frames} frames dropped ({:.1}%): {waiting_decode} waiting for decoding, {waiting_draw} for drawing",
                     dropped as f64 * 100.0 / frames.max(1) as f64));
-    r.check("stacked: where the time goes", frames > 0,
-            format!("decoding {decoded} pictures ({:.0} a second, {} needed), {} on the graphics chip, {} on the processor; drawing a frame median {draw_median:.1} ms, worst {draw_worst:.1} ms ({} ms a frame at {fps} fps) on the {} ({}×{}); processor {:.0}% of one core",
-                    decoded as f64 / secs, 3 * fps, m.gpu_decoders, m.cpu_decoders, 1000 / fps, info.name, canvas.width, canvas.height,
-                    (cpu_seconds() - cpu) * 100.0 / secs));
+    r.check(&format!("{tag}: where the time goes"), frames > 0,
+            format!("decoding {decoded} pictures ({:.0} a second, {} needed; {:.1} ms decoding and {:.1} ms handing over each), {} on the graphics chip, {} on the processor; the window's own work median {own_median:.1} ms, worst {own_worst:.1} ms a refresh; drawing a frame median {draw_median:.1} ms, worst {draw_worst:.1} ms ({} ms a frame at {fps} fps) on the {} ({}×{}); processor {:.0}% of one core",
+                    decoded as f64 / secs, n_layers as u32 * fps, m.read_ms, m.picture_ms, m.gpu_decoders, m.cpu_decoders, 1000 / fps, info.name,
+                    canvas.width, canvas.height, (cpu_seconds() - cpu) * 100.0 / secs));
     Ok(())
 }
 

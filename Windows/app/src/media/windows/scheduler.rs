@@ -209,6 +209,11 @@ pub struct Stats {
     hardware: AtomicUsize,
     software: AtomicUsize,
     buffered: AtomicUsize,
+    /// Time spent decoding (`read`) and copying out or handing over (`picture`), and how many of each.
+    read_ns: AtomicU64,
+    reads: AtomicU64,
+    picture_ns: AtomicU64,
+    pictures: AtomicU64,
     rate: Mutex<Rate>,
 }
 
@@ -218,6 +223,13 @@ struct Rate {
     ready: u64,
     decode_fps: f64,
     ready_fps: f64,
+    /// The time counters when the window began, and the milliseconds each took over it.
+    read_ns: u64,
+    reads: u64,
+    picture_ns: u64,
+    pictures: u64,
+    read_ms: f64,
+    picture_ms: f64,
 }
 
 impl Default for Stats {
@@ -238,7 +250,12 @@ impl Stats {
             hardware: AtomicUsize::new(0),
             software: AtomicUsize::new(0),
             buffered: AtomicUsize::new(0),
-            rate: Mutex::new(Rate { at: Instant::now(), decoded: 0, ready: 0, decode_fps: 0.0, ready_fps: 0.0 }),
+            read_ns: AtomicU64::new(0),
+            reads: AtomicU64::new(0),
+            picture_ns: AtomicU64::new(0),
+            pictures: AtomicU64::new(0),
+            rate: Mutex::new(Rate { at: Instant::now(), decoded: 0, ready: 0, decode_fps: 0.0, ready_fps: 0.0, read_ns: 0, reads: 0,
+                                    picture_ns: 0, pictures: 0, read_ms: 0.0, picture_ms: 0.0 }),
         }
     }
 
@@ -248,16 +265,35 @@ impl Stats {
         GLOBAL.get_or_init(|| Arc::new(Stats::new())).clone()
     }
 
+    /// Times a decode (`read`) for the readout.
+    fn read<T>(&self, f: impl FnOnce() -> T) -> T { Self::timed(&self.read_ns, &self.reads, f) }
+
+    /// Times copying a picture out or handing it over (`picture`) for the readout.
+    fn picture<T>(&self, f: impl FnOnce() -> T) -> T { Self::timed(&self.picture_ns, &self.pictures, f) }
+
+    fn timed<T>(ns: &AtomicU64, n: &AtomicU64, f: impl FnOnce() -> T) -> T {
+        let started = Instant::now();
+        let out = f();
+        ns.fetch_add(started.elapsed().as_nanos() as u64, Ordering::Relaxed);
+        n.fetch_add(1, Ordering::Relaxed);
+        out
+    }
+
     pub fn snapshot(&self) -> MediaStats {
         let decoded = self.decoded.load(Ordering::Relaxed);
         let ready = self.ready.load(Ordering::Relaxed);
+        let (read_ns, reads) = (self.read_ns.load(Ordering::Relaxed), self.reads.load(Ordering::Relaxed));
+        let (picture_ns, pictures) = (self.picture_ns.load(Ordering::Relaxed), self.pictures.load(Ordering::Relaxed));
         let mut r = self.rate.lock();
         let dt = r.at.elapsed();
         if dt >= RATE_WINDOW {
             let secs = dt.as_secs_f64();
             r.decode_fps = (decoded - r.decoded) as f64 / secs;
             r.ready_fps = (ready - r.ready) as f64 / secs;
-            *r = Rate { at: Instant::now(), decoded, ready, ..*r };
+            let each = |ns: u64, n: u64| if n > 0 { ns as f64 / n as f64 / 1e6 } else { 0.0 };
+            r.read_ms = each(read_ns - r.read_ns, reads - r.reads);
+            r.picture_ms = each(picture_ns - r.picture_ns, pictures - r.pictures);
+            *r = Rate { at: Instant::now(), decoded, ready, read_ns, reads, picture_ns, pictures, ..*r };
         }
         MediaStats {
             decode_fps: r.decode_fps,
@@ -269,6 +305,8 @@ impl Stats {
             gpu_decoders: self.hardware.load(Ordering::Relaxed),
             cpu_decoders: self.software.load(Ordering::Relaxed),
             last_scrub: *self.scrub.lock(),
+            read_ms: r.read_ms,
+            picture_ms: r.picture_ms,
         }
     }
 }
@@ -806,12 +844,12 @@ impl<O: Open> FileDecoder<O> {
                 }
                 Ok(None) => {}
             }
-            let sample = match dec.read() {
+            let sample = match shared.stats.read(|| dec.read()) {
                 Ok(Some(s)) => s,
                 Ok(None) => {
                     // Asked past the last picture: show the last one there is.
                     if let Some(s) = last.take() {
-                        if let Ok(f) = dec.picture(&s) {
+                        if let Ok(f) = shared.stats.picture(|| dec.picture(&s)) {
                             let d = (req.t - s.time()).max(s.duration()) + frame_len;
                             shared.cache.lock().insert(path, req.max_width, Arc::new(f), d);
                             stats.ready.fetch_add(1, Ordering::Relaxed);
@@ -841,7 +879,7 @@ impl<O: Open> FileDecoder<O> {
                 // meanwhile, so scrubbing answers at once instead of after decoding up to the asked picture.
                 let far = req.t - sample.time() > Time(frame_len.0 * STAND_IN_AFTER as i64);
                 if skipped == 1 && far && scrub {
-                    if let Ok(f) = dec.picture(&sample) {
+                    if let Ok(f) = shared.stats.picture(|| dec.picture(&sample)) {
                         shared.cache.lock().insert(path, req.max_width, Arc::new(f), sample.duration());
                         stats.ready.fetch_add(1, Ordering::Relaxed);
                         shared.tell();
@@ -858,7 +896,7 @@ impl<O: Open> FileDecoder<O> {
             }
             let have = shared.cache.lock().exact(path, sample.time(), req.max_width).is_some();
             if !have {
-                match dec.picture(&sample) {
+                match shared.stats.picture(|| dec.picture(&sample)) {
                     Ok(f) => {
                         shared.cache.lock().insert(path, req.max_width, Arc::new(f), sample.duration());
                         stats.ready.fetch_add(1, Ordering::Relaxed);
@@ -909,7 +947,7 @@ impl<O: Open> FileDecoder<O> {
                 Ok(Some(n)) if !(n.playing && n.max_width == req.max_width && n.t >= bottom && n.t <= req.t) => return Step::Newer(n),
                 _ => {}
             }
-            let sample = match dec.read() {
+            let sample = match shared.stats.read(|| dec.read()) {
                 Ok(Some(s)) => s,
                 Ok(None) => return Step::Done,
                 Err(()) => return self.lost(req),
@@ -921,7 +959,7 @@ impl<O: Open> FileDecoder<O> {
             let shown = req.t - Time(step.0 * k);
             if shown < bottom || !sample.covers(shown) || shown < sample.time() { continue; }
             if shared.cache.lock().exact(path, sample.time(), req.max_width).is_some() { continue; }
-            match dec.picture(&sample) {
+            match shared.stats.picture(|| dec.picture(&sample)) {
                 Ok(f) => {
                     shared.cache.lock().insert(path, req.max_width, Arc::new(f), sample.duration());
                     stats.ready.fetch_add(1, Ordering::Relaxed);
@@ -962,7 +1000,7 @@ impl<O: Open> FileDecoder<O> {
                     Ok(Some(n)) => return Step::Newer(n),
                     Ok(None) => {}
                 }
-                let sample = match dec.read() {
+                let sample = match shared.stats.read(|| dec.read()) {
                     Ok(Some(s)) => s,
                     Ok(None) | Err(()) => break,
                 };
@@ -970,7 +1008,7 @@ impl<O: Open> FileDecoder<O> {
                 if sample.time() > to { break; }
                 if sample.time() + sample.duration() <= from { continue; }
                 if shared.cache.lock().exact(path, sample.time(), a.max_width).is_some() { continue; }
-                let Ok(f) = dec.picture(&sample) else { break };
+                let Ok(f) = shared.stats.picture(|| dec.picture(&sample)) else { break };
                 shared.cache.lock().insert(path, a.max_width, Arc::new(f), sample.duration());
                 shared.stats.ready.fetch_add(1, Ordering::Relaxed);
             }
