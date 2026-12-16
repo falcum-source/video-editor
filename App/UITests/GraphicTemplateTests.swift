@@ -18,6 +18,14 @@ final class GraphicTemplateTests: XCTestCase {
         app.buttons["Lower third"].tap()
         let together = app.switches["Keep together as one clip"]
         XCTAssertTrue(app.buttons["Add template"].appears(within: 5))
+        let star = app.buttons["template.favorite"]
+        XCTAssertTrue(star.waitForHittable())
+        let oldLabel = star.label
+        star.tap()
+        let changed = NSPredicate(format: "label != %@", oldLabel)
+        XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: changed, object: star)], timeout: 3),
+                       .completed)
+        star.tap()
         let play = app.buttons["template.play"]
         let position = app.sliders["template.position"]
         XCTAssertTrue(play.waitForHittable())
@@ -31,6 +39,9 @@ final class GraphicTemplateTests: XCTestCase {
         position.adjust(toNormalizedSliderPosition: 0.72)
         XCTAssertEqual(play.label, "Play template preview")
         XCTAssertNotEqual(position.value as? String, posterTime)
+        let previewOptions = app.buttons["template.previewOptions"]
+        XCTAssertTrue(previewOptions.isHittable)
+        assertMinimumTouchTarget(previewOptions)
         capture(app, "Scrub the selected template before adding")
         if !together.isHittable { app.swipeUp() }
         XCTAssertTrue(together.appears(within: 5))

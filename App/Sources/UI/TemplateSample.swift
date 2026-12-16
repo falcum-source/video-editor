@@ -9,6 +9,7 @@ struct TemplateSample: View {
     var duration: EditorCore.Time?
     var cropped = true
     var progress: Double = 0.5
+    var backdrop: TemplateBackdrop = .dusk
 
     @Environment(\.scenePhase) private var phase
     @State private var image: CGImage?
@@ -17,8 +18,15 @@ struct TemplateSample: View {
     var body: some View {
         let request = TemplatePreviewRequest(template: template, options: options, settings: model.project.settings,
                                              duration: duration, cropped: cropped, progress: progress)
-        LinearGradient(colors: [.indigo.opacity(0.55), .black, .teal.opacity(0.32)],
-                       startPoint: .topLeading, endPoint: .bottomTrailing)
+        Group {
+            if cropped {
+                LinearGradient(colors: [Color(red: 0.17, green: 0.25, blue: 0.36),
+                                        Color(red: 0.10, green: 0.13, blue: 0.22)],
+                               startPoint: .topLeading, endPoint: .bottomTrailing)
+            } else {
+                TemplateBackdropView(backdrop: backdrop).equatable()
+            }
+        }
             .overlay {
                 if let image {
                     Image(decorative: image, scale: 1)

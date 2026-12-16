@@ -32,6 +32,12 @@ extension AppSession {
     @MainActor
     @discardableResult
     func importArchive(url: URL, progress: @escaping @MainActor (Double) -> Void = { _ in }) async throws -> ArchiveImport {
+        try await importArchive(url: url, requireCloud: false, progress: progress)
+    }
+
+    @MainActor
+    private func importArchive(url: URL, requireCloud: Bool,
+                               progress: @escaping @MainActor (Double) -> Void) async throws -> ArchiveImport {
         let root = store.root
         try Task.checkCancellation()
         let worker = Task.detached(priority: .userInitiated) { () throws -> ArchiveImport in
@@ -43,7 +49,9 @@ extension AppSession {
             // Coordinated, so a file in iCloud Drive or another app's folder is whole while it is read.
             NSFileCoordinator().coordinate(readingItemAt: url, options: .withoutChanges, error: &coordinationError) { readable in
                 outcome = Result {
-                    try ProjectArchiver.unpack(readable, intoProjectsFolder: root) { value in
+                    try Task.checkCancellation()
+                    try CloudArchives.checkForImport(CloudArchives.state(of: readable, requireCloud: requireCloud))
+                    return try ProjectArchiver.unpack(readable, intoProjectsFolder: root) { value in
                         Task { @MainActor in progress(value) }
                     }
                 }
@@ -99,7 +107,7 @@ extension AppSession {
     func importCloudArchive(_ item: CloudArchives.Item,
                             progress: @escaping @MainActor (Double) -> Void = { _ in }) async throws -> ArchiveImport {
         let url = try await CloudArchives.download(item)
-        return try await importArchive(url: url, progress: progress)
+        return try await importArchive(url: url, requireCloud: true, progress: progress)
     }
 
     // MARK: Crash recovery

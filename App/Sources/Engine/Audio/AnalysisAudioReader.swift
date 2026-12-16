@@ -68,11 +68,28 @@ enum AnalysisAudioReader {
             }
             guard status == kCMBlockBufferNoErr else { continue }
             let frames = count / channels
+            // Remix and sync use media time. A secondary track can start
+            // late or have gaps. Never collapse those holes or count codec
+            // preroll as song time. Range reads have their own local clock.
+            var skip = 0
+            if range == nil {
+                let pts = CMSampleBufferGetPresentationTimeStamp(buffer).seconds
+                guard let alignment = AnalysisSampleAlignment(pts: pts, rate: outRate, length: total,
+                                                              written: mono.count, frames: frames) else { return nil }
+                var gap = alignment.gap
+                while gap > 0 {
+                    guard !cancel.isCancelled else { reader.cancelReading(); return nil }
+                    let batch = min(gap, 4096)
+                    mono.append(contentsOf: repeatElement(0, count: batch))
+                    gap -= batch
+                }
+                skip = alignment.skip
+            }
             if channels == 1 {
-                mono.append(contentsOf: scratch[0..<frames])
+                mono.append(contentsOf: scratch[skip..<frames])
             } else {
                 let scale = 1 / Float(channels)
-                for f in 0..<frames {
+                for f in skip..<frames {
                     var sum: Float = 0
                     for c in 0..<channels { sum += scratch[f * channels + c] }
                     mono.append(sum * scale)
@@ -151,4 +168,18 @@ final class AnalysisAudioCache {
     }
 
     private static func key(_ id: UUID, stream: Int) -> NSString { "\(id.uuidString)/\(max(0, stream))" as NSString }
+}
+
+struct AnalysisSampleAlignment {
+    let gap, skip: Int
+
+    init?(pts: Double, rate: Double, length: Double, written: Int, frames: Int) {
+        guard pts.isFinite, abs(pts) <= length + 1, rate.isFinite, rate > 0,
+              let start = Int(exactly: (pts * rate).rounded()) else { return nil }
+        // Resampling may put consecutive timestamps a sample apart.
+        let (offset, overflow) = start.subtractingReportingOverflow(written)
+        guard !overflow, offset > Int.min else { return nil }
+        gap = offset > 1 ? offset : 0
+        skip = offset < -1 ? min(frames, -offset) : 0
+    }
 }

@@ -603,6 +603,44 @@ final class AudioStreamEngineTests: XCTestCase {
 }
 
 extension AudioStreamEngineTests {
+    @MainActor
+    func testRemixUsesTheSongOnTrackTwoAndUndoKeepsTheGameGrid() async throws {
+        let url = root.appendingPathComponent("song.m4a")
+        try autoreleasepool {
+            let song = RemixRequestTests.song()
+            let file = try AVAudioFile(forWriting: url, settings: [
+                AVFormatIDKey: kAudioFormatMPEG4AAC, AVSampleRateKey: 44_100, AVNumberOfChannelsKey: 1
+            ], commonFormat: .pcmFormatFloat32, interleaved: false)
+            let count = AVAudioFrameCount(song.samples.count * 4)
+            let buffer = try XCTUnwrap(AVAudioPCMBuffer(pcmFormat: file.processingFormat, frameCapacity: count))
+            buffer.frameLength = count
+            let samples = try XCTUnwrap(buffer.floatChannelData)[0]
+            for i in 0..<Int(count) { samples[i] = song.samples[i / 4] }
+            try file.write(from: buffer)
+        }
+        let recording = try await gameRecording(micSource: url)
+        let store = ProjectStore(root: root.appendingPathComponent("Projects"))
+        var p = try store.create(name: "Session")
+        let library = MediaLibrary(folder: store.mediaFolder(p.id))
+        var item = try await library.importFile(at: recording)
+        item.beats = BeatGrid(bpm: 80, beats: (0..<32).map { Time(seconds: Double($0) * 0.75) })
+        p.media.append(item)
+        let clip = try p.insert(media: item.id, inTrack: p.audioTracks[0].id, at: .zero, streams: .merged)
+        try p.setAudioStream(clip.id, to: 1)
+        try store.save(p)
+        let model = EditorModel(project: p, store: store)
+        defer { model.close() }
+        await model.open()
+        model.selection = clip.id
+        let plan = await model.remixMusic(clipID: clip.id, to: .duration(Time(seconds: 12)))
+        XCTAssertEqual(try XCTUnwrap(plan).beat.seconds, 0.5, accuracy: 0.03)
+        XCTAssertGreaterThan(model.project.audioTracks[0].clips.count, 1)
+        XCTAssertTrue(model.project.audioTracks[0].clips.allSatisfy { $0.audioStreamIndex == 1 })
+        XCTAssertEqual(model.project.mediaItem(item.id)?.beats, item.beats)
+        model.undo()
+        XCTAssertEqual(model.project.audioTracks, p.audioTracks)
+    }
+
     /// A step from 1 kHz to 1.4 kHz halfway through the third word makes
     /// reversal distinguishable from replaying the original or muting it.
     private func steppedMic(at url: URL) throws {

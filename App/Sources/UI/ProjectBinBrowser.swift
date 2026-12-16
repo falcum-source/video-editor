@@ -4,6 +4,7 @@ import SwiftUI
 struct ProjectBinBrowser<Grid: View>: View {
     @ObservedObject var model: EditorModel
     @ViewBuilder let grid: () -> Grid
+    @SceneStorage("project.media.list") private var listMode = false
     @State private var multicam = false
     @State private var search = false
     @State private var newBin = false
@@ -44,70 +45,111 @@ struct ProjectBinBrowser<Grid: View>: View {
                 BinList(model: model, folder: current) { folder = $0 }
                     .id(current)
             } else {
-                let shots = model.panel.subclips.count
-                let summary = shots == 1 ? "1 subclip" : "\(shots) subclips"
-                HStack(spacing: 0) {
-                    Button { browsing = true } label: {
-                        HStack(spacing: 6) {
-                            Label("Bins", systemImage: "folder")
-                            Spacer(minLength: 0)
-                            if shots > 0 {
-                                ViewThatFits(in: .horizontal) {
-                                    Text(summary).fixedSize()
-                                    Text("\(shots)")
-                                }
-                                .foregroundStyle(.secondary)
-                            }
-                            Image(systemName: "chevron.right").font(.caption2.bold())
-                        }
-                        .font(.caption.weight(.medium))
-                        .padding(.horizontal, 10)
-                        .frame(maxWidth: .infinity, minHeight: 44)
-                        .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .foregroundStyle(sky)
-                    .accessibilityLabel("Bins")
-                    .accessibilityValue(summary)
-                    Button {
-                        model.player.pause()
-                        multicam = true
-                    } label: {
-                        Image(systemName: "rectangle.split.2x2").frame(width: 44, height: 44)
-                    }
-                    .accessibilityLabel("Create multicam")
-                    .disabled(!model.isOpen || model.isDragging)
-                    .sheet(isPresented: $multicam) {
-                        MulticamSetup(model: model, progress: model.audioAnalysis)
-                            .presentationDetents([.height(430), .large])
-                    }
+                projectTools
+                Divider()
+                if listMode {
+                    BinList(model: model, folder: nil, allMedia: true) { _ in }
+                } else {
+                    grid()
                 }
-                grid()
             }
         }
         .tint(sky)
+        .sheet(isPresented: $multicam) {
+            MulticamSetup(model: model, progress: model.audioAnalysis)
+                .presentationDetents([.height(430), .large])
+        }
         .alert("New bin", isPresented: $newBin) {
             TextField("Bin name", text: $name)
             Button("Create") { if let id = model.addBin(name: name, in: folder) { folder = id } }
             Button("Cancel", role: .cancel) {}
         }
         .sheet(isPresented: $search) {
-            MediaSearch(model: model, folder: folder) { id in folder = id }
-                .presentationDetents([.medium, .large])
+            MediaSearch(model: model, folder: browsing ? folder : nil) { id in
+                folder = id
+                browsing = true
+            }
+            .presentationDetents([.medium, .large])
         }
+    }
+
+    private var projectTools: some View {
+        let shots = model.panel.subclips.count
+        let summary = shots == 1 ? "1 subclip" : "\(shots) subclips"
+        let viewTitle = listMode ? "Show media grid" : "Show media list"
+        let symbol = listMode ? "square.grid.2x2" : "list.bullet"
+        return GeometryReader { area in
+            HStack(spacing: 0) {
+                Button { browsing = true } label: {
+                    ViewThatFits {
+                        if shots > 0 {
+                            Label("Bins · " + summary, systemImage: "folder").fixedSize()
+                        }
+                        Label("Bins", systemImage: "folder").fixedSize()
+                        Image(systemName: "folder").font(.system(size: 16))
+                    }
+                    .font(.caption.weight(.medium))
+                    .padding(.horizontal, 8)
+                    .frame(minWidth: 44, maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                    .contentShape(Rectangle())
+                }
+                .accessibilityLabel("Bins")
+                .accessibilityValue(summary)
+                Button { search = true } label: {
+                    Image(systemName: "magnifyingglass").frame(width: 44, height: 44)
+                }
+                .accessibilityLabel("Find project media")
+                if area.size.width >= 176 {
+                    Button { listMode.toggle() } label: {
+                        Image(systemName: symbol).frame(width: 44, height: 44)
+                    }
+                    .accessibilityLabel(viewTitle)
+                    .help(viewTitle)
+                    Button(action: openMulticam) {
+                        Image(systemName: "rectangle.split.2x2").frame(width: 44, height: 44)
+                    }
+                    .accessibilityLabel("Create multicam")
+                    .disabled(!model.isOpen || model.isDragging)
+                } else {
+                    Menu {
+                        Button(viewTitle, systemImage: symbol) { listMode.toggle() }
+                        Button("Create multicam", systemImage: "rectangle.split.2x2", action: openMulticam)
+                            .disabled(!model.isOpen || model.isDragging)
+                    } label: {
+                        Image(systemName: "ellipsis").frame(width: 44, height: 44)
+                    }
+                    .accessibilityLabel("Project media options")
+                }
+            }
+            .font(.system(size: 16))
+            .foregroundStyle(sky)
+        }
+        .frame(height: 44)
+    }
+
+    private func openMulticam() {
+        model.player.pause()
+        multicam = true
     }
 }
 
 // One listing per folder, including saved searches. Usage counts can span all timelines,
 // so build the list from an immutable snapshot away from the editor's main thread.
 private struct BinPage: Sendable {
+    let project: Project
     let bins: [Bin]
     let smart: [SmartBin]
     let items: [PanelItem]
     let media: [UUID: MediaItem]
 
-    init(project: Project, folder: UUID?) {
-        if let folder, project.panel.smartBin(folder) != nil {
+    init(project: Project, folder: UUID?, allMedia: Bool) {
+        self.project = project
+        if allMedia {
+            // Same sources and import order as the grid, including filed media.
+            bins = []
+            smart = []
+            items = project.panelItems().filter { !$0.isSubclip }
+        } else if let folder, project.panel.smartBin(folder) != nil {
             bins = []
             smart = []
             items = project.smartBinItems(folder)
@@ -124,6 +166,7 @@ private struct BinPage: Sendable {
 private struct BinList: View {
     @ObservedObject var model: EditorModel
     let folder: UUID?
+    var allMedia = false
     let open: (UUID) -> Void
     @State private var page: BinPage?
     @State private var editing: PanelItem?
@@ -132,8 +175,14 @@ private struct BinList: View {
     @State private var removing: UUID?
 
     var body: some View {
+        GeometryReader { area in
+            listing(showThumbnail: area.size.width >= 240)
+        }
+    }
+
+    private func listing(showThumbnail: Bool) -> some View {
         ScrollView {
-            LazyVStack(spacing: 4) {
+            LazyVStack(spacing: 0) {
                 if let page {
                     ForEach(page.bins) { bin in
                         folderButton(bin.name, id: bin.id, symbol: "folder.fill")
@@ -144,15 +193,16 @@ private struct BinList: View {
                     ForEach(page.items) { item in
                         if let source = page.media[item.mediaID] {
                             HStack(spacing: 0) {
-                                row(item, source: source)
+                                row(item, source: source, showThumbnail: showThumbnail)
                                 Button { editing = item } label: {
                                     Image(systemName: "ellipsis").frame(width: 44, height: 44)
                                 }.accessibilityLabel("Manage " + item.name)
                             }
+                            .overlay(alignment: .bottom) { Divider() }
                         }
                     }
                     if page.bins.isEmpty && page.smart.isEmpty && page.items.isEmpty {
-                        Text("No items in this bin").font(.footnote).foregroundStyle(.secondary).padding(.vertical)
+                        Text(allMedia ? "No project media" : "No items in this bin").font(.footnote).foregroundStyle(.secondary).padding(.vertical)
                     }
                 } else {
                     ProgressView("Opening bin…").font(.footnote)
@@ -160,7 +210,7 @@ private struct BinList: View {
             }
             .padding(.horizontal, 6)
         }
-        .disabled(!model.isOpen || model.isDragging)
+        .disabled(!model.isOpen || model.isDragging || page?.project != model.rootProject)
         .sheet(item: $editing) { item in
             MediaInspector(model: model, item: item).presentationDetents([.medium, .large])
         }
@@ -178,8 +228,8 @@ private struct BinList: View {
         .task(id: model.isDragging ? nil : model.rootProject) {
             guard !model.isDragging else { return }
             let project = model.rootProject
-            let result = await Task.detached(priority: .userInitiated) { [folder] in
-                BinPage(project: project, folder: folder)
+            let result = await Task.detached(priority: .userInitiated) { [folder, allMedia] in
+                BinPage(project: project, folder: folder, allMedia: allMedia)
             }.value
             guard !Task.isCancelled else { return }
             page = result
@@ -197,7 +247,7 @@ private struct BinList: View {
             .font(.caption.weight(.semibold))
             .padding(.horizontal, 8)
             .frame(maxWidth: .infinity, minHeight: 44)
-            .background(Color.white.opacity(0.06), in: .rect(cornerRadius: 5))
+            .background(Color.white.opacity(0.045))
         }
         .buttonStyle(.plain)
         .accessibilityLabel("Open bin \(name)")
@@ -208,21 +258,28 @@ private struct BinList: View {
         }
     }
 
-    private func row(_ item: PanelItem, source: MediaItem) -> some View {
+    private func row(_ item: PanelItem, source: MediaItem, showThumbnail: Bool) -> some View {
         let kind = item.isSubclip ? "Subclip" : item.category.title
         let duration = model.rootProject.settings.frameRate.timecode(item.duration)
+        let usage = item.usageCount == 0 ? "Unused" : item.usageCount == 1 ? "1 use" : "\(item.usageCount) uses"
+        let details = [item.duration > .zero ? "\(kind), \(duration)" : kind, usage, item.label?.title,
+                       item.flag == .none ? nil : item.flag.title].compactMap { $0 }.joined(separator: ", ")
         return Button {
             guard !model.isDragging else { return }
             if source.isEmptySequence {
                 model.player.pause()
                 model.openSequence(source.id)
+            } else if allMedia {
+                model.place(item.id)
             } else {
                 model.placeItem(item.id)
             }
         } label: {
             HStack(spacing: 6) {
-                BinThumbnail(model: model, source: source, range: item.sourceRange)
-                    .id(item.sourceRange)
+                if showThumbnail {
+                    BinThumbnail(model: model, source: source, range: item.sourceRange)
+                        .id(item.sourceRange)
+                }
                 VStack(alignment: .leading, spacing: 2) {
                     HStack(spacing: 3) {
                         if let label = item.label {
@@ -235,10 +292,11 @@ private struct BinList: View {
                     }
                     ViewThatFits(in: .horizontal) {
                         if item.duration > .zero {
-                            Text("\(kind) · \(duration)").fixedSize()
-                            Text(duration).fixedSize()
+                            Text("\(kind) · \(duration) · \(usage)").fixedSize()
+                            Text("\(duration) · \(usage)").fixedSize()
                         }
-                        Text(kind)
+                        Text("\(kind) · \(usage)").fixedSize()
+                        Text(usage)
                     }
                     .font(.caption2.monospacedDigit())
                     .foregroundStyle(item.isSubclip ? Color.mint : Color.secondary)
@@ -246,16 +304,19 @@ private struct BinList: View {
                 .lineLimit(1)
                 .minimumScaleFactor(0.8)
                 Spacer(minLength: 0)
-                Image(systemName: source.isEmptySequence ? "arrow.up.right.square" : "plus").foregroundStyle(.tint).font(.caption)
+                if showThumbnail {
+                    Image(systemName: source.isEmptySequence ? "arrow.up.right.square" : "plus")
+                        .foregroundStyle(.tint).font(.caption)
+                }
             }
             .padding(.horizontal, 6)
             .frame(maxWidth: .infinity, minHeight: 46)
-            .background(Color(red: 0.137, green: 0.153, blue: 0.196), in: .rect(cornerRadius: 5))
+            .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .accessibilityLabel(source.isEmptySequence ? "Open \(item.name)" : "Add \(item.name) at playhead")
         .disabled(source.isEmptySequence && !model.canManageSequences)
-        .accessibilityValue(item.duration > .zero ? "\(kind), \(duration)" : kind)
+        .accessibilityValue(details)
         .disabled(item.isSubclip && item.sourceRange == nil)
     }
 }
@@ -277,7 +338,6 @@ struct BinThumbnail: View {
                         .foregroundStyle(.tint)
                 }
             }
-            .clipShape(.rect(cornerRadius: 3))
             .task(id: model.isOpen) {
                 guard model.isOpen, thumbnail == nil, source.kind == .video || source.kind == .image else { return }
                 let middle = range.map { $0.start + $0.duration.scaled(by: 0.5) } ?? .zero

@@ -226,9 +226,15 @@ private struct ArchivePicker: View {
         guard !loading, !ProcessInfo.processInfo.arguments.contains("-demo") else { return }
         loading = true
         defer { loading = false }
-        let available = await session.cloudArchivesAvailable()
-        guard !Task.isCancelled, available else { cloud = nil; return }
-        let items = await session.cloudArchives()
-        if !Task.isCancelled { cloud = items }
+        do {
+            let items = try await session.availableCloudArchives()
+            guard !Task.isCancelled else { return }
+            cloud = items
+            error = nil
+        } catch {
+            guard !Task.isCancelled else { return }
+            cloud = nil
+            self.error = "Couldn’t read iCloud Drive. Pull down to retry or choose an archive in Files."
+        }
     }
 }

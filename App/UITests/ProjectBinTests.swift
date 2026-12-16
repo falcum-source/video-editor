@@ -20,6 +20,28 @@ final class ProjectBinTests: XCTestCase {
         app.buttons["Project media"].tap()
         let bins = app.buttons["Bins"]
         XCTAssertTrue(bins.appears(within: 4))
+        let search = app.buttons["Find project media"]
+        let list = app.buttons["Show media list"]
+        let grid = app.buttons["Show media grid"]
+        XCTAssertTrue(search.waitForHittable())
+        let bar = search.frame
+        if grid.exists { grid.tap() }
+        XCTAssertTrue(list.waitForHittable())
+        list.tap()
+        let manage = app.buttons["Manage Red"]
+        XCTAssertTrue(manage.waitForHittable())
+        let red = app.buttons["Add Red at playhead"]
+        XCTAssertTrue((red.value as? String)?.contains("1 use") == true)
+        XCTAssertEqual(search.frame, bar)
+        XCTAssertTrue(grid.waitForHittable())
+        let media = XCTAttachment(screenshot: app.screenshot())
+        media.name = "Project media list and timeline usage"
+        media.lifetime = .keepAlways
+        add(media)
+        grid.tap()
+        XCTAssertTrue(list.waitForHittable())
+        XCTAssertEqual(search.frame, bar)
+        XCTAssertFalse(manage.exists)
         bins.tap()
         let blue = app.buttons["Add Blue at playhead"]
         XCTAssertTrue(blue.appears(within: 4))

@@ -9,6 +9,7 @@ struct ProjectImportRequest: Identifiable {
 
 struct ProjectImportView: View {
     let model: EditorModel
+    let resuming: Project?
     let open: (Project) -> Void
     @Environment(\.dismiss) private var dismiss
     @State private var choosing = false
@@ -22,16 +23,20 @@ struct ProjectImportView: View {
         ImportFormat.fileExtensions.compactMap { UTType(filenameExtension: $0) }
     private static let rates: [FrameRate] = [.ntsc24, .fps24, .fps25, .ntsc30, .fps30, .fps50, .ntsc60, .fps60]
 
-    init(model: EditorModel, resuming: Project?, open: @escaping (Project) -> Void) {
-        self.model = model
-        self.open = open
-        _destination = State(initialValue: resuming.map { EditorModel(project: $0, store: model.store) })
-    }
-
     var body: some View {
         NavigationStack {
             if let destination {
                 RelinkMediaView(model: destination, originals: preview?.media ?? [], open: open)
+            } else if let resuming {
+                // Avoid recreating the editor on every SwiftUI view update.
+                ProgressView("Opening project…")
+                    .onAppear {
+                        do { destination = try EditorModel(opening: resuming, store: model.store) }
+                        catch { problem = error.localizedDescription }
+                    }
+                    .alert("Relink media", isPresented: Binding(get: { problem != nil }, set: { if !$0 { problem = nil } })) {
+                        Button("OK") { dismiss() }
+                    } message: { Text(problem ?? "") }
             } else {
                 Form {
                     if reading {
@@ -120,7 +125,7 @@ struct ProjectImportView: View {
                 if project.unlinkedMedia.isEmpty {
                     open(project)
                 } else {
-                    destination = EditorModel(project: project, store: model.store)
+                    destination = try EditorModel(opening: project, store: model.store)
                 }
             } catch { problem = error.localizedDescription }
         } label: {
