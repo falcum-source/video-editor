@@ -28,6 +28,8 @@ pub struct Prompt {
     pub exclude: Vec<(f32, f32)>,
     /// A hand-corrected matte for this frame, when there is one: the backend should keep to it.
     pub corrected: Option<Matte>,
+    /// A box around the subject (x0, y0, x1, y1), from a box or a lasso drawn round it.
+    pub bbox: Option<[f32; 4]>,
 }
 
 /// One frame's result.

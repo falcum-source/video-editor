@@ -1,5 +1,6 @@
 import AVFoundation
 import EditorCore
+import ImageIO
 
 /// The timeline as AVFoundation plays and exports it.
 struct BuiltTimeline {
@@ -9,6 +10,9 @@ struct BuiltTimeline {
     let duration: Time
     /// How its compositor draws (HDR.swift): SDR, SDR with the engine's tone mapping, or HDR.
     var color: ColorPipeline = .sdr
+    /// Ordered opened sources. Snapshot copies keep their identity even
+    /// without file metadata. A new probe at the same URL must reopen.
+    var sourceLoads: [UUID] = []
 }
 
 enum CompositionBuilder {
@@ -19,7 +23,7 @@ enum CompositionBuilder {
     /// `color`: how to draw (an export's dynamic range, `ResolvedExport.colorPipeline`); nil, as the project is.
     static func build(_ project: Project, library: MediaLibrary, filler: MediaLibrary.Loaded?,
                       media resolver: MediaResolver? = nil, meters: AudioMeterBus? = nil,
-                      color: ColorPipeline? = nil) -> BuiltTimeline? {
+                      color: ColorPipeline? = nil, measuredSources: AudioScanSources? = nil) -> BuiltTimeline? {
         // No resolver: export (and thumbnails), which read the originals and want the best picture.
         let finalQuality = resolver == nil
         let resolver = resolver ?? .originals(library)
@@ -27,9 +31,11 @@ enum CompositionBuilder {
         guard duration > .zero else { return nil }
         let composition = AVMutableComposition()
         var mixes: [AVMutableAudioMixInputParameters] = []
-        /// The composition track each video clip was put on.
-        var laneOf: [UUID: CMPersistentTrackID] = [:]
+        /// Track and orientation from the same snapshot. Don't resolve the
+        /// file again per render segment if a relink races this build.
+        var laneOf: [UUID: (CMPersistentTrackID, CGImagePropertyOrientation)] = [:]
         var maskSources: [UUID: Int] = [:]
+        var sourceLoads: [UUID] = []
         let pipeline = color ?? project.colorPipeline()
         /// Slowed clips mixed with their next frame: the track that plays it a frame ahead (TimeRemapRenderer.swift).
         var blendOf: [UUID: SlowMotionBlend] = [:]
@@ -38,6 +44,7 @@ enum CompositionBuilder {
         let frame = project.settings.frameRate.frame
         // Compound clips' content as tracks of their own (Nesting.swift): their media goes on lanes like any.
         let flat = project.flattenedForPlayback()
+        let sound = ClipSoundIndex(flat.tracks)
         let protectedAudio = project.censoredMediaIDs
         // Every caption gets a media entry. Look up its index once instead
         // of scanning the whole bin per clip and again per render segment.
@@ -80,6 +87,8 @@ enum CompositionBuilder {
                 let before = into.map { clip.start - $0.window.start } ?? .zero
                 let after = outOf.map { $0.window.end - clip.end } ?? .zero
                 let reversedCopy = clip.reversed ? library.reversed.entry(item.id) : nil
+                sourceLoads.append(media.loadID)
+                if let reversedCopy { sourceLoads.append(reversedCopy.loadID) }
                 var hold = reversedCopy?.video == nil ? media.hold : (reversedCopy?.hold ?? media.hold)
                 if hold.nominal == nil { hold.nominal = item.frameRate?.frame }
                 let piece = Handles(clip: clip, before: before, after: after, mediaLength: media.length, frame: frame,
@@ -90,7 +99,10 @@ enum CompositionBuilder {
                         videoLanes[lane] = composition.addMutableTrack(withMediaType: .video, preferredTrackID: kCMPersistentTrackID_Invalid)
                     }
                     if let to = videoLanes[lane], piece.insert(from, reversed: reversedCopy?.video, into: to, freezeEdges: true) {
-                        laneOf[clip.id] = to.trackID
+                        laneOf[clip.id] = (to.trackID, Compositor.orientation(media.preferredTransform))
+                        let pictureID: UUID
+                        if let reversedCopy, reversedCopy.video != nil { pictureID = reversedCopy.loadID }
+                        else { pictureID = media.loadID }
                         // Use the same asset as the inserted track, even if a relink races this build.
                         if let revision = media.fileIdentity,
                            clip.effects.contains(where: { $0.enabled && $0.kind == .removeBackground }) {
@@ -99,10 +111,10 @@ enum CompositionBuilder {
                                                                          pipeline: pipeline)
                         }
                         blendOf[clip.id] = TimeRemapRenderer.blendTrack(
-                            for: clip, item: item, before: before, after: after, mediaLength: media.length, from: from,
+                            for: clip, item: item, loadID: pictureID, before: before, after: after, mediaLength: media.length, from: from,
                             reversedFrom: reversedCopy?.video, lane: &blendLanes[lane], composition: composition, frame: frame, hold: hold)
                         previousOf[clip.id] = TimeRemapRenderer.previousFrameTrack(
-                            for: clip, item: item, before: before, after: after, mediaLength: media.length, from: from,
+                            for: clip, item: item, loadID: pictureID, before: before, after: after, mediaLength: media.length, from: from,
                             reversedFrom: reversedCopy?.video, lane: &previousLanes[lane], composition: composition, frame: frame, hold: hold)
                     } else if clip.freeze || before > .zero || after > .zero {
                         // Never export an empty gap in place of a held picture.
@@ -113,7 +125,8 @@ enum CompositionBuilder {
                 // a linked clip on an audio track is left out too: that clip plays the sound (`playsOwnSound`).
                 // The file's sound track(s) the clip plays (`Clip.audioStream`; the first for older projects).
                 if !paths.isEmpty, !clip.muted, clip.volume > 0 || clip.keyframes.volume.contains(where: { $0.value > 0 }),
-                   flat.playsOwnSound(clip), !protectedAudio.contains(item.id) || media.matchesCensorTracks(of: item) {
+                   sound.playsOwnSound(clip, on: track.kind, item: item),
+                   !protectedAudio.contains(item.id) || media.matchesCensorTracks(of: item) {
                     for k in paths.indices {
                         for (n, source) in media.audio(for: clip).enumerated() {
                             let l = lane + 2 * n
@@ -128,6 +141,8 @@ enum CompositionBuilder {
                             let reversedFrom = reversedCopy?.audio(stream: source.stream)
                             if let to = audioLanes[k][l], piece.insert(source.track, reversed: reversedFrom, into: to, freezeEdges: false),
                                let mix = mixes2[k][l] {
+                                measuredSources?.include(item, source: media,
+                                                         reverse: reversedFrom == nil ? nil : reversedCopy?.loadID)
                                 let boost = Volume.shape(mix, clip: clip, in: into?.window, out: outOf?.window, gain: paths[k].rampGain)
                                 programs[k][l]?.add(clip, boost: boost, stream: source.stream, into: into, outOf: outOf)
                             }
@@ -184,7 +199,10 @@ enum CompositionBuilder {
                 }
                 at += piece
             }
-            if covered { fillerID = track.trackID } else { composition.removeTrack(track) }
+            if covered {
+                fillerID = track.trackID
+                sourceLoads.append(filler.loadID)
+            } else { composition.removeTrack(track) }
         }
 
         var stillTickets: [UUID: StillTicket] = [:]
@@ -209,8 +227,8 @@ enum CompositionBuilder {
                 guard let title = clip.title else { return nil }
                 source = clip.graphic.map { FrameLayer.Source.graphic($0, title) } ?? .title(title)
             case .video:
-                guard let id = laneOf[clip.id], let media = resolver.entry(item.id) else { return nil }
-                source = .track(id, orientation: Compositor.orientation(media.preferredTransform))
+                guard let (id, orientation) = laneOf[clip.id] else { return nil }
+                source = .track(id, orientation: orientation)
             case .audio: return nil
             case .adjustment: source = .adjustment
             case .sequence: source = .nested((layer.nested ?? []).compactMap(frameLayer))
@@ -251,7 +269,7 @@ enum CompositionBuilder {
         let audioMix = AVMutableAudioMix()
         audioMix.inputParameters = mixes
         return BuiltTimeline(composition: composition, videoComposition: videoComposition, audioMix: audioMix, duration: duration,
-                             color: pipeline)
+                             color: pipeline, sourceLoads: sourceLoads)
     }
 }
 

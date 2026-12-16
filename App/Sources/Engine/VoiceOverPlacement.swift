@@ -59,13 +59,40 @@ struct VoiceOverPlacement {
         let range = TimeRange(start: max(.zero, rate.snap(start)), duration: max(rate.frame, rate.floor(item.duration)))
         let available = project.audioTracks.first { track in
             !track.locked && !track.muted && !track.clips.contains { $0.range.overlaps(range) }
-                && !project.mixPaths(for: track).isEmpty
+                && heard(track, in: project, during: range)
         }
         let trackID = available?.id ?? project.addTrack(.audio)
         project.media.append(item)
         _ = try project.insert(media: item.id, inTrack: trackID, at: range.start, mode: .nearestFree)
-        guard let track = project.track(trackID), !project.mixPaths(for: track).isEmpty else { return .silentMix }
+        guard let track = project.track(trackID), heard(track, in: project, during: range) else { return .silentMix }
         return .placed
+    }
+
+    // mixPaths excludes static mutes, but an automated fader can open only
+    // outside this take. At least one path must pass the recording through
+    // all its faders together, including any pre-fader sends.
+    private func heard(_ track: Track, in project: Project, during range: TimeRange) -> Bool {
+        project.mixPaths(for: track).contains { path in
+            let curves = path.stages.compactMap { stage in
+                stage.gainKeyframes.isEmpty ? nil : Animatable(value: stage.gain, keyframes: stage.gainKeyframes)
+            }
+            func open(_ time: Time) -> Bool { curves.allSatisfy { $0.value(at: time) > 0 } }
+            if open(range.start) { return true }
+
+            // Recorded faders are linear between keys. Two opposite fades
+            // can both be open in the middle even if closed at the endpoints.
+            var edges = [range.start, range.end]
+            for curve in curves {
+                for key in curve.keyframes where key.time > range.start && key.time < range.end {
+                    edges.append(key.time)
+                }
+            }
+            edges.sort()
+            for (a, b) in zip(edges, edges.dropFirst()) where b > a {
+                if open(a + Time(flicks: (b - a).flicks / 2)) { return true }
+            }
+            return false
+        }
     }
 
     static func nextName(in project: Project) -> String {

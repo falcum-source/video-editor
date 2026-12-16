@@ -5,8 +5,9 @@ import UIKit
 
 /// Runs the export queue (EditorCore's ExportQueue): one export at a time, each from the snapshot of its project
 /// taken when it was queued, into the Exports folder (Documents/Exports, which the Files app shows). The queue is
-/// saved after every change and read back at the next launch, where an export the app was ended in the middle of
-/// starts again from the beginning. Keeps going in the background as long as iOS allows (ExportBackgroundTime.swift)
+/// saved after every change and read back at the next launch. Interrupted renders restart from the beginning.
+/// A completed render that may already be in Files is checked first to avoid a duplicate.
+/// Keeps going in the background as long as iOS allows (ExportBackgroundTime.swift)
 /// and says when an export is done with a notification when the app isn't in front.
 /// Docs: docs/effects-and-keyframes.md, "Export".
 @MainActor
@@ -96,8 +97,18 @@ final class ExportQueueRunner: ObservableObject {
             bindings = archive.files
             // Older versions could persist the previous successful filename while retrying. Never
             // remove a published file on recovery. Only our private, ID-based work files are disposable.
-            if isDirectory(renderingFolder) {
-                for item in saved.items { try? FileManager.default.removeItem(at: stagingURL(for: item)) }
+            let hasStaging = isDirectory(renderingFolder)
+            for item in saved.items {
+                let stage = stagingURL(for: item)
+                let privateFile = hasStaging ? MediaFileIdentity.readOnWorker(stage) : nil
+                if let intent = bindings[item.id]?.publishing {
+                    bindings[item.id]?.publishing = nil
+                    if item.status == .running {
+                        recoverPublication(intent, for: item.id, staged: privateFile, in: &saved)
+                    }
+                    if privateFile?.renderToken != intent.token { continue }
+                }
+                if privateFile != nil { try? FileManager.default.removeItem(at: stage) }
             }
             saved.recoverAfterLaunch()
             // Upgrade older pending snapshots now, even when paused. They have
@@ -117,6 +128,24 @@ final class ExportQueueRunner: ObservableObject {
         } catch {
             unreadableQueue = true
             persistenceWarning = "Couldn’t open the saved queue. It has been preserved. Reopen Studio to try again."
+        }
+    }
+
+    /// A crash or failed queue write can follow a successful move into Files.
+    /// A rename can change ctime. Never relax identity checks to guess ownership.
+    private func recoverPublication(_ intent: ExportQueueFiles.Publication, for id: UUID,
+                                    staged: MediaFileIdentity?, in saved: inout ExportQueue) {
+        if staged?.renderToken == intent.token { return } // not moved, normal restart
+        let name = intent.name
+        let safe = Self.validOutputName(name)
+        if safe, isDirectory(outputFolder),
+           MediaFileIdentity.readOnWorker(outputFolder.appendingPathComponent(name, isDirectory: false))?.renderToken == intent.token {
+            bindings[id]?.published = intent.token
+            saved.setOutputName(id, name)
+            saved.finish(id, fileName: name)
+        } else {
+            let target = safe ? " for “\(name)”" : ""
+            saved.fail(id, message: "Saving was interrupted. Check Files › Exports\(target) before queuing again.")
         }
     }
 
@@ -208,15 +237,21 @@ final class ExportQueueRunner: ObservableObject {
     }
 
     /// The finished file of an export, if it is still there.
-    func fileURL(for item: ExportQueueItem) -> URL? {
-        guard case .finished(let name) = item.status, !name.isEmpty, !name.unicodeScalars.contains("/"),
-              name != ".", name != "..", isDirectory(outputFolder) else { return nil }
+    func fileURL(for item: ExportQueueItem) -> URL? { publishedFile(for: item)?.url }
+
+    private static func validOutputName(_ name: String) -> Bool {
+        !name.isEmpty && name != "." && name != ".." && !name.unicodeScalars.contains("/")
+            && !name.unicodeScalars.contains("\0") && name.rangeOfCharacter(from: .newlines) == nil
+    }
+
+    func publishedFile(for item: ExportQueueItem) -> PublishedFile? {
+        guard case .finished(let name) = item.status, Self.validOutputName(name), isDirectory(outputFolder) else { return nil }
         let url = outputFolder.appendingPathComponent(name, isDirectory: false)
         // Legacy rows have no proof of ownership. Their movies remain accessible
         // in Files, but must never share or delete an unrelated replacement.
         guard queue.item(item.id)?.status == item.status, let saved = bindings[item.id]?.published,
               MediaFileIdentity.readOnWorker(url)?.renderToken == saved else { return nil }
-        return url
+        return PublishedFile(url: url, token: saved)
     }
 
     /// 0…1 over the exports queued together.
@@ -345,8 +380,24 @@ final class ExportQueueRunner: ObservableObject {
         do {
             guard bytes > 0 else { throw ExportError.failed("The export produced no data.") }
             let destination = try freshOutputURL(for: item)
+            guard let identity = MediaFileIdentity.readOnWorker(file), identity.byteCount == bytes,
+                  bindings[id] != nil else { throw ExportError.failed("Couldn’t verify the finished export.") }
+            bindings[id]?.publishing = .init(name: destination.lastPathComponent, token: identity.renderToken)
+            guard save() else {
+                bindings[id]?.publishing = nil
+                return pauseForStorage(id, warning: "Couldn’t record the export. Check storage, then resume the queue.")
+            }
+            defer { bindings[id]?.publishing = nil }
+            // Keep the descriptor through the rename: a replacement in Files
+            // must never become the movie identified by this queue item.
+            let handle = try FileHandle(forReadingFrom: file)
+            defer { try? handle.close() }
+            guard MediaFileIdentity.readOnWorker(handle) == identity,
+                  MediaFileIdentity.readOnWorker(file) == identity, isDirectory(outputFolder) else {
+                throw ExportError.failed("The export or its destination changed while saving.")
+            }
             try FileManager.default.moveItem(at: file, to: destination)
-            bindings[id]?.published = MediaFileIdentity.readOnWorker(destination)?.renderToken
+            bindings[id]?.published = MediaFileIdentity.readOnWorker(handle)?.renderToken
             queue.setOutputName(id, destination.lastPathComponent)
             queue.finish(id, fileName: destination.lastPathComponent)
         } catch {
@@ -359,23 +410,25 @@ final class ExportQueueRunner: ObservableObject {
     }
 
     private func failed(_ id: UUID, error: Error, message: String? = nil, suspended: Bool = false) {
-        guard let index = queue.items.firstIndex(where: { $0.id == id }), queue.items[index].status == .running,
-              !stoppedBySystem else { return finishRun(id, failure: nil) }
+        guard queue.item(id)?.status == .running, !stoppedBySystem else { return finishRun(id, failure: nil) }
         if ExportError.isStorageFull(error) {
-            // Keep this snapshot (including any corrected size pass) and every
-            // following job waiting, with their source files held for Resume.
-            queue.items[index].status = .waiting
-            queue.items[index].progress = 0
-            queue.items[index].attempts = max(0, queue.items[index].attempts - 1)
-            queue.isPaused = true
-            let warning = "Not enough storage. Free up space, then resume the queue."
-            destinationWarning = warning
-            ExportNotifications.post(title: "Export queue paused", body: warning, id: id.uuidString)
-            endRun()
-            return
+            return pauseForStorage(id, warning: "Not enough storage. Free up space, then resume the queue.")
         }
         finishRun(id, failure: message ?? ExportError.message(for: error),
                   interrupted: suspended && ExportError.canRestartAfterSuspension(error))
+    }
+
+    private func pauseForStorage(_ id: UUID, warning: String) {
+        guard let index = queue.items.firstIndex(where: { $0.id == id }) else { return endRun() }
+        // Keep this snapshot (including any corrected size pass) and every
+        // following job waiting, with their source files held for Resume.
+        queue.items[index].status = .waiting
+        queue.items[index].progress = 0
+        queue.items[index].attempts = max(0, queue.items[index].attempts - 1)
+        queue.isPaused = true
+        destinationWarning = warning
+        ExportNotifications.post(title: "Export queue paused", body: warning, id: id.uuidString)
+        endRun()
     }
 
     /// The export ended without a file: cancelled (`failure` nil), failed, or interrupted by the system.

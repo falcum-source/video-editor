@@ -109,6 +109,8 @@ impl AnalysisPanels {
     /// Over the preview's picture (`frame`: where the project's frame is drawn).
     pub fn preview_overlay(&mut self, ui: &mut egui::Ui, editor: &Editor, frame: egui::Rect) {
         self.tracking.overlay(ui, editor, frame);
+        let captions = self.captions.current_caption_track(editor.project());
+        self.captions.follow.overlay(ui, editor, frame, captions);
     }
 
     pub fn can(&self, a: Action, editor: &Editor) -> bool {

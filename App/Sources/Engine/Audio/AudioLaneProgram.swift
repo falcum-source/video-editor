@@ -14,7 +14,17 @@ private extension AudioEffect {
         default: return true
         }
         guard let setting = parameters[key] else { return true }
-        return setting.value != 0 || !setting.keyframes.isEmpty
+        guard !setting.keyframes.isEmpty else { return setting.value != 0 }
+        // Once keyed, the fallback value is unused. Two zero keys can still
+        // rise between their endpoints if a graph handle has a nonzero slope.
+        let keys = setting.keyframes
+        for i in keys.indices {
+            if keys[i].value != 0 { return true }
+            guard i > 0, let a = keys[i - 1].temporal, let b = keys[i].temporal, a.outgoing != .hold else { continue }
+            if a.outgoing == .bezier, a.outHandle.speed != 0, a.outHandle.influence != 0 { return true }
+            if b.incoming == .bezier, b.inHandle.speed != 0, b.inHandle.influence != 0 { return true }
+        }
+        return false
     }
 }
 
@@ -40,18 +50,34 @@ struct AudioLaneProgram: Sendable {
         /// restart the replacement from its first sample.
         var censors: [(range: TimeRange, word: TimeRange, edit: WordCensor, samples: [Float])] = []
 
-        /// Splitting renews effect IDs. A plain cut through one recording
-        /// must not restart the FFT, pitch shifter or echoes. Require
-        /// identical processing and a continuous source and sample clock.
-        func continues(with next: Piece) -> Bool {
+        private func sameRecording(as next: Piece) -> Bool {
             let b = next.clip
             guard range.end == next.range.start, range == clip.range, next.range == b.range,
                   stream == next.stream, clip.mediaID == b.mediaID, clip.audioStreamIndex == b.audioStreamIndex,
                   !clip.isRemapped, !b.isRemapped, clip.speed == 1, b.speed == 1, clip.sourceRange.end == b.sourceStart,
                   clip.fadeOut == .zero, b.fadeIn == .zero, b.transitionIn == nil,
                   clip.volume == b.volume, clip.keyframes.volume == b.keyframes.volume, boost == next.boost,
-                  censors.isEmpty, next.censors.isEmpty,
-                  effects.count == next.effects.count,
+                  censors.isEmpty, next.censors.isEmpty else { return false }
+            return true
+        }
+
+        // A strength edit still needs two settings, but dropping the shared
+        // analysis window would cut off the last consonant on the left.
+        func continuousRepairs(into next: Piece) -> Int {
+            guard let first = effects.first, first.kind == .enhanceVoice || first.kind == .denoise,
+                  sameRecording(as: next) else { return 0 }
+            var count = 0
+            for (a, b) in zip(effects, next.effects) {
+                guard a.kind == .enhanceVoice || a.kind == .denoise, a.kind == b.kind,
+                      a.voiceMic == b.voiceMic, a.noiseProfile == b.noiseProfile else { break }
+                count += 1
+            }
+            return count
+        }
+
+        /// A plain split renews effect IDs. Merge only identical processing.
+        func continues(with next: Piece) -> Bool {
+            guard sameRecording(as: next), effects.count == next.effects.count,
                   effects.contains(where: { [.enhanceVoice, .denoise, .mood, .delay, .reverb, .pitch].contains($0.kind) }) else { return false }
             for (a, effect) in zip(effects, next.effects) {
                 var other = effect
@@ -167,6 +193,7 @@ final class AudioLaneRenderer {
     let program: AudioLaneProgram
     let format: AudioFormat
     private let chains: [[AudioEffectUnit]]
+    private let continuousRepairs: [Int]
     private var activePiece: Int?
     /// Each mixer stage's effects.
     private let stageChains: [[AudioEffectUnit]]
@@ -182,7 +209,16 @@ final class AudioLaneRenderer {
         // A crossfade spans different lanes. Keep their buffers separate,
         // along with every mixer insert that can play across a cut.
         var pool = AudioEffectUnit.ClipPool(format)
-        chains = program.pieces.map { pool.chain($0.effects) }
+        var prepared: [[AudioEffectUnit]] = []
+        var repairs: [Int] = []
+        for (i, piece) in program.pieces.enumerated() {
+            let count = i > 0 ? program.pieces[i - 1].continuousRepairs(into: piece) : 0
+            let previous = prepared.last ?? []
+            prepared.append(pool.chain(piece.effects, continuing: previous.prefix(count)))
+            repairs.append(count)
+        }
+        continuousRepairs = repairs
+        chains = prepared
         stageChains = program.stages.map { stage in stage.effects.filter(\.needsProcessing).map { AudioEffectUnit($0, format: format) } }
         stagePans = program.stages.map { stage -> (left: Float, right: Float)? in
             guard stage.pan != 0 else { return nil }
@@ -354,6 +390,10 @@ final class AudioLaneRenderer {
                     || (index > 0 && edits[index - 1].range.end == range.start)
                 let protectEnd = range.end == pieces[p].range.end
                     || (index + 1 < edits.count && edits[index + 1].range.start == range.end)
+                // A fragment shorter than WordCensor's 3 ms fade can lie
+                // entirely in the opposite half of the word. Never feed
+                // that fade's original samples into the join or the effects.
+                let shortJoin = (protectStart || protectEnd) && range.duration <= Time(seconds: 0.003)
                 let duration = word.duration.seconds
                 // The tap receives post-fader samples. Give the replacement tone the same envelope.
                 let envelope = pieces[p].envelope
@@ -362,7 +402,7 @@ final class AudioLaneRenderer {
                     let elapsed = (t - word.start).seconds + Double(j) * step
                     let gains = edit.gains(elapsed: elapsed, duration: duration, samples: replacement)
                     let protectedEdge = elapsed <= duration / 2 ? protectStart : protectEnd
-                    let original: Float = protectedEdge ? 0 : gains.original
+                    let original: Float = shortJoin || protectedEdge ? 0 : gains.original
                     var tone = gains.tone
                     if tone != 0, !envelope.isEmpty {
                         let time = Double(j) * step
@@ -378,7 +418,9 @@ final class AudioLaneRenderer {
             let boost = pieces[p].boost
             if boost != 1 { for c in 0..<count { VectorOps.scale(stretch[c], boost, n) } }
             if activePiece != p {
-                for unit in chains[p] { unit.reset() }
+                // After a seek there is no previous piece. Always reset then.
+                let kept = activePiece == p - 1 ? continuousRepairs[p] : 0
+                for index in kept..<chains[p].count { chains[p][index].reset() }
                 activePiece = p
             }
             for unit in chains[p] { unit.run(at: sourceTime, stretch, count: count, frames: n) }

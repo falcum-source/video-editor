@@ -4,15 +4,28 @@ struct FloatingPanel<Content: View>: View {
     let pane: EditorPane
     let area: CGSize
     @Binding var arrangement: PanelArrangement
+    @Binding var focus: EditorPane?
     let restore: () -> Void
     @ViewBuilder let content: () -> Content
 
     var body: some View {
-        FloatingSurface(pane: pane, placement: arrangement.floatingPlacement(for: pane, in: area),
+        let snapshot = arrangement
+        return FloatingSurface(pane: pane, placement: arrangement.floatingPlacement(for: pane, in: area),
                         front: arrangement.windows.last == pane, bringForward: bringForward,
                         place: place, content: content()) {
-            menu
-            Button { arrangement.dock(pane) } label: {
+            if EditorPane.tools.contains(pane) {
+                Color.clear.frame(width: 44, height: 44)
+                    .overlay {
+                        if focus == pane {
+                            PanelCloseButton(pane: pane) {
+                                guard focus == pane else { return }
+                                perform(from: snapshot) { focus = nil; arrangement.closeTool(pane) }
+                            }
+                        }
+                    }
+            }
+            menu(snapshot)
+            Button { perform(from: snapshot) { arrangement.dock(pane) } } label: {
                 Text("Dock").font(.caption.bold()).lineLimit(1).minimumScaleFactor(0.4)
                     .frame(width: 50, height: 44)
             }
@@ -20,34 +33,48 @@ struct FloatingPanel<Content: View>: View {
         }
     }
 
+    private func perform(from snapshot: PanelArrangement, _ action: () -> Void) {
+        guard arrangement.acceptsWindowAction(pane, from: snapshot) else { return }
+        action()
+    }
+
     private func bringForward() {
-        guard arrangement.windows.last != pane, arrangement.windows.contains(pane) else { return }
-        arrangement.reveal(pane)
-    }
-
-    private func place(_ frame: CGRect) {
         guard arrangement.windows.contains(pane) else { return }
-        arrangement.place(pane, frame: frame)
+        focus = pane
+        if arrangement.windows.last != pane { arrangement.reveal(pane) }
     }
 
-    private var menu: some View {
+    private func place(_ frame: CGRect, from start: FloatingPlacement) {
+        var next = arrangement
+        next.place(pane, frame: frame, from: start, in: area)
+        if next != arrangement { arrangement = next }
+    }
+
+    private func menu(_ snapshot: PanelArrangement) -> some View {
         Menu {
-            Menu("Bring to front") {
-                ForEach(arrangement.windows, id: \.self) { window in
-                    Button(window.rawValue) { arrangement.reveal(window) }
+            if EditorPane.tools.contains(pane) {
+                Button("Close \(pane.rawValue)", systemImage: "xmark") {
+                    perform(from: snapshot) { focus = nil; arrangement.closeTool(pane) }
                 }
             }
-            ForEach(arrangement.destinations, id: \.self) { target in
-                Button("Move to \(target.rawValue)") { arrangement.move(pane, to: target) }
+            Menu("Bring to front") {
+                ForEach(snapshot.windows, id: \.self) { window in
+                    Button(window.rawValue) {
+                        perform(from: snapshot) { focus = window; arrangement.reveal(window) }
+                    }
+                }
+            }
+            ForEach(snapshot.destinations, id: \.self) { target in
+                Button("Move to \(target.rawValue)") {
+                    perform(from: snapshot) { arrangement.move(pane, to: target) }
+                }
             }
             Divider()
-            if EditorPane.tools.contains(pane) {
-                Button("Close \(pane.rawValue)", systemImage: "xmark") { arrangement.closeTool(pane) }
-            }
-            Button("Restore layout", action: restore)
+            Button("Restore layout") { perform(from: snapshot, restore) }
         } label: {
             Image(systemName: "ellipsis").frame(width: 44, height: 44)
         }
+        .menuOrder(.fixed)
         .accessibilityLabel("Floating \(pane.rawValue) menu")
     }
 }
@@ -59,18 +86,18 @@ private struct FloatingSurface<Content: View, Controls: View>: View {
     let placement: FloatingPlacement
     let front: Bool
     let bringForward: () -> Void
-    let place: (CGRect) -> Void
+    let place: (CGRect, FloatingPlacement) -> Void
     let content: Content
     @ViewBuilder let controls: Controls
 
-    @State private var startedIn: CGSize?
+    @State private var startedIn: FloatingPlacement?
     @GestureState private var motion: FloatingPreview? = nil
     private let slate = WorkspaceStrip.surface
     private let sky = Color(red: 0.49, green: 0.75, blue: 1)
 
     var body: some View {
         let frame = placement.frame
-        let active = startedIn == placement.area ? motion : nil
+        let active = startedIn == placement ? motion : nil
         let preview = active?.frame ?? frame
         VStack(spacing: 0) {
             HStack(spacing: 0) {
@@ -167,18 +194,18 @@ private struct FloatingSurface<Content: View, Controls: View>: View {
             }
             .onChanged { _ in
                 guard startedIn == nil else { return }
-                startedIn = placement.area
+                startedIn = placement
                 bringForward()
             }
             .onEnded { value in
                 defer { startedIn = nil }
-                guard startedIn == placement.area else { return }
+                guard startedIn == placement else { return }
                 let result = placement.preview(resizing: resizing, delta: value.translation)
-                if result.frame != placement.frame { place(result.frame) }
+                if result.frame != placement.frame { place(result.frame, placement) }
             }
     }
 
     private func adjust(move: CGSize = .zero, resize: CGSize = .zero) {
-        place(placement.target(move: move, resize: resize))
+        place(placement.target(move: move, resize: resize), placement)
     }
 }

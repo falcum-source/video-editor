@@ -68,7 +68,7 @@ extension EditorModel {
                 return false
             }
             guard let built = CompositionBuilder.build(listening, library: library, filler: nil) else {
-                failure = TimelineTranscriber.Failure.noSound
+                failure = failure ?? TimelineTranscriber.Failure.noSound
                 continue
             }
             // A second try (everything) has the bar's second half.
@@ -88,8 +88,13 @@ extension EditorModel {
                     style.cleanup.language = outcome.locale.identifier
                 }
                 words = outcome.words
-                gaps = outcome.possibleGaps + outcome.quietGaps
-                failure = TimelineTranscriber.explain(outcome)
+                gaps = SpeechPass.listeningGaps(outcome.possibleGaps + outcome.quietGaps, earlier: gaps, words: words)
+                // A silent full mix can follow speech detected on a voice-only pass.
+                if words.isEmpty, !gaps.isEmpty, outcome.failure == nil {
+                    failure = TimelineTranscriber.Failure.speechNotRecognized(language: TimelineTranscriber.name(of: outcome.locale))
+                } else {
+                    failure = TimelineTranscriber.explain(outcome)
+                }
             } catch is CancellationError {
                 return false
             } catch {
@@ -98,6 +103,14 @@ extension EditorModel {
             if progress.isCancelled { return false }
             if !words.isEmpty { break }
         }
+        guard !progress.isCancelled else { return false }
+        // A drag takes every change into its own undo step: this waits for its end.
+        while isDragging, !isGone, !Task.isCancelled, !progress.isCancelled { try? await Task.sleep(nanoseconds: 100_000_000) }
+        guard !isGone, !progress.isCancelled, !Task.isCancelled else { return false }
+        guard timelinePath == reviewedPath, CaptionInputs.match(project, timeline) else {
+            message = "The timeline changed during recognition. Generate captions again."
+            return false
+        }
         if words.isEmpty {
             if let failure {
                 message = (failure as? LocalizedError)?.errorDescription
@@ -105,23 +118,33 @@ extension EditorModel {
             } else {
                 message = "No speech was found on the timeline (\(TimelineTranscriber.name(of: locale)))."
             }
-            return false
-        }
-        guard !progress.isCancelled else { return false }
-        // A drag takes every change into its own undo step: this waits for its end.
-        while isDragging, !Task.isCancelled, !progress.isCancelled { try? await Task.sleep(nanoseconds: 100_000_000) }
-        guard !isGone, !progress.isCancelled, !Task.isCancelled else { return false }
-        guard timelinePath == reviewedPath, CaptionInputs.match(project, timeline) else {
-            message = "The timeline changed during recognition. Generate captions again."
+            retainRetryGaps(gaps, for: timeline, path: reviewedPath)
             return false
         }
         let request = CaptionGeneration(project: project, path: timelinePath, style: style, previous: previous, files: nil)
         let added = await prepareCaptions(request, heard: words)
-        if added { progress.rememberGaps(gaps, in: self) }
-        if added, !reviewInSheet, let firstGap = progress.reviewGaps.first?.start {
+        guard added else {
+            retainRetryGaps(gaps, for: timeline, path: reviewedPath)
+            return false
+        }
+        progress.rememberGaps(gaps, in: self)
+        if !reviewInSheet, let firstGap = progress.reviewGaps.first?.start {
             message = "Captions added. Check \(rate.timecode(firstGap)) for possible missed speech. Try another audio track if words are missing."
         }
-        return added
+        return true
+    }
+
+    /// An empty or duplicate answer makes no edit. Keep the previous review
+    /// and add any new evidence only while the listened-to edit is current.
+    @MainActor
+    func retainRetryGaps(_ gaps: [TimeRange], for timeline: Project, path: [UUID]) {
+        let progress = captionProgress
+        guard !gaps.isEmpty, progress.isRunning, !progress.isCancelled, !Task.isCancelled,
+              !isGone, !isDragging, path == timelinePath, CaptionInputs.match(project, timeline),
+              let first = SpeechPass.reviewGaps(gaps, duration: timeline.duration).first else { return }
+        progress.rememberGaps(progress.reviewGaps + gaps, in: self)
+        let time = timeline.settings.frameRate.timecode(first.start)
+        message = (message ?? "No captions added.") + " Check \(time) in Auto captions → Review possible gaps."
     }
 
     /// Ready-made caption looks for a style picker (`CaptionPreset`: `id`, `name`, `style`). Pass a preset's

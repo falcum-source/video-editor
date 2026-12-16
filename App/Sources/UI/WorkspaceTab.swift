@@ -13,7 +13,39 @@ struct WorkspaceStrip: View {
     }
 }
 
+private struct FocusedPanelKey: EnvironmentKey {
+    static let defaultValue: EditorPane? = nil
+}
+
+extension EnvironmentValues {
+    var focusedPanel: EditorPane? {
+        get { self[FocusedPanelKey.self] }
+        set { self[FocusedPanelKey.self] = newValue }
+    }
+}
+
+struct PanelCloseButton: View {
+    let pane: EditorPane
+    let close: () -> Void
+
+    var body: some View {
+        Button(action: close) {
+            Image(systemName: "xmark").font(.system(size: 12, weight: .medium))
+                .foregroundStyle(Studio.muted)
+                .frame(width: 44, height: 44)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Close \(pane.rawValue) panel")
+        .accessibilityHint("Reopen from Layout, Show panel.")
+        .accessibilityIdentifier("panel.close." + pane.rawValue)
+        .help("Close " + pane.rawValue)
+        .transition(.identity)
+    }
+}
+
 struct WorkspaceTab: View {
+    @Environment(\.focusedPanel) private var focus
     let title: String
     let selected: Bool
     var compactSymbol: String?
@@ -46,6 +78,11 @@ struct WorkspaceTab: View {
             if selected {
                 WorkspaceStrip.edge
                     .overlay { WorkspaceStrip.surface.padding([.top, .horizontal], 1) }
+                    .overlay(alignment: .top) {
+                        let focused = adaptivePane != nil && focus == adaptivePane
+                        Rectangle().fill(focused ? Studio.sky : Studio.muted.opacity(0.55))
+                            .frame(height: focused ? 2 : 1)
+                    }
                     .padding(.top, 7)
                     .padding(.horizontal, 2)
                     .allowsHitTesting(false)

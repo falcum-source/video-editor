@@ -226,7 +226,7 @@ struct AutoCaptionSheet: View {
         let rate = model.project.settings.frameRate
         return ScrollView {
             LazyVStack(alignment: .leading, spacing: 4) {
-                Text("Captions are on the timeline. Tap a range to check for missed speech.")
+                Text("Tap a range to check for missed speech. Try another track or language if words are missing.")
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
                 Button {

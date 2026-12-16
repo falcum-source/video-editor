@@ -23,6 +23,10 @@ extension EditorModel {
         guard !Task.isCancelled, !isGone else { return false }
         let requested = project
         let recordings = Set(requested.transcribedClips().map { $0.clip.mediaID })
+        let revisions: [UUID: MediaFileIdentity] = Dictionary(uniqueKeysWithValues: recordings.compactMap { id in
+            guard let revision = library.entry(id)?.fileIdentity else { return nil }
+            return (id, revision)
+        })
         // The switch refers to the track the user reviewed, including when
         // the route came from a saved transcript instead of the picker.
         let reviewed = Dictionary(uniqueKeysWithValues: splitStereo.map { id in
@@ -68,6 +72,9 @@ extension EditorModel {
                       entry.asset.url.standardizedFileURL == library.url(item).standardizedFileURL else {
                     throw TimelineTranscriber.Failure.noSound
                 }
+                guard let identity = entry.fileIdentity, revisions[id] == nil || revisions[id] == identity else {
+                    throw SpeakerMicrophones.Failure.changed
+                }
                 let streams = try SpeakerMicrophones.resolve(item, trackIDs: entry.streams.map { Int($0.trackID) },
                                                             selection: microphones[id], hasTranscript: original[id] != nil,
                                                             saved: saved[id])
@@ -92,7 +99,8 @@ extension EditorModel {
                 guard !progress.isCancelled, !Task.isCancelled, !isGone else { return false }
                 guard let source = sources[id] else { throw TimelineTranscriber.Failure.noSound }
                 let job = Task {
-                    try await MediaTranscriber.listen(source.entry, locale: locale, streams: source.streams,
+                    try await source.entry.requireCurrentSpeechSource()
+                    return try await MediaTranscriber.listen(source.entry, locale: locale, streams: source.streams,
                                                           onDeviceOnly: true) {
                         report(0.6 * (Double(i) + $0) / Double(missing.count))
                     }
@@ -128,7 +136,8 @@ extension EditorModel {
                 }
                 let indices = Set((grouped[id] ?? []).map(\.index)).sorted()
                 let job = Task.detached(priority: .userInitiated) {
-                    try await Self.readSpeakers(source.entry, item: item, streams: source.streams,
+                    try await source.entry.requireCurrentSpeechSource()
+                    return try await Self.readSpeakers(source.entry, item: item, streams: source.streams,
                                                 splitStereo: splitStereo.contains(id), transcript: t, indices: indices) {
                         report(start + (1 - start) * (Double(i) + $0) / Double(ids.count))
                     }
@@ -202,6 +211,13 @@ extension EditorModel {
             let result = try await withTaskCancellationHandler {
                 try await grouping.value
             } onCancel: { grouping.cancel() }
+            guard !progress.isCancelled, !Task.isCancelled, !isGone else { return false }
+            // Revalidate even silent tracks and unchanged anchors. Their labels
+            // and microphone assignments helped resolve the other recordings.
+            for source in sources.values {
+                guard !progress.isCancelled, !Task.isCancelled, !isGone else { return false }
+                try await source.entry.requireCurrentSpeechSource()
+            }
             guard !progress.isCancelled, !Task.isCancelled, !isGone else { return false }
             guard CaptionInputs.match(project, snapshot), transcripts.all == original,
                   transcripts.inferredSpeakerWords == inferredSpeakerWords,

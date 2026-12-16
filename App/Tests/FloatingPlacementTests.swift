@@ -35,4 +35,27 @@ final class FloatingPlacementTests: XCTestCase {
         XCTAssertEqual(reversal.frame, CGRect(x: 400, y: 40, width: 261, height: 221))
         XCTAssertNotEqual(layout.preview(resizing: true, delta: .zero), layout.preview(resizing: false, delta: .zero))
     }
+
+    func testFloatingGestureCannotOverwriteAnotherWindowsMoveOrDock() throws {
+        var panels = try XCTUnwrap(WorkspacePreset.wide.layout.panels)
+        let original = CGSize(width: 1280, height: 916)
+        let narrow = CGSize(width: 720, height: 446)
+        panels.float(.source)
+        let start = panels.floatingPlacement(for: .source, in: original)
+        let result = start.preview(resizing: false, delta: CGSize(width: -90, height: 40)).frame
+        let initial = panels
+        panels.place(.source, frame: result, from: start, in: narrow)
+        XCTAssertEqual(panels, initial)
+        panels.place(.source, frame: result, from: start, in: original)
+        XCTAssertEqual(panels.frame(for: .source, in: original), result)
+        let newer = panels
+        panels.place(.source, frame: start.frame, from: start, in: original)
+        XCTAssertEqual(panels, newer)
+        let moved = panels.floatingPlacement(for: .source, in: original)
+        panels.dock(.source)
+        let docked = panels
+        panels.place(.source, frame: start.frame, from: moved, in: original)
+        XCTAssertEqual(panels, docked)
+        XCTAssertEqual(panels.dock(of: .source), .innerLeft)
+    }
 }

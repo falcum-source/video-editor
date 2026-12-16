@@ -35,9 +35,12 @@ final class AudioEffectUnit {
 
         init(_ format: AudioFormat) { self.format = format }
 
-        mutating func chain(_ effects: [AudioEffect]) -> [AudioEffectUnit] {
+        mutating func chain(_ effects: [AudioEffect], continuing repairs: ArraySlice<AudioEffectUnit>) -> [AudioEffectUnit] {
             var seen: [Slot: Int] = [:]
-            return effects.map { effect in
+            return effects.enumerated().map { position, effect in
+                if position < repairs.count {
+                    return AudioEffectUnit(effect, format: format, sharing: repairs[repairs.startIndex + position].processor)
+                }
                 guard let slot = Slot(effect) else { return AudioEffectUnit(effect, format: format) }
                 let index = seen[slot, default: 0]
                 seen[slot] = index + 1

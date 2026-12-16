@@ -102,10 +102,18 @@ jobs:
         if: env.IPAD_UDID != ''
         working-directory: App
         run: bash Tools/SimulatorTests/run.sh ipad
-      - name: Keep iPad screenshots
+      - name: Keep iPad screenshots and test results
         if: ${{ !cancelled() && steps.build.outcome == 'success' && env.IPAD_UDID != '' }}
         continue-on-error: true
-        run: xcrun xcresulttool export attachments --path build/iPad.xcresult --output-path build/ipad
+        run: |
+          xcrun xcresulttool export attachments --path build/iPad.xcresult --output-path build/ipad ||
+            echo "::warning::Could not extract all the iPad screenshots"
+          # Keep failures readable during the longer iPhone suite, even if a
+          # failed workspace test never reached its screenshot.
+          mkdir -p build/ipad
+          awk '/^=== ipad ===/ { tablet=1 }
+               tablet && /error:|Test [Cc]ase .* (passed|failed|skipped)|Executed .* tests?/ { print }' \
+            build/xcodebuild.log > build/ipad/results.txt
       - uses: actions/upload-artifact@v4
         if: ${{ !cancelled() && steps.build.outcome == 'success' && env.IPAD_UDID != '' }}
         with:

@@ -180,3 +180,61 @@ counts plus fewer accepted interference readings across all three durations.
 This change met that check. It still admits short, similar-pitch interference
 and misses many delayed copies. Actual simultaneous microphone recordings and
 independent speakers are needed before changing thresholds.
+
+## Rejected mono speaker profile experiment
+
+A separate offline test used two public AMI mono recordings and the
+[AMI turn annotations](https://github.com/BUTSpeechFIT/AMI-diarization-setup)
+under `word_and_vocalsounds/rttms`. Development used
+[ES2005a](https://github.com/BUTSpeechFIT/VBx/blob/57466e6e245d5cdfe2e88ee6503702ace3ffdd03/example/audios/16k/ES2005a.wav).
+The independent test used
+[IS1009a](https://github.com/BUTSpeechFIT/DiaPer/blob/3c4af3cbc8e9c1840a276cc07f2c564adcd6bb2e/examples/IS1009a.wav),
+839 seconds with four different speakers. The script, thresholds and scoring
+rules were frozen before opening the test audio. The test has now been used and
+must be treated as development data in future experiments.
+
+1. Use the fixed-window scoring categories above at 320 ms, with 200 and 500 ms
+   sensitivity checks. Keep every usable 48 kHz reading in chronological order.
+   Assign consecutive 30-second blocks to folds 0, 1, 2 cyclically. Exclude the
+   first and last two seconds of each block from scoring and example selection.
+2. Hold out each fold in turn. Give both methods the same corrected numbers from
+   the other folds. Choose up to three or eight measurable windows per speaker
+   fully inside solo turns. Greedily space starts by at least one second, then
+   sample evenly along the resulting list. Score each held window once. All
+   corrections are assumed accurate. No examples cross recording boundaries.
+3. Compute a transient spectral profile at 16 kHz with 0.97 pre-emphasis,
+   25 ms Hann frames every 10 ms, 512-point FFT, 40 log Mel bands from 80 to
+   7,600 Hz and cosine transform coefficients 1–20. Normalize coefficient scales
+   over measured frames. Compute weighted means and standard deviations in each
+   window, with frame weights rising as the square root of energy up to 15% of
+   the window maximum. Standardize both summaries over measured windows, clip
+   at three standard deviations, scale deviations by 0.6 and normalize the
+   combined vector to unit length. This uses unlabeled statistics of the whole file.
+4. Average and normalize examples per voice, requiring three examples each for
+   at least two voices. Only propose a corrected ID where the app abstains.
+   Require the highest cosine score to agree in the window and its neighborhood
+   (two windows on either side at 320 ms). Require neighborhood score ≥0.18,
+   lead ≥0.20, and pitch within three semitones of the example median. The strict
+   diagnostic also requires local score ≥0.25 and pitch within two semitones.
+
+Of 1,334 solo and 371 overlap test windows, 422 and 80 yielded readings.
+The existing app reused no corrected IDs. No proposal landed on a handoff
+or unannotated interval. Treat every overlap assignment as an error.
+
+| Max examples per voice | Rule | Correct | Wrong solo | Overlap | Correct / proposed |
+|---:|---|---:|---:|---:|---:|
+| 3 | Primary | 94 | 29 | 18 | 66.7% |
+| 3 | Strict | 62 | 8 | 13 | 74.7% |
+| 8 | Primary | 81 | 29 | 20 | 62.3% |
+| 8 | Strict | 68 | 16 | 15 | 68.7% |
+
+With up to eight examples, development yielded 94 correct, zero wrong solo
+and eight overlap assignments. On the independent test, 65 of 81 correct
+assignments came from a single voice. Among solo windows whose true speaker
+had an example median within two semitones of a rival, 56 proposals were
+correct and 29 were wrong. The primary rule also assigned 19 overlaps at
+200 ms and 18 at 500 ms. It failed the zero-new-errors requirement for
+automatic assignment and the 90% precision requirement for review suggestions.
+No profiles, recordings, new dependencies or classifier changes ship with this
+experiment. These windows are timing probes and cannot predict transcript
+word accuracy or iPhone latency.

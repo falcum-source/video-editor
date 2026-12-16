@@ -34,6 +34,29 @@ final class EffectPreviewGridTests: XCTestCase {
         for kind in kinds { XCTAssertEqual(wide.caption(kind), EffectPreviewGrid.title(kind)) }
     }
 
+    func testQuickCategoriesExposeAllEffectsWithoutUnsupportedOrDuplicateTiles() {
+        let categories = EffectPreviewCategory.allCases.filter { $0 != .video && $0 != .all }
+        let contents = categories.flatMap(\.kinds)
+        XCTAssertEqual(contents.count, EffectKind.allCases.count)
+        XCTAssertEqual(Set(contents), Set(EffectKind.allCases))
+        XCTAssertEqual(EffectPreviewCategory.video.kinds, EffectPreviewGrid.kinds)
+        XCTAssertEqual(EffectPreviewCategory.blur.kinds.first, .motionBlur)
+        XCTAssertEqual(EffectPreviewCategory.keying.kinds, [.chromaKey, .removeBackground])
+        let all = EffectPreviewCategory.all.kinds
+        XCTAssertEqual(Set(all), Set(contents))
+        XCTAssertEqual(all.first, .cameraShake)
+        XCTAssertEqual(all.last, .zoomPunch)
+    }
+
+    func testNarrowCaptionsRetainFullAccessibleTitles() {
+        let narrow = EffectPreviewGrid(width: 121, scaledMinimum: 56, accessibility: false)
+        let large = EffectPreviewGrid(width: 121, scaledMinimum: 90, accessibility: true)
+        XCTAssertEqual(narrow.caption(.removeBackground), "Remove BG")
+        for kind in EffectPreviewCategory.all.kinds {
+            XCTAssertEqual(large.caption(kind), EffectPreviewGrid.title(kind))
+        }
+    }
+
     func testAccessibilityUsesFullCaptionsAndFewerColumns() {
         for width: CGFloat in [121, 190, 222, 384, 640] {
             let grid = EffectPreviewGrid(width: width, scaledMinimum: 90, accessibility: true)

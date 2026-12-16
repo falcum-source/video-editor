@@ -167,6 +167,11 @@ struct KeyframeControls: View {
         }
     }
 
+    private var canEdit: Bool {
+        guard !model.isDragging, let current = model.selection else { return false }
+        return current == clip.id || model.soundClip(of: current)?.id == clip.id
+    }
+
     private func controls(at now: Time) -> some View {
         let keys = track.keys(in: clip)
         let (previous, current, next) = track.neighbours(in: clip, at: now, project: model.project)
@@ -208,7 +213,7 @@ struct KeyframeControls: View {
 
     private func arrow(_ time: Time?, forward: Bool) -> some View {
         Button {
-            if let time {
+            if let time, canEdit {
                 model.player.pause()
                 model.editorSeek(time)
             }
@@ -222,6 +227,7 @@ struct KeyframeControls: View {
     private func options(_ time: Time, current: EditorCore.Keyframe?) -> some View {
         Menu {
             Button {
+                guard canEdit else { return }
                 model.player.pause()
                 panel = .graph
             } label: {
@@ -229,6 +235,7 @@ struct KeyframeControls: View {
             }
             .accessibilityIdentifier("keyframe.graph")
             Button {
+                guard canEdit else { return }
                 model.player.pause()
                 panel = .times
             } label: {
@@ -246,6 +253,7 @@ struct KeyframeControls: View {
                 .pickerStyle(.inline)
             }
             Button("Clear \(name) keyframes", role: .destructive) {
+                guard canEdit else { return }
                 model.player.pause()
                 model.edit("Clear keyframes") {
                     switch track {
@@ -274,6 +282,7 @@ struct KeyframeControls: View {
     }
 
     private func toggle(_ displayed: Time, filled: Bool) {
+        guard canEdit else { return }
         model.player.pause()
         // The unanimated diamond represents the whole clip. Read the actual frame on tap.
         let time = track.keys(in: clip).isEmpty ? model.project.settings.frameRate.snap(player.time) : displayed
@@ -327,6 +336,7 @@ struct KeyframeControls: View {
     }
 
     private func setEasing(_ easing: Easing, at time: Time) {
+        guard canEdit else { return }
         model.player.pause()
         model.edit("Keyframe easing") {
             switch track {

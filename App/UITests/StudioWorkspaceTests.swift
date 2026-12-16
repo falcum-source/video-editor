@@ -193,6 +193,24 @@ final class StudioWorkspaceTests: XCTestCase {
             }
             frames.append(button.frame)
         }
+
+        // Browse beside a stack tall enough that the newest effect starts
+        // outside the inspector. Only that inspector should move.
+        let motion = app.buttons["effect.add.motionBlur"]
+        let origin = motion.frame
+        let program = app.buttons["editor.play"].frame
+        let crop = app.buttons["effect.add.crop"]
+        for count in 3...8 {
+            crop.tap()
+            XCTAssertTrue(panel.buttons["Crop, effect \(count)"].waitForExistence(timeout: 4))
+        }
+        motion.tap()
+        let shutter = panel.sliders["effect.parameter.motionBlur.shutterAngle"].firstMatch
+        XCTAssertTrue(shutter.waitForHittable(within: panel.frame))
+        XCTAssertTrue(panel.buttons["Motion blur, effect 9"].waitForHittable(within: panel.frame))
+        XCTAssertEqual(motion.frame.minY, origin.minY, accuracy: 1)
+        XCTAssertEqual(motion.frame.minX, origin.minX, accuracy: 1)
+        XCTAssertEqual(app.buttons["editor.play"].frame.midX, program.midX, accuracy: 1)
         restoreEditorLayout(app)
     }
 

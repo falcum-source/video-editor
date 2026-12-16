@@ -113,6 +113,7 @@ final class ExportQueueRecoveryTests: XCTestCase {
         try await f.settle(runner)
         let prior = try XCTUnwrap(runner.queue.item(first.id))
         let original = try XCTUnwrap(runner.fileURL(for: prior))
+        let visibleRow = try XCTUnwrap(runner.publishedFile(for: prior))
         try FileManager.default.moveItem(at: original, to: f.root.appendingPathComponent("Moved"))
         let reopened = f.runner(succeeding: true)
         let second = try reopened.add(project: f.project, settings: .init(), title: "Master")
@@ -122,6 +123,10 @@ final class ExportQueueRecoveryTests: XCTestCase {
         XCTAssertNil(reopened.fileURL(for: prior))
         try Data("new".utf8).write(to: original, options: .atomic)
         XCTAssertNil(reopened.fileURL(for: prior))
+        do {
+            _ = try await VerifiedShare.prepare([visibleRow])
+            XCTFail("An old share action must not expose another movie")
+        } catch VerifiedShare.Failure.changed {}
         reopened.remove(first.id, deleteFile: true)
         XCTAssertEqual(try Data(contentsOf: original), Data("new".utf8))
         XCTAssertEqual(try Data(contentsOf: next), Data("old".utf8))
@@ -172,6 +177,139 @@ final class ExportQueueRecoveryTests: XCTestCase {
         runner.resume()
         XCTAssertTrue(f.launched.isEmpty)
         guard case .failed = runner.queue.item(pending.id)?.status else { return XCTFail("Used replacement") }
+    }
+
+    func testRestartAfterPublicationNeverDuplicatesOrClaimsAReplacement() async throws {
+        for replaced in [false, true] {
+            let f = try Fixture()
+            defer { f.cleanUp() }
+            let runner = f.runner(succeeding: true)
+            runner.pause()
+            let item = try runner.add(project: f.project, settings: .init(), title: "Master")
+            let file = runner.folder.appendingPathComponent("queue.json")
+            var saved = try ExportQueueArchive.decode(Data(contentsOf: file))
+            saved.queue.isPaused = false
+            saved.queue.start(item.id)
+            let movie = runner.outputFolder.appendingPathComponent("Master.mp4")
+            try FileManager.default.createDirectory(at: runner.outputFolder, withIntermediateDirectories: true)
+            try Data("old".utf8).write(to: movie)
+            let token = try XCTUnwrap(MediaFileIdentity.readOnWorker(movie)).renderToken
+            saved.files[item.id]?.publishing = .init(name: movie.lastPathComponent, token: token)
+            try saved.data().write(to: file, options: .atomic)
+            if replaced { try Data("new".utf8).write(to: movie, options: .atomic) }
+
+            let reopened = f.runner(succeeding: true)
+            reopened.startIfNeeded()
+            try await f.settle(reopened)
+            XCTAssertTrue(f.launched.isEmpty)
+            let result = try XCTUnwrap(reopened.queue.item(item.id))
+            XCTAssertNil(try ExportQueueArchive.decode(Data(contentsOf: file)).files[item.id]?.publishing)
+            if replaced {
+                guard case .failed(let message) = result.status else { return XCTFail("Claimed unverified movie") }
+                XCTAssertTrue(message.contains(movie.lastPathComponent))
+                XCTAssertNil(reopened.publishedFile(for: result))
+                reopened.remove(item.id, deleteFile: true)
+                XCTAssertEqual(try Data(contentsOf: movie), Data("new".utf8))
+            } else {
+                XCTAssertEqual(result.status, .finished(fileName: movie.lastPathComponent))
+                XCTAssertEqual(reopened.fileURL(for: result), movie)
+            }
+            XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: runner.outputFolder.path),
+                           [movie.lastPathComponent])
+        }
+    }
+
+    func testRestartBeforeMoveRendersAgainWithoutOverwritingAnOccupiedName() async throws {
+        let f = try Fixture()
+        defer { f.cleanUp() }
+        let runner = f.runner(succeeding: true)
+        runner.pause()
+        let item = try runner.add(project: f.project, settings: .init(), title: "Master")
+        let file = runner.folder.appendingPathComponent("queue.json")
+        var saved = try ExportQueueArchive.decode(Data(contentsOf: file))
+        saved.queue.isPaused = false
+        saved.queue.start(item.id)
+        let work = runner.folder.appendingPathComponent("Rendering")
+        try FileManager.default.createDirectory(at: work, withIntermediateDirectories: true)
+        let stage = work.appendingPathComponent(item.id.uuidString).appendingPathExtension(item.settings.effectiveFileType.fileExtension)
+        try Data("render".utf8).write(to: stage)
+        let token = try XCTUnwrap(MediaFileIdentity.readOnWorker(stage)).renderToken
+        let movie = runner.outputFolder.appendingPathComponent("Interview - Master.mp4")
+        saved.files[item.id]?.publishing = .init(name: movie.lastPathComponent, token: token)
+        try saved.data().write(to: file, options: .atomic)
+        try FileManager.default.createDirectory(at: runner.outputFolder, withIntermediateDirectories: true)
+        try Data("other".utf8).write(to: movie)
+
+        let reopened = f.runner(succeeding: true)
+        reopened.startIfNeeded()
+        try await f.settle(reopened)
+        XCTAssertEqual(f.launched.count, 1)
+        let result = try XCTUnwrap(reopened.queue.item(item.id))
+        let exported = try XCTUnwrap(reopened.fileURL(for: result))
+        XCTAssertNotEqual(exported, movie)
+        XCTAssertEqual(try Data(contentsOf: movie), Data("other".utf8))
+        XCTAssertEqual(try Data(contentsOf: exported), Data("old".utf8))
+    }
+
+    func testFailureToRecordPublicationPausesBeforeMovingTheMovie() async throws {
+        let f = try Fixture()
+        defer { f.cleanUp() }
+        let runner = f.runner(succeeding: true)
+        let item = try runner.add(project: f.project, settings: .init(), title: "Master")
+        // Block queue writes after the running snapshot was saved, before
+        // yielding the main actor to the prepared export's completion.
+        let file = runner.folder.appendingPathComponent("queue.json")
+        let manager = FileManager.default
+        try manager.moveItem(at: file, to: runner.folder.appendingPathComponent("saved.json"))
+        try manager.createDirectory(at: file, withIntermediateDirectories: false)
+        try await f.settle(runner)
+        XCTAssertTrue(runner.canRetrySave)
+        XCTAssertTrue(runner.queue.isPaused)
+        XCTAssertEqual(runner.queue.item(item.id)?.status, .waiting)
+        XCTAssertEqual(runner.queue.item(item.id)?.attempts, 0)
+        XCTAssertTrue(try manager.contentsOfDirectory(atPath: runner.outputFolder.path).isEmpty)
+        try manager.removeItem(at: file)
+        runner.retrySave()
+        runner.resume()
+        try await f.settle(runner)
+        XCTAssertNil(runner.persistenceWarning)
+        XCTAssertNotNil(runner.fileURL(for: try XCTUnwrap(runner.queue.item(item.id))))
+        XCTAssertEqual(try manager.contentsOfDirectory(atPath: runner.outputFolder.path).count, 1)
+    }
+
+    func testInvalidPublicationPathAndCancelledRowDoNotBlockTheNextJob() async throws {
+        let f = try Fixture()
+        defer { f.cleanUp() }
+        let runner = f.runner(succeeding: true)
+        runner.pause()
+        let first = try runner.add(project: f.project, settings: .init(), title: "Master")
+        let cancelled = try runner.add(project: f.project, settings: .init(), title: "Cancelled")
+        let next = try runner.add(project: f.project, settings: .init(), title: "Next")
+        let file = runner.folder.appendingPathComponent("queue.json")
+        var saved = try ExportQueueArchive.decode(Data(contentsOf: file))
+        saved.queue.isPaused = false
+        saved.queue.start(first.id)
+        saved.queue.cancel(cancelled.id)
+        let outside = f.root.appendingPathComponent("Private.mov")
+        try Data("keep".utf8).write(to: outside)
+        try FileManager.default.createDirectory(at: runner.outputFolder, withIntermediateDirectories: true)
+        let token = try XCTUnwrap(MediaFileIdentity.readOnWorker(outside)).renderToken
+        for id in [first.id, cancelled.id] {
+            saved.files[id]?.publishing = .init(name: "../Private.mov", token: token)
+        }
+        try saved.data().write(to: file, options: .atomic)
+
+        let reopened = f.runner(succeeding: true)
+        reopened.startIfNeeded()
+        try await f.settle(reopened)
+        guard case .failed(let message) = reopened.queue.item(first.id)?.status else { return XCTFail("Unsafe path") }
+        XCTAssertFalse(message.contains("Private.mov"))
+        XCTAssertEqual(reopened.queue.item(cancelled.id)?.status, .cancelled)
+        XCTAssertEqual(f.launched.count, 1)
+        XCTAssertNotNil(reopened.fileURL(for: try XCTUnwrap(reopened.queue.item(next.id))))
+        reopened.remove(first.id, deleteFile: true)
+        reopened.remove(cancelled.id, deleteFile: true)
+        XCTAssertEqual(try Data(contentsOf: outside), Data("keep".utf8))
     }
 
     func testFullDiskPreservesBatchAndHDRSettingsAcrossRelaunch() async throws {

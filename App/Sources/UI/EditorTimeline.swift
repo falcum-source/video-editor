@@ -53,6 +53,7 @@ final class TimelineSurface: UIView, UIScrollViewDelegate {
     private var scale = TimelineScale(rate: .fps30, duration: .zero)
     private var rows: [Track] = []
     private var media: [UUID: MediaItem] = [:]
+    private var sound = ClipSoundIndex([])
     private var visible: [UUID: TimelineClip] = [:]
     private var clipWindow: TimelineClipWindow?
     private var selection: UUID?
@@ -237,6 +238,7 @@ final class TimelineSurface: UIView, UIScrollViewDelegate {
             addMarker.isEnabled = model.isOpen
             markers.model = model
             rows = Array(model.project.videoTracks.reversed()) + model.project.audioTracks
+            sound = ClipSoundIndex(rows)
             media = Dictionary(model.project.media.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
             scale.rate = model.project.settings.frameRate
             scale.duration = model.project.duration
@@ -564,7 +566,8 @@ final class TimelineSurface: UIView, UIScrollViewDelegate {
                 if zoomStart == nil {
                     let range = TimeRange(start: clip.sourceTime(at: max(clip.start, scale.time(start))),
                                           end: clip.sourceTime(at: min(clip.end, scale.time(end))))
-                    view.display(clip, item: item, track: row, model: model, range: range)
+                    view.display(clip, item: item, track: row, model: model, range: range,
+                                 hasSound: sound.playsOwnSound(clip, on: row.kind, item: item))
                 }
             }
         }
