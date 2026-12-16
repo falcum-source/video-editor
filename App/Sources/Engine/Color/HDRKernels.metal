@@ -44,9 +44,26 @@ static float hdrHLGOETF(float e) {
     return x <= 1.0 / 12.0 ? sqrt(3.0 * x) : hlgA * log(12.0 * x - hlgB) + hlgC;
 }
 
-// HLG or PQ values (BT.2020, not linear: the picture was read with no colour space) to linear light relative to
+// Core Image has already applied the buffer's YCbCr matrix. With
+// colour management disabled for HDR it does not change RGB primaries.
+// D65 RGB -> XYZ -> BT.2020, applied in linear light. Keep negative
+// components (P3 red) and highlights until the output transform.
+static float3 hdrTo2020(float3 v, float primaries) {
+    if (primaries < 0.5) { return v; }
+    if (primaries < 1.5) { // Display P3
+        return float3(dot(v, float3( 0.75383303, 0.19859737, 0.04756960)),
+                      dot(v, float3( 0.04574385, 0.94177722, 0.01247893)),
+                      dot(v, float3(-0.00121034, 0.01760172, 0.98360862)));
+    }
+    // BT.709
+    return float3(dot(v, float3(0.62740390, 0.32928304, 0.04331307)),
+                  dot(v, float3(0.06909729, 0.91954040, 0.01136232)),
+                  dot(v, float3(0.01639144, 0.08801331, 0.89559525)));
+}
+
+// HLG or PQ values (nonlinear: the picture was read with no colour space) to linear light relative to
 // reference white. transfer: 1 HLG, 2 PQ.
-float4 hdrDecode(sample_t s, float transfer) {
+float4 hdrDecode(sample_t s, float transfer, float primaries) {
     if (s.a <= 0.0) {
         return s;
     }
@@ -54,10 +71,12 @@ float4 hdrDecode(sample_t s, float transfer) {
     float3 l;
     if (transfer < 1.5) {
         float3 e = float3(hdrHLGInverseOETF(v.r), hdrHLGInverseOETF(v.g), hdrHLGInverseOETF(v.b));
+        // BT.2020 luma now represents the scene in its original gamut.
+        e = hdrTo2020(e, primaries);
         float ys = max(dot(e, hdrLuma2020), 0.0);
         l = e * (hdrHLGPeak * pow(ys, 0.2) / hdrReferenceWhite);
     } else {
-        l = hdrPQToNits(v) / hdrReferenceWhite;
+        l = hdrTo2020(hdrPQToNits(v), primaries) / hdrReferenceWhite;
     }
     return float4(l * s.a, s.a);
 }

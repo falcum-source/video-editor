@@ -11,7 +11,7 @@ enum GalleryFetch {
 
         var errorDescription: String? {
             switch self {
-            case .notFound: return "it is no longer in the photo library"
+            case .notFound: return "check Photos access or choose the item again."
             case .noFile: return PhotoImportIssue.unavailable
             case .notAVideoFile: return "this kind of video can't be copied"
             }
@@ -27,12 +27,38 @@ enum GalleryFetch {
         func remove() { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
     }
 
-    /// `progress` gets 0…1 (from any thread) while the file is downloaded or copied.
-    static func file(for asset: PHAsset, progress: @escaping @Sendable (Double) -> Void) async throws -> File {
-        switch asset.mediaType {
-        case .video: return try await video(asset, progress: progress)
-        case .image: return try await picture(asset, progress: progress)
-        default: throw Failure.noFile
+    /// Resolve one ID on the file worker, just before its transfer. Looking
+    /// up an entire selection in advance freezes the gallery and holds on
+    /// to items that may disappear during a previous iCloud download.
+    static func file(for id: String, progress: @escaping @Sendable (Double) -> Void) async throws -> File {
+        try await authorizedFile(for: id, access: {
+            GalleryAccess(PHPhotoLibrary.authorizationStatus(for: .readWrite))
+        }, lookup: { id in
+            PHAsset.fetchAssets(withLocalIdentifiers: [id], options: nil).firstObject
+        }) { asset in
+            switch asset.mediaType {
+            case .video: return try await video(asset, progress: progress)
+            case .image: return try await picture(asset, progress: progress)
+            default: throw Failure.noFile
+            }
+        }
+    }
+
+    /// The system PhotosPicker supplies its own file grants. This additional
+    /// check applies only to the gallery and never requests broader access.
+    static func authorizedFile<Asset>(for id: String, access: () -> GalleryAccess,
+                                      lookup: (String) -> Asset?, download: (Asset) async throws -> File) async throws -> File {
+        try Task.checkCancellation()
+        guard access().canRead, let asset = lookup(id) else { throw Failure.notFound }
+        let copy = try await download(asset)
+        do {
+            try Task.checkCancellation()
+            let current = access()
+            guard current == .full || (current == .limited && lookup(id) != nil) else { throw Failure.notFound }
+            return copy
+        } catch {
+            copy.remove()
+            throw error
         }
     }
 

@@ -33,13 +33,18 @@ enum HDRRenderer {
     /// A decoded frame as a picture in the context's working space. `transfer` HLG or PQ (`transfer(of:)`): decoded
     /// by the app's kernel (1.0 reference white, highlights above); nil: left to Core Image's colour management.
     static func sourceImage(_ buffer: CVPixelBuffer, transfer: TransferFunction?) -> CIImage {
-        guard let transfer, let kernel = decodeKernel else {
+        guard let transfer, transfer != .sdr, let kernel = decodeKernel else {
             return CIImage(cvPixelBuffer: buffer)
         }
         // No colour space: the HLG / PQ values as they are (Core Image still turns 4:2:0 into RGB by the frame's
         // matrix), for the kernel to decode.
         let raw = CIImage(cvPixelBuffer: buffer, options: [.colorSpace: NSNull()])
-        guard let linear = kernel.apply(extent: raw.extent, arguments: [raw, code(transfer)]) else {
+        let tag = CVBufferCopyAttachment(buffer, kCVImageBufferColorPrimariesKey, nil) as? String
+        let primaries: NSNumber
+        if tag == (kCVImageBufferColorPrimaries_P3_D65 as String) { primaries = 1 }
+        else if tag == (kCVImageBufferColorPrimaries_ITU_R_709_2 as String) { primaries = 2 }
+        else { primaries = 0 }   // BT.2020, including untagged HDR
+        guard let linear = kernel.apply(extent: raw.extent, arguments: [raw, code(transfer), primaries]) else {
             return CIImage(cvPixelBuffer: buffer)
         }
         return linear

@@ -125,30 +125,32 @@ extension EditorModel {
             return nil
         }
         var pieces: [UUID] = []
-        var placed: MusicRemixPlan?
+        var placement: (plan: MusicRemixPlan, shorterFade: Bool)?
         var failure: Error?
         let done = edit("Remix music") { p in
             do {
                 if request.stream == 0, item.beats == nil { try p.setBeatGrid(grid, for: item.id) }
                 pieces = try p.applyMusicRemix(plan, to: id, at: request.range.start, crossfade: settings.crossfade)
-                placed = try request.placed(plan, pieces: pieces, in: p, settings: settings)
+                placement = try request.finishPlacement(plan, pieces: pieces, in: &p, settings: settings)
             } catch {
                 failure = error
                 throw error
             }
         }
-        guard done, let placed else {
+        guard done, let placement else {
             if let failure { message = EditorModel.describeRemix(failure) }
             return nil
         }
         if let first = pieces.first { selection = first }
+        let placed = placement.plan
+        let note = placement.shorterFade ? " Shortened crossfades to fit the recording." : ""
         let seconds = placed.duration.seconds.formatted(.number.precision(.fractionLength(2)))
         if !placed.withinTolerance {
             let asked = placed.target.seconds.formatted(.number.precision(.fractionLength(2)))
-            message = "Remixed to \(seconds) s. You asked for \(asked) s. Undo restores the previous music."
+            message = "Remixed to \(seconds) s. You asked for \(asked) s. Undo restores the previous music." + note
         } else {
             let count = max(0, pieces.count - 1)
-            message = "Remixed to \(seconds) s (\(count) \(count == 1 ? "join" : "joins"))."
+            message = "Remixed to \(seconds) s (\(count) \(count == 1 ? "join" : "joins"))." + note
         }
         return placed
     }

@@ -45,6 +45,7 @@ struct CaptionLanguagePicker: View {
                         Image(systemName: "xmark.circle.fill").font(.system(size: 17)).frame(width: 46, height: 46).contentShape(Rectangle())
                     }
                     .accessibilityLabel("Clear language search")
+                    .accessibilityIdentifier("captions.clearLanguageSearch")
                 }
                 Divider().frame(height: 20)
                 Button {

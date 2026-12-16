@@ -113,6 +113,6 @@ struct EffectTarget: Equatable {
     }
 
     func dragType(session: UUID) -> String {
-        "com.destinovacall.editor.effect." + session.uuidString.lowercased() + "." + clip.id.uuidString.lowercased()
+        EffectDragSnapshot.type(session: session, selection: clip.id)
     }
 }

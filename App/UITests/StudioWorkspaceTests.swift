@@ -99,10 +99,18 @@ final class StudioWorkspaceTests: XCTestCase {
         }
         browser.buttons["Gaming"].firstMatch.tap()
         app.buttons["Mirror"].tap()
-        let mode = app.buttons["Mode"].firstMatch
-        XCTAssertTrue(mode.appears(within: 4))
+        // iOS reports menu-backed controls as either buttons or pop-up buttons.
+        // Check the parameter's name and value separately from its role.
+        let mode = app.descendants(matching: .any)["effect.parameter.mirror.mode"].firstMatch
+        scrollInspectorTo(mode, in: app)
+        assertMinimumTouchTarget(mode, name: "Mirror mode")
+        XCTAssertEqual(mode.label, "Mode")
+        XCTAssertEqual(mode.value as? String, "Left to right")
         mode.tap()
-        app.descendants(matching: .any)["Four ways"].firstMatch.tap()
+        let four = app.descendants(matching: .any)["Four ways"].firstMatch
+        XCTAssertTrue(four.waitForHittable())
+        four.tap()
+        XCTAssertEqual(mode.value as? String, "Four ways")
         let gaming = XCTAttachment(screenshot: app.editorScreenshot())
         gaming.name = "Mirror mode choices in the compact inspector"
         gaming.lifetime = .keepAlways
@@ -156,6 +164,9 @@ final class StudioWorkspaceTests: XCTestCase {
         XCTAssertFalse(undo.isEnabled)
         let timeline = app.scrollViews["editor.timeline"]
         XCTAssertTrue(timeline.waitForHittable())
+        // Capture the original identity. The dragged copy has the same name.
+        let redID = app.buttons["Red, V1"].identifier
+        XCTAssertTrue(redID.hasPrefix("editor.clip."))
         // The ruler is directly above the first track and chooses an unlocked
         // destination automatically, even if this device only shows one row.
         let ruler = timeline.coordinate(withNormalizedOffset: CGVector(dx: 0.75, dy: 0))
@@ -168,14 +179,32 @@ final class StudioWorkspaceTests: XCTestCase {
         app.buttons["Gallery"].tap()
         XCTAssertTrue(app.buttons["gallery.request"].appears(within: 4))
 
-        let clip = app.buttons.matching(NSPredicate(
-            format: "identifier BEGINSWITH 'editor.clip.' AND label BEGINSWITH 'Red,'"
-        )).firstMatch
-        XCTAssertTrue(clip.waitForHittable())
-        if !clip.isSelected { clip.tap() }
+        let clip = app.buttons[redID]
+        func selectRed() {
+            XCTAssertTrue(clip.waitForHittable())
+            if !clip.isSelected {
+                // Tap inside the visible body, away from trim handles and the cut.
+                let body = clip.frame.intersection(timeline.frame)
+                XCTAssertGreaterThan(body.width, 44)
+                XCTAssertGreaterThan(body.height, 0)
+                let origin = timeline.frame.origin
+                timeline.coordinate(withNormalizedOffset: .zero)
+                    .withOffset(CGVector(dx: body.midX - origin.x, dy: body.midY - origin.y)).tap()
+            }
+            XCTAssertTrue(clip.isSelected, "Select the original Red clip on V1 after Undo.")
+        }
+        selectRed()
         let panel = app.scrollViews["editor.clipInspector"].firstMatch
-        let dragTile = app.buttons["effect.add.motionBlur"]
-        XCTAssertTrue(dragTile.waitForHittable())
+        let browser = app.scrollViews["editor.effectBrowser"].firstMatch
+        XCTAssertTrue(browser.waitForHittable())
+        let dragTile = browser.buttons["effect.add.motionBlur"]
+        guard dragTile.waitForHittable(within: browser.frame) else {
+            let shot = XCTAttachment(screenshot: app.editorScreenshot())
+            shot.name = "Studio after selecting the original Red clip"
+            shot.lifetime = .keepAlways
+            add(shot)
+            return XCTFail("Motion blur should offer Add for Red. \(browser.debugDescription)")
+        }
         XCTAssertTrue(panel.waitForHittable())
         let start = dragTile.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
         let destination = panel.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.25))
@@ -185,6 +214,24 @@ final class StudioWorkspaceTests: XCTestCase {
         undo.tap()
         XCTAssertFalse(undo.isEnabled, "A drop adds one effect in one undo step.")
         XCTAssertFalse(panel.buttons["effect.remove.motionBlur"].exists)
+
+        // A tile dropped on Green must not go to the selected Red clip.
+        let green = app.buttons.matching(NSPredicate(
+            format: "identifier BEGINSWITH 'editor.clip.' AND label BEGINSWITH 'Green,'"
+        )).firstMatch
+        XCTAssertTrue(green.waitForHittable())
+        XCTAssertTrue(clip.isSelected)
+        let greenPoint = green.coordinate(withNormalizedOffset: CGVector(dx: 0.3, dy: 0.5))
+        start.press(forDuration: 0.8, thenDragTo: greenPoint, withVelocity: .slow, thenHoldForDuration: 0.25)
+        XCTAssertTrue(undo.waitForHittable())
+        XCTAssertTrue(clip.isSelected)
+        XCTAssertFalse(panel.buttons["effect.remove.motionBlur"].exists)
+        greenPoint.tap()
+        XCTAssertTrue(panel.buttons["effect.remove.motionBlur"].waitForHittable())
+        undo.tap()
+        XCTAssertFalse(undo.isEnabled)
+        XCTAssertFalse(panel.buttons["effect.remove.motionBlur"].exists)
+        selectRed()
         for id in ["motionBlur", "crop"] {
             let tile = app.buttons["effect.add." + id]
             XCTAssertTrue(tile.waitForHittable())

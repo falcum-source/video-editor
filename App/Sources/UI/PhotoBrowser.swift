@@ -420,7 +420,7 @@ struct MediaImportProgress: View {
     var body: some View {
         if progress.isRunning {
             HStack(spacing: 8) {
-                ProgressView(value: progress.fraction) {
+                ProgressView(value: progress.displayedFraction) {
                     Text("Importing \(max(1, progress.current)) of \(progress.total)")
                         .font(.footnote.monospacedDigit())
                 }
@@ -430,7 +430,7 @@ struct MediaImportProgress: View {
                         Image(systemName: "xmark.circle.fill").frame(width: 44, height: 44)
                     }
                     .buttonStyle(.plain)
-                    .accessibilityLabel("Cancel Photos import")
+                    .accessibilityLabel(progress.isFiles ? "Cancel Files import" : "Cancel Photos import")
                 }
             }
             .padding(.horizontal, 10)

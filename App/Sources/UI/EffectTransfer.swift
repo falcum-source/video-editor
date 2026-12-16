@@ -1,7 +1,7 @@
 import EditorCore
 import SwiftUI
 
-/// Only mounted pairs in the same editor share this identity. Detached
+/// Only destinations in the same editor share this identity. Detached
 /// windows, clipboard import and other projects aren't destinations.
 private struct EffectDragSession: EnvironmentKey {
     static let defaultValue: UUID? = nil
@@ -27,14 +27,29 @@ extension EffectTarget {
         model.player.pause()
         return model.edit("Add effect") { _ = try $0.addEffect(kind, to: clip.id) }
     }
+}
 
-    func provider(_ kind: EffectKind, model: EditorModel, session: UUID) -> NSItemProvider {
+@MainActor
+extension EffectDragSnapshot {
+    init(_ model: EditorModel) {
+        self.init(project: model.rootProject, path: model.timelinePath, selection: model.selection)
+    }
+
+    func ready(_ model: EditorModel) -> Bool {
+        ProjectItemTransfer.ready(model) &&
+            matches(model.rootProject, path: model.timelinePath, selection: model.selection)
+    }
+
+    static func provider(_ kind: EffectKind, source: EffectTarget?, model: EditorModel, session: UUID) -> NSItemProvider {
         let provider = NSItemProvider()
-        guard ready(model) else { return provider }
-        provider.registerDataRepresentation(forTypeIdentifier: dragType(session: session),
+        guard ProjectItemTransfer.ready(model), source?.clip.id == model.selection,
+              source?.ready(model) != false else { return provider }
+        let snapshot = Self(model)
+        let type = Self.type(session: session, selection: snapshot.selection)
+        provider.registerDataRepresentation(forTypeIdentifier: type,
                                             visibility: .ownProcess) { [weak model] complete in
             Task { @MainActor in
-                guard let model, ready(model) else {
+                guard let model, snapshot.ready(model) else {
                     complete(nil, CocoaError(.userCancelled))
                     return
                 }

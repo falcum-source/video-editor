@@ -16,6 +16,49 @@ final class NoiseLearningTargetTests: XCTestCase {
         return (project, video, mic)
     }
 
+    func testOpeningMediaCanFinishDuringMeasurementAndNoiseLearning() throws {
+        var (original, _, mic) = try session()
+        original.media[0].width = 0
+        original.media[0].height = 0
+        original.media[0].frameRate = nil
+        let target = try XCTUnwrap(NoiseLearningTarget(original, clipID: mic.id))
+        var current = original
+        current.setDetails(MediaDetails(added: Date(), audioCodec: "AAC"), of: mic.mediaID)
+        XCTAssertNotEqual(current, original)
+        XCTAssertTrue(current.matchesLoudnessScan(original))
+        current.media[0].width = 1920
+        current.media[0].height = 1080
+        current.media[0].frameRate = .fps60
+        current.media[0].color = .sdr
+        XCTAssertTrue(current.matchesLoudnessScan(original))
+        XCTAssertTrue(target.matches(current))
+        try target.apply(profile, to: &current)
+        XCTAssertEqual(current.panel.entry(mic.mediaID)?.details?.audioCodec, "AAC")
+        XCTAssertFalse(current.matchesLoudnessScan(original))
+    }
+
+    func testBackgroundDetailsCannotHideMixerOrNestedEdits() throws {
+        var (original, _, mic) = try session()
+        try original.nest(clipIDs: [mic.id])
+        var current = original
+        current.setDetails(MediaDetails(audioCodec: "AAC"), of: mic.mediaID)
+        XCTAssertTrue(current.matchesLoudnessScan(original))
+        let sequence = try XCTUnwrap(current.nested.first)
+        XCTAssertFalse(try XCTUnwrap(current.focused(on: sequence.id)).matchesLoudnessScan(original))
+        let sound = try XCTUnwrap(sequence.tracks.firstIndex { $0.kind == .audio })
+        current.nested[0].tracks[sound].muted.toggle()
+        XCTAssertFalse(current.matchesLoudnessScan(original))
+        current.nested = original.nested
+        current.masterVolume = 0.3
+        XCTAssertFalse(current.matchesLoudnessScan(original))
+        current.masterVolume = original.masterVolume
+        try current.setMixAutomation([(.zero, 1), (Time(seconds: 1), 0.2)], parameter: .volume, strip: .master)
+        XCTAssertFalse(current.matchesLoudnessScan(original))
+        current.mix = original.mix
+        _ = try current.addMixEffect(.limiter, to: .master)
+        XCTAssertFalse(current.matchesLoudnessScan(original))
+    }
+
     func testScanPreservesBypassStrengthKeysMicAndUndo() throws {
         var (project, _, mic) = try session()
         let voice = try project.enhanceVoice(mic.id, strength: 0.4, mic: .deskMic)
@@ -49,6 +92,7 @@ final class NoiseLearningTargetTests: XCTestCase {
             default: project.media[0].audioStreams?.swapAt(0, 1)
             }
             let edited = project
+            XCTAssertFalse(project.matchesLoudnessScan(original))
             XCTAssertFalse(target.matches(project))
             XCTAssertThrowsError(try target.apply(profile, to: &project))
             XCTAssertEqual(project, edited)

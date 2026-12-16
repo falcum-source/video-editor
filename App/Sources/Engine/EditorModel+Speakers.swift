@@ -333,6 +333,45 @@ extension EditorModel {
         return reserved
     }
 
+    /// AVAssetReader's sample-rate converter may stop short of a word at
+    /// the end of a track. Read at most 250 ms without rate conversion. A
+    /// missing packet, a shifted clock or a shortened track is still a veto.
+    static func recoverSpeakerTail(asset: AVAsset, track: AVAssetTrack, range: TimeRange,
+                                   pcm: inout [Float], decoded: inout IndexSet) throws {
+        guard Time(seconds: Double(pcm.count) / 48_000) == range.duration,
+              let reader = try? AVAssetReader(asset: asset) else { return }
+        let start = max(range.start, range.end - Time(seconds: 0.25))
+        reader.timeRange = TimeRange(start: start, end: range.end).cm
+        let output = AVAssetReaderTrackOutput(track: track, outputSettings: [
+            AVFormatIDKey: kAudioFormatLinearPCM, AVNumberOfChannelsKey: 1,
+            AVLinearPCMBitDepthKey: 32, AVLinearPCMIsFloatKey: true,
+            AVLinearPCMIsBigEndianKey: false, AVLinearPCMIsNonInterleaved: false
+        ])
+        output.alwaysCopiesSampleData = false
+        guard reader.canAdd(output) else { return }
+        reader.add(output)
+        guard reader.startReading() else { return }
+        defer { if reader.status == .reading { reader.cancelReading() } }
+        var native = [Float](), block = [Float]()
+        var rate = 0
+        while let buffer = output.copyNextSampleBuffer() {
+            try Task.checkCancellation()
+            let stamp = CMSampleBufferGetPresentationTimeStamp(buffer)
+            guard stamp.isNumeric, let format = CMSampleBufferGetFormatDescription(buffer),
+                  let audio = CMAudioFormatDescriptionGetStreamBasicDescription(format)?.pointee,
+                  audio.mChannelsPerFrame == 1, audio.mBytesPerFrame == 4,
+                  let hz = Int(exactly: audio.mSampleRate), (8_000...48_000).contains(hz),
+                  rate == 0 || rate == hz,
+                  Time(stamp) == start + Time(seconds: Double(native.count) / Double(hz)),
+                  SampleBufferPCM.floats(buffer, into: &block), block.count == CMSampleBufferGetNumSamples(buffer),
+                  block.count <= hz / 4 - native.count else { return }
+            rate = hz
+            native.append(contentsOf: block)
+        }
+        guard reader.status == .completed else { return }
+        SpeakerReadWindow.recoverTail(native, rate: rate, into: &pcm, decoded: &decoded)
+    }
+
     /// Decode bounded groups of adjacent words. Keep source times, including an audio track's start offset.
     private static func readSpeakers(_ entry: MediaLibrary.Loaded, item: MediaItem, streams: [Int],
                                      splitStereo: Bool, transcript: Transcript, indices: [Int],
@@ -374,8 +413,11 @@ extension EditorModel {
                 let range = TimeRange(start: offset, end: limit)
                 let stereo = splitStereo ? try SplitStereo.read(asset: entry.asset, track: track, range: range) : nil
                 var decoded = IndexSet()
-                let pcm = splitStereo ? [] : try readMono(asset: entry.asset, track: track, range: range,
+                var pcm = splitStereo ? [] : try readMono(asset: entry.asset, track: track, range: range,
                                                           alignToSource: true, decoded: &decoded)
+                if !splitStereo, SpeakerReadWindow.missingTail(frames: pcm.count, decoded: decoded) != nil {
+                    try recoverSpeakerTail(asset: entry.asset, track: track, range: range, pcm: &pcm, decoded: &decoded)
+                }
                 for index in window.indices {
                     try Task.checkCancellation()
                     let word = words[index]

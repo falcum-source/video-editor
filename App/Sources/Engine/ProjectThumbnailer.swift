@@ -5,6 +5,19 @@ import EditorCore
 import ImageIO
 import UniformTypeIdentifiers
 
+extension Project {
+    /// A raw still skips every mask. The same recording can appear in
+    /// another sequence or on a different, otherwise unmasked strip.
+    var requiresMaskedCover: Bool {
+        func usesMasks(_ tracks: [Track]) -> Bool {
+            tracks.contains { track in
+                track.kind == .video && track.clips.contains { !$0.masks.isEmpty }
+            }
+        }
+        return usesMasks(tracks) || nested.contains { usesMasks($0.tracks) }
+    }
+}
+
 /// Makes the picture the projects list shows for a project (`thumbnail.jpg` in its folder): the frame at the
 /// playhead, drawn as the preview draws it (effects, colour, titles), about 480 pixels wide. Made a little after
 /// a save, so a burst of edits makes one picture. Used from the main thread.
@@ -18,6 +31,21 @@ final class ProjectThumbnailer {
 
     /// Makes the open project's picture `delay` seconds from now, unless it is saved again first.
     func schedule(_ model: EditorModel) {
+        // A save can return to Home before the deferred render runs.
+        let project = model.rootProject
+        if project.requiresMaskedCover { removeCover(project.id, from: model.store) }
+        enqueue(model)
+    }
+
+    private func removeCover(_ id: UUID, from store: ProjectStore) {
+        let url = store.thumbnailURL(id)
+        if FileManager.default.fileExists(atPath: url.path) {
+            try? FileManager.default.removeItem(at: url)
+            store.thumbnailChanged(id)
+        }
+    }
+
+    private func enqueue(_ model: EditorModel) {
         let id = model.rootProject.id
         pending[id]?.cancel()
         // Keeps hold of the model: a project closed right after an edit still gets its picture.
@@ -26,7 +54,7 @@ final class ProjectThumbnailer {
             // Drawing a frame of the timeline uses the decoders and the graphics chip the preview is playing with:
             // it waits until playing stops (or the project is closed, `flush`).
             if model.player.isPlaying {
-                self.schedule(model)
+                self.enqueue(model)
                 return
             }
             self.pending[id] = nil
@@ -68,16 +96,17 @@ final class ProjectThumbnailer {
     private func render(_ model: EditorModel) async {
         let store = model.store, project = model.rootProject, id = project.id
         let url = store.thumbnailURL(id)
-        guard !Task.isCancelled, store.contains(id) else { return }
+        guard !Task.isCancelled, store.savedProject(id) == project else { return }
         // Never keep the old JPEG when the last visible clip is switched off.
         let visible = project.videoTracks.filter { !$0.hidden }.flatMap(\.clips).filter(\.isEnabled)
         guard !visible.isEmpty else {
-            if FileManager.default.fileExists(atPath: url.path) {
-                try? FileManager.default.removeItem(at: url)
-                store.thumbnailChanged(id)
-            }
+            removeCover(id, from: store)
             return
         }
+        // Fail closed if the composition, image generator or JPEG writer
+        // fails. A previous editor's pending render must never restore it.
+        let masked = project.requiresMaskedCover
+        if masked { removeCover(id, from: store) }
         var picture: CGImage?
         // The media must be open for the timeline to be drawn; a project closed before it opened has only the
         // first clip's own picture.
@@ -86,14 +115,14 @@ final class ProjectThumbnailer {
                                                                                             playhead: model.player.time),
                                                      settings: project.settings)
         }
-        if picture == nil { picture = await firstClipPicture(model, project: project, clips: visible) }
+        if picture == nil, !masked { picture = await firstClipPicture(model, project: project, clips: visible) }
         guard !Task.isCancelled, let picture, store.contains(id), model.rootProject == project else { return }
         // Encode off the main thread. A newer render can remove the old cover while this
         // one is writing. Only publish the finished JPEG if this is still the current edit.
         let staged = url.deletingLastPathComponent().appendingPathComponent(".thumbnail-" + UUID().uuidString)
         let written = await Task.detached(priority: .utility) { ProjectThumbnailer.writeJPEG(picture, to: staged) }.value
         guard written else { return }
-        guard !Task.isCancelled, store.contains(id), model.rootProject == project,
+        guard !Task.isCancelled, store.savedProject(id) == project, model.rootProject == project,
               Darwin.rename(staged.path, url.path) == 0 else {
             try? FileManager.default.removeItem(at: staged)
             return

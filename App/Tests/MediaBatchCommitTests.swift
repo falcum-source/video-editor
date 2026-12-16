@@ -1,3 +1,4 @@
+import Combine
 import EditorCore
 import XCTest
 @testable import Editor
@@ -110,5 +111,57 @@ final class MediaBatchCommitTests: XCTestCase {
             XCTAssertEqual(try ProjectStore(root: store.root).open(project.id), project)
         }
         XCTAssertFalse(model.canUndo)
+    }
+
+    @MainActor
+    func testCancellingFilesAtSecondItemDiscardsTheFirstCopyAndKeepsBothOriginals() async throws {
+        let store = ProjectStore(root: root.appendingPathComponent("Projects"))
+        let project = try store.create(name: "Cut")
+        let model = EditorModel(project: project, store: store)
+        defer { finish(model) }
+        let files = try [sample("A", frequency: 220), sample("B", frequency: 880)]
+        let contents = try files.map { try Data(contentsOf: $0) }
+        let progress = model.galleryImport
+        var cancelled = false
+        let observation = progress.$current.sink { current in
+            if current == 2 {
+                XCTAssertTrue(progress.canCancel && progress.isFiles)
+                cancelled = true
+                progress.cancel()
+            }
+        }
+        defer { observation.cancel() }
+        await model.importFiles(files)
+        XCTAssertTrue(cancelled)
+        XCTAssertFalse(model.isImporting || progress.isRunning || progress.canCancel)
+        XCTAssertEqual(model.rootProject, project)
+        XCTAssertEqual(try ProjectStore(root: store.root).open(project.id), project)
+        XCTAssertFalse(model.canUndo)
+        XCTAssertTrue(try FileManager.default.contentsOfDirectory(atPath: store.mediaFolder(project.id).path).isEmpty)
+        XCTAssertEqual(try files.map { try Data(contentsOf: $0) }, contents)
+    }
+
+    @MainActor
+    func testLateImportAfterSequenceSwitchGoesOnlyToProjectBinEvenDuringDrag() async throws {
+        let store = ProjectStore(root: root.appendingPathComponent("Projects"))
+        var project = try store.create(name: "Cut")
+        let sequence = try project.newSequence(name: "Other timeline")
+        try store.save(project)
+        let model = EditorModel(project: project, store: store)
+        defer { finish(model) }
+        let item = try await model.library.stageImport(at: sample("A", frequency: 220))
+        let destination = model.timelinePath
+        XCTAssertTrue(model.openSequence(sequence))
+        model.beginDrag()
+        await model.commitImports([item], at: .zero, path: destination)
+        XCTAssertEqual(model.rootProject, project)
+        model.cancelDrag()
+        XCTAssertTrue(model.message?.contains("Project bin only") == true)
+        let saved = try ProjectStore(root: store.root).open(project.id)
+        XCTAssertEqual(saved.tracks, project.tracks)
+        XCTAssertEqual(saved.nested, project.nested)
+        XCTAssertNotNil(saved.mediaItem(item.item.id))
+        model.undo()
+        XCTAssertEqual(model.rootProject, project)
     }
 }

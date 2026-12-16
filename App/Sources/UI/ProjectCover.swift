@@ -19,6 +19,7 @@ struct ProjectCover: View {
             .clipped()
             .accessibilityHidden(true)
             .task(id: project) {
+                if project.thumbnailURL == nil { picture = nil }
                 let image = await model.projectThumbnail(project.id, size: CGSize(width: 300, height: 110))
                 guard !Task.isCancelled else { return }
                 picture = image

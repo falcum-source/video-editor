@@ -19,7 +19,11 @@ final class AutoReframeEngineTests: XCTestCase {
         try project.adjust(clip.id) { $0.transform.scale = 1.25 }
         try project.setKeyframe(.scale, of: clip.id, at: .zero, value: 1.25)
         try project.setKeyframe(.scale, of: clip.id, at: Time(seconds: 1), value: 1.5)
-        let model = EditorModel(project: project, store: ProjectStore(root: root), exportOnly: true)
+        // Undoing a media relink requires an editable project whose
+        // saved source is still ours. An export-only reader cannot own it.
+        let store = ProjectStore(root: root)
+        try store.save(project)
+        let model = EditorModel(project: project, store: store)
         model.selection = clip.id
         return (model, clip.id)
     }
@@ -71,6 +75,7 @@ final class AutoReframeEngineTests: XCTestCase {
     func testCommandChecksTheSameSourceAndTrackAsTheInspector() throws {
         let (model, id) = try fixture()
         defer { model.release() }
+        let source = try XCTUnwrap(model.reframeTarget(id))
         let action = "clip.autoReframe"
         XCTAssertTrue(model.canPerform(actionID: action))
         let location = try XCTUnwrap(model.project.locate(id))
@@ -85,6 +90,7 @@ final class AutoReframeEngineTests: XCTestCase {
         XCTAssertFalse(model.canPerform(actionID: action))
         model.undo()
         XCTAssertEqual(model.selectedClip?.id, id)
+        XCTAssertEqual(model.reframeTarget(id), source)
         XCTAssertTrue(model.canPerform(actionID: action))
         model.selection = nil
         XCTAssertFalse(model.canPerform(actionID: action))
@@ -110,6 +116,7 @@ final class AutoReframeEngineTests: XCTestCase {
             XCTAssertFalse(model.applyReframe(plan, to: target))
             XCTAssertEqual(model.project, edited)
             model.undo()
+            XCTAssertEqual(model.reframeTarget(id), target)
             XCTAssertFalse(model.canUndo)
         }
         model.selection = nil

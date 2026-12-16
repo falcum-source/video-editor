@@ -23,7 +23,7 @@ final class NearbyTransfer: ObservableObject {
     private var browser: NWBrowser?
     private var listener: NWListener?
     private var link: NWConnection?
-    private var files: [URL]?
+    private var files: NearbyLink.Selection?
     var isSending: Bool { files != nil }
     private var count = 0
     private var task: Task<Void, Never>?
@@ -135,10 +135,26 @@ final class NearbyTransfer: ObservableObject {
         guard !busy, applicationState() != .background else { return }
         guard !urls.isEmpty, urls.count <= TransferBatch.limit else { stop("Choose 1 to 64 files."); return }
         receipt = nil
-        files = urls
         count = urls.count
         let title = count == 1 ? urls[0].lastPathComponent : "\(count) files"
         busy = true
+        status = "Checking selected files…"
+        task = Task { [weak self] in
+            guard !Task.isCancelled else { return }
+            let worker = Task.detached(priority: .userInitiated) { try NearbyLink.Selection(urls) }
+            do {
+                let selection = try await withTaskCancellationHandler { try await worker.value } onCancel: { worker.cancel() }
+                guard !Task.isCancelled, let self else { return }
+                guard self.applicationState() != .background else { self.stop(); return }
+                self.files = selection
+                self.startBrowsing(title)
+            } catch {
+                if !Task.isCancelled { self?.stop("A selected file is unavailable. Make it available in Files and choose it again.") }
+            }
+        }
+    }
+
+    private func startBrowsing(_ title: String) {
         status = "Choose a receiver for \(title). Tap Receive on the other device."
         let search = NWBrowser(for: .bonjour(type: TransferWire.serviceType, domain: nil), using: .tcp)
         browser = search

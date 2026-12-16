@@ -125,6 +125,28 @@ final class SpeakerSavedRouteTests: XCTestCase {
         XCTAssertEqual(model.transcripts.confirmedMicrophones[item.id], [0, 1])
     }
 
+    func testNativeTrackEndReadRecoversOnlyTheMissingFramesOnBothTracks() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let file = try await interview(in: root)
+        let asset = AVURLAsset(url: file)
+        let tracks = try await asset.loadTracks(withMediaType: .audio)
+        XCTAssertEqual(tracks.count, 2)
+        for (i, track) in tracks.enumerated() {
+            var decoded = IndexSet(integersIn: 0..<180_000)
+            var pcm = [Float](repeating: 0, count: 192_000)
+            pcm[179_999] = 1
+            try EditorModel.recoverSpeakerTail(asset: asset, track: track,
+                                               range: TimeRange(start: .zero, end: Time(seconds: 4)),
+                                               pcm: &pcm, decoded: &decoded)
+            XCTAssertTrue(decoded.contains(integersIn: 0..<192_000))
+            XCTAssertEqual(pcm[179_999], 1)
+            let signal = pcm[180_000...].contains { abs($0) > 0.001 }
+            XCTAssertEqual(signal, i == 1)
+        }
+    }
+
     @MainActor
     func testStoredMicPairSurvivesMissingChannelCountAndManualCorrections() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)

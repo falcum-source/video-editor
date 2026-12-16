@@ -50,8 +50,9 @@ final class NearbyTransferTests: XCTestCase {
     private func send(_ pipe: Pipe, _ codes: Comparison, _ urls: [URL]) async throws {
         defer { pipe.close() }
         let link = NearbyLink(pipe)
+        let selection = try NearbyLink.Selection(urls)
         try await link.pair(sending: true) { await codes.check($0) }
-        try await link.upload(urls) { _, _ in }
+        try await link.upload(selection) { _, _ in }
     }
 
     private enum Drop { case afterFirstChunk, confirmation, none }
@@ -144,7 +145,7 @@ final class NearbyTransferTests: XCTestCase {
             defer { sender.close() }
             let link = NearbyLink(sender) { XCTFail("A cancelled upload began finalization") }
             try await link.pair(sending: true) { await codes.check($0) }
-            try await link.upload(urls) { file, sample in
+            try await link.upload(.init(urls)) { file, sample in
                 if file.i == 1 && sample.bytes == file.size {
                     withUnsafeCurrentTask { $0?.cancel() }
                 }
@@ -163,7 +164,7 @@ final class NearbyTransferTests: XCTestCase {
         let link = NearbyLink(retry)
         try await link.pair(sending: true) { await pair.check($0) }
         var samples: [NearbyProgress] = []
-        try await link.upload(urls) { file, sample in
+        try await link.upload(.init(urls)) { file, sample in
             if file.i == 1 { samples.append(sample) }
         }
         let saved = try await receipt
@@ -463,6 +464,39 @@ final class NearbyTransferTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: receipt.files[0]), source)
     }
 
+    func testReplacementDuringPairingStopsBeforeAnyOffer() async throws {
+        let manager = FileManager.default
+        let root = manager.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try manager.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? manager.removeItem(at: root) }
+        let urls = ["first.mov", "second.mov"].map { root.appendingPathComponent($0) }
+        let date = Date(timeIntervalSince1970: 1_700_000_000)
+        for url in urls {
+            try Data([1]).write(to: url)
+            try manager.setAttributes([.modificationDate: date], ofItemAtPath: url.path)
+        }
+        let selection = try NearbyLink.Selection(urls)
+        let (sender, receiver) = Pipe.pair()
+        let codes = Comparison()
+        let link = NearbyLink(sender)
+        let peer = NearbyLink(receiver)
+        async let paired: Void = peer.pair(sending: false) { await codes.check($0) }
+        try await link.pair(sending: true) { code in
+            await codes.check(code)
+            try Data([77]).write(to: urls[1], options: .atomic)
+            try manager.setAttributes([.modificationDate: date], ofItemAtPath: urls[1].path)
+        }
+        try await paired
+        let handshake = sender.sent
+        receiver.close() // No reply even if a regression sends an offer.
+        defer { sender.close() }
+        do {
+            try await link.upload(selection) { _, _ in XCTFail("Started sending a changed selection") }
+            XCTFail("A replacement was sent")
+        } catch NearbyError.sourceChanged {}
+        XCTAssertEqual(sender.sent, handshake)
+    }
+
     func testReplacementDuringApprovalIsNeverSentEvenWithTheSameSizeAndDate() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         let cache = root.appendingPathComponent("Cache")
@@ -608,7 +642,7 @@ final class NearbyTransferTests: XCTestCase {
         let link = NearbyLink(sender) { sender.failAfterForwarding = true }
         try await link.pair(sending: true) { await codes.check($0) }
         do {
-            try await link.upload(urls) { _, _ in }
+            try await link.upload(.init(urls)) { _, _ in }
             XCTFail("The final send reported a failure")
         } catch NearbyError.unconfirmed {
             // No safe automatic retry. The other end can already own a verified copy.
@@ -870,6 +904,26 @@ final class NearbyTransferTests: XCTestCase {
             XCTAssertFalse(transfer.status.contains("resume"))
             stale = prompt.id
         }
+    }
+
+    @MainActor
+    func testDismissalDuringSelectionCannotRestartDiscoveryOrReplaceAnotherPrompt() async throws {
+        let transfer = NearbyTransfer(applicationState: { .active })
+        // No file or network access. Cancel before the selection worker gets a turn.
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".mov")
+        transfer.browse([file])
+        XCTAssertTrue(transfer.busy)
+        transfer.sheetDismissed()
+        XCTAssertFalse(transfer.busy)
+        transfer.busy = true
+        let pending = Task { try await transfer.ask("New pairing", kind: .code, timeout: .seconds(3)) }
+        while transfer.busy && transfer.question == nil { await Task.yield() }
+        let question = try XCTUnwrap(transfer.question)
+        XCTAssertEqual(question.text, "New pairing")
+        XCTAssertFalse(transfer.isSending)
+        transfer.decline(question.id)
+        do { try await pending.value; XCTFail("Unexpected approval") }
+        catch is CancellationError {}
     }
 
     @MainActor

@@ -36,19 +36,19 @@ final class MediaImportStorageTests: XCTestCase {
 
     func testCopyRejectsPartialBytesAndSameSizeSourceReplacement() throws {
         let short = root.appendingPathComponent("Partial.mov")
-        XCTAssertThrowsError(try MediaImportStorage.copy(source, to: short) { _, target in
+        XCTAssertThrowsError(try MediaImportStorage.copy(source, to: short, clone: { _, target in
             (try? Data([1]).write(to: target)) != nil
-        }) { XCTAssertTrue($0 is MediaImportStorage.Changed) }
+        })) { XCTAssertTrue($0 is MediaImportStorage.Changed) }
         let changed = root.appendingPathComponent("Changed.mov")
-        XCTAssertThrowsError(try MediaImportStorage.copy(source, to: changed) { original, target in
+        XCTAssertThrowsError(try MediaImportStorage.copy(source, to: changed, clone: { original, target in
             do {
                 try Data(contentsOf: original).write(to: target)
                 try Data([3, 2, 1]).write(to: original, options: .atomic)
                 return true
             } catch { return false }
-        }) { XCTAssertTrue($0 is MediaImportStorage.Changed) }
+        })) { XCTAssertTrue($0 is MediaImportStorage.Changed) }
         let fallback = root.appendingPathComponent("Fallback.mov")
-        try MediaImportStorage.copy(source, to: fallback) { _, _ in false }
+        try MediaImportStorage.copy(source, to: fallback, clone: { _, _ in false })
         XCTAssertEqual(try Data(contentsOf: fallback), Data([3, 2, 1]))
     }
 
@@ -75,5 +75,25 @@ final class MediaImportStorageTests: XCTestCase {
             XCTAssertEqual(try Data(contentsOf: target), Data([42]))
             XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: media.path), ["Chosen.mov"])
         }
+    }
+
+    func testFallbackCopyCanStopBetweenChunksAndDirectoryIsNeverMedia() async throws {
+        let target = media.appendingPathComponent("Copy.mov")
+        let input = source
+        try Data(repeating: 8, count: 4 << 20).write(to: input)
+        XCTAssertThrowsError(try MediaImportStorage.copy(root, to: target))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: target.path))
+        do {
+            try await Task {
+                try MediaImportStorage.copy(input, to: target, progress: { fraction in
+                    XCTAssertEqual(fraction, 0.25)
+                    withUnsafeCurrentTask { $0?.cancel() }
+                }, clone: { _, _ in false })
+            }.value
+            XCTFail("Cancelled copy succeeded")
+        } catch is CancellationError {}
+        // The target here is private scratch, not a published Media item.
+        XCTAssertEqual(MediaFileIdentity.readOnWorker(target)?.byteCount, 1 << 20)
+        XCTAssertEqual(MediaFileIdentity.readOnWorker(input)?.byteCount, 4 << 20)
     }
 }
