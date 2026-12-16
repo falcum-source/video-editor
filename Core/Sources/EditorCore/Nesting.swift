@@ -196,7 +196,7 @@ extension Project {
                 clips.append(moved)
             }
             let carriesAudio = tracks[t].kind == .audio || clips.contains { clip in
-                self.hasSound(clip) && clip.linkID.flatMap { soundLinks[$0] }?.contains(clip.mediaID) != true
+                self.hasSound(clip) && SoundPartner(clip).map(soundLinks.contains) != true
             }
             if carriesAudio { soundInputs.append((inner.count, t)) }
             // Return each channel to its own mixer strip on Unnest, even
@@ -231,7 +231,11 @@ extension Project {
             audio = placeCompound(seq.id, range: range, on: lane, link: link)
         }
         if !videoFrom.isEmpty {
-            let lane = freeTrack(.video, over: [range], preferring: videoFrom, avoiding: [])
+            // A hidden camera may supply just the microphone. Choosing it
+            // as host would hide every visible angle in the selection.
+            let visible = inner.contains { $0.kind == .video && !$0.hidden }
+            let avoid = Set(tracks.lazy.filter { visible && $0.hidden }.map(\.id))
+            let lane = freeTrack(.video, over: [range], preferring: videoFrom, avoiding: avoid)
             return placeCompound(seq.id, range: range, on: lane, link: link)
         }
         guard let audio else { throw NestError.nothingToNest }
@@ -304,6 +308,7 @@ extension Project {
     /// own track first, then the ones above it, else a new one). The clips get new ids, so a sequence can be
     /// unnested more than once. The nested sequence stays in the project (like a sequence in Premiere's bin).
     /// Needs a compound clip at normal speed without a ramp, reverse or freeze frame (`NestError.notSimple`).
+    /// Leaves the placement intact if its routing needs two serial strips (`NestedMixConflict`).
     /// Gives the ids of the clips put back.
     @discardableResult
     public mutating func unnest(_ clipID: UUID) throws -> [UUID] {
@@ -319,30 +324,56 @@ extension Project {
             .filter { $0.clip.mediaID == first.mediaID }
         let picture = members.first { $0.track.kind == .video }
         let sound = members.first { $0.track.kind == .audio }
-        let wantPicture = picture != nil
-        let wantSound = sound != nil || (picture.map { playsOwnSound($0.clip) } ?? false)
-        let content = contentTracks(of: first, picture: wantPicture, sound: wantSound, ids: .fresh)
+        guard members.count == (picture == nil ? 0 : 1) + (sound == nil ? 0 : 1),
+              let host = sound ?? picture else { throw NestedMixConflict() }
+        // A detached picture has been muted by unlink or a J/L trim.
+        // Reopening its sound here would duplicate the independent clip.
+        let wantSound = sound != nil || (!host.clip.muted && playsOwnSound(host.clip))
+        let content = contentTracks(of: first, picture: true, sound: wantSound, ids: .fresh)
+        let links = Self.audioOwners(in: content.filter(\.kept).map(\.track))
+        guard let inner = sequenceTracks(first.mediaID) else { throw NestError.noSuchSequence }
+        let localSolo = inner.contains(where: \.solo)
 
         let ids = Set(members.map(\.clip.id))
         for t in tracks.indices { tracks[t].clips.removeAll { ids.contains($0.id) } }
 
-        let inner = sequenceTracks(first.mediaID) ?? []
         var original: [UUID: UUID] = [:]
         for track in tracks { original[.derived(first.mediaID, track.id)] = track.id }
         var used = Set<UUID>(), placed: [UUID] = []
         for (index, entry) in content.enumerated() where entry.kept && !entry.track.clips.isEmpty {
             let track = entry.track
+            let video = track.kind == .video
+            func ownsSound(_ clip: Clip) -> Bool {
+                hasSound(clip) && (!video || SoundPartner(clip).map(links.contains) != true)
+            }
+            let carriesAudio = !video || track.clips.contains(where: ownsSound)
+            // An unpaired video inside an audio-only placement can be its
+            // only microphone. Keep the whole lane for any transitions.
+            if video, picture == nil, !carriesAudio { continue }
+            let activeSound = carriesAudio && wantSound && host.clip.isEnabled
+            let active = (video && picture?.clip.isEnabled == true) || activeSound
+            let hidden = video && (track.hidden || picture?.track.hidden != false ||
+                                    (activeSound && picture?.clip.isEnabled == false))
+            let strip = carriesAudio && wantSound
+                ? try restoredMix(source: inner[index], placement: host.clip, on: host.track, localSolo: localSolo)
+                : nil
             let home = track.kind == .video ? picture?.track.id : sound?.track.id
             let same = tracks.filter { $0.kind == track.kind }.map(\.id)
             let from = home.flatMap { same.firstIndex(of: $0) } ?? 0
             var preferred = Array(same.dropFirst(from))
-            if inner.indices.contains(index), let source = original[inner[index].id] {
+            if let source = original[inner[index].id] {
                 preferred.removeAll { $0 == source }
                 preferred.insert(source, at: 0)
             }
-            let t = freeTrack(track.kind, over: track.clips.map(\.range), preferring: preferred, avoiding: used)
+            let t = restoredLane(for: track, mix: strip, hidden: hidden, preferring: preferred, avoiding: used)
             used.insert(tracks[t].id)
             for var clip in track.clips {
+                if !active { clip.isEnabled = false }
+                if ownsSound(clip) {
+                    if !wantSound || host.clip.muted || (!host.clip.isEnabled && active) { clip.muted = true }
+                    guard Mixer.volumeRange.contains(clip.volume * host.clip.volume) else { throw NestedMixConflict() }
+                    clip.volume *= host.clip.volume
+                }
                 clampFades(&clip)
                 clip.groupID = nil
                 tracks[t].clips.append(clip)
@@ -366,11 +397,11 @@ extension Project {
 
     enum ContentIDs { case derived, fresh }
 
-    private static func audioOwners(in tracks: [Track]) -> [UUID: Set<UUID>] {
-        var links: [UUID: Set<UUID>] = [:]
+    private static func audioOwners(in tracks: [Track]) -> Set<SoundPartner> {
+        var links = Set<SoundPartner>()
         for track in tracks where track.kind == .audio {
             for clip in track.clips {
-                if let link = clip.linkID { links[link, default: []].insert(clip.mediaID) }
+                if let owner = SoundPartner(clip) { links.insert(owner) }
             }
         }
         return links
@@ -391,7 +422,8 @@ extension Project {
         // A linked sound still owns the recording when its track is muted,
         // disabled, on another camera angle or outside this trimmed window.
         // Resolve ownership before cutting and dropping those tracks.
-        let owned = suppressLinkedSound ? Self.audioOwners(in: inner) : [:]
+        let owned = suppressLinkedSound || ids == .fresh ? Self.audioOwners(in: inner) : []
+        var pairedPictures = Set<UUID>()
         let localSolo = suppressLinkedSound && inner.contains(where: \.solo)
         var renamedLinks: [UUID: UUID] = [:]
         func newID(_ old: UUID) -> UUID {
@@ -433,7 +465,9 @@ extension Project {
                 c.id = newID(clip.id)
                 if ids == .fresh { c.renewEffectIDs() }
                 if let l = clip.linkID {
-                    if track.kind == .video, owned[l]?.contains(clip.mediaID) == true { c.muted = true }
+                    if track.kind == .video, SoundPartner(clip).map(owned.contains) == true {
+                        if ids == .fresh { pairedPictures.insert(c.id) } else { c.muted = true }
+                    }
                     if renamedLinks[l] == nil { renamedLinks[l] = newID(l) }
                     c.linkID = renamedLinks[l]
                 }
@@ -446,6 +480,20 @@ extension Project {
             copy.volume = track.volume; copy.pan = track.pan
             if localSolo && !track.solo && !hasSoloBus(on: track.id) { copy.muted = true }
             out.append((copy, kept))
+        }
+        // Keep the original mute flag on complete links. When a multicam
+        // choice or a detached picture left its sound behind, don't let
+        // the picture fall back to the first stream of the recording.
+        if !pairedPictures.isEmpty {
+            let owners = Self.audioOwners(in: out.filter(\.kept).map(\.track))
+            for i in out.indices where out[i].track.kind == .video {
+                for j in out[i].track.clips.indices {
+                    let c = out[i].track.clips[j]
+                    if pairedPictures.contains(c.id), let key = SoundPartner(c), !owners.contains(key) {
+                        out[i].track.clips[j].muted = true
+                    }
+                }
+            }
         }
         return out
     }

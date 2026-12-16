@@ -29,12 +29,8 @@ extension Project {
     /// Otherwise copy its local settings. The buses and master are shared.
     mutating func copyStrip(from source: UUID, to destination: UUID, origin: Time) {
         guard var strip = mixStore?.track(source), !strip.isDefault else { return }
-        strip.trackID = destination
-        strip.meterTrack = nil
-        for i in strip.effects.indices { strip.effects[i].id = .derived(destination, strip.effects[i].id) }
-        for i in strip.sends.indices { strip.sends[i].id = .derived(destination, strip.sends[i].id) }
         strip.moveKeys(from: origin, to: .zero, speed: 1)
-        mixStore?.tracks.append(strip)
+        mixStore?.tracks.append(strip.copied(to: destination))
     }
 
     /// The same clock as contentTracks. Keep keys before and after the
