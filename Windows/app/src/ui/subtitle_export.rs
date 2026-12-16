@@ -46,33 +46,43 @@ impl SubtitleExport {
         let tracks: Vec<(Id, String)> = editor.project().subtitle_source_tracks().iter().map(|t| (t.id, t.name.clone())).collect();
         let marked = editor.project().marked_range();
         let format = self.format.unwrap_or(SubtitleFormat::Srt);
-        let mut save = false;
+        let (mut save, mut close) = (false, false);
         let mut open = true;
         let name_of = |id: Option<Id>| id.and_then(|i| tracks.iter().find(|t| t.0 == i)).map_or("No captions".to_string(), |t| t.1.clone());
         egui::Window::new("Export subtitles").open(&mut open).collapsible(false).resizable(false).anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0]).show(ctx, |ui| {
-            ui.set_width(320.0);
+            ui.set_width(440.0);
             if tracks.is_empty() {
-                ui.label("Add captions or a title to the timeline to export subtitles.");
+                widgets::dialog_intro(ui, "Add captions or a title to the timeline to export subtitles.");
+                if widgets::dialog_buttons(ui, |_| {}, "Close", None).cancel { close = true; }
                 return;
             }
-            egui::ComboBox::from_label("Track").selected_text(name_of(self.track)).show_ui(ui, |ui| {
-                for (id, name) in &tracks { ui.selectable_value(&mut self.track, Some(*id), name); }
+            widgets::dialog_heading(ui, "File");
+            widgets::dialog_row(ui, "Track", |ui| {
+                egui::ComboBox::from_id_salt("subs track").selected_text(name_of(self.track)).width(220.0).show_ui(ui, |ui| {
+                    for (id, name) in &tracks { ui.selectable_value(&mut self.track, Some(*id), name); }
+                });
             });
-            egui::ComboBox::from_label("Format").selected_text(format.title()).show_ui(ui, |ui| {
-                for f in SubtitleFormat::ALL { ui.selectable_value(&mut self.format, Some(f), f.title()); }
+            widgets::dialog_row(ui, "Format", |ui| {
+                egui::ComboBox::from_id_salt("subs format").selected_text(format.title()).width(220.0).show_ui(ui, |ui| {
+                    for f in SubtitleFormat::ALL { ui.selectable_value(&mut self.format, Some(f), f.title()); }
+                });
             });
             if format == SubtitleFormat::WebVtt {
-                ui.checkbox(&mut self.styled, "Keep styling (colour, bold words, place)");
-                if !names.is_empty() { ui.checkbox(&mut self.voices, "Include speaker names"); }
+                widgets::dialog_row(ui, "Styling", |ui| { ui.checkbox(&mut self.styled, "Keep colour, bold words and place"); });
+                if !names.is_empty() { widgets::dialog_row(ui, "Speakers", |ui| { ui.checkbox(&mut self.voices, "Include speaker names"); }); }
             } else if format == SubtitleFormat::PlainText {
-                ui.checkbox(&mut self.styled, "Words as drawn (capitals kept)");
+                widgets::dialog_row(ui, "Capitals", |ui| { ui.checkbox(&mut self.styled, "Words as drawn"); });
             }
-            ui.add_enabled(marked.is_some(), egui::Checkbox::new(&mut self.in_to_out, "Only between the in and out marks"));
-            ui.add_space(6.0);
-            ui.horizontal(|ui| {
-                if widgets::accent_button(ui, "Save…", "Choose where to save the file", !self.file.is_open()).clicked() { save = true; }
+            widgets::dialog_heading(ui, "Range");
+            widgets::dialog_row(ui, "Between marks", |ui| {
+                ui.add_enabled(marked.is_some(), egui::Checkbox::new(&mut self.in_to_out, "Only between the in and out marks"));
             });
+            widgets::dialog_hint(ui, if marked.is_some() { "Off: the whole timeline." } else { "Set in and out marks to export only a part." });
+            let buttons = widgets::dialog_buttons(ui, |_| {}, "Cancel", Some(("Save…", !self.file.is_open())));
+            if buttons.primary { save = true; }
+            if buttons.cancel { close = true; }
         });
+        if close || ctx.input(|i| i.key_pressed(egui::Key::Escape)) { open = false; }
         if save {
             let options = SubtitleOptions {
                 track_id: self.track,

@@ -176,19 +176,18 @@ impl RemixDialog {
         self.poll(editor);
         let Some(clip) = self.clip else { return };
         if editor.project().clip(clip).is_none() { self.clip = None; self.job.cancel(); return; }
-        let mut open = true;
+        let (mut open, mut close) = (true, false);
         let mut action: Option<bool> = None;
         let range = editor.project().music_remix_range(clip, self.target(editor));
         let made = range.as_ref().ok().map(|&range| Made { clip, range, settings: self.settings });
         let rate = editor.project().settings.frame_rate;
         egui::Window::new("Remix music").open(&mut open).collapsible(false).resizable(false)
             .anchor(Align2::CENTER_CENTER, [0.0, 0.0]).show(ctx, |ui| {
-                ui.set_width(420.0);
+                ui.set_width(480.0);
                 let name = editor.project().clip(clip).and_then(|c| editor.project().media_item(c.media_id)).map(|m| m.name.clone()).unwrap_or_default();
-                ui.label(format!("Makes \u{201c}{name}\u{201d} the length you need by cutting the song and joining it again where it sounds the same, so it ends naturally."));
-                ui.add_space(6.0);
-                ui.horizontal(|ui| {
-                    ui.label("End at");
+                widgets::dialog_intro(ui, &format!("Makes \u{201c}{name}\u{201d} the length you need by cutting the song and joining it again where it sounds the same, so it ends naturally."));
+                widgets::dialog_heading(ui, "Length");
+                widgets::dialog_row(ui, "End at", |ui| {
                     let mut end = self.end;
                     egui::ComboBox::from_id_salt("remix end").selected_text(end.title()).width(170.0).show_ui(ui, |ui| {
                         for e in [End::Video, End::Playhead, End::Marks] { ui.selectable_value(&mut end, e, e.title()); }
@@ -196,49 +195,50 @@ impl RemixDialog {
                         ui.selectable_value(&mut end, End::Length(length), "A length");
                     });
                     if let End::Length(mut s) = end {
-                        ui.add(egui::DragValue::new(&mut s).range(1.0..=3600.0).speed(0.5).suffix(" s").max_decimals(1));
+                        widgets::scrub(ui, egui::DragValue::new(&mut s).range(1.0..=3600.0).speed(0.5).suffix(" s").max_decimals(1));
                         end = End::Length(s);
                     }
                     self.end = end;
                 });
                 match &range {
-                    Ok(r) => ui.label(RichText::new(format!("From {} to {}: {} long.", rate.timecode(r.start), rate.timecode(r.end()), seconds(r.duration)))
-                        .color(theme::TEXT_DIM).size(theme::SMALL_SIZE)),
-                    Err(e) => ui.label(RichText::new(e.to_string()).color(theme::AMBER).size(theme::SMALL_SIZE)),
+                    Ok(r) => widgets::dialog_hint(ui, &format!("From {} to {}: {} long.", rate.timecode(r.start), rate.timecode(r.end()), seconds(r.duration))),
+                    Err(e) => { ui.horizontal_top(|ui| {
+                        ui.add_space(widgets::NAME_WIDTH + ui.spacing().item_spacing.x);
+                        ui.label(RichText::new(e.to_string()).color(theme::AMBER).size(theme::SMALL_SIZE));
+                    }); }
                 };
-                ui.add_space(4.0);
-                ui.horizontal(|ui| {
-                    ui.label("Joins");
+                widgets::dialog_heading(ui, "Joins");
+                widgets::dialog_row(ui, "Join with", |ui| {
                     let c = &mut self.settings.crossfade;
                     for (v, t) in [(MusicRemixCrossfade::None, "Cut"), (MusicRemixCrossfade::Short, "Short fade"), (MusicRemixCrossfade::Beat, "One beat")] {
                         ui.selectable_value(c, v, t);
                     }
                 });
-                ui.horizontal(|ui| {
-                    ui.label("Keep the first");
-                    ui.add(egui::DragValue::new(&mut self.settings.keep_intro_bars).range(0..=16).suffix(" bars"));
-                    ui.label("and the last");
-                    ui.add(egui::DragValue::new(&mut self.settings.keep_outro_bars).range(0..=16).suffix(" bars"));
+                widgets::dialog_row(ui, "Keep the first", |ui| {
+                    widgets::scrub(ui, egui::DragValue::new(&mut self.settings.keep_intro_bars).range(0..=16).suffix(" bars"));
                 });
-                ui.checkbox(&mut self.settings.trim_silence, "Leave out silence at the start and end of the song");
-                ui.add_space(6.0);
+                widgets::dialog_row(ui, "Keep the last", |ui| {
+                    widgets::scrub(ui, egui::DragValue::new(&mut self.settings.keep_outro_bars).range(0..=16).suffix(" bars"));
+                });
+                widgets::dialog_row(ui, "Silence", |ui| { ui.checkbox(&mut self.settings.trim_silence, "Leave out the start and end of the song"); });
                 if let Some((m, plan, _)) = &self.plan {
+                    widgets::dialog_heading(ui, "Plan");
                     if Some(m) == made.as_ref() { plan_view(ui, plan); } else {
-                        ui.label(RichText::new("The settings changed: work it out again to see the remix.").color(theme::TEXT_DIM).size(theme::SMALL_SIZE));
+                        widgets::dialog_hint(ui, "The settings changed: work it out again to see the remix.");
                     }
                 }
                 self.job.progress_ui(ui);
                 let idle = !self.job.is_running();
                 let fresh = self.plan.as_ref().is_some_and(|(m, _, _)| Some(m) == made.as_ref());
-                ui.horizontal(|ui| {
-                    if widgets::accent_button(ui, "Remix", "Put the remix on the timeline (one undo step)", idle && made.is_some()).clicked() {
-                        action = Some(true);
-                    }
+                let buttons = widgets::dialog_buttons(ui, |ui| {
                     if widgets::plain_button(ui, "Show the cuts first", "Work the remix out and show where the song is cut", idle && made.is_some() && !fresh).clicked() {
                         action = Some(false);
                     }
-                });
+                }, "Close", Some(("Remix", idle && made.is_some())));
+                if buttons.primary { action = Some(true); }
+                if buttons.cancel { close = true; }
             });
+        if close || ctx.input(|i| i.key_pressed(egui::Key::Escape)) { open = false; }
         match (action, made) {
             (Some(true), Some(made)) if self.plan.as_ref().is_some_and(|(m, _, _)| *m == made) => self.apply(editor),
             (Some(apply), Some(made)) => { self.then_apply = apply; self.start(editor, made); }

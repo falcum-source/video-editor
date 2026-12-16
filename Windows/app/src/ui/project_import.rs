@@ -164,24 +164,21 @@ impl ProjectImport {
                 let mut go = None;
                 let mut cancel = false;
                 let modal = egui::Modal::new(egui::Id::new("edl-rate")).frame(super::widgets::dialog_frame(ctx)).show(ctx, |ui| {
-                    ui.set_width(340.0);
+                    ui.set_width(480.0);
                     super::widgets::dialog_title(ui, "Import EDL", true);
-                    ui.label(RichText::new(path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()).color(theme::TEXT_DIM));
-                    ui.add_space(6.0);
-                    ui.label("An EDL doesn't say its frame rate. Which was it cut at?");
-                    ui.horizontal(|ui| {
-                        ui.label("Frame rate");
+                    widgets::dialog_intro(ui, &path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default());
+                    widgets::dialog_heading(ui, "Timeline");
+                    widgets::dialog_row(ui, "Frame rate", |ui| {
                         let shown = rate.map(widgets::rate_text).unwrap_or_else(|| "Guess from the file".into());
-                        egui::ComboBox::from_id_salt("edl-rate-combo").selected_text(shown).width(170.0).show_ui(ui, |ui| {
+                        egui::ComboBox::from_id_salt("edl-rate-combo").selected_text(shown).width(220.0).show_ui(ui, |ui| {
                             ui.selectable_value(rate, None, "Guess from the file");
                             for r in EDL_RATES { ui.selectable_value(rate, Some(r), widgets::rate_text(r)); }
                         });
                     });
-                    ui.add_space(8.0);
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if widgets::accent_button(ui, "Import", "Bring the EDL in as a new project", true).clicked() { go = Some((path.clone(), *rate)); }
-                        if widgets::plain_button(ui, "Cancel", "Don't import it", true).clicked() { cancel = true; }
-                    });
+                    widgets::dialog_hint(ui, "An EDL doesn't say its frame rate. Which was it cut at?");
+                    let buttons = widgets::dialog_buttons(ui, |_| {}, "Cancel", Some(("Import", true)));
+                    if buttons.primary { go = Some((path.clone(), *rate)); }
+                    if buttons.cancel { cancel = true; }
                 });
                 if let Some((path, rate)) = go { self.import(ctx, path, rate); }
                 else if cancel || modal.should_close() { self.stage = Stage::Idle; }

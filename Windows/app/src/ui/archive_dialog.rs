@@ -90,45 +90,39 @@ impl ArchiveDialog {
             }
         }
         let modal = egui::Modal::new(egui::Id::new("archive-dialog")).frame(modal_frame(ctx)).show(ctx, |ui| {
-            ui.set_width(420.0);
+            ui.set_width(480.0);
             heading(ui, "Archive project");
-            ui.label(RichText::new(format!("“{}” as one .destinova file, to move it to another computer or iPad, or keep it.", project.name))
-                .color(theme::TEXT_DIM).size(theme::SMALL_SIZE));
-            ui.add_space(8.0);
+            widgets::dialog_intro(ui, &format!("“{}” as one .destinova file, to move it to another computer or iPad, or keep it.", project.name));
+            widgets::dialog_heading(ui, "Contents");
             let busy = self.running.is_some() || self.picking.is_some();
             ui.add_enabled_ui(!busy, |ui| {
-                for mode in [ArchiveMediaMode::All, ArchiveMediaMode::None] {
-                    let hint = match mode {
-                        ArchiveMediaMode::None => "The project only: the other side relinks its own copies of the media",
-                        _ => "Every media file the project uses, whole",
-                    };
-                    ui.radio_value(media, mode, mode.title()).on_hover_text(hint);
-                }
+                widgets::dialog_tall_row(ui, "Media", |ui| {
+                    for mode in [ArchiveMediaMode::All, ArchiveMediaMode::None] { ui.radio_value(media, mode, mode.title()); }
+                });
             });
-            ui.add_space(10.0);
+            widgets::dialog_hint(ui, match media { ArchiveMediaMode::None => "The project only: the other side relinks its own copies of the media.", _ => "Every media file the project uses, whole." });
             if let Some(r) = &self.running {
-                ui.add(egui::ProgressBar::new(r.fraction()).show_percentage());
                 ui.add_space(6.0);
+                ui.add(egui::ProgressBar::new(r.fraction()).show_percentage());
             }
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if let Some(r) = &self.running {
-                    if widgets::plain_button(ui, "Cancel", "Stop archiving", true).clicked() { r.cancel.store(true, Ordering::Relaxed); }
-                    return;
-                }
-                if widgets::accent_button(ui, "Archive…", "Choose where to save the archive", !busy).clicked() {
-                    let (tx, rx) = crossbeam_channel::bounded(1);
-                    let (name, ctx2) = (pa::file_name(&project.name), ctx.clone());
-                    std::thread::spawn(move || {
-                        let file = rfd::FileDialog::new().set_title("Archive project").set_file_name(&name)
-                            .add_filter("Destinova Studio project", &[pa::FILE_EXTENSION])
-                            .set_directory(dirs::document_dir().unwrap_or_default()).save_file();
-                        let _ = tx.send(file);
-                        ctx2.request_repaint();
-                    });
-                    self.picking = Some(rx);
-                }
-                if widgets::plain_button(ui, "Close", "Close without archiving", !busy).clicked() { close = true; }
-            });
+            let running = self.running.is_some();
+            let buttons = widgets::dialog_buttons(ui, |_| {}, if running { "Cancel" } else { "Close" },
+                if running { None } else { Some(("Archive…", !busy)) });
+            if buttons.cancel {
+                if let Some(r) = &self.running { r.cancel.store(true, Ordering::Relaxed); } else if !busy { close = true; }
+            }
+            if buttons.primary {
+                let (tx, rx) = crossbeam_channel::bounded(1);
+                let (name, ctx2) = (pa::file_name(&project.name), ctx.clone());
+                std::thread::spawn(move || {
+                    let file = rfd::FileDialog::new().set_title("Archive project").set_file_name(&name)
+                        .add_filter("Destinova Studio project", &[pa::FILE_EXTENSION])
+                        .set_directory(dirs::document_dir().unwrap_or_default()).save_file();
+                    let _ = tx.send(file);
+                    ctx2.request_repaint();
+                });
+                self.picking = Some(rx);
+            }
         });
         if let Some(mut dest) = start {
             if dest.extension().is_none() { dest.set_extension(pa::FILE_EXTENSION); }
@@ -253,15 +247,15 @@ impl VersionsWindow {
         let modal = egui::Modal::new(egui::Id::new("versions-window")).frame(modal_frame(ctx)).show(ctx, |ui| {
             ui.set_width(560.0);
             heading(ui, "Versions");
-            ui.label(RichText::new("Saved copies of this project: one every few minutes of editing, one before big changes, and the ones you name.")
-                .color(theme::TEXT_DIM).size(theme::SMALL_SIZE));
-            ui.add_space(8.0);
-            ui.horizontal(|ui| {
-                ui.add(egui::TextEdit::singleline(&mut self.new_name).hint_text("Name (optional)").desired_width(260.0))
+            widgets::dialog_intro(ui, "Saved copies of this project: one every few minutes of editing, one before big changes, and the ones you name.");
+            widgets::dialog_heading(ui, "Keep this version");
+            widgets::dialog_row(ui, "Name", |ui| {
+                ui.add(egui::TextEdit::singleline(&mut self.new_name).hint_text("Optional").desired_width(260.0))
                     .widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::TextEdit, true, "Name of the new version"));
-                if widgets::accent_button(ui, "Save version", "Keep the project as it is now as a named version", true).clicked() { save = true; }
+                if widgets::plain_button(ui, "Save version", "Keep the project as it is now as a named version", true).clicked() { save = true; }
             });
-            ui.add_space(8.0);
+            widgets::dialog_hint(ui, "The project as it is now, kept under this name.");
+            widgets::dialog_heading(ui, "Saved versions");
             egui::ScrollArea::vertical().max_height(360.0).show(ui, |ui| {
                 if versions.is_empty() {
                     ui.set_min_height(140.0);
@@ -301,24 +295,19 @@ impl VersionsWindow {
                     }));
                 }
             });
-            ui.add_space(8.0);
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if widgets::plain_button(ui, "Close", "Close the versions", true).clicked() { close = true; }
-            });
+            if widgets::dialog_buttons(ui, |_| {}, "Close", None).cancel { close = true; }
         });
         if let Some(v) = self.confirm_restore.clone() {
             egui::Modal::new(egui::Id::new("confirm-restore")).frame(modal_frame(ctx)).show(ctx, |ui| {
-                ui.set_width(360.0);
+                ui.set_width(440.0);
                 heading(ui, &format!("Restore “{}”?", v.name));
-                ui.label("The project becomes this version. The project as it is now is kept as a version first, and Undo brings it back.");
-                ui.add_space(10.0);
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if widgets::accent_button(ui, "Restore", "Restore this version", true).clicked() {
-                        restore = Some((v.clone(), false));
-                        self.confirm_restore = None;
-                    }
-                    if widgets::plain_button(ui, "Cancel", "Keep the project as it is", true).clicked() { self.confirm_restore = None; }
-                });
+                widgets::dialog_intro(ui, "The project becomes this version. The project as it is now is kept as a version first, and Undo brings it back.");
+                let buttons = widgets::dialog_buttons(ui, |_| {}, "Cancel", Some(("Restore", true)));
+                if buttons.primary {
+                    restore = Some((v.clone(), false));
+                    self.confirm_restore = None;
+                }
+                if buttons.cancel { self.confirm_restore = None; }
             });
         }
         if save {

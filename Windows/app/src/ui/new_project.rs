@@ -84,32 +84,40 @@ impl NewProjectDialog {
         let (mut create, mut cancel) = (false, false);
         let modal = egui::Modal::new(egui::Id::new("new-project")).frame(widgets::dialog_frame(ctx)).show(ctx, |ui| {
             ui.set_width(440.0);
-            ui.label(RichText::new("New project").font(theme::bold(theme::HEADING_SIZE)).color(egui::Color32::WHITE));
-            ui.add_space(6.0);
-            ui.label(RichText::new("Name").size(theme::SMALL_SIZE).color(theme::TEXT_DIM));
-            let field = ui.add(egui::TextEdit::singleline(&mut self.name).desired_width(f32::INFINITY));
-            field.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::TextEdit, true, "Project name"));
+            widgets::dialog_title(ui, "New project", true);
+            widgets::dialog_heading(ui, "Project");
+            widgets::dialog_row(ui, "Name", |ui| {
+                let field = ui.add(egui::TextEdit::singleline(&mut self.name).desired_width(f32::INFINITY));
+                field.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::TextEdit, true, "Project name"));
+            });
             if self.taken.iter().any(|n| n == self.name.trim()) {
-                ui.label(RichText::new("A project with this name already exists; both are kept.").size(theme::SMALL_SIZE).color(theme::AMBER));
+                ui.horizontal_top(|ui| {
+                    ui.add_space(widgets::NAME_WIDTH + ui.spacing().item_spacing.x);
+                    ui.label(RichText::new("A project with this name already exists; both are kept.").size(theme::SMALL_SIZE).color(theme::AMBER));
+                });
             }
-            ui.add_space(8.0);
-            ui.label(RichText::new("Shape").size(theme::SMALL_SIZE).color(theme::TEXT_DIM));
-            for (i, (name, note, w, h, _)) in PRESETS.iter().enumerate() {
-                let on = !self.custom && self.preset == Some(i);
-                let r = ui.add(egui::Button::new(RichText::new(format!("{name}   {w} × {h}")).color(if on { egui::Color32::WHITE } else { *theme::TEXT }))
-                    .selected(on).min_size(egui::vec2(ui.available_width(), theme::CONTROL)));
-                r.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::RadioButton, true, on, format!("{name}, {w} by {h}")));
-                if r.on_hover_text(*note).clicked() { self.preset = Some(i); self.custom = false; }
-            }
-            let r = ui.add(egui::Button::new(RichText::new("Custom size").color(if self.custom { egui::Color32::WHITE } else { *theme::TEXT }))
-                .selected(self.custom).min_size(egui::vec2(ui.available_width(), theme::CONTROL)));
-            r.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::RadioButton, true, self.custom, "Custom size"));
-            if r.clicked() { self.custom = true; }
+            widgets::dialog_heading(ui, "Shape");
+            widgets::dialog_tall_row(ui, "Size", |ui| {
+                ui.set_width(ui.available_width());
+                for (i, (name, note, w, h, _)) in PRESETS.iter().enumerate() {
+                    let on = !self.custom && self.preset == Some(i);
+                    let r = ui.add(egui::Button::new(RichText::new(format!("{name}   {w} × {h}")).color(if on { egui::Color32::WHITE } else { *theme::TEXT }))
+                        .selected(on).min_size(egui::vec2(ui.available_width(), theme::CONTROL)));
+                    r.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::RadioButton, true, on, format!("{name}, {w} by {h}")));
+                    if r.on_hover_text(*note).clicked() { self.preset = Some(i); self.custom = false; }
+                }
+                let r = ui.add(egui::Button::new(RichText::new("Custom size").color(if self.custom { egui::Color32::WHITE } else { *theme::TEXT }))
+                    .selected(self.custom).min_size(egui::vec2(ui.available_width(), theme::CONTROL)));
+                r.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::RadioButton, true, self.custom, "Custom size"));
+                if r.clicked() { self.custom = true; }
+            });
             if self.custom {
-                ui.horizontal(|ui| {
-                    ui.add(egui::DragValue::new(&mut self.width).range(16..=8192).suffix(" px"));
-                    ui.label("×");
-                    ui.add(egui::DragValue::new(&mut self.height).range(16..=8192).suffix(" px"));
+                widgets::dialog_row(ui, "Custom", |ui| {
+                    widgets::scrub(ui, egui::DragValue::new(&mut self.width).range(16..=8192).suffix(" px"));
+                    ui.label(RichText::new("×").color(theme::TEXT_DIM));
+                    widgets::scrub(ui, egui::DragValue::new(&mut self.height).range(16..=8192).suffix(" px"));
+                });
+                widgets::dialog_row(ui, "Frame rate", |ui| {
                     let rate = self.rate.unwrap_or(FrameRate::FPS30);
                     let name = RATES.iter().find(|(r, _)| *r == rate).map(|r| r.1.to_string()).unwrap_or_else(|| widgets::rate_text(rate));
                     egui::ComboBox::from_id_salt("new-project-rate").selected_text(name).width(110.0).show_ui(ui, |ui| {
@@ -117,17 +125,12 @@ impl NewProjectDialog {
                     });
                 });
             }
-            ui.add_space(6.0);
             let spec = self.spec();
-            ui.label(RichText::new(format!("{} × {} px, {}. You can change the size and frame rate later in Project settings.", spec.width, spec.height, widgets::rate_text(spec.rate)))
-                .size(theme::SMALL_SIZE).color(theme::TEXT_DIM));
-            ui.add_space(8.0);
-            ui.horizontal(|ui| {
-                let ok = self.problem().is_none();
-                if widgets::accent_button(ui, "Create", "Make the project", ok).clicked() { create = true; }
-                if widgets::plain_button(ui, "Cancel", "Don't make a project", true).clicked() { cancel = true; }
-                if let Some(p) = self.problem() { ui.label(RichText::new(p).size(theme::SMALL_SIZE).color(theme::AMBER)); }
-            });
+            widgets::dialog_hint(ui, &format!("{} × {} px, {}. You can change the size and frame rate later in Project settings.", spec.width, spec.height, widgets::rate_text(spec.rate)));
+            if let Some(p) = self.problem() { widgets::dialog_hint(ui, p); }
+            let buttons = widgets::dialog_buttons(ui, |_| {}, "Cancel", Some(("Create", self.problem().is_none())));
+            if buttons.primary { create = true; }
+            if buttons.cancel { cancel = true; }
         });
         if cancel || modal.should_close() { self.open = false; return None; }
         if create {

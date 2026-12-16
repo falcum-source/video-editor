@@ -171,7 +171,7 @@ impl SoundReview {
         let mut open = true;
         egui::Window::new("Sound review").open(&mut open).collapsible(false).resizable(false)
             .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0]).show(ctx, |ui| {
-            ui.set_width(440.0);
+            ui.set_width(480.0);
             ui.horizontal(|ui| {
                 for (tab, name) in [(Tab::Silences, "Silences"), (Tab::Sync, "Sync by sound")] {
                     let r = ui.add_enabled(!self.sync_job.is_running(), egui::Button::new(name).selected(self.tab == tab).min_size(egui::vec2(120.0, theme::CONTROL)));
@@ -195,8 +195,8 @@ impl SoundReview {
         let p = editor.project().clone();
         let tracks: Vec<(Id, String)> = p.tracks.iter().filter(|t| t.kind == TrackKind::Audio || t.kind == TrackKind::Video)
             .filter(|t| p.is_audible(t) && t.clips.iter().any(|c| p.plays_own_sound(c))).map(|t| (t.id, t.name.clone())).collect();
-        ui.horizontal(|ui| {
-            ui.label("Listen to");
+        widgets::dialog_heading(ui, "Pauses");
+        widgets::dialog_row(ui, "Listen to", |ui| {
             let shown = self.track.and_then(|id| tracks.iter().find(|t| t.0 == id)).map_or("All audible tracks".to_string(), |t| t.1.clone());
             let r = egui::ComboBox::from_id_salt("sound-review-track").selected_text(shown).width(220.0).show_ui(ui, |ui| {
                 if ui.selectable_label(self.track.is_none(), "All audible tracks").clicked() { self.track = None; }
@@ -204,28 +204,29 @@ impl SoundReview {
             });
             r.response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::ComboBox, true, "Track to listen to"));
         });
-        ui.label(RichText::new(if p.marked_range().is_some() { "Between the In and Out marks. Cuts affect all unlocked tracks." } else { "The whole timeline. Cuts affect all unlocked tracks." })
-            .size(theme::SMALL_SIZE).color(theme::TEXT_DIM));
+        widgets::dialog_hint(ui, if p.marked_range().is_some() { "Between the In and Out marks. Cuts affect all unlocked tracks." } else { "The whole timeline. Cuts affect all unlocked tracks." });
         let s = &mut self.settings;
         let (lo, hi) = SilenceSettings::THRESHOLD_RANGE;
-        ui.add(egui::Slider::new(&mut s.threshold, lo..=hi).text("Quieter than").suffix(" dB"));
-        let mut min = s.min_length.as_seconds();
-        if ui.add(egui::Slider::new(&mut min, 0.1..=4.0).text("Longer than").suffix(" s")).changed() { s.min_length = Time::seconds(min); }
-        let mut pad = s.padding.as_seconds();
-        if ui.add(egui::Slider::new(&mut pad, 0.0..=1.0).text("Keep around speech").suffix(" s")).changed() { s.padding = Time::seconds(pad); }
-        ui.add_space(4.0);
+        widgets::dialog_row(ui, "Quieter than", |ui| { widgets::named(ui.add(egui::Slider::new(&mut s.threshold, lo..=hi).suffix(" dB")), "Quieter than"); });
+        widgets::dialog_row(ui, "Longer than", |ui| {
+            let mut min = s.min_length.as_seconds();
+            if widgets::named(ui.add(egui::Slider::new(&mut min, 0.1..=4.0).suffix(" s")), "Longer than").changed() { s.min_length = Time::seconds(min); }
+        });
+        widgets::dialog_row(ui, "Keep around speech", |ui| {
+            let mut pad = s.padding.as_seconds();
+            if widgets::named(ui.add(egui::Slider::new(&mut pad, 0.0..=1.0).suffix(" s")), "Keep around speech").changed() { s.padding = Time::seconds(pad); }
+        });
         self.job.progress_ui(ui);
-        if self.waiting_for_sound { ui.label(RichText::new("Reading the sound…").size(theme::SMALL_SIZE).color(theme::TEXT_DIM)); }
+        if self.waiting_for_sound { widgets::dialog_hint(ui, "Reading the sound…"); }
         let rate = p.settings.frame_rate;
         let picked = ticked(&self.found, &self.included);
-        ui.horizontal(|ui| {
+        widgets::dialog_heading(ui, "Found");
+        widgets::dialog_row(ui, "Chosen", |ui| {
             ui.label(format!("{} of {} · {}", picked.len(), self.found.len(), rate.timecode(total(&picked))));
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                let all = self.included.iter().all(|b| *b);
-                if widgets::plain_button(ui, if self.included.iter().any(|b| *b) && !all { "Select all" } else if all { "Clear" } else { "Select all" }, "Select or clear every pause", !self.found.is_empty()).clicked() {
-                    self.included.iter_mut().for_each(|b| *b = !all);
-                }
-            });
+            let all = self.included.iter().all(|b| *b);
+            if widgets::plain_button(ui, if self.included.iter().any(|b| *b) && !all { "Select all" } else if all { "Clear" } else { "Select all" }, "Select or clear every pause", !self.found.is_empty()).clicked() {
+                self.included.iter_mut().for_each(|b| *b = !all);
+            }
         });
         egui::ScrollArea::vertical().max_height(200.0).auto_shrink([false, true]).show(ui, |ui| {
             if self.found.is_empty() && !self.job.is_running() && !self.waiting_for_sound {
@@ -254,14 +255,11 @@ impl SoundReview {
                 }
             }
         });
-        ui.add_space(6.0);
-        ui.horizontal(|ui| {
-            let ready = !picked.is_empty() && !self.job.is_running() && self.shown_for == Some((self.settings, self.track));
-            if widgets::accent_button(ui, &format!("Remove {} pause{}", picked.len(), if picked.len() == 1 { "" } else { "s" }), "Remove the ticked pauses and close the gaps", ready).clicked() {
-                self.confirming = true;
-            }
-            if widgets::plain_button(ui, "Close", "Close the sound review", true).clicked() { self.close(); }
-        });
+        let ready = !picked.is_empty() && !self.job.is_running() && self.shown_for == Some((self.settings, self.track));
+        let label = format!("Remove {} pause{}", picked.len(), if picked.len() == 1 { "" } else { "s" });
+        let buttons = widgets::dialog_buttons(ui, |_| {}, "Close", Some((&label, ready)));
+        if buttons.primary { self.confirming = true; }
+        if buttons.cancel { self.close(); }
     }
 
     fn confirm_window(&mut self, ctx: &egui::Context, editor: &mut Editor) {
@@ -270,15 +268,12 @@ impl SoundReview {
         let rate = editor.project().settings.frame_rate;
         let (mut yes, mut no) = (false, false);
         let modal = egui::Modal::new(egui::Id::new("sound-review-confirm")).frame(widgets::dialog_frame(ctx)).show(ctx, |ui| {
-            ui.set_width(340.0);
-            ui.label(RichText::new(format!("Remove {} pauses ({})?", picked.len(), rate.timecode(total(&picked)))).font(theme::bold(theme::HEADING_SIZE)).color(egui::Color32::WHITE));
-            ui.add_space(4.0);
-            ui.label("This shortens all unlocked tracks, including video. Locked tracks stay in place.");
-            ui.add_space(8.0);
-            ui.horizontal(|ui| {
-                if widgets::accent_button(ui, "Remove and close gaps", "Remove the pauses and close the gaps", true).clicked() { yes = true; }
-                if widgets::plain_button(ui, "Cancel", "Keep the pauses", true).clicked() { no = true; }
-            });
+            ui.set_width(440.0);
+            widgets::dialog_title(ui, &format!("Remove {} pauses ({})?", picked.len(), rate.timecode(total(&picked))), true);
+            widgets::dialog_intro(ui, "This shortens all unlocked tracks, including video. Locked tracks stay in place.");
+            let buttons = widgets::dialog_buttons(ui, |_| {}, "Cancel", Some(("Remove and close gaps", true)));
+            if buttons.primary { yes = true; }
+            if buttons.cancel { no = true; }
         });
         if yes {
             editor.apply_change("Remove silences", |p| p.remove_silences(&picked, None).map(|_| ()).map_err(|e| e.to_string()));
@@ -293,36 +288,35 @@ impl SoundReview {
         let all = sounds(&p);
         let refs = self.target.map(|t| references(&p, t)).unwrap_or_default();
         if refs.is_empty() {
-            ui.label(RichText::new("Choose two recordings that aren't linked and play at the same speed (a ramped or reversed clip can't be used).").size(theme::SMALL_SIZE).color(theme::TEXT_DIM));
+            widgets::dialog_intro(ui, "Choose two recordings that aren't linked and play at the same speed (a ramped or reversed clip can't be used).");
         }
         let name_of = |id: Option<Id>| id.and_then(|i| p.clip(i)).map(|c| clip_title(&p, c)).unwrap_or_else(|| "None".into());
-        egui::Grid::new("sound-review-sync").num_columns(2).spacing([10.0, 6.0]).show(ui, |ui| {
-            ui.label("Move");
-            let r = egui::ComboBox::from_id_salt("sound-review-target").selected_text(name_of(self.target)).width(320.0).show_ui(ui, |ui| {
+        widgets::dialog_heading(ui, "Recordings");
+        widgets::dialog_row(ui, "Move", |ui| {
+            let r = egui::ComboBox::from_id_salt("sound-review-target").selected_text(name_of(self.target)).width(280.0).show_ui(ui, |ui| {
                 for c in &all { if ui.selectable_label(self.target == Some(c.id), clip_title(&p, c)).clicked() { self.target = Some(c.id); } }
             });
             r.response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::ComboBox, true, "Recording to move"));
-            ui.end_row();
-            ui.label("Keep fixed");
-            let r = egui::ComboBox::from_id_salt("sound-review-reference").selected_text(name_of(self.reference)).width(320.0).show_ui(ui, |ui| {
+        });
+        widgets::dialog_row(ui, "Keep fixed", |ui| {
+            let r = egui::ComboBox::from_id_salt("sound-review-reference").selected_text(name_of(self.reference)).width(280.0).show_ui(ui, |ui| {
                 for c in &refs { if ui.selectable_label(self.reference == Some(c.id), clip_title(&p, c)).clicked() { self.reference = Some(c.id); } }
             });
             r.response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::ComboBox, true, "Recording to keep fixed"));
-            ui.end_row();
         });
         // A new choice forgets an old match; the target's reference is kept valid.
         if self.matched.is_some_and(|(t, r, _)| Some(t) != self.target || Some(r) != self.reference) { self.matched = None; }
         if self.reference.is_some_and(|r| !refs.iter().any(|c| c.id == r)) { self.reference = refs.first().map(|c| c.id); }
-        ui.label(RichText::new("The moving recording's linked picture and sound move together.").size(theme::SMALL_SIZE).color(theme::TEXT_DIM));
+        widgets::dialog_hint(ui, "The moving recording's linked picture and sound move together.");
         self.sync_job.progress_ui(ui);
         let rate = p.settings.frame_rate;
         let mut apply = None;
         if let Some((t, r, m)) = self.matched {
-            ui.separator();
-            ui.label(format!("Confidence  {:.0}%", m.confidence * 100.0));
+            widgets::dialog_heading(ui, "Match");
+            widgets::dialog_row(ui, "Confidence", |ui| { ui.label(format!("{:.0}%", m.confidence * 100.0)); });
             match p.synced_start(t, r, m.offset) {
                 Ok(start) => {
-                    ui.label(format!("New start  {}", rate.timecode(start.max(Time::ZERO))));
+                    widgets::dialog_row(ui, "New start", |ui| { ui.label(rate.timecode(start.max(Time::ZERO))); });
                     if m.confidence < AudioSyncResult::TRUSTWORTHY {
                         ui.label(RichText::new("The match is too weak to apply. Try another reference.").color(theme::AMBER));
                     } else if start < Time::ZERO {
@@ -335,19 +329,18 @@ impl SoundReview {
                 Err(_) => { ui.label(RichText::new("These two can't be lined up.").color(theme::AMBER)); }
             }
         }
-        ui.add_space(6.0);
-        ui.horizontal(|ui| {
-            let can_listen = self.target.is_some() && self.reference.is_some() && !self.sync_job.is_running();
+        let can_listen = self.target.is_some() && self.reference.is_some() && !self.sync_job.is_running();
+        let changes = apply.is_some_and(|(t, r, o)| p.synced_start(t, r, o).ok().is_some_and(|s| p.clip(t).is_some_and(|c| c.start != s)));
+        let buttons = widgets::dialog_buttons(ui, |ui| {
             if widgets::plain_button(ui, "Listen", "Find where the two recordings line up", can_listen).clicked() { self.start_sync(editor); }
-            let changes = apply.is_some_and(|(t, r, o)| p.synced_start(t, r, o).ok().is_some_and(|s| p.clip(t).is_some_and(|c| c.start != s)));
-            if widgets::accent_button(ui, "Sync", "Move the recording so the two line up", changes).clicked() {
-                if let Some((t, r, o)) = apply {
-                    editor.apply_change("Sync by sound", |p| p.sync_clips(r, &[(t, o)]).map(|_| ()).map_err(|e| e.to_string()));
-                    self.matched = None;
-                }
+        }, "Close", Some(("Sync", changes)));
+        if buttons.primary {
+            if let Some((t, r, o)) = apply {
+                editor.apply_change("Sync by sound", |p| p.sync_clips(r, &[(t, o)]).map(|_| ()).map_err(|e| e.to_string()));
+                self.matched = None;
             }
-            if widgets::plain_button(ui, "Close", "Close the sound review", true).clicked() { self.close(); }
-        });
+        }
+        if buttons.cancel { self.close(); }
     }
 }
 
