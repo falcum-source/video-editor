@@ -85,7 +85,7 @@ pub fn bar(ui: &mut egui::Ui, s: &MenuState) -> Option<Chosen> {
             ui.menu_button("Tools", |ui| items(ui, s, &[Some(ToolSelect), Some(ToolRazor), Some(ToolRipple), Some(ToolRoll),
                 Some(ToolSlip), Some(ToolSlide)], o));
             ui.separator();
-            items(ui, s, &[Some(ZoomIn), Some(ZoomOut), Some(ZoomFit), None, Some(ToggleSnap), Some(SnapToBeats), None, Some(CloseCompound)], o);
+            items(ui, s, &[Some(ZoomIn), Some(ZoomOut), Some(ZoomFit), None, Some(ToggleSnap), Some(SnapToBeats), Some(RemixTrim), None, Some(CloseCompound)], o);
         });
         ui.menu_button("View", |ui| {
             items(ui, s, &[Some(TogglePlaybackStats)], o);

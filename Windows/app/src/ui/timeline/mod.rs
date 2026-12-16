@@ -143,6 +143,13 @@ pub struct Timeline {
     pub trim_mode: bool,
     /// Snap to the beats of music too (Sequence → Snap to beats).
     pub snap_beats: bool,
+    /// "Remix when trimming music": dragging a music clip's end remixes it to end there instead of trimming
+    /// (the Remix music window does the work, remix.rs).
+    pub remix_trim: bool,
+    /// Where such a drag would end the music, while it goes on.
+    remix_end: Option<Time>,
+    /// A remix asked for by such a drag: the clip and where it should end (the editor screen takes it).
+    pub remix_request: Option<(Id, Time)>,
     /// The edit picked in trim mode.
     pub trim_edit: Option<TrimEdit>,
     menu: Option<MenuFor>,
@@ -191,7 +198,7 @@ pub struct Timeline {
 impl Default for Timeline {
     fn default() -> Self {
         Timeline {
-            view: View::default(), scroll_y: 0.0, drag: None, tool: Tool::Select, follow: geometry::Follow::Page, heights: HashMap::new(), snap_line: None, readout: None, trim_base: Time::ZERO, trim_mode: false, snap_beats: false, trim_edit: None,
+            view: View::default(), scroll_y: 0.0, drag: None, tool: Tool::Select, follow: geometry::Follow::Page, heights: HashMap::new(), snap_line: None, readout: None, trim_base: Time::ZERO, trim_mode: false, snap_beats: false, remix_trim: false, remix_end: None, remix_request: None, trim_edit: None,
             menu: None, marker_name: String::new(), thumbs: Default::default(), look: crate::prefs::get().timeline_look, files: Default::default(),
             last_view: (0.0, 0.0, 0.0), last_playhead: Time::ZERO, fitted: false, tab_views: HashMap::new(), fit_zoom: 60.0, markers: Default::default(), last_areas: None,
             last_rows: vec![], asks: vec![], targets: Default::default(), header_state: Default::default(), header_meters: Default::default(), meters_demo: false, wants_controls: false, key_lines: false, track_keys: None, cut_preview: vec![], key_property: ClipProperty::Opacity,
@@ -515,6 +522,10 @@ impl Timeline {
         if response.drag_stopped_by(egui::PointerButton::Primary) {
             match self.drag.take() {
                 Some(Drag::Move { copy, .. }) => editor.end_drag(if copy.is_some() { "Copy" } else { "Move" }),
+                Some(Drag::Trim { clip, .. }) if self.remix_end.is_some() => {
+                    editor.cancel_drag();
+                    self.remix_request = self.remix_end.take().map(|end| (clip, end));
+                }
                 Some(Drag::Trim { ripple, .. }) => editor.end_drag(if ripple { "Ripple trim" } else { "Trim" }),
                 Some(Drag::Roll { .. }) => editor.end_drag("Roll"),
                 Some(Drag::Slip { .. }) => editor.end_drag("Slip"),
@@ -530,6 +541,7 @@ impl Timeline {
     }
 
     fn start_drag(&mut self, editor: &mut Editor, rows: &[Row], areas: Areas, origin: Pos2, alt: bool, keys: multi_select::Keys) -> Drag {
+        self.remix_end = None;
         if let Some(row) = self.row_edge(rows, areas, origin) {
             let track = editor.project().tracks[row.track].id;
             return Drag::Resize { track, from: row.height, y: origin.y };
@@ -679,6 +691,18 @@ impl Timeline {
                 let s = snapped(points);
                 self.snap_line = s;
                 let t = s.unwrap_or(at).max(Time::ZERO);
+                // Remixing instead of trimming: nothing changes while dragging (the song can be made longer than
+                // its file), only where it would end is shown.
+                if self.remix_trim && *part == Part::End && !*ripple && editor.project().music_remix_source(*clip).is_ok() {
+                    let end = rate.snap(t);
+                    let start = editor.project().clip(*clip).map_or(Time::ZERO, |c| c.start);
+                    if end > start {
+                        self.remix_end = Some(end);
+                        self.snap_line = Some(end);
+                        self.readout = Some(format!("Remix to {}  ({:.1} s)", crate::ui::widgets::time_text(rate, end), (end - start).as_seconds()));
+                    }
+                    return;
+                }
                 let (clip, ripple) = (*clip, *ripple);
                 let _ = match (*part, ripple) {
                     (Part::Start, true) => editor.drag_update(|p| p.ripple_trim_start(clip, t).map(|_| ())),
