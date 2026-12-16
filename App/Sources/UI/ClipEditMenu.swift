@@ -143,15 +143,15 @@ struct ClipEditMenu: View {
                 Button { options = nil } label: {
                     Image(systemName: "xmark")
                         .foregroundStyle(muted)
-                        .frame(width: 44, height: 44).contentShape(Rectangle())
+                        .frame(width: 48, height: 48).contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("Close clip actions")
             }
             .font(.subheadline.weight(.semibold))
             .padding(.leading, 14)
-            .padding(.trailing, 4)
-            .frame(minHeight: 46)
+            .padding(.trailing, 12)
+            .frame(minHeight: 48)
             .padding(.top, verticalSizeClass == .compact ? 12 : 0)
             .background(Color.white.opacity(0.04))
             Divider()

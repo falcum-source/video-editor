@@ -15,6 +15,7 @@ final class KeyframeTests: XCTestCase {
             XCTFail("No playable demo project")
             return
         }
+        restoreEditorLayout(app)
         let red = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Red,'")).firstMatch
         XCTAssertTrue(red.waitForExistence(timeout: 4))
         if !red.isSelected { red.tap() }
@@ -22,6 +23,7 @@ final class KeyframeTests: XCTestCase {
         app.buttons["Motion settings"].tap()
         let addKey = app.buttons["Add Scale keyframe"]
         XCTAssertTrue(addKey.waitForExistence(timeout: 3))
+        scrollInspectorTo(addKey, in: app)
         addKey.tap()
         XCTAssertTrue(app.buttons["Remove Scale keyframe"].waitForExistence(timeout: 3))
 
@@ -34,9 +36,11 @@ final class KeyframeTests: XCTestCase {
         XCTAssertTrue(addKey.waitForExistence(timeout: 3))
         dragInspectorSlider(app.sliders["Scale"], in: app, from: 0.25, to: 0.5)
         XCTAssertTrue(app.buttons["Remove Scale keyframe"].waitForExistence(timeout: 3))
-        app.buttons["Previous Scale keyframe"].tap()
+        let previous = app.buttons["Previous Scale keyframe"]
+        scrollInspectorTo(previous, in: app)
+        previous.tap()
         let next = app.buttons["Next Scale keyframe"]
-        XCTAssertTrue(next.waitForHittable())
+        scrollInspectorTo(next, in: app)
         next.tap()
         app.buttons["Scale keyframe options"].tap()
         app.descendants(matching: .any)["Hold"].firstMatch.tap()
@@ -53,7 +57,7 @@ final class KeyframeTests: XCTestCase {
         self.add(list)
         rows.firstMatch.tap()
         XCTAssertTrue(next.waitForExistence(timeout: 3))
-        XCTAssertTrue(next.waitForHittable())
+        scrollInspectorTo(next, in: app)
         next.tap()
         app.buttons["Timeline"].tap()
         let timelineShot = XCTAttachment(screenshot: app.screenshot())
@@ -63,7 +67,9 @@ final class KeyframeTests: XCTestCase {
 
         app.buttons["Effects"].tap()
         app.buttons["effect.add.gaussianBlur"].tap()
-        app.buttons["Add Radius keyframe"].tap()
+        let radius = app.buttons["Add Radius keyframe"]
+        scrollInspectorTo(radius, in: app)
+        radius.tap()
         let remove = app.buttons["Remove Radius keyframe"]
         XCTAssertTrue(remove.waitForExistence(timeout: 3))
         let controls = XCTAttachment(screenshot: app.screenshot())

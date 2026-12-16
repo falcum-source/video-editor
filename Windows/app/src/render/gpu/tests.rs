@@ -538,6 +538,10 @@ fn one_nv12_texture_in() {
     let mut a = layer(&tmp, &plain, &luts, (w, h));
     a.source = LayerSource::Nv12Texture { texture: &texture, yuv: Yuv::default() };
     assert_eq!(gpu_frame(r, &[a], (w, h)).len(), (w * h * 4) as usize);
+    // The same texture as bytes (the preview's slow-motion neighbours): read without validation errors.
+    let mut rgba = vec![];
+    r.nv12_to_rgba(&texture, &mut rgba);
+    assert_eq!(rgba.len(), (w * h * 4) as usize);
 }
 
 #[test]

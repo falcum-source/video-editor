@@ -116,7 +116,46 @@ extension EditorModel {
 
     // MARK: Auto and Match
 
-    /// "Auto": measures the selected clip's own picture (before its colour) at the playhead (its middle if the
+    /// Basic correction reads the clip before grading. Keep the timeline time from
+    /// the tap so every animated control is keyed on the frame we measured.
+    @MainActor
+    @discardableResult
+    func autoTone() async -> Bool {
+        await autoTone { clip, project, time in
+            guard let frame = await ColorFrames.pixels(of: clip, in: project, library: self.library,
+                                                      at: time, color: .identity), !Task.isCancelled else { return nil }
+            return await Task.detached(priority: .userInitiated) { AutoToneSample.suggest(frame) }.value
+        }
+    }
+
+    @MainActor
+    @discardableResult
+    func autoTone(measure: (Clip, Project, Time) async -> AutoTone?) async -> Bool {
+        let snapshot = project, path = timelinePath
+        guard !Task.isCancelled, !isGone, !isDragging, let id = selection,
+              let index = snapshot.locate(id), let clip = snapshot.clip(id) else { return false }
+        guard !snapshot.tracks[index.track].locked else {
+            message = "Unlock the track before using Auto tone."
+            return false
+        }
+        guard let item = snapshot.mediaItem(clip.mediaID), item.kind == .video || item.kind == .image else {
+            message = "There is no picture to measure here."
+            return false
+        }
+        let time = EditorModel.analysisTime(clip, playhead: player.time)
+        let suggestion = await measure(clip, snapshot, time)
+        guard !Task.isCancelled, !isGone, !isDragging, selection == id, timelinePath == path else { return false }
+        let current = project
+        guard current.clip(id) == clip, current.mediaItem(clip.mediaID) == item,
+              current.settings.frameRate == snapshot.settings.frameRate else { return false }
+        guard let suggestion else {
+            message = "There is no picture to measure here."
+            return false
+        }
+        return edit("Auto tone") { try $0.applyAutoTone(suggestion, to: id, at: time) }
+    }
+
+    /// "Auto colour": measures the selected clip's own picture (before its colour) at the playhead (its middle if the
     /// playhead isn't on it) and sets exposure and the gain and lift wheels' balance. False when there is no
     /// picture to measure.
     @MainActor

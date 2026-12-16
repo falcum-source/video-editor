@@ -76,11 +76,31 @@ struct TranscriptRequest {
 
 /// A tentative replacement that dropped a previously transcribed passage. The saved
 /// file stays untouched until the editor chooses the new version.
-struct TranscriptReplacement {
+@MainActor
+final class TranscriptReplacement {
     let request: TranscriptRequest
     let result: Transcript
     let streams: [Int]
     let missed: Time
+    private let run: Int
+    private var pending = true
+
+    init(request: TranscriptRequest, result: Transcript, streams: [Int], missed: Time, run: Int) {
+        self.request = request
+        self.result = result
+        self.streams = streams
+        self.missed = missed
+        self.run = run
+    }
+
+    func discard() { pending = false }
+
+    /// Cancelled alerts and callbacks from a previous transcription must not
+    /// replace anything, even if both runs started with identical words.
+    func claim(currentRun: Int) -> Bool {
+        defer { discard() }
+        return pending && run == currentRun
+    }
 }
 
 /// A successful recognition can still return only the opening and closing words.

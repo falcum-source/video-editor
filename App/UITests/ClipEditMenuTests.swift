@@ -27,7 +27,8 @@ final class ClipEditMenuTests: XCTestCase {
         let visible = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == true AND hittable == true"),
                                                 object: edit)
         XCTAssertEqual(XCTWaiter.wait(for: [visible], timeout: 5), .completed)
-        let width = app.scrollViews["editor.timeline"].frame.width + app.buttons["Add marker"].frame.width
+        let width = app.scrollViews["editor.timeline"].frame.width
+            + app.buttons["Trim tool"].frame.width + app.buttons["Add marker"].frame.width
         let reserved: CGFloat = app.buttons["timeline.multiselect"].exists ? 44 : 0
         let inline = width - reserved >= 980
         XCTAssertEqual(edit.label, inline ? "More clip actions" : "Clip actions")
@@ -67,13 +68,12 @@ final class ClipEditMenuTests: XCTestCase {
         XCTAssertTrue(ungroup.isEnabled)
         let close = app.buttons["Close clip actions"]
         XCTAssertTrue(close.waitForHittable())
-        // Compact sheets can report a hittable button during the scale-in
-        // animation. Keep the full 44-point requirement once it settles.
+        // The sheet can be hittable a few frames before the animation ends.
         let presented = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
             let bounds = close.frame
             return min(bounds.width, bounds.height) >= 44 - CGFloat(2048).ulp
         }, object: close)
-        XCTAssertEqual(XCTWaiter.wait(for: [presented], timeout: 5), .completed)
+        XCTAssertEqual(XCTWaiter.wait(for: [presented], timeout: 5), .completed, close.debugDescription)
         assertMinimumTouchTarget(close)
         XCTAssertGreaterThanOrEqual(close.frame.minY, app.windows.firstMatch.frame.minY)
         close.tap()

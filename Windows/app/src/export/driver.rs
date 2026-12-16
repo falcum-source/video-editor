@@ -137,6 +137,8 @@ struct Drawer<'a> {
     titles: HashMap<u64, Arc<Image>>,
     /// Slow motion's optical flow on the export's card, once it draws there.
     flow_gpu: Option<Arc<crate::render::gpu::flow::FlowGpu>>,
+    /// Slowed clips asking for optical flow are blended instead (the preview, when flow can't keep up).
+    quick: bool,
 }
 
 /// What the preview keeps from one frame to the next (`draw_frame`, `draw_frame_gpu`): picture files and still
@@ -146,6 +148,16 @@ pub(crate) struct Kept {
     stills: HashMap<PathBuf, Arc<Image>>,
     titles: HashMap<u64, Arc<Image>>,
     gpu_stills: HashMap<usize, KeptStill>,
+    /// Slow motion's optical flow on the card, made once.
+    flow_gpu: Option<Arc<crate::render::gpu::flow::FlowGpu>>,
+    /// Optical flow blended instead (`set_quick`).
+    quick: bool,
+}
+
+impl Kept {
+    /// While on, slowed clips asking for optical flow are blended instead: the preview's fall-back while playing
+    /// when flow can't keep up.
+    pub(crate) fn set_quick(&mut self, on: bool) { self.quick = on; }
 }
 
 impl<'a> Drawer<'a> {
@@ -156,7 +168,8 @@ impl<'a> Drawer<'a> {
     fn with_luts(project: &'a Project, folder: &'a Path, width: u32, height: u32, frame: Time, luts: Arc<LutLibrary>) -> Drawer<'a> {
         Drawer { project, folder, size: (width as usize, height as usize), output: crate::render::hdr::screen_range(project), frame, luts,
                  visuals: HashMap::new(), stills: HashMap::new(), nested: HashMap::new(), used: HashSet::new(),
-                 missing: HashSet::new(), gpu_stills: HashMap::new(), used_stills: HashSet::new(), titles: HashMap::new(), flow_gpu: None }
+                 missing: HashSet::new(), gpu_stills: HashMap::new(), used_stills: HashSet::new(), titles: HashMap::new(), flow_gpu: None,
+                 quick: false }
     }
 
     /// Takes over what an earlier frame kept; `give_back` returns it (with what this frame added).
@@ -164,12 +177,15 @@ impl<'a> Drawer<'a> {
         self.stills = std::mem::take(&mut kept.stills);
         self.titles = std::mem::take(&mut kept.titles);
         self.gpu_stills = std::mem::take(&mut kept.gpu_stills);
+        if self.flow_gpu.is_none() { self.flow_gpu = kept.flow_gpu.clone(); }
+        self.quick = kept.quick;
     }
 
     fn give_back(&mut self, kept: &mut Kept) {
         kept.stills = std::mem::take(&mut self.stills);
         kept.titles = std::mem::take(&mut self.titles);
         kept.gpu_stills = std::mem::take(&mut self.gpu_stills);
+        if kept.flow_gpu.is_none() { kept.flow_gpu = self.flow_gpu.clone(); }
     }
 
     /// The whole frame at `t` into `canvas` (opaque).
@@ -283,7 +299,8 @@ impl<'a> Drawer<'a> {
                     let from = clip.source_time(t).max(Time::ZERO);
                     let media_frame = item.frame_rate.map_or(self.project.frame(), |r| r.frame());
                     // A slowed clip mixing its frames reads them into memory, from the frame before.
-                    let tweened = super::tween::wanted(clip).and_then(|flow| {
+                    let quick = self.quick;
+                    let tweened = super::tween::wanted(clip).map(|flow| flow && !quick).and_then(|flow| {
                         let opened = media.video_in_memory(&path, Time(from.0 - from.0.rem_euclid(media_frame.0.max(1))))?;
                         let gpu = self.flow_gpu.clone();
                         Some(opened.map(|v| Box::new(super::tween::Tweened::new(v, media_frame, flow, gpu)) as Box<dyn VideoSource>))
