@@ -157,7 +157,16 @@ final class AnalysisAudioCache {
             guard !Task.isCancelled, !cancel.isCancelled, let now = library.entry(item.id) else { return false }
             return now.asset === asset && now.audio(stream: max(0, stream))?.trackID == id
         }
+        // A replacement in Files can keep the URL and the open asset.
+        // Check before handing a cached song to the beat or remix planner.
+        func usable() async -> Bool {
+            if mix == .music {
+                guard let revision = entry.fileIdentity, await MediaFileIdentity.read(asset.url) == revision else { return false }
+            }
+            return current()
+        }
         if let kept = cache.object(forKey: key), kept.source === asset, kept.trackID == id {
+            guard await usable() else { return nil }
             progress(1)
             return current() ? kept.signal : nil
         }
@@ -166,7 +175,7 @@ final class AnalysisAudioCache {
         } onCancel: {
             cancel.cancel()
         }
-        guard let read, current() else { return nil }
+        guard let read, await usable() else { return nil }
         cache.setObject(Box(read, source: asset, trackID: id), forKey: key,
                         cost: read.samples.capacity * MemoryLayout<Float>.size)
         return read

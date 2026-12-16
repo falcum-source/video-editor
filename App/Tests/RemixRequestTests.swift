@@ -291,6 +291,30 @@ final class RemixRequestTests: XCTestCase {
         XCTAssertNil(AnalysisSampleAlignment(pts: .infinity, rate: 11_025, length: 24, written: 0, frames: 1024))
     }
 
+    func testSavedBeatsCannotRemixSilenceAndRelinkUsesTheNewSong() throws {
+        var (p, _) = timeline()
+        let clip = p.audioTracks[1].clips[0]
+        let target = MusicRemixTarget.duration(Time(seconds: 12))
+        let old = try RemixRequest(p, clipID: clip.id, target: target)
+        XCTAssertEqual(old.knownBeats?.bpm, 80)
+        var silence = Self.song()
+        silence.samples = Array(repeating: 0, count: silence.samples.count)
+        XCTAssertThrowsError(try old.plan(silence, settings: .init(), budget: 256e6,
+                                          progress: { _ in }, cancelled: { false })) {
+            XCTAssertEqual($0 as? RemixRequest.Failure, .silent)
+        }
+        var replacement = p.media[0]
+        replacement.fileName = "new.wav"
+        replacement.beats = nil
+        try p.relink(clip.mediaID, to: replacement)
+        XCTAssertFalse(old.isCurrent(p))
+        let updated = try RemixRequest(p, clipID: clip.id, target: target)
+        XCTAssertNil(updated.knownBeats)
+        let (_, grid) = try updated.plan(Self.song(), settings: .init(), budget: 256e6,
+                                        progress: { _ in }, cancelled: { false })
+        XCTAssertEqual(grid.bpm, 120, accuracy: 3)
+    }
+
     func testPlanningMemoryIncludesQuadraticMatrixAndCancellationWins() throws {
         let count = 3 * 60 * 120
         let estimate = RemixRequest.planningBytes(beats: count, beatsPerBar: 4, samples: 0)

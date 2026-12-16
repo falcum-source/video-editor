@@ -84,6 +84,12 @@ final class AudioAnalysisEngineTests: XCTestCase {
         let restoredSync = try await read(song, .average)
         XCTAssertEqual(restored, music)
         XCTAssertEqual(restoredSync, sync)
+        try Data(contentsOf: url).write(to: library.url(song), options: .atomic)
+        let stale = await cache.signal(for: song, mix: .music, cancel: AnalysisCancelFlag()) { _ in }
+        XCTAssertNil(stale)
+        await library.open([song])
+        let reopened = try await read(song, .music)
+        XCTAssertEqual(reopened, music)
     }
 
     func testAnalysisCacheFollowsRelinkAndUndoAndHonoursLastBufferCancellation() async throws {

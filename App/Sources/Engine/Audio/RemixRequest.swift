@@ -5,11 +5,13 @@ import Foundation
 /// enough because a relink or stream change preserves both UUIDs.
 struct RemixRequest: Sendable {
     enum Failure: Error {
-        case changed, mixedEdits, animated, transition, protected, memory
+        case changed, unavailable, silent, mixedEdits, animated, transition, protected, memory
 
         var message: String {
             switch self {
             case .changed: return "The music, audio track or destination changed. Select the music and retry."
+            case .unavailable: return "The music recording changed or couldn't be read. Use Relink media in the project menu."
+            case .silent: return "The selected sound track is silent. Choose a track with music or relink the recording."
             case .mixedEdits: return "These pieces have different audio settings or word replacements. Ungroup them before remixing."
             case .animated: return "Remix would erase clip keyframes. Export the automated mix as one file, then remix it."
             case .transition: return "Remove the transition into this music before remixing."
@@ -169,6 +171,8 @@ struct RemixRequest: Sendable {
     func plan(_ signal: AnalysisSignal, settings: MusicRemixSettings, budget: Double,
               progress: (Double) -> Void, cancelled: () -> Bool) throws -> (MusicRemixPlan, BeatGrid) {
         guard !cancelled() else { throw MusicRemixError.cancelled }
+        // A saved grid bypasses detection. It can't make a silent recording usable.
+        guard signal.samples.contains(where: { $0.isFinite && $0 != 0 }) else { throw Failure.silent }
         guard let grid = knownBeats ?? BeatDetector.analyze(signal), grid.beats.count >= 4,
               grid.confidence >= 0.05 || knownBeats != nil else { throw MusicRemixError.noBeat }
         guard !cancelled() else { throw MusicRemixError.cancelled }

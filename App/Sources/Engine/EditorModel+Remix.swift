@@ -77,7 +77,7 @@ extension EditorModel {
         }
         guard let entry = library.entry(item.id), entry.matchesCensorTracks(of: item),
               let trackID = entry.audio(stream: request.stream)?.trackID else {
-            message = RemixRequest.Failure.changed.message
+            message = RemixRequest.Failure.unavailable.message
             return nil
         }
         guard !Task.isCancelled, audioAnalysis.begin(.remix) else { return nil }
@@ -86,7 +86,7 @@ extension EditorModel {
         let report = audioAnalysis.reporter()
         guard let signal = await analysisAudio.signal(for: item, stream: request.stream, mix: .music, cancel: flag,
                                                       progress: { report(0.4 * $0) }) else {
-            if !flag.isCancelled, !Task.isCancelled { message = "The sound of \(item.name) couldn't be read." }
+            if !flag.isCancelled, !Task.isCancelled, !isGone { message = RemixRequest.Failure.unavailable.message }
             return nil
         }
         let outcome: Result<(MusicRemixPlan, BeatGrid), Error> = await withTaskCancellationHandler {
@@ -113,10 +113,13 @@ extension EditorModel {
         }
         let identity = await MediaFileIdentity.read(entry.asset.url)
         guard !flag.isCancelled, !Task.isCancelled, !isGone else { return nil }
+        guard identity != nil, entry.fileIdentity == identity else {
+            message = RemixRequest.Failure.unavailable.message
+            return nil
+        }
         guard !isDragging, timelinePath == path, selection == selected, request.isCurrent(project),
               request.protectsSpeech(in: rootProject), let current = library.entry(item.id),
-              current.asset === entry.asset, identity != nil,
-              entry.fileIdentity == identity, current.audio(stream: request.stream)?.trackID == trackID,
+              current.asset === entry.asset, current.audio(stream: request.stream)?.trackID == trackID,
               current.matchesCensorTracks(of: item) else {
             message = RemixRequest.Failure.changed.message
             return nil
