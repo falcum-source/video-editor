@@ -606,3 +606,42 @@ fn chapter_samples() {
     assert_eq!(samples.last().unwrap().range.end(), s(30.0));
     assert!(marked(&[], 30.0).chapter_samples(window).is_empty());
 }
+
+/// A typical project through Premiere XML and FCPXML and back: tracks, clips, speed, transitions, markers, a title,
+/// opacity and position, fades, and opacity and volume keyframes all come back, with nothing to warn about.
+#[test]
+fn a_typical_project_round_trips_through_premiere_and_final_cut_xml() {
+    let mut p = sample(FrameRate::NTSC30).project;
+    // On City (its file from frame 300 on): opacity on the picture, volume on its sound.
+    let k = ClipKeyframes { opacity: vec![Keyframe::new(f(310), 1.0, Easing::Linear), Keyframe::new(f(350), 0.2, Easing::Linear)], ..Default::default() };
+    p.tracks[0].clips[1].set_clip_keyframes(&k);
+    let k = ClipKeyframes { volume: vec![Keyframe::new(f(310), 1.0, Easing::Linear), Keyframe::new(f(350), 0.3, Easing::Linear)], ..Default::default() };
+    p.tracks[3].clips[1].set_clip_keyframes(&k);
+    let frames = |k: &[Keyframe]| k.iter().map(|k| (k.time.0 / f(1).0, (k.value * 1000.0).round() / 1000.0)).collect::<Vec<_>>();
+    for format in [ExchangeFormat::Xmeml, ExchangeFormat::Fcpxml] {
+        let out = export(&p, format);
+        assert_eq!(out.warnings, Vec::<String>::new(), "{format:?}");
+        let back = reimport(&out, None);
+        assert_eq!(back.warnings, Vec::<String>::new(), "{format:?}");
+        let q = &back.project;
+        assert_eq!(q.problems(), Vec::<String>::new());
+        assert_eq!(clips(q, TrackKind::Video, FrameRate::NTSC30), clips(&p, TrackKind::Video, FrameRate::NTSC30), "{format:?}");
+        assert_eq!(q.markers.iter().map(|m| (m.time, m.name.as_str())).collect::<Vec<_>>(), vec![(f(45), "Wave"), (f(90), "Chapter")]);
+        let v = videos(q);
+        let city = &v[0].clips[1];
+        assert_eq!(city.transition_in.as_ref().map(|t| (t.kind, t.duration)), Some((TransitionKind::CrossDissolve, f(30))), "{format:?}");
+        assert_eq!(v[0].clips[2].speed, 2.0);
+        assert_eq!(frames(&city.clip_keyframes().opacity), vec![(310, 1.0), (350, 0.2)], "{format:?}");
+        // The sound's volume: on City's own sound clip (Premiere), or on City itself (Final Cut keeps them together).
+        let sound = audios(q).iter().flat_map(|t| t.clips.iter()).find(|c| c.media_id == city.media_id).unwrap_or(city);
+        assert_eq!(frames(&sound.clip_keyframes().volume), vec![(310, 1.0), (350, 0.3)], "{format:?}");
+        let logo = &v[1].clips[0];
+        assert!((logo.opacity - 0.75).abs() < 1e-9);
+        let t = logo.transform;
+        assert!((t.x - 0.1).abs() < 1e-6 && (t.y + 0.2).abs() < 1e-6 && (t.scale - 0.5).abs() < 1e-6 && (t.rotation - 30.0).abs() < 1e-6, "{format:?} {t:?}");
+        let title = v[2].clips[0].title_content().unwrap();
+        assert_eq!((title.text.as_str(), title.font_name.as_str()), ("Hello world", "HelveticaNeue-Bold"), "{format:?}");
+        let song = audios(q).iter().flat_map(|t| t.clips.iter()).find(|c| q.media_item(c.media_id).is_some_and(|m| m.kind == MediaKind::Audio)).unwrap();
+        assert_eq!((song.start, song.fade_in), (f(30), f(15)), "{format:?}");
+    }
+}

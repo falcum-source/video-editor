@@ -70,6 +70,8 @@ public final class EditorSession {
     struct Request: Decodable {
         var id: Int?
         var op: String
+        /// `exportExchange`: which file for another editor.
+        var exchangeFormat: ExchangeFormat?
         var name: String?
         /// A sound mood's name (setSoundMood) and a microphone's (setVoiceMic).
         var mood: String?
@@ -869,6 +871,13 @@ public final class EditorSession {
         case "changeClipGain":
             let id = try need(r.clipID), db = try need(r.decibels)
             try perform("Clip gain") { _ = try $0.changeClipGain(id, by: db) }
+
+        // The project as a file for another editor (Exchange/): its text and what it couldn't carry.
+        case "exportExchange":
+            let result = ExchangeExporter.export(project, format: try need(r.exchangeFormat))
+            out.file = String(decoding: result.data, as: UTF8.self)
+            out.warnings = result.warnings
+            changes = false
 
         // Another editor's timeline (Import/): a new project, as `open` gives, with the importer's warnings.
         case "importProject":

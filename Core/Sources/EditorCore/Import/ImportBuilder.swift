@@ -32,6 +32,8 @@ struct ImportBuilder {
         var opacity = 1.0
         var muted = false
         var transform = ClipTransform.identity
+        /// Opacity and volume over time, at source times (the others aren't read).
+        var keyframes = ClipKeyframes()
         var transitionIn: Transition?
         var fadeIn = Time.zero
         var fadeOut = Time.zero
@@ -161,6 +163,13 @@ struct ImportBuilder {
                                 opacity: raw.opacity.isFinite ? min(max(raw.opacity, 0), 1) : 1,
                                 transform: transform, fadeIn: raw.fadeIn, fadeOut: raw.fadeOut,
                                 title: item.kind == .title ? raw.title?.clamped() : nil)
+                // Inside what each can be: opacity 0…1, volume 0…4.
+                if kind == .video {
+                    clip.keyframes.opacity = raw.keyframes.opacity.map { k in var k = k; k.value = min(max(k.value, 0), 1); return k }
+                }
+                if item.kind == .video || item.kind == .audio {
+                    clip.keyframes.volume = raw.keyframes.volume.map { k in var k = k; k.value = min(max(k.value, 0), 4); return k }
+                }
                 if kind == .audio { clip.opacity = 1; clip.transform = .identity }
                 if item.kind == .title { titleItems.append(item) }
                 if let t = raw.transitionIn { pendingTransitions.append((clip.id, t, raw.name)) }
