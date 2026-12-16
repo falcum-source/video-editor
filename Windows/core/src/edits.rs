@@ -11,6 +11,8 @@ use std::fmt;
 pub enum EditError {
     NoSuchClip, NoSuchTrack, NoSuchMedia, WrongTrackKind, TrackLocked, OutOfRange, LastTrack, NoSound,
     LinkedClipInTheWay, NotLinkable, NothingBefore,
+    /// A ripple would push a sync-locked track's clips into a clip on it that doesn't move (`Track::sync_locked`).
+    SyncLockedClipInTheWay,
     /// Nesting (nesting.rs, multicam.rs): nothing to nest; not a compound (or multicam) clip; a sequence would hold
     /// itself; a compound clip that isn't at normal speed can't be unnested; no such nested sequence.
     NothingToNest, NotACompoundClip, WouldContainItself, NotSimple, NoSuchSequence,
@@ -42,6 +44,7 @@ impl fmt::Display for EditError {
             EditError::LastTrack => "A project keeps at least one track of each kind.",
             EditError::NoSound => "This clip has no sound.",
             EditError::LinkedClipInTheWay => "A linked clip is in the way.",
+            EditError::SyncLockedClipInTheWay => "A clip on a sync-locked track is in the way.",
             EditError::NotLinkable => "Only clips at the same place and length, on different tracks, can be linked.",
             EditError::NothingBefore => "A transition needs a clip right before this one.",
             EditError::NothingToNest => "There is nothing to nest.",
@@ -286,11 +289,21 @@ impl Project {
     }
 
     /// Moves every clip that starts at or after `time` on these tracks by `delta`; the tracks of clips linked to
-    /// them move along (as Premiere's sync lock).
+    /// them move along, and so do sync-locked tracks (`Track::sync_locked`) that aren't locked.
     pub(crate) fn ripple_shift(&mut self, seed: &BTreeSet<usize>, time: Time, delta: Time) -> EditResult<()> {
         if delta == Time::ZERO { return Ok(()); }
         let mut all = seed.clone();
         let mut queue: Vec<usize> = seed.iter().copied().collect();
+        // Sync-locked tracks move along with any ripple (a locked track stays where it is: the lock wins).
+        let mut followers = BTreeSet::new();
+        if !seed.is_empty() {
+            for (t, track) in self.tracks.iter().enumerate() {
+                if track.sync_locked && !track.locked && all.insert(t) {
+                    queue.push(t);
+                    followers.insert(t);
+                }
+            }
+        }
         let mut groups: HashMap<Id, BTreeSet<usize>> = HashMap::new();
         for (t, track) in self.tracks.iter().enumerate() {
             for clip in &track.clips { if let Some(l) = clip.link_id { groups.entry(l).or_default().insert(t); } }
@@ -306,7 +319,7 @@ impl Project {
         for &t in all.difference(seed) {
             if self.tracks[t].locked { return Err(EditError::TrackLocked); }
             if delta < Time::ZERO && self.tracks[t].clips.iter().any(|c| c.start < time && c.end() > time + delta) {
-                return Err(EditError::LinkedClipInTheWay);
+                return Err(if followers.contains(&t) { EditError::SyncLockedClipInTheWay } else { EditError::LinkedClipInTheWay });
             }
         }
         for &t in &all {

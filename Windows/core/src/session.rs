@@ -47,6 +47,8 @@ struct Request {
     muted: Option<bool>,
     hidden: Option<bool>,
     locked: Option<bool>,
+    #[serde(rename = "syncLocked")]
+    sync_locked: Option<bool>,
     by: Option<i64>,
     color: Option<MarkerColor>,
     transition: Option<Transition>,
@@ -362,6 +364,7 @@ impl Session {
                     if let Some(v) = r.muted { t.muted = v }
                     if let Some(v) = r.hidden { t.hidden = v }
                     if let Some(v) = r.locked { t.locked = v }
+                    if let Some(v) = r.sync_locked { t.sync_locked = v }
                     if let Some(n) = r.name.filter(|n| !n.is_empty()) { t.name = n }
                     Ok(())
                 }).ok();

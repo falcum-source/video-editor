@@ -975,6 +975,7 @@ impl Timeline {
                     if widgets::menu_check(ui, "Hide track", "", track.hidden) { editor.change_track(id, |t| t.hidden = !t.hidden); }
                 } else if widgets::menu_check(ui, "Mute track", "", track.muted) { editor.change_track(id, |t| t.muted = !t.muted); }
                 if widgets::menu_check(ui, "Lock track", "", track.locked) { editor.change_track(id, |t| t.locked = !t.locked); }
+                if widgets::menu_check(ui, "Sync lock", "", track.sync_locked) { editor.change_track(id, |t| t.sync_locked = !t.sync_locked); }
                 ui.separator();
                 if widgets::menu_item(ui, "Move up", "", true) { editor.move_track(id, if video { 1 } else { -1 }); }
                 if widgets::menu_item(ui, "Move down", "", true) { editor.move_track(id, if video { -1 } else { 1 }); }
@@ -1045,13 +1046,18 @@ impl Timeline {
             let icon = if track.kind == TrackKind::Video { icons::FILM } else { icons::WAVEFORM };
             let label = if patched { format!("The source goes on {}: click to turn it off", track.name) } else { format!("Put the source on {}", track.name) };
             if header_button(&mut child, Glyph::Icon(icon), &label, patched, theme::ACCENT).clicked() { self.targets.toggle_patch(editor.project(), track.id); }
-            // Every toggle the same size and shape, in the same order on every track (right to left: lock, then
-            // hide or mute, solo, record), lit amber when on (record red).
+            // Every toggle the same size and shape, in the same order on every track (right to left: lock, sync
+            // lock, then hide or mute, solo, record), lit amber when on (record red).
             child.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.spacing_mut().item_spacing.x = 2.0;
                 let (icon, label) = if track.locked { (icons::LOCK, format!("Unlock {}: its clips can be changed again", track.name)) } else { (icons::UNLOCK, format!("Lock {}: its clips can't be changed", track.name)) };
                 if header_button(ui, Glyph::Icon(icon), &label, track.locked, theme::AMBER).clicked() {
                     editor.change_track(track.id, |t| t.locked = !t.locked);
+                }
+                let label = if track.sync_locked { format!("Sync lock on {}: ripple edits on other tracks move its clips too. Click to turn it off", track.name) }
+                    else { format!("Sync lock {}: ripple edits on other tracks move its clips too, so it stays in sync", track.name) };
+                if header_button(ui, Glyph::Icon(icons::SYNC), &label, track.sync_locked, theme::AMBER).clicked() {
+                    editor.change_track(track.id, |t| t.sync_locked = !t.sync_locked);
                 }
                 if track.kind == TrackKind::Video {
                     let (icon, label) = if track.hidden { (icons::EYE_OFF, format!("Show {}: it is hidden from the picture", track.name)) } else { (icons::EYE, format!("Hide {} from the picture", track.name)) };
@@ -1093,7 +1099,7 @@ impl Timeline {
         if let Some(&v1) = v.first() { editor.edit("Demo", |p| super::track_headers::set_label(p, v1, Some(1))); }
         if let Some(a1) = a {
             self.header_state.toggle_armed(a1);
-            editor.change_track(a1, |t| t.solo = true);
+            editor.change_track(a1, |t| { t.solo = true; t.sync_locked = true; });
         }
         // The first file's clips take its label colour; the second clip on V1 is graded, so it shows the fx badge.
         editor.edit("Demo", |p| {

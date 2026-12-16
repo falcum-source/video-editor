@@ -38,6 +38,8 @@ pub const DOTS: &str = "\u{e3b1}";
 pub const GRID: &str = "\u{e0ff}";
 pub const SWAP: &str = "\u{e417}";
 pub const LOCK: &str = "\u{e10b}";
+/// Sync lock on a track header (refresh-cw).
+pub const SYNC: &str = "\u{e145}";
 pub const UNLOCK: &str = "\u{e10c}";
 pub const EYE: &str = "\u{e0ba}";
 pub const EYE_OFF: &str = "\u{e0bb}";
