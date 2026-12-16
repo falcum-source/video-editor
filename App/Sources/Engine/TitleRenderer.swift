@@ -69,7 +69,7 @@ final class TitleRenderer {
         if let back { picture = back.composited(over: picture) }
         let letters = words(content, layout: layout, state: state, size: size, cache: key == nil)
         if let words = letters {
-            if let shadow = content.shadow, shadow.alpha > 0 {
+            if !layout.dialogue, let shadow = content.shadow, shadow.alpha > 0 {
                 picture = TitleRenderer.shadow(of: words, shadow, radius: content.shadowRadius * fontSize,
                                                offset: CGSize(width: content.shadowOffsetX * fontSize,
                                                               height: content.shadowOffsetY * fontSize))
@@ -109,7 +109,7 @@ final class TitleRenderer {
     // MARK: Layout
 
     private func layout(_ content: TitleContent, size: CGSize) -> TitleLayout {
-        let key = "\(content.displayText.hashValue)|\(content.fontName)|\(content.size)|\(content.alignment.rawValue)|\(Int(size.width))x\(Int(size.height))" as NSString
+        let key = "\(GameDialogue.matches(content))|\(content.displayText.hashValue)|\(content.fontName)|\(content.size)|\(content.alignment.rawValue)|\(Int(size.width))x\(Int(size.height))" as NSString
         if let made = layouts.object(forKey: key) { return made }
         let made = TitleLayout(content, size: size)
         layouts.setObject(made, forKey: key)
@@ -148,7 +148,11 @@ final class TitleRenderer {
 
     /// The words in their colours and outline, each moved as its state says.
     private func words(_ content: TitleContent, layout: TitleLayout, state: TitleFrameState, size: CGSize, cache: Bool) -> CIImage? {
-        let look = TitleRenderer.wordLook(content)
+        var look = TitleRenderer.wordLook(content)
+        if layout.dialogue {
+            // This shadow is baked into the letters, unlike a normal title.
+            look += [content.shadow, content.shadowOffsetX, content.shadowOffsetY, GameDialogue.glows(content)]
+        }
         let key = "words|\(look.hashValue)|\(state.words.hashValue)|\(state.box.hashValue)|\(layout.id)" as NSString
         if cache, let made = pictures.object(forKey: key) { return made.image }
 
@@ -166,6 +170,7 @@ final class TitleRenderer {
             .intersection(CGRect(origin: .zero, size: size).insetBy(dx: -f * 2, dy: -f * 2))
         guard !region.isNull, region.width >= 1, region.height >= 1 else { return nil }
 
+        let dialogue = DialogueDrawing(content, layout: layout)
         let image = TitleRenderer.raster(region, in: size) { cg in
             cg.setLineJoin(.round)
             cg.setLineCap(.round)
@@ -190,9 +195,17 @@ final class TitleRenderer {
                 var color = content.color
                 if ws.emphasis, let e = content.emphasisColor { color = e }
                 if let h = content.highlight, ws.highlight > 0 { color = color.mixed(with: h, amount: ws.highlight) }
-                for piece in layout.pieces[layout.pieceRanges[w]] {
-                    TitleRenderer.draw(piece, visible: ws.visibleCharacters, next: ws.nextCharacterOpacity, in: cg,
-                                       fill: color, outline: outline, lineWidth: lineWidth)
+                let pieces = layout.pieces[layout.pieceRanges[w]]
+                func face() {
+                    for piece in pieces {
+                        TitleRenderer.draw(piece, visible: ws.visibleCharacters, next: ws.nextCharacterOpacity, in: cg,
+                                           fill: color, outline: outline, lineWidth: lineWidth)
+                    }
+                }
+                if let dialogue {
+                    dialogue.paint(in: cg, rect: rect, scale: ws.scale, pieces: pieces, lineWidth: lineWidth, face: face)
+                } else {
+                    face()
                 }
                 if ws.opacity < 1 { cg.endTransparencyLayer() }
                 cg.restoreGState()
@@ -416,6 +429,7 @@ final class TitleLayout {
     }
 
     let id = UUID()
+    let dialogue: Bool
     let fontSize: CGFloat
     let pieces: [Piece]
     /// Pieces are appended in logical word order, even for right-to-left
@@ -448,17 +462,21 @@ final class TitleLayout {
     }
 
     init(_ content: TitleContent, size: CGSize) {
-        let text = content.displayText
-        fontSize = max(4, size.height * CGFloat(content.size))
-        let font = TitleLayout.font(content.fontName, size: fontSize)
+        dialogue = GameDialogue.matches(content)
+        let text = dialogue ? Self.dialogueText(content.displayText) : content.displayText
+        let margin = size.width * 0.06
+        let width = max(1, size.width - margin * 2)
+        let requested = max(4, size.height * CGFloat(content.size))
+        let font = dialogue ? Self.dialogueFont(text, letterHeight: requested, available: width)
+            : TitleLayout.font(content.fontName, size: requested)
+        fontSize = dialogue ? font.capHeight : requested
         let paragraph = NSMutableParagraphStyle()
         paragraph.alignment = switch content.alignment {
         case .leading: .left
         case .center: .center
         case .trailing: .right
         }
-        let margin = size.width * 0.06
-        let width = max(1, size.width - margin * 2)
+        if dialogue { paragraph.lineBreakMode = .byClipping }
 
         // TextKit breaks the lines and says where each word lands.
         let storage = NSTextStorage(string: text, attributes: [.font: font, .paragraphStyle: paragraph])
