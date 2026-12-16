@@ -23,6 +23,18 @@ pub const SNAP_PIXELS: f64 = 8.0;
 /// How near (in pixels) to a clip's edge the pointer trims instead of moving.
 pub const EDGE_PIXELS: f32 = 7.0;
 
+/// How the timeline keeps the playhead in sight while it plays (Premiere's "Timeline Playback Auto-Scrolling").
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+pub enum Follow {
+    /// A page at a time, when the playhead reaches the edge.
+    #[default]
+    Page,
+    /// The view moves along, the playhead kept in the middle.
+    Smooth,
+    /// The view stays where it is.
+    None,
+}
+
 /// The visible stretch of time: `left` seconds are at `x0`, `zoom` pixels make a second. View state only: the
 /// project itself never holds seconds as decimals.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -61,6 +73,13 @@ impl View {
         let t = playhead.as_seconds();
         let page = self.width as f64 / self.zoom;
         if t > self.left + page * 0.97 || t < self.left { self.left = (t - page * 0.03).max(0.0); }
+    }
+
+    /// Smooth scrolling: the view moves with the playhead, keeping it in the middle (once it gets there).
+    pub fn follow_smooth(&mut self, playhead: Time) {
+        let t = playhead.as_seconds();
+        let half = self.width as f64 / self.zoom / 2.0;
+        if t > self.left + half || t < self.left { self.left = (t - half).max(0.0); }
     }
 
     /// The zoom that shows `length` across the view, with a little room after it.
@@ -222,6 +241,19 @@ mod tests {
         // Never scrolled before the start.
         let mut v = View { left: 0.0, zoom: 50.0, x0: 0.0, width: 1000.0 };
         v.zoom_around(0.5, 500.0);
+        assert_eq!(v.left, 0.0);
+    }
+
+    #[test]
+    fn smooth_scrolling_keeps_the_playhead_in_the_middle() {
+        let secs = Time::seconds;
+        let mut v = View { left: 0.0, zoom: 100.0, x0: 0.0, width: 1000.0 };
+        // 10 s in view: the middle is 5 s. Before it, nothing moves; past it, the view follows.
+        v.follow_smooth(secs(3.0));
+        assert_eq!(v.left, 0.0);
+        v.follow_smooth(secs(7.0));
+        assert_eq!(v.left, 2.0);
+        v.follow_smooth(secs(1.0));
         assert_eq!(v.left, 0.0);
     }
 

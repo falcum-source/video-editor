@@ -41,8 +41,8 @@ fn media_probe(path: &Path) -> windows::core::Result<Probe> {
             .unwrap_or(Time::ZERO);
         let audio = reader.GetNativeMediaType(MF_SOURCE_READER_FIRST_AUDIO_STREAM.0 as u32, 0).ok();
         let has_audio = audio.is_some();
-        let audio_streams = com::audio_tracks(&reader).iter().enumerate().map(|(i, (stream, channels))| editor_core::audio_streams::MediaAudioStream {
-            index: i as i64, track_id: *stream as i64, channels: *channels as i64, name: None, language: None, duration, enabled: true,
+        let audio_streams = com::audio_tracks(&reader).into_iter().enumerate().map(|(i, t)| editor_core::audio_streams::MediaAudioStream {
+            index: i as i64, track_id: t.stream as i64, channels: t.channels as i64, name: t.name, language: t.language, duration, enabled: true,
         }).collect();
         let audio_codec = audio.as_ref().and_then(|a| a.GetGUID(&MF_MT_SUBTYPE).ok()).and_then(|g| maths::audio_codec_name(g.data1));
         let Ok(video) = reader.GetNativeMediaType(MF_SOURCE_READER_FIRST_VIDEO_STREAM.0 as u32, 0) else {

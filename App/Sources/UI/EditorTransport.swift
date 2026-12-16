@@ -5,12 +5,45 @@ import SwiftUI
 struct EditorTransport: View {
     @ObservedObject var model: EditorModel
     let player: PlayerEngine
+    @Environment(\.dynamicTypeSize) private var typeSize
     @State private var playing = false
     @State private var markers = MarkerBounds([], at: .zero)
 
     var body: some View {
         let points = model.project.markers
         let buttons = TransportButtons(model: model, playing: playing, markers: markers)
+        GeometryReader { area in
+            if PanelLayout.scrollsTransport(width: area.size.width) || typeSize.isAccessibilitySize {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 0) {
+                        buttons
+                        clockAndRange
+                    }
+                    .frame(minHeight: area.size.height)
+                }
+            } else {
+                HStack(spacing: 0) {
+                    clockAndRange
+                    Spacer(minLength: 0)
+                    ViewThatFits(in: .horizontal) {
+                        buttons
+                        ScrollView(.horizontal, showsIndicators: false) { buttons }
+                    }
+                }
+                .padding(.horizontal, 8)
+                .frame(height: area.size.height)
+            }
+        }
+        .buttonStyle(.plain)
+        .onReceive(player.$isPlaying.removeDuplicates()) { value in
+            if playing != value { playing = value }
+        }
+        .onReceive(player.clock.$time.map { MarkerBounds(points, at: $0) }.removeDuplicates()) { bounds in
+            if markers != bounds { markers = bounds }
+        }
+    }
+
+    private var clockAndRange: some View {
         HStack(spacing: 0) {
             TransportTimecode(rate: model.project.settings.frameRate, clock: player.clock)
                 .overlay(alignment: .bottom) {
@@ -31,19 +64,6 @@ struct EditorTransport: View {
                 }
             TransportRangeButton(model: model)
                 .disabled(!model.isOpen || model.isDragging || model.project.isEmpty || model.isRecordingVoiceOver)
-            Spacer(minLength: 0)
-            ViewThatFits(in: .horizontal) {
-                buttons
-                ScrollView(.horizontal, showsIndicators: false) { buttons }
-            }
-        }
-        .buttonStyle(.plain)
-        .padding(.horizontal, 8)
-        .onReceive(player.$isPlaying.removeDuplicates()) { value in
-            if playing != value { playing = value }
-        }
-        .onReceive(player.clock.$time.map { MarkerBounds(points, at: $0) }.removeDuplicates()) { bounds in
-            if markers != bounds { markers = bounds }
         }
     }
 }

@@ -25,10 +25,38 @@ final class SpeakerScanIntegrityTests: XCTestCase {
             let timeline = TimelineSpeech.words(project, files: files)
             XCTAssertEqual(timeline.map(\.index), Array(words.indices))
             XCTAssertEqual(timeline.map(\.speaker), words.map(\.speaker))
-            let indices = Set(project.timelineWords(files).map(\.index)).sorted()
+            let indices = Set(CaptionTranscript.words(project, files: files).map(\.index)).sorted()
             let windows = SpeakerReadWindow.plan(words: words, indices: indices, length: duration)
             XCTAssertEqual(windows.flatMap(\.indices), words.indices.filter { $0 != 2 })
         }
+    }
+
+    @MainActor
+    func testOnlySavedWordSpanningThreeClipsStillAnchorsSpeakerScan() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = ProjectStore(root: root.appendingPathComponent("Projects"))
+        var project = try store.create(name: "Continuous voice")
+        let library = MediaLibrary(folder: store.mediaFolder(project.id))
+        let tone = root.appendingPathComponent("Voice.m4a")
+        try SampleMedia.makeTone(at: tone, seconds: 1, frequency: 120)
+        let item = try await library.importFile(at: tone)
+        project.media.append(item)
+        let clip = try project.insert(media: item.id, inTrack: project.audioTracks[0].id, at: .zero)
+        let middle = try project.split(clip.id, at: Time(seconds: 0.3)).right
+        _ = try project.split(middle, at: Time(seconds: 0.5))
+        let word = TranscriptWord(text: "Corrected", start: Time(seconds: 0.1), duration: Time(seconds: 0.6), speaker: 0)
+        let file = Transcript(mediaID: item.id, locale: "en-US", words: [word], speakers: ["Kai"])
+        XCTAssertTrue(project.timelineWords([item.id: file]).isEmpty, "Each fragment has less than half the word")
+        try store.save(project)
+        let model = EditorModel(project: project, store: store)
+        defer { model.close() }
+        await model.open()
+        try model.transcripts.save(file)
+        let completed = await model.detectTimelineSpeakers(locale: Locale(identifier: file.locale))
+        XCTAssertTrue(completed, model.message ?? "The continuous recording was skipped")
+        XCTAssertEqual(model.savedCaptionWords.map(\.range), [word.range])
+        XCTAssertEqual(model.transcripts.transcript(item.id), file)
     }
 
     func testLongScanDoesNotExtendConflictingCorrections() {
