@@ -84,6 +84,8 @@ final class TimelineSurface: UIView, UIScrollViewDelegate {
     private var pool: [TimelineClip] = []
     private var subscription: AnyCancellable?
     private var playbackStart: AnyCancellable?
+    private var reopenedMedia: AnyCancellable?
+    private var changedMedia = Set<UUID>()
     private weak var model: EditorModel?
     private var project: Project?
     private var opened = false
@@ -231,6 +233,11 @@ final class TimelineSurface: UIView, UIScrollViewDelegate {
         if changed {
             renderStrip.observe(model)
             self.model = model
+            reopenedMedia = model.waveforms.observeReopenedMedia { [weak self] item in
+                guard let self, self.media[item.id]?.fileName == item.fileName else { return }
+                self.changedMedia.insert(item.id)
+                if self.canRefreshMedia { self.setNeedsLayout() }
+            }
             // The initial position is set with the new scale below. The clock sends subsequent
             // positions on main, before its stored value changes, so use the emitted time directly.
             subscription = model.player.clock.$time.dropFirst().sink { [weak self] time in
@@ -242,7 +249,7 @@ final class TimelineSurface: UIView, UIScrollViewDelegate {
                 self.scrubbing = false
                 self.scroll.setContentOffset(self.scroll.contentOffset, animated: false)
                 self.positionHandles()
-                if self.zoom?.hasRequests == true { self.setNeedsLayout() }
+                if self.zoom?.hasRequests == true || !self.changedMedia.isEmpty { self.setNeedsLayout() }
             }
         }
         let refreshed = changed || project != model.project || opened != model.isOpen
@@ -261,6 +268,7 @@ final class TimelineSurface: UIView, UIScrollViewDelegate {
             }
         }
         if refreshed {
+            changedMedia.removeAll()
             clearMediaHover()
             clearEffectHover()
             dismissMarquee()
@@ -292,6 +300,8 @@ final class TimelineSurface: UIView, UIScrollViewDelegate {
                     windows[transition.incoming.id, default: []].append(transition.window)
                 }
             }
+            setNeedsLayout()
+        } else if !changedMedia.isEmpty, canRefreshMedia {
             setNeedsLayout()
         }
         positionHandles()
@@ -428,7 +438,7 @@ final class TimelineSurface: UIView, UIScrollViewDelegate {
         scrubbing = false
         positionHandles()
         scroll.contentOffset.x = scale.x(position)
-        if zoom?.hasRequests == true { setNeedsLayout() }
+        if zoom?.hasRequests == true || !changedMedia.isEmpty { setNeedsLayout() }
     }
 
     func attach(_ controls: TimelineZoom) {
@@ -512,6 +522,10 @@ final class TimelineSurface: UIView, UIScrollViewDelegate {
         }
     }
 
+    private var canRefreshMedia: Bool {
+        gesture == nil && fading == nil && zoomStart == nil && !scrubbing && model?.isDragging != true
+    }
+
     private func paint() {
         guard let model, scroll.bounds.width > 0 else { return }
         headers.bounds.origin.y = scroll.contentOffset.y
@@ -529,7 +543,10 @@ final class TimelineSurface: UIView, UIScrollViewDelegate {
         let window = TimelineClipWindow(bounds: scroll.bounds, rowHeight: rowHeight,
                                         rowCount: rows.count, pointsPerSecond: scale.pointsPerSecond,
                                         previous: clipWindow)
-        guard window != clipWindow else { return }
+        // A same-name restore leaves the project and scroll position unchanged.
+        // Refresh both picture and sound of those sources in this mounted window.
+        let refreshing = !changedMedia.isEmpty && canRefreshMedia
+        guard window != clipWindow || refreshing else { return }
         var stale = Set(visible.keys)
         for index in window.rows {
             let row = rows[index]
@@ -546,7 +563,8 @@ final class TimelineSurface: UIView, UIScrollViewDelegate {
                 let view = visible[clip.id] ?? pool.popLast() ?? TimelineClip()
                 // A long clip can fill the exact same slice at a new pinch scale
                 // while fades and keys move within it.
-                if view.superview != nil && view.frame == frame && zoomStart == nil { continue }
+                if view.superview != nil && view.frame == frame && zoomStart == nil,
+                   !refreshing || !changedMedia.contains(clip.mediaID) { continue }
                 if view.superview == nil {
                     visible[clip.id] = view
                     scroll.insertSubview(view, belowSubview: ghost)
@@ -570,6 +588,7 @@ final class TimelineSurface: UIView, UIScrollViewDelegate {
                 }
             }
         }
+        if refreshing { changedMedia.removeAll() }
         recycle(stale, pinching: zoomStart != nil)
         // The end of a pinch invalidates this cache before filling new slots.
         clipWindow = window

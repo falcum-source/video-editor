@@ -172,6 +172,13 @@ final class WaveformCache {
     @MainActor
     func sourceReopened(_ item: MediaItem) { reopened.send(item) }
 
+    /// A restored recording can have the same project fields but new
+    /// pictures and sound. Mounted, already-delivered slices need this too.
+    @MainActor
+    func observeReopenedMedia(_ receive: @escaping (MediaItem) -> Void) -> AnyCancellable {
+        reopened.sink(receiveValue: receive)
+    }
+
     /// A recycled view cancels its wait. Match both keys because relinking preserves the media ID.
     @MainActor
     func timelineWaveform(for clip: Clip, of item: MediaItem,
