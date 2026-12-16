@@ -64,6 +64,8 @@ pub struct VideoDecoder {
     pub hardware: bool,
     /// Pictures stay on the graphics card, handed over as NV12 textures (card.rs).
     card: Option<Arc<CardShare>>,
+    /// How the file's colours are stored, for pictures left on the card.
+    yuv: crate::render::gpu::Yuv,
     /// An HDR file read as P010, 10 bits, for the preview: `picture` gives `Frame::deep` too.
     p010: bool,
 }
@@ -118,8 +120,10 @@ impl VideoDecoder {
             }
             let out = output(&reader, (nw, nh), native_rotation, max_width)?;
             if card.is_some() && out.rotation != 0 { return Err(E_FAIL.into()); }
+            let yuv = super::card::yuv_of(&reader);
             Ok(VideoDecoder {
                 reader,
+                yuv,
                 native: (nw, nh),
                 native_rotation,
                 max_width,
@@ -189,7 +193,7 @@ impl VideoDecoder {
     pub fn picture(&self, d: &Decoded) -> Result<Frame> {
         let o = &self.out;
         if let Some(share) = &self.card {
-            let card = share.share(&d.sample, o.crop).ok_or_else(|| windows::core::Error::from(E_FAIL))?;
+            let card = share.share(&d.sample, o.crop, self.yuv).ok_or_else(|| windows::core::Error::from(E_FAIL))?;
             return Ok(Frame { width: o.crop.w & !1, height: o.crop.h & !1, rgba: vec![], card: Some(card), deep: None, time: d.time });
         }
         if self.p010 { return self.picture_p010(d); }

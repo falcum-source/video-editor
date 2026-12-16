@@ -93,6 +93,16 @@ Done: 1 detection screens; 2, 9, 17 (win-screens); 3, 5, 12, 13, 16 (win-analysi
   following the tracked subject (both cores, comparison slots 59|60 of random_newer_request); win-parity embedded
   subtitle track and marker chapters in the Windows MP4/MOV writer.
 
+- Dec 16 06:10 jobs: win-screens remembered New-project shape, Project Settings window, export presets;
+  win-core-edits nested sequences / compound clips on XML import (both cores), reversed clips; win-gpu-render
+  blend modes and frame blending in the preview, GPU curves and HSL secondaries; win-e2e checks for card-to-encoder,
+  render cache, source patching, optical-flow export, style presets, Lumetri Auto, compound paste.
+
+- Dec 16 06:30: the owner's weekly usage is half spent. Only win-e2e, win-gpu-render and win-design keep working;
+  the others finish their current job, report and stop until the lead messages them. Open owner reports: SDR
+  clips too contrasty (fixed: card-decoded NV12 now reads the file's range/matrix, `CardFrame::yuv`), and automatic
+  captions badly wrong (Windows' SAPI dictation recogniser; a better offline model needs the owner's licence OK).
+
 Still unassigned (ask the lead first): ideas welcome.
 
 ## Rules that still hold
