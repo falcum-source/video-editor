@@ -88,38 +88,42 @@ impl FacecamPanel {
         let (mut close, mut guess, mut apply) = (false, false, false);
         let mut open = true;
         egui::Window::new("Facecam").open(&mut open).collapsible(false).resizable(false).anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0]).show(ctx, |ui| {
-            ui.set_width(330.0);
-            ui.label("Puts a webcam clip over the game: cropped to the face in a corner, or the face across the top of a vertical video with the game below.");
-            ui.add_space(4.0);
-            ui.horizontal(|ui| {
+            ui.set_width(480.0);
+            widgets::dialog_intro(ui, "Puts a webcam clip over the game: cropped to the face in a corner, or the face across the top of a vertical video with the game below.");
+            widgets::dialog_heading(ui, "Layout");
+            widgets::dialog_row(ui, "Style", |ui| {
                 ui.selectable_value(&mut ask.split, false, "In a corner");
                 ui.selectable_value(&mut ask.split, true, "Split: face on top");
             });
-            ui.add_space(4.0);
-            ui.label("The face in the picture");
-            ui.add(egui::Slider::new(&mut ask.x, -0.4..=0.4).text("Across"));
-            ui.add(egui::Slider::new(&mut ask.y, -0.4..=0.4).text("Down"));
-            ui.add(egui::Slider::new(&mut ask.width, 0.15..=1.0).text("Width"));
-            self.job.progress_ui(ui);
-            if widgets::plain_button(ui, "Guess the face", "Take the busiest part of the picture at the playhead as the face", !self.job.is_running()).clicked() { guess = true; }
-            ui.add_space(4.0);
-            if ask.split {
-                ui.add(egui::Slider::new(&mut ask.size, 0.15..=0.85).text("Face share of the height"));
-            } else {
-                egui::ComboBox::from_label("Corner").selected_text(ask.corner.title()).show_ui(ui, |ui| {
-                    for c in LayoutCorner::ALL { ui.selectable_value(&mut ask.corner, c, c.title()); }
-                });
-                egui::ComboBox::from_label("Shape").selected_text(ask.shape.title()).show_ui(ui, |ui| {
-                    for s in LayoutShape::ALL { ui.selectable_value(&mut ask.shape, s, s.title()); }
-                });
-                ui.add(egui::Slider::new(&mut ask.size, 0.1..=0.6).text("Size"));
-            }
-            ui.checkbox(&mut ask.slide, "Slide in from the edge");
-            ui.add_space(6.0);
-            ui.horizontal(|ui| {
-                if widgets::accent_button(ui, "Apply", "Apply the facecam layout", true).clicked() { apply = true; }
-                if widgets::plain_button(ui, "Close", "Close", true).clicked() { close = true; }
+            widgets::dialog_heading(ui, "The face in the picture");
+            widgets::dialog_row(ui, "Across", |ui| { ui.add(egui::Slider::new(&mut ask.x, -0.4..=0.4)); });
+            widgets::dialog_row(ui, "Down", |ui| { ui.add(egui::Slider::new(&mut ask.y, -0.4..=0.4)); });
+            widgets::dialog_row(ui, "Width", |ui| { ui.add(egui::Slider::new(&mut ask.width, 0.15..=1.0)); });
+            widgets::dialog_row(ui, "", |ui| {
+                if widgets::plain_button(ui, "Guess the face", "Take the busiest part of the picture at the playhead as the face", !self.job.is_running()).clicked() { guess = true; }
             });
+            self.job.progress_ui(ui);
+            widgets::dialog_heading(ui, "Placing it");
+            if ask.split {
+                widgets::dialog_row(ui, "Face share", |ui| { ui.add(egui::Slider::new(&mut ask.size, 0.15..=0.85)); });
+                widgets::dialog_hint(ui, "How much of the height the face takes.");
+            } else {
+                widgets::dialog_row(ui, "Corner", |ui| {
+                    egui::ComboBox::from_id_salt("facecam corner").selected_text(ask.corner.title()).width(180.0).show_ui(ui, |ui| {
+                        for c in LayoutCorner::ALL { ui.selectable_value(&mut ask.corner, c, c.title()); }
+                    });
+                });
+                widgets::dialog_row(ui, "Shape", |ui| {
+                    egui::ComboBox::from_id_salt("facecam shape").selected_text(ask.shape.title()).width(180.0).show_ui(ui, |ui| {
+                        for s in LayoutShape::ALL { ui.selectable_value(&mut ask.shape, s, s.title()); }
+                    });
+                });
+                widgets::dialog_row(ui, "Size", |ui| { ui.add(egui::Slider::new(&mut ask.size, 0.1..=0.6)); });
+            }
+            widgets::dialog_row(ui, "Slide", |ui| { ui.checkbox(&mut ask.slide, "Slide in from the edge"); });
+            let buttons = widgets::dialog_buttons(ui, |_| {}, "Close", Some(("Apply", true)));
+            if buttons.primary { apply = true; }
+            if buttons.cancel || ctx.input(|i| i.key_pressed(egui::Key::Escape)) { close = true; }
         });
         self.window = Some(ask);
         if guess { self.guess(editor); }

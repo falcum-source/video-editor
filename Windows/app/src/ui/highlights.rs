@@ -92,27 +92,28 @@ impl HighlightsPanel {
         let found = self.found(editor);
         let (mut close, mut read, mut action) = (false, false, None::<&str>);
         egui::Window::new("Find highlights").collapsible(false).resizable(false).anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0]).show(ctx, |ui| {
-            ui.set_width(380.0);
-            ui.label(format!("The best moments of “{name}”: shots and bursts of sound, loud stretches, an excited voice or words, a busy picture."));
-            ui.add_space(4.0);
-            let before = self.watch_feed;
-            ui.checkbox(&mut self.watch_feed, "Watch the kill feed (top right of the picture)");
-            if self.watch_feed != before { self.signals = reading::load_signals(&editor.folder, ask.media, self.region()); }
+            ui.set_width(520.0);
+            widgets::dialog_intro(ui, &format!("The best moments of “{name}”: shots and bursts of sound, loud stretches, an excited voice or words, a busy picture."));
+            widgets::dialog_heading(ui, "Reading");
+            widgets::dialog_row(ui, "Kill feed", |ui| {
+                let before = self.watch_feed;
+                ui.checkbox(&mut self.watch_feed, "Watch the top right of the picture");
+                if self.watch_feed != before { self.signals = reading::load_signals(&editor.folder, ask.media, self.region()); }
+            });
             self.job.progress_ui(ui);
             if self.signals.is_none() {
-                ui.horizontal(|ui| {
-                    if widgets::accent_button(ui, "Read the file", "Read the sound and picture once (it is kept, so other settings are instant)", !self.job.is_running()).clicked() { read = true; }
-                    if widgets::plain_button(ui, "Close", "Close", true).clicked() { close = true; }
-                });
+                let buttons = widgets::dialog_buttons(ui, |_| {}, "Close", Some(("Read the file", !self.job.is_running())));
+                if buttons.primary { read = true; }
+                if buttons.cancel || ctx.input(|i| i.key_pressed(egui::Key::Escape)) { close = true; }
                 return;
             }
-            ui.separator();
+            widgets::dialog_heading(ui, "Settings");
             settings_ui(ui, &mut self.settings, &mut self.weights);
-            ui.separator();
+            widgets::dialog_heading(ui, "Highlights");
             if found.is_empty() {
-                super::analysis_jobs::hint(ui, "Nothing stands out with these settings. Lower the threshold or give the cues more weight.");
+                widgets::dialog_hint(ui, "Nothing stands out with these settings. Lower the threshold or give the cues more weight.");
             } else {
-                ui.label(RichText::new(format!("{} highlight{}", found.len(), if found.len() == 1 { "" } else { "s" })).strong());
+                widgets::dialog_hint(ui, &format!("{} highlight{}", found.len(), if found.len() == 1 { "" } else { "s" }));
                 egui::ScrollArea::vertical().max_height(180.0).show(ui, |ui| {
                     for (i, h) in found.iter().enumerate() {
                         let text = format!("{}.  {} – {}   {:.0}%   {}", i + 1, clock(h.range.start), clock(h.range.end()), h.score * 100.0, h.summary());
@@ -126,21 +127,18 @@ impl HighlightsPanel {
                     }
                 });
             }
-            ui.add_space(4.0);
             let some = !found.is_empty();
-            ui.horizontal(|ui| {
-                if widgets::accent_button(ui, "Add markers", "A marker where each highlight starts on the timeline", some).clicked() { action = Some("markers"); }
+            widgets::dialog_row(ui, "Dissolve between", |ui| {
+                widgets::scrub(ui, egui::DragValue::new(&mut self.crossfade).range(0.0..=3.0).speed(0.05).max_decimals(2).suffix(" s"));
+            });
+            widgets::dialog_hint(ui, "Used by Assemble.");
+            let buttons = widgets::dialog_buttons(ui, |ui| {
+                if widgets::plain_button(ui, "Read again", "Read the file again (after replacing it, say)", !self.job.is_running()).clicked() { read = true; }
                 if widgets::plain_button(ui, "Make subclips", "A subclip of each in a new “Highlights” bin", some).clicked() { action = Some("subclips"); }
                 if widgets::plain_button(ui, "Assemble", "A new sequence of the highlights back to back", some).clicked() { action = Some("assemble"); }
-            });
-            ui.horizontal(|ui| {
-                ui.label("Cross dissolve between them");
-                ui.add(egui::DragValue::new(&mut self.crossfade).range(0.0..=3.0).speed(0.05).max_decimals(2).suffix(" s"));
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if widgets::plain_button(ui, "Read again", "Read the file again (after replacing it, say)", !self.job.is_running()).clicked() { read = true; }
-                    if widgets::plain_button(ui, "Close", "Close", true).clicked() { close = true; }
-                });
-            });
+            }, "Close", Some(("Add markers", some)));
+            if buttons.primary { action = Some("markers"); }
+            if buttons.cancel || ctx.input(|i| i.key_pressed(egui::Key::Escape)) { close = true; }
         });
         if read { self.signals = None; self.start(editor, ask); }
         match action {
@@ -169,45 +167,37 @@ impl HighlightsPanel {
 
 /// How many, how sure, how long, and how much each cue counts.
 fn settings_ui(ui: &mut egui::Ui, s: &mut HighlightSettings, w: &mut HighlightWeights) {
-    egui::Grid::new("highlight-settings").num_columns(2).spacing([12.0, 4.0]).show(ui, |ui| {
-        ui.label("At most");
+    widgets::dialog_row(ui, "At most", |ui| {
         let mut count = s.max_count.unwrap_or(0);
-        ui.horizontal(|ui| {
-            ui.add(egui::DragValue::new(&mut count).range(0..=100).custom_formatter(|v, _| if v == 0.0 { "all".into() } else { format!("{v:.0}") }));
-            ui.label(RichText::new("highlights (0: every one)").color(theme::TEXT_DIM).size(theme::SMALL_SIZE));
-        });
+        widgets::scrub(ui, egui::DragValue::new(&mut count).range(0..=100).custom_formatter(|v, _| if v == 0.0 { "all".into() } else { format!("{v:.0}") }));
+        ui.label(RichText::new("highlights (0: every one)").color(theme::TEXT_DIM));
         s.max_count = (count > 0).then_some(count);
-        ui.end_row();
-        ui.label("Threshold");
-        ui.horizontal(|ui| {
-            let mut auto = s.threshold.is_none();
-            if ui.checkbox(&mut auto, "Automatic").on_hover_text("Worked out from the recording itself").changed() {
-                s.threshold = if auto { None } else { Some(0.5) };
-            }
-            if let Some(t) = &mut s.threshold { ui.add(egui::Slider::new(t, 0.05..=1.0).show_value(true)); }
-        });
-        ui.end_row();
-        let seconds = |ui: &mut egui::Ui, label: &str, t: &mut Time, max: f64| {
-            ui.label(label);
-            let mut v = t.as_seconds();
-            if ui.add(egui::DragValue::new(&mut v).range(0.0..=max).speed(0.1).max_decimals(1).suffix(" s")).changed() { *t = Time::seconds(v); }
-            ui.end_row();
-        };
-        seconds(ui, "Before the moment", &mut s.pad_before, 30.0);
-        seconds(ui, "After it", &mut s.pad_after, 30.0);
-        seconds(ui, "Shortest", &mut s.min_length, 600.0);
-        seconds(ui, "Longest", &mut s.max_length, 600.0);
-        seconds(ui, "Join if closer than", &mut s.merge_gap, 60.0);
     });
+    widgets::dialog_row(ui, "Threshold", |ui| {
+        let mut auto = s.threshold.is_none();
+        if ui.checkbox(&mut auto, "Automatic").on_hover_text("Worked out from the recording itself").changed() {
+            s.threshold = if auto { None } else { Some(0.5) };
+        }
+        if let Some(t) = &mut s.threshold { ui.add(egui::Slider::new(t, 0.05..=1.0).show_value(true)); }
+    });
+    let mut seconds = |ui: &mut egui::Ui, label: &str, t: &mut Time, max: f64| {
+        widgets::dialog_row(ui, label, |ui| {
+            let mut v = t.as_seconds();
+            if widgets::scrub(ui, egui::DragValue::new(&mut v).range(0.0..=max).speed(0.1).max_decimals(1).suffix(" s")).changed() { *t = Time::seconds(v); }
+        });
+    };
+    seconds(ui, "Before the moment", &mut s.pad_before, 30.0);
+    seconds(ui, "After it", &mut s.pad_after, 30.0);
+    seconds(ui, "Shortest", &mut s.min_length, 600.0);
+    seconds(ui, "Longest", &mut s.max_length, 600.0);
+    seconds(ui, "Join if closer than", &mut s.merge_gap, 60.0);
     ui.collapsing("How much each cue counts", |ui| {
-        egui::Grid::new("highlight-weights").num_columns(2).spacing([12.0, 3.0]).show(ui, |ui| {
-            for cue in HighlightCue::ALL {
-                ui.label(cue.title());
+        for cue in HighlightCue::ALL {
+            widgets::dialog_row(ui, cue.title(), |ui| {
                 let mut v = w.get(cue);
                 if ui.add(egui::Slider::new(&mut v, 0.0..=3.0).max_decimals(1)).changed() { w.set(cue, v); }
-                ui.end_row();
-            }
-        });
+            });
+        }
     });
 }
 

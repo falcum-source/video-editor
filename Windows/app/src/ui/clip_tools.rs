@@ -128,18 +128,20 @@ impl ClipTools {
 
     fn pip_window(&mut self, ctx: &egui::Context, editor: &mut Editor) {
         if !self.pip { return; }
-        let mut open = true;
+        let (mut open, mut close) = (true, false);
         let mut chosen = None;
         egui::Window::new("Picture in picture").open(&mut open).collapsible(false).resizable(false).show(ctx, |ui| {
-            ui.label(RichText::new("Where the selected clips go in the frame.").size(theme::SMALL_SIZE).color(theme::TEXT_DIM));
-            ui.add_space(4.0);
+            widgets::dialog_intro(ui, "Where the selected clips go in the frame.");
+            widgets::dialog_heading(ui, "Layout");
             egui::Grid::new("pip-layouts").spacing([6.0, 6.0]).show(ui, |ui| {
                 for (n, layout) in PIP_LAYOUTS.iter().chain([&FULL_FRAME]).enumerate() {
                     if layout_tile(ui, layout).clicked() { chosen = Some(*layout); }
                     if n % 4 == 3 { ui.end_row(); }
                 }
             });
+            if widgets::dialog_buttons(ui, |_| {}, "Close", None).cancel { close = true; }
         });
+        if close || ctx.input(|i| i.key_pressed(egui::Key::Escape)) { open = false; }
         if let Some(layout) = chosen {
             let (ids, at) = (editor.selected_ids(), editor.playhead());
             editor.edit(&format!("Picture in picture: {}", layout.name), |p| apply_pip(p, &ids, layout, at));
@@ -157,26 +159,27 @@ impl ClipTools {
         let mut apply = false;
         let mut x_open = true;
         egui::Window::new(title).open(&mut x_open).collapsible(false).resizable(false).show(ctx, |ui| {
+            ui.set_min_width(440.0);
             let what = if dialog.mode == AttributesMode::Paste { "Settings of the copied clip to put on" } else { "Settings to put back to their defaults on" };
-            ui.label(format!("{what} {} clip{}:", ids.len(), if ids.len() == 1 { "" } else { "s" }));
-            ui.add_space(4.0);
+            widgets::dialog_intro(ui, &format!("{what} {} clip{}.", ids.len(), if ids.len() == 1 { "" } else { "s" }));
+            widgets::dialog_heading(ui, "Settings");
             for (a, name) in ClipAttributes::NAMED {
                 let can = offer.contains(a);
                 let mut on = dialog.chosen.contains(a) && can;
-                if ui.add_enabled(can, egui::Checkbox::new(&mut on, name)).changed() {
-                    dialog.chosen = if on { dialog.chosen.union(a) } else { dialog.chosen.subtracting(a) };
-                }
+                widgets::dialog_row(ui, name, |ui| {
+                    if ui.add_enabled(can, egui::Checkbox::new(&mut on, if dialog.mode == AttributesMode::Paste { "Paste" } else { "Remove" })).changed() {
+                        dialog.chosen = if on { dialog.chosen.union(a) } else { dialog.chosen.subtracting(a) };
+                    }
+                });
             }
             if offer.is_empty() {
                 let why = if dialog.mode == AttributesMode::Paste { "Copy a clip with changed settings first (Ctrl+C)." } else { "The selected clips have nothing to remove." };
                 ui.label(RichText::new(why).size(theme::SMALL_SIZE).color(theme::AMBER));
             }
-            ui.add_space(6.0);
-            ui.horizontal(|ui| {
-                let ok = !dialog.chosen.intersection(offer).is_empty() && !ids.is_empty();
-                if widgets::accent_button(ui, if dialog.mode == AttributesMode::Paste { "Paste" } else { "Remove" }, title, ok).clicked() { apply = true; }
-                if widgets::plain_button(ui, "Cancel", "Cancel", true).clicked() { close = true; }
-            });
+            let ok = !dialog.chosen.intersection(offer).is_empty() && !ids.is_empty();
+            let buttons = widgets::dialog_buttons(ui, |_| {}, "Cancel", Some((if dialog.mode == AttributesMode::Paste { "Paste" } else { "Remove" }, ok)));
+            if buttons.primary { apply = true; }
+            if buttons.cancel { close = true; }
         });
         // The title bar's close button does what Cancel does.
         if !x_open { close = true; }
@@ -202,22 +205,25 @@ impl ClipTools {
         let mut apply = false;
         let mut x_open = true;
         egui::Window::new("Replace with clip").open(&mut x_open).collapsible(false).resizable(false).show(ctx, |ui| {
-            ui.label("Shows another file in the selected clip's place, keeping its length, effects, motion and keyframes.");
-            ui.add_space(4.0);
-            let shown = dialog.media.and_then(|m| options.iter().find(|o| o.0 == m)).map(|o| o.1.clone()).unwrap_or_else(|| "Choose…".into());
-            let r = egui::ComboBox::from_id_salt("replace-media").selected_text(shown).width(260.0).show_ui(ui, |ui| {
-                for (id, name) in &options { ui.selectable_value(&mut dialog.media, Some(*id), name); }
+            ui.set_min_width(480.0);
+            widgets::dialog_intro(ui, "Shows another file in the selected clip's place, keeping its length, effects, motion and keyframes.");
+            widgets::dialog_heading(ui, "Replacement");
+            widgets::dialog_row(ui, "Media", |ui| {
+                let shown = dialog.media.and_then(|m| options.iter().find(|o| o.0 == m)).map(|o| o.1.clone()).unwrap_or_else(|| "Choose…".into());
+                let r = egui::ComboBox::from_id_salt("replace-media").selected_text(shown).width(260.0).show_ui(ui, |ui| {
+                    for (id, name) in &options { ui.selectable_value(&mut dialog.media, Some(*id), name); }
+                });
+                r.response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::ComboBox, true, "Media to show instead"));
             });
-            r.response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::ComboBox, true, "Media to show instead"));
-            ui.radio_value(&mut dialog.same_time, false, "From the new file's in mark (its start when unmarked)");
-            ui.radio_value(&mut dialog.same_time, true, "At the same time in the file as now");
-            ui.checkbox(&mut dialog.linked_sound, "Replace its linked sound too");
-            if options.is_empty() { ui.label(RichText::new("No other media fits this track.").size(theme::SMALL_SIZE).color(theme::AMBER)); }
-            ui.add_space(6.0);
-            ui.horizontal(|ui| {
-                if widgets::accent_button(ui, "Replace", "Replace the clip's media", dialog.media.is_some()).clicked() { apply = true; }
-                if widgets::plain_button(ui, "Cancel", "Cancel", true).clicked() { close = true; }
+            if options.is_empty() { widgets::dialog_hint(ui, "No other media fits this track."); }
+            widgets::dialog_tall_row(ui, "Start at", |ui| {
+                ui.radio_value(&mut dialog.same_time, false, "The new file's in mark (its start when unmarked)");
+                ui.radio_value(&mut dialog.same_time, true, "The same time in the file as now");
             });
+            widgets::dialog_row(ui, "Sound", |ui| { ui.checkbox(&mut dialog.linked_sound, "Replace its linked sound too"); });
+            let buttons = widgets::dialog_buttons(ui, |_| {}, "Cancel", Some(("Replace", dialog.media.is_some())));
+            if buttons.primary { apply = true; }
+            if buttons.cancel { close = true; }
         });
         // The title bar's close button does what Cancel does.
         if !x_open { close = true; }
