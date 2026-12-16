@@ -49,9 +49,20 @@ extension DialogueTracking {
             return image
         }
 
+        /// Only read-only AV references and geometry cross to the worker.
+        /// The mutable reader, buffer pool and Vision sequence are created
+        /// and consumed there. Never send the editor or media library.
+        private struct Input: @unchecked Sendable {
+            let asset: AVURLAsset
+            let track: AVAssetTrack
+            let size: CGSize
+            let transform: CGAffineTransform
+        }
+
         /// Return the same upright, stabilised coordinates as automatic
         /// detections. The placement pass smooths once, in timeline time.
         func observations(for probes: [Probe], box: PictureBox, library: MediaLibrary,
+                          isolation: isolated (any Actor)? = #isolation,
                           progress: @escaping @Sendable (Double) -> Void = { _ in }) async throws -> [PictureBox?] {
             try await DialogueTracking.validate([source], in: library)
             guard DialoguePickPath.inside(box), box.width >= 0.04 - 1e-8, box.height >= 0.04 - 1e-8,
@@ -60,15 +71,18 @@ extension DialogueTracking {
             guard let range = DialoguePickPath.range(times, anchor: window.source, in: window.range) else {
                 return Array(repeating: nil, count: probes.count)
             }
-            let reader = try FrameReader.make(for: item, library: library, longSide: 512, context: EditorModel.analysisContext)
-            guard reader.revision == source.revision, let loaded = library.entry(item.id),
-                  loaded.loadID == source.loadID, reader.asset === loaded.asset else { throw Failure.changed }
+            guard let loaded = library.entry(item.id), loaded.loadID == source.loadID,
+                  loaded.fileIdentity == source.revision, let video = loaded.video else { throw Failure.changed }
+            let input = Input(asset: loaded.asset, track: video, size: loaded.naturalSize, transform: loaded.preferredTransform)
             let clock = ContinuousClock()
             let deadline = clock.now.advanced(by: .seconds(30))
             progress(0)
             let job = Task.detached(priority: .userInitiated) { () throws -> [PictureBox?] in
                 try Task.checkCancellation()
                 if clip.freeze { return times.map { $0 == nil ? nil : box } }
+                let reader = try FrameReader(asset: input.asset, track: input.track, naturalSize: input.size,
+                                             preferredTransform: input.transform, longSide: 512,
+                                             context: EditorModel.analysisContext, revision: source.revision)
                 let solution = clip.stabilization.flatMap { StabilizationLibrary.shared.solution(for: $0) }
                 var seed = box
                 if let setting = clip.stabilization {

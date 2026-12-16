@@ -32,14 +32,24 @@ final class DialoguePickVisionTests: XCTestCase {
                       .init(caption: 1, time: clip.end, target: nil)]
         let still = try await held.observations(for: probes, box: box, library: library)
         XCTAssertEqual(still, [box, box, nil], "An explicitly picked freeze needs no matching")
-        let cancelled = Task {
-            withUnsafeCurrentTask { $0?.cancel() }
-            return try await held.observations(for: probes, box: box, library: library)
+        // Use a separate playback session so cancellation never sends a
+        // still-active library or editor to another isolation domain.
+        let snapshot = project
+        for duringRead in [false, true] {
+            let cancelled = Task {
+                let session = MediaLibrary(folder: folder)
+                await session.open([item])
+                let pick = try DialogueTracking.Pick(clip: held.clip, at: cursor, project: snapshot, library: session)
+                if !duringRead { withUnsafeCurrentTask { $0?.cancel() } }
+                return try await pick.observations(for: probes, box: box, library: session) { fraction in
+                    if duringRead, fraction == 0 { withUnsafeCurrentTask { $0?.cancel() } }
+                }
+            }
+            do {
+                _ = try await cancelled.value
+                XCTFail("Cancelled picks must not publish placement")
+            } catch is CancellationError {}
         }
-        do {
-            _ = try await cancelled.value
-            XCTFail("Cancelled picks must not publish placement")
-        } catch is CancellationError {}
         let reopened = await library.prepare(item)
         library.install(reopened, for: item.id)
         do {

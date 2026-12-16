@@ -14,7 +14,7 @@ extension DialogueTracking {
 
         /// A pending drag or transcript check can outlive tracking. Recheck
         /// just the recordings used by the new position keys before publish.
-        func validate(in library: MediaLibrary) async throws {
+        func validate(in library: MediaLibrary, isolation: isolated (any Actor)? = #isolation) async throws {
             try await DialogueTracking.validate(sources, in: library)
         }
     }
@@ -27,7 +27,8 @@ extension DialogueTracking {
         let revision: MediaFileIdentity
     }
 
-    static func validate(_ sources: [Source], in library: MediaLibrary) async throws {
+    static func validate(_ sources: [Source], in library: MediaLibrary,
+                         isolation: isolated (any Actor)? = #isolation) async throws {
         try Task.checkCancellation()
         for source in sources {
             guard let current = library.entry(source.id), current.loadID == source.loadID else { throw Failure.changed }
