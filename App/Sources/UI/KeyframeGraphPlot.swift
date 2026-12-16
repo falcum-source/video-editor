@@ -5,6 +5,7 @@ struct KeyframeGraphPlot: View {
     let model: EditorModel
     let clip: Clip
     private var clipID: UUID { clip.id }
+    private var canEdit: Bool { !model.isDragging && KeyframeDragSession.isFocused(model, clip: clipID) }
     let property: KeyframedProperty
     let range: EditorCore.TimeRange
     let graph: KeyframeGraph
@@ -42,12 +43,12 @@ struct KeyframeGraphPlot: View {
             .clipped()
             .contentShape(Rectangle())
             .onTapGesture(coordinateSpace: .local) { location in
-                guard !model.isDragging else { return }
+                guard canEdit else { return }
                 let hit = GraphHit.nearest(location, in: targets)
                 selection = hit?.key.time
                 model.player.pause()
                 let destination = hit?.key.time
-                    ?? model.project.settings.frameRate.snap(axes.time(location.x)).clamped(range.start, range.end)
+                    ?? KeyframeGraphWindow.frame(at: axes.time(location.x), in: range, rate: model.project.settings.frameRate)
                 seekTime = destination
                 model.editorSeek(destination)
             }
@@ -77,11 +78,14 @@ struct KeyframeGraphPlot: View {
             .accessibilityLabel(speed ? "Speed graph" : "Value graph")
             .accessibilityValue(selectionLabel(targets))
             .accessibilityAdjustableAction { direction in
+                guard canEdit else { return }
                 let sign = direction == .increment ? 1.0 : -1.0
                 if speed || graph.showsPathDistance || selection == nil {
-                    let step = model.project.settings.frameRate.frame.scaled(by: sign)
+                    let rate = model.project.settings.frameRate
+                    let step = rate.frame.scaled(by: sign)
                     model.player.pause()
-                    let destination = ((selection ?? seekTime ?? model.player.time) + step).clamped(range.start, range.end)
+                    let target = (selection ?? seekTime ?? model.player.time) + step
+                    let destination = KeyframeGraphWindow.frame(at: target, in: range, rate: rate)
                     selection = nil
                     seekTime = destination
                     model.editorSeek(destination)
@@ -90,7 +94,7 @@ struct KeyframeGraphPlot: View {
                 }
             }
             .accessibilityActions {
-                if !speed, let selection {
+                if !speed, !clip.freeze, let selection {
                     let frame = model.project.settings.frameRate.frame
                     if selection - frame >= range.start {
                         Button("One frame earlier") { nudge(offset: -frame) }
@@ -129,7 +133,7 @@ struct KeyframeGraphPlot: View {
     }
 
     private func nudge(offset: Time = .zero, value: Double = 0) {
-        guard !speed, !model.isDragging, let selection, !graph.showsPathDistance || value == 0 else { return }
+        guard !speed, canEdit, let selection, !graph.showsPathDistance || value == 0 else { return }
         guard (range.start...range.end).contains(selection + offset) else { return }
         if let moved = model.moveKeyframes(property, of: clipID, at: [selection], by: offset, valueBy: value)?.first {
             let time = position(moved)
@@ -153,7 +157,7 @@ struct KeyframeGraphPlot: View {
             // The finger stays relative to the original point. The edit applies to the last accepted key.
             let rate = model.project.settings.frameRate
             let step = KeyframeGraphWindow.offset(from: g.hit.key.time, to: target, in: range, rate: rate)
-            let offset = rate.snap(g.hit.key.time + step - g.time)
+            let offset = clip.freeze ? .zero : rate.snap(g.hit.key.time + step - g.time)
             let bounded = limits.map { min(max(value, $0.lowerBound), $0.upperBound) } ?? value
             let change = graph.showsPathDistance ? 0 : bounded - g.value
             if offset == .zero, abs(change) < 1e-10 {
@@ -202,7 +206,7 @@ struct KeyframeGraphPlot: View {
         }
         context.stroke(grid, with: .color(.white.opacity(0.10)))
         for (y, value) in [(rect.minY - 13, axes.high), (rect.maxY + 13, axes.low)] {
-            let text = Text(GraphAxes.format(value)).font(.caption2.monospacedDigit()).foregroundColor(.secondary)
+            let text = Text(axes.tick(value)).font(.caption2.monospacedDigit()).foregroundColor(.secondary)
             context.draw(text, at: CGPoint(x: 8, y: y), anchor: .leading)
         }
         if grab?.refused == true {

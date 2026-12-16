@@ -58,7 +58,7 @@ final class RenderCacheController: ObservableObject {
     static let defaultLimitGB = 5.0
     private static let limitKey = "renderCacheLimitGB"
     /// Changing this throws every file away: raise it whenever the compositor draws differently.
-    static let rendererVersion = "r12"
+    static let rendererVersion = "r13"
 
     private weak var model: EditorModel?
     private let store: RenderCacheStore
@@ -548,7 +548,7 @@ final class RenderCacheController: ObservableObject {
                 if clip.reversed, !clip.freeze, library.reversed.entry(item.id)?.video == nil { return false }
                 return FileManager.default.isReadableFile(atPath: library.url(item).path)
             case .image:
-                if item.animation?.isAnimated != true, !library.pictureRevisions.matches(library.url(item), named: item.fileName) {
+                if !library.pictureRevisions.matches(library.url(item), named: item.fileName) {
                     return false
                 }
                 return FileManager.default.isReadableFile(atPath: library.url(item).path)

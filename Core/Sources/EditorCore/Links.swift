@@ -1,5 +1,18 @@
 import Foundation
 
+/// A link can contain separate recordings. Only a matching medium supplies
+/// the picture's own sound, even if that sound clip is muted or disabled.
+struct SoundPartner: Hashable {
+    let link: UUID
+    let media: UUID
+
+    init?(_ clip: Clip) {
+        guard let link = clip.linkID else { return nil }
+        self.link = link
+        media = clip.mediaID
+    }
+}
+
 // Linked clips (as in Premiere): a video placed on a video track gets its sound as a clip of its own on an audio
 // track, and the two are linked (the same `Clip.linkID`). Moving, trimming, cutting, removing, copying or changing
 // the speed of one does the same to the other, so a link group always shares one place and length: its clips
@@ -46,9 +59,9 @@ extension Project {
 
     /// For a clip on a video track: the linked clip on an audio track that plays its sound, if any.
     public func linkedSound(of clip: Clip) -> Clip? {
-        guard let link = clip.linkID, let at = locate(clip.id), tracks[at.track].kind == .video else { return nil }
+        guard let key = SoundPartner(clip), let at = locate(clip.id), tracks[at.track].kind == .video else { return nil }
         for track in tracks where track.kind == .audio {
-            if let sound = track.clips.first(where: { $0.linkID == link && $0.mediaID == clip.mediaID }) { return sound }
+            if let sound = track.clips.first(where: { SoundPartner($0) == key }) { return sound }
         }
         return nil
     }

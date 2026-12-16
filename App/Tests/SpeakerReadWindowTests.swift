@@ -23,6 +23,38 @@ final class SpeakerReadWindowTests: XCTestCase {
         XCTAssertEqual(plan.map(\.indices), [[5]])
     }
 
+    func testNestedRepliesCannotBorrowAnEarlierCorrectionEvenAfterATrim() throws {
+        var words = [word(0), word(1, 1), word(1.02, 0.18), word(1.25, 0.21),
+                     word(1.5, 0.21), word(1.75, 0.21), word(2), word(2.5)]
+        words[0].speaker = 7
+        words[1].speaker = 9
+        let file = Transcript(mediaID: UUID(), locale: "en", words: words)
+        let saved = try XCTUnwrap(Transcript.decode(file.encoded()))
+        for selection in [Array(words.indices), [0, 3, 4, 5, 6, 7]] {
+            let plan = SpeakerReadWindow.plan(words: saved.words, indices: selection, length: Time(seconds: 3))
+            let eligible = plan.flatMap(\.indices)
+            XCTAssertEqual(eligible, [0, 6, 7])
+            // The clear word beginning exactly at the end still counts.
+            let voice = SpeakerReading(pitch: 3, brightness: -10, level: -20)
+            let labels = SpeakerReading.labels(eligible.map { (voice, saved.words[$0].speaker) }, reserved: [9])
+            XCTAssertEqual(labels, [7, 7, 7])
+        }
+    }
+
+    func testOverlapFilterMatchesAllSourceWordsAcrossSelectionGaps() {
+        let words = (0..<240).map { i in
+            word(Double(i) * 0.2, i.isMultiple(of: 17) ? 1.25 : 0.18)
+        }
+        let indices = words.indices.filter { !$0.isMultiple(of: 3) }
+        let expected = indices.filter { i in
+            !words.indices.contains { j in
+                i != j && words[i].end > words[j].start && words[i].start < words[j].end
+            }
+        }
+        let plan = SpeakerReadWindow.plan(words: words, indices: indices, length: Time(seconds: 50))
+        XCTAssertEqual(plan.flatMap(\.indices), expected)
+    }
+
     func testLimitsLongContinuousSpeechAndKeepsTheLastWord() {
         let words = (0..<50).map { word(Double($0) * 0.25, 0.25) }
         let plan = SpeakerReadWindow.plan(words: words, indices: Array(words.indices), length: Time(seconds: 12.5))

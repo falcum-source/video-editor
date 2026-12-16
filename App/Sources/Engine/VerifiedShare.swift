@@ -55,8 +55,11 @@ final class VerifiedShare: Identifiable, Sendable {
         let manager = FileManager.default
         guard let names = try? manager.contentsOfDirectory(atPath: temporary.path) else { return }
         let cutoff = now.timeIntervalSince1970 - 24 * 60 * 60
-        for name in names where name.hasPrefix("Share-") {
-            guard let id = UUID(uuidString: String(name.dropFirst(6))), name == "Share-" + id.uuidString else { continue }
+        for name in names {
+            let direct = name.hasPrefix(TemporaryExport.prefix)
+            let prefix = direct ? TemporaryExport.prefix : "Share-"
+            guard name.hasPrefix(prefix), let id = UUID(uuidString: String(name.dropFirst(prefix.count))),
+                  name == prefix + id.uuidString else { continue }
             let folder = temporary.appendingPathComponent(name, isDirectory: true)
             let fd = open(folder.path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
             guard fd >= 0 else { continue }
@@ -74,7 +77,7 @@ final class VerifiedShare: Identifiable, Sendable {
             }
             guard expired(".", type: mode_t(S_IFDIR)),
                   let entries = try? manager.contentsOfDirectory(atPath: folder.path),
-                  entries.count <= 64,
+                  entries.count <= (direct ? 1001 : 64), // 1,000 frames and one contact sheet
                   entries.allSatisfy({ expired($0, type: mode_t(S_IFREG)) }) else { continue }
             // No recursive removal. A new entry or a directory swapped in
             // underneath us cannot redirect deletion outside the open folder.

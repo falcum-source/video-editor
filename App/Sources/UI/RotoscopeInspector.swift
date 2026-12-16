@@ -43,6 +43,7 @@ struct RotoscopeInspector: View {
                     addButton("People", people: true)
                     addButton("Any subject", people: false)
                 }
+                SubjectStillButton(model: model, clip: clip)
             }
         }
         .buttonStyle(.plain)

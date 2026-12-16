@@ -12,7 +12,7 @@ struct FrameLayer {
         case still(URL, ticket: StillTicket = StillTicket())
         case title(TitleContent)
         /// A moving picture (an animated GIF, APNG or WebP): its frame at the clip's own time (AnimatedImages.swift).
-        case animated(URL, StillAnimation)
+        case animated(URL, StillAnimation, ticket: StillTicket = StillTicket())
         /// A graphic: its shapes, with the title's words (or its counter) over them (GraphicRenderer.swift).
         case graphic(GraphicContent, TitleContent?)
         /// An adjustment layer: its picture is everything drawn under it (Compositor+Nesting.swift).
@@ -65,7 +65,7 @@ struct FrameLayer {
         }
         switch source {
         case .track, .still, .adjustment: return false
-        case .animated(_, let animation): return animation.frameDurations.count > 1
+        case .animated(_, let animation, _): return animation.frameDurations.count > 1
         case .title(let title): return title.isAnimated
         case .graphic(let graphic, let title):
             if title?.isAnimated == true || (title != nil && graphic.counter != nil) { return true }
@@ -588,9 +588,10 @@ class Compositor: NSObject, AVVideoCompositing, @unchecked Sendable {
                 content.layout(at: time - layer.clip.start, clipDuration: layer.clip.duration,
                                wordClockOffset: layer.clip.sourceStart)
             }
-        case .animated(let url, let animation):
+        case .animated(let url, let animation, let ticket):
             let frame = animation.frameIndex(at: layer.clip.sourceTime(at: time))
-            return AnimatedFrameCache.shared.image(url, frame: frame, maxSide: max(size.width, size.height) * 2)
+            return AnimatedFrameCache.shared.image(url, frame: frame, maxSide: max(size.width, size.height) * 2,
+                                                   ticket: ticket)
         case .graphic(let graphic, let title):
             let clip = layer.clip
             let clipTime = time - clip.start

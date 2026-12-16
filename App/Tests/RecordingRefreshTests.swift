@@ -135,10 +135,10 @@ final class RecordingRefreshTests: XCTestCase {
         let first = try await library.importFile(at: a)
         var second = try await library.importFile(at: b)
         second.id = first.id
-        func thumbnail(_ item: MediaItem, at time: Time = .zero) async throws -> CGImage {
+        func thumbnail(_ item: MediaItem, at time: Time = .zero, exact: Bool = false) async throws -> CGImage {
             let ready = expectation(description: "Thumbnail")
             var image: CGImage?
-            if let known = cache.image(for: item, at: time, completion: { image = $0; ready.fulfill() }) {
+            if let known = cache.image(for: item, at: time, exact: exact, completion: { image = $0; ready.fulfill() }) {
                 image = known
                 ready.fulfill()
             }
@@ -147,15 +147,23 @@ final class RecordingRefreshTests: XCTestCase {
         }
         let old = try await thumbnail(first)
         XCTAssertGreaterThan(old.width, old.height)
+        let oldFrame = try await thumbnail(first, at: Time(seconds: 0.39), exact: true)
+        XCTAssertGreaterThan(oldFrame.width, oldFrame.height)
         await library.open([second])
         let next = try await thumbnail(second)
         XCTAssertLessThan(next.width, next.height)
+        let nextFrame = try await thumbnail(second, at: Time(seconds: 0.39), exact: true)
+        XCTAssertLessThan(nextFrame.width, nextFrame.height)
         library.selectSource(first)
         let undo = try await thumbnail(first, at: ThumbnailCache.step)
         XCTAssertGreaterThan(undo.width, undo.height)
+        let undoFrame = try await thumbnail(first, at: Time(seconds: 0.39), exact: true)
+        XCTAssertGreaterThan(undoFrame.width, undoFrame.height)
         try Data(contentsOf: b).write(to: library.url(first), options: .atomic)
         await library.open([first])
         let changed = try await thumbnail(first)
         XCTAssertLessThan(changed.width, changed.height)
+        let changedFrame = try await thumbnail(first, at: Time(seconds: 0.39), exact: true)
+        XCTAssertLessThan(changedFrame.width, changedFrame.height)
     }
 }

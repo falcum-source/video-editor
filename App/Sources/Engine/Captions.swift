@@ -282,6 +282,18 @@ enum TimelineTranscriber {
             onDeviceOnly || (watchPrivacy && CaptionSpeechPrivacy.localOnly())
         }
         if requiresDevice(), !onDevice { throw Failure.notOnDevice }
+        // The temporary WAV may have just read a replacement at the same
+        // path. Before any network request, recheck the sources that were
+        // pinned when building this mix, then recheck consent after the hop.
+        func verifyUpload() async throws {
+            do { try await built.exportAudio?.verify() }
+            catch {
+                try Task.checkCancellation()
+                throw CaptionAudioGuard.Changed()
+            }
+            try Task.checkCancellation()
+            if requiresDevice() { throw Failure.notOnDevice }
+        }
         guard recognizer.isAvailable else {
             throw onDevice ? Failure.unavailable : Failure.needsInternet(language: name(of: used))
         }
@@ -321,8 +333,8 @@ enum TimelineTranscriber {
                 // Nothing to hear: not worth the recogniser's time (and it would only say "no speech").
                 pieces.append((chunk: chunk, words: []))
             } else {
+                if !onDevice { try await verifyUpload() }
                 do {
-                    if !onDevice && requiresDevice() { throw Failure.notOnDevice }
                     pieces.append((chunk: chunk, words: try await recognize(url, with: recognizer, onDevice: onDevice)))
                 } catch {
                     try Task.checkCancellation()
@@ -330,6 +342,7 @@ enum TimelineTranscriber {
                     var failure: Error? = isNoSpeech(error) ? nil : error
                     if onDevice, !requiresDevice(), failure != nil {
                         // The device's recogniser failed: Apple's server may do better (needs the internet).
+                        try await verifyUpload()
                         if let again = try? await recognize(url, with: recognizer, onDevice: false) {
                             answer = again
                             failure = nil
@@ -350,6 +363,9 @@ enum TimelineTranscriber {
             if presence.mayHaveSpeech || (onDevice && !presence.isSilent), let first = pieces.last?.words {
                 if !first.isEmpty { emptyRetries = 0 }
                 let overlap = i > 0 ? chunks[i - 1].range.end - chunk.range.start : .zero
+                // Only the window immediately before the first new phrase
+                // of the final request can qualify as a short reply.
+                let closing = i == chunks.count - 1 ? first.first(where: { $0.start >= overlap })?.start : nil
                 let attempts = SpeechPass.recoveryChunks(duration: chunk.range.duration, words: first,
                                                          onDevice: onDevice, firstPassMayHaveSpeech: presence.mayHaveSpeech,
                                                          finalChunk: i == chunks.count - 1, leadingOverlap: overlap)
@@ -365,9 +381,11 @@ enum TimelineTranscriber {
                     let end = min(samples.count, Int((attempt.range.end.seconds * listenRate).rounded()))
                     guard start < end else { continue }
                     guard let audio = SpeechPass.recoveryAudio(Array(samples[start..<end]), sampleRate: listenRate,
-                                                               firstPass: presence, onDevice: onDevice) else { continue }
+                                                               firstPass: presence, onDevice: onDevice,
+                                                               finalReply: attempt.range.end == closing) else { continue }
                     let window = TimeRange(start: chunk.range.start + attempt.range.start, duration: attempt.range.duration)
-                    let possible = SpeechPass.possibleGaps(audio.samples, sampleRate: listenRate, window: window)
+                    let possible = SpeechPass.possibleGaps(audio.samples, sampleRate: listenRate, window: window,
+                                                           shortReply: audio.shortReply)
                     if audio.boosted { quietGaps += possible } else { gaps += possible }
                     // Bound extra work on music or game audio that resembles speech.
                     guard onDevice, emptyRetries < 6 else { continue }

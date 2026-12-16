@@ -111,8 +111,9 @@ extension EditorModel {
             return false
         }
         // A drag takes every change into its own undo step: this waits for its end.
-        while isDragging && !Task.isCancelled { try? await Task.sleep(nanoseconds: 100_000_000) }
+        while isDragging && !isGone && !Task.isCancelled { try? await Task.sleep(nanoseconds: 100_000_000) }
         let changed = !Task.isCancelled && !isGone && project.mediaItem(mediaID) == item && ownsSavedSource()
+            && library.entry(mediaID)?.fileIdentity == made.sourceRevision && made.unchanged(in: library.folder)
             && edit("Optimise media") { project in
             guard let i = project.media.firstIndex(where: { $0.id == mediaID }) else { throw EditError.outOfRange }
             try transcripts.useOptimizedCopy(mediaID, from: item.fileName, to: made.fileName)
@@ -122,10 +123,10 @@ extension EditorModel {
         }
         guard changed else {
             if !Task.isCancelled { message = "Couldn’t switch to the optimised recording. The original is unchanged." }
-            try? FileManager.default.removeItem(at: library.folder.appendingPathComponent(made.fileName))
+            made.discard(in: library.folder)
             return false
         }
-        mediaManager.replaced(item.fileName, by: made.fileName, of: mediaID)
+        mediaManager.replaced(made, of: mediaID)
         return true
     }
 }

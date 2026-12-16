@@ -63,26 +63,24 @@ final class AnimatedFrameCache {
     }
 
     private let frames = NSCache<NSString, Entry>()
-    private let sources = NSCache<NSURL, CGImageSource>()
+    // Check a source once per composition, as for stills. An editor in a
+    // second window may have opened different bytes at the very same URL.
+    private let sources = StillMemory<CGImageSource>(bytes: 16) // one cost unit per open source
 
     init() {
         frames.totalCostLimit = CacheBudget.device.animatedFrames
-        sources.countLimit = 16
     }
 
     /// One frame, decoded no larger than needed (`maxSide`), with its alpha.
-    func image(_ url: URL, frame index: Int, maxSide: CGFloat) -> CIImage? {
+    func image(_ url: URL, frame index: Int, maxSide: CGFloat, ticket: StillTicket = StillTicket()) -> CIImage? {
         let side = max(256, Int(maxSide))
-        let key = "\(url.path)#\(index)" as NSString
-        if let entry = frames.object(forKey: key), entry.side >= side { return entry.image }
-        let source: CGImageSource
-        if let open = sources.object(forKey: url as NSURL) {
-            source = open
-        } else {
+        guard let entry = sources.read(url, side: 1, ticket: ticket, decode: {
             guard let made = CGImageSourceCreateWithURL(url as CFURL, nil) else { return nil }
-            sources.setObject(made, forKey: url as NSURL)
-            source = made
-        }
+            return (made, 1)
+        }) else { return nil }
+        let key = "\(entry.id)#\(index)" as NSString
+        if let hit = frames.object(forKey: key), hit.side >= side { return hit.image }
+        let source = entry.bitmap
         let count = CGImageSourceGetCount(source)
         guard count > 0 else { return nil }
         let options: [CFString: Any] = [
@@ -100,6 +98,6 @@ final class AnimatedFrameCache {
 
     func clear() {
         frames.removeAllObjects()
-        sources.removeAllObjects()
+        sources.clear()
     }
 }

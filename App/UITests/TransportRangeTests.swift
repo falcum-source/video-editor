@@ -76,7 +76,7 @@ final class TransportRangeTests: XCTestCase {
         clip.tap()
         XCTAssertTrue(clip.isSelected)
         XCTAssertEqual(export.frame, fixed)
-        let shot = XCTAttachment(screenshot: app.screenshot())
+        let shot = XCTAttachment(screenshot: app.editorScreenshot())
         shot.name = "Wide iPad transport and single-row timeline tools"
         shot.lifetime = .keepAlways
         add(shot)
@@ -106,7 +106,7 @@ final class TransportRangeTests: XCTestCase {
         let end = app.buttons["Go to Out"]
         XCTAssertEqual(first.value as? String, "00:00:00:00")
         XCTAssertEqual(end.value as? String, "00:00:00:02")
-        let shot = XCTAttachment(screenshot: app.screenshot())
+        let shot = XCTAttachment(screenshot: app.editorScreenshot())
         shot.name = "Frame stepping and timeline marks"
         shot.lifetime = .keepAlways
         add(shot)

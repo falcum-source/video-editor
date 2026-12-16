@@ -69,23 +69,29 @@ struct PanelWorkspace<Content: View>: View {
     private func panel(_ dock: PanelDock, pane: EditorPane, height: CGFloat) -> some View {
         let existing = arrangement.usesOriginalHeader(pane)
         let minimum = PanelLayout.contentHeight(pane)
+        let available = height - (existing ? 0 : 45)
+        // Sequence handles its own scrolling below the pinned header. Only
+        // scroll the whole pane if its header would leave no usable target.
+        let limit = pane == .sequence ? SequenceViewport.minimumPinned : minimum
+        let body = content(pane)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .overlay(alignment: .topTrailing) {
+                // Keep the menu attached to the header, never over Export
+                // or transport controls when an entire panel scrolls.
+                if existing { menu(pane, dock: dock) }
+            }
         return VStack(spacing: 0) {
             if !existing {
                 Color.clear.frame(height: 44)
                 Divider()
             }
-            if height - (existing ? 0 : 45) < minimum && minimum > 44 {
-                ScrollView {
-                    content(pane).frame(maxWidth: .infinity).frame(height: minimum)
-                }
+            if available < limit && minimum > 44 {
+                ScrollView { body.frame(height: minimum) }
             } else {
-                content(pane).frame(maxWidth: .infinity, maxHeight: .infinity)
+                body
             }
         }
         .background(slate)
-        .overlay(alignment: .topTrailing) {
-            if existing { menu(pane, dock: dock) }
-        }
         .clipped()
     }
 

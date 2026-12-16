@@ -17,6 +17,10 @@ final class NearbyLink {
         self.beginFinalization = beginFinalization
     }
 
+    func checkingPrefix(_ bytes: Int64) {
+        if bytes > 0 { stream.checkingPrefix(bytes) }
+    }
+
     private func write(_ bytes: [UInt8]) async throws {
         try Task.checkCancellation()
         try await stream.write(Data(bytes))
@@ -111,6 +115,7 @@ final class NearbyLink {
 
 /// A single ordered byte stream. An empty read means the peer closed.
 protocol NearbyStream: AnyObject {
+    func checkingPrefix(_ bytes: Int64)
     func write(_ bytes: Data) async throws
     func read() async throws -> Data
 }

@@ -67,9 +67,9 @@ extension EditorModel {
 
     /// A small picture of a media file at a time in that file (the clip's source time, not the timeline's), for
     /// the timeline's clips. Calls `completion` on the main queue: at once when it is ready, else when it is made
-    /// (nil for a sound, or when it can't be made). Pictures come at whole multiples of `ThumbnailCache.step`.
-    func timelineThumbnail(for item: MediaItem, at time: Time, completion: @escaping (UIImage?) -> Void) {
-        let ready = thumbnails.image(for: item, at: time) { image in
+    /// (nil for a sound, or when it can't be made). Interior tiles share half-second samples. Cuts and freezes request exact frames.
+    func timelineThumbnail(for item: MediaItem, at time: Time, exact: Bool = false, completion: @escaping (UIImage?) -> Void) {
+        let ready = thumbnails.image(for: item, at: time, exact: exact) { image in
             completion(image.map { UIImage(cgImage: $0) })
         }
         if let ready {

@@ -166,7 +166,7 @@ final class NearbyTransfer: ObservableObject {
         guard !busy, applicationState() != .background else { return }
         receipt = nil
         do {
-            let server = try NWListener(using: .tcp)
+            let server = try NWListener(using: NearbyTCP.parameters())
             listener = server
             busy = true
             let name = "Studio " + String(UUID().uuidString.prefix(4))
@@ -195,7 +195,7 @@ final class NearbyTransfer: ObservableObject {
 
     func select(_ endpoint: NWEndpoint) {
         guard peers.contains(endpoint), files != nil else { return }
-        start(NWConnection(to: endpoint, using: .tcp))
+        start(NWConnection(to: endpoint, using: NearbyTCP.parameters()))
     }
 
     /// While hashing a retained prefix there may be no pending socket operation

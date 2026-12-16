@@ -81,4 +81,29 @@ final class KeyframeTrackTests: XCTestCase {
         XCTAssertEqual(y.neighbours(in: clip, at: .zero, project: project).current?.easing, .easeIn)
         XCTAssertEqual(y.keys(in: clip).first?.value, 0.2)
     }
+
+    func testTrimmedSlowKeysAgreeAcrossArrowsListTimelineAndGraph() throws {
+        for rate in [FrameRate.ntsc24, .ntsc30, .ntsc60] {
+            var project = Project(name: "Short graph")
+            project.settings.frameRate = rate
+            for reversed in [false, true] {
+                for frames in 1...40 {
+                    var clip = Clip(mediaID: UUID(), start: rate.time(ofFrame: 7),
+                                    duration: rate.time(ofFrame: Int64(frames)), sourceStart: Time(seconds: 1), speed: 0.1234)
+                    clip.reversed = reversed
+                    let endpoint = Keyframe(time: clip.sourceTime(at: clip.end), value: 0.4)
+                    let outside = Keyframe(time: endpoint.time + Time(flicks: reversed ? -1 : 1), value: 0.7)
+                    clip.keyframes.opacity = [endpoint, outside].sorted { $0.time < $1.time }
+                    let track = KeyframeTrack.property(.opacity)
+                    let times = track.keys(in: clip).compactMap { KeyframeTrack.position($0, in: clip) }
+                    let graphTime = KeyframeGraphWindow.position(clip.timelineTime(atSource: endpoint.time),
+                        source: endpoint.time, clip: clip, rate: rate)
+                    XCTAssertEqual(graphTime, clip.end)
+                    XCTAssertEqual(KeyframeTrack.destinations(times, in: clip, rate: rate), [graphTime])
+                    XCTAssertEqual(KeyframeTrack.destinations(KeyframeTrack.positions(in: clip), in: clip, rate: rate), [graphTime])
+                    XCTAssertEqual(track.neighbours(in: clip, at: clip.start, project: project).next, graphTime)
+                }
+            }
+        }
+    }
 }

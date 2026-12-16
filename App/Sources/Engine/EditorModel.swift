@@ -301,6 +301,7 @@ final class EditorModel: ObservableObject {
         speakerAudition.stop()
         if audioAnalysis.job == .remix { audioAnalysis.cancel() }
         cancelHighlights()
+        cancelCaptions()
         cancelAnalysis()
         // A drag that never ended (its screen went away under the finger) didn't happen.
         cancelDrag()
@@ -545,8 +546,9 @@ final class EditorModel: ObservableObject {
         }
         // The preview doesn't keep playing (and decoding the same files) under the export.
         player.pause()
-        let url = try EditorModel.exportURL(for: project.name)
-        try await exporter.export(built, to: url, quality: quality)
+        let output = try TemporaryExport()
+        let url = output.folder.appendingPathComponent(EditorModel.fileName(for: project.name) + ".mp4")
+        try await exporter.export(built, to: url, quality: quality, temporary: output)
         return url
     }
 
@@ -910,6 +912,7 @@ final class EditorModel: ObservableObject {
     func retire() {
         guard !retired else { return }
         retired = true
+        for task in reverseProgress.jobs.values { task.cancel() }
         showScopes([])
         cancelSave()
         player.pause()
@@ -917,6 +920,7 @@ final class EditorModel: ObservableObject {
         speakerAudition.stop()
         if audioAnalysis.job == .remix { audioAnalysis.cancel() }
         cancelHighlights()
+        cancelCaptions()
         cancelAnalysis()
     }
 
@@ -959,16 +963,6 @@ final class EditorModel: ObservableObject {
 
     static func isOutOfSpace(_ error: Error) -> Bool {
         (error as? CocoaError)?.code == .fileWriteOutOfSpace
-    }
-
-    /// Where an exported video goes: a folder of the temporary folder that holds the last export only (videos are
-    /// large, and the system clears the temporary folder only now and then).
-    private static func exportURL(for name: String) throws -> URL {
-        let files = FileManager.default
-        let folder = files.temporaryDirectory.appendingPathComponent("Export", isDirectory: true)
-        try? files.removeItem(at: folder)
-        try files.createDirectory(at: folder, withIntermediateDirectories: true)
-        return folder.appendingPathComponent(fileName(for: name) + ".mp4", isDirectory: false)
     }
 
     /// The project's name without what a file name can't hold.

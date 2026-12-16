@@ -68,10 +68,10 @@ final class QuietSpeechRetryTests: XCTestCase {
         XCTAssertTrue(SpeechPass.unresolvedGaps(gaps, after: joined).isEmpty)
     }
 
-    func testShortEdgeRetriesStayLocalAndBoundedAndSkipSilence() throws {
+    func testFinalReviewWindowsStayBoundedAndSkipSilence() throws {
         let duration = Time(seconds: 10)
         let words = [3.0, 6.5].map { TranscribedWord(text: "Here", start: Time(seconds: $0), duration: Time(seconds: 0.5)) }
-        for (local, final, speech) in [(false, true, true), (true, false, true), (true, true, false)] {
+        for (local, final, speech) in [(false, false, true), (true, false, true), (true, true, false)] {
             XCTAssertTrue(SpeechPass.recoveryChunks(duration: duration, words: words, onDevice: local,
                                                      firstPassMayHaveSpeech: speech, finalChunk: final).isEmpty)
         }
@@ -91,6 +91,84 @@ final class QuietSpeechRetryTests: XCTestCase {
         let retry = try XCTUnwrap(SpeechPass.recoveryAudio(mixed, sampleRate: rate, firstPass: initial, onDevice: true))
         XCTAssertEqual(mixed, retry.samples)
         XCTAssertFalse(retry.boosted)
+    }
+
+    func testShortReplyBeforeLastWordGetsLocalReviewOnEitherRecognitionRoute() throws {
+        let strong = phrase(level: 0.15)
+        for seconds in [56.0, 56.67, 316.0] {
+            let duration = Time(seconds: seconds)
+            let chunks = SpeechPass.chunks(for: duration)
+            let last = try XCTUnwrap(chunks.last)
+            let closing = TranscribedWord(text: "終わり", start: last.range.duration - Time(seconds: 0.45),
+                                           duration: Time(seconds: 0.4))
+            let end = Int((closing.start.seconds * rate).rounded())
+            for count in [19_200, 22_400] {
+                // Only the last request hears this 1.2 or 1.4 s reply.
+                var samples = [Float](repeating: 0, count: end + 7200)
+                samples.replaceSubrange((end - count)..<end, with: strong.prefix(count))
+                samples.replaceSubrange(end..<(end + 6400), with: strong.prefix(6400))
+                let first = SpeechPresence.analyze(samples, sampleRate: rate)
+                XCTAssertTrue(first.mayHaveSpeech)
+                let block = Array(samples.prefix(end))
+                let short = count == 19_200
+                XCTAssertEqual(SpeechPresence.analyze(block, sampleRate: rate).mayHaveSpeech, !short)
+                for local in [true, false] {
+                    let windows = SpeechPass.recoveryChunks(duration: last.range.duration, words: [closing], onDevice: local,
+                                                            firstPassMayHaveSpeech: first.mayHaveSpeech, finalChunk: true)
+                    XCTAssertEqual(windows.count, 1)
+                    let window = try XCTUnwrap(windows.first)
+                    XCTAssertEqual(window.range.end, closing.start)
+                    if short {
+                        XCTAssertNil(SpeechPass.recoveryAudio(block, sampleRate: rate, firstPass: first, onDevice: local))
+                    }
+                    let audio = try XCTUnwrap(SpeechPass.recoveryAudio(block, sampleRate: rate, firstPass: first,
+                                                                        onDevice: local, finalReply: true))
+                    XCTAssertEqual(audio.shortReply, short)
+                    XCTAssertFalse(audio.boosted)
+                    XCTAssertEqual(audio.samples, block)
+                    let span = TimeRange(start: last.range.start, duration: window.range.duration)
+                    let gaps = SpeechPass.possibleGaps(audio.samples, sampleRate: rate, window: span, shortReply: audio.shortReply)
+                    let prior = chunks[chunks.count - 2]
+                    let echo = TranscribedWord(text: "Encore", start: Time(seconds: 13.5), duration: Time(seconds: 0.4))
+                    let partial = SpeechPass.join([(prior, [echo]), (last, [closing])])
+                    let missing = SpeechPass.unresolvedGaps(gaps, after: partial)
+                    XCTAssertTrue(missing.contains { $0.contains(duration - Time(seconds: 1.1)) })
+                    XCTAssertEqual(missing.last?.end, duration - Time(seconds: 0.45))
+                    guard local else { continue } // No second request for a server-only language.
+                    let answer = TranscribedWord(text: "نعم", start: closing.start - Time(seconds: 0.8),
+                                                  duration: Time(seconds: 0.4))
+                    let heard = SpeechPass.recovered([(window, [answer])], retaining: [closing], duration: last.range.duration)
+                    let all = SpeechPass.join([(prior, [echo]), (last, heard)])
+                    XCTAssertEqual(all.map(\.text), [echo.text, answer.text, closing.text])
+                    XCTAssertEqual(all.last?.start, duration - Time(seconds: 0.45))
+                    XCTAssertTrue(SpeechPass.unresolvedGaps(gaps, after: all).isEmpty)
+                }
+            }
+        }
+    }
+
+    func testShortReplyGateRejectsBriefNoiseAndSteadyPitches() {
+        let first = SpeechPresence.analyze(phrase(level: 0.15), sampleRate: rate)
+        var seed: UInt64 = 123
+        for kind in 0...3 {
+            var block = [Float](repeating: 0, count: 56_800)
+            var fan = 0.0
+            for j in 0..<19_200 {
+                let n = j % 4000
+                seed = seed &* 6364136223846793005 &+ 1
+                fan = 0.94 * fan + Double(seed >> 32) / Double(UInt32.max) - 0.5
+                let tone = n < 2400 ? 340.0 : 1600.0
+                let music = sin(2 * .pi * tone * Double(j) / rate)
+                if n < 2600 {
+                    let x = [0, fan, music, exp(-Double(n) / 800) * music][kind]
+                    block[37_600 + j] = Float(x * 0.15)
+                }
+            }
+            let segment = SpeechPresence.analyze(block, sampleRate: rate)
+            XCTAssertFalse(segment.mayHaveSpeech)
+            if kind != 0 { XCTAssertGreaterThanOrEqual(segment.speechLikeSeconds, SpeechPass.shortReplyMinimum) }
+            XCTAssertNil(SpeechPass.recoveryAudio(block, sampleRate: rate, firstPass: first, onDevice: true, finalReply: true))
+        }
     }
 
     func testQuietOpeningGetsAnOnDeviceRetryBeforeALoudFinalPhrase() throws {
@@ -341,7 +419,7 @@ final class QuietSpeechRetryTests: XCTestCase {
         XCTAssertEqual(restored.map(\.text), ["Encore.", saved.text, closing.text])
         XCTAssertEqual(restored.map(\.start), [52.5, 54.48, 55.92].map { Time(seconds: $0) })
         XCTAssertTrue(SpeechPass.unresolvedGaps(gaps, after: restored).isEmpty)
-        for (device, final, amount) in [(false, true, overlap), (true, false, overlap), (true, true, Time.zero)] {
+        for (device, final, amount) in [(false, false, overlap), (true, false, overlap), (true, true, Time.zero)] {
             XCTAssertTrue(SpeechPass.recoveryChunks(duration: last.range.duration, words: pass.words, onDevice: device,
                                                      finalChunk: final, leadingOverlap: amount).isEmpty)
         }
