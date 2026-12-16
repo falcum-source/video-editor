@@ -34,7 +34,8 @@ struct FrameLayer {
     /// behind, so the movement is measured between two frames of the same request (CompositionBuilder).
     var previous: ShiftedLane? = nil
     /// Identity of the picture used by Remove Background. Zero disables mask reuse.
-    var maskSource: Int = 0
+    var maskInputs: SubjectMaskInputs? = nil
+    var maskSource: Int { maskInputs?.source ?? 0 }
 
     /// Animated placements happen after effects, so they can reuse the
     /// original photo's first segmentation. A stabiliser changes its input.
@@ -430,6 +431,7 @@ class Compositor: NSObject, AVVideoCompositing, @unchecked Sendable {
                                                      sourceTime: sourceTime)
                 context.finalQuality = instruction.finalQuality
                 context.cacheKey = maskSource
+                context.maskInputs = layer.maskInputs
                 context.unchangedPhoto = layer.unchangedPhoto
                 if case .track(let id, let orientation) = layer.source, let previous = layer.previous,
                    let quality = EffectRenderer.flowQuality(clip.effects, at: sourceTime) {
@@ -524,15 +526,20 @@ class Compositor: NSObject, AVVideoCompositing, @unchecked Sendable {
     /// A relink can keep both UUIDs. Bind Vision masks to the file loaded for this lane,
     /// including its revision when the same path is reopened. No file probes while drawing.
     static func pictureKey(_ clip: Clip, url: URL, revision: MediaFileIdentity? = nil,
-                           reverseReady: Bool = false, pipeline: ColorPipeline) -> Int {
+                           reverseLoad: UUID? = nil, pipeline: ColorPipeline) -> Int {
         var hasher = Hasher()
         hasher.combine(clip.id)
         hasher.combine(clip.mediaID)
         hasher.combine(url)
         hasher.combine(revision)
         hasher.combine(clip.reversed)
-        hasher.combine(reverseReady)
+        hasher.combine(reverseLoad)
         hasher.combine(clip.slowMotionQuality)
+        hasher.combine(clip.freeze)
+        if clip.slowMotionQuality != .frameSampling {
+            hasher.combine(clip.speed)
+            hasher.combine(clip.speedRamp)
+        }
         // Interpolation and pre-effect redaction can change the subject
         // detector's input. Hash the tracks once, while building the lane.
         let redactsSource = clip.movesTrackedRedaction
