@@ -70,8 +70,15 @@ final class ProjectThumbnailer {
         let id = model.rootProject.id
         let waiting = pending.removeValue(forKey: id)
         waiting?.cancel()
-        let none = !FileManager.default.fileExists(atPath: model.store.thumbnailURL(id).path)
-        guard waiting != nil || (none && !model.rootProject.isEmpty) else { return }
+        guard !model.rootProject.isEmpty || waiting != nil else { return }
+        if waiting == nil {
+            guard let source = model.store.coverSource(id) else { return }
+            let exists = await Task.detached(priority: .utility) {
+                source.project.requiresMaskedCover ? source.verifiedJPEG() != nil
+                    : MediaFileIdentity.readOnWorker(source.jpeg) != nil
+            }.value
+            guard !exists, !Task.isCancelled, model.rootProject == source.project else { return }
+        }
         await make(model)
     }
 
@@ -96,7 +103,7 @@ final class ProjectThumbnailer {
     private func render(_ model: EditorModel) async {
         let store = model.store, project = model.rootProject, id = project.id
         let url = store.thumbnailURL(id)
-        guard !Task.isCancelled, store.savedProject(id) == project else { return }
+        guard !Task.isCancelled, let source = store.coverSource(id), source.project == project else { return }
         // Never keep the old JPEG when the last visible clip is switched off.
         let visible = project.videoTracks.filter { !$0.hidden }.flatMap(\.clips).filter(\.isEnabled)
         guard !visible.isEmpty else {
@@ -107,22 +114,30 @@ final class ProjectThumbnailer {
         // fails. A previous editor's pending render must never restore it.
         let masked = project.requiresMaskedCover
         if masked { removeCover(id, from: store) }
+        let opened = masked ? model.library.pictureRevisions : nil
+        let binding = await Task.detached(priority: .utility) { source.binding(opened: opened) }.value
+        guard let binding, !Task.isCancelled, model.rootProject == project else { return }
         var picture: CGImage?
         // The media must be open for the timeline to be drawn; a project closed before it opened has only the
         // first clip's own picture.
         if model.isOpen, let built = CompositionBuilder.build(project, library: model.library, filler: model.filler) {
             picture = await ProjectThumbnailer.frame(of: built, at: ProjectThumbnailer.time(in: project,
                                                                                             playhead: model.player.time),
-                                                     settings: project.settings)
+                                                     settings: project.settings, exact: masked)
         }
         if picture == nil, !masked { picture = await firstClipPicture(model, project: project, clips: visible) }
         guard !Task.isCancelled, let picture, store.contains(id), model.rootProject == project else { return }
         // Encode off the main thread. A newer render can remove the old cover while this
         // one is writing. Only publish the finished JPEG if this is still the current edit.
         let staged = url.deletingLastPathComponent().appendingPathComponent(".thumbnail-" + UUID().uuidString)
-        let written = await Task.detached(priority: .utility) { ProjectThumbnailer.writeJPEG(picture, to: staged) }.value
+        let written = await Task.detached(priority: .utility) {
+            guard let bytes = ProjectThumbnailer.jpegData(picture),
+                  source.prepare(bytes, expected: binding) else { return false }
+            do { try ProjectStore.write(bytes, to: staged); return true }
+            catch { return false }
+        }.value
         guard written else { return }
-        guard !Task.isCancelled, store.savedProject(id) == project, model.rootProject == project,
+        guard !Task.isCancelled, store.coverSource(id)?.revision == source.revision, model.rootProject == project,
               Darwin.rename(staged.path, url.path) == 0 else {
             try? FileManager.default.removeItem(at: staged)
             return
@@ -138,15 +153,16 @@ final class ProjectThumbnailer {
         return rate.floor(wanted.clamped(.zero, last))
     }
 
-    private static func frame(of built: BuiltTimeline, at time: Time, settings: ProjectSettings) async -> CGImage? {
+    private static func frame(of built: BuiltTimeline, at time: Time, settings: ProjectSettings, exact: Bool) async -> CGImage? {
         let generator = AVAssetImageGenerator(asset: built.composition)
         // The project's own compositor, so effects, colour, masks and titles show as in the preview.
         generator.videoComposition = built.videoComposition
         let aspect = CGFloat(max(1, settings.height)) / CGFloat(max(1, settings.width))
         generator.maximumSize = CGSize(width: width, height: (width * aspect).rounded())
-        // A frame or so either way: exactness doesn't matter for a picture in a list.
-        generator.requestedTimeToleranceBefore = settings.frameRate.frame.cm
-        generator.requestedTimeToleranceAfter = settings.frameRate.frame.cm
+        // A neighbouring frame may have a different mask or no blur at all.
+        let tolerance = exact ? CMTime.zero : settings.frameRate.frame.cm
+        generator.requestedTimeToleranceBefore = tolerance
+        generator.requestedTimeToleranceAfter = tolerance
         return try? await generator.image(at: time.cm).image
     }
 
@@ -165,18 +181,13 @@ final class ProjectThumbnailer {
         return nil
     }
 
-    private static func writeJPEG(_ picture: CGImage, to url: URL) -> Bool {
+    private static func jpegData(_ picture: CGImage) -> Data? {
         let data = NSMutableData()
         guard let destination = CGImageDestinationCreateWithData(data as CFMutableData, UTType.jpeg.identifier as CFString,
-                                                                 1, nil) else { return false }
+                                                                 1, nil) else { return nil }
         CGImageDestinationAddImage(destination, picture,
                                    [kCGImageDestinationLossyCompressionQuality: 0.8] as CFDictionary)
-        guard CGImageDestinationFinalize(destination) else { return false }
-        do {
-            try ProjectStore.write(data as Data, to: url)
-            return true
-        } catch {
-            return false
-        }
+        guard CGImageDestinationFinalize(destination) else { return nil }
+        return data as Data
     }
 }

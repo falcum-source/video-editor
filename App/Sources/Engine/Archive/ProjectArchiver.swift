@@ -318,6 +318,9 @@ enum ProjectArchiver {
             }
             guard values?.isRegularFile == true else { continue }
             guard ProjectArchive.includes(relative) else { continue }
+            // A cover from an older app may be an uncensored source still.
+            // The receiving editor can regenerate it after reviewing the media.
+            if relative == ProjectArchive.thumbnailPath, project.requiresMaskedCover { continue }
             let folderName = relative.split(separator: "/").first.map(String.init) ?? ""
             // Transcripts and analyses are in their file's time: moved for trimmed files, left out for media that
             // isn't in the archive's project.

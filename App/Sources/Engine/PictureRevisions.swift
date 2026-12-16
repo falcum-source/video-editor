@@ -19,6 +19,10 @@ final class PictureRevisions: Sendable {
         return known == MediaFileIdentity.readOnWorker(url)
     }
 
+    func matches(_ item: MediaItem, revision: MediaFileIdentity) -> Bool {
+        item.kind == .video ? videoTokens[item.id] == revision.renderToken : files[item.fileName] == revision
+    }
+
     func units(_ project: Project, settings: RenderCacheSettings,
                hashing: ((TimeRange) -> Bool)? = nil) -> [RenderUnit] {
         // Only this hash input has a revision suffix. Never save or open it.
