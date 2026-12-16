@@ -228,7 +228,7 @@ extension EditorModel {
         do {
             // The batch checks every original before installing any replacement and
             // publishes once. A stale recording must not leave the others relabelled.
-            try transcripts.saveDetected(changes)
+            try transcripts.saveDetected(changes, editedSpeakers: byMedia)
             return true
         } catch {
             message = error.localizedDescription

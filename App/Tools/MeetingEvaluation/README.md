@@ -86,3 +86,29 @@ All probes reuse the same recordings used during development. Twelve starts
 rotate the choice of examples in the measured sequence, wrapping around without
 changing playback order. These repeated trials are correlated. The check assumes
 accurate corrections and cannot estimate accuracy for new speakers or recordings.
+
+## Rescanning after extending a cut
+
+```bash
+RESCAN=1 "$tool" "$audio"
+RESCAN=1 CORRECTIONS=12 "$tool" "$audio"
+```
+
+Scan the first 60% of measured observations, then the whole clip. Compare treating
+the first scan's labels as corrections with requiring each new assignment to agree
+when those guesses are withheld. Both passes preserve existing numbers. Score
+only new assignments, excluding supplied examples and the first scan's labels.
+This safeguard lasts while the editor is open. Saved transcripts lack provenance.
+
+The same recordings and probes with 12 correlated starts gave these pooled counts.
+
+| Max examples | Correct before → after | Wrong before → after | Anonymous before → after | Overlap labeled before → after |
+|---|---:|---:|---:|---:|
+| 0 | 0 → 0 | 0 → 0 | 372 → 312 | 132 → 120 |
+| 1 | 89 → 88 | 162 → 125 | 5 → 5 | 114 → 88 |
+| 2 | 46 → 46 | 15 → 0 | 0 → 0 | 42 → 24 |
+| 3 | 54 → 54 | 15 → 0 | 0 → 0 | 24 → 24 |
+
+Without corrections all numbers are anonymous and the 12 starts repeat identical
+observations. Fewer assignments leave more words for review. One example per
+speaker still produces many mistakes.
