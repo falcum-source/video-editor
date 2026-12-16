@@ -1412,8 +1412,7 @@ extension TimelineSurface: UIDropInteractionDelegate {
                 guard let self, let model, self.model === model, self.zoom === zoom, zoom.surface === self,
                       self.window?.windowScene?.activationState == .foregroundActive, snapshot.ready(model),
                       target.accepts(model.project) else { return }
-                model.player.pause()
-                model.edit("Add effect") { _ = try $0.addEffect(kind, to: target.clip) }
+                model.addBrowserEffect(kind, to: target.clip, group: model.selectedPictures)
             }
         }
     }

@@ -104,15 +104,23 @@ struct EffectTarget: Equatable {
     let projectID: UUID
     let path: [UUID]
     let clip: Clip
+    var group: EffectSelection? = nil
+    var chosen: Set<UUID>? = nil
+    var selectionID: UUID { group?.primary ?? clip.id }
 
     func accepts(_ project: Project, path current: [UUID], selection: UUID?) -> Bool {
-        guard selection == clip.id, projectID == project.id, path == current,
+        guard selection == selectionID, projectID == project.id, path == current,
               let index = project.locate(clip.id) else { return false }
         let track = project.tracks[index.track]
-        return !track.locked && track.kind == .video && track.clips[index.clip] == clip
+        guard !track.hidden, !track.locked, track.kind == .video, track.clips[index.clip] == clip else { return false }
+        if let group {
+            return !group.blocked && group == EffectSelection(project: project, path: current,
+                                                              primary: selection, chosen: group.chosen)
+        }
+        return true
     }
 
     func dragType(session: UUID) -> String {
-        EffectDragSnapshot.type(session: session, selection: clip.id)
+        EffectDragSnapshot.type(session: session, selection: selectionID)
     }
 }
