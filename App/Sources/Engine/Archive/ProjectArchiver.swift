@@ -39,7 +39,7 @@ enum ArchiveFailure: LocalizedError, Equatable {
     case damaged
     case notEnoughSpace(needed: Int64)
     case nothingToShare
-    case recordingChanged
+    case recordingChanged, archiveChanged
 
     var errorDescription: String? {
         switch self {
@@ -49,6 +49,7 @@ enum ArchiveFailure: LocalizedError, Equatable {
         case .notEnoughSpace(let needed):
             let size = ByteCountFormatter.string(fromByteCount: needed, countStyle: .file)
             return "There isn't enough free space: about \(size) is needed."
+        case .archiveChanged: return "The selected archive changed. Choose it again in Files."
         case .recordingChanged: return "A recording changed during export. Check the project’s media and try again."
         case .nothingToShare: return "That project is no longer on this device."
         }
@@ -400,10 +401,13 @@ enum ProjectArchiver {
     /// a temporary directory and then given its name, so a half-unpacked project is never listed. Call it off the
     /// main thread. The caller reloads the store.
     static func unpack(_ url: URL, intoProjectsFolder root: URL, newID: UUID = UUID(),
+                       expected: MediaFileIdentity? = nil,
                        progress: @escaping @Sendable (Double) -> Void = { _ in }) throws -> ArchiveImport {
         let files = FileManager.default
         do {
             try Task.checkCancellation()
+            let original = MediaFileIdentity.readOnWorker(url)
+            if let expected, expected != original { throw ArchiveFailure.archiveChanged }
             let reader = try checkedReader(url)
             guard let manifestEntry = reader.entry(ProjectArchive.manifestPath),
                   let projectEntry = reader.entry(ProjectArchive.projectPath) else { throw ArchiveFailure.notAnArchive }
@@ -477,6 +481,7 @@ enum ProjectArchiver {
             // Publish once, on the same volume. An existing destination (even
             // an empty directory) must win the race with this import.
             let target = root.appendingPathComponent(newID.uuidString, isDirectory: true)
+            if let original, MediaFileIdentity.readOnWorker(url) != original { throw ArchiveFailure.archiveChanged }
             guard renamex_np(making.path, target.path, UInt32(RENAME_EXCL)) == 0 else {
                 let code = errno
                 if code == EEXIST { throw CocoaError(.fileWriteFileExists) }

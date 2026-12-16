@@ -96,4 +96,24 @@ final class MediaImportStorageTests: XCTestCase {
         XCTAssertEqual(MediaFileIdentity.readOnWorker(target)?.byteCount, 1 << 20)
         XCTAssertEqual(MediaFileIdentity.readOnWorker(input)?.byteCount, 4 << 20)
     }
+
+    func testSecondSelectionReplacedWhileFirstCopiesRequiresReselection() async throws {
+        let later = root.appendingPathComponent("Mic.mov")
+        try Data([4, 5, 6]).write(to: later)
+        let chosen = await MediaImportStorage.selections([source, later])
+        let original = try XCTUnwrap(chosen[1])
+        let attributes = try FileManager.default.attributesOfItem(atPath: later.path)
+        try Data([7, 8, 9]).write(to: later, options: .atomic)
+        try FileManager.default.setAttributes([.modificationDate: try XCTUnwrap(attributes[.modificationDate])],
+                                              ofItemAtPath: later.path)
+        let target = media.appendingPathComponent("Mic.mov")
+        do {
+            _ = try await MediaImportStorage.install(later, at: target, moving: false, expected: original)
+            XCTFail("A different recording was imported")
+        } catch is MediaImportStorage.Changed {}
+        XCTAssertFalse(FileManager.default.fileExists(atPath: target.path))
+        let reviewed = MediaImportStorage.selectedRevision(later)
+        _ = try await MediaImportStorage.install(later, at: target, moving: false, expected: reviewed)
+        XCTAssertEqual(try Data(contentsOf: target), Data([7, 8, 9]))
+    }
 }

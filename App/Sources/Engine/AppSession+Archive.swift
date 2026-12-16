@@ -31,12 +31,13 @@ extension AppSession {
     /// Media whose files weren't in the archive is unlinked: the result lists it, to relink in the editor.
     @MainActor
     @discardableResult
-    func importArchive(url: URL, progress: @escaping @MainActor (Double) -> Void = { _ in }) async throws -> ArchiveImport {
-        try await importArchive(url: url, requireCloud: false, progress: progress)
+    func importArchive(url: URL, expected: MediaFileIdentity? = nil,
+                       progress: @escaping @MainActor (Double) -> Void = { _ in }) async throws -> ArchiveImport {
+        try await importArchive(url: url, requireCloud: false, expected: expected, progress: progress)
     }
 
     @MainActor
-    private func importArchive(url: URL, requireCloud: Bool,
+    private func importArchive(url: URL, requireCloud: Bool, expected: MediaFileIdentity?,
                                progress: @escaping @MainActor (Double) -> Void) async throws -> ArchiveImport {
         let root = store.root
         try Task.checkCancellation()
@@ -46,7 +47,7 @@ extension AppSession {
             defer { if scoped { url.stopAccessingSecurityScopedResource() } }
             return try await ArchiveFileAccess.withFile(at: url, mode: .read) { readable in
                 try CloudArchives.checkForImport(CloudArchives.state(of: readable, requireCloud: requireCloud))
-                return try ProjectArchiver.unpack(readable, intoProjectsFolder: root) { value in
+                return try ProjectArchiver.unpack(readable, intoProjectsFolder: root, expected: expected) { value in
                     Task { @MainActor in progress(value) }
                 }
             }
@@ -102,10 +103,10 @@ extension AppSession {
     /// Downloads an archive of the iCloud Drive folder if needed and opens it as a new project.
     @MainActor
     @discardableResult
-    func importCloudArchive(_ item: CloudArchives.Item,
+    func importCloudArchive(_ item: CloudArchives.Item, expected: MediaFileIdentity? = nil,
                             progress: @escaping @MainActor (Double) -> Void = { _ in }) async throws -> ArchiveImport {
         let url = try await CloudArchives.download(item)
-        return try await importArchive(url: url, requireCloud: true, progress: progress)
+        return try await importArchive(url: url, requireCloud: true, expected: expected, progress: progress)
     }
 
     // MARK: Crash recovery

@@ -618,13 +618,15 @@ final class EditorModel: ObservableObject {
         let generation = progress.generation
         var staged: [MediaLibrary.Staged] = []
         var problem: String?
+        let originals = await MediaImportStorage.selections(urls)
+        guard !Task.isCancelled, originals.count == urls.count else { return }
         for (index, url) in urls.enumerated() {
             if isGone || Task.isCancelled { break }
             progress.item(index)
             let scoped = url.startAccessingSecurityScopedResource()
             defer { if scoped { url.stopAccessingSecurityScopedResource() } }
             do {
-                staged.append(try await library.stageImport(at: url) { part in
+                staged.append(try await library.stageImport(at: url, expected: originals[index]) { part in
                     Task { @MainActor in progress.within(index, part, generation: generation) }
                 })
             } catch {

@@ -152,4 +152,28 @@ final class ArchiveIntegrityTests: XCTestCase {
         XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: projects.path), [id.uuidString])
         XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: destination.path), [])
     }
+
+    func testQueuedArchiveReplacedBeforeOrDuringExtractionIsNotPublished() async throws {
+        let made = try await ProjectArchiver.export(fixture(), from: source, to: target, options: ArchiveOptions())
+        let original = try XCTUnwrap(MediaFileIdentity.readOnWorker(made.url))
+        let bytes = try Data(contentsOf: made.url)
+        try bytes.write(to: made.url, options: .atomic)
+        XCTAssertThrowsError(try ProjectArchiver.unpack(made.url, intoProjectsFolder: projects, expected: original)) {
+            XCTAssertEqual($0 as? ArchiveFailure, .archiveChanged)
+        }
+        let selected = try XCTUnwrap(MediaFileIdentity.readOnWorker(made.url))
+        do {
+            _ = try ProjectArchiver.unpack(made.url, intoProjectsFolder: projects, expected: selected) { fraction in
+                if fraction > 0, fraction < 1, MediaFileIdentity.readOnWorker(made.url) == selected {
+                    do { try bytes.write(to: made.url, options: .atomic) }
+                    catch { XCTFail(error.localizedDescription) }
+                }
+            }
+            XCTFail("Selection changed before publication")
+        } catch ArchiveFailure.archiveChanged {}
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: projects.path), [])
+        let explicitRetry = try ProjectArchiver.unpack(made.url, intoProjectsFolder: projects,
+                                                       expected: MediaFileIdentity.readOnWorker(made.url))
+        XCTAssertEqual(explicitRetry.name, "Cut")
+    }
 }

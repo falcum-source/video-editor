@@ -7,13 +7,17 @@ import UniformTypeIdentifiers
 // is open. Keep each window's imports in order without replacing the live editor.
 @MainActor
 final class ArchiveInbox: ObservableObject {
-    enum Source {
+    enum Source: Sendable {
         case file(URL)
         case cloud(CloudArchives.Item)
     }
 
     private var session: AppSession?
-    private var pending: [Source] = []
+    private struct Pending {
+        let source: Source
+        let revision: Task<MediaFileIdentity?, Never>
+    }
+    private var pending: [Pending] = []
     private var active: UUID?
     private var work: Task<Void, Never>?
     @Published private(set) var cancelling = false
@@ -31,7 +35,15 @@ final class ArchiveInbox: ObservableObject {
     }
 
     func enqueue(_ source: Source) {
-        pending.append(source)
+        // Capture while this selection is fresh, even if another archive
+        // is still unpacking or the project library hasn't launched yet.
+        let revision = Task.detached(priority: .userInitiated) { () -> MediaFileIdentity? in
+            switch source {
+            case .file(let url): return MediaImportStorage.selectedRevision(url)
+            case .cloud(let item): return item.isDownloaded ? MediaImportStorage.selectedRevision(item.url) : nil
+            }
+        }
+        pending.append(Pending(source: source, revision: revision))
         startNext()
     }
 
@@ -47,7 +59,7 @@ final class ArchiveInbox: ObservableObject {
 
     private func startNext() {
         guard let session, active == nil, !pending.isEmpty else { return }
-        let source = pending.removeFirst()
+        let next = pending.removeFirst()
         let id = UUID()
         active = id
         percent = 0
@@ -61,11 +73,15 @@ final class ArchiveInbox: ObservableObject {
             do {
                 try Task.checkCancellation()
                 let result: ArchiveImport
-                switch source {
+                let expected = await withTaskCancellationHandler { await next.revision.value } onCancel: {
+                    next.revision.cancel()
+                }
+                try Task.checkCancellation()
+                switch next.source {
                 case .file(let url):
-                    result = try await session.importArchive(url: url, progress: update)
+                    result = try await session.importArchive(url: url, expected: expected, progress: update)
                 case .cloud(let item):
-                    result = try await session.importCloudArchive(item, progress: update)
+                    result = try await session.importCloudArchive(item, expected: expected, progress: update)
                 }
                 var lines = ["Added “\(result.name)” to Projects."] + result.notes
                 if !result.unlinked.isEmpty { lines.append("Open the project menu and choose Relink media.") }

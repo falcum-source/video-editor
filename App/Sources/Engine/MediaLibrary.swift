@@ -305,12 +305,13 @@ final class MediaLibrary {
 
     /// Keep the exact tracks verified during import. The caller publishes them only after accepting the batch.
     func stageImport(at source: URL, name: String? = nil, moving: Bool = false,
-                     progress: (@Sendable (Double) -> Void)? = nil) async throws -> Staged {
+                     expected: MediaFileIdentity? = nil, progress: (@Sendable (Double) -> Void)? = nil) async throws -> Staged {
         let id = UUID()
         let ext = source.pathExtension.isEmpty ? "mov" : source.pathExtension.lowercased()
         let fileName = id.uuidString + "." + ext
         let target = folder.appendingPathComponent(fileName)
-        let revision = try await MediaImportStorage.install(source, at: target, moving: moving, progress: progress)
+        let revision = try await MediaImportStorage.install(source, at: target, moving: moving,
+                                                            expected: expected, progress: progress)
         do {
             try Task.checkCancellation()
             let staged = try await describe(target, id: id, name: name ?? source.deletingPathExtension().lastPathComponent,

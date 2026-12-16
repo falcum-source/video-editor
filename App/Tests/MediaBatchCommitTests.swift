@@ -164,4 +164,31 @@ final class MediaBatchCommitTests: XCTestCase {
         model.undo()
         XCTAssertEqual(model.rootProject, project)
     }
+
+    @MainActor
+    func testLateFilesReplacementKeepsFirstSelectionOnly() async throws {
+        let store = ProjectStore(root: root.appendingPathComponent("Projects"))
+        let project = try store.create(name: "Cut")
+        let model = EditorModel(project: project, store: store)
+        defer { finish(model) }
+        let first = try sample("First", frequency: 220)
+        let second = try sample("Second", frequency: 330)
+        let substitute = try Data(contentsOf: sample("Another", frequency: 440))
+        let observer = model.galleryImport.$current.sink { current in
+            if current == 2 {
+                do { try substitute.write(to: second, options: .atomic) }
+                catch { XCTFail(error.localizedDescription) }
+            }
+        }
+        defer { observer.cancel() }
+        await model.importFiles([first, second])
+        let reopened = try ProjectStore(root: store.root).open(project.id)
+        XCTAssertEqual(reopened.media.count, 1)
+        XCTAssertTrue(model.message?.contains("1 of 2") == true)
+        let accepted = try XCTUnwrap(reopened.media.first)
+        XCTAssertEqual(try Data(contentsOf: model.library.url(accepted)), try Data(contentsOf: first))
+        XCTAssertEqual(try Data(contentsOf: second), substitute)
+        model.undo()
+        XCTAssertTrue(model.rootProject.media.isEmpty)
+    }
 }
