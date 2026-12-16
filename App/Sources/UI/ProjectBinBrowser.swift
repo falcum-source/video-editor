@@ -318,6 +318,7 @@ private struct BinList: View {
         .disabled(source.isEmptySequence && !model.canManageSequences)
         .accessibilityValue(details)
         .disabled(item.isSubclip && item.sourceRange == nil)
+        .modifier(ProjectItemDrag(model: model, itemID: item.id, source: source))
     }
 }
 

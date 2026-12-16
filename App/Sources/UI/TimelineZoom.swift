@@ -16,6 +16,7 @@ final class TimelineZoom: ObservableObject {
             }
         }
     }
+    let mediaSession = UUID()
     let trimSelection = TimelineToolSelection()
     weak var surface: TimelineSurface?
     var lastScale: CGFloat?

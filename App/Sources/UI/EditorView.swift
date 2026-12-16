@@ -970,7 +970,7 @@ struct EditorView: View {
                 ScrollView(.vertical) {
                     VStack(spacing: 0) {
                         mediaSources(rail: true)
-                        MediaPasteButton(model: model, identifier: "browser.paste")
+                        MediaPasteButton(model: model, identifier: "browser.paste", compact: true)
                     }
                 }
                 .frame(width: 52)
@@ -979,7 +979,7 @@ struct EditorView: View {
                 HStack(spacing: 0) {
                     mediaSources(rail: false)
                     Spacer(minLength: 0)
-                    MediaPasteButton(model: model, identifier: "browser.paste")
+                    MediaPasteButton(model: model, identifier: "browser.paste", compact: layout.size.width < 208)
                 }
                 .frame(height: 45)
                 .overlay(alignment: .bottom) { Divider() }
@@ -1013,7 +1013,8 @@ struct EditorView: View {
 
     private func projectGrid(compact: Bool) -> some View {
         ScrollView {
-            LazyVGrid(columns: [GridItem(.adaptive(minimum: 112), spacing: 10)], spacing: 12) {
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: compact ? 128 : 112), spacing: compact ? 6 : 10)],
+                      spacing: compact ? 3 : 12) {
                 ForEach(model.project.media) { item in
                     Button {
                         if item.isEmptySequence {
@@ -1028,11 +1029,14 @@ struct EditorView: View {
                     .buttonStyle(.plain)
                     .accessibilityLabel(item.isEmptySequence ? "Open \(item.name)" : "Add \(item.name) at playhead")
                     .disabled(item.isEmptySequence && !model.canManageSequences)
-                    .accessibilityValue(item.animation?.isAnimated == true ? "Animated image" : "")
+                    .accessibilityValue(item.animation?.isAnimated == true ? "Animated image" :
+                        (item.duration > .zero ? model.project.settings.frameRate.timecode(item.duration) : ""))
                     .disabled(!model.isOpen || model.isDragging)
+                    .modifier(ProjectItemDrag(model: model, itemID: item.id, source: item))
                 }
             }
-            .padding(10)
+            .padding(.horizontal, compact ? 5 : 10)
+            .padding(.vertical, compact ? 0 : 10)
         }
     }
 }

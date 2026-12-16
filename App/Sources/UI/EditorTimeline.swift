@@ -43,6 +43,7 @@ final class TimelineSurface: UIView, UIScrollViewDelegate {
     private let dropGuide = TimelineDropGuide()
     private var dropKind: TrackKind?
     private var dropCount = 0
+    private var droppingProjectItem = false
     private let ruler = TimelineRuler()
     private let renderStrip = TimelineRenderStrip()
     private let addMarker = UIButton(type: .system)
@@ -1211,8 +1212,19 @@ extension TimelineSurface: UIDropInteractionDelegate {
         session.localDragSession != nil && session.hasItemsConforming(toTypeIdentifiers: [GalleryTransfer.type])
     }
 
+    private func hasProjectItems(_ session: UIDropSession) -> Bool {
+        session.items.contains { $0.itemProvider.registeredTypeIdentifiers.contains(where: ProjectItemTransfer.isProjectType) }
+    }
+
+    private func projectKind(_ session: UIDropSession) -> TrackKind? {
+        guard let zoom, zoom.surface === self, session.localDragSession != nil, session.items.count == 1,
+              let provider = session.items.first?.itemProvider else { return nil }
+        return ProjectItemTransfer.kind(types: provider.registeredTypeIdentifiers, session: zoom.mediaSession)
+    }
+
     func dropInteraction(_ interaction: UIDropInteraction, canHandle session: UIDropSession) -> Bool {
-        localPhotos(session) || session.hasItemsConforming(toTypeIdentifiers: EditorModel.pasteableTypeIdentifiers)
+        if hasProjectItems(session) { return projectKind(session) != nil }
+        return localPhotos(session) || session.hasItemsConforming(toTypeIdentifiers: EditorModel.pasteableTypeIdentifiers)
     }
 
     private func destination(_ session: UIDropSession) -> TimelineDropTarget? {
@@ -1250,10 +1262,18 @@ extension TimelineSurface: UIDropInteractionDelegate {
             return UIDropProposal(operation: .cancel)
         }
         if dropCount != session.items.count {
-            dropKind = preferredKind(session)
+            droppingProjectItem = hasProjectItems(session)
+            dropKind = droppingProjectItem ? projectKind(session) : preferredKind(session)
             dropCount = session.items.count
         }
         let track = target.row.map { rows[$0] }
+        if droppingProjectItem {
+            guard let model, ProjectItemTransfer.ready(model), let kind = dropKind,
+                  ProjectItemTransfer.accepts(track, kind: kind) else {
+                dropGuide.removeFromSuperview()
+                return UIDropProposal(operation: .cancel)
+            }
+        }
         let automatic = track?.locked != false || track?.kind != dropKind
         if dropGuide.superview == nil { addSubview(dropGuide) }
         dropGuide.frame = bounds
@@ -1274,6 +1294,25 @@ extension TimelineSurface: UIDropInteractionDelegate {
         guard let model, let target = destination(session) else { return }
         // The user can scroll or reorder tracks while Photos loads the selection.
         let track = target.row.map { rows[$0].id }
+        if hasProjectItems(session) {
+            guard let kind = projectKind(session), let zoom, let provider = session.items.first?.itemProvider,
+                  ProjectItemTransfer.ready(model),
+                  ProjectItemTransfer.accepts(target.row.map({ rows[$0] }), kind: kind) else { return }
+            let type = ProjectItemTransfer.type(session: zoom.mediaSession, kind: kind)
+            let project = model.rootProject
+            let path = model.timelinePath
+            provider.loadDataRepresentation(forTypeIdentifier: type) { [weak self, weak model] data, _ in
+                Task { @MainActor in
+                    guard let self, let model, self.model === model, self.zoom === zoom, zoom.surface === self,
+                          self.window != nil, ProjectItemTransfer.ready(model), path == model.timelinePath,
+                          project == model.rootProject, let data,
+                          let item = UUID(uuidString: String(decoding: data, as: UTF8.self)) else { return }
+                    model.player.pause()
+                    model.placeItem(item, at: target.time, track: track)
+                }
+            }
+            return
+        }
         guard localPhotos(session) else {
             let providers = session.items.map(\.itemProvider)
             guard !providers.isEmpty else { return }
