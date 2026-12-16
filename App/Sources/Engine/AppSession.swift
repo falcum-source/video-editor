@@ -10,7 +10,10 @@ final class AppSession: ObservableObject {
     /// A final transfer receipt belongs to this window, even after the sheet closes.
     @MainActor private(set) lazy var nearby = NearbyTransfer()
     /// The open project; nil while the projects list shows.
-    @Published private(set) var current: EditorModel?
+    @Published private(set) var current: EditorModel? {
+        didSet { pendingOpen = nil }
+    }
+    private var pendingOpen: UUID?
     /// Projects whose file couldn't be read at launch, each with the newest saved version it can be brought back
     /// to (AppSession+Archive.swift: `recover`, `dismissRecovery`). Empty almost always.
     @Published var recoveries: [ProjectRecovery] = []
@@ -121,10 +124,33 @@ final class AppSession: ObservableObject {
     @MainActor
     @discardableResult
     func openProject(_ id: UUID) throws -> EditorModel {
+        try openProject(id, prepared: nil)
+    }
+
+    /// The library can stay interactive while saved speech is decoded. A
+    /// cancelled tap must not publish a model or run transcript recovery.
+    @MainActor
+    func openFromLibrary(_ id: UUID, stillCurrent: @MainActor () -> Bool) async throws {
+        try Task.checkCancellation()
+        guard current == nil, stillCurrent() else { return }
+        let token = UUID()
+        pendingOpen = token
+        defer { if pendingOpen == token { pendingOpen = nil } }
+        let folder = store.folder(id).appendingPathComponent("Transcripts", isDirectory: true)
+        let prepared = try await TranscriptStore.prepare(folder: folder)
+        try Task.checkCancellation()
+        guard stillCurrent(), pendingOpen == token, current == nil else { return }
+        // Read the project after the await. A relink or deletion in another
+        // scene must win, even if its transcript folder was already cached.
+        _ = try openProject(id, prepared: prepared)
+    }
+
+    @MainActor
+    private func openProject(_ id: UUID, prepared: TranscriptStore.Preparation?) throws -> EditorModel {
         if let current, current.project.id == id { return current }
         let project = try store.open(id)
         guard closeProject() else { throw SessionError.unsaved }
-        let model = try EditorModel(opening: project, store: store)
+        let model = try EditorModel(opening: project, store: store, preparedTranscripts: prepared)
         store.opened(model)
         current = model
         defaults.set(id.uuidString, forKey: AppSession.lastProjectKey)
@@ -145,6 +171,7 @@ final class AppSession: ObservableObject {
     @MainActor
     @discardableResult
     func closeProject() -> Bool {
+        pendingOpen = nil
         guard let model = current else { return true }
         guard model.readyToLeave, model.saveNow() else { return false }
         finish(model)
