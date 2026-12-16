@@ -401,6 +401,13 @@ pub fn wheels(c: [f32; 3], lift: [f32; 3], gamma: [f32; 3], gain: [f32; 3]) -> [
 pub struct SecondaryOps { s: Secondary, cos: f32, sin: f32 }
 
 impl SecondaryOps {
+    pub fn new(s: Secondary) -> SecondaryOps {
+        let turn = s.hue_shift.to_radians();
+        SecondaryOps { s, cos: turn.cos() as f32, sin: turn.sin() as f32 }
+    }
+
+    pub fn settings(&self) -> &Secondary { &self.s }
+
     #[inline]
     fn apply(&self, c: [f32; 3]) -> [f32; 3] { self.apply_with(c, self.mask(c)) }
 
@@ -452,7 +459,7 @@ pub struct GradeOps {
     look: Option<(Arc<CubeLut>, f32)>,
     curves: Option<CurveOps>,
     wheels: Option<([f32; 3], [f32; 3], [f32; 3])>,
-    secondary: Option<SecondaryOps>,
+    secondaries: Vec<SecondaryOps>,
 }
 
 impl GradeOps {
@@ -473,13 +480,10 @@ impl GradeOps {
             look,
             curves: (!g.curves.is_identity()).then(|| CurveOps::new(&g.curves)),
             wheels: (!g.wheels_neutral()).then(|| (w(&g.lift), w(&g.gamma), w(&g.gain))),
-            secondary: g.secondary.filter(|s| !s.is_identity()).map(|s| {
-                let turn = s.hue_shift.to_radians();
-                SecondaryOps { s, cos: turn.cos() as f32, sin: turn.sin() as f32 }
-            }),
+            secondaries: g.secondaries.iter().filter(|s| !s.is_identity()).map(|&s| SecondaryOps::new(s)).collect(),
         };
         let nothing = ops.tone.is_none() && ops.creative.is_none() && ops.color_match.is_none() && ops.look.is_none() && ops.curves.is_none() && ops.wheels.is_none()
-            && ops.secondary.is_none();
+            && ops.secondaries.is_empty();
         (!nothing).then_some(ops)
     }
 
@@ -503,11 +507,12 @@ impl GradeOps {
     #[inline]
     pub fn after_sharpen(&self, c: [f32; 3]) -> [f32; 3] {
         let mut c = self.curves_and_wheels(c);
-        if let Some(s) = &self.secondary { c = s.apply(c); }
+        for s in &self.secondaries { c = s.apply(c); }
         c
     }
 
-    pub fn secondary(&self) -> Option<&SecondaryOps> { self.secondary.as_ref() }
+    /// The secondaries that change something, in the order they are drawn.
+    pub fn secondaries(&self) -> &[SecondaryOps] { &self.secondaries }
 
     /// Curves and wheels (before the secondary).
     #[inline]
@@ -854,6 +859,35 @@ mod tests {
         for k in 0..3 { assert!((got[k] as f64 - want[k]).abs() < 1e-5); }
     }
 
+    /// Several secondaries are drawn in order, each keyed on the colour the ones before it gave, as the core's
+    /// `ColorGrade::apply_after_look`.
+    #[test]
+    fn secondaries_in_order_as_the_core_does_them() {
+        use editor_core::color as core;
+        let mut adj = core::ColorAdjustment::default();
+        adj.grade.secondaries = vec![
+            core::HslSecondary { hue: 20.0, hue_range: 40.0, hue_shift: 120.0, saturation: 1.3, ..Default::default() },
+            // Picks what the first one turned green.
+            core::HslSecondary { hue: 140.0, hue_range: 40.0, brightness: -0.2, contrast: 0.3, ..Default::default() },
+            core::HslSecondary::default(),
+            core::HslSecondary { hue: 200.0, hue_range: 60.0, invert: true, saturation: 0.4, temperature: 0.4, ..Default::default() },
+        ];
+        let read = ColorAdjustment::read(&serde_json::to_value(&adj).unwrap());
+        assert_eq!(read.grade.secondaries.len(), 4);
+        let ops = GradeOps::new(&read, Time::ZERO, &LutLibrary::new(None)).unwrap();
+        assert_eq!(ops.secondaries().len(), 3, "the one that changes nothing is left out");
+        let mut moved = 0;
+        for i in 0..400 {
+            let x = [(i % 7) as f64 / 6.0, (i % 11) as f64 / 10.0, (i % 13) as f64 / 12.0];
+            let want = adj.grade.apply_after_look(x);
+            let first_only = adj.grade.secondaries[0].apply(x);
+            if (0..3).any(|k| (want[k] - first_only[k]).abs() > 0.01) { moved += 1; }
+            let got = ops.after_sharpen(x.map(|v| v as f32));
+            for k in 0..3 { assert!((got[k] as f64 - want[k]).abs() < 1e-4, "{x:?}: {got:?} against {want:?}"); }
+        }
+        assert!(moved > 20, "the later secondaries changed little ({moved})");
+    }
+
     /// The hue and saturation curves and the secondary's new parts agree with the core's reference maths
     /// (`ColorCurves::apply`, `HslSecondary::apply`), which is checked against Swift's.
     #[test]
@@ -889,9 +923,7 @@ mod tests {
                 let mut adj = core::ColorAdjustment::default();
                 adj.grade.secondaries = vec![sec];
                 let read = ColorAdjustment::read(&serde_json::to_value(&adj).unwrap());
-                let s = read.grade.secondary.unwrap();
-                let turn = s.hue_shift.to_radians();
-                let ops = SecondaryOps { s, cos: turn.cos() as f32, sin: turn.sin() as f32 };
+                let ops = SecondaryOps::new(read.grade.secondaries[0]);
                 for i in 0..300 {
                     let x = [(i % 7) as f64 / 6.0, (i % 11) as f64 / 10.0, (i % 13) as f64 / 12.0];
                     let want = sec.apply(x);

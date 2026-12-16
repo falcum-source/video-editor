@@ -816,58 +816,65 @@ fn grade_curves_wheels(c0: vec3<f32>, flags: u32) -> vec3<f32> {
     return c;
 }
 
-// The secondary's key, 0…1 (`SecondaryOps::mask`).
-fn secondary_mask(c: vec3<f32>, flags: u32) -> f32 {
+// The secondaries' settings are in D from 32, 20 numbers each (`secondary_table` in layer.rs); 33 their number.
+fn sec(i: u32, k: u32) -> f32 { return D[pu(32u) + i * 20u + k]; }
+
+// Secondary i's key, 0…1 (`SecondaryOps::mask`).
+fn secondary_mask(c: vec3<f32>, i: u32) -> f32 {
     let hs = hue_sat_turns(c);
     let hue = hs.x * 60.0;
-    var d = abs(hue - pf(32u)) % 360.0;
+    var d = abs(hue - sec(i, 0u)) % 360.0;
     d = min(d, 360.0 - d);
-    let mh = 1.0 - ramp(d, pf(33u), pf(33u) + pf(34u));
-    let sl = pf(35u);
-    let shi = pf(36u);
-    let ss = pf(37u);
+    let mh = 1.0 - ramp(d, sec(i, 1u), sec(i, 1u) + sec(i, 2u));
+    let sl = sec(i, 3u);
+    let shi = sec(i, 4u);
+    let ss = sec(i, 5u);
     let ms = ramp(hs.y, sl - ss, sl) * (1.0 - ramp(hs.y, shi, shi + ss));
     let y = luma709(c);
-    let ll = pf(38u);
-    let lh = pf(39u);
-    let ls = pf(40u);
+    let ll = sec(i, 6u);
+    let lh = sec(i, 7u);
+    let ls = sec(i, 8u);
     let ml = ramp(y, ll - ls, ll) * (1.0 - ramp(y, lh, lh + ls));
     let m = mh * ms * ml;
-    if ((flags & 4096u) != 0u) { return 1.0 - m; }
+    if (sec(i, 16u) != 0.0) { return 1.0 - m; }
     return m;
 }
 
-// The secondary with its key given (`SecondaryOps::apply_with`): 19 the key's preview, 31 contrast, 45 temperature,
-// 46 tint, 41–44 the hue turn's cosine and sine, saturation and brightness.
-fn secondary_apply(c: vec3<f32>, flags: u32, m: f32) -> vec3<f32> {
-    if ((flags & 2048u) != 0u) {
-        switch (pu(19u)) {
+// Secondary i with its key given (`SecondaryOps::apply_with`).
+fn secondary_apply(c: vec3<f32>, i: u32, m: f32) -> vec3<f32> {
+    if (sec(i, 17u) != 0.0) {
+        switch (u32(sec(i, 18u))) {
             case 1u: { return c * m; }
             case 2u: { return vec3<f32>(m); }
             default: { let y = luma709(c); return vec3<f32>(y) + (c - vec3<f32>(y)) * m; }
         }
     }
-    let t = rotate_hue(c, pf(41u), pf(42u));
+    let t = rotate_hue(c, sec(i, 9u), sec(i, 10u));
     let y2 = luma709(t);
-    var changed = vec3<f32>(y2) + (t - vec3<f32>(y2)) * pf(43u) + pf(44u);
-    if (pf(31u) != 0.0) { changed = (changed - 0.5) * (1.0 + pf(31u)) + 0.5; }
-    let tp = pf(45u);
-    let tn = pf(46u);
+    var changed = vec3<f32>(y2) + (t - vec3<f32>(y2)) * sec(i, 11u) + sec(i, 12u);
+    let contrast = sec(i, 13u);
+    if (contrast != 0.0) { changed = (changed - 0.5) * (1.0 + contrast) + 0.5; }
+    let tp = sec(i, 14u);
+    let tn = sec(i, 15u);
     if (tp != 0.0 || tn != 0.0) { changed = changed + vec3<f32>(0.1 * tp + 0.05 * tn, -0.1 * tn, -0.1 * tp + 0.05 * tn); }
     return c + (changed - c) * m;
 }
 
-// The grade after sharpen: curves, wheels, secondary (on display values).
+// The grade after sharpen: curves, wheels, the secondaries in order, each keyed on the colour the ones before
+// it gave (on display values).
 fn grade_second(c0: vec3<f32>, flags: u32) -> vec3<f32> {
     var c = grade_curves_wheels(c0, flags);
-    if ((flags & 1024u) != 0u) { c = secondary_apply(c, flags, secondary_mask(c, flags)); }
+    if ((flags & 1024u) != 0u) {
+        for (var i = 0u; i < pu(33u); i++) { c = secondary_apply(c, i, secondary_mask(c, i)); }
+    }
     return c;
 }
 
 // The clip's colour (`render::adjust_keeping`). 18: the stage: 0 all of it; 1 up to the creative section, giving
 // premultiplied display values for sharpen (`grade_detail`); 2 the rest from those (A), the light above white
-// worked out again from the colour before (B). With the secondary's key blurred: 3 curves and wheels from A, 4 the
-// key of A (in every channel), 5 the secondary from A with the blurred key B, the light above white from C.
+// worked out again from the colour before (B). With a secondary's key blurred, the secondaries go one at a time:
+// 3 curves and wheels from A; 4 the key of secondary 34 from A (in every channel); 5 secondary 34 on A, keyed by
+// B's when 35 is 1, else by its own; 6 from A back to light, the light above white from B.
 @compute @workgroup_size(8, 8)
 fn colour(@builtin(global_invocation_id) id: vec3<u32>) {
     if (outside(id)) { return; }
@@ -877,7 +884,7 @@ fn colour(@builtin(global_invocation_id) id: vec3<u32>) {
     let stage = pu(18u);
     if (stage == 4u) {
         var m = 0.0;
-        if (a > 0.0) { m = secondary_mask(s.rgb / a, flags); }
+        if (a > 0.0) { m = secondary_mask(s.rgb / a, pu(34u)); }
         put(id, vec4<f32>(m));
         return;
     }
@@ -885,18 +892,16 @@ fn colour(@builtin(global_invocation_id) id: vec3<u32>) {
     let keep = (flags & 32768u) != 0u;
     if (stage == 3u) { put(id, vec4<f32>(grade_curves_wheels(s.rgb / a, flags) * a, a)); return; }
     if (stage == 5u) {
-        let k = clamp(textureLoad(B, vec2<i32>(id.xy), 0).r, 0.0, 1.0);
-        let c = secondary_apply(s.rgb / a, flags, k);
-        var above = vec3<f32>(0.0);
-        if (keep) {
-            let o = textureLoad(C, vec2<i32>(id.xy), 0);
-            above = max(colour_basic(o.rgb / o.a, flags) - vec3<f32>(1.0), vec3<f32>(0.0));
-        }
-        put(id, vec4<f32>((to_linear3(c) + above) * a, a));
+        let i = pu(34u);
+        let c = s.rgb / a;
+        var k = 0.0;
+        if (pu(35u) == 1u) { k = clamp(textureLoad(B, vec2<i32>(id.xy), 0).r, 0.0, 1.0); } else { k = secondary_mask(c, i); }
+        put(id, vec4<f32>(secondary_apply(c, i, k) * a, a));
         return;
     }
-    if (pu(18u) == 2u) {
-        let c = grade_second(s.rgb / a, flags);
+    if (stage == 2u || stage == 6u) {
+        var c = s.rgb / a;
+        if (stage == 2u) { c = grade_second(c, flags); }
         var above = vec3<f32>(0.0);
         if (keep) {
             let b = textureLoad(B, vec2<i32>(id.xy), 0);
@@ -911,7 +916,7 @@ fn colour(@builtin(global_invocation_id) id: vec3<u32>) {
         var above = vec3<f32>(0.0);
         if (keep) { above = max(c - vec3<f32>(1.0), vec3<f32>(0.0)); c = min(c, vec3<f32>(1.0)); }
         c = grade_first(to_display3(c), flags);
-        if (pu(18u) == 1u) { put(id, vec4<f32>(c * a, a)); return; }
+        if (stage == 1u) { put(id, vec4<f32>(c * a, a)); return; }
         c = to_linear3(grade_second(c, flags)) + above;
     }
     put(id, vec4<f32>(c * a, a));
