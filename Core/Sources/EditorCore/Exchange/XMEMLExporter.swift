@@ -60,7 +60,6 @@ enum XMEMLExporter {
         mutating func document() -> String {
             let root = XMLOut("xmeml", [("version", "4")])
             root.add(sequence(context.timeline(project.tracks), name: project.name, key: "main", markers: project.markers))
-            if project.masterVolume != 1 { context.warnings.note("The master volume isn't in the file", nil) }
             return root.document(doctype: "xmeml")
         }
 
@@ -294,7 +293,7 @@ enum XMEMLExporter {
                 if let id = sequenceIDs[key] {
                     node.add(XMLOut("sequence", [("id", id)]))
                 } else if let inner = context.sequenceTracks(of: clip) {
-                    node.add(sequence(context.timeline(inner), name: item.name, key: key, markers: []))
+                    node.add(sequence(context.timeline(inner, nested: true), name: item.name, key: key, markers: []))
                 }
             case .title:
                 if let title = clip.title { node.add(generator(title)) }

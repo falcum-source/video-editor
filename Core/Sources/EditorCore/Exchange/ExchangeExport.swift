@@ -100,7 +100,7 @@ public enum ExchangeExporter {
     /// Writes the project's main timeline (`rootProject`'s tracks; nested sequences go in as compound clips).
     public static func export(_ project: Project, format: ExchangeFormat,
                               options: ExchangeOptions = ExchangeOptions()) -> ExchangeExport {
-        var context = ExchangeContext(project: project, options: options)
+        var context = ExchangeContext(project: project, format: format, options: options)
         let text: String
         switch format {
         case .fcpxml: text = FCPXMLExporter.write(&context)
@@ -146,6 +146,7 @@ struct ExchangeWarnings {
 /// made ready to write (`timeline(_:)`).
 struct ExchangeContext {
     let project: Project
+    let format: ExchangeFormat
     let options: ExchangeOptions
     /// The exported file name for every media item with a file.
     let names: [UUID: String]
@@ -154,8 +155,9 @@ struct ExchangeContext {
     private var usedSet = Set<UUID>()
     var unlinked = 0
 
-    init(project: Project, options: ExchangeOptions) {
+    init(project: Project, format: ExchangeFormat, options: ExchangeOptions) {
         self.project = project
+        self.format = format
         self.options = options
         self.names = ExchangeFileNames.media(project.media, preferred: options.exportedNames)
     }
@@ -192,7 +194,7 @@ struct ExchangeContext {
     /// A timeline as the exporters write it: a video clip that plays its own sound gets that sound as a linked clip
     /// of its own on an extra audio track (every editor these files are for keeps picture and sound apart), and
     /// it is silenced.
-    func timeline(_ tracks: [Track]) -> [Track] {
+    mutating func timeline(_ tracks: [Track], nested: Bool = false) -> [Track] {
         var out = tracks
         var extra: [Int: Track] = [:]   // by video track index
         for t in out.indices where out[t].kind == .video {
@@ -221,7 +223,22 @@ struct ExchangeContext {
                 extra[t]?.clips.append(sound)
             }
         }
-        for t in extra.keys.sorted() { out.append(extra[t]!) }
+        var mixer = project
+        if nested {
+            // Inside a compound, solo applies to its siblings. The host
+            // already carries its own routing and the master fader.
+            mixer.tracks = tracks
+            mixer.mix = MixRouting()
+            mixer.masterVolume = 1
+        }
+        for t in tracks.indices where tracks[t].kind == .audio {
+            routeSound(&out[t], on: tracks[t], mixer: mixer)
+        }
+        for t in extra.keys.sorted() {
+            var sound = extra[t]!
+            routeSound(&sound, on: tracks[t], mixer: mixer)
+            out.append(sound)
+        }
         return out
     }
 

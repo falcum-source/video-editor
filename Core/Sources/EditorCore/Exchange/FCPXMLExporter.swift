@@ -85,7 +85,6 @@ enum FCPXMLExporter {
             let tracks = context.timeline(project.tracks)
             let markerEnd = project.markers.map { $0.time + rate.frame }.max() ?? .zero
             let (spine, length) = storyline(tracks, markers: project.markers, minimumEnd: markerEnd)
-            if project.masterVolume != 1 { context.warnings.note("The master volume isn't in the file", nil) }
 
             let root = XMLOut("fcpxml", [("version", "1.10")])
             let resources = root.element("resources")
@@ -199,7 +198,7 @@ enum FCPXMLExporter {
             if let id = sequenceIDs[key] { return id }
             let id = newID()
             sequenceIDs[key] = id
-            let (spine, length) = storyline(context.timeline(tracks), markers: [], minimumEnd: .zero)
+            let (spine, length) = storyline(context.timeline(tracks, nested: true), markers: [], minimumEnd: .zero)
             let m = XMLOut("media", [("id", id), ("name", name)])
             m.element("sequence", sequenceAttributes(length)).add(spine)
             // After the sequences it holds, so every resource is described before it is used.
@@ -502,6 +501,10 @@ enum FCPXMLExporter {
 
         mutating func volume(_ clip: Clip, fader: Double, _ el: XMLOut, localStart: Time, fadeIn: Bool, fadeOut: Bool) {
             let gain = clip.volume * fader
+            let ceiling = pow(10.0, 12.0 / 20.0)
+            if gain > ceiling || clip.keyframes.volume.contains(where: { $0.value * fader > ceiling }) {
+                context.warnings.note("FCPXML limits volume to +12 dB", context.label(clip))
+            }
             let animation = keyframes(clip.keyframes.volume, of: clip, localStart: localStart) { Self.decibels($0 * fader) }
             let fades = (fadeIn && clip.fadeIn > .zero) || (fadeOut && clip.fadeOut > .zero)
             guard gain != 1 || animation != nil || fades else { return }
