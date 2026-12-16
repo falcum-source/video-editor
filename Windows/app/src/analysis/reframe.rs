@@ -64,20 +64,70 @@ pub fn centre_of_interest(g: &Gray) -> PictureBox {
     PictureBox::new(mx / total - 0.5, my / total - 0.5, width, height)
 }
 
-/// Finds the centre of interest on the clip's first frame and follows it through the clip, in the background.
+/// Finds the centre of interest on the clip's first frame and follows it through the clip (on the work thread).
+pub fn follow_centre(media_path: &std::path::Path, clip: &Clip, cancel: &super::job::Cancel, report: &mut dyn FnMut(f64)) -> AnalysisResult<TrackedPath> {
+    let (start, range) = (clip.source_start, clip.source_range());
+    let mut source = frames::open_video(media_path, FrameRequest::analysis(READING_SIZE))?;
+    source.seek(start)?;
+    let first = source.next_frame()?.ok_or(AnalysisError::NoVideo)?;
+    let b = centre_of_interest(&Gray::from_rgba(first.width, first.height, &first.rgba));
+    let path = tracking::track(source.as_mut(), b, start, range, false, cancel, report)?;
+    if path.is_empty() { return Err(AnalysisError::Failed("Couldn't find anything to keep in frame.".into())); }
+    Ok(path)
+}
+
+/// The same in the background, for one clip.
 pub fn reframe_job(project: &Project, clip_id: Id, media_path: std::path::PathBuf) -> AnalysisResult<Job<TrackedPath>> {
     let clip = project.clip(clip_id).ok_or(AnalysisError::NoVideo)?.clone();
     if project.media_item(clip.media_id).is_none_or(|m| m.kind != MediaKind::Video) { return Err(AnalysisError::NoVideo); }
-    let (start, range) = (clip.source_start, clip.source_range());
-    Ok(Job::spawn("Auto reframe", move |cancel, report| {
-        let mut source = frames::open_video(&media_path, FrameRequest::analysis(READING_SIZE))?;
-        source.seek(start)?;
-        let first = source.next_frame()?.ok_or(AnalysisError::NoVideo)?;
-        let b = centre_of_interest(&Gray::from_rgba(first.width, first.height, &first.rgba));
-        let path = tracking::track(source.as_mut(), b, start, range, false, cancel, report)?;
-        if path.is_empty() { return Err(AnalysisError::Failed("Couldn't find anything to keep in frame.".into())); }
-        Ok(path)
-    }))
+    Ok(Job::spawn("Auto reframe", move |cancel, report| follow_centre(&media_path, &clip, cancel, report)))
+}
+
+/// The frame shapes "Auto reframe sequence" offers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Shape { Vertical, Square, Portrait }
+
+impl Shape {
+    pub const ALL: [Shape; 3] = [Shape::Vertical, Shape::Square, Shape::Portrait];
+    pub fn title(self) -> &'static str { match self { Shape::Vertical => "9:16 (TikTok, Reels, Shorts)", Shape::Square => "1:1 (square)", Shape::Portrait => "4:5 (Instagram portrait)" } }
+    pub fn short(self) -> &'static str { match self { Shape::Vertical => "9:16", Shape::Square => "1:1", Shape::Portrait => "4:5" } }
+    pub fn size(self) -> (i64, i64) { match self { Shape::Vertical => (1080, 1920), Shape::Square => (1080, 1080), Shape::Portrait => (1080, 1350) } }
+}
+
+/// Makes a copy of the project in `projects` with its frame set to `shape` and every picture clip reframed, in the
+/// background; gives the copy's folder. The copy is saved, ready to open. Clips whose media can't be read keep
+/// fitting the frame, and the number left out is in the second value.
+pub fn reframe_copy_job(source_folder: std::path::PathBuf, project: Project, shape: Shape) -> Job<(std::path::PathBuf, usize)> {
+    Job::spawn("Reframe sequence", move |cancel, report| {
+        let root = source_folder.parent().ok_or_else(|| AnalysisError::Failed("That project isn't in the projects folder.".into()))?.to_path_buf();
+        let name = format!("{} {}", project.name, shape.short());
+        // The project as it is on screen (unsaved changes too), copied with its media.
+        let store = crate::store::Store::at(root);
+        let folder = store.duplicate(&source_folder, &name).map_err(AnalysisError::Failed)?;
+        let fail = |e: String| AnalysisError::Failed(e);
+        let mut copy = project.clone();
+        copy.id = crate::store::open(&folder).map_err(fail)?.id;
+        copy.name = name;
+        copy.change_settings(Some(shape.size()), None).map_err(|e| AnalysisError::Failed(e.to_string()))?;
+        let clips: Vec<(Id, Id)> = copy.tracks.iter().filter(|t| t.kind == editor_core::TrackKind::Video)
+            .flat_map(|t| &t.clips).map(|c| (c.id, c.media_id)).collect();
+        let (mut skipped, total) = (0usize, clips.len().max(1));
+        for (n, (clip_id, media_id)) in clips.into_iter().enumerate() {
+            if cancel.is_cancelled() { let _ = std::fs::remove_dir_all(&folder); return Err(AnalysisError::Cancelled); }
+            let Some(item) = copy.media_item(media_id).filter(|m| m.kind == MediaKind::Video).cloned() else { continue };
+            let Some(clip) = copy.clip(clip_id).cloned() else { continue };
+            let path = crate::store::media_folder(&folder).join(&item.file_name);
+            let base = n as f64 / total as f64;
+            let mut inner = |v: f64| report(base + v / total as f64);
+            match follow_centre(&path, &clip, cancel, &mut inner) {
+                Ok(found) => { if apply(&mut copy, &found, clip_id).is_err() { skipped += 1; } }
+                Err(AnalysisError::Cancelled) => { let _ = std::fs::remove_dir_all(&folder); return Err(AnalysisError::Cancelled); }
+                Err(_) => skipped += 1,
+            }
+        }
+        crate::store::save(&folder, &copy).map_err(AnalysisError::Failed)?;
+        Ok((folder, skipped))
+    })
 }
 
 /// Where the clip's Position should be at each tracked time so the thing is in the middle of the frame, as

@@ -72,6 +72,15 @@ impl Tool {
     }
 }
 
+/// An edit picked in trim mode: one side of a clip, or the cut between two clips (both sides move together).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TrimEdit {
+    Start(Id),
+    End(Id),
+    /// The cut after this clip: a rolling edit.
+    Cut(Id),
+}
+
 /// What a press on the timeline started.
 #[derive(Clone, Debug)]
 enum Drag {
@@ -124,6 +133,10 @@ pub struct Timeline {
     readout: Option<String>,
     /// Where the dragged edge or cut was when the drag began.
     trim_base: Time,
+    /// Trim mode (T): a click on an edge picks the edit to nudge with the keys (see `trim_edit`).
+    pub trim_mode: bool,
+    /// The edit picked in trim mode.
+    pub trim_edit: Option<TrimEdit>,
     menu: Option<MenuFor>,
     marker_name: String,
     thumbs: thumbs::Thumbs,
@@ -161,7 +174,7 @@ pub struct Timeline {
 impl Default for Timeline {
     fn default() -> Self {
         Timeline {
-            view: View::default(), scroll_y: 0.0, drag: None, tool: Tool::Select, heights: HashMap::new(), snap_line: None, readout: None, trim_base: Time::ZERO,
+            view: View::default(), scroll_y: 0.0, drag: None, tool: Tool::Select, heights: HashMap::new(), snap_line: None, readout: None, trim_base: Time::ZERO, trim_mode: false, trim_edit: None,
             menu: None, marker_name: String::new(), thumbs: Default::default(), files: Default::default(),
             last_view: (0.0, 0.0, 0.0), last_playhead: Time::ZERO, fitted: false, fit_zoom: 60.0, markers: Default::default(), last_areas: None,
             last_rows: vec![], asks: vec![], targets: Default::default(), header_state: Default::default(), wants_controls: false, key_lines: false, cut_preview: vec![], key_property: ClipProperty::Opacity,
@@ -272,6 +285,22 @@ impl Timeline {
             let p = painter.with_clip_rect(areas.lanes);
             p.rect_filled(r, 0, theme::ACCENT.gamma_multiply(0.18));
             p.rect_stroke(r, 0, egui::Stroke::new(1.0_f32, theme::ACCENT), egui::StrokeKind::Inside);
+        }
+        if self.trim_mode {
+            // Trim mode: the picked edit is drawn as an amber bar on its edge, and a label says what the keys do.
+            let p = painter.with_clip_rect(areas.lanes);
+            if let Some((edit, edge)) = self.trim_edit.and_then(|e| trim_edge(editor.project(), e).map(|t| (e, t))) {
+                let id = match edit { TrimEdit::Start(id) | TrimEdit::End(id) | TrimEdit::Cut(id) => id };
+                if let Some(r) = self.clip_rect(editor.project(), &rows, areas, id) {
+                    let x = self.view.x(edge);
+                    p.rect_filled(Rect::from_min_max(egui::pos2(x - 1.5, r.min.y), egui::pos2(x + 1.5, r.max.y)), 0, theme::AMBER);
+                    if matches!(edit, TrimEdit::Cut(_)) {
+                        p.rect_stroke(Rect::from_center_size(egui::pos2(x, r.center().y), egui::vec2(10.0, r.height())), 2, egui::Stroke::new(1.0_f32, theme::AMBER), egui::StrokeKind::Inside);
+                    }
+                }
+            }
+            let note = if self.trim_edit.is_some() { "Trim mode: , and . move the edit a frame, Shift five (T leaves)" } else { "Trim mode: click an edge to pick it (Alt: just this clip's side); T leaves" };
+            painter.text(egui::pos2(areas.lanes.max.x - 10.0, areas.ruler.max.y + 12.0), egui::Align2::RIGHT_CENTER, note, egui::FontId::proportional(theme::SMALL_SIZE), theme::AMBER);
         }
         if let (Some(text), Some(pos)) = (&self.readout, ui.input(|i| i.pointer.latest_pos())) {
             // A dark pill by the pointer, the words in even-width digits.
@@ -386,6 +415,14 @@ impl Timeline {
                     }
                 }
                 Hit::Ruler { marker: None } => editor.seek(rate.snap(self.view.time(pos.x)).max(Time::ZERO)),
+                Hit::Clip { id, part } if self.trim_mode && part != geometry::Part::Body => {
+                    // An edge picked for the keys. Where another clip touches it, it is the cut between them (a roll)
+                    // unless Alt is held, which picks just this clip's side.
+                    let alt = ui.input(|i| i.modifiers.alt);
+                    multi_select::select_only(editor, id);
+                    self.trim_edit = Some(trim_edit_at(editor.project(), id, part, alt));
+                    if let Some(edge) = self.trim_edit.and_then(|e| trim_edge(editor.project(), e)) { editor.seek(edge); }
+                }
                 Hit::Clip { id, .. } if self.tool == Tool::Razor => {
                     let at = rate.snap(self.view.time(pos.x));
                     multi_select::select_only(editor, id);
@@ -1072,6 +1109,40 @@ mod tests {
     }
 
     #[test]
+    fn nudging_an_edit_moves_it_by_frames_and_a_cut_moves_both_sides() {
+        use editor_core::{MediaItem, MediaKind, PlaceMode};
+        let mut p = Project::new("t");
+        let item = MediaItem { id: Id::new(), name: "a".into(), kind: MediaKind::Video, file_name: "a.mp4".into(), duration: Time::seconds(30.0),
+            width: 1920, height: 1080, frame_rate: None, has_audio: false, extra: Default::default() };
+        p.media.push(item.clone());
+        let track = p.track_for(MediaKind::Video).unwrap();
+        let a = p.insert(item.id, track, Time::ZERO, PlaceMode::NearestFree, false).unwrap().id;
+        // Shorter than its media, so a rolling edit has material to reveal.
+        p.trim_group_end(a, Time::seconds(10.0)).unwrap();
+        let b = p.insert(item.id, track, p.clip(a).unwrap().end(), PlaceMode::NearestFree, false).unwrap().id;
+        let (a_end, b_end) = (p.clip(a).unwrap().end(), p.clip(b).unwrap().end());
+        let mut editor = Editor::new(std::path::PathBuf::from("no such folder"), p, crate::media::AudioPlayer::new(), std::sync::Arc::new(|| {}));
+        let frame = editor.project().settings.frame_rate.frame();
+        // The cut between them, picked from either side's edge, rolls.
+        assert_eq!(trim_edit_at(editor.project(), b, geometry::Part::Start, false), TrimEdit::Cut(a));
+        assert_eq!(trim_edit_at(editor.project(), a, geometry::Part::End, false), TrimEdit::Cut(a));
+        assert_eq!(trim_edit_at(editor.project(), b, geometry::Part::Start, true), TrimEdit::Start(b));
+        assert!(nudge_edit(&mut editor, TrimEdit::Cut(a), 5));
+        assert_eq!(editor.project().clip(a).unwrap().end(), a_end + Time(frame.0 * 5));
+        assert_eq!(editor.project().clip(b).unwrap().start, a_end + Time(frame.0 * 5));
+        assert_eq!(editor.project().clip(b).unwrap().end(), b_end, "the far end stays");
+        assert!(nudge_edit(&mut editor, TrimEdit::Cut(a), -1));
+        assert_eq!(editor.project().clip(a).unwrap().end(), a_end + Time(frame.0 * 4));
+        // One side of a clip moves alone, leaving a gap.
+        assert!(nudge_edit(&mut editor, TrimEdit::End(b), -2));
+        assert_eq!(editor.project().clip(b).unwrap().end(), b_end - Time(frame.0 * 2));
+        assert!(editor.project().problems().is_empty());
+        // Each nudge is its own undo step.
+        editor.undo();
+        assert_eq!(editor.project().clip(b).unwrap().end(), b_end);
+    }
+
+    #[test]
     fn every_tool_has_its_own_key() {
         let keys: Vec<String> = Tool::ALL.iter().map(|t| shortcuts::text(t.action())).collect();
         assert_eq!(keys, vec!["V", "C", "B", "N", "Y", "U"]);
@@ -1080,3 +1151,37 @@ mod tests {
 
 /// A timecode with its sign: "+00:00:00:05", "-00:00:01:00", or "00:00:00:00" when nothing moved.
 fn signed_timecode(rate: editor_core::FrameRate, delta: Time) -> String { readouts::signed(rate, delta) }
+
+/// The edit a click on a clip's edge picks in trim mode.
+fn trim_edit_at(p: &Project, id: Id, part: geometry::Part, alone: bool) -> TrimEdit {
+    let Some(clip) = p.clip(id) else { return TrimEdit::End(id) };
+    let track = p.locate(id).map(|(t, _)| &p.tracks[t]);
+    let touching = |at: Time, before: bool| track.and_then(|t| t.clips.iter().find(|c| if before { c.end() == at } else { c.start == at })).map(|c| c.id);
+    match part {
+        geometry::Part::Start => match (alone, touching(clip.start, true)) { (false, Some(left)) => TrimEdit::Cut(left), _ => TrimEdit::Start(id) },
+        _ => match (alone, touching(clip.end(), false)) { (false, Some(_)) => TrimEdit::Cut(id), _ => TrimEdit::End(id) },
+    }
+}
+
+/// Where an edit is on the timeline now (None when its clip has gone).
+pub fn trim_edge(p: &Project, edit: TrimEdit) -> Option<Time> {
+    match edit {
+        TrimEdit::Start(id) => p.clip(id).map(|c| c.start),
+        TrimEdit::End(id) | TrimEdit::Cut(id) => p.clip(id).map(|c| c.end()),
+    }
+}
+
+/// Moves an edit by `frames` (negative: earlier) as one undo step; the playhead goes to it. False when it can't
+/// move (the reason is shown).
+pub fn nudge_edit(editor: &mut Editor, edit: TrimEdit, frames: i64) -> bool {
+    let rate = editor.project().settings.frame_rate;
+    let Some(edge) = trim_edge(editor.project(), edit) else { return false };
+    let to = (edge + Time(rate.frame().0 * frames)).max(Time::ZERO);
+    let done = match edit {
+        TrimEdit::Start(id) => editor.edit("Nudge edit", |p| p.trim_group_start(id, to).map(|_| ())),
+        TrimEdit::End(id) => editor.edit("Nudge edit", |p| p.trim_group_end(id, to).map(|_| ())),
+        TrimEdit::Cut(left) => editor.edit("Nudge edit", |p| p.roll(left, to).map(|_| ())),
+    };
+    if done { if let Some(now) = trim_edge(editor.project(), edit) { editor.pause(); editor.seek(now); } }
+    done
+}
