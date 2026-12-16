@@ -103,6 +103,8 @@ public final class EditorSession {
         var preset: SpeedRampPreset?
         var reversed: Bool?
         var quality: SlowMotionQuality?
+        var dynamicRange: ProjectDynamicRange?
+        var toneMapping: HDRToneMapping?
         var duration: Time?
         /// For `slip` and `slide`: how far, in timeline time.
         var offset: Time?
@@ -474,6 +476,31 @@ public final class EditorSession {
         case "setReversed":
             let on = try need(r.reversed)
             try perform(on ? "Reverse" : "Play forwards") { _ = try $0.setReversed(try need(r.clipID), on) }
+        // HDR: the project's dynamic range, a clip's tone mapping, and what would be suggested and drawn.
+        case "setDynamicRange":
+            let range = try need(r.dynamicRange)
+            try perform(range.isHDR ? "Make project HDR" : "Make project SDR") { _ = $0.setDynamicRange(range) }
+        case "setToneMapping":
+            let id = try need(r.clipID)
+            try perform("Tone mapping") { try $0.setToneMapping(r.toneMapping, for: id) }
+        case "hdrState":
+            let suggested: Double
+            switch view.suggestedDynamicRange {
+            case nil: suggested = 0
+            case .sdr: suggested = 1
+            case .hlg: suggested = 2
+            case .pq: suggested = 3
+            }
+            let pipeline: Double
+            switch view.colorPipeline() {
+            case .sdr: pipeline = 0
+            case .sdrToneMapped: pipeline = 1
+            case .hdr(.hlg): pipeline = 2
+            case .hdr(.pq): pipeline = 3
+            case .hdr(.sdr): pipeline = 4
+            }
+            out.values = [suggested, pipeline, view.hasHDRClips ? 1 : 0]
+            changes = false
         case "setSlowMotionQuality":
             let quality = try need(r.quality)
             try perform("Slow motion") { try $0.setSlowMotionQuality(try need(r.clipID), quality) }

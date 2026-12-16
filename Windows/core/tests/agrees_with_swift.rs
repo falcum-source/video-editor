@@ -395,7 +395,8 @@ fn comparable(project: &Project) -> Value {
     v
 }
 
-fn media(rate: Option<(i64, i64)>, streams: bool) -> Value {
+/// `colors`: a.mp4's and b.mov's recorded colour (0: none saved, 1: SDR, 2: HLG, 3: PQ with Dolby Vision).
+fn media(rate: Option<(i64, i64)>, streams: bool, colors: (usize, usize)) -> Value {
     let s = Time::PER_SECOND;
     let fr = |r: Option<(i64, i64)>| r.map(|(n, d)| json!({"numerator": n, "denominator": d}));
     let mut list = json!([
@@ -408,6 +409,13 @@ fn media(rate: Option<(i64, i64)>, streams: bool) -> Value {
         {"id": Id::new(), "name": "d.png", "kind": "image", "fileName": "d.png", "duration": 0,
          "width": 800, "height": 600, "hasAudio": false},
     ]);
+    let color = |c: usize| match c {
+        1 => json!({"transfer": "sdr", "primaries": "rec709", "dolbyVision": false, "bitDepth": 8}),
+        2 => json!({"transfer": "hlg", "primaries": "rec2020", "dolbyVision": false, "bitDepth": 10}),
+        _ => json!({"transfer": "pq", "primaries": "rec2020", "dolbyVision": true, "bitDepth": 10}),
+    };
+    if colors.0 > 0 { list[0]["color"] = color(colors.0); }
+    if colors.1 > 0 { list[1]["color"] = color(colors.1); }
     if streams {
         // A game recording's three sound tracks, and a two-track sound file.
         let stream = |i: i64, name: &str, channels: i64| json!({"index": i, "trackID": i + 2, "channels": channels, "name": name,
@@ -787,6 +795,15 @@ fn random_request(rng: &mut Rng, dragging: bool) -> (Value, Vec<(&'static str, T
         99..=110 => random_graph_request(rng),
         // Remix: a plan of a few pieces of the clip's file (shares of its length, made into times on each side).
         123..=127 => random_caption_request(rng),
+        // HDR: the project's dynamic range, then what is suggested and drawn; a clip's tone mapping.
+        121 => {
+            if rng.chance(50) { return (json!({"op": "hdrState"}), vec![]); }
+            (json!({"op": "setDynamicRange", "dynamicRange": rng.pick(&["sdr", "hlg", "pq"])}), vec![])
+        }
+        122 => {
+            let method = if rng.chance(20) { Value::Null } else { json!(rng.pick(&["automatic", "natural", "highlights", "clip"])) };
+            (json!({"op": "setToneMapping", "toneMapping": method}), vec![("clipID", clip)])
+        }
         // Sync lock: on and off, so ripples meet sync-locked tracks.
         119 | 120 => (json!({"op": "setTrack", "syncLocked": rng.chance(70)}), vec![("trackID", Target::Track(rng.below(8)))]),
         111..=114 => {
@@ -1626,7 +1643,7 @@ fn random_edits_give_the_same_project_in_rust_and_swift() {
         let mut rng = Rng(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1);
         let mut rust = Session::default();
         let rate = [None, Some((25, 1)), Some((30000, 1001)), Some((60, 1))][rng.below(4)];
-        let start = [json!({"op": "new", "name": "Agree"}), json!({"op": "addMedia", "media": media(rate, rng.chance(50)), "time": rng.time(5)})];
+        let start = [json!({"op": "new", "name": "Agree"}), json!({"op": "addMedia", "media": media(rate, rng.chance(50), (rng.below(4), rng.below(4))), "time": rng.time(5)})];
         let mut swift_project = Project::new("x");
         for request in &start {
             rust.handle(&request.to_string());
@@ -1721,7 +1738,7 @@ fn a_project_file_reads_and_writes_back_the_same() {
     let Some(mut swift) = Swift::start() else { return };
     let mut rust = Session::default();
     swift.send(&json!({"op": "new", "name": "File"}));
-    swift.send(&json!({"op": "addMedia", "media": media(Some((24000, 1001)), true), "time": 0}));
+    swift.send(&json!({"op": "addMedia", "media": media(Some((24000, 1001)), true, (0, 0)), "time": 0}));
     swift.send(&json!({"op": "addMarker", "time": 3 * Time::PER_SECOND, "name": "Here", "color": "green"}));
     // The newer fields too: marks, a speed ramp with a custom curve, a reversed clip, a freeze frame.
     let s = Time::PER_SECOND;
