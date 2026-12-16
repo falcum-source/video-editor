@@ -68,6 +68,7 @@ pub fn run_checks(folder: &Path, report: &mut Report) {
     if made {
         report.group("playback: effects (1080p, three effects and a look)");
         report.step("play with effects", |r| effects_play_check(r, &media, &path));
+        report.step("program frame times", |r| { program_frame_times_check(r); Ok(()) });
         report.group("export speed (1080p, three effects and a look)");
         report.step("export speed", |r| export_speed_check(r, folder, &media, &path));
     }
@@ -350,6 +351,25 @@ fn video_memory_check(r: &mut Report, media_dir: &Path, path: &Path) -> Result<(
             format!("{seconds} s, 4K on four tracks: {detail}; the renderer's own pictures at most {:.0} MB; {late} of {frames} frames late; drawn on the {}",
                     mb(pool_peak), renderer.name));
     Ok(())
+}
+
+/// The Program monitor's frame times on this PC's card (as the preview's renderer: pictures shrunk before their
+/// effects, large blurs made small), drawing newly decoded pictures at 1080p and 4K with none, one and three
+/// effects, and three with a Lumetri grade: mean, 95th percentile, and frames over 1/30 s.
+fn program_frame_times_check(r: &mut Report) {
+    let mut card = crate::render::gpu::headless(false).ok();
+    if let Some(g) = card.as_mut() { g.shrink_before_effects = true; }
+    let on = if card.is_some() { "graphics card" } else { "processor (no graphics card here)" };
+    for size in [(1920u32, 1080u32), (3840, 2160)] {
+        for (effects, grade) in [(0, false), (1, false), (3, false), (3, true)] {
+            let (mean, p95, late) = {
+                let (m, p, l, _) = crate::ui::program::measure_frame_times(card.as_mut(), size, effects, grade, 30);
+                (m, p, l)
+            };
+            r.check(&format!("program frame time {}×{}, {effects} effects{}", size.0, size.1, if grade { " and a grade" } else { "" }), true,
+                    format!("mean {mean:.1} ms, 95th percentile {p95:.1} ms, {:.0}% of frames over 33 ms, on the {on}", late * 100.0));
+        }
+    }
 }
 
 /// A 1080p, 30 fps project of `path` (from its start) with three effects (blur, vignette, film grain) and a look

@@ -86,6 +86,15 @@ fn scale(@builtin(global_invocation_id) id: vec3<u32>) {
 
 // MARK: Blurs (render/blur.rs)
 
+// A smaller picture (A) stretched over this one, read between its pixels (the preview's large blurs).
+@compute @workgroup_size(8, 8)
+fn enlarge(@builtin(global_invocation_id) id: vec3<u32>) {
+    if (outside(id)) { return; }
+    let s = vec2<f32>(size_of(A));
+    let d = vec2<f32>(textureDimensions(dst));
+    put(id, sample_clamped(A, (f32(id.x) + 0.5) * s.x / d.x, (f32(id.y) + 0.5) * s.y / d.y));
+}
+
 fn axis(id: vec3<u32>, dir: u32, o: i32) -> vec4<f32> {
     if (dir == 0u) { return load_clamped(A, i32(id.x) + o, i32(id.y)); }
     return load_clamped(A, i32(id.x), i32(id.y) + o);

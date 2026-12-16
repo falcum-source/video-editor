@@ -674,4 +674,17 @@ fn the_preview_shrinks_before_effects_and_looks_the_same() {
     let mean = exact.iter().zip(&quick).map(|(a, b)| (*a as i32 - *b as i32).abs() as f64).sum::<f64>() / exact.len() as f64;
     assert!(mean < 2.0 && worst < 40, "worst {worst}, {share:.3} of pixels differ, mean {mean:.2}");
     assert_ne!(exact, quick, "the shortcut was taken");
+    // A large blur in the preview is made on a smaller picture: close to the exact one.
+    let big = ClipLook::read(&clip_with(vec![effect("gaussianBlur", json!({"radius": 30}))], json!({}), vec![], "normal"));
+    let img = picture(96, 64, 5);
+    let mut l = layer(&img, &big, &luts, SIZE);
+    l.pixel_scale = 1.0;
+    let exact = gpu_frame(r, std::slice::from_ref(&l), SIZE);
+    r.shrink_before_effects = true;
+    let quick = gpu_frame(r, std::slice::from_ref(&l), SIZE);
+    r.shrink_before_effects = false;
+    let mean = exact.iter().zip(&quick).map(|(a, b)| (*a as i32 - *b as i32).abs() as f64).sum::<f64>() / exact.len() as f64;
+    let worst = exact.iter().zip(&quick).map(|(a, b)| a.abs_diff(*b)).max().unwrap_or(0);
+    assert!(mean < 2.5 && worst < 12, "a large blur, made small: mean {mean:.2}, worst {worst}");
+    assert_ne!(exact, quick, "the large blur's shortcut was taken");
 }

@@ -34,9 +34,30 @@ fn area_params(p: Params, at: usize, area: (usize, usize, usize, usize)) -> Para
 // MARK: Blurs (render/blur.rs)
 
 /// `blur::gaussian`; the input is kept.
+/// In the preview, blurs wider than this (pixels) are made on a halved picture (`gaussian`).
+const FAST_SIGMA: f32 = 3.0;
+
 pub fn gaussian(e: &mut Engine, t: Tex, sigma: f32) -> Tex {
     let size = e.size(t);
     if sigma.is_nan() || sigma < 0.3 { return e.run("copy", Some(t), None, size, Params::new()); }
+    if e.fast && sigma > FAST_SIGMA && size.0 >= 32 && size.1 >= 32 {
+        // The preview: a large blur's cost grows with its reach, so it is done on a picture halved until the reach
+        // is small, then stretched back (close to the exact one; the export keeps that).
+        let (mut cur, mut s) = (t, sigma);
+        while s > FAST_SIGMA {
+            let (w, h) = e.size(cur);
+            if w < 16 || h < 16 { break; }
+            let half = e.run("halve", Some(cur), None, ((w / 2).max(1), (h / 2).max(1)), Params::new());
+            if cur != t { e.release(cur); }
+            s /= w as f32 / e.size(half).0 as f32;
+            cur = half;
+        }
+        let blurred = gaussian(e, cur, s);
+        if cur != t { e.release(cur); }
+        let out = e.run("enlarge", Some(blurred), None, size, Params::new());
+        e.release(blurred);
+        return out;
+    }
     if sigma <= 6.0 {
         let r = (sigma * 3.0).ceil() as i32;
         let weights: Vec<f32> = (-r..=r).map(|i| (-(i * i) as f32 / (2.0 * sigma * sigma)).exp()).collect();
