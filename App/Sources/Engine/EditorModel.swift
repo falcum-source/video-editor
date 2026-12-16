@@ -166,7 +166,7 @@ final class EditorModel: ObservableObject {
     private var lastLivePreview: TimeInterval = 0
     /// Media whose import finished during a drag: it goes on the timeline when the drag is over, where it was
     /// meant to go (nil: the playhead and the first free track).
-    private var waitingMedia: [(items: [MediaItem], time: Time?, track: UUID?)] = []
+    private var waitingMedia: [(items: [MediaItem], time: Time?, track: UUID?, path: [UUID])] = []
     /// The change being shown came from background work (file details read, a proxy or reversed copy ready, render
     /// cache files), not from the user: while playing, the player keeps its timeline (`rebuildWaits`).
     private var backgroundChange = false
@@ -461,8 +461,22 @@ final class EditorModel: ObservableObject {
     /// From the Files app: security-scoped access handled here.
     @MainActor
     func importFiles(_ urls: [URL]) async {
-        guard !urls.isEmpty else { return }
-        await Task { @MainActor in await self.runImport(files: urls) }.value
+        guard !urls.isEmpty, !isGone, !Task.isCancelled else { return }
+        let progress = galleryImport
+        guard !progress.isRunning else {
+            message = "Wait for the current import to finish or cancel it first."
+            return
+        }
+        let path = timelinePath, time = player.time
+        imports += 1
+        progress.begin(urls.count, files: true)
+        defer {
+            progress.end()
+            imports -= 1
+        }
+        let job = Task { @MainActor in await self.runImport(files: urls, at: time, path: path) }
+        progress.attach(job)
+        await withTaskCancellationHandler { await job.value } onCancel: { job.cancel() }
     }
 
     /// A media item of the project, onto the timeline at the playhead. A video's sound goes on an audio track as a
@@ -594,18 +608,22 @@ final class EditorModel: ObservableObject {
     }
 
     @MainActor
-    private func runImport(files urls: [URL]) async {
-        imports += 1
-        defer { imports -= 1 }
+    private func runImport(files urls: [URL], at time: Time, path: [UUID]) async {
+        let progress = galleryImport
+        let generation = progress.generation
         var staged: [MediaLibrary.Staged] = []
         var problem: String?
-        for url in urls {
-            if isGone { break }
+        for (index, url) in urls.enumerated() {
+            if isGone || Task.isCancelled { break }
+            progress.item(index)
             let scoped = url.startAccessingSecurityScopedResource()
             defer { if scoped { url.stopAccessingSecurityScopedResource() } }
             do {
-                staged.append(try await library.stageImport(at: url))
+                staged.append(try await library.stageImport(at: url) { part in
+                    Task { @MainActor in progress.within(index, part, generation: generation) }
+                })
             } catch {
+                if Task.isCancelled { break }
                 importLog.error("Files import failed: \(String(describing: error), privacy: .private)")
                 if EditorModel.isOutOfSpace(error) {
                     problem = "Storage is full. Free up space before importing more media."
@@ -614,18 +632,25 @@ final class EditorModel: ObservableObject {
                 if problem == nil { problem = "Couldn't open \(url.lastPathComponent): \(error.localizedDescription)" }
             }
         }
-        if let problem, !isGone {
+        progress.finishCopying()
+        if Task.isCancelled || isGone {
+            if !staged.isEmpty { discard(staged) }
+            return
+        }
+        if let problem {
             message = urls.count == 1 ? problem : "Added \(staged.count) of \(urls.count) items. " + problem
         }
-        await commitImports(staged)
+        await commitImports(staged, at: time, path: path)
     }
 
     /// An earlier item can disappear or be replaced while a later one is
     /// downloading. Check the batch before publishing any tracks or clip IDs.
     @MainActor
     @discardableResult
-    func commitImports(_ staged: [MediaLibrary.Staged], at time: Time? = nil, track: UUID? = nil) async -> [UUID] {
+    func commitImports(_ staged: [MediaLibrary.Staged], at time: Time? = nil, track: UUID? = nil,
+                       path: [UUID]? = nil) async -> [UUID] {
         guard !staged.isEmpty else { return [] }
+        let destination = path ?? timelinePath
         let expected = staged.map { (library.url($0.item), $0.revision) }
         let intact = await Task.detached(priority: .userInitiated) {
             expected.map { MediaFileIdentity.readOnWorker($0.0) == $0.1 }
@@ -648,10 +673,10 @@ final class EditorModel: ObservableObject {
         }
         guard !items.isEmpty else { return [] }
         if dragStart == nil {
-            addToTimeline(items, at: time, track: track)
+            addToTimeline(items, at: time, track: track, path: destination)
         } else {
             // A drag takes every change into its own undo step, and can still be cancelled: this waits for its end.
-            waitingMedia.append((items, time, track))
+            waitingMedia.append((items, time, track, destination))
         }
         await fillMediaDetails()
         return items.map(\.id)
@@ -661,6 +686,7 @@ final class EditorModel: ObservableObject {
     private func discard(_ staged: [MediaLibrary.Staged]) {
         let files = FileManager.default
         for media in staged { library.discard(media) }
+        guard isGone else { return }
         // Copying made the project's folders anew. They go only if nothing else is in them.
         let folder = store.folder(project.id), media = store.mediaFolder(project.id)
         if (try? files.contentsOfDirectory(atPath: folder.path)) == [media.lastPathComponent],
@@ -670,7 +696,15 @@ final class EditorModel: ObservableObject {
     }
 
     /// Puts media in the project and on the timeline, as one undo step.
-    private func addToTimeline(_ items: [MediaItem], at time: Time? = nil, track wanted: UUID? = nil) {
+    private func addToTimeline(_ items: [MediaItem], at time: Time?, track wanted: UUID?, path: [UUID]) {
+        // A long download can outlive the destination sequence. Preserve the
+        // imported files without inserting clips in a different timeline.
+        guard path == timelinePath, path.last.map({ rootProject.nestedSequence($0) != nil }) ?? true else {
+            editProject("Add media") { $0.media.append(contentsOf: items) }
+            message = "The sequence changed. Added \(items.count) to the Project bin only."
+            saveNow()
+            return
+        }
         let playhead = time.map { max(.zero, project.settings.frameRate.snap($0)) } ?? player.time
         var locked: MediaKind?
         edit("Add media") { project in
@@ -724,7 +758,7 @@ final class EditorModel: ObservableObject {
             // The drag these waited for is over. Each one placed comes back here, with nothing left waiting.
             let waiting = waitingMedia
             waitingMedia = []
-            for entry in waiting { addToTimeline(entry.items, at: entry.time, track: entry.track) }
+            for entry in waiting { addToTimeline(entry.items, at: entry.time, track: entry.track, path: entry.path) }
         }
         // An undo can take away a nested sequence that is open: back out to the timeline that still has it.
         var returnTime: Time?
@@ -912,6 +946,7 @@ final class EditorModel: ObservableObject {
     func retire() {
         guard !retired else { return }
         retired = true
+        galleryImport.cancel()
         for task in reverseProgress.jobs.values { task.cancel() }
         showScopes([])
         cancelSave()

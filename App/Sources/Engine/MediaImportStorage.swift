@@ -10,7 +10,8 @@ enum MediaImportStorage {
 
     /// Called synchronously inside temporary provider callbacks. The destination
     /// belongs to a private scratch directory that the caller cleans up on error.
-    static func copy(_ source: URL, to target: URL, clone: (URL, URL) -> Bool = VerifiedShare.clone) throws {
+    static func copy(_ source: URL, to target: URL, progress: (@Sendable (Double) -> Void)? = nil,
+                     clone: (URL, URL) -> Bool = VerifiedShare.clone) throws {
         try Task.checkCancellation()
         var file = source
         if (try? source.resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink) == true {
@@ -24,7 +25,7 @@ enum MediaImportStorage {
         do {
             // Prefer an APFS clone. Otherwise copy in cancellable 1 MiB chunks.
             _ = try VerifiedShare.copy(file, token: revision.renderToken, to: target,
-                                       limit: .max, copyOnWrite: clone)
+                                       limit: .max, progress: progress, copyOnWrite: clone)
         } catch is VerifiedShare.Failure {
             throw Changed()
         } catch let error as POSIXError where error.code == .ENOSPC {
@@ -32,18 +33,19 @@ enum MediaImportStorage {
         }
     }
 
-    static func coordinatedCopy(_ source: URL, to target: URL) async throws {
+    static func coordinatedCopy(_ source: URL, to target: URL, progress: (@Sendable (Double) -> Void)? = nil) async throws {
         try await ArchiveFileAccess.withFile(at: source, mode: .read) { readable in
             // An offline provider can expose the old bytes during a sync.
             guard try CloudArchives.state(of: readable, requireCloud: false) == .current else { throw Changed() }
-            try copy(readable, to: target)
+            try copy(readable, to: target, progress: progress)
             guard try CloudArchives.state(of: readable, requireCloud: false) == .current else { throw Changed() }
         }
     }
 
     /// Only app-owned temporary files can be moved. Publish by a single
     /// exclusive rename on the project volume, never by copying over a file.
-    static func install(_ source: URL, at target: URL, moving: Bool) async throws -> MediaFileIdentity {
+    static func install(_ source: URL, at target: URL, moving: Bool,
+                        progress: (@Sendable (Double) -> Void)? = nil) async throws -> MediaFileIdentity {
         try Task.checkCancellation()
         let manager = FileManager.default
         let folder = target.deletingLastPathComponent()
@@ -58,7 +60,7 @@ enum MediaImportStorage {
                                        appropriateFor: folder, create: true)
             scratch = work
             staged = work.appendingPathComponent(target.lastPathComponent, isDirectory: false)
-            try await coordinatedCopy(source, to: staged)
+            try await coordinatedCopy(source, to: staged, progress: progress)
         }
         try Task.checkCancellation()
         guard let before = MediaFileIdentity.readOnWorker(staged) else { throw Changed() }

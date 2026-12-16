@@ -134,7 +134,7 @@ final class VerifiedShare: Identifiable, Sendable {
     }
 
     static func copy(_ source: URL, token: String, to destination: URL, limit: Int64,
-                     copyOnWrite: (URL, URL) -> Bool) throws -> Int64 {
+                     progress: ((Double) -> Void)? = nil, copyOnWrite: (URL, URL) -> Bool) throws -> Int64 {
         guard let original = MediaFileIdentity.readOnWorker(source), original.renderToken == token else {
             throw Failure.changed
         }
@@ -148,6 +148,7 @@ final class VerifiedShare: Identifiable, Sendable {
             guard fd >= 0 else { throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno)) }
             let output = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
             var left = original.byteCount
+            var lastReport = 0.0
             while left > 0 {
                 try Task.checkCancellation()
                 guard let data = try input.read(upToCount: Int(min(left, 1 << 20))), !data.isEmpty else {
@@ -155,6 +156,15 @@ final class VerifiedShare: Identifiable, Sendable {
                 }
                 try output.write(contentsOf: data)
                 left -= Int64(data.count)
+                if let progress, left > 0 {
+                    // Limit callbacks to about 100 per file. The caller still
+                    // needs to close and verify the file before it's complete.
+                    let fraction = Double(original.byteCount - left) / Double(original.byteCount)
+                    if fraction >= lastReport + 0.01 {
+                        progress(fraction)
+                        lastReport = fraction
+                    }
+                }
             }
             try output.close()
         }
