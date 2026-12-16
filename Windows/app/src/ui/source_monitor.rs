@@ -419,7 +419,8 @@ impl SourceMonitor {
 
         // Picture.
         let bar_h = 18.0;
-        let transport_h = 38.0;
+        // As tall as the Program monitor's, so the two bars sit on one line side by side.
+        let transport_h = super::preview::TRANSPORT_HEIGHT;
         let screen = Rect::from_min_max(egui::pos2(rect.min.x, title.max.y), egui::pos2(rect.max.x, rect.max.y - transport_h - bar_h));
         let s = editor.project().settings;
         let (w, h) = if item.width > 0 && item.height > 0 { (item.width as f32, item.height as f32) } else { (s.width.max(1) as f32, s.height.max(1) as f32) };

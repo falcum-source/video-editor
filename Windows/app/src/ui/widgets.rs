@@ -55,11 +55,20 @@ pub fn tool_toggle(ui: &mut Ui, icon: &str, label: &str, on: bool) -> Response {
 
 /// A filled light-blue button with dark words: the one thing to do next (the default button of a dialog).
 pub fn accent_button(ui: &mut Ui, text: &str, label: &str, enabled: bool) -> Response {
-    let button = Button::new(RichText::new(text).font(theme::bold(theme::TEXT_SIZE)).color(if enabled { theme::BG } else { theme::TEXT_FAINT }))
-        .fill(if enabled { theme::PRIMARY } else { *theme::RAISED })
+    let button = Button::new(RichText::new(text).font(theme::bold(theme::TEXT_SIZE)).color(if enabled { Color32::WHITE } else { *theme::TEXT_FAINT }))
         .corner_radius(theme::RADIUS)
         .min_size(egui::vec2(84.0, theme::CONTROL + 4.0));
-    let r = ui.add_enabled(enabled, button);
+    // Solid blue, lighter under the pointer and darker held down (a fixed fill would show no change at all).
+    let r = ui.scope(|ui| {
+        let w = &mut ui.visuals_mut().widgets;
+        if enabled {
+            w.inactive.weak_bg_fill = theme::PRIMARY;
+            w.hovered.weak_bg_fill = theme::PRIMARY_HOVER;
+            w.active.weak_bg_fill = theme::PRIMARY_DOWN;
+            w.hovered.bg_stroke = egui::Stroke::NONE;
+        }
+        ui.add_enabled(enabled, button)
+    }).inner;
     // The default button of a dialog: when a dialog opens (nothing has the keyboard yet) it takes it, so Enter presses
     // it; Tab moves on to the others. Not in the panels, where a button must not take the keys.
     if enabled && ui.layer_id().order != egui::Order::Background && ui.memory(|m| m.focused().is_none()) { r.request_focus(); }
@@ -198,6 +207,27 @@ pub fn row_name(ui: &mut Ui, name: &str, width: f32) {
     job.wrap = egui::text::TextWrapping::truncate_at_width(width - 4.0);
     let g = ui.painter().layout_job(job);
     ui.painter().galley(egui::pos2(cell.min.x, cell.center().y - g.size().y / 2.0), g, *theme::TEXT);
+}
+
+/// A soft fade over the bottom of a scroll area while there is more below, so content running on past the panel's
+/// edge reads as "scroll for more" instead of something cut off.
+pub fn fade_bottom<R>(ui: &Ui, out: &egui::scroll_area::ScrollAreaOutput<R>) {
+    let view = out.inner_rect;
+    let more = out.content_size.y - out.state.offset.y - view.height();
+    if more <= 1.0 { return; }
+    let h = 18.0_f32.min(more + 6.0);
+    let band = egui::Rect::from_min_max(egui::pos2(view.left(), view.bottom() - h), view.max);
+    let bg = ui.visuals().panel_fill;
+    let mut mesh = egui::Mesh::default();
+    let clear = Color32::from_rgba_unmultiplied(bg.r(), bg.g(), bg.b(), 0);
+    let i = mesh.vertices.len() as u32;
+    mesh.colored_vertex(band.left_top(), clear);
+    mesh.colored_vertex(band.right_top(), clear);
+    mesh.colored_vertex(band.right_bottom(), bg);
+    mesh.colored_vertex(band.left_bottom(), bg);
+    mesh.add_triangle(i, i + 1, i + 2);
+    mesh.add_triangle(i, i + 2, i + 3);
+    ui.painter().add(egui::Shape::mesh(mesh));
 }
 
 /// Words with room between the letters, as in the panels' small headings and on title clips.

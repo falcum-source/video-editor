@@ -36,6 +36,7 @@ pub(crate) mod export_presets; mod project_settings; mod title_styles; mod graph
 #[cfg(test)]
 mod access_audit;
 mod menu;
+mod monitor_guides;
 mod monitor_view;
 mod audio_effects;
 mod preferences;

@@ -526,7 +526,7 @@ impl<'a> Drawer<'a> {
                 GpuPicture::Video(id) => match self.visuals.get(id) {
                     Some(Visual::Video(v)) => {
                         if let Some(c) = v.card() {
-                            LayerSource::Nv12Texture { texture: &c.texture, yuv: c.yuv }
+                            LayerSource::Nv12Texture { texture: c.ready(), yuv: c.yuv }
                         } else if let Some(f) = v.frame() {
                             match &f.deep {
                                 Some(deep) => LayerSource::Rgba16 { size: (f.width, f.height), pixels: deep },

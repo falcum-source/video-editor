@@ -585,7 +585,7 @@ fn render(scene: &Scene, luts: &Arc<LutLibrary>, titles: &mut Titles, gpu: &mut 
         collect_pictures_with(&scene.layers, &mut pictures, &mut |f| {
             let card = f.card.as_ref()?;
             let mut rgba = vec![];
-            g.nv12_to_rgba(&card.texture, &mut rgba);
+            g.nv12_to_rgba(card.ready(), &mut rgba);
             let (w, h) = (card.texture.width(), card.texture.height());
             (rgba.len() == w as usize * h as usize * 4).then(|| Arc::new(Frame { width: w, height: h, rgba, card: None, deep: None, time: f.time }))
         });
@@ -1226,7 +1226,7 @@ mod tests {
             format: if nv12 { wgpu::TextureFormat::NV12 } else { wgpu::TextureFormat::Rgba8Unorm },
             usage: wgpu::TextureUsages::TEXTURE_BINDING, view_formats: &[],
         });
-        let card = crate::media::CardFrame { texture, keep: Arc::new(()), yuv: Default::default() };
+        let card = crate::media::CardFrame { texture, keep: Arc::new(()), yuv: Default::default(), copying: None };
         let on_card = Arc::new(Frame { width: 16, height: 8, rgba: vec![], card: Some(card), deep: None, time: Time::ZERO });
         let p = project();
         let f = on_card.clone();
