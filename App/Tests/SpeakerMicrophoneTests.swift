@@ -52,7 +52,8 @@ final class SpeakerMicrophoneTests: XCTestCase {
         XCTAssertThrowsError(try resolve([]))
     }
 
-    func testManualReviewPersistsOnlyNewMicrophoneChoicesAndPreservesCorrections() throws {
+    @MainActor
+    func testManualReviewPersistsOnlyNewMicrophoneChoicesAndPreservesCorrections() async throws {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: folder) }
         let store = TranscriptStore(folder: folder)
@@ -62,7 +63,7 @@ final class SpeakerMicrophoneTests: XCTestCase {
         corrected.words[0].speakerCleared = true
         try store.save(corrected, streams: [2])
         let heard = Transcript(mediaID: fresh, locale: "en", words: [word])
-        let notice = try EditorModel.publishSpeakerDetection([fresh: heard], hasSpeaker: false,
+        let notice = try await EditorModel.publishSpeakerDetection([fresh: heard], hasSpeaker: false,
             timelineMedia: [old, fresh], inputs: [old, fresh], streams: [old: [1], fresh: [1, 2]], to: store)
         XCTAssertNotNil(notice)
         let restored = TranscriptStore(folder: folder)

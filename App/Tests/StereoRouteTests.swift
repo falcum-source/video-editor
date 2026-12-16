@@ -15,7 +15,8 @@ final class StereoRouteTests: XCTestCase {
         return item
     }
 
-    func testTwoSpeakerLabelsRetainOnePhysicalTrackForRecognitionAndCensoring() throws {
+    @MainActor
+    func testTwoSpeakerLabelsRetainOnePhysicalTrackForRecognitionAndCensoring() async throws {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: folder) }
         let item = recording
@@ -32,8 +33,9 @@ final class StereoRouteTests: XCTestCase {
                                                    hasTranscript: false, saved: nil)
         XCTAssertEqual(SplitStereo.stream(item, streams: Set(route), trackIDs: [11, 22, 33]), 2)
         let store = TranscriptStore(folder: folder, media: [item])
-        XCTAssertNil(try EditorModel.publishSpeakerDetection([id: heard], hasSpeaker: true,
-            timelineMedia: [id], inputs: [id], streams: [id: route], chosen: [id], to: store))
+        let notice = try await EditorModel.publishSpeakerDetection([id: heard], hasSpeaker: true,
+            timelineMedia: [id], inputs: [id], streams: [id: route], chosen: [id], to: store)
+        XCTAssertNil(notice)
         let reopened = TranscriptStore(folder: folder, media: [item])
         XCTAssertEqual(reopened.confirmedMicrophones, [id: [2]])
         let request = TranscriptRequest(source: id, locale: Locale(identifier: "en"), localOnly: false,
@@ -56,7 +58,8 @@ final class StereoRouteTests: XCTestCase {
         }
     }
 
-    func testAutomaticStereoRouteCanIdentifySpeakersWithoutGrantingCensorConsent() throws {
+    @MainActor
+    func testAutomaticStereoRouteCanIdentifySpeakersWithoutGrantingCensorConsent() async throws {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: folder) }
         var item = recording
@@ -69,14 +72,16 @@ final class StereoRouteTests: XCTestCase {
         let word = TranscriptWord(text: "Hello", start: .zero, duration: Time(seconds: 1), speaker: 0)
         let heard = Transcript(mediaID: id, locale: "en", words: [word], speakers: ["Speaker 1"])
         let store = TranscriptStore(folder: folder, media: [item])
-        XCTAssertNil(try EditorModel.publishSpeakerDetection([id: heard], hasSpeaker: true,
-            timelineMedia: [id], inputs: [id], streams: [id: route], to: store))
+        let notice = try await EditorModel.publishSpeakerDetection([id: heard], hasSpeaker: true,
+            timelineMedia: [id], inputs: [id], streams: [id: route], to: store)
+        XCTAssertNil(notice)
         let reopened = TranscriptStore(folder: folder, media: [item])
         XCTAssertEqual(reopened.sourceStreams(id), [2])
         XCTAssertNil(reopened.confirmedMicrophones[id])
     }
 
-    func testLabellingSavedStereoDoesNotGrantCensorConsentOrRebindLegacyWords() throws {
+    @MainActor
+    func testLabellingSavedStereoDoesNotGrantCensorConsentOrRebindLegacyWords() async throws {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: folder) }
         let item = recording
@@ -89,8 +94,9 @@ final class StereoRouteTests: XCTestCase {
             try store.save(saved, streams: route)
             saved.words[0].speaker = 0
             saved.speakers = ["Speaker 1"]
-            XCTAssertNil(try EditorModel.publishSpeakerDetection([id: saved], hasSpeaker: true,
-                timelineMedia: [id], inputs: [id], streams: [id: [2]], to: store))
+            let notice = try await EditorModel.publishSpeakerDetection([id: saved], hasSpeaker: true,
+                timelineMedia: [id], inputs: [id], streams: [id: [2]], to: store)
+            XCTAssertNil(notice)
             let reopened = TranscriptStore(folder: path, media: [item])
             XCTAssertEqual(reopened.transcript(id), saved)
             XCTAssertEqual(reopened.sourceStreams(id), route)

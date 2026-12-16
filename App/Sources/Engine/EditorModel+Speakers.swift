@@ -226,38 +226,44 @@ extension EditorModel {
                 try await grouping.value
             } onCancel: { grouping.cancel() }
             guard !progress.isCancelled, !Task.isCancelled, !isGone else { return false }
-            // Revalidate even silent tracks and unchanged anchors. Their labels
-            // and microphone assignments helped resolve the other recordings.
-            for source in sources.values {
+            let publish = Task { @MainActor [self] in
                 guard !progress.isCancelled, !Task.isCancelled, !isGone else { return false }
-                try await source.entry.requireCurrentSpeechSource()
+                let notice = try await Self.publishSpeakerDetection(
+                    result.changes, hasSpeaker: result.hasSpeaker, timelineMedia: Set(ids),
+                    inputs: Set(original.keys).union(missing), streams: sources.mapValues { $0.streams },
+                    chosen: Set(microphones.keys), to: transcripts
+                ) {
+                    // Check even silent tracks and unchanged anchors after the
+                    // last potentially slow JSON encode, before replacing files.
+                    for source in sources.values {
+                        guard !progress.isCancelled, !Task.isCancelled, !isGone else { throw CancellationError() }
+                        try await source.entry.requireCurrentSpeechSource()
+                    }
+                    guard !progress.isCancelled, !Task.isCancelled, !isGone else { throw CancellationError() }
+                    return CaptionInputs.match(project, snapshot) && transcripts.all == original
+                        && transcripts.inferredSpeakerWords == inferredSpeakerWords
+                        && recorded.allSatisfy { id in
+                            guard let entry = library.entry(id), let source = sources[id] else { return false }
+                            return transcripts.sourceStreams(id) == saved[id] && entry.asset === source.entry.asset
+                                && entry.streams.map(\.trackID) == source.entry.streams.map(\.trackID)
+                        }
+                }
+                if let notice {
+                    message = notice
+                    return false
+                }
+                transcripts.isolatedSpeakers = result.offers.filter { id, offers in
+                    !offers.isEmpty && transcripts.sourceStreams(id) == sources[id]?.streams
+                }
+                if let (id, time) = firstMiss, let item = snapshot.mediaItem(id) {
+                    message = "Check \(item.name) near \(snapshot.settings.frameRate.timecode(time)) for possible missed speech."
+                }
+                return true
             }
-            guard !progress.isCancelled, !Task.isCancelled, !isGone else { return false }
-            guard CaptionInputs.match(project, snapshot), transcripts.all == original,
-                  transcripts.inferredSpeakerWords == inferredSpeakerWords,
-                  recorded.allSatisfy({ id in
-                      guard let entry = library.entry(id), let source = sources[id] else { return false }
-                      return transcripts.sourceStreams(id) == saved[id] && entry.asset === source.entry.asset
-                          && entry.streams.map(\.trackID) == source.entry.streams.map(\.trackID)
-                  }) else {
-                message = "The timeline or transcript changed. Try detecting speakers again."
-                return false
-            }
-            if let notice = try Self.publishSpeakerDetection(result.changes, hasSpeaker: result.hasSpeaker,
-                                                             timelineMedia: Set(ids),
-                                                             inputs: Set(original.keys).union(missing),
-                                                             streams: sources.mapValues { $0.streams },
-                                                             chosen: Set(microphones.keys), to: transcripts) {
-                message = notice
-                return false
-            }
-            transcripts.isolatedSpeakers = result.offers.filter { id, offers in
-                !offers.isEmpty && transcripts.sourceStreams(id) == sources[id]?.streams
-            }
-            if let (id, time) = firstMiss, let item = snapshot.mediaItem(id) {
-                message = "Check \(item.name) near \(snapshot.settings.frameRate.timecode(time)) for possible missed speech."
-            }
-            return true
+            progress.attach(publish)
+            return try await withTaskCancellationHandler {
+                try await publish.value
+            } onCancel: { publish.cancel() }
         } catch {
             if !progress.isCancelled && !Task.isCancelled { message = error.localizedDescription }
             return false
@@ -297,25 +303,22 @@ extension EditorModel {
     /// A complete recognition pass can be useful even when no speaker was identifiable.
     /// Keep only newly heard timeline sources in that case. No labels means no automatic
     /// caption creation, so the editor can review the words and label them manually first.
+    @MainActor
     static func publishSpeakerDetection(_ changes: [UUID: Transcript], hasSpeaker: Bool,
                                         timelineMedia: Set<UUID>, inputs: Set<UUID>,
                                         streams: [UUID: [Int]] = [:], chosen: Set<UUID> = [],
-                                        to store: TranscriptStore) throws -> String? {
+                                        to store: TranscriptStore,
+                                        stillCurrent: @MainActor () async throws -> Bool = { true }) async throws -> String? {
         try Task.checkCancellation()
         guard !timelineMedia.isEmpty else { return "No speech was found in the current timeline edit." }
         let updates = hasSpeaker ? changes : changes.filter {
             timelineMedia.contains($0.key) && store.all[$0.key] == nil && !$0.value.words.isEmpty
         }
-        // Unchanged files may have anchored voices. Reject edits from another window
-        // before installing the batch. saveDetected checks the replacements themselves.
-        try store.checkCurrent(inputs.subtracting(updates.keys))
-        try Task.checkCancellation()
-        if !updates.isEmpty {
-            // Preserve existing provenance as well as manual corrections. A legacy transcript
-            // measured with Automatic does not become proof that those tracks were transcribed.
-            let fresh = streams.filter { updates[$0.key] != nil && store.all[$0.key] == nil }
-            try store.saveDetected(updates, streams: fresh, chosen: chosen, inferred: true)
-        }
+        // Only a new transcript can bind a new route. Existing routes,
+        // including legacy Automatic, survive measurement unchanged.
+        let fresh = streams.filter { updates[$0.key] != nil && store.all[$0.key] == nil }
+        try await store.saveSpeakers(updates, streams: fresh, chosen: chosen, inferred: true,
+                                     inputs: inputs, stillCurrent: stillCurrent)
         guard !hasSpeaker else { return nil }
         return "Couldn’t distinguish voices reliably. The words are saved. Assign speakers in Layout → Transcript → Speakers."
     }

@@ -537,21 +537,71 @@ final class TranscriptStore: ObservableObject {
         try install(plan, staged, at: folder, inferred: inferred, edited: editedSpeakers)
     }
 
+    /// Inputs that supplied an existing voice but are not being rewritten.
+    /// Decode any legacy files on the same worker as the outgoing changes.
+    private struct Anchor: Sendable {
+        let url: URL
+        let expected: Transcript?
+        let source: String?
+        let streams: [Int]?
+        let confirmed: Bool
+        let receipt: SpeakerReviewReceipt?
+        let owner: MediaFileIdentity?
+
+        var current: Bool {
+            if let receipt { return receipt.current }
+            return MediaFileIdentity.readOnWorker(url) == owner
+        }
+
+        func verify() throws {
+            try Task.checkCancellation()
+            guard current else { throw StaleTranscript() }
+            if receipt == nil {
+                _ = try TranscriptStore.checkedOriginal(at: url, expected: expected, source: source,
+                                                       streams: streams, confirmed: confirmed)
+            }
+        }
+    }
+
     @MainActor
     func saveReviewed(_ changes: [UUID: Transcript], edited: [UUID: Set<Int>],
                       stillCurrent: @MainActor () -> Bool) async throws {
+        try await saveSpeakers(changes, edited: edited, stillCurrent: { stillCurrent() })
+    }
+
+    @MainActor
+    func saveSpeakers(_ changes: [UUID: Transcript], edited: [UUID: Set<Int>] = [:],
+                      streams: [UUID: [Int]] = [:], chosen: Set<UUID> = [], inferred: Bool = false,
+                      inputs: Set<UUID> = [], stillCurrent: @MainActor () async throws -> Bool) async throws {
         try Task.checkCancellation()
-        let version = reviewRevision, plan = try replacements(changes), folder = try makeStagingFolder()
-        let worker = Task.detached(priority: .userInitiated) { try Self.stage(plan, at: folder) }
+        let version = reviewRevision
+        let plan = try replacements(changes, streams: streams, chosen: chosen)
+        let anchors = inputs.subtracting(plan.keys).map { id in
+            let url = file(id)
+            return Anchor(url: url, expected: all[id], source: sources[id], streams: routes[id],
+                          confirmed: confirmed.contains(id), receipt: reviews[id],
+                          owner: MediaFileIdentity.readOnWorker(url))
+        }
+        let folder = plan.isEmpty ? nil : try makeStagingFolder()
+        let worker = Task.detached(priority: .userInitiated) { () throws -> [UUID: Staged] in
+            for anchor in anchors { try anchor.verify() }
+            guard let folder else { return [:] }
+            return try Self.stage(plan, at: folder)
+        }
         let staged: [UUID: Staged]
         do {
             staged = try await withTaskCancellationHandler {
                 try await worker.value
             } onCancel: { worker.cancel() }
             try Task.checkCancellation()
-            guard stillCurrent(), version == reviewRevision else { throw StaleTranscript() }
-        } catch { try? FileManager.default.removeItem(at: folder); throw error }
-        try install(plan, staged, at: folder, inferred: false, edited: edited)
+            guard try await stillCurrent(), version == reviewRevision, anchors.allSatisfy(\.current)
+            else { throw StaleTranscript() }
+            try Task.checkCancellation()
+        } catch {
+            if let folder { try? FileManager.default.removeItem(at: folder) }
+            throw error
+        }
+        if let folder { try install(plan, staged, at: folder, inferred: inferred, edited: edited) }
     }
 
     /// Publish the entire set only after every write and freshness check succeeds.
