@@ -35,7 +35,8 @@ extension EditorModel {
         } else if filler?.video == nil { return nil }
         return ComparisonRequest(source: source, projectID: rootProject.id, path: timelinePath,
                                  settings: timeline.settings, clip: clip, item: item, time: frame, url: url,
-                                 revision: revision, load: video?.loadID, reverseLoad: reverse?.loadID)
+                                 revision: revision, load: video?.loadID, reverseLoad: reverse?.loadID,
+                                 programToneMapsHDR: source == .withoutColour && player.usesManualToneMapping)
     }
 
     /// Use this from a cancellable task keyed by the complete request. Never
@@ -93,7 +94,7 @@ struct ComparisonInputs: @unchecked Sendable {
         // Output is a display still. Use the compositor's SDR output policy
         // (Rec.709, with the clip's chosen HDR roll-off when applicable).
         guard let built = CompositionBuilder.build(project, library: library, filler: nil,
-                                                    color: project.colorPipeline(output: .sdr)),
+                                                    color: request.displayPipeline(for: project)),
               let instruction = built.videoComposition.instructions.first as? FrameInstruction,
               var layer = instruction.layers.first, layer.clip.id == request.clip.id else {
             throw ComparisonError.unavailable

@@ -78,7 +78,20 @@ final class ComparisonStillTests: XCTestCase {
         }
         model.selection = project.tracks[0].clips[0].id
         model.player.seek(to: .zero)
+        // Rebuild just the drawing with the other clip on a manual HDR
+        // curve. Even this SDR photo now composites in linear BT.2020.
+        let automatic = try XCTUnwrap(model.comparisonRequest(source: .withoutColour))
         let stale = try XCTUnwrap(model.comparisonRequest(source: .original))
+        project.media[1].color = MediaColorInfo(transfer: .pq, primaries: .rec2020, bitDepth: 10)
+        project.tracks[0].clips[1].toneMapping = .highlights
+        let mapped = try XCTUnwrap(CompositionBuilder.build(project, library: model.library, filler: model.filler))
+        model.player.load(mapped)
+        let before = try XCTUnwrap(model.comparisonRequest(source: .withoutColour))
+        XCTAssertNotEqual(automatic, before)
+        XCTAssertEqual(before.displayPipeline(for: before.isolated()), .sdrToneMapped)
+        XCTAssertEqual(model.comparisonRequest(source: .original), stale)
+        do { _ = try await model.comparisonStill(automatic); XCTFail("Accepted an old tone mapping policy") }
+        catch is CancellationError {}
         try SampleMedia.makeImage(at: model.library.url(image), width: 320, height: 180, color: SampleMedia.demoBlue)
         do { _ = try await model.comparisonStill(stale); XCTFail("Accepted a replaced file") }
         catch ComparisonError.sourceChanged {}
