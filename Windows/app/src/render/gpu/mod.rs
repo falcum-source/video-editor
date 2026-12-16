@@ -450,8 +450,10 @@ impl GpuRenderer {
                                look.subject.as_ref().map(|s| &*s.0));
         // An HDR clip drawn for HDR keeps its light above white through the grade, as on the processor.
         let keep = look.hdr.as_ref().is_some_and(|h| h.mapping.is_none());
-        let t = layer::colour(e, t, &look.color, l.source_time, l.luts, keep);
-        let t = layer::grade_on_picture(e, t, &look.color.grade, keep);
+        // Animated colour numbers are taken at this frame (color_keyframes.rs).
+        let color = look.color.at(l.source_time);
+        let t = layer::colour(e, t, &color, l.source_time, l.luts, keep);
+        let t = layer::grade_on_picture(e, t, &color.grade, keep);
         layer::masks(e, t, &look.masks, l.pixel_scale, l.source_time)
     }
 

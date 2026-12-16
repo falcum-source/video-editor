@@ -252,6 +252,9 @@ impl Project {
             if let Some(keys) = source.color.get("lut").and_then(|l| l.get("intensityKeyframes")) {
                 clip.color["lut"]["intensityKeyframes"] = moved(keys, source);
             }
+            if let Some(all) = source.color.get("keyframes").and_then(|k| k.as_object()) {
+                for (name, keys) in all { clip.color["keyframes"][name] = moved(keys, source); }
+            }
         }
         if wanted.contains(ClipAttributes::MASKS) {
             clip.masks = source.masks.iter().map(|m| {

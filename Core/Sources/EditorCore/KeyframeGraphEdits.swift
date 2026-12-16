@@ -14,6 +14,8 @@ public enum KeyframedProperty: Hashable, Sendable {
     case shape(UUID, GraphicParameter)
     /// The creative look's intensity.
     case lutIntensity
+    /// A number of the colour correction (ColorKeyframes.swift).
+    case color(ColorParameter)
 }
 
 /// One point of the graph.
@@ -153,6 +155,8 @@ extension Project {
         case .lutIntensity:
             guard let lut = clip.color.lut else { throw EditError.outOfRange }
             return (lut.intensityKeyframes, 0...1, lut.intensity)
+        case let .color(p):
+            return (clip.color.keyframes[p] ?? [], p.range, p.value(in: clip.color))
         }
     }
 
@@ -222,6 +226,8 @@ extension Project {
         case .lutIntensity:
             guard clip.color.lut != nil else { throw EditError.outOfRange }
             clip.color.lut!.intensityKeyframes = keys
+        case let .color(p):
+            clip.color.keyframes[p] = keys.isEmpty ? nil : keys
         }
     }
 

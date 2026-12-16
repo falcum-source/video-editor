@@ -228,3 +228,44 @@ fn grade_sections_switch_off_without_losing_their_settings() {
     assert_eq!(decoded.off, vec![GradeSection::Tone, GradeSection::Vignette]);
     assert!(!decoded.is_identity());
 }
+
+#[test]
+fn colour_numbers_animate_and_are_read_at_a_frame() {
+    use editor_core::color_keyframes::ColorParameter as P;
+    use editor_core::keyframe_graph_edits::KeyframedProperty;
+    let (mut p, clip) = one_clip(FrameRate::NTSC30);
+    assert!(p.clip(clip).unwrap().color.get("keyframes").is_none());
+    p.set_color_value(P::Exposure, 1.0, clip, None).unwrap();
+    p.set_color_keyframing(P::Exposure, true, clip, secs(1.0)).unwrap();
+    p.set_color_value(P::Exposure, 9.0, clip, Some(secs(3.0))).unwrap();
+    p.set_color_keyframing(P::VignetteAmount, true, clip, secs(0.0)).unwrap();
+    p.set_color_value(P::VignetteAmount, -1.0, clip, Some(secs(2.0))).unwrap();
+    let color = p.clip(clip).unwrap().color_adjustment();
+    assert_eq!(color.keyframes[&P::Exposure].iter().map(|k| k.value).collect::<Vec<_>>(), [1.0, 3.0]);
+    let frame = color.at(p.clip(clip).unwrap().source_time(secs(1.0)));
+    assert!(frame.keyframes.is_empty());
+    assert!((frame.grade.vignette.amount + 0.5).abs() < 1e-3);
+    assert_eq!(p.set_color_value(P::Exposure, 1.0, clip, None), Err(EditError::OutOfRange));
+    // Written by name.
+    assert_eq!(p.clip(clip).unwrap().color["keyframes"].as_object().unwrap().keys().collect::<Vec<_>>(), ["exposure", "vignetteAmount"]);
+    // Through the keyframe graph like any other number.
+    let k = KeyframedProperty::Color { parameter: P::Exposure };
+    assert_eq!(p.keyframe_times_of(&k, clip).unwrap().len(), 2);
+    p.set_color_keyframing(P::Exposure, false, clip, secs(3.0)).unwrap();
+    let color = p.clip(clip).unwrap().color_adjustment();
+    assert!(!color.keyframes.contains_key(&P::Exposure));
+    assert!((color.exposure - 3.0).abs() < 1e-9);
+    p.remove_color_keyframe(P::VignetteAmount, clip, secs(0.0)).unwrap();
+    p.remove_color_keyframe(P::VignetteAmount, clip, secs(2.0)).unwrap();
+    let color = p.clip(clip).unwrap().color_adjustment();
+    assert!(color.keyframes.is_empty() && color.grade.vignette.amount == -1.0);
+    assert!(p.problems().is_empty());
+    // Tidied as Swift does; a number from a newer version is dropped.
+    let read = editor_core::color::ColorAdjustment::read(&json!({"keyframes": {
+        "contrast": [{"time": Time::PER_SECOND, "value": 5, "easing": "linear"}, {"time": 0, "value": -1, "easing": "linear"},
+                     {"time": Time::PER_SECOND, "value": 1.5, "easing": "hold"}], "future": [], "tint": []}}));
+    assert_eq!(read.keyframes.len(), 2);
+    let tidy = read.clamped();
+    assert_eq!(tidy.keyframes[&P::Contrast].iter().map(|k| k.value).collect::<Vec<_>>(), [0.0, 1.5]);
+    assert!(!tidy.keyframes.contains_key(&P::Tint));
+}

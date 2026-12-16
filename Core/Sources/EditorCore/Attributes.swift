@@ -205,6 +205,7 @@ extension Project {
         if wanted.contains(.color) {
             clip.color = source.color
             if let keys = source.color.lut?.intensityKeyframes { clip.color.lut?.intensityKeyframes = moved(keys, from: source) }
+            clip.color.keyframes = source.color.keyframes.mapValues { moved($0, from: source) }
         }
         if wanted.contains(.masks) {
             clip.masks = source.masks.map { mask in
