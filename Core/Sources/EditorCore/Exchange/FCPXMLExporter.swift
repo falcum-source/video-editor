@@ -223,7 +223,7 @@ enum FCPXMLExporter {
                     // when the other microphones have their own connected lanes.
                     guard clip.isEnabled, !tracks[v].hidden, let link = clip.linkID,
                           (project.mediaItem(clip.mediaID)?.audioStreamCount ?? 0) <= 1 else { continue }
-                    for a in audios where !tracks[a].muted {
+                    for a in audios where !tracks[a].muted && tracks[a].volume > 0 {
                         if let sound = tracks[a].clips.first(where: {
                             $0.isEnabled && $0.audioStreamIndex == 0 && $0.linkID == link && $0.mediaID == clip.mediaID
                                 && !$0.muted && !taken.contains($0.id)
@@ -392,7 +392,9 @@ enum FCPXMLExporter {
             let hidden = kind == .video && track.hidden
             let unavailable = kind == .audio && clip.audioStreamIndex > 0 && clip.audioStreamIndex >= item.audioStreamCount
             if unavailable { context.warnings.note("Unavailable microphone silenced", name) }
-            let silent = kind == .audio && (track.muted || clip.muted || unavailable)
+            // The decibel floor is still audible at high gain. Keep a track
+            // with its fader at zero silent independently of clip automation.
+            let silent = kind == .audio && (track.muted || track.volume == 0 || clip.muted || unavailable)
             if hidden || silent || !clip.isEnabled {
                 el.set("enabled", "0")
                 context.warnings.note("Clips on hidden or muted tracks, and muted clips, are written as disabled clips", name)
@@ -405,7 +407,7 @@ enum FCPXMLExporter {
             if kind == .audio || partner != nil {
                 let sound = partner?.clip ?? clip
                 let soundTrack = partner?.track ?? track
-                volume(sound, gain: sound.volume * soundTrack.volume, el, localStart: localStart,
+                volume(sound, fader: soundTrack.volume, el, localStart: localStart,
                        fadeIn: !fadeInByTransition, fadeOut: !fadeOutByTransition)
                 if soundTrack.pan != 0 { context.warnings.note("Track pan isn't in the file", soundTrack.name) }
                 context.noteUnsupported(sound, kind: .audio, rampsWritten: true, keyframesWritten: [.volume], easedKeyframesWritten: false)
@@ -498,8 +500,9 @@ enum FCPXMLExporter {
             }
         }
 
-        mutating func volume(_ clip: Clip, gain: Double, _ el: XMLOut, localStart: Time, fadeIn: Bool, fadeOut: Bool) {
-            let animation = keyframes(clip.keyframes.volume, of: clip, localStart: localStart) { Self.decibels($0) }
+        mutating func volume(_ clip: Clip, fader: Double, _ el: XMLOut, localStart: Time, fadeIn: Bool, fadeOut: Bool) {
+            let gain = clip.volume * fader
+            let animation = keyframes(clip.keyframes.volume, of: clip, localStart: localStart) { Self.decibels($0 * fader) }
             let fades = (fadeIn && clip.fadeIn > .zero) || (fadeOut && clip.fadeOut > .zero)
             guard gain != 1 || animation != nil || fades else { return }
             let adjust = el.element("adjust-volume", [("amount", Self.decibels(gain))])

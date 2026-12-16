@@ -165,6 +165,54 @@ final class ExchangeAudioTests: XCTestCase {
         }
     }
 
+    func testEmbeddedCameraAudioKeepsTheTrackMixEvenInsideASequence() throws {
+        for nested in [false, true] {
+            for (mute, gain) in [(true, 1.0), (false, 0), (false, 0.5)] {
+                var p = try sample([1, 1])
+                p.tracks.removeAll { $0.kind == .audio }
+                let i = try XCTUnwrap(p.tracks.firstIndex { $0.kind == .video })
+                p.tracks[i].clips[0].muted = false
+                p.tracks[i].clips[0].linkID = nil
+                p.tracks[i].clips[0].audioStream = 1
+                p.tracks[i].clips[0].keyframes.volume = [
+                    Keyframe(time: .zero, value: 0.4), Keyframe(time: rate.time(ofFrame: 60), value: 0.8)
+                ]
+                if nested { try p.nest(clipIDs: [p.tracks[i].clips[0].id], name: "Interview") }
+                if nested {
+                    let inside = try XCTUnwrap(p.nested[0].tracks.firstIndex { $0.kind == .video })
+                    p.nested[0].tracks[inside].muted = mute
+                    p.nested[0].tracks[inside].volume = gain
+                    p.nested[0].tracks[inside].pan = -0.5
+                } else {
+                    try p.setTrackMuted(p.tracks[i].id, mute)
+                    try p.setTrackVolume(p.tracks[i].id, to: gain)
+                    try p.setTrackPan(p.tracks[i].id, to: -0.5)
+                }
+                XCTAssertEqual(p.problems(), [])
+                for format in formats {
+                    let output = ExchangeExporter.export(p, format: format)
+                    let back = try read(output).project
+                    let tracks = nested ? try XCTUnwrap(back.nested.first).tracks : back.tracks
+                    let audible = tracks.filter { !$0.muted }.flatMap(\.clips).filter { $0.isEnabled && !$0.muted }
+                    let label = "\(format) nested \(nested) mute \(mute) level \(gain)"
+                    XCTAssertEqual(back.problems(), [], label)
+                    if mute || (gain == 0 && format == .fcpxml) {
+                        XCTAssertTrue(audible.isEmpty, label)
+                    } else {
+                        XCTAssertTrue(output.warnings.contains { $0.contains("Track pan") }, label)
+                        XCTAssertEqual(audible.map(\.audioStreamIndex), [1], label)
+                        let audio = try XCTUnwrap(audible.first)
+                        XCTAssertEqual(audio.volume, gain, accuracy: 0.0001, label)
+                        let keys = audio.keyframes.volume
+                        XCTAssertEqual(keys.count, 2, label)
+                        XCTAssertEqual(try XCTUnwrap(keys.first).value, 0.4 * gain, accuracy: 0.0001, label)
+                        XCTAssertEqual(try XCTUnwrap(keys.last).value, 0.8 * gain, accuracy: 0.0001, label)
+                    }
+                }
+            }
+        }
+    }
+
     func testSparseFinalCutChannelIsSafeOnlyWithOneChannelPerSource() throws {
         var p = try sample([1, 1])
         let first = try XCTUnwrap(p.tracks.firstIndex { $0.kind == .audio })

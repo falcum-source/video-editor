@@ -232,7 +232,16 @@ struct ExchangeContext {
                 out[t].clips[c].linkID = link
                 out[t].clips[c].muted = true
                 out[t].clips[c].audioEffects = []
-                extra[t, default: Track(kind: .audio, name: out[t].name + " sound")].clips.append(sound)
+                // Audio detached for interchange still runs through the
+                // original channel fader, even inside a nested sequence.
+                if extra[t] == nil {
+                    var channel = Track(kind: .audio, name: out[t].name + " sound", muted: out[t].muted)
+                    channel.volume = out[t].volume
+                    channel.pan = out[t].pan
+                    channel.solo = out[t].solo
+                    extra[t] = channel
+                }
+                extra[t]?.clips.append(sound)
             }
         }
         for t in extra.keys.sorted() { out.append(extra[t]!) }
