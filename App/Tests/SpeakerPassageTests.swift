@@ -39,6 +39,39 @@ final class SpeakerPassageTests: XCTestCase {
         XCTAssertThrowsError(try plan(nil, [11]))
     }
 
+    func testSoloIsOnePlayOnAnExactSavedRoute() throws {
+        var (p, file) = recording()
+        let saved = [1, 0]
+        let choices = SpeakerPassage.Solo.choices(item: p.media[0], saved: saved)
+        XCTAssertEqual(choices.map(\.stream.index), [0, 1])
+        let solo = try XCTUnwrap(choices.last)
+        func plan(_ route: [Int]? = [0, 1], ids: [Int] = [11, 22],
+                  choice: SpeakerPassage.Solo? = nil) throws -> SpeakerPassage {
+            try SpeakerPassage(root: p, project: p, transcript: file, source: file.mediaID, timeline: [],
+                               selection: 0...1, saved: route, trackIDs: ids, solo: choice)
+        }
+        let original = try plan()
+        XCTAssertEqual(try plan(saved, choice: solo).streams, [1])
+        XCTAssertEqual(try plan(choice: solo).range, original.range)
+        XCTAssertEqual(try plan(), original)
+        for route in [nil, [], [0], [1], [0, 0], [0, 2]] as [[Int]?] {
+            XCTAssertTrue(SpeakerPassage.Solo.choices(item: p.media[0], saved: route).isEmpty)
+            XCTAssertThrowsError(try plan(route, choice: solo))
+        }
+        // A different sibling track invalidates the choice even when the
+        // selected index and its physical track ID still match.
+        XCTAssertThrowsError(try plan(ids: [22, 11], choice: solo))
+        p.media[0].audioStreams?[0].trackID = 40
+        XCTAssertThrowsError(try plan(ids: [40, 22], choice: solo))
+        p.media[0].audioStreams?[0].trackID = 11
+        p.media[0].fileName = "other.mov"
+        XCTAssertThrowsError(try plan(choice: solo))
+        p.media[0].fileName = "podcast.mov"
+        file.mediaID = UUID()
+        p.media[0].id = file.mediaID
+        XCTAssertThrowsError(try plan(choice: solo))
+    }
+
     func testMutedTimelineTrackClipsToSourceTrimAndRejectsMixedSelections() throws {
         var (p, file) = recording()
         let track = try XCTUnwrap(p.tracks.firstIndex { $0.kind == .audio })
@@ -85,6 +118,13 @@ final class SpeakerPassageTests: XCTestCase {
         func plan(_ selected: ClosedRange<Int>) throws -> SpeakerPassage {
             try SpeakerPassage(root: p, project: p, transcript: file, source: alias.id, timeline: [],
                                selection: selected, saved: [1], trackIDs: [11, 22])
+        }
+        for solo in SpeakerPassage.Solo.choices(item: alias, saved: [0, 1]) {
+            XCTAssertThrowsError(try SpeakerPassage(root: p, project: p, transcript: file, source: alias.id,
+                                                   timeline: [], selection: 1...1, saved: [0, 1],
+                                                   trackIDs: [11, 22], solo: solo)) { error in
+                guard case SpeakerPassage.Failure.censored = error else { return XCTFail(error.localizedDescription) }
+            }
         }
         XCTAssertNoThrow(try plan(0...0))
         XCTAssertThrowsError(try plan(1...1))

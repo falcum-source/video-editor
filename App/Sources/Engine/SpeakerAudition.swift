@@ -11,6 +11,7 @@ final class SpeakerAudition: ObservableObject {
     }
 
     @Published private(set) var state: State = .idle
+    private(set) var solo: MediaAudioStream?
     var active: Bool { state == .preparing || state == .playing }
 
     private var fileWatch: MediaFileIdentity.Watch?
@@ -32,6 +33,7 @@ final class SpeakerAudition: ObservableObject {
         status = nil
         transport?.pause()
         transport = nil
+        solo = nil
         if state != result { state = result }
     }
 
@@ -43,7 +45,8 @@ final class SpeakerAudition: ObservableObject {
     }
 
     @MainActor
-    private func resolve(model: EditorModel, source: UUID?, timeline: [TimelineWord], selection: ClosedRange<Int>)
+    private func resolve(model: EditorModel, source: UUID?, timeline: [TimelineWord], selection: ClosedRange<Int>,
+                         solo: SpeakerPassage.Solo? = nil)
         throws -> (SpeakerPassage, Transcript, MediaItem, MediaLibrary.Loaded, [Int]?) {
         let id: UUID
         if let source { id = source }
@@ -54,24 +57,27 @@ final class SpeakerAudition: ObservableObject {
         let saved = model.transcripts.sourceStreams(id)
         let passage = try SpeakerPassage(root: model.rootProject, project: model.project, transcript: file,
                                           source: source, timeline: timeline, selection: selection,
-                                          saved: saved, trackIDs: entry.streams.map { Int($0.trackID) })
-        guard entry.fileIdentity != nil, model.library.reviewedAudio(item, streams: passage.streams)?.asset === entry.asset else {
-            throw SpeakerPassage.Failure.changed
-        }
+                                          saved: saved, trackIDs: entry.streams.map { Int($0.trackID) }, solo: solo)
+        // Validate every saved track even when rendering just the chosen one.
+        guard entry.fileIdentity != nil,
+              model.library.reviewedAudio(item, streams: saved ?? passage.streams)?.asset === entry.asset
+        else { throw SpeakerPassage.Failure.changed }
         return (passage, file, item, entry, saved)
     }
 
     @MainActor
-    func start(model: EditorModel, source: UUID?, timeline: [TimelineWord], selection: ClosedRange<Int>) {
+    func start(model: EditorModel, source: UUID?, timeline: [TimelineWord], selection: ClosedRange<Int>,
+               solo: SpeakerPassage.Solo? = nil) {
         stop()
         let token = generation
         do {
             guard model.isOpen, !model.isGone, !model.isRecordingVoiceOver, !model.voiceOver.isRecording,
                   UIApplication.shared.applicationState == .active else { throw SpeakerPassage.Failure.unavailable }
             let (passage, file, item, entry, saved) = try resolve(model: model, source: source, timeline: timeline,
-                                                                  selection: selection)
+                                                                  selection: selection, solo: solo)
             let id = passage.mediaID
             model.player.pause()
+            self.solo = solo?.stream
             state = .preparing
             watch(model, token: token)
             preparation = Task { @MainActor [weak self, weak model] in
@@ -92,7 +98,7 @@ final class SpeakerAudition: ObservableObject {
                           !model.player.isPlaying, UIApplication.shared.applicationState == .active,
                           model.rootProject.mediaItem(id) == item, model.transcripts.transcript(id) == file,
                           model.transcripts.sourceStreams(id) == saved,
-                          model.library.reviewedAudio(item, streams: passage.streams)?.asset === entry.asset
+                          model.library.reviewedAudio(item, streams: saved ?? passage.streams)?.asset === entry.asset
                     else { throw SpeakerPassage.Failure.changed }
                     self.play(audio, duration: passage.range.duration, token: token)
                 } catch {
@@ -114,9 +120,7 @@ final class SpeakerAudition: ObservableObject {
         // player can start, a source can change or an undo can install a new edit.
         model.player.$isPlaying.filter { $0 }.sink { _ in cancel() }.store(in: &watching)
         model.$isRecordingVoiceOver.filter { $0 }.sink { _ in cancel() }.store(in: &watching)
-        model.$history.dropFirst().sink { _ in cancel() }.store(in: &watching)
-        model.$timelinePath.dropFirst().sink { _ in cancel() }.store(in: &watching)
-        model.transcripts.$all.dropFirst().sink { _ in cancel() }.store(in: &watching)
+        model.speakerPlaybackChanges.sink { _ in cancel() }.store(in: &watching)
         for name in [UIApplication.willResignActiveNotification, UIApplication.didEnterBackgroundNotification,
                      AVAudioSession.interruptionNotification, AVAudioSession.routeChangeNotification,
                      AVAudioSession.mediaServicesWereResetNotification] {
@@ -177,5 +181,29 @@ final class SpeakerAudition: ObservableObject {
         guard mix.duration.isNumeric, mix.duration > .zero else { throw SpeakerPassage.Failure.unavailable }
         guard await MediaFileIdentity.read(entry.asset.url) == identity else { throw SpeakerPassage.Failure.changed }
         return mix
+    }
+}
+
+extension EditorModel {
+    struct SpeakerPlaybackTracks: Equatable {
+        let choices: [SpeakerPassage.Solo]
+        fileprivate let loadID: UUID
+    }
+
+    @MainActor
+    func speakerPlaybackTracks(for id: UUID) -> SpeakerPlaybackTracks? {
+        guard let route = transcripts.sourceStreams(id), route.count > 1,
+              let item = rootProject.mediaItem(id), let entry = library.entry(id),
+              entry.fileIdentity != nil else { return nil }
+        let choices = SpeakerPassage.Solo.choices(item: item, saved: route)
+        guard !choices.isEmpty else { return nil }
+        return SpeakerPlaybackTracks(choices: choices, loadID: entry.loadID)
+    }
+
+    /// Invalidate an open chooser on the same edits that interrupt playback.
+    var speakerPlaybackChanges: AnyPublisher<Void, Never> {
+        Publishers.Merge3($history.dropFirst().map { _ in () },
+                          $timelinePath.dropFirst().map { _ in () },
+                          transcripts.$all.dropFirst().map { _ in () }).eraseToAnyPublisher()
     }
 }

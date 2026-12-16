@@ -51,6 +51,58 @@ final class SpeakerSavedRouteTests: XCTestCase {
     }
 
     @MainActor
+    func testSoloAuditionUsesOnePhysicalTrackAndNeverRewritesTheTranscript() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = ProjectStore(root: root.appendingPathComponent("Projects"))
+        var project = try store.create(name: "Review")
+        let library = MediaLibrary(folder: store.mediaFolder(project.id))
+        let source = try await interview(in: root)
+        let item = try await library.importFile(at: source)
+        project.media.append(item)
+        _ = try project.insert(media: item.id, inTrack: project.audioTracks[0].id, at: .zero, streams: .merged)
+        try store.save(project)
+        let model = EditorModel(project: project, store: store)
+        defer { model.close(); model.versionKeeper.flush() }
+        await model.open()
+        let word = TranscriptWord(text: "Guest", start: Time(seconds: 0.5), duration: Time(seconds: 0.5), speaker: 0)
+        let file = Transcript(mediaID: item.id, locale: "en-US", words: [word], speakers: ["Sam"])
+        try model.transcripts.saveDetected([item.id: file], streams: [item.id: [0, 1]], chosen: [item.id])
+        let loaded = try XCTUnwrap(model.library.entry(item.id))
+        let route = try XCTUnwrap(model.speakerPlaybackTracks(for: item.id))
+        XCTAssertEqual(route.choices.count, 2)
+        let audition = model.speakerAudition
+        for choice in route.choices {
+            let plan = try SpeakerPassage(root: model.rootProject, project: model.project, transcript: file,
+                                          source: item.id, timeline: [], selection: 0...0, saved: [0, 1],
+                                          trackIDs: loaded.streams.map { Int($0.trackID) }, solo: choice)
+            let composition = try await SpeakerAudition.audio(plan, from: loaded)
+            let tracks = try await composition.load(.tracks)
+            XCTAssertEqual(tracks.count, 1)
+            let track = try XCTUnwrap(tracks.first as? AVCompositionTrack)
+            let segments = track.segments.filter { !$0.isEmpty }
+            XCTAssertEqual(segments.map { Int($0.sourceTrackID) }, [choice.stream.trackID])
+            audition.start(model: model, source: item.id, timeline: [], selection: 0...0, solo: choice)
+            XCTAssertEqual(audition.solo, choice.stream)
+        }
+        audition.start(model: model, source: item.id, timeline: [], selection: 0...0)
+        XCTAssertNil(audition.solo)
+        XCTAssertEqual(model.transcripts.transcript(item.id), file)
+        XCTAssertEqual(model.transcripts.confirmedMicrophones[item.id], [0, 1])
+        XCTAssertFalse(model.canUndo)
+
+        let old = try XCTUnwrap(route.choices.last)
+        audition.start(model: model, source: item.id, timeline: [], selection: 0...0, solo: old)
+        try model.transcripts.saveDetected([item.id: file], streams: [item.id: [1]], chosen: [item.id])
+        XCTAssertEqual(audition.state, .idle)
+        XCTAssertNil(audition.solo)
+        XCTAssertNil(model.speakerPlaybackTracks(for: item.id))
+        audition.start(model: model, source: item.id, timeline: [], selection: 0...0, solo: old)
+        XCTAssertEqual(audition.state, .failed(SpeakerPassage.Failure.changed.localizedDescription))
+    }
+
+    @MainActor
     func testReplacementWithSameTracksCannotLabelSavedWords() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
