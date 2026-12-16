@@ -135,7 +135,8 @@ mod tests {
 
     #[test]
     fn anything_changed_is_encoded() {
-        let changed: Vec<Box<dyn Fn(&mut Project)>> = vec![
+        type Change = Box<dyn Fn(&mut Project)>;
+        let changed: Vec<Change> = vec![
             Box::new(|p| p.tracks[0].clips[0].speed = 2.0),
             Box::new(|p| p.tracks[0].clips[1].reversed = true),
             Box::new(|p| p.tracks[0].clips[0].opacity = 0.5),
