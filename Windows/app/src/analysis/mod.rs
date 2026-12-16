@@ -25,6 +25,7 @@ pub mod frames;
 pub mod job;
 pub mod noise;
 pub mod subject_masks;
+pub mod model_download;
 pub mod proxies;
 pub mod reframe;
 pub mod reverse;
