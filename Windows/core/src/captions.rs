@@ -324,7 +324,7 @@ pub fn speaker_outlines() -> [Value; 6] {
 }
 
 /// The owner's reference style (docs/captions-reference-style.md): heavy white capitals, an outline in the
-/// speaker's colour with a darker solid offset shadow, a glow for cyan, a soft dark shadow, snapping in word by
+/// speaker's colour with a darker solid offset shadow, a soft dark shadow (no glow), snapping in word by
 /// word, one to three words on one line, following the speaker.
 pub fn game_dialogue() -> CaptionPreset {
     let outlines = speaker_outlines();
@@ -333,7 +333,7 @@ pub fn game_dialogue() -> CaptionPreset {
         "shadowOffsetX": 0.02, "shadowOffsetY": 0.08, "uppercase": true, "animation": animation("wordSnap", "fade", 0.04, 0.25),
         "extrude": CaptionSpeakerStyle::extrusion(&outlines[0])}));
     let speaker_styles = outlines.iter().enumerate().map(|(n, c)| CaptionSpeakerStyle {
-        speaker: n as i64, outline: Some(c.clone()), glow: (n == 1).then(|| c.clone()), ..Default::default()
+        speaker: n as i64, outline: Some(c.clone()), ..Default::default()
     }).collect();
     CaptionPreset { id: "gameDialogue", name: "Game dialogue", style: CaptionStyle {
         max_characters_per_line: 24, max_lines: 1, min_duration: Time::seconds(0.5), gap_to_split: Time::seconds(0.5), title,

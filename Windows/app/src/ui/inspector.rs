@@ -245,7 +245,7 @@ fn clip_ui(ui: &mut egui::Ui, editor: &mut Editor, clip: &Clip, title: &mut Titl
                     for f in FitMode::ALL { ui.selectable_value(&mut fit, f, f.title()); }
                 });
                 combo.response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::ComboBox, true, "How the picture fits the frame"));
-                if fit != tr.fit { editor.adjust_selection("Fit", |c| c.transform.fit = fit); }
+                if fit != tr.fit { editor.adjust_selected("Fit", |c| c.transform.fit = fit); }
             });
         });
         fold(ui, "Opacity", true, |ui| {
@@ -260,7 +260,10 @@ fn clip_ui(ui: &mut egui::Ui, editor: &mut Editor, clip: &Clip, title: &mut Titl
                     for m in BlendMode::ALL { ui.selectable_value(&mut mode, m, m.title()); }
                 });
                 combo.response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::ComboBox, true, "How the picture mixes with the tracks below"));
-                if mode != current { editor.edit("Blend mode", |p| p.set_blend_mode(mode, id)); }
+                if mode != current {
+                    let ids = editor.selected_ids();
+                    editor.edit("Blend mode", |p| { for &c in &ids { p.set_blend_mode(mode, c)?; } Ok(()) });
+                }
             });
         });
         fold(ui, "Masks", true, |ui| {
@@ -285,7 +288,7 @@ fn clip_ui(ui: &mut egui::Ui, editor: &mut Editor, clip: &Clip, title: &mut Titl
                 |v| format!("{v:.0}%"), move |p, v| looks::set_clip_value(p, ClipProperty::Volume, id, v / 100.0, playhead),
                 Some((clip, Target::Property(ClipProperty::Volume))));
             let mut muted = clip.muted;
-            if ui.checkbox(&mut muted, "Muted").changed() { editor.adjust_selection("Mute", |c| c.muted = muted); }
+            if ui.checkbox(&mut muted, "Muted").changed() { editor.adjust_selected("Mute", |c| c.muted = muted); }
         });
         fold(ui, "Audio effects", true, |ui| super::audio_effects::ui(ui, editor, clip, track.locked));
     } else if clip.link_id.is_some() {
@@ -423,6 +426,17 @@ pub(super) fn param(ui: &mut egui::Ui, editor: &mut Editor, name: &str, value: f
     show: impl Fn(f64) -> String + Copy, change: impl Fn(&mut Project, f64) -> Result<(), editor_core::EditError> + Copy,
     anim: Option<(&Clip, Target)>) {
     let enabled = !anim.is_some_and(|(clip, target)| keyframes::locked_out(editor, clip, target));
+    // With several clips selected a change goes to all of them (multi_edit.rs), and a value that differs shows "—".
+    let ids = editor.selected_ids();
+    let now = editor.playhead();
+    let slot = if ids.len() > 1 { super::multi_edit::Slot::of(anim.map(|(_, t)| t), name) } else { None };
+    let mixed = slot.is_some_and(|s| super::multi_edit::is_mixed(editor.project(), &ids, s, now));
+    let all = |p: &mut Project, v: f64| -> Result<(), editor_core::EditError> {
+        change(p, v)?;
+        if let Some(s) = slot { super::multi_edit::set_others(p, &ids, s, v, now); }
+        Ok(())
+    };
+    let show = move |v: f64| if mixed { "—".to_string() } else { show(v) };
     let animated = anim.is_some_and(|(clip, target)| !target.keys(clip).is_empty());
     let cols = columns(ui);
     // Two effects can each have a "Radius": the value's own target tells them apart.
@@ -448,11 +462,11 @@ pub(super) fn param(ui: &mut egui::Ui, editor: &mut Editor, name: &str, value: f
     let mut v = value;
     let r = scrub_number(&mut ui.new_child(egui::UiBuilder::new().max_rect(value_rect).layout(egui::Layout::left_to_right(egui::Align::Center))),
         enabled, &mut v, range.clone(), show, name);
-    dragged(editor, &r, name, |p| change(p, v));
+    dragged(editor, &r, name, |p| all(p, v));
     let right = egui::Rect::from_min_max(egui::pos2(value_rect.right(), row.top()), egui::pos2(row.right() - 2.0, row.bottom()));
     {
         let mut ui = ui.new_child(egui::UiBuilder::new().max_rect(right).layout(egui::Layout::right_to_left(egui::Align::Center)));
-        reset_button(&mut ui, editor, name, value, default, enabled, change);
+        reset_button(&mut ui, editor, name, if mixed { default + 1.0 } else { value }, default, enabled, &all);
         if let (Some((clip, target)), false) = (anim, cols.narrow) {
             if animated {
                 ui.allocate_ui_with_layout(egui::vec2(KEYFRAME_WIDTH, ROW_HEIGHT), egui::Layout::left_to_right(egui::Align::Center),
@@ -482,7 +496,7 @@ pub(super) fn param(ui: &mut egui::Ui, editor: &mut Editor, name: &str, value: f
         if let Some(r) = slider {
             r.widget_info(|| egui::WidgetInfo::slider(enabled, slider_value, name));
             let r = r.on_disabled_hover_text("Animated: move the playhead into the clip to change it");
-            dragged(editor, &r, name, |p| change(p, slider_value));
+            dragged(editor, &r, name, |p| all(p, slider_value));
         }
     }
     if let Some((clip, target)) = anim {
@@ -541,7 +555,7 @@ fn scrub_number(ui: &mut egui::Ui, enabled: bool, v: &mut f64, range: RangeInclu
 
 /// The reset button, the same size in every row; grey while the value is at its usual setting.
 fn reset_button(ui: &mut egui::Ui, editor: &mut Editor, name: &str, value: f64, default: f64, enabled: bool,
-    change: impl Fn(&mut Project, f64) -> Result<(), editor_core::EditError> + Copy) {
+    change: &dyn Fn(&mut Project, f64) -> Result<(), editor_core::EditError>) {
     let changed = (value - default).abs() > 1e-9;
     let can_reset = changed && enabled;
     let reset = ui.add_enabled(can_reset, egui::Button::new(RichText::new(icons::RESET).size(theme::ICON_SIZE - 1.0)
@@ -594,8 +608,13 @@ fn streams_ui(ui: &mut egui::Ui, editor: &mut Editor, clip: &Clip, item: &editor
 fn effects_ui(ui: &mut egui::Ui, editor: &mut Editor, clip: &Clip, locked: bool) {
     let list = looks::effects(clip);
     if list.is_empty() { return; }
-    let count = list.len();
+    // Several clips selected: the effects they all have (matched by kind, in order), without moving them about.
+    let ids = editor.selected_ids();
+    let multi = ids.len() > 1;
+    let shared = super::multi_edit::shared_effects(editor.project(), &ids);
+    let count = if multi { 1 } else { list.len() };
     for (index, effect) in list.into_iter().enumerate() {
+        if multi && !shared.contains(&index) { continue; }
         match effect {
             Some(effect) if effect.info().is_some() => effect_card(ui, editor, clip, index, count, &effect, locked),
             _ => {
@@ -661,10 +680,21 @@ fn effect_card(ui: &mut egui::Ui, editor: &mut Editor, clip: &Clip, index: usize
             }
         });
     }
+    let ids = editor.selected_ids();
     match action {
-        Some(EffectAction::Remove) => { editor.edit("Remove effect", |p| looks::remove_effect(p, effect_id, clip_id)); }
+        Some(EffectAction::Remove) => {
+            editor.edit("Remove effect", |p| {
+                super::multi_edit::card_action_others(p, &ids, effect_id, super::multi_edit::CardAction::Remove);
+                looks::remove_effect(p, effect_id, clip_id)
+            });
+        }
         Some(EffectAction::Move(to)) => { editor.edit("Move effect", |p| looks::move_effect(p, effect_id, clip_id, to)); }
-        Some(EffectAction::Enable(on)) => { editor.edit("Toggle effect", |p| looks::set_effect_enabled(p, effect_id, clip_id, on)); }
+        Some(EffectAction::Enable(on)) => {
+            editor.edit("Toggle effect", |p| {
+                super::multi_edit::card_action_others(p, &ids, effect_id, super::multi_edit::CardAction::Enable(on));
+                looks::set_effect_enabled(p, effect_id, clip_id, on)
+            });
+        }
         None => {}
     }
 }

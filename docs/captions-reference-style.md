@@ -10,7 +10,7 @@ private and isn't in this repository. This file describes what it shows, so both
   Behind it is a solid offset shadow in a darker shade of the same colour, shifted down and right by about 5 % of
   the letter height, which makes the letters look thick and 3D.
   - One speaker is red (about #E0101E).
-  - The other is cyan (about #19C8E6), with a soft glow of the same colour around the outline.
+  - The other is cyan (about #19C8E6). There is no glow: the softness round the letters is the shadow below.
 - A faint dark soft shadow under all of it, so it reads on any scene. There's no box behind it.
 - About 5–6 % of the frame's height per line. One line only.
 - Punctuation as spoken: "...", "?", "!", "!?". Accents are kept ("DÉJÀ VU..."). Apostrophes for dropped letters
