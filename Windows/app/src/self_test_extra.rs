@@ -113,6 +113,9 @@ pub fn run_checks(folder: &Path, report: &mut Report, made: &Made) {
     report.step("split edit", |r| split_edit_check(r, folder, made));
     report.step("music remix", |r| music_remix_check(r, folder, made));
 
+    report.group("slow motion in export");
+    report.step("slow motion", |r| slow_motion_check(r, folder, made));
+
     report.group("scale: 500 clips");
     report.step("500 clips", |r| scale_check(r, folder, made));
 
@@ -705,6 +708,7 @@ fn preview_cache_check(r: &mut Report, folder: &Path, made: &Made) -> Result<(),
     let file_name = made.files.video.file_name().ok_or("no file name")?.to_owned();
     std::fs::copy(&made.files.video, media_dir.join(&file_name)).map_err(|e| e.to_string())?;
     if let Some(m) = p.media.iter_mut().find(|m| m.id == vid) { m.file_name = file_name.to_string_lossy().into_owned(); }
+    let plain_project = p.clone();
     let editor = Editor::new(project_folder, p, media::AudioPlayer::new(), Arc::new(|| {}));
     let ctx = egui::Context::default();
     let mut ui = CacheUi::default();
@@ -727,6 +731,15 @@ fn preview_cache_check(r: &mut Report, folder: &Path, made: &Made) -> Result<(),
     match exact_frame(&server, &cached.file, cached.offset.as_seconds(), SRC_W, SRC_FPS) {
         Ok(f) => check_pattern(r, "preview cache: picture at the playhead", &f, 15, 1.0, 40.0),
         Err(e) => { r.check("preview cache: picture at the playhead", false, e); }
+    }
+    // The cached part must look as the normal export does.
+    let plain_out = folder.join("export-uncached.mp4");
+    run_export(r, "uncached export", ExportJob::start(plain_project.clone(), made.media.clone(), plain_out.clone(), ExportSettings::for_project(&plain_project)))?;
+    for t in [0.2, 0.9, 1.6] {
+        let Some(c) = ui.cached_at(&editor, secs(t)) else { r.check(&format!("preview cache: a cached file at {t} s"), false, "none"); continue };
+        let (cached, plain) = (exact_frame(&server, &c.file, c.offset.as_seconds(), SRC_W, SRC_FPS)?, exact_frame(&server, &plain_out, t, SRC_W, SRC_FPS)?);
+        let (mean, worst) = difference(&cached.rgba, &plain.rgba);
+        r.check(&format!("preview cache: the cached frame at {t} s matches the uncached export"), mean < 3.0 && worst < 20.0, format!("mean difference {mean:.2}, worst 8×8 block {worst:.1}"));
     }
     ui.delete_all();
     r.check("preview cache: deleting render files stops the lookup", ui.cached_at(&editor, secs(0.5)).is_none(), "");
@@ -2123,5 +2136,39 @@ fn music_remix_check(r: &mut Report, folder: &Path, made: &Made) -> Result<(), S
         }
         None => { r.check("remix: the exported remix has a beat", false, "none found"); }
     }
+    Ok(())
+}
+
+// MARK: Slow motion
+
+/// A clip at 25% speed: frame sampling repeats frames, optical flow makes new in-between ones (the square moves a
+/// little in every frame).
+fn slow_motion_check(r: &mut Report, folder: &Path, made: &Made) -> Result<(), String> {
+    use editor_core::SlowMotionQuality;
+    let server = FrameServer::new();
+    let mut distinct = vec![];
+    for (name, quality) in [("frame sampling", SlowMotionQuality::FrameSampling), ("frame blending", SlowMotionQuality::FrameBlending), ("optical flow", SlowMotionQuality::OpticalFlow)] {
+        let (mut p, ids) = pattern_project(made, name, 1)?;
+        let c = ids[0];
+        p.trim_end(c, secs(2.0), false).map_err(|e| format!("trim: {e:?}"))?;
+        p.slip_to_source_start(c, secs(1.0)).map_err(|e| format!("slip: {e:?}"))?;
+        p.set_speed(c, 0.25).map_err(|e| format!("speed: {e:?}"))?;
+        p.set_slow_motion_quality(c, quality).map_err(|e| format!("quality: {e:?}"))?;
+        let out = folder.join(format!("export-slow-{}.mp4", name.replace(' ', "-")));
+        let t = Instant::now();
+        run_export(r, &format!("slow motion export ({name})"), ExportJob::start(p.clone(), made.media.clone(), out.clone(), ExportSettings::for_project(&p)))?;
+        // Eight output frames in a row from frame 6: where the square's left edge is in each.
+        let mut edges = vec![];
+        for n in 6..14u32 {
+            let f = exact_frame(&server, &out, (n as f64 + 0.5) / SRC_FPS as f64, SRC_W, SRC_FPS)?;
+            edges.push(super::square_x(f.width, f.height, &f.rgba));
+        }
+        let steps = edges.windows(2).filter(|w| matches!((w[0], w[1]), (Some(a), Some(b)) if (b - a).abs() > 0.4)).count();
+        log(&format!("note: slow motion {name}: edges {edges:?}, {steps} of 7 steps moved, {:.1} s", t.elapsed().as_secs_f64()));
+        distinct.push((name, steps));
+    }
+    let (sampling, flow) = (distinct[0].1, distinct[2].1);
+    r.check("slow motion: frame sampling repeats frames (the square moves in jumps)", sampling <= 3, format!("{sampling} of 7 steps moved"));
+    r.check("slow motion: optical flow gives new in-between frames (the square moves nearly every frame)", flow >= 6, format!("{flow} of 7 steps moved"));
     Ok(())
 }
