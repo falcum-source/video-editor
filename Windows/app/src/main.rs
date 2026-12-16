@@ -23,8 +23,10 @@ mod media;
 mod prefs;
 mod render;
 mod render_cache;
+mod sample;
 mod scopes;
 mod self_test;
+mod startup;
 mod store;
 mod ui;
 mod update;
@@ -90,6 +92,7 @@ fn parse_size(v: &str) -> Option<(f32, f32)> {
 }
 
 fn main() {
+    startup::begin();
     if let Some(code) = self_test::run_from_args() { std::process::exit(code); }
     if let Some(code) = benchmark::run_from_args() { std::process::exit(code); }
     if let Some(code) = render::gpu::probe::run_from_args() { std::process::exit(code); }

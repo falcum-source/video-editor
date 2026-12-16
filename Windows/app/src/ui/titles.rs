@@ -144,6 +144,32 @@ pub fn ui(ui: &mut egui::Ui, editor: &mut Editor, clip: &Clip, state: &mut Title
             }
         });
         ui.end_row();
+
+        // The outline round the letters, and the soft shadow under them: each on (with a colour) or off.
+        for (key, label, tip, default) in [("outline", "Outline", "A line round the letters", [0.0, 0.0, 0.0, 1.0]),
+                                           ("shadow", "Shadow", "A soft shadow under the letters", [0.0, 0.0, 0.0, 0.6])] {
+            ui.label(label);
+            ui.horizontal(|ui| {
+                let now = content.get(key).filter(|v| v.is_object()).map(|_| looks::rgba(&content, key));
+                let mut on = now.is_some();
+                let r = ui.add_enabled(!locked, egui::Checkbox::without_text(&mut on));
+                r.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::Checkbox, !locked, on, label));
+                if r.on_hover_text(tip).changed() {
+                    let mut next = content.clone();
+                    // "Off" is null: what is left out of the content keeps the clip's own.
+                    next[key] = if on { looks::rgba_value(default) } else { Value::Null };
+                    editor.edit(&format!("Title {}", label.to_lowercase()), |p| looks::set_title(p, id, &next));
+                }
+                if let Some(colour) = now {
+                    if let Some(c) = colour_button(ui, colour, &format!("{label} colour"), !locked) {
+                        let mut next = content.clone();
+                        next[key] = looks::rgba_value(c);
+                        state.live(editor, if key == "outline" { "Title outline" } else { "Title shadow" }, id, next);
+                    }
+                }
+            });
+            ui.end_row();
+        }
     });
     ui.add_space(4.0);
 
@@ -151,6 +177,21 @@ pub fn ui(ui: &mut egui::Ui, editor: &mut Editor, clip: &Clip, state: &mut Title
     let size = content.get("size").and_then(|v| v.as_f64()).unwrap_or(0.08);
     param(ui, editor, "Size", size * 100.0, 1.0..=100.0, 8.0, |v| format!("{v:.0}%"),
         move |p, v| set_key(p, id, "size", json!(v / 100.0)), None);
+
+    // The outline's width and the shadow's blur and offset, while they are on.
+    let number = |key: &str, default: f64| content.get(key).and_then(|v| v.as_f64()).unwrap_or(default);
+    if content.get("outline").is_some_and(|v| v.is_object()) {
+        param(ui, editor, "Outline width", number("outlineWidth", 0.08) * 100.0, 0.0..=50.0, 8.0, |v| format!("{v:.0}%"),
+            move |p, v| set_key(p, id, "outlineWidth", json!(v / 100.0)), None);
+    }
+    if content.get("shadow").is_some_and(|v| v.is_object()) {
+        param(ui, editor, "Shadow blur", number("shadowRadius", 0.15) * 100.0, 0.0..=100.0, 15.0, |v| format!("{v:.0}%"),
+            move |p, v| set_key(p, id, "shadowRadius", json!(v / 100.0)), None);
+        param(ui, editor, "Shadow across", number("shadowOffsetX", 0.0) * 100.0, -30.0..=30.0, 0.0, |v| format!("{v:.0}%"),
+            move |p, v| set_key(p, id, "shadowOffsetX", json!(v / 100.0)), None);
+        param(ui, editor, "Shadow down", number("shadowOffsetY", 0.06) * 100.0, -30.0..=30.0, 6.0, |v| format!("{v:.0}%"),
+            move |p, v| set_key(p, id, "shadowOffsetY", json!(v / 100.0)), None);
+    }
 
     // How it comes in and goes out.
     let animation = looks::title_animation(&content);

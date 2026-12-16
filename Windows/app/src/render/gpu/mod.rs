@@ -254,6 +254,13 @@ impl GpuRenderer {
         output
     }
 
+    /// Lets go of the working pictures kept between frames. For when frames stop for a while: the preview paused, or
+    /// the project closed. The next frame makes them again (a few milliseconds).
+    pub fn trim(&mut self) { self.engine.trim(); }
+
+    /// Bytes of working pictures kept on the card, and how many.
+    pub fn pool_bytes(&self) -> (u64, usize) { self.engine.pool_bytes() }
+
     fn output_texture(&mut self, size: (u32, u32)) -> wgpu::Texture {
         if let Some(t) = &self.output {
             if (t.width(), t.height()) == size { return t.clone(); }
@@ -405,7 +412,8 @@ impl GpuRenderer {
     fn process(&mut self, t: Tex, l: &LayerInput) -> Tex {
         let look = l.look;
         if super::changes_nothing(look) { return t; }
-        if needs_cpu(&look.effects) {
+        // Remove background with its masks is drawn on the processor (the masks are there).
+        if needs_cpu(&look.effects) || look.subject.is_some() {
             let mut img = match &l.source {
                 LayerSource::Linear(img) => (*img).clone(),
                 LayerSource::Rgba8 { size, pixels, bgra: false, premultiplied: false } =>

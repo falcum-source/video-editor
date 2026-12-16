@@ -20,6 +20,7 @@ pub const LAST: &str = "\u{e244}";
 pub const LEFT: &str = "\u{e06e}";
 pub const RIGHT: &str = "\u{e06f}";
 pub const DOWN: &str = "\u{e06d}";
+pub const UP: &str = "\u{e070}";
 pub const PLAY: &str = "\u{e13c}";
 pub const PAUSE: &str = "\u{e12e}";
 pub const UNDO: &str = "\u{e2a1}";
@@ -45,6 +46,8 @@ pub const MUTED: &str = "\u{e1ac}";
 pub const LINK: &str = "\u{e102}";
 pub const UNLINK: &str = "\u{e19c}";
 pub const FOLDER: &str = "\u{e247}";
+/// A star (0xe176 in the icon font): saved presets and favourites.
+pub const STAR: &str = "\u{e176}";
 pub const FOLDER_PLUS: &str = "\u{e0d9}";
 pub const IMAGE: &str = "\u{e0f6}";
 pub const MUSIC: &str = "\u{e122}";

@@ -13,17 +13,17 @@ use std::sync::{OnceLock, RwLock};
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Action {
     // File
-    NewProject, OpenProject, Save, Import, ImportProject, Export, CloseProject, Exit,
-    ArchiveProject, Versions, OpenArchive, ExportFrame, ExportGif, ExportForEditors, ExportChapters,
+    NewProject, NewSequence, OpenProject, Save, Import, ImportProject, Export, CloseProject, Exit,
+    ArchiveProject, Versions, OpenArchive, ExportQueue, ExportFrame, ExportGif, ExportForEditors, ExportChapters,
     // Edit
     Undo, Redo, Cut, Copy, Paste, Delete, RippleDelete, SelectAll, Deselect, Preferences,
     // Clip
     Split, SplitAll, RippleTrimPrevious, RippleTrimNext, Speed, DetachAudio, Unlink, Duplicate, AddTransition,
     AddAudioTransition, AddTitle, Nest, Unnest, OpenCompound, AddAdjustmentLayer, CreateMulticam,
-    DetectBeats, SplitAtScenes, RemoveSilences,
+    DetectBeats, SplitAtScenes, RemoveSilences, AutoDuck, ReduceNoise, PrepareRemoveBackground,
     // Sequence
     AddVideoTrack, AddAudioTrack, AddMarker, NextEdit, PreviousEdit, NextMarker, PreviousMarker,
-    MarkIn, MarkOut, MarkClip, ClearInOut, Lift, Extract, ZoomIn, ZoomOut, ZoomFit, CloseCompound, RenderInToOut, RenderAll, DeleteRenderFiles, ToggleSnap,
+    MarkIn, MarkOut, MarkClip, ClearInOut, GoToIn, GoToOut, ClearIn, ClearOut, RemoveMarker, SelectClipAtPlayhead, ReframeSequence, MatchFrame, RevealInBin, TrimMode, NudgeBackFive, NudgeForwardFive, Lift, Extract, ZoomIn, ZoomOut, ZoomFit, CloseCompound, RenderInToOut, RenderAll, DeleteRenderFiles, ToggleSnap, SnapToBeats, ClearBeats,
     // Playback
     PlayPause, ShuttleBack, Stop, ShuttleForward, FrameBack, FrameForward, FiveFramesBack, FiveFramesForward,
     GoToStart, GoToEnd,
@@ -36,9 +36,9 @@ pub enum Action {
     ToggleScopesPanel, ToggleMarkersPanel, ToggleSourcePanel, ToggleHistoryPanel, MaximizePanel, WorkspaceEditing, WorkspaceColor, WorkspaceAudio,
     WorkspaceEffects, SaveWorkspace, CommandPalette,
     // Help
-    Shortcuts, CheckUpdates, About,
+    Shortcuts, CheckUpdates, About, GettingStarted,
     // Captions, proxies, stabilising, tracking and reversing (analysis_panels.rs)
-    AutoCaptions, Stabilize, TrackObject, ReverseClip, ImportSubtitles, ExportSubtitles, ShowCaptions, ShowProxies, ShowTranscript, ShowTemplates,
+    AutoCaptions, Stabilize, TrackObject, ReverseClip, ImportSubtitles, ExportSubtitles, ShowCaptions, ShowProxies, ShowTranscript, ShowTemplates, ShowLibrary,
     // The Source monitor's edits and their opposites on the timeline (source_monitor.rs)
     InsertSource, OverwriteSource,
     // Clip tools with a window, and groups (clip_tools.rs); media whose file is missing (relink.rs)
@@ -47,16 +47,16 @@ pub enum Action {
 
 impl Action {
     /// Every action, in menu order.
-    pub const ALL: [Action; 125] = {
+    pub const ALL: [Action; 146] = {
         use Action::*;
-        [NewProject, OpenProject, Save, Import, ImportProject, Export, CloseProject, Exit,
-         ArchiveProject, Versions, OpenArchive, ExportFrame, ExportGif, ExportForEditors, ExportChapters,
+        [NewProject, NewSequence, OpenProject, Save, Import, ImportProject, Export, CloseProject, Exit,
+         ArchiveProject, Versions, OpenArchive, ExportQueue, ExportFrame, ExportGif, ExportForEditors, ExportChapters,
          Undo, Redo, Cut, Copy, Paste, Delete, RippleDelete, SelectAll, Deselect, Preferences,
          Split, SplitAll, RippleTrimPrevious, RippleTrimNext, Speed, DetachAudio, Unlink, Duplicate, AddTransition,
          AddAudioTransition, AddTitle, Nest, Unnest, OpenCompound, AddAdjustmentLayer, CreateMulticam,
-         DetectBeats, SplitAtScenes, RemoveSilences,
+         DetectBeats, SplitAtScenes, RemoveSilences, AutoDuck, ReduceNoise, PrepareRemoveBackground,
          AddVideoTrack, AddAudioTrack, AddMarker, NextEdit, PreviousEdit, NextMarker, PreviousMarker,
-         MarkIn, MarkOut, MarkClip, ClearInOut, Lift, Extract, ZoomIn, ZoomOut, ZoomFit, CloseCompound, RenderInToOut, RenderAll, DeleteRenderFiles, ToggleSnap,
+         MarkIn, MarkOut, MarkClip, ClearInOut, GoToIn, GoToOut, ClearIn, ClearOut, RemoveMarker, SelectClipAtPlayhead, ReframeSequence, MatchFrame, RevealInBin, TrimMode, NudgeBackFive, NudgeForwardFive, Lift, Extract, ZoomIn, ZoomOut, ZoomFit, CloseCompound, RenderInToOut, RenderAll, DeleteRenderFiles, ToggleSnap, SnapToBeats, ClearBeats,
          PlayPause, ShuttleBack, Stop, ShuttleForward, FrameBack, FrameForward, FiveFramesBack, FiveFramesForward,
          GoToStart, GoToEnd,
          ToolSelect, ToolRazor, ToolRipple, ToolRoll, ToolSlip, ToolSlide,
@@ -64,8 +64,8 @@ impl Action {
          ToggleMixer, ToggleMulticamView, ToggleEffectsPanel, ToggleProgramPanel, ToggleTimelinePanel, ToggleColorPanel,
          ToggleScopesPanel, ToggleMarkersPanel, ToggleSourcePanel, ToggleHistoryPanel, MaximizePanel, WorkspaceEditing, WorkspaceColor, WorkspaceAudio,
          WorkspaceEffects, SaveWorkspace, CommandPalette,
-         Shortcuts, CheckUpdates, About,
-         AutoCaptions, Stabilize, TrackObject, ReverseClip, ImportSubtitles, ExportSubtitles, ShowCaptions, ShowProxies, ShowTranscript, ShowTemplates,
+         Shortcuts, CheckUpdates, About, GettingStarted,
+         AutoCaptions, Stabilize, TrackObject, ReverseClip, ImportSubtitles, ExportSubtitles, ShowCaptions, ShowProxies, ShowTranscript, ShowTemplates, ShowLibrary,
          InsertSource, OverwriteSource,
          PipLayout, Group, Ungroup, PasteAttributes, RemoveAttributes, ReplaceClip, RelinkMedia]
     };
@@ -74,11 +74,11 @@ impl Action {
     pub fn title(self) -> &'static str {
         use Action::*;
         match self {
-            NewProject => "New project", OpenProject => "Open project…", Save => "Save", Import => "Import media…",
+            NewProject => "New project", NewSequence => "New sequence", OpenProject => "Open project…", Save => "Save", Import => "Import media…",
             ImportProject => "Import project…", Export => "Export…", CloseProject => "Close project", Exit => "Exit",
             ArchiveProject => "Archive project…", Versions => "Versions…", OpenArchive => "Open archive…",
             ExportFrame => "Export frame…", ExportGif => "Export GIF…",
-            ExportForEditors => "Export for other editors…", ExportChapters => "Export chapters…",
+            ExportQueue => "Export queue…", ExportForEditors => "Export for other editors…", ExportChapters => "Export chapters…",
             Undo => "Undo", Redo => "Redo", Cut => "Cut", Copy => "Copy", Paste => "Paste", Delete => "Delete",
             RippleDelete => "Ripple delete", SelectAll => "Select all", Deselect => "Deselect all",
             Split => "Add edit", SplitAll => "Add edit to all tracks", RippleTrimPrevious => "Ripple trim previous edit to playhead",
@@ -87,7 +87,7 @@ impl Action {
             AddAudioTransition => "Apply audio transition", AddTitle => "Add title", Nest => "Nest",
             Unnest => "Unnest", OpenCompound => "Open compound clip", AddAdjustmentLayer => "Add adjustment layer",
             CreateMulticam => "Create multicam…", DetectBeats => "Detect beats…", SplitAtScenes => "Split at scene cuts…",
-            RemoveSilences => "Remove silences…", CloseCompound => "Back to the outer timeline", Preferences => "Preferences…", ToggleSnap => "Snap",
+            RemoveSilences => "Remove silences…", AutoDuck => "Auto duck…", ReduceNoise => "Reduce noise…", PrepareRemoveBackground => "Prepare Remove background", CloseCompound => "Back to the outer timeline", Preferences => "Preferences…", ToggleSnap => "Snap", SnapToBeats => "Snap to beats", ClearBeats => "Clear beats",
             ToggleMixer => "Audio Track Mixer", ToggleMulticamView => "Multi-camera view",
             ToggleEffectsPanel => "Effects", ToggleProgramPanel => "Program monitor", ToggleTimelinePanel => "Timeline",
             ToggleColorPanel => "Color", ToggleScopesPanel => "Scopes", ToggleMarkersPanel => "Markers", ToggleSourcePanel => "Source monitor", ToggleHistoryPanel => "History", CommandPalette => "Find a command…", MaximizePanel => "Maximise panel under the mouse",
@@ -95,7 +95,8 @@ impl Action {
             SaveWorkspace => "Save as new workspace…",
             AddVideoTrack => "Add video track", AddAudioTrack => "Add audio track", AddMarker => "Add marker",
             NextEdit => "Go to next edit", PreviousEdit => "Go to previous edit", NextMarker => "Go to next marker",
-            PreviousMarker => "Go to previous marker", MarkIn => "Mark in", MarkOut => "Mark out", MarkClip => "Mark clip", Lift => "Lift", Extract => "Extract", ClearInOut => "Clear in and out",
+            PreviousMarker => "Go to previous marker", MarkIn => "Mark in", MarkOut => "Mark out", MarkClip => "Mark clip", ReframeSequence => "Auto reframe sequence…", MatchFrame => "Match frame", RevealInBin => "Reveal in Project panel", TrimMode => "Trim mode", NudgeBackFive => "Nudge edit back five frames", NudgeForwardFive => "Nudge edit forward five frames", Lift => "Lift", Extract => "Extract", ClearInOut => "Clear in and out", GoToIn => "Go to in", GoToOut => "Go to out", ClearIn => "Clear in", ClearOut => "Clear out",
+            RemoveMarker => "Delete marker at playhead", SelectClipAtPlayhead => "Select clip at playhead",
             ZoomIn => "Zoom in", ZoomOut => "Zoom out", ZoomFit => "Zoom to sequence",
             RenderInToOut => "Render in to out", RenderAll => "Render all", DeleteRenderFiles => "Delete render files",
             PlayPause => "Play / stop", ShuttleBack => "Shuttle left", Stop => "Shuttle stop", ShuttleForward => "Shuttle right",
@@ -105,10 +106,10 @@ impl Action {
             ToolRoll => "Rolling edit tool", ToolSlip => "Slip tool", ToolSlide => "Slide tool",
             ToggleProjectPanel => "Project", ToggleControlsPanel => "Effect Controls",
             TogglePlaybackStats => "Playback statistics", ResetLayout => "Reset to saved layout", FullScreen => "Full screen",
-            Shortcuts => "Keyboard shortcuts…", CheckUpdates => "Check for updates…", About => "About Destinova Studio",
+            Shortcuts => "Keyboard shortcuts…", CheckUpdates => "Check for updates…", About => "About Destinova Studio", GettingStarted => "Getting started",
             AutoCaptions => "Auto captions…", Stabilize => "Stabilise…", TrackObject => "Track an object…",
             ReverseClip => "Reverse clip", ImportSubtitles => "Import subtitles…", ExportSubtitles => "Export subtitles…",
-            ShowCaptions => "Captions", ShowProxies => "Proxies", ShowTranscript => "Transcript", ShowTemplates => "Templates",
+            ShowCaptions => "Captions", ShowProxies => "Proxies", ShowTranscript => "Transcript", ShowTemplates => "Templates", ShowLibrary => "Library",
             InsertSource => "Insert from source", OverwriteSource => "Overwrite from source",
             PipLayout => "Picture in picture…", Group => "Group", Ungroup => "Ungroup", PasteAttributes => "Paste attributes…",
             RemoveAttributes => "Remove attributes…", ReplaceClip => "Replace with clip…", RelinkMedia => "Relink media…",
@@ -119,15 +120,15 @@ impl Action {
     pub fn group(self) -> &'static str {
         use Action::*;
         match self {
-            NewProject | OpenProject | Save | Import | ImportProject | Export | CloseProject | Exit | ArchiveProject
-            | Versions | OpenArchive | ExportFrame | ExportGif | ExportForEditors | ExportChapters => "File",
+            NewProject | NewSequence | OpenProject | Save | Import | ImportProject | Export | CloseProject | Exit | ArchiveProject
+            | Versions | OpenArchive | ExportQueue | ExportFrame | ExportGif | ExportForEditors | ExportChapters => "File",
             Undo | Redo | Cut | Copy | Paste | Delete | RippleDelete | SelectAll | Deselect | Preferences => "Edit",
             Split | SplitAll | RippleTrimPrevious | RippleTrimNext | Speed | DetachAudio | Unlink | Duplicate
             | AddTransition | AddAudioTransition | AddTitle | Nest | Unnest | OpenCompound | AddAdjustmentLayer
-            | CreateMulticam | DetectBeats | SplitAtScenes | RemoveSilences => "Clip",
+            | CreateMulticam | DetectBeats | SplitAtScenes | RemoveSilences | AutoDuck | ReduceNoise | PrepareRemoveBackground => "Clip",
             AddVideoTrack | AddAudioTrack | AddMarker | NextEdit | PreviousEdit | NextMarker | PreviousMarker | MarkIn
-            | MarkOut | MarkClip | Lift | Extract | ClearInOut | ZoomIn | ZoomOut | ZoomFit | CloseCompound | RenderInToOut | RenderAll
-            | DeleteRenderFiles | ToggleSnap => "Sequence",
+            | MarkOut | MarkClip | Lift | Extract | ClearInOut | GoToIn | GoToOut | ClearIn | ClearOut | RemoveMarker | SelectClipAtPlayhead | ZoomIn | ZoomOut | ZoomFit | CloseCompound | RenderInToOut | RenderAll
+            | DeleteRenderFiles | ToggleSnap | SnapToBeats | ClearBeats | ReframeSequence | MatchFrame | RevealInBin | TrimMode | NudgeBackFive | NudgeForwardFive => "Sequence",
             PlayPause | ShuttleBack | Stop | ShuttleForward | FrameBack | FrameForward | FiveFramesBack | FiveFramesForward
             | GoToStart | GoToEnd => "Playback",
             ToolSelect | ToolRazor | ToolRipple | ToolRoll | ToolSlip | ToolSlide => "Tools",
@@ -135,10 +136,10 @@ impl Action {
             ToggleProjectPanel | ToggleControlsPanel | ResetLayout | ToggleMixer | ToggleMulticamView | ToggleEffectsPanel
             | ToggleProgramPanel | ToggleTimelinePanel | ToggleColorPanel | ToggleScopesPanel | ToggleMarkersPanel | ToggleSourcePanel | ToggleHistoryPanel | CommandPalette | MaximizePanel
             | WorkspaceEditing | WorkspaceColor | WorkspaceAudio | WorkspaceEffects | SaveWorkspace => "Window",
-            Shortcuts | CheckUpdates | About => "Help",
+            Shortcuts | CheckUpdates | About | GettingStarted => "Help",
             ImportSubtitles | ExportSubtitles => "File",
             AutoCaptions | Stabilize | TrackObject | ReverseClip => "Clip",
-            ShowCaptions | ShowProxies | ShowTranscript | ShowTemplates => "Window",
+            ShowCaptions | ShowProxies | ShowTranscript | ShowTemplates | ShowLibrary => "Window",
             InsertSource | OverwriteSource => "Clip",
             PipLayout | Group | Ungroup | ReplaceClip => "Clip",
             PasteAttributes | RemoveAttributes => "Edit",
@@ -166,6 +167,7 @@ const CTRL: Mods = Mods { ctrl: true, shift: false, alt: false };
 const SHIFT: Mods = Mods { ctrl: false, shift: true, alt: false };
 const CTRL_SHIFT: Mods = Mods { ctrl: true, shift: true, alt: false };
 const CTRL_ALT: Mods = Mods { ctrl: true, shift: false, alt: true };
+const ALT: Mods = Mods { ctrl: false, shift: false, alt: true };
 const ALT_SHIFT: Mods = Mods { ctrl: false, shift: true, alt: true };
 
 impl Mods {
@@ -228,6 +230,8 @@ const fn k(action: Action, mods: Mods, key: Key) -> Binding { Binding { action, 
 /// users expect (Ctrl+Y, Backspace, the + key). Not Premiere's: Ctrl+T (add title) and F11 (full screen).
 pub const PREMIERE: &[Binding] = &[
     k(Action::NewProject, CTRL_ALT, Key::N),
+    // Premiere: Ctrl+N is a new sequence (a new project is Ctrl+Alt+N).
+    k(Action::NewSequence, CTRL, Key::N),
     k(Action::OpenProject, CTRL, Key::O),
     k(Action::Save, CTRL, Key::S),
     k(Action::Import, CTRL, Key::I),
@@ -267,6 +271,16 @@ pub const PREMIERE: &[Binding] = &[
     k(Action::MarkIn, NONE, Key::I),
     k(Action::MarkOut, NONE, Key::O),
     k(Action::ClearInOut, CTRL_SHIFT, Key::X),
+    k(Action::GoToIn, SHIFT, Key::I),
+    k(Action::GoToOut, SHIFT, Key::O),
+    k(Action::ClearIn, CTRL_SHIFT, Key::I),
+    k(Action::ClearOut, CTRL_SHIFT, Key::O),
+    k(Action::RemoveMarker, ALT, Key::M),
+    k(Action::SelectClipAtPlayhead, NONE, Key::D),
+    k(Action::TrimMode, NONE, Key::T),
+    k(Action::MatchFrame, NONE, Key::F),
+    k(Action::NudgeBackFive, SHIFT, Key::Comma),
+    k(Action::NudgeForwardFive, SHIFT, Key::Period),
     k(Action::InsertSource, NONE, Key::Comma),
     k(Action::OverwriteSource, NONE, Key::Period),
     k(Action::MarkClip, NONE, Key::X),
@@ -310,6 +324,47 @@ pub const PREMIERE: &[Binding] = &[
     k(Action::WorkspaceEffects, ALT_SHIFT, Key::Num4),
     k(Action::Shortcuts, CTRL_ALT, Key::K),
 ];
+
+/// Final Cut Pro's keys (Command as Ctrl) for the commands this editor has, where they differ from Premiere's; the
+/// rest stay Premiere's. For hands that know Final Cut.
+const FINAL_CUT_KEYS: &[Binding] = &[
+    k(Action::Split, CTRL, Key::B),
+    k(Action::SplitAll, CTRL_SHIFT, Key::B),
+    k(Action::ToolSelect, NONE, Key::A),
+    k(Action::ToolRazor, NONE, Key::B),
+    k(Action::ToolRipple, NONE, Key::T),
+    k(Action::ToolRoll, NONE, Key::R),
+    k(Action::ClearInOut, ALT, Key::X),
+    k(Action::NextMarker, CTRL, Key::Quote),
+    k(Action::PreviousMarker, CTRL, Key::Semicolon),
+    k(Action::NextEdit, NONE, Key::Quote),
+    k(Action::PreviousEdit, NONE, Key::Semicolon),
+    k(Action::ZoomIn, CTRL, Key::Equals),
+    k(Action::ZoomOut, CTRL, Key::Minus),
+    k(Action::ZoomFit, SHIFT, Key::Z),
+    k(Action::AddTransition, CTRL, Key::T),
+    k(Action::AddTitle, CTRL_ALT, Key::T),
+    k(Action::Export, CTRL, Key::E),
+    k(Action::NewProject, CTRL, Key::N),
+    k(Action::DetachAudio, CTRL_SHIFT, Key::S),
+    k(Action::FullScreen, CTRL_SHIFT, Key::F),
+    k(Action::FiveFramesBack, SHIFT, Key::ArrowLeft),
+    k(Action::FiveFramesForward, SHIFT, Key::ArrowRight),
+];
+
+/// Final Cut Pro's keys where it has them, Premiere's for the rest: every Final Cut key, and each Premiere key
+/// whose command Final Cut doesn't name and whose keys Final Cut doesn't use.
+pub fn final_cut() -> Vec<Binding> {
+    let mut out: Vec<Binding> = PREMIERE.iter().copied()
+        .filter(|b| !FINAL_CUT_KEYS.iter().any(|f| f.action == b.action || f.keys == b.keys)).collect();
+    out.extend_from_slice(FINAL_CUT_KEYS);
+    out
+}
+
+/// The ready-made key sets the Keyboard Shortcuts window offers.
+pub fn key_sets() -> [(&'static str, Vec<Binding>); 2] {
+    [("Premiere Pro", PREMIERE.to_vec()), ("Final Cut Pro", final_cut())]
+}
 
 // MARK: The keys in use
 
@@ -449,7 +504,7 @@ pub fn consume(ctx: &egui::Context, used: &[Binding]) {
 
 /// With Shift held, the number keys arrive as the sign on them ("!" for Shift+1 on an English keyboard, other signs
 /// on others); Premiere's Shift+number keys mean the key itself, so a number key counts as its number.
-fn digit_key(key: Key, physical: Option<Key>) -> Key {
+pub(crate) fn digit_key(key: Key, physical: Option<Key>) -> Key {
     use Key::*;
     match physical {
         Some(p @ (Num0 | Num1 | Num2 | Num3 | Num4 | Num5 | Num6 | Num7 | Num8 | Num9)) => p,
@@ -512,6 +567,22 @@ mod tests {
         assert_eq!(actions(PREMIERE, &[bang, press(Key::Num6, shift), press(Key::Backtick, egui::Modifiers::NONE)]),
             vec![Action::ToggleProjectPanel, Action::ToggleMixer, Action::MaximizePanel]);
         assert_eq!(actions(PREMIERE, &[press(Key::Num2, shift | egui::Modifiers::ALT)]), vec![Action::WorkspaceColor]);
+    }
+
+    #[test]
+    fn the_final_cut_set_gives_no_key_two_commands() {
+        let set = final_cut();
+        for (i, a) in set.iter().enumerate() {
+            for b in &set[i + 1..] { assert!(a.keys != b.keys, "{} is both {:?} and {:?}", a.keys.text(), a.action, b.action); }
+            assert!(assignable(a.keys));
+        }
+        assert_eq!(action_of(&set, Keys { mods: CTRL, key: Key::B }), Some(Action::Split));
+        // Ctrl+K is Premiere's add edit; Final Cut's set leaves it free rather than splitting twice.
+        assert_eq!(action_of(&set, Keys { mods: CTRL, key: Key::K }), None);
+        // A command Final Cut has no key for keeps Premiere's.
+        assert_eq!(action_of(&set, Keys { mods: SHIFT, key: Key::Num6 }), Some(Action::ToggleMixer));
+        // Round trip through the file.
+        assert_eq!(from_json(&to_json(&set)).unwrap().len(), set.len());
     }
 
     #[test]

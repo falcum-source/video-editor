@@ -78,6 +78,8 @@ pub fn ui(ui: &mut egui::Ui, editor: &mut Editor) -> bool {
             ui.label(egui::RichText::new(why).color(theme::TEXT_DIM).size(theme::SMALL_SIZE));
         }
 
+        if super::effect_presets::section(ui, editor) { added = true; }
+
         widgets::section(ui, "Transitions");
         let selected = editor.selected_clip().cloned();
         let target = selected.as_ref().filter(|c| editor.project().can_have_transition(c.id));

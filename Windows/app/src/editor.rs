@@ -29,6 +29,8 @@ pub struct Message {
 struct ImportResult {
     items: Vec<MediaItem>,
     failures: Vec<String>,
+    /// Where to put them: a track and a time (None: where `add_media` puts media, at the playhead).
+    place: Option<(Option<Id>, Time)>,
 }
 
 pub struct Editor {
@@ -53,7 +55,7 @@ pub struct Editor {
     importing: usize,
     /// Media that finished importing during a drag: placed when the drag ends, as a drag takes every change into
     /// its own undo step.
-    waiting_media: Vec<Vec<MediaItem>>,
+    waiting_media: Vec<(Vec<MediaItem>, Option<(Option<Id>, Time)>)>,
     /// The project as it was when the drag going on began.
     drag_origin: Option<Project>,
     waker: Waker,
@@ -197,7 +199,7 @@ impl Editor {
         self.drag_origin = None;
         self.history.end_drag(name);
         self.changed();
-        for items in std::mem::take(&mut self.waiting_media) { self.add_media(items); }
+        for (items, place) in std::mem::take(&mut self.waiting_media) { self.add_media(items, place); }
     }
 
     pub fn cancel_drag(&mut self) {
@@ -381,7 +383,11 @@ impl Editor {
 
     /// Copies the files into the project's media folder and reads them, in the background; then they go into the
     /// project and onto the timeline at the playhead as one "Add media" step.
-    pub fn import(&mut self, files: Vec<PathBuf>) {
+    pub fn import(&mut self, files: Vec<PathBuf>) { self.import_at(files, None); }
+
+    /// As `import`, putting the media at a time (on a track when it fits there) instead of at the playhead: for
+    /// files dragged onto the timeline from the Library.
+    pub fn import_at(&mut self, files: Vec<PathBuf>, place: Option<(Option<Id>, Time)>) {
         let files: Vec<PathBuf> = files.into_iter().filter(|f| f.is_file()).collect();
         if files.is_empty() { return; }
         self.importing += files.len();
@@ -389,7 +395,7 @@ impl Editor {
         let tx = self.imports_tx.clone();
         let waker = self.waker.clone();
         std::thread::spawn(move || {
-            let mut result = ImportResult { items: vec![], failures: vec![] };
+            let mut result = ImportResult { items: vec![], failures: vec![], place };
             for file in files {
                 match import_one(&file, &media) {
                     Ok(item) => result.items.push(item),
@@ -401,15 +407,19 @@ impl Editor {
         });
     }
 
-    fn add_media(&mut self, items: Vec<MediaItem>) {
+    fn add_media(&mut self, items: Vec<MediaItem>, place: Option<(Option<Id>, Time)>) {
         if items.is_empty() { return; }
-        if self.history.is_dragging() { self.waiting_media.push(items); return; }
-        let playhead = self.playhead;
+        if self.history.is_dragging() { self.waiting_media.push((items, place)); return; }
+        let playhead = place.map_or(self.playhead, |(_, at)| at.max(Time::ZERO));
         let mut left_out = vec![];
         self.edit("Add media", |p| {
             p.media.extend(items.iter().cloned());
             let before: std::collections::HashSet<Id> = p.tracks.iter().flat_map(|t| &t.clips).map(|c| c.id).collect();
-            left_out = p.place_all(&items, playhead);
+            let wanted = place.and_then(|(t, _)| t).filter(|&t| items.len() == 1 && p.track(t).is_some_and(|tr| Project::fits(&items[0], tr.kind) && !tr.locked));
+            left_out = match wanted {
+                Some(track) => match p.insert(items[0].id, track, playhead, PlaceMode::NearestFree, true) { Ok(_) => vec![], Err(_) => vec![items[0].id] },
+                None => p.place_all(&items, playhead),
+            };
             let new: Vec<Id> = p.tracks.iter().flat_map(|t| &t.clips).map(|c| c.id).filter(|id| !before.contains(id)).collect();
             fit_stills(p, &new);
             Ok(())
@@ -473,7 +483,7 @@ impl Editor {
                 let text = if more == 0 { first.clone() } else { format!("{first} (and {more} more)") };
                 self.show_message(text);
             }
-            self.add_media(result.items);
+            self.add_media(result.items, result.place);
         }
         if let Some(e) = self.saver.take_error() { self.show_message(e); }
 
@@ -543,6 +553,19 @@ impl Editor {
         self.refresh_view();
         self.playhead = Time::ZERO;
         true
+    }
+
+    /// The sequence the open timeline belongs to, as a Timeline panel's tab: the outermost of the opened ones (a
+    /// compound clip opened inside it stays on its tab); None: the main sequence.
+    pub fn sequence_root(&self) -> Option<Id> { self.sequence_path.first().copied() }
+
+    /// Shows a sequence on its own (a Timeline tab chosen): the main one (None) or a nested sequence, opened straight
+    /// from the main timeline. False when there is no such sequence or a drag is going on.
+    pub fn show_sequence(&mut self, sequence: Option<Id>) -> bool {
+        if self.history.is_dragging() { return false; }
+        if self.sequence_path.len() == 1 && self.sequence_path.first().copied() == sequence { return true; }
+        if !self.sequence_path.is_empty() { self.close_sequence_to(0); }
+        match sequence { None => true, Some(id) => self.open_sequence_for_editing(id) }
     }
 
     /// Back to the timeline at `depth` (0: the main one), the playhead where it was there.
@@ -899,6 +922,36 @@ mod tests {
     fn temp_editor(project: Project) -> Editor {
         let folder = std::env::temp_dir().join(format!("destinova-editor-test-{}", Id::new()));
         Editor::new(folder, project, AudioPlayer::new(), Arc::new(|| {}))
+    }
+
+    #[test]
+    fn sequences_show_on_their_own_and_edit_into_each_other() {
+        let mut p = Project::new("t");
+        let video = item(MediaKind::Video, 6, false);
+        p.media.push(video.clone());
+        let mut e = temp_editor(p);
+        let mut seq = None;
+        assert!(e.edit("New sequence", |p: &mut Project| { seq = Some(p.new_sequence("B")?); Ok(()) }));
+        let seq = seq.unwrap();
+        // Shown on its own (a tab): edits go into it, the main timeline stays empty.
+        assert!(e.show_sequence(Some(seq)));
+        assert_eq!((e.open_sequence(), e.sequence_root()), (Some(seq), Some(seq)));
+        let v1 = e.project().tracks[0].id;
+        assert!(e.edit("Place", |p: &mut Project| p.insert(video.id, v1, Time::ZERO, PlaceMode::Overwrite, false).map(|_| ())));
+        // It can't be put inside itself.
+        assert!(!e.edit("Place", |p: &mut Project| p.insert(seq, v1, Time::seconds(10.0), PlaceMode::Overwrite, false).map(|_| ())));
+        assert!(e.show_sequence(None));
+        assert!(e.project().is_empty());
+        assert_eq!(e.root_project().nested_sequence(seq).unwrap().duration(), Time::seconds(6.0));
+        // Into the main sequence, as the Source monitor's Insert does; then nesting from a selection still works.
+        let main_v1 = e.project().tracks.iter().find(|t| t.kind == TrackKind::Video).unwrap().id;
+        assert!(e.edit("Insert", |p: &mut Project| p.insert(seq, main_v1, Time::ZERO, PlaceMode::Overwrite, false).map(|_| ())));
+        let compound = e.project().tracks.iter().flat_map(|t| &t.clips).find(|c| c.media_id == seq).unwrap().id;
+        assert!(e.edit("Nest", |p: &mut Project| p.nest(&[compound], Some("Outer")).map(|_| ())));
+        assert!(e.root_project().problems().is_empty());
+        // Showing a sequence again from inside another goes straight to it.
+        assert!(e.show_sequence(Some(seq)));
+        assert_eq!(e.timeline_names().len(), 2);
     }
 
     #[test]

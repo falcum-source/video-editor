@@ -4,9 +4,10 @@
 //! or Natural); in an HDR one they are kept above 1. An HDR export turns that light back into PQ or HLG BT.2020
 //! (`encode`).
 //!
-//! The decoders hand the picture over as 8-bit values, so an HDR file's values arrive as they are stored (PQ or HLG
-//! code values, not Rec. 709): `HdrSource::apply` undoes the renderer's Rec. 709 reading and reads them as what they
-//! are. Eight bits of PQ show some banding in smooth skies; a 10-bit decode is the next step for that.
+//! An HDR file's values arrive as they are stored (PQ or HLG code values, not Rec. 709): `HdrSource::apply` undoes
+//! the renderer's Rec. 709 reading and reads them as what they are. The export decodes such files in 10 bits
+//! (P010, export/p010.rs); the preview's 8 bits can show a little banding in smooth skies. A PQ export carries
+//! HDR10's static metadata (export/windows_writer.rs `HDR10_LEVELS`).
 
 use super::color::{to_display, to_linear};
 use super::image::Image;

@@ -49,6 +49,8 @@ pub struct PreferencesWindow {
     proxy_mode: ProxyMode,
     /// A folder chosen in the folder dialog, which runs on a thread of its own.
     picked: Option<Receiver<Option<PathBuf>>>,
+    /// The folder being chosen is the Library's (else the render cache's).
+    picking_library: bool,
     problem: Option<String>,
 }
 
@@ -72,7 +74,9 @@ impl PreferencesWindow {
         if let Some(rx) = &self.picked {
             if let Ok(answer) = rx.try_recv() {
                 self.picked = None;
-                if let Some(folder) = answer { self.draft.cache_folder = Some(folder); }
+                if let Some(folder) = answer {
+                    if self.picking_library { self.draft.library_folder = Some(folder); } else { self.draft.cache_folder = Some(folder); }
+                }
             }
         }
         let mut outcome = None;
@@ -217,9 +221,30 @@ impl PreferencesWindow {
                             ctx.request_repaint();
                         });
                         self.picked = Some(rx);
+                        self.picking_library = false;
                     }
                     if widgets::plain_button(ui, "Default", "Windows' local cache folder", self.draft.cache_folder.is_some()).clicked() {
                         self.draft.cache_folder = None;
+                    }
+                });
+            });
+            ui.end_row();
+            ui.label("Library folder");
+            ui.vertical(|ui| {
+                ui.label(RichText::new(prefs::library_folder_of(&self.draft).display().to_string()).monospace().size(theme::SMALL_SIZE));
+                ui.horizontal(|ui| {
+                    if widgets::plain_button(ui, &format!("{} Choose…", icons::FOLDER), "Choose the folder of music and sound effects", self.picked.is_none()).clicked() {
+                        let (tx, rx) = crossbeam_channel::bounded(1);
+                        let ctx = ctx.clone();
+                        std::thread::spawn(move || {
+                            let _ = tx.send(rfd::FileDialog::new().set_title("Library folder").pick_folder());
+                            ctx.request_repaint();
+                        });
+                        self.picked = Some(rx);
+                        self.picking_library = true;
+                    }
+                    if widgets::plain_button(ui, "Default", "Documents\\Destinova Studio\\Library", self.draft.library_folder.is_some()).clicked() {
+                        self.draft.library_folder = None;
                     }
                 });
             });

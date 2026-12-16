@@ -72,6 +72,15 @@ impl Tool {
     }
 }
 
+/// An edit picked in trim mode: one side of a clip, or the cut between two clips (both sides move together).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TrimEdit {
+    Start(Id),
+    End(Id),
+    /// The cut after this clip: a rolling edit.
+    Cut(Id),
+}
+
 /// What a press on the timeline started.
 #[derive(Clone, Debug)]
 enum Drag {
@@ -124,6 +133,12 @@ pub struct Timeline {
     readout: Option<String>,
     /// Where the dragged edge or cut was when the drag began.
     trim_base: Time,
+    /// Trim mode (T): a click on an edge picks the edit to nudge with the keys (see `trim_edit`).
+    pub trim_mode: bool,
+    /// Snap to the beats of music too (Sequence → Snap to beats).
+    pub snap_beats: bool,
+    /// The edit picked in trim mode.
+    pub trim_edit: Option<TrimEdit>,
     menu: Option<MenuFor>,
     marker_name: String,
     thumbs: thumbs::Thumbs,
@@ -132,6 +147,8 @@ pub struct Timeline {
     last_playhead: Time,
     /// The zoom is fitted to the project the first time it's shown.
     fitted: bool,
+    /// Each sequence's tab keeps where it was scrolled and zoomed (None: the main sequence's), while another shows.
+    tab_views: HashMap<Option<Id>, (View, f32, bool)>,
     /// The zoom that shows the whole project: 100%.
     fit_zoom: f64,
     /// The window a click on a marker's pin opens (markers.rs).
@@ -161,9 +178,9 @@ pub struct Timeline {
 impl Default for Timeline {
     fn default() -> Self {
         Timeline {
-            view: View::default(), scroll_y: 0.0, drag: None, tool: Tool::Select, heights: HashMap::new(), snap_line: None, readout: None, trim_base: Time::ZERO,
+            view: View::default(), scroll_y: 0.0, drag: None, tool: Tool::Select, heights: HashMap::new(), snap_line: None, readout: None, trim_base: Time::ZERO, trim_mode: false, snap_beats: false, trim_edit: None,
             menu: None, marker_name: String::new(), thumbs: Default::default(), files: Default::default(),
-            last_view: (0.0, 0.0, 0.0), last_playhead: Time::ZERO, fitted: false, fit_zoom: 60.0, markers: Default::default(), last_areas: None,
+            last_view: (0.0, 0.0, 0.0), last_playhead: Time::ZERO, fitted: false, tab_views: HashMap::new(), fit_zoom: 60.0, markers: Default::default(), last_areas: None,
             last_rows: vec![], asks: vec![], targets: Default::default(), header_state: Default::default(), wants_controls: false, key_lines: false, cut_preview: vec![], key_property: ClipProperty::Opacity,
             profile: profile::Profile::from_env(), render_bar: vec![],
         }
@@ -208,6 +225,16 @@ impl Timeline {
     pub fn zoom_to_fit(&mut self, length: Time) { self.view.fit(length); }
 
     /// How far in the timeline is zoomed, 100 showing the whole project.
+    /// Another sequence's tab is shown: this one's scroll and zoom are kept, the other's come back (a tab shown for
+    /// the first time is fitted to its sequence).
+    pub fn switch_tab(&mut self, from: Option<Id>, to: Option<Id>) {
+        if from == to { return; }
+        self.tab_views.insert(from, (self.view, self.scroll_y, self.fitted));
+        let (view, scroll, fitted) = self.tab_views.remove(&to).unwrap_or((View { x0: self.view.x0, width: self.view.width, ..View::default() }, 0.0, false));
+        (self.view, self.scroll_y, self.fitted) = (view, scroll, fitted);
+        self.drag = None;
+    }
+
     pub fn zoom_percent(&self) -> f64 { self.view.zoom / self.fit_zoom.max(1e-9) * 100.0 }
 
     /// Where on the timeline files dropped at `pos` go: the time there (on a frame), if `pos` is over the tracks.
@@ -272,6 +299,22 @@ impl Timeline {
             let p = painter.with_clip_rect(areas.lanes);
             p.rect_filled(r, 0, theme::ACCENT.gamma_multiply(0.18));
             p.rect_stroke(r, 0, egui::Stroke::new(1.0_f32, theme::ACCENT), egui::StrokeKind::Inside);
+        }
+        if self.trim_mode {
+            // Trim mode: the picked edit is drawn as an amber bar on its edge, and a label says what the keys do.
+            let p = painter.with_clip_rect(areas.lanes);
+            if let Some((edit, edge)) = self.trim_edit.and_then(|e| trim_edge(editor.project(), e).map(|t| (e, t))) {
+                let id = match edit { TrimEdit::Start(id) | TrimEdit::End(id) | TrimEdit::Cut(id) => id };
+                if let Some(r) = self.clip_rect(editor.project(), &rows, areas, id) {
+                    let x = self.view.x(edge);
+                    p.rect_filled(Rect::from_min_max(egui::pos2(x - 1.5, r.min.y), egui::pos2(x + 1.5, r.max.y)), 0, theme::AMBER);
+                    if matches!(edit, TrimEdit::Cut(_)) {
+                        p.rect_stroke(Rect::from_center_size(egui::pos2(x, r.center().y), egui::vec2(10.0, r.height())), 2, egui::Stroke::new(1.0_f32, theme::AMBER), egui::StrokeKind::Inside);
+                    }
+                }
+            }
+            let note = if self.trim_edit.is_some() { "Trim mode: , and . move the edit a frame, Shift five (T leaves)" } else { "Trim mode: click an edge to pick it (Alt: just this clip's side); T leaves" };
+            painter.text(egui::pos2(areas.lanes.max.x - 10.0, areas.ruler.max.y + 12.0), egui::Align2::RIGHT_CENTER, note, egui::FontId::proportional(theme::SMALL_SIZE), theme::AMBER);
         }
         if let (Some(text), Some(pos)) = (&self.readout, ui.input(|i| i.pointer.latest_pos())) {
             // A dark pill by the pointer, the words in even-width digits.
@@ -386,6 +429,14 @@ impl Timeline {
                     }
                 }
                 Hit::Ruler { marker: None } => editor.seek(rate.snap(self.view.time(pos.x)).max(Time::ZERO)),
+                Hit::Clip { id, part } if self.trim_mode && part != geometry::Part::Body => {
+                    // An edge picked for the keys. Where another clip touches it, it is the cut between them (a roll)
+                    // unless Alt is held, which picks just this clip's side.
+                    let alt = ui.input(|i| i.modifiers.alt);
+                    multi_select::select_only(editor, id);
+                    self.trim_edit = Some(trim_edit_at(editor.project(), id, part, alt));
+                    if let Some(edge) = self.trim_edit.and_then(|e| trim_edge(editor.project(), e)) { editor.seek(edge); }
+                }
                 Hit::Clip { id, .. } if self.tool == Tool::Razor => {
                     let at = rate.snap(self.view.time(pos.x));
                     multi_select::select_only(editor, id);
@@ -465,10 +516,10 @@ impl Timeline {
                 let track = project.tracks[t].clone();
                 // Snapping off (Preferences, or Sequence → Snap): nothing to snap to.
                 let snap = crate::prefs::get().snap;
-                let points = if snap { project.snap_points(Some(id), &extra) } else { vec![] };
+                let points = if snap { project.snap_points_with_beats(Some(id), &extra, self.snap_beats) } else { vec![] };
                 // The cut before this clip, for the Roll tool: rolled from the clip that ends where this one starts.
                 let before = track.clips.iter().find(|c| c.end() == clip.start)
-                    .map(|c| (c.id, if snap { project.snap_points(Some(c.id), &extra) } else { vec![] }));
+                    .map(|c| (c.id, if snap { project.snap_points_with_beats(Some(c.id), &extra, self.snap_beats) } else { vec![] }));
                 // Ctrl or Shift on a clip only changes the selection (the click does it); nothing is dragged.
                 if keys.extends() && self.tool == Tool::Select { return Drag::Nothing; }
                 multi_select::keep_or_select(editor, id);
@@ -743,6 +794,34 @@ impl Timeline {
             ui.painter().with_clip_rect(areas.lanes).line_segment(
                 [egui::pos2(pos.x, areas.lanes.min.y), egui::pos2(pos.x, areas.lanes.max.y)], egui::Stroke::new(2.0_f32, theme::ACCENT));
             ui.ctx().set_cursor_icon(CursorIcon::Copy);
+        }
+        if response.dnd_hover_payload::<super::effect_presets::PresetDrag>().is_some() && areas.lanes.contains(pos) {
+            if let Hit::Clip { id, .. } = self.hit(editor.project(), rows, areas, pos) {
+                if let Some(rect) = self.clip_rect(editor.project(), rows, areas, id) {
+                    ui.painter().with_clip_rect(areas.lanes).rect_stroke(rect, 4, egui::Stroke::new(2.0_f32, theme::ACCENT), egui::StrokeKind::Inside);
+                }
+            }
+            ui.ctx().set_cursor_icon(CursorIcon::Copy);
+        }
+        if let Some(drag) = response.dnd_release_payload::<super::effect_presets::PresetDrag>() {
+            if areas.lanes.contains(pos) {
+                if let Hit::Clip { id, .. } = self.hit(editor.project(), rows, areas, pos) {
+                    multi_select::select_only(editor, id);
+                    super::effect_presets::apply_drag(editor, id, &drag);
+                }
+            }
+        }
+        if response.dnd_hover_payload::<super::library::LibraryDrag>().is_some() && areas.lanes.contains(pos) {
+            ui.painter().with_clip_rect(areas.lanes).line_segment(
+                [egui::pos2(pos.x, areas.lanes.min.y), egui::pos2(pos.x, areas.lanes.max.y)], egui::Stroke::new(2.0_f32, theme::ACCENT));
+            ui.ctx().set_cursor_icon(CursorIcon::Copy);
+        }
+        if let Some(drag) = response.dnd_release_payload::<super::library::LibraryDrag>() {
+            if areas.lanes.contains(pos) {
+                let track = geometry::row_at(rows, pos.y - areas.tracks.min.y + self.scroll_y).map(|r| editor.project().tracks[r.track].id);
+                let time = editor.project().settings.frame_rate.snap(self.view.time(pos.x)).max(Time::ZERO);
+                editor.import_at(vec![drag.0.clone()], Some((track, time)));
+            }
         }
         if let Some(drag) = response.dnd_release_payload::<TemplateDrag>() {
             if areas.lanes.contains(pos) {
@@ -1021,6 +1100,90 @@ mod tests {
 
     use super::*;
 
+    /// A thousand clips on twelve tracks, drawn the way the app draws them with the view scrolled and zoomed: the
+    /// time of a whole frame (layout, painting and egui's tessellation) is printed, and must stay far under what
+    /// would make dragging feel slow. The target is 8 ms a frame on the build machine; the bound here is looser
+    /// because test machines differ (`cargo test -- --nocapture` shows the numbers).
+    #[test]
+    fn a_thousand_clips_draw_within_the_frame_budget() {
+        let project = crate::store::sized_demo_project(2);
+        assert!(project.tracks.iter().map(|t| t.clips.len()).sum::<usize>() >= 1000);
+        let mut editor = Editor::new(std::path::PathBuf::from("no such folder"), project, crate::media::AudioPlayer::new(), std::sync::Arc::new(|| {}));
+        let (frames, waveforms) = (FrameServer::new(), crate::media::waveform::Waveforms::new());
+        let mut timeline = Timeline::default();
+        let ctx = egui::Context::default();
+        theme::apply(&ctx);
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1920.0, 520.0));
+        let mut times = vec![];
+        for n in 0..120 {
+            // Scrolls on and zooms in and out, as profile.rs does.
+            timeline.view.scroll(37.0);
+            if n % 30 == 29 { timeline.view.zoom_around(if (n / 30) % 2 == 0 { 1.6 } else { 1.0 / 1.6 }, timeline.view.x0 + timeline.view.width / 2.0); }
+            let input = egui::RawInput { screen_rect: Some(screen), ..Default::default() };
+            let started = std::time::Instant::now();
+            let out = ctx.run(input, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| timeline.ui(ui, &mut editor, &frames, &waveforms));
+            });
+            let _ = ctx.tessellate(out.shapes, out.pixels_per_point);
+            times.push(started.elapsed());
+        }
+        let summary = profile::summary("1000 clips, scrolling and zooming", &times);
+        eprintln!("{summary}");
+        let median = |t: &[std::time::Duration]| { let mut s = t.to_vec(); s.sort(); s[s.len() / 2] };
+        assert!(median(&times[10..]) < std::time::Duration::from_millis(40), "{summary}");
+
+        // The worst case: the whole timeline in view, every clip on screen at once.
+        timeline.zoom_to_fit(editor.project().duration());
+        let mut times = vec![];
+        for _ in 0..60 {
+            let input = egui::RawInput { screen_rect: Some(screen), ..Default::default() };
+            let started = std::time::Instant::now();
+            let out = ctx.run(input, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| timeline.ui(ui, &mut editor, &frames, &waveforms));
+            });
+            let _ = ctx.tessellate(out.shapes, out.pixels_per_point);
+            times.push(started.elapsed());
+        }
+        let summary = profile::summary("1000 clips, all in view", &times);
+        eprintln!("{summary}");
+        // 4–5 ms here (8–9 before narrow clips were drawn plainly); the bound leaves room for slow machines.
+        assert!(median(&times[10..]) < std::time::Duration::from_millis(20), "{summary}");
+    }
+
+    #[test]
+    fn nudging_an_edit_moves_it_by_frames_and_a_cut_moves_both_sides() {
+        use editor_core::{MediaItem, MediaKind, PlaceMode};
+        let mut p = Project::new("t");
+        let item = MediaItem { id: Id::new(), name: "a".into(), kind: MediaKind::Video, file_name: "a.mp4".into(), duration: Time::seconds(30.0),
+            width: 1920, height: 1080, frame_rate: None, has_audio: false, extra: Default::default() };
+        p.media.push(item.clone());
+        let track = p.track_for(MediaKind::Video).unwrap();
+        let a = p.insert(item.id, track, Time::ZERO, PlaceMode::NearestFree, false).unwrap().id;
+        // Shorter than its media, so a rolling edit has material to reveal.
+        p.trim_group_end(a, Time::seconds(10.0)).unwrap();
+        let b = p.insert(item.id, track, p.clip(a).unwrap().end(), PlaceMode::NearestFree, false).unwrap().id;
+        let (a_end, b_end) = (p.clip(a).unwrap().end(), p.clip(b).unwrap().end());
+        let mut editor = Editor::new(std::path::PathBuf::from("no such folder"), p, crate::media::AudioPlayer::new(), std::sync::Arc::new(|| {}));
+        let frame = editor.project().settings.frame_rate.frame();
+        // The cut between them, picked from either side's edge, rolls.
+        assert_eq!(trim_edit_at(editor.project(), b, geometry::Part::Start, false), TrimEdit::Cut(a));
+        assert_eq!(trim_edit_at(editor.project(), a, geometry::Part::End, false), TrimEdit::Cut(a));
+        assert_eq!(trim_edit_at(editor.project(), b, geometry::Part::Start, true), TrimEdit::Start(b));
+        assert!(nudge_edit(&mut editor, TrimEdit::Cut(a), 5));
+        assert_eq!(editor.project().clip(a).unwrap().end(), a_end + Time(frame.0 * 5));
+        assert_eq!(editor.project().clip(b).unwrap().start, a_end + Time(frame.0 * 5));
+        assert_eq!(editor.project().clip(b).unwrap().end(), b_end, "the far end stays");
+        assert!(nudge_edit(&mut editor, TrimEdit::Cut(a), -1));
+        assert_eq!(editor.project().clip(a).unwrap().end(), a_end + Time(frame.0 * 4));
+        // One side of a clip moves alone, leaving a gap.
+        assert!(nudge_edit(&mut editor, TrimEdit::End(b), -2));
+        assert_eq!(editor.project().clip(b).unwrap().end(), b_end - Time(frame.0 * 2));
+        assert!(editor.project().problems().is_empty());
+        // Each nudge is its own undo step.
+        editor.undo();
+        assert_eq!(editor.project().clip(b).unwrap().end(), b_end);
+    }
+
     #[test]
     fn every_tool_has_its_own_key() {
         let keys: Vec<String> = Tool::ALL.iter().map(|t| shortcuts::text(t.action())).collect();
@@ -1030,3 +1193,37 @@ mod tests {
 
 /// A timecode with its sign: "+00:00:00:05", "-00:00:01:00", or "00:00:00:00" when nothing moved.
 fn signed_timecode(rate: editor_core::FrameRate, delta: Time) -> String { readouts::signed(rate, delta) }
+
+/// The edit a click on a clip's edge picks in trim mode.
+fn trim_edit_at(p: &Project, id: Id, part: geometry::Part, alone: bool) -> TrimEdit {
+    let Some(clip) = p.clip(id) else { return TrimEdit::End(id) };
+    let track = p.locate(id).map(|(t, _)| &p.tracks[t]);
+    let touching = |at: Time, before: bool| track.and_then(|t| t.clips.iter().find(|c| if before { c.end() == at } else { c.start == at })).map(|c| c.id);
+    match part {
+        geometry::Part::Start => match (alone, touching(clip.start, true)) { (false, Some(left)) => TrimEdit::Cut(left), _ => TrimEdit::Start(id) },
+        _ => match (alone, touching(clip.end(), false)) { (false, Some(_)) => TrimEdit::Cut(id), _ => TrimEdit::End(id) },
+    }
+}
+
+/// Where an edit is on the timeline now (None when its clip has gone).
+pub fn trim_edge(p: &Project, edit: TrimEdit) -> Option<Time> {
+    match edit {
+        TrimEdit::Start(id) => p.clip(id).map(|c| c.start),
+        TrimEdit::End(id) | TrimEdit::Cut(id) => p.clip(id).map(|c| c.end()),
+    }
+}
+
+/// Moves an edit by `frames` (negative: earlier) as one undo step; the playhead goes to it. False when it can't
+/// move (the reason is shown).
+pub fn nudge_edit(editor: &mut Editor, edit: TrimEdit, frames: i64) -> bool {
+    let rate = editor.project().settings.frame_rate;
+    let Some(edge) = trim_edge(editor.project(), edit) else { return false };
+    let to = (edge + Time(rate.frame().0 * frames)).max(Time::ZERO);
+    let done = match edit {
+        TrimEdit::Start(id) => editor.edit("Nudge edit", |p| p.trim_group_start(id, to).map(|_| ())),
+        TrimEdit::End(id) => editor.edit("Nudge edit", |p| p.trim_group_end(id, to).map(|_| ())),
+        TrimEdit::Cut(left) => editor.edit("Nudge edit", |p| p.roll(left, to).map(|_| ())),
+    };
+    if done { if let Some(now) = trim_edge(editor.project(), edit) { editor.pause(); editor.seek(now); } }
+    done
+}

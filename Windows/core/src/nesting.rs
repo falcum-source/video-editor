@@ -478,3 +478,83 @@ impl Project {
         out
     }
 }
+
+// MARK: Sequences of their own
+
+impl Project {
+    fn sequence_item(&mut self, seq: NestedSequence) -> Id {
+        let s = self.settings;
+        self.media.push(MediaItem { id: seq.id, name: seq.name.clone(), kind: MediaKind::Sequence, file_name: String::new(),
+            duration: seq.duration(), width: s.width, height: s.height, frame_rate: Some(s.frame_rate), has_audio: false,
+            extra: Default::default() });
+        let id = seq.id;
+        self.nested.push(seq);
+        self.refresh_nested_media();
+        id
+    }
+
+    /// A new, empty sequence (one video and one audio track), as Premiere's New Sequence: a nested sequence that
+    /// isn't in any timeline yet, to open on its own tab and to edit into others. An empty name gives "Sequence N".
+    /// Gives its id (also its media item's).
+    pub fn new_sequence(&mut self, name: &str) -> EditResult<Id> {
+        if self.focused_sequence.is_some() { return Err(EditError::NoSuchSequence); }
+        let name = if name.trim().is_empty() { format!("Sequence {}", self.nested.len() + 1) } else { name.trim().to_string() };
+        let tracks = vec![Track::new(TrackKind::Video, "V1".into()), Track::new(TrackKind::Audio, "A1".into())];
+        Ok(self.sequence_item(NestedSequence { id: Id::new(), name, tracks, multicam: None }))
+    }
+
+    /// A copy of a sequence, named "… copy", with new tracks and clips (linked and grouped clips stay together
+    /// among themselves). Gives the copy's id.
+    pub fn duplicate_sequence(&mut self, id: Id) -> EditResult<Id> {
+        if self.focused_sequence.is_some() { return Err(EditError::NoSuchSequence); }
+        let original = self.nested_sequence(id).ok_or(EditError::NoSuchSequence)?.clone();
+        let mut links: HashMap<Id, Id> = HashMap::new();
+        let mut groups: HashMap<Id, Id> = HashMap::new();
+        let tracks = original.tracks.iter().map(|t| {
+            let mut copy = new_track(t.kind, &t.name, vec![], t.muted, t.hidden);
+            (copy.locked, copy.volume, copy.pan, copy.solo, copy.extra) = (t.locked, t.volume, t.pan, t.solo, t.extra.clone());
+            copy.clips = t.clips.iter().map(|c| {
+                let mut c = c.clone();
+                c.id = Id::new();
+                c.link_id = c.link_id.map(|l| *links.entry(l).or_default());
+                c.group_id = c.group_id.map(|g| *groups.entry(g).or_default());
+                c
+            }).collect();
+            copy
+        }).collect();
+        // A multicam source's angles name its tracks: a copy is a plain sequence.
+        Ok(self.sequence_item(NestedSequence { id: Id::new(), name: format!("{} copy", original.name), tracks, multicam: None }))
+    }
+}
+
+#[cfg(test)]
+mod sequence_tests {
+    use super::*;
+
+    #[test]
+    fn new_and_duplicated_sequences_are_whole_and_apart() {
+        let mut p = Project::new("t");
+        let a = p.new_sequence("").unwrap();
+        assert_eq!(p.nested_sequence(a).unwrap().name, "Sequence 1");
+        assert_eq!(p.media_item(a).unwrap().kind, MediaKind::Sequence);
+        assert_eq!(p.nested_sequence(a).unwrap().tracks.len(), 2);
+        // Edit inside it, then copy it.
+        let mut view = p.focused(a).unwrap();
+        let item = MediaItem::new("clip", MediaKind::Video, "c.mp4", Time::seconds(4.0));
+        view.media.push(item.clone());
+        let v1 = view.tracks[0].id;
+        view.insert(item.id, v1, Time::ZERO, PlaceMode::Overwrite, false).unwrap();
+        p.absorb(view);
+        assert_eq!(p.media_item(a).unwrap().duration, Time::seconds(4.0));
+        let b = p.duplicate_sequence(a).unwrap();
+        let (sa, sb) = (p.nested_sequence(a).unwrap(), p.nested_sequence(b).unwrap());
+        assert_eq!(sb.name, "Sequence 1 copy");
+        assert_eq!(sb.duration(), sa.duration());
+        assert_ne!(sb.tracks[0].clips[0].id, sa.tracks[0].clips[0].id);
+        assert_ne!(sb.tracks[0].id, sa.tracks[0].id);
+        assert!(p.problems().is_empty());
+        assert_eq!(p.duplicate_sequence(Id::new()), Err(EditError::NoSuchSequence));
+        // Not from inside a sequence's view.
+        assert!(p.focused(a).unwrap().new_sequence("x").is_err());
+    }
+}

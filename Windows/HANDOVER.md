@@ -37,17 +37,18 @@ The lead assigns items here (claims made on a branch aren't seen by the others u
 piece done, merge origin/main into your branch so it merges cleanly; the lead only merges clean branches.
 Done: 1 detection screens; 2, 9, 17 (win-screens); 3, 5, 12, 13, 16 (win-analysis-ui); 6 (win-core-analysis); 7, 20
 (win-docking); 14, 15 (win-parity); 18 (win-gpu-render); 22 (win-design); 24 (win-e2e).
-- win-parity: multicam polish and LUT browser done; timeline speed with 1000 clips (measure, cull, cache), then auto-reframe for 9:16 presets.
-- win-screens: 17 and shape keyframes done; a music and sound-effects Library panel, then saved effect presets.
+- win-parity: Clear caches command; Duplicate on Ctrl+Alt+D; a voice-over key; caption styles editor beyond presets.
+- win-screens: Project panel list view with columns (duration, size, frame rate, codec, used count), sorting, label colours, and hover-scrub on thumbnails.
 - win-analysis-ui: 16 done; a titler with motion presets, then background rendering of in-to-out while idle.
-- win-docking: 21 shortcut editor; keys in separate windows.
-- win-core-analysis: 19 loudness, ducking, noise reduction.
+- win-docking: undock panels into their own OS windows (second monitor), and a full-screen Program output on a chosen monitor (Premiere's "Playback on second display").
+- win-core-analysis: Remove background waits for the owner's OK on models. Meanwhile: find Swift Core rules (Core/Sources/EditorCore) with no Rust port in Windows/core and port them with the comparison.
 - win-design: a consistency pass over every window (no new features).
-- win-gpu-decode: scrub latency under 100 ms on the CI machine (warm decoders, smaller decode while scrubbing); then 23.
-- win-gpu-render: draw the Lumetri fields when win-looks-core lands them; GPU memory and first-frame time on open.
-- win-e2e: start-up and memory measuring checks; self-test checks for the export queue and transcript edits.
-- win-mixer-nesting-ui: audio effects UI, microphone picker, record-arm per track (voice-over target).
+- win-gpu-decode: smooth reverse and speed-ramp playback; smart rendering (copy untouched segments on export).
+- win-gpu-render: Remove background on the GPU (mask as an R8 texture), then a 10-bit preview path for HDR clips; Lumetri fields when win-looks-core lands them.
+- win-e2e: self-test checks for what landed since: auto reframe sequence, Library import, saved export presets and the export queue, moods/voice enhancer/limiter, HDR10 export tags, sequence tabs and multicam source, trim mode; then a check that a big project (500 clips) opens, scrolls and exports in a set time.
+- win-mixer-nesting-ui: iPad vs Windows audio engine gaps (track and master effects from MixRouting.swift, buses, sends); list the gaps first, then build them.
 - win-looks-core: keyframe graph port, then Lumetri fields in both cores (highlights, shadows, whites, blacks, vibrance, faded film, sharpen, tints, vignette roundness/feather); win-core-edits: Swift ports (graphic templates done, censors, chapters, ActionList).
+- win-curves: transform handles and mask editing on the Program monitor; the keyframe graph editor and motion path.
 - Track colours are stored in `track.extra["color"]` (win-parity); no new core field.
 - Owner-only checks on a real PC: sound out, the microphone, hardware encoders (NVIDIA, Intel, AMD), the card preview
   and export, 10-bit HEVC export, the updater's swap, `DestinovaStudio.exe --benchmark` and `--self-test <folder>`.

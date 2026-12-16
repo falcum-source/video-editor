@@ -26,6 +26,15 @@ pub fn export_still(project: &Project, folder: &Path, t: Time, settings: &StillE
     }
 }
 
+/// The project's frame at `t`, `w`×`h`, as RGBA bytes (the Source monitor's picture of a sequence).
+pub fn frame_rgba(project: &Project, folder: &Path, t: Time, w: u32, h: u32, media: &mut dyn Media) -> Result<Vec<u8>, String> {
+    let (w, h) = (w.clamp(1, 8192), h.clamp(1, 8192));
+    let mut rgba = vec![0u8; (w * h * 4) as usize];
+    let t = project.settings.frame_rate.floor(t.max(Time::ZERO));
+    draw_frames(project, folder, w, h, project.settings.frame_rate.frame(), &[t], media, &mut |_, img| { img.write_rgba(&mut rgba); Ok(false) })?;
+    Ok(rgba)
+}
+
 /// A stretch of the timeline as an animated GIF at `dest`. `progress` gets 0…1; `cancel` stops it (the part
 /// written is removed). Gives how many frames it holds.
 pub fn export_gif(project: &Project, folder: &Path, settings: &AnimatedExportSettings, dest: &Path, media: &mut dyn Media,

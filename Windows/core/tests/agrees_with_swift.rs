@@ -686,9 +686,17 @@ fn random_request(rng: &mut Rng, dragging: bool) -> (Value, Vec<(&'static str, T
         }
         97 => {
             let effect = vec![("audioEffect", Target::AudioEffect(rng.below(20), rng.below(8)))];
-            match rng.below(3) {
+            match rng.below(5) {
                 0 => (json!({"op": "removeAudioEffect"}), effect),
                 1 => (json!({"op": "moveAudioEffect", "index": rng.below(6) as i64 - 1}), effect),
+                2 => {
+                    let moods: Vec<&str> = editor_core::audio_effects::SOUND_MOODS.iter().copied().chain(["unknownMood"]).collect();
+                    (json!({"op": "setSoundMood", "mood": rng.pick(&moods)}), effect)
+                }
+                3 => {
+                    let mics: Vec<&str> = editor_core::audio_effects::VOICE_MICS.iter().copied().chain(["unknownMic"]).collect();
+                    (json!({"op": "setVoiceMic", "voiceMic": rng.pick(&mics)}), effect)
+                }
                 _ => (json!({"op": "setAudioEffectEnabled", "enabled": rng.chance(50)}), effect),
             }
         }

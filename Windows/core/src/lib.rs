@@ -14,6 +14,7 @@ pub mod censor;
 pub mod chapters;
 pub mod clipboard;
 pub mod color;
+pub mod ducking;
 pub mod easing;
 pub mod edits;
 pub mod effects;

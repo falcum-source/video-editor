@@ -91,6 +91,49 @@ impl Choice {
     }
 }
 
+
+impl Choice {
+    /// The choices a saved preset keeps.
+    fn user_preset(&self, name: String) -> super::export_presets::UserPreset {
+        use super::export_presets::UserPreset;
+        let o = &self.options;
+        UserPreset {
+            name,
+            size: match self.size { SizePreset::Project => "project", SizePreset::Uhd => "uhd", SizePreset::Hd => "hd",
+                                    SizePreset::Sd => "sd", SizePreset::Vertical => "vertical", SizePreset::Square => "square" }.into(),
+            quality: match self.quality { Quality::High => "high", Quality::Medium => "medium", Quality::Small => "small" }.into(),
+            codec: match self.codec { Codec::H264 => "h264", Codec::Hevc => "hevc", Codec::Av1 => "av1" }.into(),
+            container: match o.container { Container::Mp4 => "mp4", Container::Mov => "mov" }.into(),
+            rate: self.rate.map(|r| (r.numerator, r.denominator)),
+            mbps: match o.bitrate { VideoBitrate::Mbps(m) => Some(m), _ => None },
+            keyframe_seconds: o.keyframe_seconds,
+            ten_bit: o.ten_bit,
+            hardware: o.hardware,
+            captions: o.captions,
+            burn_timecode: o.burn_timecode,
+        }
+    }
+
+    /// Applies a saved preset; a word it doesn't know (a file from a newer version) leaves that choice as it was.
+    fn apply_user_preset(&mut self, u: &super::export_presets::UserPreset) {
+        match u.size.as_str() { "project" => self.size = SizePreset::Project, "uhd" => self.size = SizePreset::Uhd, "hd" => self.size = SizePreset::Hd,
+                                "sd" => self.size = SizePreset::Sd, "vertical" => self.size = SizePreset::Vertical,
+                                "square" => self.size = SizePreset::Square, _ => {} }
+        match u.quality.as_str() { "high" => self.quality = Quality::High, "medium" => self.quality = Quality::Medium,
+                                   "small" => self.quality = Quality::Small, _ => {} }
+        match u.codec.as_str() { "h264" => self.codec = Codec::H264, "hevc" => self.codec = Codec::Hevc, "av1" => self.codec = Codec::Av1, _ => {} }
+        match u.container.as_str() { "mp4" => self.options.container = Container::Mp4, "mov" => self.options.container = Container::Mov, _ => {} }
+        self.rate = u.rate.filter(|(n, d)| *n > 0 && *d > 0).map(|(n, d)| FrameRate::new(n, d));
+        self.options.bitrate = match u.mbps {
+            Some(m) if m.is_finite() => { let (lo, hi) = crate::export::options::MBPS_RANGE; VideoBitrate::Mbps(m.clamp(lo, hi)) }
+            _ => VideoBitrate::Auto,
+        };
+        self.options.keyframe_seconds = if u.keyframe_seconds.is_finite() { u.keyframe_seconds.clamp(0.0, 60.0) } else { 2.0 };
+        (self.options.ten_bit, self.options.hardware, self.options.captions, self.options.burn_timecode) =
+            (u.ten_bit, u.hardware, u.captions, u.burn_timecode);
+    }
+}
+
 /// Frame rates offered besides the project's own.
 const RATES: [(FrameRate, &str); 8] = [
     (FrameRate::NTSC24, "23.976 fps"), (FrameRate::FPS24, "24 fps"), (FrameRate::FPS25, "25 fps"), (FrameRate::NTSC30, "29.97 fps"),
@@ -104,25 +147,31 @@ const PRESETS: [Preset; 8] = [
     Preset { name: "Match project (high quality)", size: SizePreset::Project, quality: Quality::High, codec: Codec::H264, container: Container::Mp4 },
     Preset { name: "YouTube 4K", size: SizePreset::Uhd, quality: Quality::High, codec: Codec::Hevc, container: Container::Mp4 },
     Preset { name: "YouTube 1080p", size: SizePreset::Hd, quality: Quality::High, codec: Codec::H264, container: Container::Mp4 },
-    Preset { name: "TikTok / Reels / Shorts 9:16", size: SizePreset::Vertical, quality: Quality::High, codec: Codec::H264, container: Container::Mp4 },
+    Preset { name: "Instagram / TikTok 9:16", size: SizePreset::Vertical, quality: Quality::High, codec: Codec::H264, container: Container::Mp4 },
     Preset { name: "Instagram square 1:1", size: SizePreset::Square, quality: Quality::High, codec: Codec::H264, container: Container::Mp4 },
     Preset { name: "Social 1080p (smaller)", size: SizePreset::Hd, quality: Quality::Medium, codec: Codec::H264, container: Container::Mp4 },
-    Preset { name: "Master for other editors (MOV, project size)", size: SizePreset::Project, quality: Quality::High, codec: Codec::H264, container: Container::Mov },
+    Preset { name: "High quality master (MOV, project size)", size: SizePreset::Project, quality: Quality::High, codec: Codec::H264, container: Container::Mov },
     Preset { name: "Draft 720p", size: SizePreset::Sd, quality: Quality::Small, codec: Codec::H264, container: Container::Mp4 },
 ];
+
+/// The presets as plain values, for the self-test: name, size choice, quality, codec, file type.
+#[allow(dead_code)]
+pub(crate) fn presets() -> Vec<(&'static str, SizePreset, Quality, Codec, Container)> {
+    PRESETS.iter().map(|p| (p.name, p.size, p.quality, p.codec, p.container)).collect()
+}
 
 /// Seconds between key frames offered (0: the encoder chooses).
 const KEYFRAMES: [(f64, &str); 5] = [(0.0, "Automatic"), (0.5, "Every ½ s"), (1.0, "Every second"), (2.0, "Every 2 s"), (5.0, "Every 5 s")];
 
 /// What to export, worked out from the choices.
 #[derive(Clone, Copy)]
-enum Spec {
+pub(super) enum Spec {
     Video(ExportSettings, EncodeOptions),
     Sound(AudioExportSettings),
 }
 
 impl Spec {
-    fn extension(&self) -> &'static str {
+    pub(super) fn extension(&self) -> &'static str {
         match self { Spec::Video(_, o) => o.container.extension(), Spec::Sound(s) => s.format.extension() }
     }
 }
@@ -138,7 +187,8 @@ enum Stage {
 }
 
 /// An export waiting its turn: the project as it was when it was queued, so editing on doesn't change it.
-struct Queued { project: Project, media: PathBuf, spec: Spec, output: PathBuf }
+#[derive(Clone)]
+pub(super) struct Queued { pub(super) project: Project, pub(super) media: PathBuf, pub(super) spec: Spec, pub(super) output: PathBuf }
 
 /// What the choices window asks of the queue.
 #[derive(Default)]
@@ -159,6 +209,9 @@ pub struct ExportDialog {
 
 impl ExportDialog {
     pub fn is_open(&self) -> bool { self.stage.is_some() }
+
+    /// The exports added with "Add to queue" since last asked, for the export queue window (export_queue.rs).
+    pub(super) fn take_queued(&mut self) -> Vec<Queued> { self.queue.drain(..).collect() }
 
     pub fn open(&mut self, editor: &mut Editor) {
         if self.stage.is_some() { return; }
@@ -193,10 +246,10 @@ impl ExportDialog {
             .show(ctx, |ui| {
                 ui.set_width(WIDTH);
                 match stage {
-                    Stage::Choosing => next = choosing(ui, ctx, editor, &mut choice, encoders, None, queue.len(), &mut ask),
+                    Stage::Choosing => next = choosing(ui, ctx, editor, &mut choice, encoders, None, 0, &mut ask),
                     Stage::Saving(rx, spec, to_queue) => {
                         let (spec, to_queue) = (*spec, *to_queue);
-                        choosing(ui, ctx, editor, &mut choice, encoders, Some("Choosing where to save…"), queue.len(), &mut ask);
+                        choosing(ui, ctx, editor, &mut choice, encoders, Some("Choosing where to save…"), 0, &mut ask);
                         if let Ok(picked) = rx.try_recv() {
                             next = Some(Some(match picked {
                                 Some(output) if to_queue => {
@@ -224,7 +277,7 @@ impl ExportDialog {
                                 });
                             }
                         } else {
-                            progress(ui, editor, job, output, *started, cancelling, queue.len());
+                            progress(ui, editor, job, output, *started, cancelling, 0);
                             ctx.request_repaint_after(PROGRESS_REDRAW);
                         }
                     }
@@ -355,14 +408,55 @@ fn choosing(ui: &mut egui::Ui, ctx: &egui::Context, editor: &Editor, choice: &mu
 fn video_rows(ui: &mut egui::Ui, p: &Project, base: &ExportSettings, settings: &ExportSettings, choice: &mut Choice,
               encoders: &[EncoderInfo], combo_width: f32) {
     ui.label("Preset");
-    let current = PRESETS.iter().find(|x| x.size == choice.size && x.quality == choice.quality && x.codec == choice.codec
-        && x.container == choice.options.container && choice.rate.is_none()).map(|x| x.name).unwrap_or("Custom");
-    egui::ComboBox::from_id_salt("export-preset").selected_text(current).width(combo_width).show_ui(ui, |ui| {
-        for x in &PRESETS {
-            if ui.selectable_label(current == x.name, x.name).clicked() {
-                (choice.size, choice.quality, choice.codec, choice.rate) = (x.size, x.quality, x.codec, None);
-                choice.options.container = x.container;
+    let saved = super::export_presets::list();
+    let matches_saved = |u: &super::export_presets::UserPreset| {
+        let mut probe = *choice;
+        probe.apply_user_preset(u);
+        probe.size == choice.size && probe.quality == choice.quality && probe.codec == choice.codec && probe.rate == choice.rate
+            && probe.options == choice.options
+    };
+    let current = saved.iter().find(|u| matches_saved(u)).map(|u| u.name.clone())
+        .or_else(|| PRESETS.iter().find(|x| x.size == choice.size && x.quality == choice.quality && x.codec == choice.codec
+            && x.container == choice.options.container && choice.rate.is_none()).map(|x| x.name.to_string()))
+        .unwrap_or_else(|| "Custom".into());
+    ui.horizontal(|ui| {
+        egui::ComboBox::from_id_salt("export-preset").selected_text(current.as_str()).width((combo_width - 34.0).max(80.0)).show_ui(ui, |ui| {
+            for x in &PRESETS {
+                if ui.selectable_label(current == x.name, x.name).clicked() {
+                    (choice.size, choice.quality, choice.codec, choice.rate) = (x.size, x.quality, x.codec, None);
+                    choice.options.container = x.container;
+                }
             }
+            if !saved.is_empty() { ui.separator(); ui.weak("Your presets"); }
+            for u in &saved {
+                let r = ui.selectable_label(current == u.name, format!("{} {}", icons::STAR, u.name))
+                    .on_hover_text("Right-click to delete");
+                if r.clicked() { choice.apply_user_preset(u); }
+                r.context_menu(|ui| {
+                    if ui.button("Delete this preset").clicked() { super::export_presets::remove(&u.name); ui.close(); }
+                });
+            }
+        });
+        let save = ui.add_sized([28.0, 24.0], egui::Button::new(icons::STAR)).on_hover_text("Save these choices as a preset of your own");
+        let id = ui.id().with("save-preset");
+        if save.clicked() { ui.memory_mut(|m| m.data.insert_temp(id, Some(String::new()))); }
+        if let Some(Some(mut name)) = ui.memory(|m| m.data.get_temp::<Option<String>>(id)) {
+            let mut close = false;
+            egui::Window::new("Save preset").collapsible(false).resizable(false).anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0]).show(ui.ctx(), |ui| {
+                ui.label("Name for this preset");
+                let r = ui.text_edit_singleline(&mut name);
+                if !r.has_focus() && name.is_empty() { r.request_focus(); }
+                let ok = !name.trim().is_empty();
+                ui.horizontal(|ui| {
+                    if ui.add_enabled(ok, egui::Button::new("Save")).clicked()
+                        || (ok && r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter))) {
+                        super::export_presets::add(choice.user_preset(name.trim().to_string()));
+                        close = true;
+                    }
+                    if ui.button("Cancel").clicked() { close = true; }
+                });
+            });
+            ui.memory_mut(|m| m.data.insert_temp(id, if close { None } else { Some(name) }));
         }
     });
     ui.end_row();
@@ -570,12 +664,18 @@ fn snapshot(editor: &Editor, spec: Spec, output: PathBuf) -> Queued {
     Queued { project: editor.root_project().clone(), media: crate::store::media_folder(&editor.folder), spec, output }
 }
 
-fn launch(q: Queued) -> Stage {
+/// Starts the export of a queued item on its own thread (the export queue window uses this too).
+pub(super) fn start_job(q: Queued) -> (ExportJob, PathBuf) {
     let Queued { project, media, spec, output } = q;
     let job = match spec {
         Spec::Video(settings, options) => ExportJob::start_with(project, media, output.clone(), settings, options),
         Spec::Sound(settings) => ExportJob::start_audio(project, media, output.clone(), settings),
     };
+    (job, output)
+}
+
+fn launch(q: Queued) -> Stage {
+    let (job, output) = start_job(q);
     Stage::Running { job, output, started: Instant::now(), cancelling: false }
 }
 
@@ -685,13 +785,13 @@ fn ask_where(ctx: &egui::Context, project_name: &str, spec: Spec) -> Receiver<Op
 /// Selects the file in a File Explorer window. Explorer wants the path quoted after the comma, which Rust's usual
 /// argument quoting doesn't do, so the argument is passed as it is.
 #[cfg(windows)]
-fn show_in_folder(path: &Path) {
+pub(super) fn show_in_folder(path: &Path) {
     use std::os::windows::process::CommandExt;
     let _ = std::process::Command::new("explorer").raw_arg(format!("/select,\"{}\"", path.display())).spawn();
 }
 
 #[cfg(not(windows))]
-fn show_in_folder(_: &Path) {}
+pub(super) fn show_in_folder(_: &Path) {}
 
 // MARK: Plain rules
 
@@ -734,7 +834,7 @@ fn time_left(elapsed: Duration, progress: f32) -> Option<Duration> {
 }
 
 /// "45 s", "3 min 20 s", "1 h 5 min".
-fn duration_text(seconds: f64) -> String {
+pub(super) fn duration_text(seconds: f64) -> String {
     let s = seconds.max(0.0).round() as u64;
     match s {
         0..=59 => format!("{s} s"),
@@ -745,7 +845,7 @@ fn duration_text(seconds: f64) -> String {
 }
 
 /// "850 KB", "12 MB", "1.4 GB".
-fn bytes_text(bytes: f64) -> String {
+pub(super) fn bytes_text(bytes: f64) -> String {
     const MB: f64 = 1_000_000.0;
     if bytes < MB { format!("{:.0} KB", (bytes / 1000.0).max(1.0)) }
     else if bytes < 1000.0 * MB { format!("{:.0} MB", bytes / MB) }
@@ -754,6 +854,36 @@ fn bytes_text(bytes: f64) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_saved_preset_brings_the_choices_back() {
+        let mut c = Choice::default();
+        c.size = SizePreset::Vertical; c.quality = Quality::Medium; c.codec = Codec::Hevc;
+        c.rate = Some(FrameRate::FPS30);
+        c.options.container = Container::Mov; c.options.bitrate = VideoBitrate::Mbps(12.5);
+        c.options.keyframe_seconds = 1.0; c.options.ten_bit = true; c.options.hardware = false;
+        let u = c.user_preset("Mine".into());
+        let text = serde_json::to_string(&u).unwrap();
+        let back: super::super::export_presets::UserPreset = serde_json::from_str(&text).unwrap();
+        let mut d = Choice::default();
+        d.apply_user_preset(&back);
+        assert_eq!((d.size, d.quality, d.codec, d.rate), (c.size, c.quality, c.codec, c.rate));
+        assert_eq!(d.options, c.options);
+    }
+
+    #[test]
+    fn a_saved_preset_with_unknown_words_or_bad_numbers_is_tamed() {
+        let mut u = Choice::default().user_preset("x".into());
+        u.size = "8k".into(); u.codec = "vp9".into(); u.rate = Some((0, 0)); u.mbps = Some(f64::NAN); u.keyframe_seconds = f64::INFINITY;
+        let mut c = Choice::default();
+        c.size = SizePreset::Hd;
+        c.apply_user_preset(&u);
+        assert_eq!(c.size, SizePreset::Hd);
+        assert_eq!(c.codec, Codec::H264);
+        assert_eq!(c.rate, None);
+        assert_eq!(c.options.bitrate, VideoBitrate::Auto);
+        assert_eq!(c.options.keyframe_seconds, 2.0);
+    }
+
     use super::*;
     use crate::export::EncoderInfo;
 
