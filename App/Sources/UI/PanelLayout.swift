@@ -58,7 +58,11 @@ struct PanelLayout: Equatable {
         let middle = panels.active(.middle) != nil
         let bottom = panels.active(.bottom) != nil
         let width = size.width - 3 * CGFloat(max(0, top.count - 1))
-        let side = standardWidth ?? min(max(208, width * sideFraction), width / 3)
+        // Four tabs next to Program need 220 points including the panel menu.
+        // Use the whole group so a selection change never moves the divider.
+        let sideMinimum: CGFloat = top.count == 2 && top.contains { $0 != .centre && panels.groups[$0]?.count == 4 }
+            ? 220 : 208
+        let side = standardWidth ?? min(max(sideMinimum, width * sideFraction), width / 3)
         let count = [!top.isEmpty, middle, bottom].filter { $0 }.count
         let available = max(0, size.height - 3 * CGFloat(max(0, count - 1)))
         var height: CGFloat

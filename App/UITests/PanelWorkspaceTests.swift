@@ -133,15 +133,22 @@ final class PanelWorkspaceTests: XCTestCase {
             controls.isHittable && menu.exists && controls.frame.maxX <= menu.frame.minX + 1
         }, object: controls)
         XCTAssertEqual(XCTWaiter.wait(for: [revealed], timeout: 4), .completed)
-        // Selecting a fully visible neighbour must leave the scrolled strip in place.
-        if effects.frame.minX >= app.windows.firstMatch.frame.minX && effects.isHittable {
-            let origin = effects.frame.minX
-            effects.tap()
-            XCTAssertTrue(effects.isSelected)
-            XCTAssertEqual(effects.frame.minX, origin, accuracy: 1)
-            controls.tap()
-            XCTAssertTrue(controls.isSelected)
+        // Every tab keeps a full drag target and stays visible without scrolling.
+        let tabs = [app.buttons["Project"], effects, controls]
+        let frames = tabs.map { $0.frame }
+        for tab in tabs {
+            XCTAssertTrue(tab.waitForHittable())
+            assertMinimumTouchTarget(tab)
+            XCTAssertLessThanOrEqual(tab.frame.maxX, menu.frame.minX + 1)
         }
+        XCTAssertLessThanOrEqual(frames[0].maxX, frames[1].minX + 1)
+        XCTAssertLessThanOrEqual(frames[1].maxX, frames[2].minX + 1)
+        effects.tap()
+        XCTAssertTrue(effects.isSelected)
+        XCTAssertEqual(tabs.map { $0.frame }, frames)
+        controls.tap()
+        XCTAssertTrue(controls.isSelected)
+        XCTAssertEqual(tabs.map { $0.frame }, frames)
         menu.tap()
         app.buttons["Float Effect Controls"].tap()
         let dock = app.buttons["Dock Effect Controls"]
