@@ -194,4 +194,56 @@ final class RelinkCopyTests: XCTestCase {
         XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: root.path), [project.id.uuidString])
         XCTAssertEqual(try ProjectStore(root: root).open(project.id), project)
     }
+
+    @MainActor
+    func testMissingVersionUsesOnlyItsOwnOptimizedRecordingAfterReopen() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = ProjectStore(root: root)
+        var project = try store.create(name: "Interview")
+        var item = MediaItem(name: "Guest", kind: .video, fileName: "first.mov", duration: Time(seconds: 2),
+                             width: 640, height: 360, frameRate: .fps30, hasAudio: true)
+        item.audioStreams = [MediaAudioStream(index: 0, trackID: 12), MediaAudioStream(index: 1, trackID: 14)]
+        project.media = [item]
+        let track = try XCTUnwrap(project.videoTracks.first?.id)
+        _ = try project.insert(media: item.id, inTrack: track, at: .zero, streams: .merged)
+        try store.save(project)
+        let folder = store.folder(project.id)
+        let keeper = VersionKeeper(projectFolder: folder)
+        let version = try XCTUnwrap(keeper.take(project, kind: .manual, name: "Before optimisation"))
+        keeper.flush()
+        let words = [TranscriptWord(text: "Hello", start: .zero, duration: Time(seconds: 0.5), speaker: 0)]
+        let interview = Transcript(mediaID: item.id, locale: "en", words: words, speakers: ["Guest"])
+        let records = TranscriptStore(folder: folder.appendingPathComponent("Transcripts"), media: [item])
+        try records.saveDetected([item.id: interview], streams: [item.id: [1]], chosen: [item.id])
+        try records.useOptimizedCopy(item.id, from: item.fileName, to: "optimized.mov")
+        project.media[0].fileName = "optimized.mov"
+        project.media[0].audioStreams = [MediaAudioStream(index: 0, trackID: 2), MediaAudioStream(index: 1, trackID: 3)]
+        project.media[0].frameRate = .fps60
+        // Model the folder after cleanup. These storage-only fixtures are never decoded.
+        try Data([1]).write(to: store.mediaFolder(project.id).appendingPathComponent("optimized.mov"))
+        try store.save(project)
+
+        let reopened = ProjectStore(root: root)
+        let editor = EditorModel(project: try reopened.open(project.id), store: reopened)
+        let copyID = try await editor.restoreVersion(version, asCopy: true)
+        let disk = ProjectStore(root: root)
+        let copy = try disk.open(copyID)
+        let restored = EditorModel(project: copy, store: disk)
+        XCTAssertEqual(copy.media, project.media)
+        XCTAssertEqual(restored.transcripts.transcript(item.id), interview)
+        XCTAssertEqual(restored.transcripts.confirmedMicrophones[item.id], [1])
+        XCTAssertEqual(try disk.open(project.id), project)
+
+        // Matching UUID, stream count, timing and dimensions alone never authorize a relink.
+        try records.archiveForRelink(item.id, from: "optimized.mov", restoring: "unrelated.mov")
+        project.media[0].fileName = "unrelated.mov"
+        try Data([2]).write(to: store.mediaFolder(project.id).appendingPathComponent("unrelated.mov"))
+        try store.save(project)
+        let unrelated = EditorModel(project: project, store: store)
+        let offlineID = try await unrelated.restoreVersion(version, asCopy: true)
+        let offline = try store.open(offlineID)
+        XCTAssertEqual(offline.mediaItem(item.id)?.fileName, "")
+        XCTAssertTrue(EditorModel(project: offline, store: store).transcripts.confirmedMicrophones.isEmpty)
+    }
 }
