@@ -111,6 +111,19 @@ final class VersionKeeper: ObservableObject {
 
     // MARK: Reading and tidying
 
+    struct Changed: LocalizedError {
+        var errorDescription: String? { "This version changed or was deleted. Check the Versions list and try again." }
+    }
+
+    // A second window may have pinned or renamed this exact snapshot while
+    // a prompt was visible. Creation dates lose fractions on disk, so compare
+    // the stable payload identity and the two mutable fields instead.
+    func isCurrent(_ reviewed: ProjectVersion) -> Bool {
+        guard let current = index.version(reviewed.id) else { return false }
+        return current.name == reviewed.name && current.kind == reviewed.kind &&
+            current.fingerprint == reviewed.fingerprint && current.byteCount == reviewed.byteCount
+    }
+
     /// A version's project. Waits for files still being written.
     func project(of version: ProjectVersion) throws -> Project {
         flush()
@@ -118,24 +131,26 @@ final class VersionKeeper: ObservableObject {
             let current = try Data(contentsOf: folder.appendingPathComponent(VersionIndex.indexFileName))
             guard current == indexData else { throw CocoaError(.fileReadCorruptFile) }
         }
-        guard let current = index.version(version.id), current.fingerprint == version.fingerprint,
-              current.byteCount == version.byteCount else { throw CocoaError(.fileReadCorruptFile) }
+        guard isCurrent(version) else { throw Changed() }
         let data = try Data(contentsOf: folder.appendingPathComponent(version.fileName))
-        guard data.count == current.byteCount, VersionIndex.fingerprint(data) == current.fingerprint else {
+        guard data.count == version.byteCount, VersionIndex.fingerprint(data) == version.fingerprint else {
             throw CocoaError(.fileReadCorruptFile)
         }
         return try ProjectFile.decode(data)
     }
 
-    func remove(_ id: UUID) {
+    @discardableResult
+    func remove(_ id: UUID, reviewed: ProjectVersion? = nil) -> Bool {
+        if let reviewed, reviewed.id != id || !isCurrent(reviewed) { return false }
         var next = index
-        guard let gone = next.remove(id) else { return }
-        _ = writeIndex(next, removing: [gone])
+        guard let gone = next.remove(id) else { return false }
+        return writeIndex(next, removing: [gone])
     }
 
     /// Renames a version; it then counts as the user's own and is never pruned. False for a blank name.
     @discardableResult
-    func rename(_ id: UUID, to name: String) -> Bool {
+    func rename(_ id: UUID, to name: String, reviewed: ProjectVersion? = nil) -> Bool {
+        if let reviewed, reviewed.id != id || !isCurrent(reviewed) { return false }
         var next = index
         guard next.rename(id, to: name) else { return false }
         return writeIndex(next, removing: [])
