@@ -21,6 +21,8 @@ case "$1" in
          -only-testing:EditorUITests/PanelWorkspaceTests -only-testing:EditorUITests/ProjectBarTests
          -only-testing:EditorUITests/ProjectBinTests
          -only-testing:EditorUITests/TransportRangeTests/testWideTabletStepsAndTimelineActions
+         -only-testing:EditorUITests/SubjectStillUITests
+         -only-testing:EditorUITests/CaptionTimingPanelTests/testCaptionExitAtLargeTextInBothOrientations
          -only-testing:EditorUITests/AutoCaptionTests)
     ;;
   engine)
