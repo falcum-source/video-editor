@@ -9,6 +9,7 @@ extension XCUIApplication {
         XCTAssertTrue(inspector.waitForExistence(timeout: 5), file: file, line: line)
         let settings = buttons["Clip settings"].firstMatch
         for _ in 0..<8 where !settings.isHittable { inspector.swipeDown() }
+        for _ in 0..<4 where !settings.isHittable { inspector.swipeUp() }
         XCTAssertTrue(settings.waitForHittable(), file: file, line: line)
         if !settings.isSelected { settings.tap() }
     }
