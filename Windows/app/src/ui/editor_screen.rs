@@ -860,6 +860,11 @@ impl EditorScreen {
             NextMarker | PreviousMarker => !p.markers.is_empty(),
             MarkIn | MarkOut | ClearInOut | PlayPause | FrameBack | FrameForward | GoToStart | GoToEnd if self.source_has_keys() => true,
             ClearInOut => p.in_point.is_some() || p.out_point.is_some(),
+            ClearBeats => clip.and_then(|c| p.media_item(c.media_id)).is_some_and(|m| m.beat_grid().is_some()),
+            GoToIn | ClearIn => p.in_point.is_some(),
+            GoToOut | ClearOut => p.out_point.is_some(),
+            RemoveMarker => p.markers.iter().any(|m| (m.time - self.editor.playhead()).0.abs() < p.frame().0),
+            SelectClipAtPlayhead => p.tracks.iter().any(|t| t.clip_at(self.editor.playhead()).is_some()),
             InsertSource | OverwriteSource if self.timeline.trim_mode && self.timeline.trim_edit.is_some() => true,
             InsertSource | OverwriteSource => self.source.media().is_some_and(|m| p.source_range_of(m).is_some() || p.media_item(m).is_some_and(|i| !i.has_length())),
             Lift | Extract => p.marked_range().is_some(),
@@ -891,6 +896,7 @@ impl EditorScreen {
         s.checked.insert(Action::TogglePlaybackStats, self.layout.playback_stats);
         s.checked.insert(Action::ToggleMulticamView, self.multicam_view);
         s.checked.insert(Action::ToggleSnap, crate::prefs::get().snap);
+        s.checked.insert(Action::SnapToBeats, self.timeline.snap_beats);
         s.checked.insert(Action::MaximizePanel, self.maximized.is_some());
         s.workspaces = self.workspaces.names();
         s.workspace = self.workspaces.current;
@@ -1013,6 +1019,19 @@ impl EditorScreen {
             PreviousMarker => e.go_to_marker(false),
             MarkIn => { e.edit("Mark in", |p: &mut Project| { p.set_in_point(Some(playhead)); Ok::<_, editor_core::EditError>(()) }); }
             MarkOut => { e.edit("Mark out", |p: &mut Project| { p.set_out_point(Some(playhead)); Ok::<_, editor_core::EditError>(()) }); }
+            GoToIn => { if let Some(t) = e.project().in_point { e.pause(); e.seek(t); } }
+            GoToOut => { if let Some(t) = e.project().out_point { e.pause(); e.seek(t); } }
+            ClearIn => { e.edit("Clear in", |p: &mut Project| { p.set_in_point(None); Ok::<_, editor_core::EditError>(()) }); }
+            ClearOut => { e.edit("Clear out", |p: &mut Project| { p.set_out_point(None); Ok::<_, editor_core::EditError>(()) }); }
+            RemoveMarker => {
+                let frame = e.project().frame();
+                if let Some(id) = e.project().markers.iter().find(|m| (m.time - playhead).0.abs() < frame.0).map(|m| m.id) { e.remove_marker(id); }
+            }
+            // The clip under the playhead on the highest track that has one (Premiere's D).
+            SelectClipAtPlayhead => {
+                let found = e.project().tracks.iter().rev().find_map(|t| t.clip_at(playhead)).map(|c| c.id);
+                if let Some(id) = found { super::multi_select::select_only(e, id); }
+            }
             MarkClip => { if let Some(id) = e.selection { e.edit("Mark clip", |p: &mut Project| p.mark_clip(id)); } }
             ClearInOut => {
                 e.edit("Clear in and out", |p: &mut Project| { p.set_in_point(None); p.set_out_point(None); Ok::<_, editor_core::EditError>(()) });
@@ -1066,6 +1085,11 @@ impl EditorScreen {
             CreateMulticam => self.multicam_dialog.open(&[]),
             ToggleMulticamView => self.multicam_view = !self.multicam_view,
             Preferences => self.preferences.open(),
+            SnapToBeats => self.timeline.snap_beats = !self.timeline.snap_beats,
+            ClearBeats => {
+                let media = e.selected_clip().map(|c| c.media_id);
+                if let Some(media) = media { e.edit("Clear beats", |p: &mut Project| p.set_beat_grid(None, media)); }
+            }
             ToggleSnap => {
                 let mut p = crate::prefs::get();
                 p.snap = !p.snap;

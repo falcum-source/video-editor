@@ -34,6 +34,8 @@ pub struct MediaBin {
     /// Sorted by codec (the core has no such key): ascending or not. Overrides `sort` for the items.
     codec_sort: Option<bool>,
     selected: Option<Id>,
+    /// The media item whose properties window is open.
+    info: Option<Id>,
     /// Icon view: tiles with a picture, scrubbed by moving the pointer over one.
     icons: bool,
     thumbs: Thumbs,
@@ -145,6 +147,7 @@ impl MediaBin {
                 else { (icons::DOWNLOAD, "No media yet", "Import files, or drop them on the window.") };
             widgets::empty_state(ui, icon, a, b);
             self.smart_window(ui.ctx(), editor);
+            self.info_window(ui.ctx(), editor);
             return import;
         }
         let mut place = None;
@@ -235,6 +238,7 @@ impl MediaBin {
             if editor.project().media_item(id).is_some() { self.opened = Some(id); } else { editor.place_media(id, None, None); }
         }
         self.smart_window(ui.ctx(), editor);
+            self.info_window(ui.ctx(), editor);
         import
     }
 
@@ -439,6 +443,7 @@ impl MediaBin {
             ui.close();
         }
         ui.separator();
+        if widgets::menu_item(ui, "Properties…", "", !item.is_subclip) { self.info = Some(item.media_id); ui.close(); }
         ui.menu_button("Label", |ui| {
             if widgets::menu_item(ui, "None", "", true) { change(editor, "Label", |p| p.set_label(None, &[id])); ui.close(); }
             for l in MediaLabel::ALL {
@@ -512,6 +517,39 @@ impl MediaBin {
     }
 
     /// The window that makes or changes a smart bin.
+    /// What the project knows about a media file and what the disk says: kind, size on disk, picture and sound, and
+    /// where it is used.
+    fn info_window(&mut self, ctx: &egui::Context, editor: &mut Editor) {
+        let Some(id) = self.info else { return };
+        let Some(item) = editor.project().media_item(id).cloned() else { self.info = None; return };
+        let path = editor.media_path(&item);
+        let disk = std::fs::metadata(&path).ok().map(|m| m.len());
+        let uses = editor.project().usage_count(id);
+        let rate = editor.project().settings.frame_rate;
+        let mut open = true;
+        egui::Window::new(format!("Properties: {}", item.name)).id(egui::Id::new("media-properties")).open(&mut open)
+            .collapsible(false).resizable(false).show(ctx, |ui| {
+                egui::Grid::new("media-properties-grid").num_columns(2).spacing([14.0, 4.0]).show(ui, |ui| {
+                    let mut row = |ui: &mut egui::Ui, name: &str, value: String| {
+                        ui.label(RichText::new(name).color(theme::TEXT_DIM));
+                        ui.label(value);
+                        ui.end_row();
+                    };
+                    row(ui, "Name", item.name.clone());
+                    row(ui, "Kind", kind_name(item.kind).to_string());
+                    row(ui, "File", item.file_name.clone());
+                    row(ui, "Size on disk", disk.map_or("the file isn't there".to_string(), |b| super::export_dialog::bytes_text(b as f64)));
+                    if item.width > 0 && item.height > 0 { row(ui, "Picture", format!("{} × {} pixels", item.width, item.height)); }
+                    if let Some(r) = item.frame_rate { row(ui, "Frame rate", widgets::rate_text(r)); }
+                    if item.has_length() { row(ui, "Length", rate.timecode(item.duration)); }
+                    if matches!(item.kind, MediaKind::Video | MediaKind::Audio) { row(ui, "Sound", if item.has_audio || item.kind == MediaKind::Audio { "yes" } else { "none" }.to_string()); }
+                    row(ui, "Used", format!("{uses} time{} on the timelines", if uses == 1 { "" } else { "s" }));
+                    row(ui, "Location", path.display().to_string());
+                });
+            });
+        if !open { self.info = None; }
+    }
+
     fn smart_window(&mut self, ctx: &egui::Context, editor: &mut Editor) {
         let Some(d) = &mut self.draft else { return };
         let (mut save, mut close) = (false, false);
