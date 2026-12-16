@@ -247,6 +247,9 @@ pub(super) fn param(ui: &mut egui::Ui, editor: &mut Editor, name: &str, value: f
     anim: Option<(&Clip, Target)>) {
     let enabled = !anim.is_some_and(|(clip, target)| keyframes::locked_out(editor, clip, target));
     let mut v = value;
+    // In a narrow panel (or a large interface size) the keyframe controls go on a line of their own under the
+    // name, so they never run into the value.
+    let narrow = ui.available_width() < LABEL_WIDTH + KEYFRAME_ROOM;
     ui.horizontal(|ui| {
         ui.set_min_height(theme::ROW);
         // The names in a column of their own, so the keyframe controls line up from row to row.
@@ -255,7 +258,7 @@ pub(super) fn param(ui: &mut egui::Ui, editor: &mut Editor, name: &str, value: f
         job.wrap = egui::text::TextWrapping::truncate_at_width(LABEL_WIDTH - 4.0);
         let g = ui.painter().layout_job(job);
         ui.painter().galley(egui::pos2(cell.min.x, cell.center().y - g.size().y / 2.0), g, theme::TEXT_DIM);
-        if let Some((clip, target)) = anim {
+        if let Some((clip, target)) = anim.filter(|_| !narrow) {
             ui.scope(|ui| keyframes::controls(ui, editor, clip, target, name));
         }
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -284,6 +287,9 @@ pub(super) fn param(ui: &mut egui::Ui, editor: &mut Editor, name: &str, value: f
             });
         });
     });
+    if let Some((clip, target)) = anim.filter(|_| narrow) {
+        ui.horizontal(|ui| keyframes::controls(ui, editor, clip, target, name));
+    }
     let mut s = value;
     let r = widgets::slider(ui, enabled, &mut s, range);
     r.widget_info(|| egui::WidgetInfo::slider(enabled, s, name));
@@ -298,6 +304,8 @@ pub(super) fn param(ui: &mut egui::Ui, editor: &mut Editor, name: &str, value: f
 
 /// The width of the names' column in Effect Controls.
 const LABEL_WIDTH: f32 = 78.0;
+/// What a row needs right of the names for the keyframe controls, the value and its reset side by side.
+const KEYFRAME_ROOM: f32 = 250.0;
 
 // MARK: The effect stack
 

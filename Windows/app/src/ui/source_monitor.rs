@@ -586,17 +586,17 @@ impl SourceMonitor {
         let mut pressed: Option<&str> = None;
         let mut button = |ui: &mut egui::Ui, icon: &str, label: &str, id: &'static str| { if widgets::icon_button(ui, icon, label, true).clicked() { pressed = Some(id); } };
         widgets::tool_divider(&mut t);
-        button(&mut t, "{", "Mark in (I)", "in");
-        button(&mut t, "}", "Mark out (O)", "out");
+        button(&mut t, "{", &super::shortcuts::tip("Mark in", super::shortcuts::Action::MarkIn), "in");
+        button(&mut t, "}", &super::shortcuts::tip("Mark out", super::shortcuts::Action::MarkOut), "out");
         widgets::tool_divider(&mut t);
-        button(&mut t, icons::FIRST, "Go to the start", "start");
-        button(&mut t, icons::LEFT, "Back one frame", "back");
-        button(&mut t, if self.playing.is_some() { icons::PAUSE } else { icons::PLAY }, "Play / stop (Space)", "play");
-        button(&mut t, icons::RIGHT, "Forward one frame", "fwd");
-        button(&mut t, icons::LAST, "Go to the end", "end");
+        button(&mut t, icons::FIRST, &super::shortcuts::tip("Go to the start", super::shortcuts::Action::GoToStart), "start");
+        button(&mut t, icons::LEFT, &super::shortcuts::tip("Back one frame", super::shortcuts::Action::FrameBack), "back");
+        button(&mut t, if self.playing.is_some() { icons::PAUSE } else { icons::PLAY }, &super::shortcuts::tip("Play / stop", super::shortcuts::Action::PlayPause), "play");
+        button(&mut t, icons::RIGHT, &super::shortcuts::tip("Forward one frame", super::shortcuts::Action::FrameForward), "fwd");
+        button(&mut t, icons::LAST, &super::shortcuts::tip("Go to the end", super::shortcuts::Action::GoToEnd), "end");
         widgets::tool_divider(&mut t);
-        button(&mut t, icons::RIPPLE, "Insert (,): at the playhead, pushing what follows later", "insert");
-        button(&mut t, icons::DOWN, "Overwrite (.): at the playhead, over what is there", "overwrite");
+        button(&mut t, icons::RIPPLE, &super::shortcuts::tip("Insert at the playhead, pushing what follows later", super::shortcuts::Action::InsertSource), "insert");
+        button(&mut t, icons::DOWN, &super::shortcuts::tip("Overwrite at the playhead, over what is there", super::shortcuts::Action::OverwriteSource), "overwrite");
         button(&mut t, icons::FIT, "Fit to fill: overwrite the timeline's in to out, the speed changed so the marked part fills it", "fit");
         t.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             if has_audio { drag_handle(ui, icons::WAVEFORM, "Drag only the sound onto the timeline", SourceDrag { media, video: false, audio: true }); }

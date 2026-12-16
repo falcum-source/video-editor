@@ -104,7 +104,7 @@ impl MediaBin {
         ui.horizontal(|ui| {
             // In a narrow panel the Import button keeps only its icon, so the search keeps its room.
             let words = ui.available_width() > 280.0;
-            let r = widgets::flat_tool(ui, icons::DOWNLOAD, "Import", "Import media (Ctrl+I)", true, words, Some(theme::ACCENT));
+            let r = widgets::flat_tool(ui, icons::DOWNLOAD, "Import", &super::shortcuts::tip("Import media", super::shortcuts::Action::Import), true, words, Some(theme::ACCENT));
             import = r.clicked();
             // Room left for the two buttons after it, so the row never pushes the panel wider.
             let search = ui.add(egui::TextEdit::singleline(&mut self.filter).hint_text(RichText::new(format!("{}  Search", icons::SEARCH)).color(theme::TEXT_FAINT))
