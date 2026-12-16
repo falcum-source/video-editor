@@ -225,6 +225,7 @@ pub fn ui(ui: &mut egui::Ui, editor: &mut Editor, clip: &Clip, state: &mut Title
         param(ui, editor, "Out time", seconds("outDuration"), 0.0..=3.0, looks::OUT_DURATION, |v| format!("{v:.2} s"),
             move |p, v| set_animation(p, id, "outDuration", json!(Time::seconds(v))), None);
     }
+    super::title_motion::ui(ui, editor, clip, locked);
     super::title_styles::ui(ui, editor, clip, locked);
     if locked {
         ui.label(RichText::new(format!("{}  The track is locked.", icons::LOCK)).color(theme::TEXT_DIM).size(theme::SMALL_SIZE));

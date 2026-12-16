@@ -1116,6 +1116,7 @@ impl EditorScreen {
         for a in Action::ALL { s.enabled.insert(a, self.can(a)); }
         for (a, p) in PANEL_ACTIONS { s.checked.insert(a, self.workspaces.in_front(p)); }
         s.checked.insert(Action::TogglePlaybackStats, self.layout.playback_stats);
+        s.checked.insert(Action::BackgroundRender, crate::prefs::get().render_while_idle);
         s.checked.insert(Action::ToggleMulticamView, self.multicam_view);
         s.checked.insert(Action::ProgramOutput, self.output.is_showing());
         {
@@ -1495,6 +1496,13 @@ impl EditorScreen {
             OverwriteSource => self.source_edit(editor_core::SourceEditMode::Overwrite, false),
             PipLayout => self.clip_tools.open_pip(),
             RelinkMedia => self.relink.open(),
+            BackgroundRender => {
+                let mut prefs = crate::prefs::get();
+                prefs.render_while_idle = !prefs.render_while_idle;
+                let on = prefs.render_while_idle;
+                if let Err(e) = crate::prefs::set(prefs) { self.editor.show_message(e); }
+                self.editor.show_message(if on { "Render in background: on. The heavy parts render while you pause." } else { "Render in background: off." });
+            }
             Group => self.editor.group_selection(),
             Ungroup => self.editor.ungroup_selection(),
             PasteAttributes => { let ids = self.editor.selected_ids(); self.clip_tools.open_paste_attributes(self.editor.project(), &self.clipboard, &ids); }
