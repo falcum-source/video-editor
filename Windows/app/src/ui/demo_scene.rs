@@ -62,7 +62,7 @@ pub fn apply(editor: &mut Editor) -> Scene {
             editor.selection = first_video.map(|c| c.0);
             scene.effects_tab = true;
         }
-        "effect-stack" | "keyframes" | "value-graph" | "curve-editor" => {
+        "effect-stack" | "keyframes" | "value-graph" | "curve-editor" | "inspector" => {
             let Some((clip, start)) = first_video else { return scene };
             editor.selection = Some(clip);
             let blur = &looks::EFFECT_KINDS[1];
