@@ -133,7 +133,7 @@ final class TimelineClipDrawingTests: XCTestCase {
         let clip = slice.clip, scale = slice.scale
         let start = slice.transitions.map(\.start).min() ?? clip.start
         let end = slice.transitions.map(\.end).max() ?? clip.end
-        let length = Time(seconds: 40)
+        let length = slice.mediaLength ?? Time(seconds: 40)
         let step = Time(flicks: scale.rate.frame.flicks * TimeRemapRenderer.stepFrames)
         let pieces = clip.remapPieces(before: clip.start - start, after: end - clip.end,
                                      mediaLength: length, step: step, holdFrame: scale.rate.frame)
@@ -144,7 +144,7 @@ final class TimelineClipDrawingTests: XCTestCase {
                     let x = slice.left + CGFloat(column + i) / CGFloat(count) * (slice.right - slice.left)
                     let time = Time(seconds: Double(x / scale.pointsPerSecond))
                     XCTAssertEqual(slice.sample(column + i, of: count), clip.sourceTime(at: time), file: file, line: line)
-                    guard let part = pieces.first(where: { $0.timeline.contains(time) || $0.timeline.end == time }) else {
+                    guard let part = pieces.first(where: { !$0.hold && ($0.timeline.contains(time) || $0.timeline.end == time) }) else {
                         return XCTFail("No composition piece at \(time)", file: file, line: line)
                     }
                     let fraction = (time - part.timeline.start).seconds / part.timeline.duration.seconds
@@ -174,6 +174,27 @@ final class TimelineClipDrawingTests: XCTestCase {
                     let slice = TimelineMediaSlice(clip: clip, left: scale.x(clip.start), right: scale.x(clip.end),
                                                    scale: scale, transitions: here)
                     // Rounding a column to one timeline tick can span four source ticks at 4x.
+                    assertFollowsComposition(slice, accuracy: 4)
+                }
+            }
+        }
+    }
+
+    func testTransitionHandleStopsAtEitherFileBoundaryWithoutMovingAdjacentPeaks() {
+        func t(_ seconds: Double) -> Time { Time(seconds: seconds) }
+        let length = t(4)
+        var clip = Clip(mediaID: UUID(), start: t(10), duration: t(1))
+        clip.speedRamp = [SpeedKey(time: t(-0.15), speed: 4), SpeedKey(time: t(0.1), speed: 0.1),
+                          SpeedKey(time: t(0.9), speed: 0.1), SpeedKey(time: t(1.15), speed: 4)]
+        let handles = [TimeRange(start: t(9.92), end: t(10.08)), TimeRange(start: t(10.92), end: t(11.08))]
+        for rate in [FrameRate.fps24, .ntsc30, .fps60] {
+            let scale = TimelineScale(rate: rate, duration: clip.end, pointsPerSecond: 2048)
+            for reversed in [false, true] {
+                clip.reversed = reversed
+                for start in [Time.zero, length - clip.sourceDuration] {
+                    clip.sourceStart = start
+                    let slice = TimelineMediaSlice(clip: clip, left: scale.x(clip.start), right: scale.x(clip.end),
+                                                   scale: scale, transitions: handles, mediaLength: length)
                     assertFollowsComposition(slice, accuracy: 4)
                 }
             }

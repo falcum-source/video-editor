@@ -1,21 +1,31 @@
 import EditorCore
 
-/// Read original-file positions in timeline order. The composition uses
-/// straight pieces of the speed ramp, not the instantaneous curve. Locate
-/// only the piece being read, even when scrolling into a multi-hour ramp.
+/// Read original-file positions in timeline order. The composition
+/// stretches each speed-ramp piece at a steady rate. Locate only the
+/// piece being read, even when scrolling into a multi-hour ramp.
 struct PlaybackSourceClock {
     let window: TimeRange
+    private let grid: TimeRange
     private let clip: Clip
     private let step: Int64
     private var key = 0
     private var piece = TimeRange(start: .zero, end: .zero)
     private var source = TimeRange(start: .zero, end: .zero)
 
-    init(_ clip: Clip, rate: FrameRate, transitions: [TimeRange] = []) {
+    init(_ clip: Clip, rate: FrameRate, transitions: [TimeRange] = [], mediaLength: Time? = nil) {
         self.clip = clip
         step = rate.frame.flicks * TimeRemapRenderer.stepFrames
-        window = TimeRange(start: min(clip.start, transitions.map(\.start).min() ?? clip.start),
-                           end: max(clip.end, transitions.map(\.end).max() ?? clip.end))
+        grid = TimeRange(start: min(clip.start, transitions.map(\.start).min() ?? clip.start),
+                         end: max(clip.end, transitions.map(\.end).max() ?? clip.end))
+        // Playback divides the entire ramp, including both handles. A
+        // physical file edge then cuts a piece in two. The hold is silent.
+        if !transitions.isEmpty, let mediaLength, mediaLength > .zero, !clip.freeze {
+            let from = clip.timelineTime(atSource: clip.reversed ? mediaLength : .zero)
+            let to = clip.timelineTime(atSource: clip.reversed ? .zero : mediaLength)
+            window = TimeRange(start: max(grid.start, from), end: min(grid.end, to))
+        } else {
+            window = grid
+        }
     }
 
     var straightUntil: Time { clip.speedRamp == nil || clip.freeze ? window.end : piece.end }
@@ -27,8 +37,8 @@ struct PlaybackSourceClock {
         if time < piece.start || time >= piece.end {
             if time < piece.start { key = 0 }
             while key < keys.count, clip.start + keys[key].time <= time { key += 1 }
-            var a = key == 0 ? window.start : max(window.start, clip.start + keys[key - 1].time)
-            var b = key == keys.count ? window.end : min(window.end, clip.start + keys[key].time)
+            var a = key == 0 ? grid.start : max(grid.start, clip.start + keys[key - 1].time)
+            var b = key == keys.count ? grid.end : min(grid.end, clip.start + keys[key].time)
             if key > 0, key < keys.count, keys[key - 1].easing != .hold, keys[key - 1].speed != keys[key].speed {
                 // Clip.remapPieces divides the *whole* inter-key stretch into
                 // equal pieces no longer than step, rounding each cut down.
@@ -44,6 +54,8 @@ struct PlaybackSourceClock {
                 b = cut(i + 1)
                 a = cut(i)
             }
+            a = max(a, window.start)
+            b = min(b, window.end)
             piece = TimeRange(start: a, end: b)
             source = TimeRange(start: clip.sourceTime(at: a), end: clip.sourceTime(at: b))
         }

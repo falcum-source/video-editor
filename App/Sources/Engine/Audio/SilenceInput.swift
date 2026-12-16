@@ -13,6 +13,7 @@ actor SilenceInput {
     private struct Use {
         let clip: Clip
         let transitions: [TimeRange]
+        let length: Time
     }
 
     nonisolated let routes: [Route]
@@ -58,7 +59,7 @@ actor SilenceInput {
                 guard !streams.isEmpty else { throw EditError.noSound }
                 for stream in streams {
                     let route = Route(mediaID: item.id, stream: stream)
-                    pending[route, default: []].append(Use(clip: clip, transitions: windows))
+                    pending[route, default: []].append(Use(clip: clip, transitions: windows, length: item.duration))
                 }
             }
         }
@@ -77,7 +78,7 @@ actor SilenceInput {
         let step = settings.step
         for use in uses {
             let clip = use.clip
-            var clock = PlaybackSourceClock(clip, rate: rate, transitions: use.transitions)
+            var clock = PlaybackSourceClock(clip, rate: rate, transitions: use.transitions, mediaLength: use.length)
             let first = max(0, Int(clock.window.start.flicks / step.flicks))
             let end = min(levels.count, Int((clock.window.end.flicks + step.flicks - 1) / step.flicks))
             guard first < end else { continue }

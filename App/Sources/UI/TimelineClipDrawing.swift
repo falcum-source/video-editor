@@ -9,6 +9,7 @@ struct TimelineMediaSlice: Sendable {
     let right: CGFloat
     let scale: TimelineScale
     var transitions: [TimeRange] = []
+    var mediaLength: Time?
 
     private func time(_ index: Int, of count: Int) -> Time {
         // Round once, at the requested position. Interpolating between
@@ -25,7 +26,7 @@ struct TimelineMediaSlice: Sendable {
     /// A column straddling a speed key consumes the whole mapped interval.
     func spans(columns: Int, visit: (Int, TimeRange) -> Void) {
         let timeline = TimeRange(start: time(0, of: columns), end: time(columns, of: columns))
-        var clock = PlaybackSourceClock(clip, rate: scale.rate, transitions: transitions)
+        var clock = PlaybackSourceClock(clip, rate: scale.rate, transitions: transitions, mediaLength: mediaLength)
         var previous = clock.sourceTime(at: timeline.start)
         var first = 0
         while first < columns {
