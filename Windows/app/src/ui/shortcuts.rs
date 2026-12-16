@@ -36,7 +36,7 @@ pub enum Action {
     ToggleScopesPanel, ToggleMarkersPanel, ToggleSourcePanel, ToggleHistoryPanel, MaximizePanel, WorkspaceEditing, WorkspaceColor, WorkspaceAudio,
     WorkspaceEffects, SaveWorkspace, CommandPalette,
     // Help
-    Shortcuts, CheckUpdates, About,
+    Shortcuts, CheckUpdates, About, GettingStarted,
     // Captions, proxies, stabilising, tracking and reversing (analysis_panels.rs)
     AutoCaptions, Stabilize, TrackObject, ReverseClip, ImportSubtitles, ExportSubtitles, ShowCaptions, ShowProxies, ShowTranscript, ShowTemplates, ShowLibrary,
     // The Source monitor's edits and their opposites on the timeline (source_monitor.rs)
@@ -47,7 +47,7 @@ pub enum Action {
 
 impl Action {
     /// Every action, in menu order.
-    pub const ALL: [Action; 132] = {
+    pub const ALL: [Action; 133] = {
         use Action::*;
         [NewProject, OpenProject, Save, Import, ImportProject, Export, CloseProject, Exit,
          ArchiveProject, Versions, OpenArchive, ExportFrame, ExportGif, ExportForEditors, ExportChapters,
@@ -64,7 +64,7 @@ impl Action {
          ToggleMixer, ToggleMulticamView, ToggleEffectsPanel, ToggleProgramPanel, ToggleTimelinePanel, ToggleColorPanel,
          ToggleScopesPanel, ToggleMarkersPanel, ToggleSourcePanel, ToggleHistoryPanel, MaximizePanel, WorkspaceEditing, WorkspaceColor, WorkspaceAudio,
          WorkspaceEffects, SaveWorkspace, CommandPalette,
-         Shortcuts, CheckUpdates, About,
+         Shortcuts, CheckUpdates, About, GettingStarted,
          AutoCaptions, Stabilize, TrackObject, ReverseClip, ImportSubtitles, ExportSubtitles, ShowCaptions, ShowProxies, ShowTranscript, ShowTemplates, ShowLibrary,
          InsertSource, OverwriteSource,
          PipLayout, Group, Ungroup, PasteAttributes, RemoveAttributes, ReplaceClip, RelinkMedia]
@@ -105,7 +105,7 @@ impl Action {
             ToolRoll => "Rolling edit tool", ToolSlip => "Slip tool", ToolSlide => "Slide tool",
             ToggleProjectPanel => "Project", ToggleControlsPanel => "Effect Controls",
             TogglePlaybackStats => "Playback statistics", ResetLayout => "Reset to saved layout", FullScreen => "Full screen",
-            Shortcuts => "Keyboard shortcuts…", CheckUpdates => "Check for updates…", About => "About Destinova Studio",
+            Shortcuts => "Keyboard shortcuts…", CheckUpdates => "Check for updates…", About => "About Destinova Studio", GettingStarted => "Getting started",
             AutoCaptions => "Auto captions…", Stabilize => "Stabilise…", TrackObject => "Track an object…",
             ReverseClip => "Reverse clip", ImportSubtitles => "Import subtitles…", ExportSubtitles => "Export subtitles…",
             ShowCaptions => "Captions", ShowProxies => "Proxies", ShowTranscript => "Transcript", ShowTemplates => "Templates", ShowLibrary => "Library",
@@ -135,7 +135,7 @@ impl Action {
             ToggleProjectPanel | ToggleControlsPanel | ResetLayout | ToggleMixer | ToggleMulticamView | ToggleEffectsPanel
             | ToggleProgramPanel | ToggleTimelinePanel | ToggleColorPanel | ToggleScopesPanel | ToggleMarkersPanel | ToggleSourcePanel | ToggleHistoryPanel | CommandPalette | MaximizePanel
             | WorkspaceEditing | WorkspaceColor | WorkspaceAudio | WorkspaceEffects | SaveWorkspace => "Window",
-            Shortcuts | CheckUpdates | About => "Help",
+            Shortcuts | CheckUpdates | About | GettingStarted => "Help",
             ImportSubtitles | ExportSubtitles => "File",
             AutoCaptions | Stabilize | TrackObject | ReverseClip => "Clip",
             ShowCaptions | ShowProxies | ShowTranscript | ShowTemplates | ShowLibrary => "Window",

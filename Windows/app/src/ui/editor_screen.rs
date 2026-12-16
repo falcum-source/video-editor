@@ -996,6 +996,7 @@ impl EditorScreen {
                 ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(!full));
             }
             Shortcuts => self.go = Some(Go::ShowShortcuts),
+            GettingStarted => self.go = Some(Go::ShowWelcome),
             CheckUpdates => crate::update::open_check_window(),
             About => self.show_about = true,
             DetectBeats | SplitAtScenes | RemoveSilences | AutoCaptions | Stabilize | TrackObject | ReverseClip | ImportSubtitles | ExportSubtitles => {

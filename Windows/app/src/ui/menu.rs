@@ -111,7 +111,7 @@ pub fn bar(ui: &mut egui::Ui, s: &MenuState) -> Option<Chosen> {
                 Some(ToggleControlsPanel), Some(ToggleColorPanel), Some(ToggleMixer), Some(ToggleScopesPanel), Some(ShowCaptions),
                 Some(ShowProxies), Some(ShowTranscript), Some(ShowTemplates), Some(ShowLibrary), None, Some(ToggleMulticamView), Some(MaximizePanel), None, Some(CommandPalette)], o);
         });
-        ui.menu_button("Help", |ui| items(ui, s, &[Some(Shortcuts), Some(CheckUpdates), None, Some(About)], o));
+        ui.menu_button("Help", |ui| items(ui, s, &[Some(GettingStarted), Some(Shortcuts), Some(CheckUpdates), None, Some(About)], o));
     });
     out
 }
@@ -126,7 +126,7 @@ pub fn start_bar(ui: &mut egui::Ui) -> Option<Action> {
     egui::MenuBar::new().ui(ui, |ui| {
         ui.menu_button("File", |ui| items(ui, &s, &[Some(NewProject), Some(OpenProject), Some(ImportProject), Some(OpenArchive), None, Some(Exit)], o));
         ui.menu_button("View", |ui| items(ui, &s, &[Some(FullScreen)], o));
-        ui.menu_button("Help", |ui| items(ui, &s, &[Some(Shortcuts), Some(CheckUpdates), None, Some(About)], o));
+        ui.menu_button("Help", |ui| items(ui, &s, &[Some(GettingStarted), Some(Shortcuts), Some(CheckUpdates), None, Some(About)], o));
     });
     match out { Some(Chosen::Action(a)) => Some(a), _ => None }
 }

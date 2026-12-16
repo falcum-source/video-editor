@@ -240,6 +240,7 @@ impl ProjectsScreen {
                 Action::ImportProject => go = Go::ImportProject,
                 Action::OpenArchive => self.opener.ask(ctx),
                 Action::Shortcuts => go = Go::ShowShortcuts,
+                Action::GettingStarted => go = Go::ShowWelcome,
                 Action::CheckUpdates => crate::update::open_check_window(),
                 Action::About => self.show_about = true,
                 _ => {}
