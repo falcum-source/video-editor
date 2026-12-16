@@ -246,6 +246,20 @@ impl EditorScreen {
             "project-icons" => { self.maximized = Some(Panel::Project); self.bin.set_up_demo(false); }
             "command-palette" => self.palette.set_up_demo("panel"),
             "command-palette-edit" => self.palette.set_up_demo("edit"),
+            // A range marker over 6–10 s and clip markers on the first video file, with the Markers panel.
+            "range-markers" => {
+                let video = self.editor.project().media.iter().find(|m| m.kind == editor_core::MediaKind::Video).map(|m| m.id);
+                self.editor.edit("Demo", |p: &mut Project| {
+                    let m = p.add_marker(Time::seconds(6.0), "Chorus", editor_core::MarkerColor::Blue);
+                    p.update_marker(m.id, |x| super::marker_extras::set_duration(x, Time::seconds(4.0)));
+                    if let Some(item) = video.and_then(|v| p.media.iter_mut().find(|i| i.id == v)) {
+                        super::marker_extras::toggle_clip_marker(item, Time::seconds(2.0));
+                        super::marker_extras::toggle_clip_marker(item, Time::seconds(7.0));
+                    }
+                    Ok::<_, editor_core::EditError>(())
+                });
+                self.workspaces.focus(Panel::Markers);
+            }
             // Safe margins and guides over the program, side by side with the selected clip before its look.
             "monitor-view" => {
                 self.layout.safe_margins = true;
@@ -864,6 +878,7 @@ impl EditorScreen {
         let p = self.editor.project().clone();
         match a {
             MarkIn => self.source.mark_in(&mut self.editor),
+            AddMarker => self.source.toggle_marker(&mut self.editor),
             MarkOut => self.source.mark_out(&mut self.editor),
             ClearInOut => self.source.clear_marks(&mut self.editor),
             PlayPause => self.source.toggle_play(&mut self.editor),
@@ -994,6 +1009,7 @@ impl EditorScreen {
             CreateMulticam => super::multicam::can_create_multicam(&self.editor),
             NudgeClipBack | NudgeClipForward | NudgeClipBackFive | NudgeClipForwardFive => unlocked,
             CloseGaps => !p.is_empty(),
+            AddRangeMarker => p.marked_range().is_some(),
             _ => true,
         }
     }
@@ -1137,6 +1153,17 @@ impl EditorScreen {
             AddVideoTrack => e.add_track(TrackKind::Video),
             AddAudioTrack => e.add_track(TrackKind::Audio),
             AddMarker => e.add_marker(),
+            AddRangeMarker => {
+                // A marker over the marked part, as long as it: one undo step.
+                if let Some(range) = e.project().marked_range() {
+                    let n = e.project().markers.len() + 1;
+                    e.edit("Add range marker", |p: &mut Project| {
+                        let m = p.add_marker(range.start, &format!("Marker {n}"), editor_core::MarkerColor::Blue);
+                        p.update_marker(m.id, |x| super::marker_extras::set_duration(x, range.duration));
+                        Ok::<_, editor_core::EditError>(())
+                    });
+                }
+            }
             NextEdit | PreviousEdit => {
                 let direction = if a == NextEdit { EditDirection::Next } else { EditDirection::Previous };
                 if let Some(t) = e.project().edit_point(direction, playhead) { e.pause(); e.seek(t); }
