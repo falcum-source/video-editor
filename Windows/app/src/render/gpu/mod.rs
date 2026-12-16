@@ -23,7 +23,8 @@ mod layer;
 mod tests;
 
 #[allow(unused_imports)] // for the hooks' callers
-pub use layer::{needs_cpu, CPU_ONLY};
+pub use engine::PendingRead;
+pub use layer::needs_cpu;
 /// Waits for a wgpu future (device requests) without an async runtime.
 pub(crate) use engine::pollster_free_wait;
 
@@ -212,13 +213,18 @@ pub struct GpuRenderer {
     canvas: Option<Tex>,
     /// The card it draws on, when it made its own device (`headless`).
     pub adapter: Option<wgpu::AdapterInfo>,
+    /// For the preview: a picture drawn at under half its size is halved before its effects and colour, not after,
+    /// so their cost follows the size it is shown at. Effects' sizes are scaled with it, so the frame looks the
+    /// same, but its pixels aren't exactly the export's (which keeps this off).
+    pub shrink_before_effects: bool,
 }
 
 impl GpuRenderer {
     /// On the app's device (eframe's `render_state`, so the preview can show the frames without copying them).
     /// An error when the card can't run compute shaders (old OpenGL): use the CPU renderer then.
     pub fn new(device: wgpu::Device, queue: wgpu::Queue) -> Result<GpuRenderer, String> {
-        Ok(GpuRenderer { engine: Engine::new(device, queue)?, output: None, canvas: None, adapter: None })
+        Ok(GpuRenderer { engine: Engine::new(device, queue)?, output: None, canvas: None, adapter: None,
+                         shrink_before_effects: false })
     }
 
     pub fn device(&self) -> &wgpu::Device { &self.engine.device }
@@ -310,6 +316,15 @@ impl GpuRenderer {
         self.engine.nv12(frame, out);
     }
 
+    /// `read_nv12` started: the frame converted and on its way back while the next one is drawn. Collect it with
+    /// `finish_read` (before the frame after next is drawn, as the output texture is reused).
+    pub fn start_nv12(&mut self, frame: &wgpu::Texture) -> PendingRead {
+        self.engine.flush();
+        self.engine.nv12_start(frame)
+    }
+
+    pub fn finish_read(&mut self, pending: PendingRead, out: &mut Vec<u8>) { self.engine.finish_read(pending, out); }
+
     // MARK: Drawing
 
     /// The layers over `canvas`, lowest first (`Drawer::draw`); returns the new canvas.
@@ -318,8 +333,9 @@ impl GpuRenderer {
             if l.strength <= 0.001 { continue; }
             let Some(mut src) = self.source(l, canvas, size) else { continue };
             if let Some(m) = l.title_motion { src = layer::title_motion(&mut self.engine, src, &m); }
-            let src = self.process(src, l);
-            let mut placed = layer::place(&mut self.engine, src, &l.placements, size);
+            let (src, placements, pixel_scale) = self.shrink_first(src, l);
+            let src = self.process(src, l, pixel_scale);
+            let mut placed = layer::place(&mut self.engine, src, &placements, size);
             if let Some(m) = l.moving {
                 match layer::transition(&mut self.engine, placed, m.kind, m.incoming, m.progress, m.time) {
                     Some(moved) => placed = moved,
@@ -429,11 +445,34 @@ impl GpuRenderer {
     }
 
     /// Steps 1–3 (`render::process`): on the card, or on the processor for the effects it can't draw alike.
-    fn process(&mut self, t: Tex, l: &LayerInput) -> Tex {
+    /// `shrink_before_effects`: the picture halved while every copy of it is drawn at under half its size (as
+    /// `layer::place` would halve it after), with its placements and pixel scale to match.
+    fn shrink_first(&mut self, mut src: Tex, l: &LayerInput) -> (Tex, Vec<crate::export::plan::Affine>, f32) {
+        let mut placements = l.placements.clone();
+        let mut pixel_scale = l.pixel_scale;
+        let own_picture = !matches!(l.source, LayerSource::Canvas | LayerSource::Nested(_)) && l.title_motion.is_none();
+        if !self.shrink_before_effects || !own_picture || placements.is_empty() { return (src, placements, pixel_scale); }
+        loop {
+            let smallest = placements.iter().map(|m| { let (x, y) = m.scales(); x.min(y) }).fold(f64::INFINITY, f64::min);
+            let (w, h) = self.engine.size(src);
+            if smallest >= 0.5 || w < 8 || h < 8 { break; }
+            let half = self.engine.run("halve", Some(src), None, ((w / 2).max(1), (h / 2).max(1)), Params::new());
+            self.engine.release(src);
+            let f = w as f64 / self.engine.size(half).0 as f64;
+            placements = placements.iter().map(|m| m.for_smaller(f)).collect();
+            pixel_scale /= f as f32;
+            src = half;
+        }
+        (src, placements, pixel_scale)
+    }
+
+    fn process(&mut self, t: Tex, l: &LayerInput, pixel_scale: f32) -> Tex {
         let look = l.look;
         if super::changes_nothing(look) { return t; }
         if needs_cpu(&look.effects) {
             let mut img = match &l.source {
+                // Halved first (`shrink_first`): what is on the card now.
+                _ if pixel_scale != l.pixel_scale => self.read_linear(t),
                 LayerSource::Linear(img) => (*img).clone(),
                 LayerSource::Rgba8 { size, pixels, bgra: false, premultiplied: false } =>
                     Image::from_rgba(size.0 as usize, size.1 as usize, pixels),
@@ -442,13 +481,13 @@ impl GpuRenderer {
                 _ => self.read_linear(t),
             };
             self.engine.release(t);
-            super::process(&mut img, look, l.source_time, l.pixel_scale, l.luts);
+            super::process(&mut img, look, l.source_time, pixel_scale, l.luts);
             return upload_linear(&mut self.engine, &img);
         }
         let e = &mut self.engine;
         // An HDR file's picture is read as what it is first (render/hdr.rs).
         let t = match &look.hdr { Some(h) => layer::hdr(e, t, h), None => t };
-        let t = layer::effects(e, t, &look.effects, l.pixel_scale, l.source_time,
+        let t = layer::effects(e, t, &look.effects, pixel_scale, l.source_time,
                                look.subject.as_ref().map(|s| &*s.0));
         // An HDR clip drawn for HDR keeps its light above white through the grade, as on the processor.
         let keep = look.hdr.as_ref().is_some_and(|h| h.mapping.is_none());
@@ -456,7 +495,7 @@ impl GpuRenderer {
         let color = look.color.at(l.source_time);
         let t = layer::colour(e, t, &color, l.source_time, l.luts, keep);
         let t = layer::grade_on_picture(e, t, &color.grade, keep);
-        layer::masks(e, t, &look.masks, l.pixel_scale, l.source_time)
+        layer::masks(e, t, &look.masks, pixel_scale, l.source_time)
     }
 
     /// A working picture read back into the processor's `Image`.

@@ -64,7 +64,75 @@ impl ProxyMaker for MfProxyMaker {
             key_frame_interval: ProxyPolicy::key_frame_interval(traits.frames_per_second),
             rotation: info.rotation,
         };
+        // Decoded, shrunk and encoded on the graphics chip, nothing copied through memory; else (no chip, a file
+        // it refuses, or `DESTINOVA_PROXY=processor` to compare) through memory as below.
+        if std::env::var("DESTINOVA_PROXY").map_or(true, |v| v != "processor") {
+            drop(reader);
+            match make_on_chip(source, settings, destination, cancel, progress) {
+                Ok(()) => return Ok(()),
+                Err(AnalysisError::Cancelled) => return Err(AnalysisError::Cancelled),
+                Err(_) => { let _ = std::fs::remove_file(destination); }
+            }
+            reader = MfFrameSource::open(source, FrameRequest { long_side: None, exact: Some((width, height)), upright: false })?;
+        }
         let mut writer = frames::create_video(destination, settings)?;
         frames::copy_frames(&mut reader, writer.as_mut(), cancel, progress)
     }
+}
+
+/// A proxy made on the graphics chip end to end: the source reader decodes and shrinks to NV12 at the proxy's size
+/// on the chip's device, and its samples go as they are to a sink writer on the same device (the chip's encoder).
+fn make_on_chip(source: &Path, settings: VideoSettings, destination: &Path, cancel: &Cancel, progress: &mut dyn FnMut(f64))
+                -> AnalysisResult<()> {
+    let manager = super::reader::gpu_manager().ok_or_else(|| AnalysisError::Failed("no graphics chip".into()))?;
+    let reader = open_reader(source, true, Some(&manager)).map_err(unreadable(source))?;
+    const VIDEO: u32 = MF_SOURCE_READER_FIRST_VIDEO_STREAM.0 as u32;
+    let (width, height) = (settings.width.max(2) & !1, settings.height.max(2) & !1);
+    // SAFETY: plain calls on a reader we own; every result is checked.
+    let (frame, length) = unsafe {
+        reader.SetStreamSelection(MF_SOURCE_READER_ALL_STREAMS.0 as u32, false).map_err(unreadable(source))?;
+        reader.SetStreamSelection(VIDEO, true).map_err(|_| AnalysisError::NoVideo)?;
+        let native = reader.GetNativeMediaType(VIDEO, 0).map_err(|_| AnalysisError::NoVideo)?;
+        let t = MFCreateMediaType().map_err(unreadable(source))?;
+        t.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Video).map_err(unreadable(source))?;
+        t.SetGUID(&MF_MT_SUBTYPE, &MFVideoFormat_NV12).map_err(unreadable(source))?;
+        t.SetUINT64(&MF_MT_FRAME_SIZE, super::pack(width, height)).map_err(unreadable(source))?;
+        t.SetUINT32(&MF_MT_INTERLACE_MODE, MFVideoInterlace_Progressive.0 as u32).map_err(unreadable(source))?;
+        reader.SetCurrentMediaType(VIDEO, None, &t).map_err(unreadable(source))?;
+        // Only when the reader shrinks to exactly the proxy's size (no padding to crop).
+        let cur = reader.GetCurrentMediaType(VIDEO).map_err(unreadable(source))?;
+        if super::unpack(cur.GetUINT64(&MF_MT_FRAME_SIZE).map_err(unreadable(source))?) != (width, height) {
+            return Err(AnalysisError::Failed("the reader didn't shrink to the proxy's size".into()));
+        }
+        (frame_len(&native), super::reader::duration(&reader))
+    };
+    let mut writer = super::writer::MfVideoWriter::create_with(destination, VideoSettings { width, height, ..settings }, Some(&manager))?;
+    let mut end = Time::ZERO;
+    let mut any = false;
+    loop {
+        cancel.check()?;
+        let (mut flags, mut stamp, mut sample) = (0u32, 0i64, None::<IMFSample>);
+        // SAFETY: every out-pointer points at a live local.
+        unsafe { reader.ReadSample(VIDEO, 0, None, Some(&mut flags), Some(&mut stamp), Some(&mut sample)) }.map_err(unreadable(source))?;
+        if flags & MF_SOURCE_READERF_ERROR.0 as u32 != 0 { return Err(AnalysisError::Failed("the decoder failed".into())); }
+        if flags & MF_SOURCE_READERF_CURRENTMEDIATYPECHANGED.0 as u32 != 0 {
+            return Err(AnalysisError::Failed("the picture changed size".into()));
+        }
+        if let Some(sample) = sample {
+            // SAFETY: plain getter on a sample we hold.
+            let length_hns = unsafe { sample.GetSampleDuration() }.ok().filter(|d| *d > 0);
+            let duration = length_hns.map(super::time_from_hns).unwrap_or(frame).max(Time(1));
+            // A frame starting before the previous one ended (a decoder's rounding) is moved to after it.
+            let time = super::time_from_hns(stamp).max(end);
+            writer.write_sample(&sample, time, duration)?;
+            end = time + duration;
+            any = true;
+            if length > Time::ZERO { progress(frames::fraction(end, editor_core::TimeRange::new(Time::ZERO, length))); }
+        }
+        if flags & MF_SOURCE_READERF_ENDOFSTREAM.0 as u32 != 0 { break; }
+    }
+    if !any { return Err(AnalysisError::NoVideo); }
+    crate::analysis::frames::VideoSink::finish(&mut writer, end)?;
+    progress(1.0);
+    Ok(())
 }

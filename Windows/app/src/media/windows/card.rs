@@ -26,6 +26,12 @@ struct Shared {
     texture: wgpu::Texture,
     size: (u32, u32),
     keep: Arc<()>,
+    /// When it was last handed out, so the longest unused goes first when the pool is over its budget.
+    used: std::time::Instant,
+}
+
+impl Shared {
+    fn bytes(&self) -> u64 { self.size.0 as u64 * self.size.1 as u64 * 3 / 2 }
 }
 
 /// The bridge from the decoders' Direct3D 11 device to one wgpu device.
@@ -49,6 +55,9 @@ unsafe impl Sync for CardShare {}
 const MOST_BYTES: usize = crate::media::scheduler::CACHE_BYTES + (96 << 20);
 
 fn bytes(size: (u32, u32)) -> usize { size.0 as usize * size.1 as usize * 3 / 2 }
+/// Bytes of free (unheld) pictures kept for reuse at most: about 20 4K pictures. Held ones (in the frame cache,
+/// which has its own budget, or being drawn) aren't counted against it.
+const FREE_BUDGET: u64 = 256 << 20;
 
 impl CardShare {
     /// For `device` when it is Direct3D 12 on the same graphics chip as the decoders and takes NV12 textures.
@@ -163,7 +172,8 @@ impl CardShare {
     /// A free shared texture of this size: reused from the pool, or made.
     fn target(&self, size: (u32, u32)) -> Option<(ID3D11Texture2D, wgpu::Texture, Arc<()>)> {
         let mut pool = self.pool.lock();
-        if let Some(s) = pool.iter().find(|s| s.size == size && Arc::strong_count(&s.keep) == 1) {
+        if let Some(s) = pool.iter_mut().find(|s| s.size == size && Arc::strong_count(&s.keep) == 1) {
+            s.used = std::time::Instant::now();
             return Some((s.d11.clone(), s.texture.clone(), s.keep.clone()));
         }
         // Too much held: let go of free ones (of other sizes) first.
@@ -173,8 +183,10 @@ impl CardShare {
         let made = self.make(size)?;
         let out = (made.d11.clone(), made.texture.clone(), made.keep.clone());
         pool.push(made);
+        trim_free(&mut pool, FREE_BUDGET);
         Some(out)
     }
+
 
     fn make(&self, size: (u32, u32)) -> Option<Shared> {
         // SAFETY: texture creation and sharing on live devices; the handle is closed once opened.
@@ -205,7 +217,7 @@ impl CardShare {
                 dimension: wgpu::TextureDimension::D2, format: wgpu::TextureFormat::NV12,
                 usage: wgpu::TextureUsages::TEXTURE_BINDING, view_formats: &[],
             });
-            Some(Shared { d11, texture, size, keep: Arc::new(()) })
+            Some(Shared { d11, texture, size, keep: Arc::new(()), used: std::time::Instant::now() })
         }
     }
 }
@@ -220,5 +232,48 @@ fn adapter_luid(adapter: &wgpu::Adapter) -> Option<windows::Win32::Foundation::L
         let raw = &**hal.raw_adapter();
         let mine: ManuallyDrop<IDXGIAdapter3> = ManuallyDrop::new(std::mem::transmute_copy(raw));
         Some(mine.GetDesc().ok()?.AdapterLuid)
+    }
+}
+
+/// Lets go of free pictures, the longest unused first, until those left free take at most `budget` bytes.
+fn trim_free(pool: &mut Vec<Shared>, budget: u64) {
+    let free = |s: &Shared| Arc::strong_count(&s.keep) == 1;
+    let mut over = pool.iter().filter(|s| free(s)).map(Shared::bytes).sum::<u64>().saturating_sub(budget);
+    if over == 0 { return; }
+    let mut order: Vec<(std::time::Instant, usize)> = pool.iter().enumerate().filter(|(_, s)| free(s)).map(|(i, s)| (s.used, i)).collect();
+    order.sort();
+    let mut gone = vec![false; pool.len()];
+    for (_, i) in order {
+        if over == 0 { break; }
+        over = over.saturating_sub(pool[i].bytes());
+        gone[i] = true;
+    }
+    let mut i = 0;
+    pool.retain(|_| { i += 1; !gone[i - 1] });
+}
+
+/// This process's use of the main graphics card's own memory and the budget Windows gives it, in bytes (DXGI's
+/// `QueryVideoMemoryInfo` on the adapter with the most dedicated memory). Everything the app has on that card: the
+/// renderer's pictures, decoded pictures, the window's. None where Windows can't say.
+pub fn video_memory() -> Option<(u64, u64)> {
+    use windows::Win32::Graphics::Dxgi::{CreateDXGIFactory1, IDXGIAdapter3, IDXGIFactory1, DXGI_ADAPTER_FLAG_SOFTWARE,
+                                         DXGI_MEMORY_SEGMENT_GROUP_LOCAL, DXGI_QUERY_VIDEO_MEMORY_INFO};
+    // SAFETY: plain DXGI queries on objects made here; every result is checked.
+    unsafe {
+        let factory: IDXGIFactory1 = CreateDXGIFactory1().ok()?;
+        let mut best: Option<(u64, IDXGIAdapter3)> = None;
+        let mut i = 0;
+        while let Ok(adapter) = factory.EnumAdapters1(i) {
+            i += 1;
+            let Ok(desc) = adapter.GetDesc1() else { continue };
+            if desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE.0 as u32 != 0 { continue; }
+            let Ok(a3) = adapter.cast::<IDXGIAdapter3>() else { continue };
+            let dedicated = desc.DedicatedVideoMemory as u64;
+            if best.as_ref().is_none_or(|(d, _)| dedicated > *d) { best = Some((dedicated, a3)); }
+        }
+        let (_, adapter) = best?;
+        let mut info = DXGI_QUERY_VIDEO_MEMORY_INFO::default();
+        adapter.QueryVideoMemoryInfo(0, DXGI_MEMORY_SEGMENT_GROUP_LOCAL, &mut info).ok()?;
+        Some((info.CurrentUsage, info.Budget))
     }
 }
