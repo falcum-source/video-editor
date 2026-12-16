@@ -159,7 +159,11 @@ pub(crate) struct Shared {
 }
 
 impl Shared {
+    #[cfg_attr(not(windows), allow(dead_code))]
+    fn progress(&self) -> f32 { f32::from_bits(self.progress.load(Ordering::Relaxed)) }
     fn is_cancelled(&self) -> bool { self.cancel.load(Ordering::Relaxed) }
+    #[cfg_attr(not(windows), allow(dead_code))]
+    fn cancel(&self) { self.cancel.store(true, Ordering::SeqCst); }
     fn set_progress(&self, p: f32) { self.progress.store(p.clamp(0.0, 1.0).to_bits(), Ordering::Relaxed); }
     /// Where the writer, on a thread of its own, says which encoder it got.
     #[cfg_attr(not(windows), allow(dead_code))]
@@ -248,20 +252,27 @@ fn remove_partial(output: &Path) {
 
 #[cfg(windows)]
 fn run(project: &Project, folder: &Path, output: &Path, settings: ExportSettings, options: EncodeOptions, shared: &Shared) -> Result<(), String> {
-    // Smart rendering: untouched stretches of files copied as they are, when the whole export is made of them.
+    // Smart rendering: untouched stretches of files copied as they are, only the rest encoded.
     // `DESTINOVA_SMART_RENDER=off` always encodes.
     if std::env::var("DESTINOVA_SMART_RENDER").map_or(true, |v| v != "off") {
-        if let Ok(segments) = smart::segments(project, folder, &settings, &options) {
-            match windows_smart::run(project, folder, output, &settings, &options, &segments, shared) {
+        match smart::parts(project, folder, &settings, &options) {
+            Ok(parts) => match windows_smart::run(project, folder, output, &settings, &options, parts, shared) {
                 Ok(result) => {
                     *NOT_COPIED.lock() = None;
                     return result;
                 }
-                // Not exactly copyable after all (a cut between key frames, …): encoded below.
-                Err(why) => crate::export::log_not_copied(&why),
-            }
+                // Not copyable after all (no stretch between key frames, streams that can't be joined, …).
+                Err(why) => log_not_copied(&why),
+            },
+            Err(why) => log_not_copied(&why),
         }
     }
+    encode(project, folder, output, settings, options, shared)
+}
+
+/// The usual export: every frame drawn and encoded.
+#[cfg(windows)]
+fn encode(project: &Project, folder: &Path, output: &Path, settings: ExportSettings, options: EncodeOptions, shared: &Shared) -> Result<(), String> {
     let plan = options.resolve(&settings, &available_encoders()).map_err(|e| e.to_string())?;
     let mut media = windows_media::MfMedia::new()?;
     // Drawn in 10 bits when the first choice of encoder takes them; a fallback to 8 bits gets them rounded.
