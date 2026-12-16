@@ -2,6 +2,61 @@ import XCTest
 @testable import EditorCore
 
 final class PremiereAudioImportTests: XCTestCase {
+    func testOneFrameOfARetimedMicKeepsItsRecordingInPointInEitherDirection() throws {
+        let rate = FrameRate.ntsc30
+        let offset = rate.time(ofFrame: 16)
+        for speed in [0.125, 0.5, 1.25] {
+            for reverse in [false, true] {
+                var p = Project(name: "Split")
+                p.settings.frameRate = rate
+                var item = MediaItem(name: "Interview", kind: .video, fileName: "show.mov",
+                                     duration: rate.time(ofFrame: 116), frameRate: rate, hasAudio: true)
+                item.audioStreams = [.init(index: 0, trackID: 11, channels: 2), .init(index: 1, trackID: 22, channels: 1)]
+                p.media = [item]
+                let video = try p.insert(media: item.id, inTrack: p.videoTracks[0].id, at: .zero, streams: .separate)
+                try p.trimStart(video.id, to: offset)
+                try p.setSpeed(video.id, speed)
+                try p.setReversed(video.id, reverse)
+                let mic = try XCTUnwrap(p.audioTracks.last?.clips.first)
+                let cut = try p.trimEdgeAlone(mic.id, atStart: reverse, to: reverse ? mic.end - rate.frame : mic.start + rate.frame)
+                XCTAssertEqual(cut.sourceStart, offset)
+                let out = ExchangeExporter.export(p, format: .xmeml)
+                XCTAssertEqual(out.text.components(separatedBy: "<appspecificdata>").count, 2)
+                let back = try ProjectImporter.importProject(data: out.data, fileName: out.fileName).project
+                let sounds = back.audioTracks.flatMap(\.clips)
+                XCTAssertEqual(sounds.map(\.audioStreamIndex).sorted(), [0, 1])
+                let imported = try XCTUnwrap(sounds.first { $0.audioStreamIndex == 1 })
+                XCTAssertEqual(imported.range, cut.range)
+                XCTAssertEqual(imported.sourceStart, offset)
+                XCTAssertEqual(imported.reversed, reverse)
+                XCTAssertEqual(imported.speed, speed)
+            }
+        }
+    }
+
+    func testPremiereRetimedInPointsAndStaleTimingTagsStillUseTheClipClock() throws {
+        // Premiere can write 16 retimed frames for source frame 2 at 12.5%.
+        for tag in ["", "<appspecificdata><appname>Premiere Pro</appname><data>source-frames-v1 16 17 12.5</data></appspecificdata>",
+                    "<appspecificdata><appname>Destinova Studio</appname><data>source-frames-v1 8 9 12.5</data></appspecificdata>",
+                    "<appspecificdata><appname>Destinova Studio</appname><data>source-frames-v1 16 17 50</data></appspecificdata>"] {
+            let xml = """
+            <xmeml version="4"><sequence><name>Premiere Cut</name><rate><timebase>30</timebase></rate>
+              <media><audio><track><clipitem id="clipitem-1">
+                <start>0</start><end>1</end><in>16</in><out>17</out>
+                <file id="file-1"><name>Mic</name><duration>120</duration><media><audio><channelcount>1</channelcount></audio></media></file>
+                \(tag)
+                <filter><effect><effectid>timeremap</effectid>
+                  <parameter><parameterid>speed</parameterid><value>12.5</value></parameter>
+                </effect></filter>
+              </clipitem></track></audio></media>
+            </sequence></xmeml>
+            """
+            let p = try ProjectImporter.importProject(data: Data(xml.utf8), fileName: "Premiere.xml").project
+            let mic = try XCTUnwrap(p.audioTracks.first?.clips.first)
+            XCTAssertEqual(mic.sourceStart, FrameRate.fps30.time(ofFrame: 2), tag)
+        }
+    }
+
     /// One linked stereo pair followed by a separate microphone. Track
     /// indexes here address channels, while file audio elements describe sources.
     private func read(_ widths: [Int], channels: [Int], grouped: Bool = false, disabled: Set<Int> = [],

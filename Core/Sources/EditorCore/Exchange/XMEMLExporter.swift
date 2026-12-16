@@ -8,6 +8,12 @@ import Foundation
 /// from and to black for fades. Each file is described in full once and referred to by id after that; a picture
 /// and its sound are linked with `link` elements.
 enum XMEMLExporter {
+    // Clip-local metadata. A later editor can keep the tag while changing the
+    // timing, so bind it to the actual in, out and speed written in this file.
+    static func sourceFrames(_ start: Int64, _ end: Int64, percent: Double) -> String {
+        "source-frames-v1 \(start) \(end) \(FCPXMLExporter.Writer.number(percent))"
+    }
+
     static func write(_ context: inout ExchangeContext) -> String {
         var writer = Writer(context: context)
         let text = writer.document()
@@ -305,6 +311,13 @@ enum XMEMLExporter {
             let speed = context.averageSpeed(clip)
             let retimed = item.kind == .video || item.kind == .audio || item.kind == .sequence
             if retimed, speed != 1 {
+                // A one-frame edit can also span one whole source frame
+                // after rounding. Length alone cannot identify its clock.
+                if !clip.freeze, abs(speed) != 1, outFrame - inFrame == clipFrames {
+                    let metadata = node.element("appspecificdata")
+                    metadata.add("appname", "Destinova Studio")
+                    metadata.add("data", XMEMLExporter.sourceFrames(inFrame, outFrame, percent: abs(speed) * 100))
+                }
                 node.add(filter("Time Remap", id: "timeremap", category: "motion", type: "motion", media: "video", parameters: [
                     parameter("variablespeed", "variablespeed", "0", min: "0", max: "1"),
                     parameter("speed", "speed", FCPXMLExporter.Writer.number(abs(speed) * 100), min: "-100000", max: "100000"),

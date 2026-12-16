@@ -263,10 +263,15 @@ enum XMEMLImporter {
                         if percent < 0 || filterValue(item, effect: "timeremap", parameter: "reverse", label: label) == 1 {
                             raw.reversed = true
                         }
-                        // Some programs give in and out in the file's frames, others in the clip's slowed or sped-up
-                        // frames: the length tells which.
+                        // Premiere can count in and out in retimed frames. A
+                        // short source-frame cut can round to that same length.
                         let timeline = Double(frames(e - s, to: r))
-                        if abs(Double(outFrame - inFrame) - timeline * speed) > abs(Double(outFrame - inFrame) - timeline) {
+                        let span = Double(outFrame - inFrame)
+                        let sourceFrames = span == timeline && item.children("appspecificdata").contains {
+                            $0.value("appname") == "Destinova Studio" &&
+                                $0.value("data") == XMEMLExporter.sourceFrames(inFrame, outFrame, percent: percent)
+                        }
+                        if !sourceFrames, abs(span - timeline * speed) > abs(span - timeline) {
                             source = source.scaled(by: speed)
                         }
                     } else if explicit, outFrame > inFrame, frames(outFrame - inFrame, from: r) != e - s {
