@@ -114,15 +114,24 @@ pub fn paint(painter: &Painter, ctx: &egui::Context, s: &Scene, thumbs: &mut Thu
         headers.rect_filled(stripe, 1, super::super::track_headers::track_colour(track, badge_colour(track.kind, audio)).gamma_multiply(if silent { 0.4 } else { 1.0 }));
 
         let range = geometry::visible_clips(&track.clips, s.view.start(), s.view.end());
-        for clip in &track.clips[range] {
+        // Clips too narrow to show anything but their colour, all in one mesh for the track (see `COMPACT`).
+        let mut blocks = egui::Mesh::default();
+        for clip in &track.clips[range.clone()] {
             let x0 = s.view.x(clip.start);
             let x1 = s.view.x(clip.end()).max(x0 + 2.0);
             // A hairline of lane between clips that touch, so each reads as its own block.
             let rect = Rect::from_min_max(egui::pos2(x0 + 0.5, top + 3.0), egui::pos2((x1 - 0.5).max(x0 + 1.5), top + row.height - 3.0));
             let state = if selected == Some(clip.id) || picked.contains(&clip.id) { Pick::Selected } else if linked.contains(&clip.id) { Pick::Linked } else { Pick::None };
             let item = items.get(&clip.media_id).copied();
-            draw_clip(&lanes, ctx, s, project, track, audio, clip, item, labels.get(&clip.media_id).copied(), rect, state, thumbs, files);
-            if let Some(item) = item { clip_markers(&lanes, s, item, clip, rect); }
+            draw_clip(&lanes, ctx, s, project, track, audio, clip, item, labels.get(&clip.media_id).copied(), rect, state, thumbs, files, &mut blocks);
+        }
+        if !blocks.is_empty() { lanes.add(egui::Shape::mesh(blocks)); }
+        // Markers on the clips (pins), over the clips whether drawn whole or as blocks.
+        for clip in &track.clips[range] {
+            let Some(item) = items.get(&clip.media_id).copied() else { continue };
+            let x1 = s.view.x(clip.end()).max(s.view.x(clip.start) + 2.0);
+            let rect = Rect::from_min_max(egui::pos2(s.view.x(clip.start) + 0.5, top + 3.0), egui::pos2((x1 - 0.5).max(s.view.x(clip.start) + 1.5), top + row.height - 3.0));
+            clip_markers(&lanes, s, item, clip, rect);
         }
         // Transitions and the selected clip's fade handles go over the clips beside them.
         for clip in &track.clips[geometry::visible_clips(&track.clips, s.view.start(), s.view.end())] {
@@ -165,6 +174,9 @@ pub fn paint(painter: &Painter, ctx: &egui::Context, s: &Scene, thumbs: &mut Thu
     playhead(painter, s);
 }
 
+/// Clips narrower than this (in points) are drawn as plain blocks: no pictures, waveform, name or fades fit anyway.
+pub const COMPACT: f32 = 16.0;
+
 /// The lanes clips sit in: darker than the panel, sound tracks a shade apart.
 const LANE: Color32 = Color32::from_rgb(15, 18, 26);
 const LANE_AUDIO: Color32 = Color32::from_rgb(17, 21, 29);
@@ -193,7 +205,8 @@ enum Pick { None, Selected, Linked }
 
 #[allow(clippy::too_many_arguments)]
 fn draw_clip(p: &Painter, ctx: &egui::Context, s: &Scene, project: &Project, track: &Track, audio: usize, clip: &Clip,
-    item: Option<&MediaItem>, label: Option<editor_core::bins::MediaLabel>, rect: Rect, pick: Pick, thumbs: &mut Thumbs, files: &mut widgets::FileCheck) {
+    item: Option<&MediaItem>, label: Option<editor_core::bins::MediaLabel>, rect: Rect, pick: Pick, thumbs: &mut Thumbs, files: &mut widgets::FileCheck,
+    blocks: &mut egui::Mesh) {
     let kind = item.map(|i| i.kind).unwrap_or(MediaKind::Video);
     let shown_kind = if track.kind == TrackKind::Audio { MediaKind::Audio } else { kind };
     let mut base = clip_colour(shown_kind, audio);
@@ -211,10 +224,14 @@ fn draw_clip(p: &Painter, ctx: &egui::Context, s: &Scene, project: &Project, tra
     // Lighter under the pointer.
     let hovered = ctx.pointer_hover_pos().is_some_and(|q| rect.contains(q) && s.areas.lanes.contains(q));
     if hovered { base = base.lerp_to_gamma(Color32::WHITE, 0.08); }
-    // Zoomed far out, a clip is a few pixels wide: a plain block says all there is to see (and costs a thousandth of
-    // a full clip, which matters with hundreds of them on screen).
-    if rect.width() < 6.0 {
-        p.rect_filled(rect, 0, base);
+    // Zoomed far out, a clip is a few pixels wide: a plain block, with a darker band where its name bar would be,
+    // says all there is to see. They go in one mesh for the track: two rectangles each, no rounded corners to smooth,
+    // which matters with thousands on screen (a rounded clip is some fifty triangles, a block four).
+    if rect.width() < COMPACT {
+        blocks.add_colored_rect(rect, base);
+        if rect.height() > 12.0 {
+            blocks.add_colored_rect(Rect::from_min_size(rect.min, egui::vec2(rect.width(), 4.0)), base.lerp_to_gamma(Color32::BLACK, 0.3));
+        }
         match pick {
             Pick::Selected => { p.rect_stroke(rect, 0, Stroke::new(1.5_f32, theme::AMBER), StrokeKind::Outside); }
             Pick::Linked => { p.rect_stroke(rect, 0, Stroke::new(1.0_f32, theme::ACCENT), StrokeKind::Outside); }
@@ -239,9 +256,12 @@ fn draw_clip(p: &Painter, ctx: &egui::Context, s: &Scene, project: &Project, tra
     if let (true, Some(item)) = (pictures, item) {
         let path = s.editor.media_path(item);
         let area = Rect::from_min_max(egui::pos2(rect.min.x + 1.0, rect.min.y + strip), rect.max - egui::vec2(1.0, 1.0));
-        if files.exists(&path) {
-            let aspect = if item.width > 0 && item.height > 0 { item.width as f32 / item.height as f32 } else { 16.0 / 9.0 };
-            let w = (area.height() * aspect).max(12.0);
+        let aspect = if item.width > 0 && item.height > 0 { item.width as f32 / item.height as f32 } else { 16.0 / 9.0 };
+        let w = (area.height() * aspect).max(12.0);
+        // A picture is only worth asking for where at least half of one shows: narrower clips keep their colour, and
+        // no frames are decoded for them.
+        let readable = rect.width() >= w * 0.5;
+        if readable && files.exists(&path) {
             let visible = area.intersect(p.clip_rect());
             let first = ((visible.min.x - area.min.x) / w).floor().max(0.0) as i64;
             let last = ((visible.max.x - area.min.x) / w).ceil() as i64;
@@ -258,7 +278,7 @@ fn draw_clip(p: &Painter, ctx: &egui::Context, s: &Scene, project: &Project, tra
                     inner.image(tex, slot, uv, if dim { Color32::from_gray(110) } else { Color32::WHITE });
                 }
             }
-        } else {
+        } else if readable {
             // Missing media: faint diagonal lines where the pictures would be.
             let lines = inner.with_clip_rect(area.intersect(p.clip_rect()));
             let mut x = area.min.x - area.height();

@@ -167,7 +167,7 @@ impl StudioApp {
         app.waveforms.set_waker(Box::new(move || ctx.request_repaint()));
         if let (Some(file), false, Screen::Projects(p)) = (args.open.clone(), args.demo, &mut app.screen) { p.open_archive_file(file); }
         if args.demo {
-            match if args.large { store::create_large_demo() } else { store::create_demo() } {
+            match if args.large > 0 { store::create_large_demo(args.large) } else { store::create_demo() } {
                 Ok((folder, project)) => {
                     app.open_project(folder, Some(project));
                     if let Screen::Editor(e) = &mut app.screen {
