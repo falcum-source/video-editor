@@ -55,6 +55,8 @@ struct TranscriptPanel: View {
         let name: String?
         let title: String
         let scope: TranscriptDocument.Scope
+        let overlaps: Bool
+        let recording: String?
 
         var asksForName: Bool { name == nil && !newIn.isEmpty }
     }
@@ -164,7 +166,9 @@ struct TranscriptPanel: View {
             Button(change.index == nil ? "Clear" : "Assign") { applySpeaker(change) }
                 .disabled(change.asksForName && replacement.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
         } message: { change in
-            Text(change.scope.summary + " Applies everywhere the source audio is used. This cannot be undone.")
+            let warning = change.overlaps ? "Word times overlap. Check the selected words. " : ""
+            let recording = change.recording.map { "“\($0)” · " } ?? ""
+            Text(warning + recording + change.scope.summary + " Applies everywhere the source audio is used. This cannot be undone.")
         }
         .alert("Name Speaker \((naming?.offer.speaker ?? 0) + 1)", isPresented: Binding(
             get: { naming != nil }, set: { if !$0 { naming = nil } }
@@ -552,8 +556,10 @@ struct TranscriptPanel: View {
         next.updateDetected(store.inferredSpeakerWords)
         document = next
         documentInput = input
-        reviewFilter = next.detected.isEmpty ? .all : .detected
-        selection = undo || next.detected.isEmpty ? run : next.speakerPassage(from: run, forward: true, filter: .detected)
+        if (!reviewFilter.isVoice && reviewFilter != .overlap) || next.position(of: run, in: reviewFilter) == nil {
+            reviewFilter = next.detected.isEmpty ? .all : .detected
+        }
+        selection = undo || reviewFilter == .all ? run : next.speakerPassage(from: run, forward: true, filter: reviewFilter)
         if source == nil, let selection { model.editorSeek(next.words[selection.lowerBound].start) }
     }
 
@@ -642,8 +648,11 @@ struct TranscriptPanel: View {
         let options = TranscriptSpeakerOptions(words: doc.words[run], files: store.all,
                                               used: doc.usedSpeakers, usedByFile: remembered)
         return HStack(spacing: 6) {
-            Text("\(run.count) selected").font(.caption).foregroundStyle(.secondary)
-            Spacer()
+            VStack(alignment: .leading, spacing: 1) {
+                Text("\(run.count) selected").foregroundStyle(.secondary)
+                if doc.includesOverlap(run) { Text("Times overlap").foregroundStyle(.orange) }
+            }.font(.caption)
+            Spacer(minLength: 0)
             if let paragraph = doc.paragraph(containing: run), paragraph != run {
                 Button {
                     model.player.pause()
@@ -818,8 +827,11 @@ struct TranscriptPanel: View {
         model.player.pause()
         model.speakerAudition.stop()
         replacement = ""
+        let scope = doc.scope(of: run)
+        let recording = scope.recordings == 1 ? model.project.mediaItem(doc.words[run.lowerBound].mediaID)?.name : nil
         speakerChange = SpeakerChange(documentID: doc.id, run: run, index: index, newIn: newIn,
-                                      name: name, title: title, scope: doc.scope(of: run))
+                                      name: name, title: title, scope: scope, overlaps: doc.includesOverlap(run),
+                                      recording: recording)
     }
 
     private func applySpeaker(_ change: SpeakerChange) {
