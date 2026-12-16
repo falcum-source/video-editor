@@ -31,6 +31,7 @@ mod smart;
 mod sound;
 mod title;
 pub(crate) mod tween;
+pub(crate) mod flow_blur;
 
 #[cfg(windows)]
 mod windows_media;

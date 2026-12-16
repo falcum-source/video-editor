@@ -272,6 +272,65 @@ pub fn in_between_deep(a: &[u16], b: &[u16], w: usize, h: usize, mix: f32, field
     warp(a, b, w, h, field.map(|(f, s)| (f, s as f32)), mix, |v: u16| v as f32, word)
 }
 
+/// Motion blur along the movement inside the picture (`flowBlur` on the iPad): each pixel averaged along its
+/// motion vector, centred on itself. `scale` turns a vector of the measured motion (one media frame) into the
+/// shutter's travel; a smear is at most `max_len` pixels, in one read every 1.5 pixels, at most `max_taps`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Smear { pub scale: f32, pub max_len: f32, pub max_taps: u32 }
+
+impl Smear {
+    /// The iPad's numbers: at most 15 % of the picture's longer side, 16 reads (32 at quality 3).
+    pub fn new(scale: f32, w: usize, h: usize, quality: u32) -> Smear {
+        Smear { scale, max_len: w.max(h) as f32 * 0.15, max_taps: if quality >= 3 { 32 } else { 16 } }
+    }
+
+    /// A pixel's smear: its vector and how many reads (1: none).
+    pub fn of(&self, v: (f32, f32)) -> ((f32, f32), u32) {
+        let (mut x, mut y) = (v.0 * self.scale, v.1 * self.scale);
+        let len = (x * x + y * y).sqrt();
+        if len > self.max_len { let k = self.max_len / len; x *= k; y *= k; }
+        let len = len.min(self.max_len);
+        ((x, y), ((len / 1.5).ceil() as u32).clamp(1, self.max_taps.max(1)))
+    }
+}
+
+/// The grey copy's step for motion blur: at most `WORK_WIDTH` wide (a quarter of 1080p, as the iPad's quality 2),
+/// twice that for quality 3 (half of 1080p). A small picture (the preview while playing) keeps its detail.
+pub fn blur_step(width: usize, quality: u32) -> usize {
+    if quality >= 3 { width.div_ceil(2 * WORK_WIDTH).max(1) } else { work_step(width) }
+}
+
+/// The motion from frame `a` to frame `b` (BGRA) measured with the grey copy at `step`; None when they don't match
+/// well enough (a cut, a flash).
+pub fn motion_at(a: &[u8], b: &[u8], w: usize, h: usize, step: usize) -> Option<(Field, usize)> {
+    let (pa, pb) = (pyramid(luma_bgra(a, w, h, step)), pyramid(luma_bgra(b, w, h, step)));
+    let field = flow(&pa, &pb);
+    (field.mean_difference() <= TRUSTED).then_some((field, step))
+}
+
+/// A picture (4 values a pixel) smeared along `field` (`Smear`).
+pub fn smear<T: Copy + Send + Sync + Default>(px: &[T], w: usize, h: usize, field: (&Field, f32), s: Smear,
+                                              value: impl Fn(T) -> f32 + Sync, back: impl Fn(f32) -> T + Sync) -> Vec<T> {
+    let mut out = vec![T::default(); w * h * 4];
+    out.par_chunks_mut(w * 4).enumerate().for_each(|(y, row)| {
+        for x in 0..w {
+            let ((vx, vy), taps) = s.of(vector_at(field.0, field.1, x as f32, y as f32));
+            if taps <= 1 {
+                row[x * 4..x * 4 + 4].copy_from_slice(&px[(y * w + x) * 4..(y * w + x) * 4 + 4]);
+                continue;
+            }
+            let mut sum = [0.0f32; 4];
+            for i in 0..taps {
+                let t = (i as f32 + 0.5) / taps as f32 - 0.5;
+                let p = sample(px, w, h, x as f32 + vx * t, y as f32 + vy * t, &value);
+                for c in 0..4 { sum[c] += p[c]; }
+            }
+            for c in 0..4 { row[x * 4 + c] = back(sum[c] / taps as f32); }
+        }
+    });
+    out
+}
+
 /// A test frame (for the tests and the self-test): a grey textured background, and a bright checked square `side` wide with its left edge at
 /// `left`, in BGRA.
 pub fn pattern(w: usize, h: usize, left: usize, top: usize, side: usize) -> Vec<u8> {
