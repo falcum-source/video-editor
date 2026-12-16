@@ -194,9 +194,12 @@ fn graphics_setup() -> WgpuConfiguration {
         d
     });
     // At most one frame queued for the screen: what is drawn answers the mouse and keys a frame sooner, which shows
-    // on a high-refresh monitor. Vsync stays on (the window draws at the monitor's own rate, 144 or 240 Hz alike):
-    // a mode without it would have the window draw as fast as it can while playing.
-    WgpuConfiguration { wgpu_setup: WgpuSetup::CreateNew(create), desired_maximum_frame_latency: Some(1), ..Default::default() }
+    // on a high-refresh monitor. Vsync stays on (the window draws at the monitor's own rate, 144 or 360 Hz alike):
+    // a mode without it would have the window draw as fast as it can while playing. Moving the window repaints it
+    // for each move Windows reports, each waiting for the screen; DESTINOVA_FRAME_LATENCY=2 queues one frame more,
+    // to compare on a given monitor.
+    let latency = std::env::var("DESTINOVA_FRAME_LATENCY").ok().and_then(|v| v.parse::<u32>().ok()).filter(|n| (1..=3).contains(n)).unwrap_or(1);
+    WgpuConfiguration { wgpu_setup: WgpuSetup::CreateNew(create), desired_maximum_frame_latency: Some(latency), ..Default::default() }
 }
 
 /// Higher is better: a real graphics card before a software one, then Direct3D 12 before Vulkan before OpenGL.
