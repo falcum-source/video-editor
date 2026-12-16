@@ -37,9 +37,19 @@ final class MultiSelectTests: XCTestCase {
         XCTAssertTrue(red.isSelected)
         XCTAssertFalse(green.isSelected)
 
+        let cut = app.buttons["Transition into Green"]
+        let trim = app.descendants(matching: .any)["timeline.trimEnd"].firstMatch
+        XCTAssertTrue(trim.appears(within: 4))
         toggle.tap()
         XCTAssertEqual(toggle.value as? String, "On")
-        tapMiddle(green, in: timeline)
+        XCTAssertFalse(trim.exists)
+        XCTAssertFalse(cut.exists)
+        // This point was underneath Red's fade/trim controls or the
+        // transition target. It must now select Green, not open a picker.
+        let point = green.coordinate(withNormalizedOffset: .zero)
+            .withOffset(CGVector(dx: 8, dy: 18))
+        XCTAssertTrue(timeline.frame.contains(point.screenPoint))
+        point.tap()
         XCTAssertTrue(red.isSelected)
         XCTAssertTrue(green.isSelected)
         let shot = XCTAttachment(screenshot: app.screenshot())
@@ -54,6 +64,7 @@ final class MultiSelectTests: XCTestCase {
         tapMiddle(red, in: timeline)
         toggle.tap()
         XCTAssertEqual(toggle.value as? String, "Off")
+        XCTAssertTrue(cut.appears(within: 4))
         XCTAssertTrue(red.isSelected)
         XCTAssertTrue(green.isSelected)
 

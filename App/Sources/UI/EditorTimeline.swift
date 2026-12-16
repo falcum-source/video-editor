@@ -68,7 +68,13 @@ final class TimelineSurface: UIView, UIScrollViewDelegate {
     private var clipWindow: TimelineClipWindow?
     private var selection: UUID?
     private var handleClip: Clip?
-    var extendingSelection = false
+    var extendingSelection = false {
+        didSet {
+            guard oldValue != extendingSelection else { return }
+            if !extendingSelection { dismissMarquee() }
+            positionHandles()
+        }
+    }
     private var explicitSelection = Set<UUID>()
     private var activeGroups = Set<UUID>()
     private var marqueeStart: CGPoint?
@@ -594,7 +600,7 @@ final class TimelineSurface: UIView, UIScrollViewDelegate {
     private func positionCuts() {
         guard !cuts.isEmpty else { return }
         let bounds = scroll.bounds
-        let enabled = tool == .select && zoomStart == nil
+        let enabled = tool == .select && !extendingSelection && zoomStart == nil
         let incoming = fadeIn.isHidden ? nil : scroll.convert(fadeIn.frame, from: self)
         let outgoing = fadeOut.isHidden ? nil : scroll.convert(fadeOut.frame, from: self)
         if cutWindow?.covers(bounds, fadeIn: incoming, fadeOut: outgoing, enabled: enabled) == true { return }
@@ -661,7 +667,10 @@ final class TimelineSurface: UIView, UIScrollViewDelegate {
         guard gesture == nil, fading == nil, !scrubbing, zoomStart == nil,
               let clip = handleClip, clip.id == model?.selection,
               let view = visible[clip.id], view.isEnabled else { return }
-        guard !copyOnDrag else { return }
+        // A transition or 44 pt grip can cover an entire short clip. While
+        // extending a selection leave both sides of the cut available for
+        // a tap or hold. Explicit trim tools keep their own controls.
+        guard !copyOnDrag, !extendingSelection || tool != .select else { return }
         if tool.usesBody {
             let frame = scroll.convert(view.frame, to: self).intersection(scroll.frame)
             guard !frame.isNull, frame.height >= 44, scroll.frame.width >= 44 else { return }
