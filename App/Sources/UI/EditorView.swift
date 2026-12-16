@@ -73,6 +73,7 @@ struct EditorView: View {
     @State private var browsePhotos = true
     @State private var commandSheet: EditorCommandSheet?
     @State private var compactBrowser: Bool?
+    @State private var compactSearchWidth: CGFloat?
     @State private var showPlaybackStats = false
     @State private var programGuides: Set<ProgramGuide> = []
 
@@ -89,7 +90,8 @@ struct EditorView: View {
         GeometryReader { geometry in
             // Choose the device layout before reserving space for the fixed project bar.
             let device = UIDevice.current.userInterfaceIdiom
-            let viewport = WorkspaceViewport(size: geometry.size, phone: device == .phone, pad: device == .pad)
+            let viewport = WorkspaceViewport(size: geometry.size, phone: device == .phone, pad: device == .pad,
+                                             compactSearchWidth: compactSearchWidth)
             let size = CGSize(width: geometry.size.width, height: max(0, geometry.size.height - 44))
             let sideBySide = viewport == .phoneColumns
             let docked = viewport == .desktop
@@ -135,6 +137,10 @@ struct EditorView: View {
                                     VStack(spacing: 0) {
                                         if !docked && showBrowser {
                                             mediaList
+                                                .onPreferenceChange(ProjectSearchActive.self) { active in
+                                                    compactSearchWidth = active && !sideBySide ? size.width : nil
+                                                }
+                                                .onDisappear { compactSearchWidth = nil }
                                         } else {
                                             if !sideBySide {
                                                 panelHeader("Program", note: resolution, panel: .monitor)
@@ -1008,7 +1014,7 @@ struct EditorView: View {
 
     private func mediaTab(photos: Bool) -> some View {
         let selected = browsePhotos == photos
-        return ViewThatFits(in: .horizontal) {
+        return ViewThatFits {
             Text(photos ? "Gallery" : "Project media").fixedSize()
             Image(systemName: photos ? "photo.on.rectangle" : "film.stack")
                 .font(.system(size: 16))
@@ -1026,17 +1032,19 @@ struct EditorView: View {
 
     private func browserContent(_ layout: MediaPanelLayout) -> some View {
         // Keep the same Photos selection, open bin and keyboard focus when resizing.
-        VStack(spacing: 0) {
+        let inset = layout.projectInset
+        let rail = layout.rail && inset == 0
+        return VStack(spacing: 0) {
             if browsePhotos {
-                PhotoBrowser(model: model, minimum: layout.galleryMinimum)
+                PhotoBrowser(model: model, minimum: layout.galleryMinimum, leadingInset: inset)
             } else {
-                ProjectBinBrowser(model: model) { projectGrid(compact: layout.compactTiles) }
+                ProjectBinBrowser(model: model, leadingInset: inset) { projectGrid(compact: layout.compactTiles) }
             }
         }
-        .padding(.leading, layout.rail ? 53 : 0)
-        .padding(.top, layout.rail ? 0 : 45)
+        .padding(.leading, rail ? 53 : 0)
+        .padding(.top, rail || inset > 0 ? 0 : 45)
         .overlay(alignment: .topLeading) {
-            if layout.rail {
+            if rail {
                 ScrollView(.vertical) {
                     VStack(spacing: 0) {
                         mediaSources(rail: true)
@@ -1049,9 +1057,11 @@ struct EditorView: View {
                 HStack(spacing: 0) {
                     mediaSources(rail: false)
                     Spacer(minLength: 0)
-                    MediaPasteButton(model: model, identifier: "browser.paste", compact: layout.size.width < 208)
+                    MediaPasteButton(model: model, identifier: "browser.paste", compact: inset > 0 || layout.size.width < 208)
+                        .frame(width: inset > 0 ? 48 : nil)
+                    if inset > 0 { Divider().frame(height: 22) }
                 }
-                .frame(height: 45)
+                .frame(width: inset > 0 ? inset : nil, height: 45)
                 .overlay(alignment: .bottom) { Divider() }
             }
         }
