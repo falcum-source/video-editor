@@ -256,6 +256,7 @@ impl EditorScreen {
                 wave: super::timeline::look::WaveStyle::Rectified, ..Default::default() },
             "timeline-small" => self.timeline.look = super::TimelineLook { size: super::timeline::look::TrackSize::Small, pictures: super::timeline::look::ClipPictures::None, ..Default::default() },
             "captions" => self.maximized = Some(Panel::Captions),
+            "title-styles" => self.maximized = Some(Panel::EffectControls),
             "project-list" => {
                 self.maximized = Some(Panel::Project);
                 self.bin.set_up_demo(true);
