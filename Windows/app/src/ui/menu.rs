@@ -109,6 +109,11 @@ pub fn bar(ui: &mut egui::Ui, s: &MenuState) -> Option<Chosen> {
                     ui.separator();
                     ui.label(egui::RichText::new("Track height").size(theme::SMALL_SIZE).color(theme::TEXT_DIM));
                     for c in TrackSize::ALL { if widgets::menu_check(ui, c.title(), "", look.size == c) { *o = Some(Chosen::Look(LookChange::Size(c))); } }
+                    ui.separator();
+                    ui.label(egui::RichText::new("Clips show").size(theme::SMALL_SIZE).color(theme::TEXT_DIM));
+                    if widgets::menu_check(ui, "Names", "", look.names) { *o = Some(Chosen::Look(LookChange::Names(!look.names))); }
+                    if widgets::menu_check(ui, "Label colours", "", look.label_colours) { *o = Some(Chosen::Look(LookChange::LabelColours(!look.label_colours))); }
+                    if widgets::menu_check(ui, "Effects badges", "", look.badges) { *o = Some(Chosen::Look(LookChange::Badges(!look.badges))); }
                 });
             }
             items(ui, s, &[None, Some(FullScreen)], o);
