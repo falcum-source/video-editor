@@ -19,7 +19,7 @@ enum DialogueTracking {
         }
     }
 
-    struct Plan {
+    struct Plan: Sendable {
         let track: Int
         var probes: [Probe] = []
         var limited = false
@@ -28,7 +28,8 @@ enum DialogueTracking {
     /// Use the displayed shot at each requested instant, never scan unrelated
     /// parts of the asset. Overlays with a second picture, nested sequences and
     /// transitions don't identify a unique person in the final composition.
-    static func plan(_ project: Project, trackID: UUID, limit: Int = 360) throws -> Plan {
+    static func plan(_ project: Project, trackID: UUID, limit: Int = 360,
+                     selected: Set<UUID>? = nil) throws -> Plan {
         try Task.checkCancellation()
         guard let track = project.tracks.firstIndex(where: { $0.id == trackID }),
               project.tracks[track].isCaptions else { throw EditError.wrongTrackKind }
@@ -41,6 +42,7 @@ enum DialogueTracking {
         let segments = RenderPlan.videoSegments(project)
         for (index, cue) in captions.enumerated() {
             try Task.checkCancellation()
+            if let selected, !selected.contains(cue.id) { continue }
             guard cue.isEnabled, let title = cue.title, !title.text.isEmpty, !cue.isRemapped,
                   cue.keyframes.x.isEmpty, cue.keyframes.y.isEmpty, cue.keyframes.motionPath == nil,
                   Set(title.words.compactMap(\.speaker)).count <= 1 else { continue }
@@ -83,7 +85,7 @@ enum DialogueTracking {
         return result
     }
 
-    private static func canMap(_ clip: Clip) -> Bool {
+    static func canMap(_ clip: Clip) -> Bool {
         guard !clip.masks.contains(where: { $0.mode == .cut }) else { return false }
         for effect in clip.effects where effect.enabled {
             switch effect.kind {
@@ -193,6 +195,7 @@ extension DialogueTracking {
     /// keys. Like Project.attach, store positions on the title's source clock.
     /// Preserve the words, colours, all other animation and speaker labels.
     static func apply(_ plan: Plan, to project: Project, observations: [PictureBox?],
+                      carryAfterLoss: Bool = true,
                       width: (TitleContent) -> Double) throws -> (project: Project, followed: Int, sourceIDs: Set<UUID>) {
         try Task.checkCancellation()
         let probes = plan.probes
@@ -264,7 +267,7 @@ extension DialogueTracking {
             guard let title = cue.title else { continue }
             let hasSubject = smooth[first..<i].contains { $0 != nil }
             let carry = continuous(first, first - 1) && smooth[first - 1] != nil && smooth[first] == nil && i - first > 1
-            guard hasSubject || carry else { continue }
+            guard hasSubject || (carry && carryAfterLoss) else { continue }
             if carry { room[first] = max(0, 0.46 - (widths[index] ?? width(title)) * 0.53) }
             let home = Point(x: cue.transform.x, y: cue.transform.y)
             var xs: [Keyframe] = [], ys: [Keyframe] = []

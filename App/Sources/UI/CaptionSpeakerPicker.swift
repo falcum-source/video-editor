@@ -78,8 +78,14 @@ struct CaptionSpeakerPicker: View {
                 }
                 ForEach(list.voices.keys.sorted(), id: \.self) { id in
                     if let voice = list.voices[id] {
-                        row(voice, in: list, name: name(id, names: names))
-                            .disabled(track.locked || model.isDragging)
+                        let label = name(id, names: names)
+                        HStack(spacing: 0) {
+                            row(voice, in: list, name: label)
+                            if voice.hasDialogue && track.isCaptions && !track.hidden {
+                                DialogueSubjectButton(model: model, trackID: trackID, speaker: id, name: label)
+                            }
+                        }
+                        .disabled(track.locked || model.isDragging)
                     }
                 }
             }

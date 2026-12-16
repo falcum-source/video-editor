@@ -15,6 +15,7 @@ case "$1" in
          -only-testing:EditorUITests/PanelWorkspaceTests -only-testing:EditorUITests/ProjectBarTests
          -only-testing:EditorUITests/EffectControlsWindowTests
          -only-testing:EditorUITests/GameDialogueUITests
+         -only-testing:EditorUITests/DialogueSubjectUITests
          -only-testing:EditorUITests/ProjectBinTests
          -only-testing:EditorUITests/TransportRangeTests/testWideTabletStepsAndTimelineActions
          -only-testing:EditorUITests/AutoCaptionTests)
