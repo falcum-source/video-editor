@@ -436,7 +436,7 @@ fn random_request(rng: &mut Rng, dragging: bool) -> (Value, Vec<(&'static str, T
     let at = |rng: &mut Rng, request: &mut Value| {
         if rng.chance(85) { request["at"] = json!(rng.unit() * 1.1 - 0.05) } else { request["time"] = json!(rng.time(30)) }
     };
-    match rng.below(128) {
+    match rng.below(130) {
         // Media past the first four are adjustment layers and nested sequences.
         0 | 1 => {
             let media = match rng.below(8) {
@@ -1069,7 +1069,7 @@ fn random_newer_request(rng: &mut Rng) -> (Value, Vec<(&'static str, Target)>) {
     let modes = ["nearestFree", "ripple", "overwrite"];
     let bits = |rng: &mut Rng| if rng.chance(10) { 0 } else { (rng.next() as u32) & (rng.next() as u32) };
     let tracks = |rng: &mut Rng| rng.below(3) as i64 - 1;
-    match rng.below(54) {
+    match rng.below(56) {
         // Close gaps, and sequences of their own (new, or a copy of one).
         51 => (json!({"op": "closeGaps"}), vec![("trackID", Target::Track(rng.below(8)))]),
         52 => {
@@ -1264,6 +1264,16 @@ fn random_newer_request(rng: &mut Rng) -> (Value, Vec<(&'static str, Target)>) {
             }
             (request, vec![])
         }
+        // Switching clips off, naming and labelling them.
+        54 => {
+            let request = match rng.below(3) {
+                0 => json!({"op": "setClipEnabled", "clipEnabled": rng.chance(50)}),
+                1 => json!({"op": "renameClip", "name": rng.pick(&["", "  ", "Intro", "  padded  ", "Ünï 🔥", "x".repeat(150).as_str()])}),
+                _ => json!({"op": "setClipLabel", "clipLabel": rng.pick(&["red", "teal", "pink", "mauve"])}),
+            };
+            (request, vec![("clipID", clip)])
+        }
+        55 => (json!({"op": "setClipLabel"}), vec![("clipID", clip)]),
         // Sound tracks of a file.
         36 => {
             let mut request = json!({"op": rng.pick(&["setAudioStream", "setAudioStream", "mergeAudioStreams", "separateAudioStreams"])});

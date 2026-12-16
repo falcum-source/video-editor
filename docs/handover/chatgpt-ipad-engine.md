@@ -41,6 +41,15 @@ blurred for the feather, `CISourceInCompositing` to cut the picture with it; wha
 that it draws in the preview and the export, that keyframed sides wipe smoothly, and that it shows in the effect
 browser and stack (it needs no screen of its own: the stack lists its five sliders).
 
+## New clip fields: enabled, name, label
+`Clip.isEnabled` (saved as `enabled`, default true), `Clip.name` and `Clip.label` (`ClipLabel`: red, orange, yellow,
+green, teal, blue, purple, pink) are in `Core/` (`ClipAppearance.swift`) and on Windows. Edits on `Project`:
+`setClipEnabled(_:to:)` (the whole link group), `renameClip(_:to:)`, `setClipLabel(_:to:)`; one undo step each.
+What the engine already does: `RenderPlan.videoSegments` leaves a switched-off clip out of the picture and
+`flattenedForPlayback()` mutes it, so the preview and export follow it without App changes. What the interface should
+add: an Enable/Disable clip button (Shift+E on a keyboard) that shows switched-off clips dimmed, Rename in the clip's
+menu, a label picker, and the clip's own `name` (when set) instead of its media's name on the timeline.
+
 ## iPad grading status
 Tone, creative adjustments, vignette and the six section switches are implemented in the inspector and
 renderer. Preview and export use `grade.active` and follow the [drawing order](../effects-and-keyframes.md#looks-luts)
