@@ -2,6 +2,63 @@ import XCTest
 
 final class SequenceToolsTests: XCTestCase {
     @MainActor
+    func testCreateAndDuplicateIndependentSequences() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["-demo"]
+        app.launch()
+        XCTAssertTrue(app.buttons["timeline.edit"].waitForHittable(timeout: 30))
+        let path = app.buttons["sequence.path"]
+        func browse() {
+            XCTAssertTrue(app.buttons["Add media"].waitForHittable())
+            app.buttons["Add media"].tap()
+            let sequences = app.buttons["Sequences"]
+            XCTAssertTrue(sequences.waitForHittable())
+            sequences.tap()
+        }
+        func back() {
+            XCTAssertTrue(path.waitForHittable())
+            path.tap()
+            app.buttons["Main"].tap()
+            XCTAssertTrue(path.waitForNonExistence(timeout: 5))
+        }
+        browse()
+        let name = app.textFields["Sequence name"]
+        XCTAssertTrue(name.waitForHittable())
+        name.tap()
+        name.typeText("Interview")
+        let create = app.buttons["New sequence"]
+        assertMinimumTouchTarget(create)
+        create.tap()
+        XCTAssertTrue(path.waitForHittable())
+        XCTAssertEqual(path.value as? String, "Main › Interview")
+        back()
+        browse()
+        let duplicate = app.buttons["Duplicate Interview"]
+        XCTAssertTrue(duplicate.waitForHittable())
+        assertMinimumTouchTarget(duplicate)
+        duplicate.tap()
+        let copy = app.buttons["Open Interview copy"]
+        XCTAssertTrue(copy.waitForHittable())
+        capture("Independent sequence copy", app)
+        copy.tap()
+        XCTAssertTrue(path.waitForHittable())
+        XCTAssertEqual(path.value as? String, "Main › Interview copy")
+        app.buttons["Add media"].tap()
+        app.buttons["Adjustment layer"].tap()
+        let layer = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Adjustment layer,'")).firstMatch
+        XCTAssertTrue(layer.waitForExistence(timeout: 5))
+        back()
+        browse()
+        let original = app.buttons["Open Interview"]
+        XCTAssertTrue(original.waitForHittable())
+        original.tap()
+        XCTAssertTrue(path.waitForHittable())
+        XCTAssertEqual(path.value as? String, "Main › Interview")
+        XCTAssertFalse(layer.exists)
+    }
+
+    @MainActor
     func testNestOpenAdjustAndReturn() {
         continueAfterFailure = false
         let app = XCUIApplication()

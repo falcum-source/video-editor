@@ -261,6 +261,21 @@ final class EditorModel: ObservableObject {
 
     // MARK: Edits
 
+    /// Make an empty sequence from Main and edit it immediately. Opening it runs
+    /// projectChanged once, so we never rebuild Main just to unload it again.
+    @discardableResult
+    func newSequence(name: String = "") -> UUID? {
+        guard timelinePath.isEmpty, !isDragging else { return nil }
+        var next = history
+        guard let id = try? next.perform("New sequence", { try $0.newSequence(name: name) }) else {
+            message = "Couldn’t create a sequence."
+            return nil
+        }
+        history = next
+        openSequence(id)
+        return id
+    }
+
     /// One edit as one undo step. False (and nothing changes) if the edit isn't possible.
     @discardableResult
     func edit(_ name: String, _ change: (inout Project) throws -> Void) -> Bool {
@@ -598,7 +613,9 @@ final class EditorModel: ObservableObject {
             for entry in waiting { addToTimeline(entry.items, at: entry.time, track: entry.track) }
         }
         // An undo can take away a nested sequence that is open: back out to the timeline that still has it.
+        var returnTime: Time?
         if let gone = timelinePath.firstIndex(where: { rootProject.nestedSequence($0) == nil }) {
+            if timelineTimes.indices.contains(gone) { returnTime = timelineTimes[gone] }
             timelinePath.removeSubrange(gone...)
             timelineTimes.removeSubrange(min(gone, timelineTimes.count)...)
         }
@@ -626,6 +643,8 @@ final class EditorModel: ObservableObject {
             if !swapped { player.load(built) }
             if mediaIsOpen { prepareReversedMedia() }
         }
+        // Seek after loading the parent. An empty sequence clamps every seek to zero.
+        if let returnTime { player.seek(to: returnTime) }
         if exportOnly { return }
         if saved != rootProject { scheduleSave() } else { cancelSave() }
     }

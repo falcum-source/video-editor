@@ -209,7 +209,7 @@ fn song(bpm: f64, seconds: f64, rate: f64) -> AnalysisSignal {
         let mut v = chord.iter().map(|f| (2.0 * std::f64::consts::PI * f * t).sin()).sum::<f64>() * 0.08;
         let into = m % beat;
         if into < 0.03 {
-            let accent = if ((m / beat) as usize) % 4 == 0 { 0.9 } else { 0.5 };
+            let accent = if ((m / beat) as usize).is_multiple_of(4) { 0.9 } else { 0.5 };
             v += accent * (1.0 - into / 0.03) * (2.0 * std::f64::consts::PI * 1800.0 * t).sin();
         }
         *s = v as f32;

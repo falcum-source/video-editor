@@ -812,6 +812,8 @@ fn random_request(rng: &mut Rng, dragging: bool) -> (Value, Vec<(&'static str, T
         99..=110 => random_graph_request(rng),
         // Remix: a plan of a few pieces of the clip's file (shares of its length, made into times on each side).
         123..=127 => random_caption_request(rng),
+        // Sync lock: on and off, so ripples meet sync-locked tracks.
+        119 | 120 => (json!({"op": "setTrack", "syncLocked": rng.chance(70)}), vec![("trackID", Target::Track(rng.below(8)))]),
         111..=114 => {
             let pieces: Vec<(f64, f64)> = (0..1 + rng.below(4)).map(|_| { let a = rng.unit() * 0.8; (a, (a + 0.05 + rng.unit() * 0.4).min(1.05)) }).collect();
             let mut r = json!({"op": "applyMusicRemix", "remixPieces": pieces,
@@ -1118,7 +1120,7 @@ fn random_newer_request(rng: &mut Rng) -> (Value, Vec<(&'static str, Target)>) {
     let modes = ["nearestFree", "ripple", "overwrite"];
     let bits = |rng: &mut Rng| if rng.chance(10) { 0 } else { (rng.next() as u32) & (rng.next() as u32) };
     let tracks = |rng: &mut Rng| rng.below(3) as i64 - 1;
-    match rng.below(56) {
+    match rng.below(58) {
         // Close gaps, and sequences of their own (new, or a copy of one).
         51 => (json!({"op": "closeGaps"}), vec![("trackID", Target::Track(rng.below(8)))]),
         52 => {
@@ -1323,6 +1325,8 @@ fn random_newer_request(rng: &mut Rng) -> (Value, Vec<(&'static str, Target)>) {
             (request, vec![("clipID", clip)])
         }
         55 => (json!({"op": "setClipLabel"}), vec![("clipID", clip)]),
+        // Split edits: one edge of a linked clip alone.
+        56 | 57 => (json!({"op": "trimEdgeAlone", "atStart": rng.chance(50), "time": rng.time(30)}), vec![("clipID", clip)]),
         // Sound tracks of a file.
         36 => {
             let mut request = json!({"op": rng.pick(&["setAudioStream", "setAudioStream", "mergeAudioStreams", "separateAudioStreams"])});

@@ -88,6 +88,7 @@ pub struct EditorScreen {
     ducking: super::ducking_dialog::DuckingDialog,
     noise: super::ducking_dialog::NoiseLearner,
     masker: super::subject_masker::SubjectMasker,
+    models: super::model_download::ModelDownload,
     markers_panel: super::markers_panel::MarkersPanel,
     templates: super::templates_panel::TemplatesPanel,
     library: super::library::LibraryPanel,
@@ -162,7 +163,7 @@ impl EditorScreen {
         let saved_workspaces = workspaces.to_json();
         EditorScreen {
             editor, timeline: Timeline::default(), preview: Preview::default(), bin: MediaBin::default(),
-            inspector: Inspector::default(), voice: Default::default(), color: Default::default(), name, picked: None, export: ExportDialog::default(), export_queue: Default::default(), project_settings: Default::default(), archive: Default::default(), versions: Default::default(), reframe_copy: Default::default(), caches: Default::default(), rename_clip: Default::default(), voice_toggle: false, stills: Default::default(), exchange: Default::default(), ducking: Default::default(), noise: Default::default(), masker: Default::default(), markers_panel: Default::default(), templates: Default::default(), library: Default::default(), title_edit: Default::default(),
+            inspector: Inspector::default(), voice: Default::default(), color: Default::default(), name, picked: None, export: ExportDialog::default(), export_queue: Default::default(), project_settings: Default::default(), archive: Default::default(), versions: Default::default(), reframe_copy: Default::default(), caches: Default::default(), rename_clip: Default::default(), voice_toggle: false, stills: Default::default(), exchange: Default::default(), ducking: Default::default(), noise: Default::default(), masker: Default::default(), models: Default::default(), markers_panel: Default::default(), templates: Default::default(), library: Default::default(), title_edit: Default::default(),
             layout, saved_layout: layout, workspaces, saved_workspaces, remember: true, maximized: None, panel_rects: HashMap::new(),
             new_workspace: None, speed: None, show_about: false,
             clipboard: Default::default(), shuttle: 0.0, go: None, analysis: Default::default(), source: Default::default(), clip_tools: Default::default(), relink: Default::default(),
@@ -252,6 +253,7 @@ impl EditorScreen {
             "timeline-large" => self.timeline.look = super::TimelineLook { size: super::timeline::look::TrackSize::Large, pictures: super::timeline::look::ClipPictures::First,
                 wave: super::timeline::look::WaveStyle::Rectified, ..Default::default() },
             "timeline-small" => self.timeline.look = super::TimelineLook { size: super::timeline::look::TrackSize::Small, pictures: super::timeline::look::ClipPictures::None, ..Default::default() },
+            "captions" => self.maximized = Some(Panel::Captions),
             "project-list" => { self.maximized = Some(Panel::Project); self.bin.set_up_demo(true); }
             "project-icons" => { self.maximized = Some(Panel::Project); self.bin.set_up_demo(false); }
             "command-palette" => self.palette.set_up_demo("panel"),
@@ -343,6 +345,7 @@ impl EditorScreen {
         self.ducking.ui(ctx, &mut self.editor, waveforms);
         self.noise.ui(ctx, &mut self.editor);
         self.masker.ui(ctx, &mut self.editor);
+        self.models.ui(ctx, &mut self.editor);
         self.timeline.cut_preview = self.analysis.detect.cut_preview().iter().copied()
             .chain(if self.workspaces.in_front(Panel::Transcript) { self.analysis.transcript.cut_preview() } else { vec![] }).collect();
         self.preview.proxies = self.analysis.preview_files(&self.editor);
@@ -363,7 +366,7 @@ impl EditorScreen {
             }
         }
         // While the Export window (or another window that takes the keyboard) is open, the project stays as it is.
-        let busy = self.export.is_open() || self.archive.is_open() || self.versions.is_open() || self.reframe_copy.is_open() || self.caches.is_open() || self.rename_clip.is_open() || self.stills.is_open() || self.exchange.is_open() || self.ducking.is_open() || self.noise.is_running() || self.masker.is_running() || self.speed.is_some() || self.multicam_dialog.open || self.preferences.is_open() || self.palette.is_open() || blocked;
+        let busy = self.export.is_open() || self.archive.is_open() || self.versions.is_open() || self.reframe_copy.is_open() || self.caches.is_open() || self.rename_clip.is_open() || self.stills.is_open() || self.exchange.is_open() || self.ducking.is_open() || self.noise.is_running() || self.masker.is_working() || self.models.is_open() || self.masker.is_running() || self.speed.is_some() || self.multicam_dialog.open || self.preferences.is_open() || self.palette.is_open() || blocked;
         self.dropped_files(ctx, busy);
         self.shuttle_step(ctx);
         // 1–9 cut between angles while the multicam view shows.
@@ -652,7 +655,7 @@ impl EditorScreen {
         let multicam = &mut self.multicam_view;
         let proxies = &mut self.analysis.proxies;
         let preview = &mut self.preview;
-        let (safe, guides) = (&mut self.layout.safe_margins, &mut self.layout.guides);
+        let (safe, guides, site) = (&mut self.layout.safe_margins, &mut self.layout.guides, &mut self.layout.safe_site);
         widgets::panel_header(ui, &[], 0, |ui| {
             let on = proxies.use_for_preview();
             let label = "Proxies: play the small copies of heavy videos where they are ready (export always uses the originals)";
@@ -683,6 +686,12 @@ impl EditorScreen {
                 ui.separator();
                 if widgets::menu_check(ui, "Safe margins (title and action)", "", *safe) { *safe = !*safe; ui.close(); }
                 if widgets::menu_check(ui, "Guides (thirds)", "", *guides) { *guides = !*guides; ui.close(); }
+                ui.separator();
+                ui.label(RichText::new("What a site covers (tall projects)").color(theme::TEXT_DIM).size(theme::SMALL_SIZE));
+                if widgets::menu_check(ui, "None", "", site.is_none()) { *site = None; ui.close(); }
+                for p in editor_core::platform_presets::SocialPlatform::ALL.into_iter().filter(|p| p.is_vertical()) {
+                    if widgets::menu_check(ui, p.title(), "", *site == Some(p)) { *site = Some(p); ui.close(); }
+                }
             });
             r.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, "Monitor view: zoom, compare, safe margins, guides"));
             r.on_hover_text("Zoom (middle-drag pans when zoomed in), before and after for the selected clip, safe margins and guides");
@@ -698,6 +707,7 @@ impl EditorScreen {
         self.preview.show_stats = self.layout.playback_stats;
         self.preview.safe_margins = self.layout.safe_margins;
         self.preview.guides = self.layout.guides;
+        self.preview.safe_site = self.layout.safe_site;
         // The monitor reaches the panel's sides.
         let mut rect = ui.available_rect_before_wrap();
         rect.min.x -= pad as f32;
@@ -714,6 +724,7 @@ impl EditorScreen {
             let frame = self.preview.ui(&mut program, &mut self.editor, frames);
             self.analysis.preview_overlay(&mut program, &self.editor, frame);
             self.title_edit.overlay(&mut program, &mut self.editor, frame);
+            self.masker.overlay(&mut program, frame, &mut self.editor);
             shuttle_badge(&program, frame, self.shuttle);
             proxy_tag(&program, frame, &self.editor, &self.preview.proxies);
         } else {
@@ -721,6 +732,7 @@ impl EditorScreen {
             let frame = self.preview.ui(&mut child, &mut self.editor, frames);
             self.analysis.preview_overlay(&mut child, &self.editor, frame);
             self.title_edit.overlay(&mut child, &mut self.editor, frame);
+            self.masker.overlay(&mut child, frame, &mut self.editor);
             shuttle_badge(&child, frame, self.shuttle);
             proxy_tag(&child, frame, &self.editor, &self.preview.proxies);
         }
@@ -1007,6 +1019,7 @@ impl EditorScreen {
             Copy | Deselect => clip.is_some(),
             SelectAll => !p.is_empty(),
             Paste | PasteInsert => !self.clipboard.is_empty(),
+            GetCutoutModels => crate::analysis::model_download::OFFERED,
             PrepareRemoveBackground => !self.masker.is_running() && self.editor.selection.is_some_and(|c| super::subject_masker::SubjectMasker::can_prepare(&self.editor, c)),
             ReduceNoise => !self.noise.is_running() && self.editor.selection.is_some_and(|c| super::ducking_dialog::NoiseLearner::can_learn(&self.editor, c)),
             AutoDuck => p.tracks.iter().filter(|t| t.kind == TrackKind::Audio && !t.clips.is_empty()).count() >= 2,
@@ -1155,6 +1168,7 @@ impl EditorScreen {
             AutoDuck => self.ducking.open(&self.editor),
             ReduceNoise => self.noise.start(&self.editor),
             PrepareRemoveBackground => self.masker.start(&mut self.editor),
+            GetCutoutModels => if crate::analysis::model_download::OFFERED { self.models.open() },
             ExportChapters => self.exchange.open_chapters(&self.editor),
             OpenArchive => {}
             Versions => self.versions.open(),
@@ -1226,8 +1240,10 @@ impl EditorScreen {
                     let e = &mut self.editor;
                     // Cross dissolve for pictures and a crossfade for sound, as long as Preferences say (1 s at first,
                     // as Premiere).
-                    let length = crate::prefs::transition_length(e.project().settings.frame_rate);
-                    e.set_transition(id, Some(Transition::new(TransitionKind::CrossDissolve, length)));
+                    let rate = e.project().settings.frame_rate;
+                    let (kind, length) = if a == AddTransition { (crate::prefs::default_transition(), crate::prefs::transition_length(rate)) }
+                        else { (TransitionKind::CrossDissolve, crate::prefs::audio_crossfade_length(rate)) };
+                    e.set_transition(id, Some(Transition::new(kind, length)));
                     e.selection = Some(id);
                 }
             }
@@ -1405,7 +1421,7 @@ impl EditorScreen {
             GettingStarted => self.go = Some(Go::ShowWelcome),
             CheckUpdates => crate::update::open_check_window(),
             About => self.show_about = true,
-            DetectBeats | SplitAtScenes | RemoveSilences | AutoCaptions | Stabilize | TrackObject | ReverseClip | ImportSubtitles | ExportSubtitles => {
+            DetectBeats | SplitAtScenes | RemoveSilences | FindHighlights | AutoCaptions | Stabilize | TrackObject | ReverseClip | ImportSubtitles | ExportSubtitles => {
                 if self.analysis.run(a, &mut self.editor, ctx) { self.focus_analysis_tab(); }
             }
             MakeSubclip => {
@@ -1596,20 +1612,19 @@ impl EditorScreen {
         match a {
             Action::Stop => { self.shuttle = 0.0; e.pause(); }
             _ if k_held => { self.shuttle = 0.0; e.step_frames(if a == Action::ShuttleBack { -1 } else { 1 }); }
-            Action::ShuttleForward => {
-                if self.shuttle > 0.0 {
-                    self.shuttle = (self.shuttle * 2.0).min(8.0);
-                } else if e.is_playing() {
-                    e.pause();
-                    self.shuttle = 2.0;
-                } else {
-                    self.shuttle = 0.0;
-                    if e.project().duration() > Time::ZERO { e.play(); }
-                }
-            }
             _ => {
-                e.pause();
-                self.shuttle = if self.shuttle < 0.0 { (self.shuttle * 2.0).max(-8.0) } else { -1.0 };
+                // The rate after the key, by the core's rule (shuttle.rs); 1× forward is plain playing, with sound.
+                use editor_core::shuttle::{shuttle_rate, ShuttleKey};
+                let now = if self.shuttle != 0.0 { self.shuttle } else if e.is_playing() { 1.0 } else { 0.0 };
+                let key = if a == Action::ShuttleForward { ShuttleKey::Forward } else { ShuttleKey::Backward };
+                let rate = shuttle_rate(now, key);
+                if rate == 1.0 {
+                    self.shuttle = 0.0;
+                    if !e.is_playing() && e.project().duration() > Time::ZERO { e.play(); }
+                } else {
+                    e.pause();
+                    self.shuttle = rate;
+                }
             }
         }
     }
@@ -1769,7 +1784,8 @@ impl egui_dock::TabViewer for Viewer<'_> {
             Panel::Source => match s_name(self.s) { Some(n) => format!("Source: {n}").into(), None => "Source".into() },
             Panel::Program => format!("Program: {}", self.s.editor.project().name).into(),
             // As Premiere names the timeline's tab: after the sequence in it.
-            Panel::Timeline => self.s.editor.timeline_names().pop().filter(|n| !n.is_empty()).unwrap_or_else(|| "Timeline".into()).into(),
+            // The sequence tabs under it name the sequence, so the panel's own tab just says what it is.
+            Panel::Timeline => "Timeline".into(),
             p => p.title().into(),
         }
     }
@@ -1823,9 +1839,8 @@ impl egui_dock::TabViewer for Viewer<'_> {
                     s.source.ui(&mut child, rect, &mut s.editor, frames, &s.preview.proxies, waveforms);
                     ui.advance_cursor_after_rect(rect);
                 } else {
-                    ui.add_space(24.0);
-                    ui.vertical_centered(|ui| ui.label(RichText::new("Double-click a file in the Project panel to open it here, mark its in and out, then Insert (,) or Overwrite (.).")
-                        .color(theme::TEXT_DIM)));
+                    widgets::empty_state(ui, icons::FILM, "No source open",
+                        "Double-click a file in the Project panel to open it here, mark its in and out, then Insert (,) or Overwrite (.).");
                 }
             }
             Panel::Timeline => {

@@ -3,7 +3,8 @@
 //! line that can be dragged, or side by side; "before" is the clip without its colour, or its file as it is), and
 //! overlays: the
 //! title and action safe margins and guides (thirds and the centre). This is only the arithmetic and the drawing
-//! of the overlays; the preview uses it. (When the core has its safe zones, they replace the plain 90 % and 80 %.)
+//! of the overlays; the preview uses it. The safe margins and the sites' covered areas are the core's
+//! (editor_core::safe_zones), as on the iPad.
 
 use egui::{Color32, Painter, Pos2, Rect, Stroke, Vec2};
 use serde::{Deserialize, Serialize};
@@ -88,9 +89,32 @@ pub fn halves(room: Rect) -> (Rect, Rect) {
     (Rect::from_min_size(room.min, Vec2::new(w, room.height())), Rect::from_min_size(Pos2::new(room.min.x + w + gap, room.min.y), Vec2::new(w, room.height())))
 }
 
-/// The action safe (90 %) and title safe (80 %) rectangles of a frame drawn at `frame`.
+/// A rectangle given in fractions of the frame, on screen.
+fn on_frame(frame: Rect, r: editor_core::safe_zones::NormalizedRect) -> Rect {
+    Rect::from_min_size(frame.min + Vec2::new(frame.width() * r.x as f32, frame.height() * r.y as f32),
+                        Vec2::new(frame.width() * r.width as f32, frame.height() * r.height as f32))
+}
+
+/// The action safe (93 %) and title safe (90 %) rectangles of a frame drawn at `frame`.
 pub fn safe_rects(frame: Rect) -> (Rect, Rect) {
-    (frame.shrink2(frame.size() * 0.05), frame.shrink2(frame.size() * 0.10))
+    use editor_core::safe_zones::SafeZones;
+    (on_frame(frame, SafeZones::action_safe_area()), on_frame(frame, SafeZones::title_safe_area()))
+}
+
+/// What a tall site puts over the video (its buttons, the name and caption…), shaded and named, for a frame of
+/// `size` pixels: nothing for a site that shows the video plain, or for a frame that isn't tall.
+pub fn draw_site_zones(p: &Painter, frame: Rect, site: editor_core::platform_presets::SocialPlatform, size: (i64, i64)) {
+    let zones = editor_core::safe_zones::SafeZones::zones(site, size.0, size.1);
+    let fill = Color32::from_rgba_unmultiplied(255, 90, 90, 40);
+    let stroke = Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(255, 120, 120, 160));
+    for area in &zones.covered {
+        let r = on_frame(frame, area.rect);
+        p.rect_filled(r, 0, fill);
+        p.rect_stroke(r, 0, stroke, egui::StrokeKind::Inside);
+        let font = egui::FontId::proportional(10.0);
+        let text = p.layout(area.title.to_string(), font, Color32::from_white_alpha(200), (r.width() - 8.0).max(20.0));
+        if text.size().y + 6.0 <= r.height() { p.galley(r.min + Vec2::new(4.0, 3.0), text, Color32::WHITE); }
+    }
 }
 
 /// The safe margins over the picture, thin and light as Premiere draws them.
@@ -199,8 +223,10 @@ mod tests {
     fn safe_margins_and_halves() {
         let frame = Rect::from_min_size(Pos2::ZERO, Vec2::new(1000.0, 500.0));
         let (action, title) = safe_rects(frame);
-        assert_eq!(action, Rect::from_min_max(Pos2::new(50.0, 25.0), Pos2::new(950.0, 475.0)));
-        assert_eq!(title, Rect::from_min_max(Pos2::new(100.0, 50.0), Pos2::new(900.0, 450.0)));
+        // The core's areas: action safe 93 %, title safe 90 % (3.5 % and 5 % in from each side).
+        let near = |a: Rect, b: Rect| (a.min - b.min).length() < 1e-3 && (a.max - b.max).length() < 1e-3;
+        assert!(near(action, Rect::from_min_max(Pos2::new(35.0, 17.5), Pos2::new(965.0, 482.5))), "{action:?}");
+        assert!(near(title, Rect::from_min_max(Pos2::new(50.0, 25.0), Pos2::new(950.0, 475.0))), "{title:?}");
         let (l, r) = halves(Rect::from_min_size(Pos2::ZERO, Vec2::new(806.0, 300.0)));
         assert_eq!((l.width(), r.min.x, r.max.x), (400.0, 406.0, 806.0));
     }

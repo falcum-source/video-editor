@@ -56,6 +56,21 @@ final class TimelineTests: XCTestCase {
         trimmed.name = "Trimmed start"
         trimmed.lifetime = .keepAlways
         add(trimmed)
+        let cut = handle.frame.midX
+        let header = app.buttons.matching(NSPredicate(format: "label == 'V1 track controls'")).firstMatch
+        XCTAssertTrue(header.waitForHittable())
+        header.tap()
+        let close = app.trimCommand("Close gaps on V1")
+        XCTAssertTrue(close.waitForHittable())
+        let menu = XCTAttachment(screenshot: app.screenshot())
+        menu.name = "Close gaps on the video track"
+        menu.lifetime = .keepAlways
+        add(menu)
+        close.tap()
+        XCTAssertEqual(handle.frame.midX, original, accuracy: 2)
+        XCTAssertEqual(handle.value as? String, handleReading)
+        app.buttons["Undo"].tap()
+        XCTAssertEqual(handle.frame.midX, cut, accuracy: 2)
         app.buttons["Undo"].tap()
         XCTAssertEqual(handle.frame.midX, original, accuracy: 2)
         XCTAssertEqual(handle.value as? String, handleReading)

@@ -19,6 +19,10 @@ screens. The owner is not a programmer: explain things to them in plain words.
   the two. If a screen or engine job needs a new rule, write `NEEDS CORE: <name, arguments, what it does>` at the
   top of your pull request and build against a stub marked `// NEEDS CORE`.
 - `.github/` (the builds).
+- Dec 16: commit 62c4c86c changed `Core/` (switched-off clips in `playedTransitions`, `expandedTracks`,
+  `transcribedClips`) and 4cfbc2a changed `.github/workflows/checks.yml`. Both were fine, and Claude made the same
+  Core change in the Windows rules (c8d85d7), but next time ask with `NEEDS CORE` / at the top of the pull request
+  instead: a Core change without the Windows copy breaks the Windows check.
 
 ## How to work
 - Work on branches `chatgpt/<topic>`, push often (every 20–30 minutes), one pull request per job, to `main`.
@@ -50,6 +54,15 @@ What the engine already does: `RenderPlan.videoSegments` leaves a switched-off c
 add: an Enable/Disable clip button (Shift+E on a keyboard) that shows switched-off clips dimmed, Rename in the clip's
 menu, a label picker, and the clip's own `name` (when set) instead of its media's name on the timeline.
 
+## New track setting: sync lock
+`Track.syncLocked` (off by default; written to the file only when on) is in `Core/` and on Windows. When it is
+on, a ripple edit on other tracks (ripple insert, ripple delete, extract, ripple trim, a speed change that
+ripples) moves that track's later clips by the same amount, as Premiere's sync lock does. A locked track never
+moves. If a clip on a sync-locked track sits across the stretch being closed, the edit is refused with
+`EditError.syncLockedClipInTheWay` ("A clip on a sync-locked track is in the way."). The engine needs nothing
+new for it (the rules are in `Project.rippleShift`). Interface side: a sync-lock toggle on each track header
+(Windows uses the `refresh-cw` icon, between lock and hide/mute), and a message for the new error.
+
 ## iPad grading status
 Tone, creative adjustments, vignette and the six section switches are implemented in the inspector and
 renderer. Preview and export use `grade.active` and follow the [drawing order](../effects-and-keyframes.md#looks-luts)
@@ -60,16 +73,6 @@ The iOS controls, value and speed graphs, preview and export now use all 16 `Col
 Basic presets and resets preserve grading animation and the LUT. Auto keys an animated exposure at
 the measured frame. Section resets clear only that section’s keys. Trimmed archives shift source-time
 animation and censor intervals with the media. Run the encoded frame comparison and UI tests on a Mac.
-
-## Waiting in `Core/` for the iPad engine: Lumetri curves and secondary
-`Core/Sources/EditorCore/ColorGrade.swift` has four more curves: `hueVsHue`, `hueVsLuma` (`HueCurve`),
-`lumaVsSaturation` and `saturationVsSaturation` (`LevelCurve`). The HSL secondary also has new fields:
-`maskPreview` (colour on grey, colour on black, white on black), `blur` (soften the key in the picture), and
-`contrast`, `temperature` and `tint` inside the range. Its eyedropper is `secondary.picked(from:)`. The compositor
-should draw them as `ColorCurves.apply` and `HSLSecondary.apply` do (those are the reference, number for number). It
-should blur the secondary's mask by `blur` × 2 % of the frame's height before mixing. The inspector needs the four
-curve tabs, the preview picker, the blur slider, the three new sliders and the eyedropper. Old projects have none of
-these and look the same.
 
 ## Waiting in `Core/` for the iPad engine: Lumetri's Auto
 `Core/Sources/EditorCore/AutoTone.swift`: an Auto button in the Basic correction measures the frame at the playhead
@@ -101,6 +104,16 @@ What `AudioLaneProgram` / `AudioEffectsTap` must do:
 4. A test in `App/Tests` that a lane with a volume keyframe ramp from 1 to 0 gets quieter across the stretch.
 
 The Windows app's lanes (`Windows/app/src/media/lanes.rs`) do the same and can be read as a reference.
+
+## Waiting in `Core/` for the iPad engine: Lumetri curves and secondary
+`Core/Sources/EditorCore/ColorGrade.swift` has four more curves: `hueVsHue`, `hueVsLuma` (`HueCurve`),
+`lumaVsSaturation` and `saturationVsSaturation` (`LevelCurve`). The HSL secondary also has new fields:
+`maskPreview` (colour on grey, colour on black, white on black), `blur` (soften the key in the picture), and
+`contrast`, `temperature` and `tint` inside the range. Its eyedropper is `secondary.picked(from:)`. The compositor
+should draw them as `ColorCurves.apply` and `HSLSecondary.apply` do (those are the reference, number for number). It
+should blur the secondary's mask by `blur` × 2 % of the frame's height before mixing. The inspector needs the four
+curve tabs, the preview picker, the blur slider, the three new sliders and the eyedropper. Old projects have none of
+these and look the same.
 
 ## When the owner says "stop" (or "Claude is back")
 1. Commit and push what you have, even if it's unfinished (say so in the commit message).
