@@ -16,14 +16,18 @@ extension EditorModel {
     /// they talk over. False, with `message` saying why, if it can't start.
     @MainActor
     func startVoiceOver() async -> Bool {
-        guard !voiceOver.isRecording else { return true }
-        guard await VoiceOverRecorder.requestPermission() else {
+        guard !voiceOver.isRecording, voiceOverRequest == nil, !isGone, !Task.isCancelled else { return false }
+        let sequence = project.focusedSequence
+        let request = UUID()
+        voiceOverRequest = request
+        defer { if voiceOverRequest == request { voiceOverRequest = nil } }
+        let allowed = await VoiceOverRecorder.requestPermission()
+        guard voiceOverRequest == request, !isGone, !Task.isCancelled,
+              sequence == project.focusedSequence, !voiceOver.isRecording else { return false }
+        guard allowed else {
             message = "Destinova Studio can't use the microphone. Turn it on in Settings, Privacy & Security, Microphone."
             return false
         }
-        guard !isGone, !Task.isCancelled else { return false }
-        // Asked meanwhile (a second tap while the permission question was up).
-        guard !voiceOver.isRecording else { return true }
         speakerAudition.stop()
         player.pause()
         let start = project.settings.frameRate.snap(player.time)
@@ -62,6 +66,7 @@ extension EditorModel {
     /// Stops recording and throws the recording away.
     @MainActor
     func cancelVoiceOver() {
+        voiceOverRequest = nil
         guard voiceOver.isRecording else { return }
         let start = voiceOver.startTime
         player.pause()

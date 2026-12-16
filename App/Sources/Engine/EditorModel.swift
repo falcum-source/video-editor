@@ -44,6 +44,8 @@ final class EditorModel: ObservableObject {
     @Published var pendingVoiceOvers = 0
     /// Records voice-overs; see EditorModel+VoiceOver.swift.
     let voiceOver = VoiceOverRecorder()
+    /// An unanswered microphone prompt must not start a take after closing the editor.
+    var voiceOverRequest: UUID?
     /// How far making captions has got; see EditorModel+Captions.swift.
     let captionProgress = CaptionProgress()
     /// How far transcribing media files has got; see EditorModel+Transcripts.swift.
@@ -202,7 +204,12 @@ final class EditorModel: ObservableObject {
             self.voiceOverLevel = level
         }
         voiceOver.onStoppedByItself = { [weak self] in
-            Task { @MainActor in self?.stopVoiceOver() }
+            guard let file = self?.voiceOver.url else { return }
+            Task { @MainActor in
+                guard let self, self.voiceOver.url == file, self.voiceOver.isRecording else { return }
+                self.stopVoiceOver()
+                self.message = "Recording was interrupted. Check the end of your take before continuing."
+            }
         }
         if !exportOnly { mediaManager.attach(to: self) }
         // The export queue picks up what was left waiting when the app last ended (the user's own projects only).
@@ -264,7 +271,13 @@ final class EditorModel: ObservableObject {
         // A drag that never ended (its screen went away under the finger) didn't happen.
         cancelDrag()
         // A voice-over going on is kept, as if stopped.
-        if voiceOver.isRecording { Task { @MainActor in self.stopVoiceOver() } }
+        voiceOverRequest = nil
+        if voiceOver.isRecording, let file = voiceOver.url {
+            Task { @MainActor in
+                guard self.voiceOver.url == file else { return }
+                self.stopVoiceOver()
+            }
+        }
         player.pause()
         saveNow()
     }
