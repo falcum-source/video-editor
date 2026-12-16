@@ -42,6 +42,39 @@ pub struct CaptionsPanel {
     problem: Option<String>,
     /// What was changed from the chosen look (size, place, case, word highlight); cleared when another look is chosen.
     custom: Custom,
+    /// The looks saved by the person (`caption_styles.json`), the one chosen (instead of a ready-made one), and the
+    /// name being typed for the next one saved.
+    user: Vec<UserStyle>,
+    user_choice: Option<usize>,
+    new_name: String,
+}
+
+/// A caption look the person saved.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct UserStyle {
+    pub name: String,
+    pub style: CaptionStyle,
+}
+
+fn user_styles_file() -> Option<std::path::PathBuf> { dirs::config_dir().map(|d| d.join("Destinova Studio").join("caption_styles.json")) }
+
+/// The saved looks in a file (none when there is none or it can't be read).
+pub fn read_user_styles(file: &std::path::Path) -> Vec<UserStyle> {
+    std::fs::read(file).ok().and_then(|d| serde_json::from_slice(&d).ok()).unwrap_or_default()
+}
+
+pub fn write_user_styles(file: &std::path::Path, styles: &[UserStyle]) -> std::io::Result<()> {
+    if let Some(dir) = file.parent() { std::fs::create_dir_all(dir)?; }
+    std::fs::write(file, serde_json::to_vec_pretty(styles).unwrap_or_default())
+}
+
+/// A look saved under a name: one with that name is replaced, else it goes last. Gives its place.
+pub fn save_user_style(styles: &mut Vec<UserStyle>, name: &str, style: CaptionStyle) -> usize {
+    let name = name.trim();
+    match styles.iter().position(|s| s.name.eq_ignore_ascii_case(name)) {
+        Some(i) => { styles[i].style = style; i }
+        None => { styles.push(UserStyle { name: name.to_string(), style }); styles.len() - 1 }
+    }
 }
 
 /// Changes on top of a ready-made look. None: the look's own.
@@ -56,6 +89,13 @@ pub struct Custom {
     word_box: Option<Option<Color32>>,
     /// How words come in: an animation's name (TextAnimationStyle).
     word_effect: Option<&'static str>,
+    /// The font (a PostScript name), the words' colour, an outline (Some(None): none) and its width, and the box
+    /// behind the whole caption (Some(None): none).
+    font: Option<String>,
+    colour: Option<Color32>,
+    outline: Option<Option<Color32>>,
+    outline_width: Option<f64>,
+    background: Option<Option<Color32>>,
 }
 
 /// How the word-by-word look comes in, in the order of the menu.
@@ -81,6 +121,25 @@ impl Custom {
             }
         }
         if let Some(effect) = self.word_effect { base.title["animation"]["inStyle"] = serde_json::json!(effect); }
+        if let Some(font) = &self.font { base.title["fontName"] = serde_json::json!(font); }
+        if let Some(c) = self.colour { base.title["color"] = json_colour(c); }
+        match self.outline {
+            Some(Some(c)) => {
+                base.title["outline"] = json_colour(c);
+                if base.title.get("outlineWidth").and_then(Value::as_f64).is_none_or(|w| w <= 0.0) { base.title["outlineWidth"] = serde_json::json!(0.1); }
+            }
+            Some(None) => { if let Some(o) = base.title.as_object_mut() { o.remove("outline"); o.remove("outlineWidth"); } }
+            None => {}
+        }
+        if let (Some(w), Some(_)) = (self.outline_width, base.title.get("outline")) { base.title["outlineWidth"] = serde_json::json!(w); }
+        match self.background {
+            Some(Some(c)) => {
+                base.title["background"] = json_colour(c);
+                if base.title.get("backgroundStyle").is_none() { base.title["backgroundStyle"] = serde_json::json!("box"); }
+            }
+            Some(None) => { if let Some(o) = base.title.as_object_mut() { o.remove("background"); o.remove("backgroundStyle"); } }
+            None => {}
+        }
         base
     }
 }
@@ -88,7 +147,8 @@ impl Custom {
 impl Default for CaptionsPanel {
     fn default() -> Self {
         CaptionsPanel { job: JobSlot::default(), job_style: None, preset: "clean", track: None, files: FileAsk::default(),
-            editing: None, problem: None, custom: Custom::default() }
+            editing: None, problem: None, custom: Custom::default(),
+            user: user_styles_file().map(|f| read_user_styles(&f)).unwrap_or_default(), user_choice: None, new_name: String::new() }
     }
 }
 
@@ -98,7 +158,13 @@ impl CaptionsPanel {
 
     /// The chosen look.
     pub fn style(&self) -> CaptionStyle {
-        self.custom.apply(captions::preset(self.preset).map(|p| p.style).unwrap_or_default())
+        self.custom.apply(self.base_style())
+    }
+
+    /// The look before changes: a saved one when one is chosen, else the ready-made one.
+    fn base_style(&self) -> CaptionStyle {
+        self.user_choice.and_then(|i| self.user.get(i)).map(|u| u.style.clone())
+            .unwrap_or_else(|| captions::preset(self.preset).map(|p| p.style).unwrap_or_default())
     }
 
     /// Starts hearing the whole timeline in the background ("Auto captions" in the menus can call this too).
@@ -213,8 +279,9 @@ pub fn ui(ui: &mut egui::Ui, editor: &mut Editor, state: &mut CaptionsPanel) {
     widgets::section(ui, "Style");
     let track = state.current_track(editor.project());
     let before = state.preset;
-    preset_grid(ui, &mut state.preset);
-    if state.preset != before { state.custom = Custom::default(); }
+    preset_grid(ui, &mut state.preset, state.user_choice.is_none());
+
+    my_styles(ui, state);
     customise(ui, state);
     ui.horizontal(|ui| {
         let r = widgets::plain_button(ui, "Apply to track", "Give every caption on the track this look", track.is_some())
@@ -245,10 +312,49 @@ pub fn ui(ui: &mut egui::Ui, editor: &mut Editor, state: &mut CaptionsPanel) {
     lines_ui(ui, editor, state, track);
 }
 
+/// The person's saved looks: click one to use it, right-click to delete it; and a name field to save the look as it
+/// is now (a ready-made one with the changes made).
+fn my_styles(ui: &mut egui::Ui, state: &mut CaptionsPanel) {
+    egui::CollapsingHeader::new(format!("My styles ({})", state.user.len())).default_open(!state.user.is_empty()).show(ui, |ui| {
+        let mut remove = None;
+        ui.horizontal_wrapped(|ui| {
+            for (i, u) in state.user.iter().enumerate() {
+                let on = state.user_choice == Some(i);
+                let r = ui.add(egui::Button::new(RichText::new(&u.name).color(if on { theme::ACCENT } else { theme::TEXT })).selected(on).min_size(egui::vec2(0.0, theme::CONTROL)));
+                r.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::Button, true, on, format!("My style {}", u.name)));
+                if r.clone().on_hover_text("Use this look; right-click to delete it").clicked() { state.user_choice = Some(i); state.custom = Custom::default(); }
+                r.context_menu(|ui| { if ui.button(format!("{}  Delete {}", icons::TRASH, u.name)).clicked() { remove = Some(i); ui.close(); } });
+            }
+        });
+        if let Some(i) = remove {
+            state.user.remove(i);
+            state.user_choice = match state.user_choice { Some(c) if c == i => None, Some(c) if c > i => Some(c - 1), other => other };
+            persist(&state.user);
+        }
+        ui.horizontal(|ui| {
+            ui.add(egui::TextEdit::singleline(&mut state.new_name).hint_text("Name for this look").desired_width(150.0))
+                .widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::TextEdit, true, "Name for the look to save"));
+            let can = !state.new_name.trim().is_empty();
+            if widgets::plain_button(ui, "Save as my style", "Keep the look as it is now (with the changes below), to use again", can).clicked() {
+                let style = state.style();
+                let i = save_user_style(&mut state.user, &state.new_name.clone(), style);
+                state.user_choice = Some(i);
+                state.custom = Custom::default();
+                state.new_name.clear();
+                persist(&state.user);
+            }
+        });
+    });
+}
+
+fn persist(styles: &[UserStyle]) {
+    if let Some(f) = user_styles_file() { let _ = write_user_styles(&f, styles); }
+}
+
 /// Size, place, case and the word-by-word highlight, on top of the chosen look. "Apply to track" gives it to the
 /// captions already made; new captions get it too.
 fn customise(ui: &mut egui::Ui, state: &mut CaptionsPanel) {
-    let base = captions::preset(state.preset).map(|p| p.style).unwrap_or_default();
+    let base = state.base_style();
     let now = state.style();
     let c = &mut state.custom;
     egui::CollapsingHeader::new("Customise").default_open(super::demo_scene::scene_is("captions")).show(ui, |ui| {
@@ -258,6 +364,35 @@ fn customise(ui: &mut egui::Ui, state: &mut CaptionsPanel) {
         if ui.add(egui::Slider::new(&mut place, -45.0..=45.0).text("Height").suffix("%")).on_hover_text("Down from the middle of the picture").changed() {
             c.position = Some(place / 100.0);
         }
+        // The font and the words' colour.
+        let font = now.title.get("fontName").and_then(Value::as_str).unwrap_or("").to_string();
+        let shown = looks::TITLE_FONTS.iter().find(|f| f.1 == font).map(|f| f.0.to_string()).unwrap_or_else(|| if font.is_empty() { "System".into() } else { font.clone() });
+        ui.horizontal(|ui| {
+            egui::ComboBox::from_label("Font").selected_text(shown).show_ui(ui, |ui| {
+                for (name, postscript) in looks::TITLE_FONTS { if ui.selectable_label(font == postscript, name).clicked() { c.font = Some(postscript.to_string()); } }
+            });
+            let mut col = colour_of(now.title.get("color")).unwrap_or(Color32::WHITE);
+            if ui.color_edit_button_srgba(&mut col).on_hover_text("Colour of the words").changed() { c.colour = Some(col); }
+        });
+        // An outline round the letters, and a box behind the caption.
+        ui.horizontal(|ui| {
+            let current = colour_of(now.title.get("outline"));
+            let mut on = current.is_some();
+            if ui.checkbox(&mut on, "Outline").changed() { c.outline = Some(if on { Some(Color32::BLACK) } else { None }); }
+            if let Some(mut col) = current {
+                if ui.color_edit_button_srgba(&mut col).changed() { c.outline = Some(Some(col)); }
+                let mut w = now.title.get("outlineWidth").and_then(Value::as_f64).unwrap_or(0.1) * 100.0;
+                if ui.add(egui::Slider::new(&mut w, 1.0..=30.0).suffix("%")).on_hover_text("Thickness").changed() { c.outline_width = Some(w / 100.0); }
+            }
+        });
+        ui.horizontal(|ui| {
+            let current = colour_of(now.title.get("background"));
+            let mut on = current.is_some();
+            if ui.checkbox(&mut on, "Box behind").changed() { c.background = Some(if on { Some(Color32::from_rgba_unmultiplied(0, 0, 0, 160)) } else { None }); }
+            if let Some(mut col) = current {
+                if ui.color_edit_button_srgba(&mut col).changed() { c.background = Some(Some(col)); }
+            }
+        });
         let mut upper = now.title.get("uppercase").and_then(Value::as_bool).unwrap_or(false);
         if ui.checkbox(&mut upper, "CAPITALS").changed() { c.uppercase = Some(upper); }
         ui.label(RichText::new("The spoken word").size(theme::SMALL_SIZE).color(theme::TEXT_DIM));
@@ -285,7 +420,9 @@ fn customise(ui: &mut egui::Ui, state: &mut CaptionsPanel) {
 }
 
 /// The ready-made looks, three to a row, each with a small sample; the chosen one lit.
-fn preset_grid(ui: &mut egui::Ui, chosen: &mut &'static str) {
+/// Gives true when a look was clicked.
+fn preset_grid(ui: &mut egui::Ui, chosen: &mut &'static str, lit: bool) -> bool {
+    let mut clicked = false;
     let presets = captions::presets();
     let columns = 3;
     let gap = ui.spacing().item_spacing.x;
@@ -293,11 +430,12 @@ fn preset_grid(ui: &mut egui::Ui, chosen: &mut &'static str) {
     for row in presets.chunks(columns) {
         ui.horizontal(|ui| {
             for preset in row {
-                let on = *chosen == preset.id;
-                if preset_tile(ui, preset, on, width).clicked() { *chosen = preset.id; }
+                let on = lit && *chosen == preset.id;
+                if preset_tile(ui, preset, on, width).clicked() { *chosen = preset.id; clicked = true; }
             }
         });
     }
+    clicked
 }
 
 fn preset_tile(ui: &mut egui::Ui, preset: &CaptionPreset, on: bool, width: f32) -> egui::Response {
@@ -605,7 +743,7 @@ mod tests {
     fn custom_changes_go_on_top_of_a_look_and_clear() {
         let base = captions::preset("pop").unwrap().style;
         let custom = Custom { size: Some(0.1), position: Some(-0.2), uppercase: Some(false), highlight: Some(Some(Color32::from_rgb(0, 255, 0))),
-            word_box: Some(Some(Color32::BLUE)), word_effect: Some("karaoke") };
+            word_box: Some(Some(Color32::BLUE)), word_effect: Some("karaoke"), ..Custom::default() };
         let s = custom.apply(base.clone());
         assert_eq!(s.title["size"], serde_json::json!(0.1));
         assert_eq!(s.vertical_position, -0.2);
@@ -633,5 +771,39 @@ mod tests {
         // The look is on the clips: the highlight colour is there.
         let clip = p.tracks.iter().flat_map(|t| &t.clips).next().unwrap();
         assert!(clip.title.as_ref().unwrap().get("highlight").is_some());
+    }
+
+    #[test]
+    fn font_colour_outline_and_box_go_on_top_and_come_off_again() {
+        let base = captions::preset("clean").unwrap().style;
+        let s = Custom { font: Some("Impact".into()), colour: Some(Color32::from_rgb(255, 0, 0)), outline: Some(Some(Color32::BLACK)), outline_width: Some(0.2),
+            background: Some(Some(Color32::from_rgba_unmultiplied(0, 0, 0, 160))), ..Custom::default() }.apply(base.clone());
+        assert_eq!(s.title["fontName"], json!("Impact"));
+        assert!(s.title.get("color").is_some() && s.title.get("outline").is_some());
+        assert_eq!(s.title["outlineWidth"], json!(0.2));
+        assert_eq!(s.title["backgroundStyle"], json!("box"));
+        // Off again.
+        let off = Custom { outline: Some(None), background: Some(None), ..Custom::default() }.apply(s);
+        assert!(off.title.get("outline").is_none() && off.title.get("outlineWidth").is_none() && off.title.get("background").is_none());
+        // A width without an outline does nothing.
+        let none = Custom { outline_width: Some(0.3), ..Custom::default() }.apply(base.clone());
+        assert_eq!(none, base);
+    }
+
+    #[test]
+    fn saved_looks_keep_their_names_replace_on_a_repeat_and_survive_a_file() {
+        let mut list = vec![];
+        let a = captions::preset("pop").unwrap().style;
+        let b = captions::preset("neon").unwrap().style;
+        assert_eq!(save_user_style(&mut list, "  My pop ", a.clone()), 0);
+        assert_eq!(save_user_style(&mut list, "Neon", b.clone()), 1);
+        assert_eq!(save_user_style(&mut list, "my POP", b.clone()), 0, "the same name is replaced");
+        assert_eq!(list.len(), 2);
+        assert_eq!(list[0].style, b);
+        let file = std::env::temp_dir().join(format!("caption-styles-{}.json", std::process::id()));
+        write_user_styles(&file, &list).unwrap();
+        assert_eq!(read_user_styles(&file), list);
+        let _ = std::fs::remove_file(&file);
+        assert!(read_user_styles(&file).is_empty());
     }
 }
