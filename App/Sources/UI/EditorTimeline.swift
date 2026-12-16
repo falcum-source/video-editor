@@ -542,7 +542,9 @@ final class TimelineSurface: UIView, UIScrollViewDelegate {
                 let end = min(window.span.upperBound, scale.x(clip.end))
                 let frame = CGRect(x: padding + start, y: y + 2, width: max(1, end - start), height: rowHeight - 4)
                 let view = visible[clip.id] ?? pool.popLast() ?? TimelineClip()
-                if view.superview != nil && view.frame == frame { continue }
+                // A long clip can fill the exact same slice at a new pinch scale
+                // while fades and keys move within it.
+                if view.superview != nil && view.frame == frame && zoomStart == nil { continue }
                 if view.superview == nil {
                     visible[clip.id] = view
                     scroll.insertSubview(view, belowSubview: ghost)
@@ -557,9 +559,8 @@ final class TimelineSurface: UIView, UIScrollViewDelegate {
                 view.frame = frame
                 view.showFades(clip, scale: scale, left: start)
                 view.showTransitions(windows[clip.id] ?? [], scale: scale, left: start)
-                view.isSelected = selectedIDs.contains(clip.id)
                 view.grouped = clip.groupID.map(activeGroups.contains) ?? false
-                view.showKeyframes(clip, scale: scale, left: start)
+                view.showKeyframes(clip, scale: scale, left: start, selected: selectedIDs.contains(clip.id))
                 if zoomStart == nil {
                     let range = TimeRange(start: clip.sourceTime(at: max(clip.start, scale.time(start))),
                                           end: clip.sourceTime(at: min(clip.end, scale.time(end))))

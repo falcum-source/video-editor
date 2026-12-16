@@ -21,11 +21,16 @@ final class TimelineClip: UIControl {
     private(set) var cutTime = Time.zero
 
     func showTransitions(_ windows: [TimeRange], scale: TimelineScale, left: CGFloat) {
+        guard !windows.isEmpty else {
+            if transitions.path != nil { transitions.path = nil }
+            return
+        }
         if transitions.superlayer == nil {
             transitions.fillColor = UIColor.systemOrange.withAlphaComponent(0.38).cgColor
             transitions.strokeColor = UIColor.systemOrange.cgColor
             transitions.lineWidth = 1.5
-            layer.addSublayer(transitions)
+            if diamonds.superlayer != nil { layer.insertSublayer(transitions, below: diamonds) }
+            else { layer.addSublayer(transitions) }
         }
         let path = UIBezierPath()
         for window in windows {
@@ -40,11 +45,15 @@ final class TimelineClip: UIControl {
 
     // The visible view can be just a slice of a long clip. Keep the slopes in source timeline coordinates.
     func showFades(_ clip: Clip, scale: TimelineScale, left: CGFloat) {
+        guard clip.fadeIn > .zero || clip.fadeOut > .zero else {
+            if slopes.path != nil { slopes.path = nil }
+            return
+        }
         if slopes.superlayer == nil {
             slopes.fillColor = UIColor.black.withAlphaComponent(0.42).cgColor
             slopes.strokeColor = UIColor.white.cgColor
             slopes.lineWidth = 1.5
-            layer.addSublayer(slopes)
+            layer.insertSublayer(slopes, at: 0)
         }
         let path = UIBezierPath()
         func slope(from edge: Time, to tip: Time) {
@@ -68,11 +77,28 @@ final class TimelineClip: UIControl {
 
     private let diamonds = CAShapeLayer()
 
-    func showKeyframes(_ clip: Clip, scale: TimelineScale, left: CGFloat) {
+    private var markers: TimelineDiamondIndex?
+    private var geometry: (scale: TimelineScale, left: CGFloat)?
+
+    func showKeyframes(_ clip: Clip, scale: TimelineScale, left: CGFloat, selected: Bool) {
+        let mounting = markers == nil
+        if mounting { markers = TimelineDiamondIndex(clip) }
+        geometry = (scale, left)
+        if mounting || isSelected != selected { isSelected = selected }
+        else if selected { drawDiamonds() }
+    }
+
+    private func drawDiamonds() {
+        guard let markers, let geometry else { return }
+        let times = markers.visible(scale: geometry.scale, left: geometry.left,
+                                    width: bounds.width, selected: isSelected)
+        guard !times.isEmpty else {
+            if diamonds.path != nil { diamonds.path = nil }
+            return
+        }
         let path = UIBezierPath()
-        for time in KeyframeTrack.positions(in: clip) {
-            let x = scale.x(time) - left
-            guard x >= 0, x <= bounds.width else { continue }
+        for time in times {
+            let x = geometry.scale.x(time) - geometry.left
             let y = bounds.midY
             path.move(to: CGPoint(x: x, y: y - 6))
             path.addLine(to: CGPoint(x: x + 6, y: y))
@@ -90,7 +116,7 @@ final class TimelineClip: UIControl {
 
     override var isSelected: Bool {
         didSet {
-            diamonds.isHidden = !isSelected
+            drawDiamonds()
             layer.borderWidth = isSelected ? 2 : 0
             accessibilityTraits = isSelected ? [.button, .selected] : .button
         }
@@ -108,7 +134,12 @@ final class TimelineClip: UIControl {
 
     override func didMoveToSuperview() {
         super.didMoveToSuperview()
-        if superview == nil { invalidateMedia() }
+        if superview == nil {
+            invalidateMedia()
+            markers = nil
+            geometry = nil
+            diamonds.path = nil
+        }
     }
 
     private func showPeaks(_ samples: (low: [Float], high: [Float]), token: UUID) {
