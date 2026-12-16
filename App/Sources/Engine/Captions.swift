@@ -330,11 +330,12 @@ enum TimelineTranscriber {
             if presence.mayHaveSpeech || (onDevice && !presence.isSilent), let first = pieces.last?.words {
                 if !first.isEmpty { emptyRetries = 0 }
                 let attempts = SpeechPass.recoveryChunks(duration: chunk.range.duration, words: first,
-                                                         onDevice: onDevice, firstPassMayHaveSpeech: presence.mayHaveSpeech)
+                                                         onDevice: onDevice, firstPassMayHaveSpeech: presence.mayHaveSpeech,
+                                                         finalChunk: i == chunks.count - 1)
                 if presence.mayHaveSpeech && first.isEmpty && attempts.isEmpty {
                     // A short final chunk cannot be shortened again. Still protect
                     // any existing transcript when speech here was not recognised.
-                    gaps += SpeechPass.possibleGaps(samples, sampleRate: listenRate, offset: chunk.range.start)
+                    gaps += SpeechPass.possibleGaps(samples, sampleRate: listenRate, window: chunk.range)
                 }
                 var retries: [(chunk: TranscriptionChunk, words: [TranscribedWord])] = []
                 for (index, attempt) in attempts.enumerated() {
@@ -344,8 +345,8 @@ enum TimelineTranscriber {
                     guard start < end else { continue }
                     guard let audio = SpeechPass.recoveryAudio(Array(samples[start..<end]), sampleRate: listenRate,
                                                                firstPass: presence, onDevice: onDevice) else { continue }
-                    let offset = chunk.range.start + attempt.range.start
-                    let possible = SpeechPass.possibleGaps(audio.samples, sampleRate: listenRate, offset: offset)
+                    let window = TimeRange(start: chunk.range.start + attempt.range.start, duration: attempt.range.duration)
+                    let possible = SpeechPass.possibleGaps(audio.samples, sampleRate: listenRate, window: window)
                     if audio.boosted { quietGaps += possible } else { gaps += possible }
                     // Bound extra work on music or game audio that resembles speech.
                     guard onDevice, emptyRetries < 6 else { continue }

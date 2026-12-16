@@ -121,7 +121,8 @@ final class SpeechPassTests: XCTestCase {
             let level: Double = i % 4000 < 2000 ? 0.12 : 0.01
             return Float(level * sin(Double(i) * 0.4))
         }
-        let gaps = SpeechPass.possibleGaps(samples, sampleRate: 16000, offset: Time(seconds: 13))
+        let window = TimeRange(start: Time(seconds: 13), duration: Time(seconds: 6))
+        let gaps = SpeechPass.possibleGaps(samples, sampleRate: 16000, window: window)
         XCTAssertEqual(gaps, [TimeRange(start: Time(seconds: 16), duration: Time(seconds: 3))])
     }
 

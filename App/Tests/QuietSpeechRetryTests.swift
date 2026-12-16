@@ -23,6 +23,76 @@ final class QuietSpeechRetryTests: XCTestCase {
         return samples
     }
 
+    func testLastPartialChunkCanRecoverSpeechBeyondOverlapBeforeTheFinalWord() throws {
+        let chunks = SpeechPass.chunks(for: Time(seconds: 56.67))
+        let last = try XCTUnwrap(chunks.last)
+        XCTAssertEqual(last.range.start, Time(seconds: 52))
+        // The timestamp is just before a PCM boundary, so its sample index rounds up.
+        let closing = TranscribedWord(text: "End.", start: Time(seconds: 3.9199998), duration: Time(seconds: 0.4))
+        // The previous request ended at 54 s. Only this one hears the phrase
+        // beginning at 54.1 s and ending just before the final recognised word.
+        var samples = [Float](repeating: 0, count: 74_720)
+        samples.replaceSubrange(33_600..<62_720, with: phrase(level: 0.15).prefix(29_120))
+        samples.replaceSubrange(62_720..<69_120, with: phrase(level: 0.2).prefix(6_400))
+        let first = SpeechPresence.analyze(samples, sampleRate: rate)
+        XCTAssertTrue(first.mayHaveSpeech)
+        let attempts = SpeechPass.recoveryChunks(duration: last.range.duration, words: [closing], onDevice: true,
+                                                 firstPassMayHaveSpeech: first.mayHaveSpeech, finalChunk: true)
+        let attempt = try XCTUnwrap(attempts.first)
+        XCTAssertEqual(attempts.count, 1)
+        XCTAssertEqual(attempt.range, TimeRange(start: .zero, end: closing.start))
+        let block = Array(samples.prefix(62_720))
+        let audio = try XCTUnwrap(SpeechPass.recoveryAudio(block, sampleRate: rate, firstPass: first, onDevice: true))
+        XCTAssertFalse(audio.boosted)
+        XCTAssertEqual(audio.samples, block)
+        let window = TimeRange(start: last.range.start, duration: attempt.range.duration)
+        let gaps = SpeechPass.possibleGaps(block, sampleRate: rate, window: window)
+        XCTAssertEqual(gaps.last?.end, last.range.start + closing.start)
+        let old = TranscribedWord(text: "Again.", start: Time(seconds: 13.5), duration: Time(seconds: 0.4))
+        let previous = chunks[chunks.count - 2]
+        let prior = SpeechPass.join([(previous, [old]), (last, [closing])])
+        let missed = SpeechPass.unresolvedGaps(gaps, after: prior)
+        XCTAssertEqual(missed.count, 1)
+        let id = UUID()
+        let saved = TranscriptWord(text: "Welcome.", start: Time(seconds: 54.1), duration: Time(seconds: 0.5))
+        let file = Transcript(mediaID: id, locale: "en", words: [saved])
+        let request = TranscriptRequest(source: id, locale: .current, localOnly: true, project: Project(name: "Interview"),
+                                        files: [id: file], streams: { _ in [1] })
+        XCTAssertEqual(request.missedSavedWord(id, gaps: missed), saved.start)
+        let echo = TranscribedWord(text: "Again", start: Time(seconds: 0.52), duration: Time(seconds: 0.41))
+        let answer = TranscribedWord(text: "Welcome.", start: Time(seconds: 2.1), duration: Time(seconds: 0.5))
+        let restored = SpeechPass.recovered([(attempt, [echo, answer])], retaining: [closing], duration: last.range.duration)
+        let joined = SpeechPass.join([(previous, [old]), (last, restored)])
+        XCTAssertEqual(joined.map(\.text), ["Again.", "Welcome.", "End."])
+        XCTAssertEqual(joined.map(\.start), [52.5, 54.1, 55.9199998].map { Time(seconds: $0) })
+        XCTAssertTrue(SpeechPass.unresolvedGaps(gaps, after: joined).isEmpty)
+    }
+
+    func testShortEdgeRetriesStayLocalAndBoundedAndSkipSilence() throws {
+        let duration = Time(seconds: 10)
+        let words = [3.0, 6.5].map { TranscribedWord(text: "Here", start: Time(seconds: $0), duration: Time(seconds: 0.5)) }
+        for (local, final, speech) in [(false, true, true), (true, false, true), (true, true, false)] {
+            XCTAssertTrue(SpeechPass.recoveryChunks(duration: duration, words: words, onDevice: local,
+                                                     firstPassMayHaveSpeech: speech, finalChunk: final).isEmpty)
+        }
+        let attempts = SpeechPass.recoveryChunks(duration: duration, words: words, onDevice: true, finalChunk: true)
+        XCTAssertEqual(attempts.map(\.range), [TimeRange(start: .zero, end: words[0].start),
+                                               TimeRange(start: words[1].end, end: duration)])
+        let strong = phrase(level: 0.15)
+        let initial = SpeechPresence.analyze(strong, sampleRate: rate)
+        let blank = [Float](repeating: 0, count: 48_000)
+        let quiet = Array(phrase(level: 0.0025).prefix(48_000))
+        for block in [blank, quiet] {
+            XCTAssertNil(SpeechPass.recoveryAudio(block, sampleRate: rate, firstPass: initial, onDevice: true))
+        }
+        // Two overlapping voices at different pitches retain their relative levels.
+        var mixed = Array(strong.prefix(48_000))
+        for i in 8_000..<48_000 { mixed[i] += 0.25 * strong[(i - 8_000) * 2] }
+        let retry = try XCTUnwrap(SpeechPass.recoveryAudio(mixed, sampleRate: rate, firstPass: initial, onDevice: true))
+        XCTAssertEqual(mixed, retry.samples)
+        XCTAssertFalse(retry.boosted)
+    }
+
     func testQuietOpeningGetsAnOnDeviceRetryBeforeALoudFinalPhrase() throws {
         let quiet = phrase(level: 0.0025)
         let duration = Time(seconds: 15)
@@ -53,7 +123,7 @@ final class QuietSpeechRetryTests: XCTestCase {
         let retries = SpeechPass.recoveryChunks(duration: first.range.duration, words: [])
         let attempt = try XCTUnwrap(retries.first)
         let retry = try XCTUnwrap(SpeechPass.recoveryAudio(audio, sampleRate: rate, firstPass: initial, onDevice: true))
-        let gaps = SpeechPass.possibleGaps(retry.samples, sampleRate: rate, offset: first.range.start)
+        let gaps = SpeechPass.possibleGaps(retry.samples, sampleRate: rate, window: first.range)
         XCTAssertFalse(gaps.isEmpty)
         let word = TranscribedWord(text: "Start.", start: Time(seconds: 0.2), duration: Time(seconds: 0.4))
         let recovered = SpeechPass.recovered([(attempt, [word])], retaining: [], duration: first.range.duration)
