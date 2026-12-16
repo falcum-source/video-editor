@@ -136,6 +136,9 @@ fn grade(rng: &mut Rng) -> Value {
         let mut curves = json!({});
         for key in ["luma", "red", "green", "blue"] { if rng.chance(50) { curves[key] = curve_points(rng, 1.0); } }
         if rng.chance(50) { curves["hueVsSaturation"] = curve_points(rng, 2.0); }
+        for key in ["hueVsHue", "hueVsLuma", "lumaVsSaturation", "saturationVsSaturation"] {
+            if rng.chance(30) { curves[key] = curve_points(rng, 2.0); }
+        }
         g["curves"] = curves;
     }
     for key in ["lift", "gamma", "gain"] { if rng.chance(50) { g[key] = wheel(rng); } }
@@ -149,6 +152,10 @@ fn grade(rng: &mut Rng) -> Value {
         }
         if rng.chance(30) { s["invert"] = json!(true); }
         if rng.chance(20) { s["showMask"] = json!(true); }
+        if rng.chance(40) { s["maskPreview"] = json!(rng.pick(&["colorOnGray", "colorOnBlack", "whiteOnBlack", "future"])); }
+        for (key, low, high) in [("blur", 0.0, 1.0), ("temperature", -1.0, 1.0), ("tint", -1.0, 1.0), ("contrast", -1.0, 1.0)] {
+            if rng.chance(30) { s[key] = json!(around(rng, low, high)); }
+        }
         g["secondary"] = s;
     }
     if rng.chance(25) { g["match"] = color_match(rng); }
@@ -715,7 +722,19 @@ fn random_request(rng: &mut Rng, dragging: bool) -> (Value, Vec<(&'static str, T
         }
         // The Lumetri maths on one colour: both sides must give the same numbers.
         94 | 95 => {
-            let grade = loop { let g = grade(rng); if g.get("tone").is_some() || g.get("creative").is_some() || g.get("vignette").is_some() { break g } };
+            let grade = loop {
+                let g = grade(rng);
+                if ["tone", "creative", "vignette", "curves", "secondary"].iter().any(|k| g.get(k).is_some()) { break g }
+            };
+            if rng.chance(30) {
+                // The eyedropper: a few colours sampled from the picture, some grey, now and then none.
+                let colors: Vec<Value> = (0..rng.below(6)).map(|_| if rng.chance(20) {
+                    let v = rng.unit(); json!([v, v, v])
+                } else {
+                    json!([rng.unit() * 1.2 - 0.1, rng.unit(), rng.unit()])
+                }).collect();
+                return (json!({"op": "pickSecondary", "colors": colors, "grade": grade}), vec![]);
+            }
             (json!({"op": "lumetri", "grade": grade, "rgb": [rng.unit() * 1.2 - 0.1, rng.unit(), rng.unit()],
                     "point": {"x": rng.unit() - 0.5, "y": rng.unit() - 0.5}, "aspect": rng.pick(&[16.0 / 9.0, 1.0, 9.0 / 16.0])}), vec![])
         }
