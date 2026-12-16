@@ -245,9 +245,17 @@ impl Writer {
             // frame's time a frame or two late and writes no edit list to undo it, so players showed the picture
             // about 67 ms behind its sound (the self-test found this).
             let mut params = None;
-            MFCreateAttributes(&mut params, 1).map_err(step("video encoder settings"))?;
+            MFCreateAttributes(&mut params, 4).map_err(step("video encoder settings"))?;
             let params = params.ok_or("Couldn't start the video file.")?;
             params.SetUINT32(&CODECAPI_AVEncMPVDefaultBPictureCount, 0).map_err(step("video encoder settings"))?;
+            // A bitrate that was asked for is kept to: without a rate-control mode Windows' encoder works to a quality
+            // and ignores it (the self-test saw a 1.4 Mbps request come out ten times larger). Constant bitrate lands
+            // within a few per cent of it. The automatic bitrate is left to the encoder, as before.
+            if plan.explicit_bitrate {
+                let bitrate = plan.bitrate(a.codec);
+                let _ = params.SetUINT32(&CODECAPI_AVEncCommonRateControlMode, eAVEncCommonRateControlMode_CBR.0 as u32);
+                let _ = params.SetUINT32(&CODECAPI_AVEncCommonMeanBitRate, bitrate);
+            }
             sink.SetInputMediaType(video, &input, &params).map_err(step("video encoder"))?;
 
             let audio = match plan.audio_bytes_per_second {
