@@ -294,7 +294,7 @@ is closed (see the appendix above). What is still missing on Windows:
 | 8 | Speaker labels: picker, review, per-speaker caption styles | `CaptionSpeakerPicker`, `TranscriptSpeakerReview` | done: per-line picker (win-screens), per-speaker colour and height and previous / next line buttons (Captions → Speakers); names (kept in the transcripts as the iPad does, written into WebVTT as voices) and play-first-line done | - |
 | 9 | Shot review: audition a whole recording beyond the clip's trims | `ShotReview.swift` | done: Clip → Source shots… (scan, choose, subclips in a new bin) | - |
 | 10 | Title and graphic style presets (save, apply) | `TitleStyleSheet`, `GraphicStyleSheet` | missing; only "My styles" for captions | M |
-| 11 | Face-aware facecam layouts | `EditorModel+Layouts` (faces) | layouts without face finding | L |
+| 11 | Face-aware facecam layouts | `EditorModel+Layouts` (faces) | done: Clip → Facecam… (corner and split); the face box is a guess from picture detail plus sliders, no face detector yet | M (a detector) |
 | 12 | Preview quality indicator (automatic quality and why) | `PerformanceMonitor.swift` | missing; manual quality only | S |
 | 13 | Sound review of the timeline (silence and sync suggestions on a screen) | `TimelineSoundReview` | silences and duck exist as dialogs; no combined review | M |
 | n/a | Photo gallery, Nearby (AirDrop), gallery transfer, haptics | `PhotoBrowser`, `NearbySheet`, `GalleryTransfer` | not applicable on a desktop (files and the clipboard cover it) | - |

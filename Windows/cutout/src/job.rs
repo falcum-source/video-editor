@@ -35,6 +35,9 @@ pub struct JobRequest {
     /// The frame the prompt is on.
     pub start: usize,
     pub prompt: Prompt,
+    /// More prompts on other frames (the user's corrections): where the job reaches one, the subject is found
+    /// afresh from it and followed on from there. Frame index and prompt.
+    pub corrections: Vec<(usize, Prompt)>,
     pub propagation: Propagation,
     /// Don't go past these frames (inclusive), e.g. the clip's used range.
     pub first: usize,
@@ -154,8 +157,12 @@ pub fn run(backend: &dyn SegmentationBackend, source: &mut dyn FrameSource, list
             previous_histogram = Some(histogram);
             if cut && request.stop_at_scene_cut { early.push((i, StopReason::SceneCut)); break; }
             let is_start = i == request.start;
+            // A correction on this frame (the first one's included) starts the subject afresh from it.
+            let correction = request.corrections.iter().find(|(at, _)| *at == i).map(|(_, p)| p);
+            if correction.is_some() { tracker = None; }
+            let prompt = correction.unwrap_or(&request.prompt);
             let result = match tracker.as_mut() {
-                None => backend.start(&image, list[i].0, &request.prompt, step < 0, cancel).map(|(t, seg)| {
+                None => backend.start(&image, list[i].0, prompt, step < 0, cancel).map(|(t, seg)| {
                     tracker = Some(t);
                     seg
                 }),
@@ -171,7 +178,9 @@ pub fn run(backend: &dyn SegmentationBackend, source: &mut dyn FrameSource, list
             let matte = to_precision(seg.matte, request.precision);
             let empty = matte.values.iter().all(|&v| v == 0);
             let mut flags = FrameFlags::default();
-            if is_start && request.prompt.corrected.is_some() { flags = flags.with(FrameFlags::CORRECTED); }
+            if (is_start && request.prompt.corrected.is_some()) || correction.is_some() {
+                flags = flags.with(FrameFlags::CORRECTED);
+            }
             if cut { flags = flags.with(FrameFlags::SCENE_CUT); }
             if empty { flags = flags.with(FrameFlags::LOST); }
             // A lost frame is already flagged as lost; "unsure" is for a subject found with low confidence.
@@ -185,7 +194,7 @@ pub fn run(backend: &dyn SegmentationBackend, source: &mut dyn FrameSource, list
             bytes += encoded.payload.len();
             frames.push(encoded);
             done.fetch_add(1, Ordering::Relaxed);
-            if !is_start && (empty || seg.confidence < request.stop_confidence) {
+            if !is_start && correction.is_none() && (empty || seg.confidence < request.stop_confidence) {
                 early.push((i, StopReason::Lost));
                 break;
             }
@@ -193,6 +202,18 @@ pub fn run(backend: &dyn SegmentationBackend, source: &mut dyn FrameSource, list
     }
     if stop == Stop::Done && !early.is_empty() { stop = Stop::Early(early); }
     finish(frames, stop)
+}
+
+/// A cutout's frames with a stretch made again (`made`, from a correction): the frames `made` covers, from its first
+/// frame's time to its last frame's end, are replaced; the ones before and after are kept as they were.
+pub fn merge(kept: Vec<EncodedFrame>, made: Vec<EncodedFrame>) -> Vec<EncodedFrame> {
+    let (Some(first), Some(last)) = (made.first(), made.last()) else { return kept };
+    let (from, to) = (first.entry.time, last.entry.time + last.entry.duration);
+    let mut out: Vec<EncodedFrame> = kept.into_iter().filter(|f| f.entry.time < from || f.entry.time >= to).collect();
+    out.extend(made);
+    out.sort_by_key(|f| f.entry.time);
+    out.dedup_by_key(|f| f.entry.time);
+    out
 }
 
 fn to_precision(mut matte: Matte, precision: Precision) -> Matte {
