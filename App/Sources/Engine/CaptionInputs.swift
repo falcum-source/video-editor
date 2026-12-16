@@ -27,6 +27,54 @@ enum CaptionInputs {
         return !ids.isEmpty && ids.allSatisfy(available.contains)
     }
 
+    /// Build the temporary speech mix from sound owners only. Legacy
+    /// compound expansion splits pictures and audio into separate copies,
+    /// so a picture can lose its linked sound partner and start playing
+    /// another microphone even when its host was excluded. Resolve links
+    /// before trimming, dropping muted strips or selecting camera angles.
+    /// Keep the original IDs so selection, capture and rendering agree.
+    static func speechMix(_ routed: Project) -> Project {
+        guard !routed.nested.isEmpty else { return routed }
+        var mix = routed
+        let media = Dictionary(routed.media.indices.lazy.map { (routed.media[$0].id, $0) },
+                               uniquingKeysWith: { first, _ in first })
+        for i in routed.nested.indices {
+            let sequence = routed.nested[i]
+            let owners = ClipSoundIndex(sequence.tracks)
+            let cameras = Set(sequence.multicam?.angles.compactMap(\.videoTrackID) ?? [])
+            var tracks = sequence.tracks
+            // Expansion inherits the host's Solo switch. Resolve the
+            // inner selection first, including sends to a soloed submix.
+            if tracks.contains(where: \.solo) {
+                var inner = routed
+                inner.tracks = tracks
+                for j in tracks.indices where !tracks[j].solo && inner.mixPaths(for: tracks[j]).isEmpty {
+                    tracks[j].muted = true
+                }
+            }
+            for j in tracks.indices where tracks[j].kind == .video {
+                // Only the angle's dedicated sound strip may contribute
+                // audio. The chosen camera can be a different recording.
+                if cameras.contains(tracks[j].id) {
+                    tracks[j].clips = []
+                    continue
+                }
+                // Carry unpaired microphones through the compound sound
+                // host. Never revive a disabled or muted partner's picture.
+                tracks[j].kind = .audio
+                for k in tracks[j].clips.indices {
+                    let clip = tracks[j].clips[k]
+                    let item = media[clip.mediaID].map { routed.media[$0] }
+                    if !owners.playsOwnSound(clip, on: .video, item: item) {
+                        tracks[j].clips[k].isEnabled = false
+                    }
+                }
+            }
+            mix.nested[i].tracks = tracks
+        }
+        return mix
+    }
+
     /// The picker chooses timeline strips. The mix then reads streams by
     /// index, so a replacement file with reordered tracks could send a
     /// different microphone to recognition. Check only the routed recordings.

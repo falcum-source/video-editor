@@ -57,12 +57,13 @@ extension EditorModel {
         var gaps: [TimeRange] = []
         var failure: Error?
         var provisional: [TimeRange] = []
-        for (n, listening) in tries.enumerated() {
+        for (n, routed) in tries.enumerated() {
             guard !progress.isCancelled, !Task.isCancelled, !isGone else { return false }
             guard timelinePath == reviewedPath, CaptionInputs.match(project, timeline) else {
                 message = "The timeline changed during recognition. Generate captions again."
                 return false
             }
+            let listening = CaptionInputs.speechMix(routed)
             let pinned: ExportAudioSources
             do { pinned = try sources.capture(listening) }
             catch {
