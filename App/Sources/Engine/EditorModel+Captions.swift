@@ -20,10 +20,11 @@ extension EditorModel {
                           listenTo choice: CaptionAudioChoice = .automatic,
                           onDeviceOnly: Bool = CaptionSpeechPrivacy.localOnly(),
                           hiding previous: [Track] = [], reviewInSheet: Bool = false,
-                          followSpeaker: Bool = false) async -> Bool {
+                          followSpeaker: Bool? = nil) async -> Bool {
         var style = style
         let dialogue = GameDialogue.matches(style.title)
-        let tracking = dialogue && followSpeaker
+        let tracking = dialogue && (followSpeaker ?? style.followSpeaker)
+        style.followSpeaker = tracking
         let progress = captionProgress
         guard progress.begin() else { return false }
         defer { progress.end() }
@@ -153,7 +154,7 @@ extension EditorModel {
             return false
         }
         let request = CaptionGeneration(project: project, path: timelinePath, style: style, previous: previous, files: nil)
-        let added = await prepareCaptions(request, heard: words, followSpeaker: tracking, sources: sources)
+        let added = await prepareCaptions(request, heard: words, sources: sources)
         guard added else {
             if !gaps.isEmpty, await sources.isCurrent(all: true) {
                 retainRetryGaps(gaps, for: timeline, path: reviewedPath)
@@ -269,12 +270,14 @@ extension EditorModel {
     /// The panel and command both run the expensive placement off the main actor.
     @MainActor
     func generateTranscriptCaptions(style: CaptionStyle, allowPartial: Bool = false,
-                                    hiding previous: [Track] = [], followSpeaker: Bool = false) async -> Bool {
+                                    hiding previous: [Track] = [], followSpeaker: Bool? = nil) async -> Bool {
         guard !isGone, !Task.isCancelled, captionProgress.begin() else { return false }
         defer { captionProgress.end() }
+        var style = style
+        style.followSpeaker = GameDialogue.matches(style.title) && (followSpeaker ?? style.followSpeaker)
         let request = CaptionGeneration(project: project, path: timelinePath, style: style, previous: previous,
                                         files: transcripts.all)
-        return await prepareCaptions(request, allowPartial: allowPartial, followSpeaker: followSpeaker)
+        return await prepareCaptions(request, allowPartial: allowPartial)
     }
 
     var savedCaptionWords: [TimelineWord] {
@@ -287,7 +290,7 @@ extension EditorModel {
 
     @MainActor
     private func prepareCaptions(_ request: CaptionGeneration, heard: [TranscribedWord] = [],
-                                 allowPartial: Bool = false, followSpeaker: Bool = false,
+                                 allowPartial: Bool = false,
                                  sources: AudioScanSources? = nil) async -> Bool {
         let progress = captionProgress
         let worker = Task.detached(priority: .userInitiated) {
@@ -300,7 +303,7 @@ extension EditorModel {
             } onCancel: { worker.cancel() }
             var placementNote: String?
             var tracked: DialogueTracking.Result?
-            if followSpeaker, GameDialogue.matches(request.style.title), let id = result.newTrackID {
+            if request.style.followSpeaker, GameDialogue.matches(request.style.title), let id = result.newTrackID {
                 guard !isGone, !Task.isCancelled, !progress.isCancelled else { return false }
                 guard request.isCurrent(in: project, path: timelinePath, transcripts: transcripts.all) else {
                     message = "The timeline or transcript changed. Generate captions again."
@@ -310,7 +313,7 @@ extension EditorModel {
                 let report = progress.reporter()
                 let start = request.files == nil ? 0.75 : 0
                 let tracking = Task { [library] in
-                    try await DialogueTracking.follow(project: prepared, trackID: id, library: library) {
+                    try await DialogueTracking.follow(project: prepared, trackID: id, library: library, style: request.style) {
                         report(start + (1 - start) * $0)
                     }
                 }

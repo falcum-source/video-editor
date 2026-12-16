@@ -70,7 +70,7 @@ enum CaptionTimelineBounds {
             let clip = project.tracks[track].clips[index]
             guard let title = clip.title, !GameDialogue.matches(title) else { continue }
             let entrance = title.animation.inStyle
-            let revealsWords = entrance == .typewriter || entrance == .wordPop || entrance == .punch
+            let revealsWords = entrance == .typewriter || entrance == .wordPop || entrance == .wordSnap || entrance == .punch
             if clip.duration <= frame || (revealsWords && title.words.last.map({ $0.start - clip.sourceStart >= clip.duration - frame }) == true) {
                 project.tracks[track].clips[index].title?.animation.inStyle = .none
             }

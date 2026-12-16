@@ -15,6 +15,17 @@ enum CaptionRestyle {
             guard speakers.count == 1, let speaker = speakers.first, (0..<64).contains(speaker),
                   seen.insert(speaker).inserted else { continue }
             let color = previousDialogue ? title.outline : title.color
+            if dialogue, let color {
+                let look = GameDialogue.speakerStyle(speaker, ink: color)
+                if let index = result.speakerStyles.firstIndex(where: { $0.speaker == speaker }) {
+                    result.speakerStyles[index].color = look.color
+                    result.speakerStyles[index].outline = look.outline
+                    result.speakerStyles[index].glow = look.glow
+                } else {
+                    result.speakerStyles.append(look)
+                }
+                continue
+            }
             if let index = result.speakerStyles.firstIndex(where: { $0.speaker == speaker }) {
                 result.speakerStyles[index].color = color
             } else {

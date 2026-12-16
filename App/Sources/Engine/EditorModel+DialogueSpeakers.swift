@@ -109,7 +109,8 @@ struct DialogueSpeakers: Sendable {
             // A plain preset's white face says nothing about a new dialogue outline.
             let useExisting = !GameDialogue.matches(title) || voices[id]?.hasDialogue == true
             let color = (useExisting ? voices[id]?.color : nil) ?? Self.defaultColor(id, for: title)
-            style.speakerStyles = [CaptionSpeakerStyle(speaker: id, color: color)]
+            style.speakerStyles = [GameDialogue.matches(title)
+                ? GameDialogue.speakerStyle(id, ink: color) : CaptionSpeakerStyle(speaker: id, color: color)]
         } else if GameDialogue.matches(title) {
             GameDialogue.apply(GameDialogue.color(for: nil), to: &title)
             style.title = title

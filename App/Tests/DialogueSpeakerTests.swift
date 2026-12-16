@@ -58,7 +58,7 @@ final class DialogueSpeakerTests: XCTestCase {
         let t = try XCTUnwrap(original.tracks.firstIndex(where: { $0.id == track.id }))
         for i in [0, 2] {
             expected.tracks[t].clips[i].title?.outline = chosen
-            expected.tracks[t].clips[i].title?.shadow = chosen.mixed(with: .black, amount: 0.55)
+            expected.tracks[t].clips[i].title?.extrude = CaptionSpeakerStyle.extrusion(of: chosen)
         }
         expected.tracks[t].clips[5].title?.color = chosen
         XCTAssertEqual(saved, expected)
@@ -66,7 +66,7 @@ final class DialogueSpeakerTests: XCTestCase {
         let reopened = try list(saved, saved.tracks[t])
         XCTAssertEqual(reopened.aliases.values, [0: "Ana"])
         XCTAssertEqual(reopened.voices[0]?.color, chosen)
-        XCTAssertEqual(reopened.assignment(0, for: track.clips[4])?.speakerStyles.first?.color, chosen)
+        XCTAssertEqual(reopened.assignment(0, for: track.clips[4])?.speakerStyles.first?.outline, chosen)
         XCTAssertTrue(history.undo())
         XCTAssertEqual(history.project, original)
         XCTAssertFalse(history.canUndo)
@@ -93,7 +93,7 @@ final class DialogueSpeakerTests: XCTestCase {
         var expected = original
         expected.title?.words[0].speaker = 1
         expected.title?.outline = custom
-        expected.title?.shadow = custom.mixed(with: .black, amount: 0.55)
+        expected.title?.extrude = CaptionSpeakerStyle.extrusion(of: custom)
         XCTAssertEqual(assigned, expected)
         let next = try list(model.project, XCTUnwrap(model.project.track(track.id)))
         XCTAssertTrue(model.setCaptionSpeaker(assigned.id, speaker: nil, style: next.assignment(nil, for: assigned)))
@@ -198,7 +198,7 @@ final class DialogueSpeakerTests: XCTestCase {
         track = project.tracks[t]
         let speakers = try list(project, track)
         XCTAssertEqual(speakers.voices[63]?.color, .white)
-        XCTAssertEqual(speakers.assignment(63, for: track.clips[4])?.speakerStyles.first?.color,
+        XCTAssertEqual(speakers.assignment(63, for: track.clips[4])?.speakerStyles.first?.outline,
                        GameDialogue.color(for: 63))
         XCTAssertEqual(speakers.assignment(63, for: track.clips[5])?.speakerStyles.first?.color, .white)
     }

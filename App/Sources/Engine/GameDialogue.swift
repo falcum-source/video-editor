@@ -16,7 +16,8 @@ enum GameDialogue {
         maxCharactersPerLine: 22, maxLines: 1, minDuration: .zero, gapToSplit: hold,
         title: title(for: 0), verticalPosition: 0.30, mode: .shortPhrases, maxWordsPerCaption: 3,
         closeGapsUnder: hold, keepNamesAndNumbersTogether: false,
-        speakerStyles: palette.indices.map { CaptionSpeakerStyle(speaker: $0, color: palette[$0]) }
+        speakerStyles: palette.indices.map { speakerStyle($0, ink: palette[$0]) },
+        followSpeaker: true
     ))
 
     static func color(for speaker: Int?) -> RGBA {
@@ -25,30 +26,52 @@ enum GameDialogue {
 
     static func title(for speaker: Int?) -> TitleContent {
         var title = TitleContent(text: "", fontName: "AvenirNext-Heavy", size: 0.055, outlineWidth: 0.07,
-                                 shadowRadius: 0, shadowOffsetX: 0.05, shadowOffsetY: 0.05, uppercase: true,
-                                 animation: TitleAnimation(inStyle: .wordPop, outStyle: .fade,
-                                                           inDuration: pop, outDuration: fade))
+                                 shadow: RGBA(0, 0, 0, 0.5), shadowRadius: 0.10,
+                                 shadowOffsetX: 0, shadowOffsetY: 0.09, uppercase: true,
+                                 animation: TitleAnimation(inStyle: .wordSnap, outStyle: .fade,
+                                                           inDuration: pop, outDuration: fade),
+                                 extrudeOffsetX: 0.05, extrudeOffsetY: 0.05, glowRadius: 0.18)
         apply(color(for: speaker), to: &title)
         return title
+    }
+
+    static func speakerStyle(_ id: Int, ink: RGBA) -> CaptionSpeakerStyle {
+        CaptionSpeakerStyle(speaker: id, color: .white, outline: ink, glow: glow(ink))
+    }
+
+    private static func glow(_ ink: RGBA) -> RGBA? {
+        ink == palette[1] ? RGBA(ink.red, ink.green, ink.blue, 0.75) : nil
     }
 
     static func apply(_ color: RGBA, to title: inout TitleContent) {
         title.color = .white
         title.outline = color
-        title.shadow = color.mixed(with: .black, amount: 0.55)
+        if title.animation.inStyle == .wordPop {
+            // Early projects used the shadow as their only depth layer.
+            title.shadow = color.mixed(with: .black, amount: 0.55)
+        } else {
+            title.extrude = CaptionSpeakerStyle.extrusion(of: color)
+            title.glow = glow(color)
+        }
     }
 
     // Keep a changed speaker colour or exit cut in the same rendering style.
     // Ordinary word-pop titles retain their own fonts and animation curves.
     static func matches(_ title: TitleContent) -> Bool {
-        title.fontName == "AvenirNext-Heavy" && title.uppercase &&
-        title.animation.inStyle == .wordPop && title.animation.inDuration == pop &&
-        title.outline != nil && title.outlineWidth == 0.07 && title.shadow != nil &&
-        title.shadowRadius == 0 && title.shadowOffsetX == 0.05 && title.shadowOffsetY == 0.05
+        guard title.fontName == "AvenirNext-Heavy", title.uppercase,
+              title.animation.inDuration == pop, title.outline != nil, title.outlineWidth == 0.07 else {
+            return false
+        }
+        if title.animation.inStyle == .wordSnap {
+            return title.extrude != nil && title.extrudeOffsetX == 0.05 && title.extrudeOffsetY == 0.05
+        }
+        return title.animation.inStyle == .wordPop && title.shadow != nil && title.extrude == nil &&
+            title.shadowRadius == 0 && title.shadowOffsetX == 0.05 && title.shadowOffsetY == 0.05
     }
 
     static func glows(_ title: TitleContent) -> Bool {
-        matches(title) && title.outline == palette[1]
+        if let glow = title.glow { return glow.alpha > 0 }
+        return matches(title) && title.animation.inStyle == .wordPop && title.outline == palette[1]
     }
 
     /// Like the shared caption rules, prefer the first voice in a tie.
@@ -64,8 +87,9 @@ enum GameDialogue {
     }
 
     static func ink(_ speaker: Int?, style: CaptionStyle) -> RGBA {
-        if let speaker, let chosen = style.speakerStyles.first(where: { $0.speaker == speaker })?.color {
-            return chosen
+        if let speaker, let chosen = style.speakerStyles.first(where: { $0.speaker == speaker }) {
+            if let outline = chosen.outline { return outline }
+            if let legacyInk = chosen.color { return legacyInk }
         }
         return color(for: speaker)
     }
@@ -137,15 +161,19 @@ enum GameDialogue {
         return captions
     }
 
-    /// Core uses speaker colours for the face. Here they colour the stroke
-    /// and extrusion. Keep the existing words, keyframes and clip identity.
+    /// Keep the stroke consistent for unassigned speakers, custom colours
+    /// and old presets. Preserve words, keyframes and clip identity.
     static func finish(in project: inout Project, trackID: UUID, style: CaptionStyle) {
         guard matches(style.title),
               let t = project.tracks.firstIndex(where: { $0.id == trackID }) else { return }
         for i in project.tracks[t].clips.indices {
             let clip = project.tracks[t].clips[i]
             guard var title = clip.title, matches(title) else { continue }
-            apply(ink(primary(in: title), style: style), to: &title)
+            let speaker = primary(in: title)
+            apply(ink(speaker, style: style), to: &title)
+            if let speaker, let custom = style.speakerStyles.first(where: { $0.speaker == speaker })?.glow {
+                title.glow = custom
+            }
             let cut = i + 1 < project.tracks[t].clips.count &&
                       project.tracks[t].clips[i + 1].start == clip.end &&
                       project.tracks[t].clips[i + 1].title != nil
@@ -154,8 +182,8 @@ enum GameDialogue {
         }
     }
 
-    /// A word is fully legible on its first frame. Its scale drives the
-    /// renderer's short exposure blur. Earlier words stay put during the pop.
+    /// Keep the shared snap, shutter and exit curves. Only adjust the
+    /// drawing clock at the edges of a frame, never the saved speech times.
     static func frame(_ title: TitleContent, at time: Time, clipDuration: Time,
                       wordClockOffset: Time = .zero, frameDuration: Time = .zero) -> TitleFrameState {
         guard matches(title) else {
@@ -163,32 +191,35 @@ enum GameDialogue {
         }
         let count = TitleContent.wordRanges(in: title.displayText).count
         guard count > 0, clipDuration > .zero else { return TitleFrameState(opacity: 0) }
-        var words = [TitleWordState]()
-        words.reserveCapacity(count)
+        var drawing = title
+        drawing.animation.inStyle = .wordSnap
+        if drawing.words.count != count {
+            // Text edited without new speech times. Give every word a
+            // turn, even when the old fade filled the entire clip.
+            drawing.words = (0..<count).map { i in
+                let start = clipDuration.scaled(by: Double(i) / Double(count))
+                let end = clipDuration.scaled(by: Double(i + 1) / Double(count))
+                return TitleWord(text: "", start: wordClockOffset + start, duration: end - start)
+            }
+        }
         var last = Time.zero
-        for index in 0..<count {
-            var start = title.words.count == count ? title.words[index].start - wordClockOffset :
-                clipDuration.scaled(by: Double(index) / Double(count))
+        for index in drawing.words.indices {
+            let original = drawing.words[index].start - wordClockOffset
+            var start = original
             // Only the drawing clock snaps. A first word just inside the
             // opening frame and words on the final frame stay fully legible.
             if start >= .zero && start < clipDuration {
                 if index == 0 && start < frameDuration { start = .zero }
                 start = min(start, max(.zero, clipDuration - frameDuration))
+                if start != original {
+                    drawing.words[index].start = start + wordClockOffset
+                    drawing.words[index].duration += original - start
+                }
             }
             if start < clipDuration { last = max(last, start) }
-            let elapsed = time - start
-            let remaining = 1 - min(1, max(0, elapsed.seconds / pop.seconds))
-            words.append(elapsed < .zero ? TitleWordState(opacity: 0) :
-                TitleWordState(scale: 1 + 0.05 * remaining * remaining))
         }
-        var opacity = 1.0
-        if title.animation.outStyle == .fade {
-            // Never make the last word start halfway through a fade.
-            let duration = min(title.animation.outDuration, clipDuration - last)
-            if duration > .zero {
-                opacity = min(1, max(0, (clipDuration - time).seconds / duration.seconds))
-            }
-        }
-        return TitleFrameState(opacity: opacity, words: words)
+        // Never make the last word start halfway through a fade.
+        drawing.animation.outDuration = min(title.animation.outDuration, clipDuration - last)
+        return drawing.layout(at: time, clipDuration: clipDuration, wordClockOffset: wordClockOffset)
     }
 }

@@ -52,6 +52,47 @@ final class GameDialogueTests: XCTestCase {
         ])), 5)
     }
 
+    func testSharedStyleAndSavedTitlesUseTheSameSpeakerInk() throws {
+        let reopened = try JSONDecoder().decode(CaptionStyle.self, from: JSONEncoder().encode(style))
+        XCTAssertTrue(reopened.followSpeaker)
+        let words = GameDialogue.palette.indices.map { word("Hello.", Double($0), $0) }
+        let lines = GameDialogue.lines(words, style: reopened, frameRate: .fps60)
+        var project = Project(name: "Shared colours")
+        let track = try CaptionTimelineBounds.add(lines, style: reopened, to: &project)
+        let titles = try XCTUnwrap(project.track(track)).clips.compactMap(\.title)
+        XCTAssertEqual(titles.count, words.count)
+        for (i, title) in titles.enumerated() {
+            let shared = reopened.look(for: i).title
+            XCTAssertEqual(shared.color, .white)
+            XCTAssertEqual(shared.outline, GameDialogue.palette[i])
+            XCTAssertEqual(shared.extrude, CaptionSpeakerStyle.extrusion(of: GameDialogue.palette[i]))
+            XCTAssertEqual(title.animation.inStyle, .wordSnap)
+            XCTAssertEqual(title.extrude, shared.extrude)
+            XCTAssertEqual(title.glow, shared.glow)
+            XCTAssertEqual(title.shadow, RGBA(0, 0, 0, 0.5))
+            XCTAssertEqual(title.glow != nil, i == 1)
+            XCTAssertEqual(title.extrudeOffsetX, 0.05)
+            XCTAssertEqual(title.extrudeOffsetY, 0.05)
+        }
+    }
+
+    func testLegacyDialogueKeepsItsOwnDepthAndOnlyCyanGlows() {
+        var title = GameDialogue.title(for: 1)
+        title.animation.inStyle = .wordPop
+        title.extrude = nil
+        title.glow = nil
+        title.shadow = GameDialogue.palette[1].mixed(with: .black, amount: 0.55)
+        title.shadowOffsetX = 0.05
+        title.shadowOffsetY = 0.05
+        title.shadowRadius = 0
+        XCTAssertTrue(GameDialogue.matches(title))
+        XCTAssertTrue(GameDialogue.glows(title))
+        GameDialogue.apply(GameDialogue.palette[0], to: &title)
+        XCTAssertFalse(GameDialogue.glows(title))
+        XCTAssertNil(title.extrude)
+        XCTAssertEqual(title.shadow, GameDialogue.palette[0].mixed(with: .black, amount: 0.55))
+    }
+
     func testOnsetPopBuildUpCutAndFade() throws {
         var title = GameDialogue.title(for: 1)
         title.text = "OH DÉJÀ VU..."
@@ -63,6 +104,13 @@ final class GameDialogueTests: XCTestCase {
         }
         XCTAssertEqual(at(0).words.map(\.opacity), [1, 0, 0])
         XCTAssertEqual(at(0).words[0].scale, 1.05)
+        XCTAssertEqual(at(0).words[0].blur, 1)
+        XCTAssertEqual(at(0.04).words[0].blur, 0)
+        XCTAssertEqual(at(0.2).words.map(\.blur), [0, 1, 0])
+        for step in 0..<120 {
+            let when = Double(step) / 120
+            XCTAssertEqual(at(when), title.layout(at: t(when), clipDuration: t(1)))
+        }
         XCTAssertGreaterThan(at(0.02).words[0].scale, 1)
         XCTAssertEqual(at(0.04).words[0].scale, 1)
         XCTAssertEqual(at(0.199).words.map(\.opacity), [1, 0, 0])
