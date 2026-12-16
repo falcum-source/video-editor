@@ -84,7 +84,8 @@ final class LUTLibrary: @unchecked Sendable {
         let name = lut.title ?? url.deletingPathExtension().lastPathComponent
         let item = Imported(id: id, name: name.isEmpty ? "Look" : name, title: lut.title, size: lut.size,
                             is3D: lut.kind == .threeD)
-        var index = list(in: folder)
+        // The new file is already visible to the directory scan as an unindexed look.
+        var index = list(in: folder).filter { $0.id != id }
         index.append(item)
         do {
             try writeIndex(index, in: folder)
@@ -134,7 +135,10 @@ final class LUTLibrary: @unchecked Sendable {
             guard name.hasSuffix(".cube") else { return nil }
             return UUID(uuidString: String(name.dropLast(5)))
         })
-        items.removeAll { !present.contains($0.id) }
+        // Older imports could save the unindexed "Look" placeholder followed by its actual
+        // metadata. Keep the last entry for each file, preserving the order of imports.
+        var seen = Set<UUID>()
+        items = items.reversed().filter { present.contains($0.id) && seen.insert($0.id).inserted }.reversed()
         for id in present.subtracting(items.map(\.id)).sorted(by: { $0.uuidString < $1.uuidString }) {
             items.append(Imported(id: id, name: "Look", title: nil, size: 0, is3D: true))
         }

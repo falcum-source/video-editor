@@ -93,6 +93,17 @@ final class ColorGradeTests: XCTestCase {
         XCTAssertEqual(LUTLibrary.shared.list(in: folder), [])
     }
 
+    func testLegacyLookIndexKeepsTheNamedEntry() throws {
+        let folder = root.appendingPathComponent("LUTs")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let id = UUID()
+        let placeholder = LUTLibrary.Imported(id: id, name: "Look", size: 0, is3D: true)
+        let named = LUTLibrary.Imported(id: id, name: "Sunset", size: 17, is3D: true)
+        try Data().write(to: folder.appendingPathComponent(id.uuidString + ".cube"))
+        try JSONEncoder().encode([placeholder, named]).write(to: folder.appendingPathComponent("index.json"))
+        XCTAssertEqual(LUTLibrary.shared.list(in: folder), [named])
+    }
+
     func testBadCubeFileSaysWhy() throws {
         let cube = root.appendingPathComponent("Bad.cube")
         try "LUT_3D_SIZE 2\n0 0 0\n".write(to: cube, atomically: true, encoding: .utf8)

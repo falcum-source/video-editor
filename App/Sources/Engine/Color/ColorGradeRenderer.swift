@@ -14,7 +14,7 @@ enum ColorGradeRenderer {
         let extent = image.extent
         guard extent.width > 0, extent.height > 0 else { return image }
         let grade = color.grade
-        var out = image.applyingFilter("CIWorkingSpaceToColorSpace", parameters: ["inputColorSpace": gradeSpace])
+        var out = image.matchedFromWorkingSpace(to: gradeSpace) ?? image
 
         if let match = grade.match, let cube = CubeCache.shared.cube(for: match) {
             out = cube.apply(to: out)
@@ -45,7 +45,7 @@ enum ColorGradeRenderer {
                 CIVector(x: s.invert ? 1 : 0, y: s.showMask ? 1 : 0),
             ]) ?? out
         }
-        out = out.applyingFilter("CIColorSpaceToWorkingSpace", parameters: ["inputColorSpace": gradeSpace])
+        out = out.matchedToWorkingSpace(from: gradeSpace) ?? out
         return out.cropped(to: extent)
     }
 
