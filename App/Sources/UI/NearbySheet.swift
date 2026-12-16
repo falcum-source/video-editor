@@ -1,10 +1,13 @@
 import SwiftUI
+import UIKit
 import UniformTypeIdentifiers
 import Network
 
 struct NearbySheet: View {
     @ObservedObject var transfer: NearbyTransfer
     @State private var choosing = false
+    @State private var requestID = UUID()
+    @Environment(\.openURL) private var openURL
     @Environment(\.dismiss) private var dismiss
 
     private var privacy: some View {
@@ -24,6 +27,11 @@ struct NearbySheet: View {
                     Text(verbatim: transfer.question?.text ?? transfer.status)
                         .font(transfer.question == nil ? .body : .title3.monospacedDigit().bold())
                         .multilineTextAlignment(.center)
+                    if transfer.needsNetworkAccess, let settings = URL(string: UIApplication.openSettingsURLString) {
+                        Button("Open Settings") { openURL(settings) }
+                            .buttonStyle(.bordered)
+                            .accessibilityIdentifier("nearby.settings")
+                    }
                     if let progress = transfer.progress {
                         ProgressView(value: progress.fraction)
                         HStack {
@@ -53,7 +61,7 @@ struct NearbySheet: View {
                             }
                             .id(question.id)
                         }
-                        ForEach(transfer.peers, id: \.self) { peer in
+                        ForEach(transfer.needsNetworkAccess ? [] : transfer.peers, id: \.self) { peer in
                             if case .service(let name, _, _, _) = peer {
                                 Button(name) { transfer.select(peer) }.buttonStyle(.bordered)
                             }
@@ -70,7 +78,11 @@ struct NearbySheet: View {
                             }
                         }
                         HStack {
-                            Button("Send files") { choosing = true }.buttonStyle(.borderedProminent)
+                            Button("Send files") {
+                                guard let id = transfer.beginChoosingFiles() else { return }
+                                requestID = id
+                                choosing = true
+                            }.buttonStyle(.borderedProminent)
                             Button("Receive") { transfer.receive() }.buttonStyle(.bordered)
                         }
                     }
@@ -84,8 +96,8 @@ struct NearbySheet: View {
             .toolbar { Button("Close") { dismiss() } }
         }
         .presentationDetents([.medium, .large])
-        .fileImporter(isPresented: $choosing, allowedContentTypes: [.data], allowsMultipleSelection: true) { result in
-            if case .success(let file) = result { transfer.browse(file) }
+        .fileImporter(isPresented: $choosing, allowedContentTypes: [.data], allowsMultipleSelection: true) { [requestID] result in
+            transfer.selectedFiles(result, for: requestID)
         }
     }
 }
