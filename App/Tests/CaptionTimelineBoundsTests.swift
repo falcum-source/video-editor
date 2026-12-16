@@ -44,4 +44,62 @@ final class CaptionTimelineBoundsTests: XCTestCase {
         XCTAssertEqual(title.words.map(\.speaker), [1, 2])
         XCTAssertTrue(p.problems().isEmpty)
     }
+
+    func testClosingWordStaysOnEachRepeatedTrimThroughStyleAndTimingChanges() throws {
+        let style = try XCTUnwrap(CaptionStyle.presets.first { $0.id == "clean" }).style
+        for rate in [FrameRate.fps30, .ntsc30, .fps60] {
+            let frame = rate.frame, end = rate.time(ofFrame: 60), trim = rate.time(ofFrame: 24)
+            let item = MediaItem(name: "Voice", kind: .audio, fileName: "voice.m4a", duration: end + trim, hasAudio: true)
+            let short = frame.scaled(by: 0.1)
+            let word = TranscriptWord(text: "Last.", start: trim + end - short, duration: short)
+            let file = Transcript(mediaID: item.id, locale: "en", words: [word])
+            var p = Project(name: "Repeated trim", settings: ProjectSettings(frameRate: rate))
+            p.media = [item]
+            p.tracks = [Track(kind: .audio, name: "Audio", clips: [
+                Clip(mediaID: item.id, start: .zero, duration: end, sourceStart: trim),
+                Clip(mediaID: item.id, start: end, duration: end, sourceStart: trim)
+            ])]
+            let words = Project.captionWords(CaptionTranscript.words(p, files: [item.id: file]))
+            let raw = Project.timedCaptionLines(words, style: style, frameRate: rate)
+            try CaptionTimelineBounds.add(CaptionTimelineBounds.fit(raw, in: p), style: style, to: &p)
+            let id = try XCTUnwrap(p.captionTracks.first?.id)
+            func verify() throws {
+                let clips = try XCTUnwrap(p.track(id)).clips
+                XCTAssertEqual(clips.map(\.range), [end, end + end].map { TimeRange(start: $0 - frame, end: $0) })
+                for clip in clips {
+                    let title = try XCTUnwrap(clip.title)
+                    XCTAssertEqual(title.text, "Last.")
+                    XCTAssertEqual(title.layout(at: .zero, clipDuration: frame).opacity, 1)
+                }
+                XCTAssertEqual(p.duration, end + end)
+                XCTAssertEqual(p.tracks.count, 2)
+                XCTAssertTrue(p.problems().isEmpty)
+            }
+            try verify()
+            try p.restyleCaptions(trackID: id, style: style)
+            CaptionTimelineBounds.ensureVisible(trackID: id, in: &p)
+            try verify()
+            for keep in [true, false] {
+                let preview = CaptionTimingPreview(.init(project: p, trackID: id, style: style))
+                try preview.apply(to: &p, keepLooks: keep)
+                try verify()
+            }
+        }
+    }
+
+    func testUnrelatedAudioEndDoesNotShortenAnOrdinaryLine() {
+        var p = Project(name: "Background audio")
+        let rate = p.settings.frameRate, end = rate.time(ofFrame: 60)
+        let item = MediaItem(name: "Voice", kind: .audio, fileName: "voice.m4a", duration: end + end, hasAudio: true)
+        p.media = [item]
+        p.tracks = [
+            Track(kind: .audio, name: "Voice", clips: [Clip(mediaID: item.id, start: .zero, duration: end + end)]),
+            Track(kind: .audio, name: "Bed", clips: [Clip(mediaID: item.id, start: .zero, duration: end)])
+        ]
+        let length = rate.time(ofFrame: 5)
+        let word = TranscribedWord(text: "Hi.", start: end - length, duration: length)
+        let raw = Project.timedCaptionLines([word], frameRate: rate)
+        XCTAssertTrue(raw[0].range.end > end)
+        XCTAssertEqual(CaptionTimelineBounds.fit(raw, in: p), raw)
+    }
 }

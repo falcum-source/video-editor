@@ -100,7 +100,7 @@ when those guesses are withheld. Both passes preserve existing numbers. Score
 only new assignments, excluding supplied examples and the first scan's labels.
 This safeguard lasts while the editor is open. Saved transcripts lack provenance.
 
-The same recordings and probes with 12 correlated starts gave these pooled counts.
+At `9acf7bf3`, the same recordings and probes with 12 correlated starts gave these pooled counts.
 
 | Max examples | Correct before → after | Wrong before → after | Anonymous before → after | Overlap labeled before → after |
 |---|---:|---:|---:|---:|
@@ -112,3 +112,13 @@ The same recordings and probes with 12 correlated starts gave these pooled count
 Without corrections all numbers are anonymous and the 12 starts repeat identical
 observations. Fewer assignments leave more words for review. One example per
 speaker still produces many mistakes.
+
+## One correction between two different speakers
+
+Beyond either neighboring correction, a lone example now requires a pitch match
+within 1.5 semitones. Compare `CORRECTIONS=12` and `RESCAN=1 CORRECTIONS=12`
+against revision `9acf7bf3`. With one example per speaker, wrong assignments fell
+from 256 to 224 on first scans and from 125 to 107 on guarded rescans. Correct
+counts stayed at 141 and 88. Overlap labels fell from 149 to 131 and 88 to 74.
+Only two meetings (`tst00` and `trn00`) improved. These correlated probes do
+not establish accuracy on new recordings.
