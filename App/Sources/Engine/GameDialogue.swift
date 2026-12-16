@@ -110,7 +110,22 @@ enum GameDialogue {
             let capacity = 0.88 * Double(settings.width) / (Double(settings.height) * 0.055)
             rules.maxCharactersPerLine = Int(min(22, max(1, capacity)))
         }
-        var captions = Project.timedCaptionLines(words.flatMap(tokens), style: rules, frameRate: rate)
+        let groups = Project.timedCaptionLines(words.flatMap(tokens), style: rules, frameRate: rate)
+        var captions: [TimedCaption] = []
+        captions.reserveCapacity(groups.count)
+        for var group in groups {
+            guard let first = group.words.first else { continue }
+            // A word can end before the closest frame. Put its title on the
+            // frame containing its onset, and retain the precise audio clock
+            // for later corrections, exports and Auto censor.
+            let start = rate.floor(first.start)
+            if captions.last?.range.start == start {
+                captions[captions.count - 1].words += group.words
+            } else {
+                group.range.start = start
+                captions.append(group)
+            }
+        }
         for i in captions.indices {
             guard let last = captions[i].words.last else { continue }
             let start = captions[i].range.start
@@ -124,10 +139,9 @@ enum GameDialogue {
 
     /// Core uses speaker colours for the face. Here they colour the stroke
     /// and extrusion. Keep the existing words, keyframes and clip identity.
-    static func finish(in project: inout Project, trackID: UUID, style: CaptionStyle, fresh: Bool = true) {
+    static func finish(in project: inout Project, trackID: UUID, style: CaptionStyle) {
         guard matches(style.title),
               let t = project.tracks.firstIndex(where: { $0.id == trackID }) else { return }
-        let rate = project.settings.frameRate
         for i in project.tracks[t].clips.indices {
             let clip = project.tracks[t].clips[i]
             guard var title = clip.title, matches(title) else { continue }
@@ -136,14 +150,6 @@ enum GameDialogue {
                       project.tracks[t].clips[i + 1].start == clip.end &&
                       project.tracks[t].clips[i + 1].title != nil
             title.animation.outStyle = cut ? .none : .fade
-            if fresh {
-                // A trim can put several heard words in the very last frame.
-                // Keep every onset drawable, including on a one-frame cue.
-                let last = max(.zero, clip.duration - rate.frame)
-                for j in title.words.indices {
-                    title.words[j].start = j == 0 ? .zero : min(title.words[j].start, last)
-                }
-            }
             project.tracks[t].clips[i].title = title
         }
     }
@@ -151,7 +157,7 @@ enum GameDialogue {
     /// A word is fully legible on its first frame. Its scale drives the
     /// renderer's short exposure blur. Earlier words stay put during the pop.
     static func frame(_ title: TitleContent, at time: Time, clipDuration: Time,
-                      wordClockOffset: Time = .zero) -> TitleFrameState {
+                      wordClockOffset: Time = .zero, frameDuration: Time = .zero) -> TitleFrameState {
         guard matches(title) else {
             return title.layout(at: time, clipDuration: clipDuration, wordClockOffset: wordClockOffset)
         }
@@ -161,8 +167,14 @@ enum GameDialogue {
         words.reserveCapacity(count)
         var last = Time.zero
         for index in 0..<count {
-            let start = title.words.count == count ? title.words[index].start - wordClockOffset :
+            var start = title.words.count == count ? title.words[index].start - wordClockOffset :
                 clipDuration.scaled(by: Double(index) / Double(count))
+            // Only the drawing clock snaps. A first word just inside the
+            // opening frame and words on the final frame stay fully legible.
+            if start >= .zero && start < clipDuration {
+                if index == 0 && start < frameDuration { start = .zero }
+                start = min(start, max(.zero, clipDuration - frameDuration))
+            }
             if start < clipDuration { last = max(last, start) }
             let elapsed = time - start
             let remaining = 1 - min(1, max(0, elapsed.seconds / pop.seconds))

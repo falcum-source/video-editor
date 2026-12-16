@@ -163,7 +163,7 @@ extension EditorModel {
     func restyleCaptions(trackID: UUID, style: CaptionStyle) -> Bool {
         let done = edit("Caption style") { project in
             try project.restyleCaptions(trackID: trackID, style: style)
-            GameDialogue.finish(in: &project, trackID: trackID, style: style, fresh: false)
+            GameDialogue.finish(in: &project, trackID: trackID, style: style)
             CaptionTimelineBounds.ensureVisible(trackID: trackID, in: &project)
         }
         if !done { message = "Couldn't change the captions' style." }

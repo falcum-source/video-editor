@@ -100,7 +100,8 @@ final class GameDialogueTests: XCTestCase {
             XCTAssertEqual(last.duration, rate.frame)
             let title = try XCTUnwrap(last.title)
             XCTAssertEqual(title.words.map(\.speaker), [0, 1])
-            let frame = GameDialogue.frame(title, at: .zero, clipDuration: last.duration)
+            XCTAssertEqual(title.words.map { last.start + $0.start }, words.suffix(2).map(\.start))
+            let frame = GameDialogue.frame(title, at: .zero, clipDuration: last.duration, frameDuration: rate.frame)
             XCTAssertEqual(frame.opacity, 1)
             XCTAssertEqual(frame.words.map(\.opacity), [1, 1])
             XCTAssertThrowsError(try CaptionGeneration(project: result.project, path: [], style: style,
