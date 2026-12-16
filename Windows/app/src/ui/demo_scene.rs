@@ -127,7 +127,7 @@ pub fn apply(editor: &mut Editor) -> Scene {
                 Ok(())
             });
         }
-        "graphic" => {
+        "graphic" | "graphic-styles" => {
             let mut placed = vec![];
             editor.edit("Demo", |p| {
                 placed = p.add_template(editor_core::templates::GraphicTemplate::Countdown, None, Time::seconds(1.0), None, false)?;

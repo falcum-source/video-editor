@@ -37,7 +37,7 @@ fn rgba(c: Color32) -> Rgba {
 fn to_edit(e: GraphicError) -> EditError { match e { GraphicError::Edit(x) => x, _ => EditError::NoSuchClip } }
 
 /// The clip's graphic changed by `f`, kept as one undo step named `name`.
-fn change(editor: &mut Editor, name: &str, clip: Id, f: impl FnOnce(&mut GraphicContent)) {
+pub(super) fn change(editor: &mut Editor, name: &str, clip: Id, f: impl FnOnce(&mut GraphicContent)) {
     editor.edit(name, |p| {
         let mut content = p.clip(clip).and_then(|c| c.graphic.clone()).ok_or(EditError::NoSuchClip)?;
         f(&mut content);
@@ -175,6 +175,7 @@ pub fn ui(ui: &mut egui::Ui, editor: &mut Editor, clip: &Clip, state: &mut Graph
             });
         }
     }
+    if let Some(shape) = content.shapes.get(state.selected) { super::graphic_styles::ui(ui, editor, id, state.selected, shape); }
     ui.add_space(4.0);
     ui.separator();
     self::counter(ui, editor, clip, &content, state);
