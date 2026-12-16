@@ -71,6 +71,12 @@ should blur the secondary's mask by `blur` × 2 % of the frame's height before m
 curve tabs, the preview picker, the blur slider, the three new sliders and the eyedropper. Old projects have none of
 these and look the same.
 
+## Waiting in `Core/` for the iPad engine: Lumetri's Auto
+`Core/Sources/EditorCore/AutoTone.swift`: an Auto button in the Basic correction measures the frame at the playhead
+(the clip's own picture, no colour) with `FrameColorStats.measure` (a few hundred pixels are enough, e.g. the
+256-wide scope frame), then applies `Project.applyAutoTone(AutoTone.suggest(stats), to:at:)` through the model, one undo
+step. The Windows app does exactly this (its Color panel's Auto button).
+
 ## Mixer automation: an engine job waiting for you
 The rules now keep **fader and pan automation** (written by the Windows mixer's Write, Touch and Latch modes, and
 to be written by the iPad's later). The iPad engine doesn't play it yet: until it does, an automated project

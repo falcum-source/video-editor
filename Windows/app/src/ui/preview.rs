@@ -60,10 +60,14 @@ pub struct Preview {
     pub zoom: Option<f32>,
     pan: egui::Vec2,
     pub compare: super::monitor_view::Compare,
+    pub before_shows: super::monitor_view::Before,
+    /// Where the split line is, a share of the frame's width (None: the middle).
+    pub split: Option<f32>,
     pub safe_margins: bool,
     pub guides: bool,
-    /// The selected clip's picture without its look, for "before", and its texture.
-    before: Option<(Arc<Frame>, TextureHandle)>,
+    /// The selected clip's picture for "before", what it was made from (the decoded frame, and a key of the clip's
+    /// effects and masks and of what "before" shows), and its texture.
+    before: Option<(Arc<Frame>, u64, TextureHandle)>,
     stats: PlaybackStats,
     /// Files played instead of the originals: ready proxies (set by the editor screen each frame).
     pub proxies: std::collections::HashMap<editor_core::Id, PathBuf>,
@@ -418,8 +422,9 @@ impl Preview {
         (matches!(kind, MediaKind::Video | MediaKind::Image) && c.range().contains(editor.playhead())).then(|| c.clone())
     }
 
-    /// "Before": the selected clip's picture as it comes from its file, without its colour or effects, fitted in
-    /// the left half (side by side) or over the left half of the picture (split). Nothing when no clip is chosen.
+    /// "Before": the selected clip's picture without its colour (its effects and masks drawn), or as it comes from
+    /// its file, fitted in the left half (side by side) or over the picture left of the split line, which can be
+    /// dragged. Nothing when no clip is chosen.
     fn draw_before(&mut self, ui: &egui::Ui, painter: &egui::Painter, area: Rect, side: Option<Rect>, editor: &Editor, frames: &FrameServer) {
         use super::monitor_view::{self as view, Compare};
         if self.compare == Compare::Off { self.before = None; return; }
@@ -429,16 +434,35 @@ impl Preview {
         let path = self.proxies.get(&item.id).cloned().unwrap_or_else(|| editor.media_path(item));
         let width = self.quality.max_width(p.settings.width, area.width() * ui.ctx().pixels_per_point());
         let t = clip.source_time(editor.playhead());
+        // Without its colour: the clip's effects and masks drawn on the frame as the export draws them (the frame
+        // changes with the playhead, and keyframed effects with it).
+        let plain = (self.before_shows == view::Before::WithoutColor).then(|| {
+            let mut c = clip.clone();
+            c.color = serde_json::json!({});
+            c
+        });
+        let key = {
+            use std::hash::{Hash, Hasher};
+            let mut h = std::collections::hash_map::DefaultHasher::new();
+            if let Some(c) = &plain { (c.effects.len(), serde_json::to_string(&c.effects).ok(), serde_json::to_string(&c.masks).ok(), editor.playhead().0).hash(&mut h); }
+            h.finish()
+        };
         if let Some(frame) = frames.frame(&path, t, editor.is_playing(), width).filter(|f| f.card.is_none() && !f.rgba.is_empty()) {
-            if !self.before.as_ref().is_some_and(|(f, _)| Arc::ptr_eq(f, &frame)) {
-                let image = egui::ColorImage::from_rgba_unmultiplied([frame.width as usize, frame.height as usize], &frame.rgba);
+            if !self.before.as_ref().is_some_and(|(f, k, _)| Arc::ptr_eq(f, &frame) && *k == key) {
+                let mut rgba = frame.rgba.to_vec();
+                if let Some(c) = &plain {
+                    let luts = crate::render::lut::LutLibrary::new(None);
+                    let shown = (p.settings.width.max(1) as u32, p.settings.height.max(1) as u32);
+                    crate::render::process_rgba(&mut rgba, frame.width, frame.height, c, editor.playhead(), shown, 1.0, &luts);
+                }
+                let image = egui::ColorImage::from_rgba_unmultiplied([frame.width as usize, frame.height as usize], &rgba);
                 match self.before.take() {
-                    Some((_, mut tex)) => { tex.set(image, TextureOptions::LINEAR); self.before = Some((frame, tex)); }
-                    None => { let tex = ui.ctx().load_texture("preview-before", image, TextureOptions::LINEAR); self.before = Some((frame, tex)); }
+                    Some((_, _, mut tex)) => { tex.set(image, TextureOptions::LINEAR); self.before = Some((frame, key, tex)); }
+                    None => { let tex = ui.ctx().load_texture("preview-before", image, TextureOptions::LINEAR); self.before = Some((frame, key, tex)); }
                 }
             }
         }
-        let Some((frame, tex)) = &self.before else { return };
+        let Some((frame, _, tex)) = &self.before else { return };
         let full_uv = Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0));
         let picture = egui::vec2(frame.width as f32, frame.height as f32);
         match side {
@@ -450,12 +474,23 @@ impl Preview {
                 view::tag(painter, egui::pos2(area.max.x, area.min.y), "After", false);
             }
             None => {
-                // Split: the left half of the frame shows the clip before, the right half after.
+                // Split: left of the line the clip before, right of it after. The line is dragged sideways.
                 let at = view::fit(picture, area);
-                let half = Rect::from_min_max(area.min, egui::pos2(area.center().x, area.max.y));
-                painter.with_clip_rect(half).rect_filled(half, 0, Color32::BLACK);
-                painter.with_clip_rect(half).image(tex.id(), at, full_uv, Color32::WHITE);
-                painter.vline(area.center().x, area.y_range(), egui::Stroke::new(1.5_f32, Color32::WHITE));
+                let x = view::split_x(area, self.split);
+                let left = Rect::from_min_max(area.min, egui::pos2(x, area.max.y));
+                painter.with_clip_rect(left).rect_filled(left, 0, Color32::BLACK);
+                painter.with_clip_rect(left).image(tex.id(), at, full_uv, Color32::WHITE);
+                let grip = Rect::from_center_size(egui::pos2(x, area.center().y), egui::vec2(14.0, area.height()));
+                let r = ui.interact(grip, ui.id().with("compare-split"), egui::Sense::drag())
+                    .on_hover_cursor(egui::CursorIcon::ResizeHorizontal)
+                    .on_hover_text("Drag to move the line between before and after; double-click to centre it");
+                r.widget_info(|| egui::WidgetInfo::slider(true, self.split.unwrap_or(0.5) as f64, "Before and after split"));
+                if let Some(p) = r.interact_pointer_pos().filter(|_| r.dragged()) { self.split = Some(view::split_share(area, p.x)); }
+                if r.double_clicked() { self.split = None; }
+                let x = view::split_x(area, self.split);
+                let strong = r.hovered() || r.dragged();
+                painter.vline(x, area.y_range(), egui::Stroke::new(if strong { 2.5_f32 } else { 1.5 }, Color32::WHITE));
+                painter.circle(egui::pos2(x, area.center().y), 7.0, Color32::from_black_alpha(170), egui::Stroke::new(1.5_f32, Color32::WHITE));
                 view::tag(painter, area.min, "Before", true);
                 view::tag(painter, egui::pos2(area.max.x, area.min.y), "After", false);
             }

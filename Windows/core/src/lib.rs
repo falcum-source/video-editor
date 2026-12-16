@@ -7,6 +7,7 @@ pub mod adaptive_preview;
 pub mod archive;
 pub mod attributes;
 pub mod audio_effects;
+pub mod auto_tone;
 pub mod audio_streams;
 pub mod clip_appearance;
 pub mod audio_sync;

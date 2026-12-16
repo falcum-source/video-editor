@@ -1,6 +1,7 @@
 //! How the Program monitor shows the picture, as Premiere's monitor settings: its zoom (Fit, or 25–400 % of the
-//! frame's own size, panned with the middle button), a before/after comparison of the selected clip (split down
-//! the middle or side by side; "before" is the clip's picture without its colour and effects), and overlays: the
+//! frame's own size, panned with the middle button), a before/after comparison of the selected clip (split by a
+//! line that can be dragged, or side by side; "before" is the clip without its colour, or its file as it is), and
+//! overlays: the
 //! title and action safe margins and guides (thirds and the centre). This is only the arithmetic and the drawing
 //! of the overlays; the preview uses it. (When the core has its safe zones, they replace the plain 90 % and 80 %.)
 
@@ -26,6 +27,34 @@ impl Compare {
     pub fn title(self) -> &'static str {
         match self { Compare::Off => "Off", Compare::Split => "Split (before | after)", Compare::SideBySide => "Side by side" }
     }
+}
+
+/// What "before" shows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum Before {
+    /// The clip with its effects and masks but none of its colour (Lumetri's before/after).
+    #[default]
+    WithoutColor,
+    /// The clip's file as it is: no colour, no effects.
+    Original,
+}
+
+impl Before {
+    pub const ALL: [Before; 2] = [Before::WithoutColor, Before::Original];
+    pub fn title(self) -> &'static str {
+        match self { Before::WithoutColor => "Before: without its colour", Before::Original => "Before: the file as it is" }
+    }
+}
+
+/// Where the split line is across the frame, `share` of the way from the left (None: the middle); never right at
+/// an edge, so it can always be grabbed again.
+pub fn split_x(area: Rect, share: Option<f32>) -> f32 {
+    area.min.x + area.width() * share.unwrap_or(0.5).clamp(0.02, 0.98)
+}
+
+/// The share of the frame's width a point is at, for a dragged split line.
+pub fn split_share(area: Rect, x: f32) -> f32 {
+    ((x - area.min.x) / area.width().max(1.0)).clamp(0.02, 0.98)
 }
 
 /// Where the frame (`frame`: its size in pixels) is drawn in `room`: fitted, or at `zoom` of its own size
@@ -117,6 +146,18 @@ pub fn parse_position(text: &str, rate: editor_core::FrameRate, now: editor_core
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_split_line_stays_inside_the_frame_and_follows_the_drag() {
+        let area = Rect::from_min_size(Pos2::new(100.0, 50.0), Vec2::new(800.0, 450.0));
+        assert_eq!(split_x(area, None), 500.0);
+        assert_eq!(split_x(area, Some(0.25)), 300.0);
+        // Never right at an edge, so it can be grabbed again.
+        assert_eq!(split_x(area, Some(0.0)), 116.0);
+        assert_eq!(split_share(area, 300.0), 0.25);
+        assert_eq!(split_share(area, 2000.0), 0.98);
+        assert_eq!(Before::default(), Before::WithoutColor);
+    }
 
     #[test]
     fn typed_positions() {
