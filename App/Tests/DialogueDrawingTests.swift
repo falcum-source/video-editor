@@ -93,4 +93,57 @@ final class DialogueDrawingTests: XCTestCase {
         XCTAssertFalse(samples(opening, within: second) == samples(settled, within: second))
         XCTAssertTrue(samples(settled) == samples(try frame(TitleWordState())))
     }
+
+    func testHeldWordsReuseGraphAcrossPreviewAndExportAndOnlyFadeOnce() throws {
+        let renderer = TitleRenderer()
+        var title = GameDialogue.title(for: 1)
+        title.text = "ÉCOUTE!"
+        let held = TitleFrameState(words: [TitleWordState()])
+        let preview = try XCTUnwrap(renderer.image(title, size: size, preview: true) { held })
+        let exported = try XCTUnwrap(renderer.image(title, size: size, preview: false) { held })
+        XCTAssertTrue(preview === exported)
+        var fade = held
+        fade.opacity = 0.5
+        let faded = try XCTUnwrap(renderer.image(title, size: size, state: fade))
+        let row = CGRect(x: 0, y: size.height / 2, width: size.width, height: 1)
+        let alpha = samples(faded, within: row).map(\.w).max() ?? 0
+        XCTAssertTrue((126...129).contains(alpha))
+        let restored = try XCTUnwrap(renderer.image(title, size: size, state: held))
+        XCTAssertTrue(restored === preview)
+        renderer.clear()
+        let refreshed = try XCTUnwrap(renderer.image(title, size: size, state: held))
+        XCTAssertFalse(refreshed === preview)
+    }
+
+    func testWideGlyphPopInExtendedLinearOutputAt4K() throws {
+        let space = try XCTUnwrap(CGColorSpace(name: CGColorSpace.extendedLinearSRGB))
+        for canvas in [CGSize(width: 3840, height: 2160), CGSize(width: 2160, height: 3840)] {
+            for speaker in [0, 1] {
+                var title = GameDialogue.title(for: speaker)
+                title.text = "ÉÇÀＷＩＤＥ！決勝戦ＷＩＤＥ！ÉÇÀ"
+                let layout = TitleLayout(title, size: canvas)
+                XCTAssertEqual(layout.lines.count, 1)
+                XCTAssertEqual(layout.pieces.map(\.text).joined(), title.displayText)
+                let state = TitleFrameState(words: [TitleWordState(scale: 1.05)])
+                let image = try XCTUnwrap(TitleRenderer().image(title, size: canvas, state: state))
+                XCTAssertEqual(image.extent, CGRect(origin: .zero, size: canvas))
+                // One float scanline checks the outermost visible glyphs without
+                // allocating a 127 MiB readback in the test process.
+                let row = CGRect(x: 0, y: canvas.height / 2, width: canvas.width, height: 1)
+                let width = Int(canvas.width)
+                var pixels = [SIMD4<Float>](repeating: .zero, count: width)
+                pixels.withUnsafeMutableBytes { bytes in
+                    if let address = bytes.baseAddress {
+                        ColorFrames.context.render(image, toBitmap: address, rowBytes: width * 16,
+                                                   bounds: row, format: .RGBAf, colorSpace: space)
+                    }
+                }
+                XCTAssertTrue(pixels.allSatisfy { $0.x.isFinite && $0.y.isFinite && $0.z.isFinite && $0.w.isFinite })
+                XCTAssertTrue(pixels.contains { $0.w > 0.98 })
+                let margin = Int(canvas.width * 0.05)
+                XCTAssertTrue(pixels.prefix(margin).allSatisfy { $0.w < 0.01 })
+                XCTAssertTrue(pixels.suffix(margin).allSatisfy { $0.w < 0.01 })
+            }
+        }
+    }
 }

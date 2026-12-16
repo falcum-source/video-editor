@@ -20,6 +20,27 @@ final class TitleRenderer {
         init(_ image: CIImage) { self.image = image }
     }
 
+    /// A phrase holds for many frames between word onsets. Its end fade
+    /// applies to the result, so it can share the same immutable graph.
+    private final class DialogueKey: NSObject {
+        let title: TitleContent
+        let size: CGSize
+        let words: [TitleWordState]
+
+        init(_ title: TitleContent, size: CGSize, words: [TitleWordState]) {
+            self.title = title
+            self.size = size
+            self.words = words
+        }
+
+        override var hash: Int { title.text.hashValue ^ words.hashValue }
+
+        override func isEqual(_ object: Any?) -> Bool {
+            guard let other = object as? DialogueKey else { return false }
+            return size == other.size && words == other.words && title == other.title
+        }
+    }
+
     // NSCache is safe from several threads (the preview's and the export's compositors).
     private let layouts = NSCache<NSString, TitleLayout>()
     private let pictures = NSCache<NSObject, Picture>()
@@ -51,6 +72,27 @@ final class TitleRenderer {
 
     private func draw(_ content: TitleContent, size: CGSize, state: TitleFrameState, key: TitlePreviewKey?) -> CIImage? {
         guard size.width >= 1, size.height >= 1 else { return nil }
+        if GameDialogue.matches(content), state.opacity > 0.001, state.scale == 1,
+           state.offsetX == 0, state.offsetY == 0, state.box == nil,
+           content.backgroundStyle == .none || content.background.alpha == 0 {
+            let key = DialogueKey(content, size: size, words: state.words)
+            if let cached = pictures.object(forKey: key) {
+                return Self.faded(cached.image, opacity: state.opacity)
+            }
+            let frame = CGRect(origin: .zero, size: size)
+            let clear = CIImage(color: .clear).cropped(to: frame)
+            let layout = self.layout(content, size: size)
+            guard let letters = words(content, layout: layout, state: state.forDrawing(content),
+                                      size: size, cache: false) else { return clear }
+            let result = letters.composited(over: clear).cropped(to: frame)
+            let bytes = Int(letters.extent.width * letters.extent.height) * 8
+                + content.text.utf8.count + content.words.count * MemoryLayout<TitleWord>.stride
+                + state.words.count * MemoryLayout<TitleWordState>.stride
+            if bytes <= pictures.totalCostLimit {
+                pictures.setObject(Picture(result), forKey: key, cost: bytes)
+            }
+            return Self.faded(result, opacity: state.opacity)
+        }
         // Only what this look draws, with blends in fine steps: the same picture is used again while nothing
         // visible changes.
         let state = state.forDrawing(content)
@@ -86,11 +128,7 @@ final class TitleRenderer {
             m = m.concatenating(CGAffineTransform(translationX: middle.x + state.offsetX * fontSize,
                                                   y: middle.y - state.offsetY * fontSize))
             picture = picture.transformed(by: m)
-            if state.opacity < 1 {
-                picture = picture.applyingFilter("CIColorMatrix", parameters: [
-                    "inputAVector": CIVector(x: 0, y: 0, z: 0, w: CGFloat(state.opacity)),
-                ])
-            }
+            picture = Self.faded(picture, opacity: state.opacity)
         }
         // Always exactly the frame: the compositor fits a picture's extent into the frame.
         let result = picture.composited(over: clear).cropped(to: frame)
@@ -104,6 +142,13 @@ final class TitleRenderer {
             pictures.setObject(Picture(result), forKey: key, cost: pixels * 8 + metadata)
         }
         return result
+    }
+
+    private static func faded(_ image: CIImage, opacity: Double) -> CIImage {
+        guard opacity < 1 else { return image }
+        return image.applyingFilter("CIColorMatrix", parameters: [
+            "inputAVector": CIVector(x: 0, y: 0, z: 0, w: CGFloat(opacity)),
+        ])
     }
 
     // MARK: Layout
@@ -148,25 +193,39 @@ final class TitleRenderer {
 
     /// The words in their colours and outline, each moved as its state says.
     private func words(_ content: TitleContent, layout: TitleLayout, state: TitleFrameState, size: CGSize, cache: Bool) -> CIImage? {
-        var look = TitleRenderer.wordLook(content)
-        if layout.dialogue {
-            // This shadow is baked into the letters, unlike a normal title.
-            look += [content.shadow, content.shadowOffsetX, content.shadowOffsetY, GameDialogue.glows(content)]
+        let key: NSString?
+        if cache {
+            var look = TitleRenderer.wordLook(content)
+            if layout.dialogue {
+                // This shadow is baked into the letters, unlike a normal title.
+                look += [content.shadow, content.shadowOffsetX, content.shadowOffsetY, GameDialogue.glows(content)]
+            }
+            let wordKey = "words|\(look.hashValue)|\(state.words.hashValue)|\(state.box.hashValue)|\(layout.id)" as NSString
+            if let made = pictures.object(forKey: wordKey) { return made.image }
+            key = wordKey
+        } else {
+            key = nil
         }
-        let key = "words|\(look.hashValue)|\(state.words.hashValue)|\(state.box.hashValue)|\(layout.id)" as NSString
-        if cache, let made = pictures.object(forKey: key) { return made.image }
 
         let f = layout.fontSize
         let outline = content.outline.flatMap { $0.alpha > 0 && content.outlineWidth > 0 ? $0 : nil }
         let lineWidth = outline == nil ? 0 : CGFloat(content.outlineWidth) * f * 2
-        // Room around the words for their outline, the highlight box and their movement.
-        let biggest = state.words.map(\.scale).max() ?? 1
-        let turn = state.words.map { abs($0.rotation) }.max() ?? 0
-        let shift = state.words.map { max(abs($0.offsetX), abs($0.offsetY)) }.max() ?? 0
-        let widest = layout.wordRects.map(\.width).max() ?? 0
-        let room = lineWidth + f * (0.4 + CGFloat(shift)) + max(0, CGFloat(biggest) - 1) * max(widest, f) / 2
-            + widest * CGFloat(sin(min(turn, 90) * .pi / 180)) / 2
-        let region = layout.textBounds.insetBy(dx: -room, dy: -room).integral
+        let bounds: CGRect
+        if layout.dialogue, state.box == nil,
+           state.words.allSatisfy({ $0.rotation == 0 && $0.offsetX == 0 && $0.offsetY == 0 }) {
+            bounds = DialogueBounds.raster(ink: layout.dialogueInk, words: layout.wordRects,
+                                            states: state.words, height: f)
+        } else {
+            // Room around the words for their outline, the highlight box and their movement.
+            let biggest = state.words.map(\.scale).max() ?? 1
+            let turn = state.words.map { abs($0.rotation) }.max() ?? 0
+            let shift = state.words.map { max(abs($0.offsetX), abs($0.offsetY)) }.max() ?? 0
+            let widest = layout.wordRects.map(\.width).max() ?? 0
+            let room = lineWidth + f * (0.4 + CGFloat(shift)) + max(0, CGFloat(biggest) - 1) * max(widest, f) / 2
+                + widest * CGFloat(sin(min(turn, 90) * .pi / 180)) / 2
+            bounds = layout.textBounds.insetBy(dx: -room, dy: -room).integral
+        }
+        let region = bounds
             .intersection(CGRect(origin: .zero, size: size).insetBy(dx: -f * 2, dy: -f * 2))
         guard !region.isNull, region.width >= 1, region.height >= 1 else { return nil }
 
@@ -203,7 +262,8 @@ final class TitleRenderer {
                     }
                 }
                 if let dialogue {
-                    dialogue.paint(in: cg, rect: rect, scale: ws.scale, pieces: pieces, lineWidth: lineWidth, face: face)
+                    dialogue.paint(in: cg, rect: rect, ink: layout.dialogueInk[w], scale: ws.scale,
+                                   pieces: pieces, lineWidth: lineWidth, face: face)
                 } else {
                     face()
                 }
@@ -211,7 +271,7 @@ final class TitleRenderer {
                 cg.restoreGState()
             }
         }
-        if cache, let image {
+        if let key, let image {
             pictures.setObject(Picture(image), forKey: key, cost: Int(region.width * region.height) * 4)
         }
         return image
@@ -437,6 +497,8 @@ final class TitleLayout {
     let pieceRanges: [Range<Int>]
     /// Each word's box (all its pieces).
     let wordRects: [CGRect]
+    /// Ink is not always inside the typographic box used for animation.
+    let dialogueInk: [CGRect]
     /// Each line's box.
     let lines: [CGRect]
     /// Around all the text.
@@ -522,6 +584,13 @@ final class TitleLayout {
         wordRects = spans.map { range in
             pieces[range].reduce(CGRect.null) { $0.union($1.rect) }
         }
+        dialogueInk = dialogue ? spans.map { range in
+            pieces[range].reduce(CGRect.null) { bounds, piece in
+                guard !piece.path.isEmpty else { return bounds.union(piece.rect) }
+                let ink = piece.path.boundingBoxOfPath.offsetBy(dx: piece.origin.x, dy: piece.origin.y)
+                return bounds.union(piece.glyphs == nil ? ink.union(piece.rect) : ink)
+            }
+        } : []
         // Lines: pieces sharing a baseline.
         var lines: [CGFloat: CGRect] = [:]
         for p in pieces { lines[p.origin.y.rounded(), default: .null] = lines[p.origin.y.rounded(), default: .null].union(p.rect) }

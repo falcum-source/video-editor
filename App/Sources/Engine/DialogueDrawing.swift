@@ -23,7 +23,9 @@ extension TitleLayout {
     private static func lineWidth(_ text: String, font: UIFont) -> CGFloat {
         let line = CTLineCreateWithAttributedString(attributed(text, font: font as CTFont))
         let width = CGFloat(CTLineGetTypographicBounds(line, nil, nil, nil))
-        return (width + 0.24 * font.capHeight) * 1.05
+        let ink = CTLineGetBoundsWithOptions(line, .useGlyphPathBounds)
+        let extra = ink.isNull ? 0 : max(0, -ink.minX, ink.maxX - width)
+        return (width + 2 * extra + 0.24 * font.capHeight) * DialogueBounds.maximumScale
     }
 
     static func dialogueFont(_ text: String, letterHeight: CGFloat, available: CGFloat) -> UIFont {
@@ -41,6 +43,7 @@ extension TitleLayout {
 /// Draw only into the word bitmap. Settled phrases, including glow and
 /// extrusion, use the existing budgeted title cache in preview and export.
 struct DialogueDrawing {
+    private let shade = UIColor.black.withAlphaComponent(0.5).cgColor
     let stroke: CGColor
     let depth: CGColor
     let offset: CGSize
@@ -56,7 +59,7 @@ struct DialogueDrawing {
         glow = GameDialogue.glows(title) ? UIColor(outline).withAlphaComponent(0.75).cgColor : nil
     }
 
-    func paint(in cg: CGContext, rect: CGRect, scale: CGFloat, pieces: ArraySlice<TitleLayout.Piece>,
+    func paint(in cg: CGContext, rect: CGRect, ink: CGRect, scale: CGFloat, pieces: ArraySlice<TitleLayout.Piece>,
                lineWidth: CGFloat, face: () -> Void) {
         func paintSample() {
             for piece in pieces where !piece.path.isEmpty {
@@ -66,7 +69,7 @@ struct DialogueDrawing {
                 cg.saveGState()
                 cg.translateBy(x: offset.width, y: offset.height)
                 cg.setShadow(offset: CGSize(width: 0, height: height * 0.04), blur: height * 0.10,
-                             color: UIColor.black.withAlphaComponent(0.5).cgColor)
+                             color: shade)
                 cg.setStrokeColor(depth)
                 cg.setFillColor(depth)
                 cg.addPath(piece.path)
@@ -87,10 +90,9 @@ struct DialogueDrawing {
         // The caller has applied the instantaneous word transform. Integrate
         // a short, centred shutter in that coordinate system. Only the word
         // that is popping needs three samples. Others stay crisp.
-        let spread = min(0.014, (scale - 1) * 0.28)
+        let spread = DialogueBounds.spread(scale)
         guard spread > 0.0001 else { return paintSample() }
-        let pad = height * 0.6
-        let region = rect.insetBy(dx: -pad - rect.width * spread, dy: -pad)
+        let region = DialogueBounds.layer(ink: ink, word: rect, height: height, scale: scale)
         cg.saveGState()
         cg.beginTransparencyLayer(in: region, auxiliaryInfo: nil)
         cg.setBlendMode(.plusLighter)
