@@ -90,3 +90,20 @@ fn editor_frame_times_with_the_large_demo() {
     eprintln!("{} ({triangles} triangles)", summary("editor window, 500 clips, both", &whole));
     if let Some(r) = super::frame_profile::report() { eprintln!("{r}"); }
 }
+
+#[test]
+#[ignore]
+fn editor_drag_times_with_the_large_demo() {
+    use super::frame_profile::{editor_drag_times, Drag};
+    let summary = super::timeline::profile::summary;
+    for drag in [Drag::Divider, Drag::PanelTab] {
+        match editor_drag_times(150, drag) {
+            Some((update, tessellate)) => {
+                let whole: Vec<Duration> = update.iter().zip(&tessellate).map(|(a, b)| *a + *b).collect();
+                eprintln!("{}", summary(&format!("dragging {drag:?}, update"), &update));
+                eprintln!("{}", summary(&format!("dragging {drag:?}, both"), &whole));
+            }
+            None => eprintln!("dragging {drag:?}: not on screen"),
+        }
+    }
+}
