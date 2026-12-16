@@ -151,7 +151,7 @@ extension EditorAction {
         case "file.import", "view.zoomIn", "view.zoomOut", "view.zoomToFit", "view.commandPalette", "view.shortcuts":
             return now(always) { m, a in m.requestInterface(id, a) }
         case "file.save":
-            return now(always) { m, _ in m.saveNow(); return true }
+            return now(always) { m, _ in m.saveNow() }
 
         // Media
         case "media.paste":

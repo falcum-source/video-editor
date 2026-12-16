@@ -107,6 +107,10 @@ impl Editor {
     /// The timeline being edited: the whole project, or inside a nested sequence a view of it whose `tracks` are
     /// that sequence's. Every edit goes through it (`edit`).
     pub fn project(&self) -> &Project { self.view.as_ref().unwrap_or_else(|| self.history.project()) }
+
+    /// Different whenever `project()` may have changed: the project, its change count and the sequence open. What a
+    /// panel works out from the project can be kept while this stays the same.
+    pub fn revision(&self) -> (Id, u64, Option<Id>) { (self.history.project().id, self.history.revision(), self.open_sequence()) }
     /// The whole project, as it is saved and exported.
     pub fn root_project(&self) -> &Project { self.history.project() }
     pub fn playhead(&self) -> Time { self.playhead }
@@ -775,6 +779,24 @@ pub mod looks {
 
     /// The clip's effects in order; None for one this app can't read (it is kept as it is).
     pub fn effects(clip: &Clip) -> Vec<Option<Effect>> { clip.effect_list() }
+
+    /// One of the clip's effects, by its id: only that one is read (reading all of a clip's effects for each of
+    /// their values was most of Effect Controls' time with many effects).
+    /// Effects read lately, with the saved form each was read from: Effect Controls asks for the same effect
+    /// several times for each of its values, every frame. Comparing the saved form is far cheaper than reading it
+    /// again, and a changed effect is simply read anew.
+    pub fn effect(clip: &Clip, id: Id) -> Option<Effect> {
+        thread_local! { static READ: std::cell::RefCell<Vec<(serde_json::Value, Effect)>> = const { std::cell::RefCell::new(Vec::new()) }; }
+        let raw = clip.effects.iter().find(|v| v.get("id").and_then(|x| serde_json::from_value::<Id>(x.clone()).ok()) == Some(id))?;
+        READ.with_borrow_mut(|read| {
+            if let Some((_, e)) = read.iter().find(|(v, e)| e.id == id && v == raw) { return Some(e.clone()); }
+            let e = serde_json::from_value::<Effect>(raw.clone()).ok()?;
+            read.retain(|(_, x)| x.id != id);
+            if read.len() >= 128 { read.remove(0); }
+            read.push((raw.clone(), e.clone()));
+            Some(e)
+        })
+    }
 
     /// Adds an effect at its defaults after the clip's other effects; only on clips that show a picture.
     pub fn add_effect(project: &mut Project, kind: &EffectKind, clip_id: Id) -> EditResult<Id> {

@@ -10,6 +10,7 @@ final class ProjectStore: ObservableObject {
     static let shared = ProjectStore(root: ProjectStore.documents.appendingPathComponent("Projects", isDirectory: true))
 
     let root: URL
+    let exportSources = ExportSourceHolds()
     /// Every project that could be read, the most recently saved first. Read from each project's small
     /// `summary.json`, so listing many projects stays quick.
     @Published private(set) var summaries: [ProjectSummary] = []

@@ -21,6 +21,7 @@ final class FrameReader {
         /// The media's own time.
         let time: Time
         let buffer: CVPixelBuffer
+        var duration: Time = .zero
     }
 
     let asset: AVAsset
@@ -79,7 +80,7 @@ final class FrameReader {
             if let every, let last = lastHandedOver, time < last + every { continue }
             guard let small = upright(source) else { continue }
             lastHandedOver = time
-            if try !each(Frame(time: time, buffer: small)) { return }
+            if try !each(Frame(time: time, buffer: small, duration: Time(CMSampleBufferGetDuration(sample)))) { return }
         }
         if reader.status == .failed { throw reader.error ?? Failure.unreadable }
     }

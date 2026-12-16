@@ -50,6 +50,20 @@ pub struct MediaBin {
     draft: Option<SmartDraft>,
     /// Double-clicked media: to open in the Source monitor (the editor screen takes it).
     pub opened: Option<Id>,
+    /// The list as last worked out, and what it was worked out from: sorting a thousand names and counting their
+    /// uses every frame was most of the panel's time.
+    listed: Option<(ListKey, std::rc::Rc<Vec<Row>>)>,
+}
+
+/// What the list depends on: the project (its revision) and the panel's choices.
+#[derive(PartialEq)]
+struct ListKey {
+    revision: (Id, u64, Option<Id>),
+    bin: Option<Id>,
+    smart: Option<Id>,
+    sort: MediaSort,
+    codec_sort: Option<bool>,
+    filter: Option<editor_core::bins::MediaFilter>,
 }
 
 pub fn kind_icon(kind: MediaKind) -> &'static str {
@@ -86,6 +100,7 @@ fn change<T>(editor: &mut Editor, name: &str, f: impl FnOnce(&mut Project) -> Bi
 }
 
 /// What a row of the list is.
+#[derive(Clone)]
 enum Row { Up, Bin(editor_core::bins::Bin), Smart(editor_core::bins::SmartBin), Item(PanelItem) }
 
 impl MediaBin {
@@ -127,7 +142,16 @@ impl MediaBin {
         self.load_columns();
         self.filter_bar(ui);
         let searching = self.is_filtering();
-        let rows = self.rows(editor.project(), searching);
+        let key = ListKey { revision: editor.revision(), bin: self.bin, smart: self.smart, sort: self.sort, codec_sort: self.codec_sort,
+            filter: searching.then(|| self.media_filter()) };
+        let rows = match &self.listed {
+            Some((k, rows)) if *k == key => rows.clone(),
+            _ => {
+                let rows = std::rc::Rc::new(self.rows(editor.project(), searching));
+                self.listed = Some((key, rows.clone()));
+                rows
+            }
+        };
         // Column headings, as in a desktop file list; a click sorts by that column (again: the other way round).
         let head = ui.allocate_exact_size(egui::vec2(ui.available_width(), 20.0), Sense::click()).0;
         let columns = visible_columns(head.width(), self.hidden_columns());
@@ -166,7 +190,14 @@ impl MediaBin {
         let mut enter: Option<(Option<Id>, Option<Id>)> = None;
         egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 0.0;
+            let row_size = egui::vec2(ui.available_width(), theme::ROW + 4.0);
             for (n, row) in rows.iter().enumerate() {
+                // A row scrolled out of sight only takes its room: no widgets, text or shapes for it (a thousand
+                // items laid out every frame were most of the panel's time).
+                if !(self.icons && matches!(row, Row::Item(_))) && !ui.is_rect_visible(egui::Rect::from_min_size(ui.cursor().min, row_size)) {
+                    ui.allocate_space(row_size);
+                    continue;
+                }
                 match row {
                     Row::Up => {
                         let (rect, r) = ui.allocate_exact_size(egui::vec2(ui.available_width(), theme::ROW + 4.0), Sense::click());
@@ -273,7 +304,14 @@ impl MediaBin {
         let columns = (((ui.available_width() + gap) / (TILE_W + gap)).floor() as usize).max(1);
         let rate = editor.project().settings.frame_rate;
         ui.add_space(4.0);
+        let line_height = PICTURE_H + 34.0 + gap;
         for line in items.chunks(columns) {
+            // A line of tiles out of sight only takes its room.
+            if !ui.is_rect_visible(egui::Rect::from_min_size(ui.cursor().min, egui::vec2(ui.available_width(), line_height))) {
+                ui.allocate_space(egui::vec2(ui.available_width(), line_height - gap));
+                ui.add_space(0.0);
+                continue;
+            }
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing = egui::vec2(gap, gap);
                 for item in line {
