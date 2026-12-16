@@ -24,6 +24,8 @@ mod tests;
 
 #[allow(unused_imports)] // for the hooks' callers
 pub use layer::{needs_cpu, CPU_ONLY};
+/// Waits for a wgpu future (device requests) without an async runtime.
+pub(crate) use engine::pollster_free_wait;
 
 use super::look::{BlendMode, ClipLook};
 use super::lut::LutLibrary;

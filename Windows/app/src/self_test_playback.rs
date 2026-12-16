@@ -211,9 +211,18 @@ impl Decoding {
 fn card_device() -> Option<&'static wgpu::Device> {
     static DEVICE: std::sync::OnceLock<Option<wgpu::Device>> = std::sync::OnceLock::new();
     DEVICE.get_or_init(|| {
-        let r = crate::render::gpu::headless(true).ok()?;
-        log(&format!("note: the device for pictures kept on the card: {:?}", r.adapter));
-        Some(r.device().clone())
+        // On the decoders' chip, as a window there would be; else wherever the app's renderer would go.
+        match crate::media::CardShare::device_on_decoders_chip() {
+            Ok(d) => {
+                log("note: the device for pictures kept on the card: on the decoders' graphics chip");
+                Some(d)
+            }
+            Err(why) => {
+                let r = crate::render::gpu::headless(true).ok()?;
+                log(&format!("note: no device on the decoders' chip ({why}); the renderer's instead: {:?}", r.adapter));
+                Some(r.device().clone())
+            }
+        }
     }).as_ref()
 }
 

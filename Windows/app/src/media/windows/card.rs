@@ -84,6 +84,25 @@ impl CardShare {
         }
     }
 
+    /// A Direct3D 12 drawing device with NV12 textures on the decoders' graphics chip, as a window there would have
+    /// (for the self-test: on a machine whose drawing device is a chip that can't decode video).
+    pub fn device_on_decoders_chip() -> Result<wgpu::Device, String> {
+        let d11 = super::com::gpu_device().ok_or("no Direct3D 11 video device")?;
+        let want = super::com::luid_of(&d11).ok_or("the decoders' chip has no LUID")?;
+        let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor { backends: wgpu::Backends::DX12, ..Default::default() });
+        let mut seen = vec![];
+        for adapter in instance.enumerate_adapters(wgpu::Backends::DX12) {
+            seen.push(adapter.get_info().name);
+            if adapter_luid(&adapter).is_none_or(|l| (l.LowPart, l.HighPart) != (want.LowPart, want.HighPart)) { continue; }
+            let nv12 = wgpu::Features::TEXTURE_FORMAT_NV12;
+            if !adapter.features().contains(nv12) { return Err("the decoders' chip has no NV12 textures in Direct3D 12".into()); }
+            let desc = wgpu::DeviceDescriptor { label: Some("decoders' chip"), required_features: nv12, required_limits: adapter.limits(), ..Default::default() };
+            let (device, _queue) = crate::render::gpu::pollster_free_wait(adapter.request_device(&desc)).map_err(|e| e.to_string())?;
+            return Ok(device);
+        }
+        Err(format!("Direct3D 12 doesn't list the decoders' chip (it lists {})", seen.join(", ")))
+    }
+
     /// A source reader for `path` decoding its video on the decoders' graphics chip into NV12 at the file's size,
     /// for pictures handed over with `share` (the export's).
     pub fn open_reader(&self, path: &std::path::Path) -> windows::core::Result<IMFSourceReader> {
@@ -188,5 +207,18 @@ impl CardShare {
             });
             Some(Shared { d11, texture, size, keep: Arc::new(()) })
         }
+    }
+}
+
+/// The graphics chip (LUID) a wgpu adapter on Direct3D 12 is.
+fn adapter_luid(adapter: &wgpu::Adapter) -> Option<windows::Win32::Foundation::LUID> {
+    use windows::Win32::Graphics::Dxgi::IDXGIAdapter3;
+    // SAFETY: the hal adapter lives while `hal` does; its DXGI adapter is read through the app's version of the
+    // interface (the same COM pointer), never released here.
+    unsafe {
+        let hal = adapter.as_hal::<wgpu::hal::api::Dx12>()?;
+        let raw = &**hal.raw_adapter();
+        let mine: ManuallyDrop<IDXGIAdapter3> = ManuallyDrop::new(std::mem::transmute_copy(raw));
+        Some(mine.GetDesc().ok()?.AdapterLuid)
     }
 }

@@ -155,7 +155,7 @@ pub fn gpu_manager() -> Option<IMFDXGIDeviceManager> { gpu().map(|g| g.manager.c
 pub fn gpu_device() -> Option<ID3D11Device> { gpu().map(|g| g.device.clone()) }
 
 /// The adapter a device is on.
-fn luid_of(device: &ID3D11Device) -> Option<LUID> {
+pub fn luid_of(device: &ID3D11Device) -> Option<LUID> {
     // SAFETY: plain queries on a live device.
     unsafe { Some(device.cast::<IDXGIDevice>().ok()?.GetAdapter().ok()?.GetDesc().ok()?.AdapterLuid) }
 }
