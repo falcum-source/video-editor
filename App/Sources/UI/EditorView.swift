@@ -139,10 +139,6 @@ struct EditorView: View {
                                     VStack(spacing: 0) {
                                         if !docked && showBrowser {
                                             mediaList
-                                                .onPreferenceChange(ProjectSearchActive.self) { active in
-                                                    compactSearchWidth = active && !sideBySide ? size.width : nil
-                                                }
-                                                .onDisappear { compactSearchWidth = nil }
                                         } else {
                                             if !sideBySide {
                                                 panelHeader("Program", note: resolution, panel: .monitor)
@@ -186,6 +182,10 @@ struct EditorView: View {
                     zoomSequence(step, docked: docked, arranged: arranged)
                 }
             }
+            .onPreferenceChange(ProjectSearchActive.self) { active in
+                compactSearchWidth = active && viewport == .rows ? size.width : nil
+            }
+            .environment(\.effectDragSession, (docked ? separate : splitEffects) ? timelineZoom.mediaSession : nil)
             .allowsHitTesting(!showVoiceOver && !showWorkspaces)
             .accessibilityHidden(showVoiceOver || showWorkspaces)
             .modifier(PanelDragSurface(enabled: docked && !showVoiceOver && !showWorkspaces && !model.isDragging, layout: canvas,
@@ -321,10 +321,11 @@ struct EditorView: View {
         timelineZoom.request(step, in: model)
     }
 
-    private func showTimeline() {
+    private func showTimeline(browser: Bool? = nil) {
+        if let browser { compactBrowser = browser }
         tab = .timeline
         if let panels = savedPanels.custom {
-            let next = panels.revealingCompactTimeline
+            let next = browser.map { panels.revealingCompactViewer(browser: $0) } ?? panels.revealingCompactTimeline
             if next != panels { arrangement = next }
         }
     }
@@ -372,11 +373,22 @@ struct EditorView: View {
         switch pane {
         case .effects: tab = .effects
         case .controls: tab = .controls
-        case .project: tab = .project
-        case .sequence, .program: tab = .timeline
+        case .project:
+            compactBrowser = true
+            tab = .project
+        case .program:
+            compactBrowser = false
+            tab = .timeline
+        case .sequence: tab = .timeline
         case .source, .colour, .mixer, .captions, .transcript: break
         }
-        if savedPanels.custom != nil { arrangement.reveal(pane) }
+        // An already active dock tab only changes focus. Avoid writing
+        // the same layout or elevating a window unless it is behind another.
+        if var panels = savedPanels.custom,
+           !panels.isVisible(pane) || (panels.windows.contains(pane) && panels.windows.last != pane) {
+            panels.reveal(pane)
+            arrangement = panels
+        }
     }
 
     private var sourceAction: OpenInSource? {
@@ -422,8 +434,11 @@ struct EditorView: View {
             case .effects, .controls:
                 let separate = arrangement.floating || arrangement.dock(of: .controls) != arrangement.dock(of: .effects)
                 EditorEffects(model: model, controls: pane == .controls, paired: separate) {
-                    selectPane(.controls)
+                    // A visible inspector already follows this clip. A hidden
+                    // one (e.g. behind Source) must open after an explicit Add.
+                    if !arrangement.isVisible(.controls) || arrangement.floating { selectPane(.controls) }
                 }
+                .environment(\.effectDragSession, separate && arrangement.isVisible(.controls) ? timelineZoom.mediaSession : nil)
             }
         }
         .environment(\.workspaceColourVisible, arrangement.isVisible(.colour))
@@ -763,8 +778,7 @@ struct EditorView: View {
             }
             if !docked {
                 Button {
-                    compactBrowser = !showBrowser
-                    showTimeline()
+                    showTimeline(browser: !showBrowser)
                 } label: {
                     WorkspaceIcon(symbol: showBrowser ? "play.rectangle" : "photo.on.rectangle")
                 }

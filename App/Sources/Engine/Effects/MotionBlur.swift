@@ -56,21 +56,22 @@ enum MotionBlur {
         let count = min(maxSamples, Int((travel / 2).rounded(.up)))
         guard count > 1 else { return Compositor.place(picture, in: size, still, original: original) }
 
-        // The copies added up, then divided by their number. Pictures are premultiplied, so where only some copies
-        // cover a pixel it becomes partly see-through, as a moving edge should.
-        var sum: CIImage?
-        for i in 0..<count {
-            let copy = Compositor.place(picture, in: size, at((Double(i) + 0.5) / Double(count)), original: original)
-            sum = sum.map { copy.applyingFilter("CIAdditionCompositing", parameters: [kCIInputBackgroundImageKey: $0]) } ?? copy
+        // Keep alpha in 0...1 at every step. Adding the samples then
+        // scaling both straight RGB and alpha in CIColorMatrix attenuates
+        // translucent edges twice. Split in halves, weighting by the
+        // sample counts so odd shutters give each copy equal exposure.
+        func average(_ start: Int, _ n: Int) -> CIImage {
+            if n == 1 {
+                let t = (Double(start) + 0.5) / Double(count)
+                return Compositor.place(picture, in: size, at(t), original: original)
+            }
+            let left = n / 2
+            let a = average(start, left)
+            let b = average(start + left, n - left)
+            return ColorGradeRenderer.mix(a, b, Double(n - left) / Double(n),
+                                          extent: a.extent.union(b.extent))
         }
-        guard let sum else { return Compositor.place(picture, in: size, still, original: original) }
-        let k = 1 / CGFloat(count)
-        return sum.applyingFilter("CIColorMatrix", parameters: [
-            "inputRVector": CIVector(x: k, y: 0, z: 0, w: 0),
-            "inputGVector": CIVector(x: 0, y: k, z: 0, w: 0),
-            "inputBVector": CIVector(x: 0, y: 0, z: k, w: 0),
-            "inputAVector": CIVector(x: 0, y: 0, z: 0, w: k),
-        ])
+        return average(0, count)
     }
 }
 

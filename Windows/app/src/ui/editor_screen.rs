@@ -1903,6 +1903,9 @@ impl EditorScreen {
         }
     }
 
+    /// For measuring frame times: where a panel is on screen (the last frame drawn).
+    pub fn panel_rect_for_measuring(&self, panel: Panel) -> Option<egui::Rect> { self.panel_rects.get(&panel).copied() }
+
     /// For measuring frame times: the playhead a frame on, as while playing (without the sound).
     pub fn step_playhead_for_measuring(&mut self) {
         let e = &mut self.editor;

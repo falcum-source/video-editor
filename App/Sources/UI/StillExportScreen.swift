@@ -15,6 +15,7 @@ struct StillExportScreen: View {
     @State private var progress = 0.0
     @State private var cancelling = false
     @State private var images: [URL] = []
+    @State private var recordingReviews: [RecordingReview] = []
     @State private var contact: URL?
     @State private var error: String?
 
@@ -86,8 +87,12 @@ struct StillExportScreen: View {
         let count = sequence ? frames.times(in: project).count : 1
         let problem = warning(for: frames, count: count)
         let time = rate.floor(model.player.time).clamped(.zero, max(.zero, project.duration - rate.frame))
+        let requested: ExportRange = sequence ? range : .range(.init(start: time, duration: rate.frame))
         return ScrollView {
             VStack(spacing: 10) {
+                if !recordingReviews.isEmpty {
+                    ExportRecordingReview(model: model, reviews: $recordingReviews)
+                }
                 HStack(spacing: 5) {
                     mode("One frame", many: false)
                     mode("Frame sequence", many: true)
@@ -135,6 +140,8 @@ struct StillExportScreen: View {
             .pickerStyle(.menu)
             .padding()
         }
+        .loadRecordingReviews(model, scope: .init(range: requested, audio: false, openSequence: true),
+                              into: $recordingReviews)
         .scrollDismissesKeyboard(.interactively)
         .safeAreaInset(edge: .bottom) {
             VStack {

@@ -218,6 +218,32 @@ final class WorkspacePresetTests: XCTestCase {
         }
     }
 
+    func testSwitchingBackToNeighbourDoesNotDisplaceTheOverflowTab() throws {
+        var panels = try XCTUnwrap(WorkspacePreset.wide.layout.panels)
+        for pane in EditorPane.allCases { panels.move(pane, to: .left) }
+        let all = try XCTUnwrap(panels.groups[.left])
+        for width: CGFloat in [88, 141, 168, 208, 220, 286, 330, 484] {
+            for pane in all {
+                panels.reveal(pane)
+                let visible = panels.visibleTabs(.left, width: width)
+                for adjacent in visible {
+                    panels.reveal(adjacent)
+                    XCTAssertEqual(panels.visibleTabs(.left, width: width, keeping: visible.last), visible)
+                }
+                for hidden in all where !visible.contains(hidden) {
+                    panels.reveal(hidden)
+                    let next = panels.visibleTabs(.left, width: width, keeping: visible.last)
+                    XCTAssertEqual(next, Array(visible.dropLast()) + [hidden])
+                }
+            }
+        }
+        let removed = try XCTUnwrap(all.last)
+        panels.move(removed, to: .right)
+        let current = panels.visibleTabs(.left, width: 141, keeping: removed)
+        XCTAssertFalse(current.contains(removed))
+        XCTAssertEqual(Set(current).count, 2)
+    }
+
     func testWideDragNeverDiscardsTabsWhenAllSixSlotsAreInUse() throws {
         let panels = try XCTUnwrap(WorkspacePreset.wide.layout.panels)
         for pane in EditorPane.allCases {

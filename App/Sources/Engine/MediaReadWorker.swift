@@ -9,11 +9,11 @@ actor MediaReadWorker {
     private let queue = DispatchSerialQueue(label: "editor.media.read", qos: .utility)
     nonisolated var unownedExecutor: UnownedSerialExecutor { queue.asUnownedSerialExecutor() }
 
-    func signal(_ asset: AVURLAsset, id: CMPersistentTrackID, length: Time, cancel: AnalysisCancelFlag,
+    func signal(_ asset: AVURLAsset, id: CMPersistentTrackID, length: Time, mix: AnalysisMix, cancel: AnalysisCancelFlag,
                 progress: @Sendable (Double) -> Void) async -> AnalysisSignal? {
         guard !cancel.isCancelled, let track = try? await asset.loadTrack(withTrackID: id),
               track.mediaType == .audio else { return nil }
-        return AnalysisAudioReader.read(asset, track: track, length: length, cancel: cancel, progress: progress)
+        return AnalysisAudioReader.read(asset, track: track, length: length, mix: mix, cancel: cancel, progress: progress)
     }
 
     func timing(_ asset: AVURLAsset, id: CMPersistentTrackID) async -> FrameRate? {
@@ -27,11 +27,11 @@ actor MediaReadWorker {
                flag: JobFlag, progress: @escaping @Sendable (Double) -> Void) async throws {
         guard !flag.isCancelled, let track = try await asset.loadTrack(withTrackID: id),
               track.mediaType == .video else { throw ProxyFailure.cantRead }
-        let (transform, range, formats) = try await track.load(.preferredTransform, .timeRange, .formatDescriptions)
+        let (transform, range, formats, scale) = try await track.load(.preferredTransform, .timeRange, .formatDescriptions, .naturalTimeScale)
         guard !flag.isCancelled else { throw ProxyFailure.cancelled }
         let hdrColor = ProxyMaker.hdrColorProperties(format: formats.first, transfer: traits.transfer)
-        try ProxyMaker.make(asset: asset, track: track, transform: transform, range: range, traits: traits,
-                            longSide: ProxyPolicy.longSide, hdrColor: hdrColor, to: url, flag: flag, progress: progress)
+        try ProxyMaker.make(asset: asset, track: track, transform: transform, range: range, scale: scale,
+                            traits: traits, longSide: ProxyPolicy.longSide, hdrColor: hdrColor, to: url, flag: flag, progress: progress)
     }
 
     func optimize(_ asset: AVURLAsset, id: CMPersistentTrackID, audioIDs: [CMPersistentTrackID],

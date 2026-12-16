@@ -99,10 +99,10 @@ final class ProxyEngineTests: XCTestCase {
         XCTAssertEqual(traits.width, 2560)
         XCTAssertEqual(traits.codec, .h264)
         XCTAssertTrue(ProxyPolicy.wantsProxy(traits, mode: .auto))
-        let (transform, range) = try await track.load(.preferredTransform, .timeRange)
+        let (transform, range, scale) = try await track.load(.preferredTransform, .timeRange, .naturalTimeScale)
 
         let proxyURL = root.appendingPathComponent("proxy.mov")
-        try ProxyMaker.make(asset: asset, track: track, transform: transform, range: range, traits: traits,
+        try ProxyMaker.make(asset: asset, track: track, transform: transform, range: range, scale: scale, traits: traits,
                             longSide: ProxyPolicy.longSide, to: proxyURL, flag: JobFlag()) { _ in }
         let proxy = AVURLAsset(url: proxyURL, options: [AVURLAssetPreferPreciseDurationAndTimingKey: true])
         let proxyTrackFound = try await proxy.loadTracks(withMediaType: .video).first
@@ -138,9 +138,9 @@ final class ProxyEngineTests: XCTestCase {
         // The maker goes by the tags it is given (a real HLG file gives these from its own format).
         traits.transfer = .hlg
         let hlg = try XCTUnwrap(ProxyMaker.hdrColorProperties(format: nil, transfer: .hlg))
-        let (transform, range) = try await track.load(.preferredTransform, .timeRange)
+        let (transform, range, scale) = try await track.load(.preferredTransform, .timeRange, .naturalTimeScale)
         let proxyURL = root.appendingPathComponent("hdr-proxy.mov")
-        try ProxyMaker.make(asset: asset, track: track, transform: transform, range: range, traits: traits,
+        try ProxyMaker.make(asset: asset, track: track, transform: transform, range: range, scale: scale, traits: traits,
                             longSide: ProxyPolicy.longSide, hdrColor: hlg, to: proxyURL, flag: JobFlag()) { _ in }
         let proxy = AVURLAsset(url: proxyURL)
         let proxyTrackFound = try await proxy.loadTracks(withMediaType: .video).first
@@ -165,11 +165,11 @@ final class ProxyEngineTests: XCTestCase {
         let track = try XCTUnwrap(trackFound)
         let traitsFound = await ProxyMaker.traits(of: track)
         let traits = try XCTUnwrap(traitsFound)
-        let (transform, range) = try await track.load(.preferredTransform, .timeRange)
+        let (transform, range, scale) = try await track.load(.preferredTransform, .timeRange, .naturalTimeScale)
         let flag = JobFlag()
         flag.cancel()
         let url = root.appendingPathComponent("cancelled.mov")
-        XCTAssertThrowsError(try ProxyMaker.make(asset: asset, track: track, transform: transform, range: range,
+        XCTAssertThrowsError(try ProxyMaker.make(asset: asset, track: track, transform: transform, range: range, scale: scale,
                                                  traits: traits, longSide: 1280, to: url, flag: flag) { _ in })
         XCTAssertFalse(FileManager.default.fileExists(atPath: url.path))
     }

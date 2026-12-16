@@ -144,6 +144,15 @@ jobs:
             build/*/*.mp4
             build/*/*.mov
           if-no-files-found: ignore
+      - name: Keep both iPad reports without media
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && env.IPAD_UDID != '' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: ipad-results
+          path: |
+            build/layout/results.txt
+            build/ipad/results.txt
+          if-no-files-found: ignore
       - name: Shut down the tablet before starting the phone
         if: ${{ !cancelled() && steps.build.outcome == 'success' && env.IPAD_UDID != '' }}
         continue-on-error: true
@@ -158,6 +167,18 @@ jobs:
           name: engine-results
           path: build/xcodebuild.log
           if-no-files-found: ignore
+      # Use the same build and simulator. Keep phone control failures
+      # available even if a later, unrelated test loses its simulator.
+      - name: Check phone controls, captions, effects and exports
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        working-directory: App
+        run: bash Tools/SimulatorTests/run.sh controls
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        with:
+          name: phone-control-results
+          path: build/xcodebuild.log
+          if-no-files-found: ignore
       - name: Run all remaining tests on iPhone
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         working-directory: App
@@ -170,8 +191,11 @@ jobs:
           mkdir -p build/screenshots
           xcrun xcresulttool export attachments --path build/Editor.xcresult --output-path build/screenshots \
             || echo "The screenshots couldn't be taken out of the test result."
+          xcrun xcresulttool export attachments --path build/Controls.xcresult --output-path build/screenshots/controls \
+            || echo "The phone control screenshots couldn't be extracted."
           # The files come out under made-up names: give them the ones the tests chose (editor, playing, split).
-          python3 - build/screenshots <<'PY' || true
+          for shots in build/screenshots build/screenshots/controls; do
+          python3 - "$shots" <<'PY' || true
           import json, os, re, sys
 
           folder = sys.argv[1]
@@ -197,6 +221,7 @@ jobs:
           except Exception as problem:
               print("The screenshots keep their made-up names:", problem)
           PY
+          done
           ls -l build/screenshots || true
       - name: Keep the screenshots
         if: always()

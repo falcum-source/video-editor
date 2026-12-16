@@ -2,7 +2,7 @@ import EditorCore
 import Foundation
 
 /// The browser gets its own width inside the inspector's horizontal insets.
-/// Retain only the breakpoints so a panel drag doesn't publish every pixel.
+/// Resolve breakpoints from the host before the first thumbnail mounts.
 struct EffectPreviewGrid: Equatable, Sendable {
     static let gap: CGFloat = 5
     static let minimum: CGFloat = 56
@@ -66,5 +66,53 @@ enum EffectPreviewCategory: String, CaseIterable {
 
     private static let alphabetical = EffectKind.allCases.sorted {
         EffectPreviewGrid.title($0).localizedStandardCompare(EffectPreviewGrid.title($1)) == .orderedAscending
+    }
+}
+
+/// Search the whole library, including the effects outside the shortcut page.
+/// Index titles once. Typing never opens a preview image or analyses a clip.
+extension EffectPreviewCategory {
+    private static let index: [(kind: EffectKind, text: String)] = alphabetical.map { kind in
+        let section = allCases.first { $0 != .all && $0 != .video && $0.kinds.contains(kind) }
+        var words = [EffectPreviewGrid.title(kind), section?.rawValue ?? ""]
+        if section == .colour { words.append("color") }
+        if section == .stylize { words.append("stylise") }
+        if EffectKind.gaming.contains(kind) { words.append("gaming") }
+        if kind == .chromaKey { words.append("green screen") }
+        return (kind, words.joined(separator: " ").lowercased())
+    }
+
+    func matching(_ search: String?) -> [EffectKind] {
+        guard let search else { return kinds }
+        let terms = search.lowercased().split(whereSeparator: { $0.isWhitespace })
+        guard !terms.isEmpty else { return Self.alphabetical }
+        return Self.index.compactMap { entry in
+            terms.allSatisfy { entry.text.contains($0) } ? entry.kind : nil
+        }
+    }
+}
+
+struct EffectBrowserState {
+    var category = EffectPreviewCategory.video
+    var search: String?
+    var previewFirst = false
+}
+
+/// Preview and drag apply only to the exact clip the user started with.
+/// A selection, sequence or lock change must never redirect an edit.
+struct EffectTarget: Equatable {
+    let projectID: UUID
+    let path: [UUID]
+    let clip: Clip
+
+    func accepts(_ project: Project, path current: [UUID], selection: UUID?) -> Bool {
+        guard selection == clip.id, projectID == project.id, path == current,
+              let index = project.locate(clip.id) else { return false }
+        let track = project.tracks[index.track]
+        return !track.locked && track.kind == .video && track.clips[index.clip] == clip
+    }
+
+    func dragType(session: UUID) -> String {
+        "com.destinovacall.editor.effect." + session.uuidString.lowercased() + "." + clip.id.uuidString.lowercased()
     }
 }

@@ -48,6 +48,47 @@ final class EffectPreviewGridTests: XCTestCase {
         XCTAssertEqual(all.last, .zoomPunch)
     }
 
+    func testSearchMatchesAllCategoriesAndPreservesTheOriginalPage() {
+        let page = EffectPreviewCategory.keying
+        XCTAssertEqual(page.matching(nil), page.kinds)
+        XCTAssertEqual(page.matching("  "), EffectPreviewCategory.all.kinds)
+        XCTAssertEqual(page.matching("glow"), [.glow, .outlineGlow])
+        XCTAssertEqual(page.matching(" stylize   Glow "), [.outlineGlow])
+        XCTAssertEqual(page.matching("color"), page.matching("colour"))
+        XCTAssertEqual(page.matching("green screen"), [.chromaKey])
+        XCTAssertEqual(page.matching("gaming mir"), [.mirror])
+        XCTAssertTrue(page.matching("not an effect").isEmpty)
+        for kind in EffectKind.allCases {
+            XCTAssertTrue(page.matching(EffectPreviewGrid.title(kind)).contains(kind))
+        }
+        for category in EffectPreviewCategory.allCases where category != .all && category != .video {
+            XCTAssertEqual(Set(page.matching(category.rawValue)), Set(category.kinds))
+        }
+    }
+
+    func testPendingPreviewAndDropNeverRedirectToAnotherClipOrSequence() throws {
+        var project = Project(name: "Browser")
+        let video = MediaItem(name: "View", kind: .video, fileName: "view.mov",
+                              duration: Time(seconds: 4), hasAudio: false)
+        project.media = [video]
+        let clip = try project.insert(item: video.id, inTrack: project.videoTracks[0].id, at: .zero)
+        let target = EffectTarget(projectID: project.id, path: [], clip: clip)
+        let session = UUID()
+        XCTAssertNotEqual(target.dragType(session: session), target.dragType(session: UUID()))
+        XCTAssertTrue(target.accepts(project, path: [], selection: clip.id))
+        XCTAssertFalse(target.accepts(project, path: [], selection: nil))
+        XCTAssertFalse(target.accepts(project, path: [], selection: UUID()))
+        XCTAssertFalse(target.accepts(project, path: [UUID()], selection: clip.id))
+        let at = try XCTUnwrap(project.locate(clip.id))
+        project.tracks[at.track].locked = true
+        XCTAssertFalse(target.accepts(project, path: [], selection: clip.id))
+        project.tracks[at.track].locked = false
+        try project.addEffect(.motionBlur, to: clip.id)
+        XCTAssertFalse(target.accepts(project, path: [], selection: clip.id))
+        project.tracks[at.track].clips.removeAll()
+        XCTAssertFalse(target.accepts(project, path: [], selection: clip.id))
+    }
+
     func testNarrowCaptionsRetainFullAccessibleTitles() {
         let narrow = EffectPreviewGrid(width: 121, scaledMinimum: 56, accessibility: false)
         let large = EffectPreviewGrid(width: 121, scaledMinimum: 90, accessibility: true)

@@ -88,6 +88,39 @@ final class WorkspaceViewportTests: XCTestCase {
         XCTAssertEqual(SavedPanelReader().read(data).custom?.active(.bottom), .sequence)
     }
 
+    func testExplicitViewerSwitchRestoresHiddenProgramAfterWidening() throws {
+        var panels = try XCTUnwrap(WorkspacePreset.review.layout.panels)
+        panels.move(.project, to: .centre)
+        panels.reveal(.effects)
+        XCTAssertFalse(panels.isVisible(.program))
+        let preview = panels.revealingCompactViewer(browser: false)
+        XCTAssertTrue(preview.isVisible(.program))
+        XCTAssertTrue(preview.isVisible(.sequence))
+        let browser = preview.revealingCompactViewer(browser: true)
+        XCTAssertTrue(browser.isVisible(.project))
+        XCTAssertTrue(browser.isVisible(.sequence))
+        XCTAssertEqual(browser.groups, panels.groups)
+        XCTAssertEqual(browser.windows, panels.windows)
+
+        panels.move(.program, to: .bottom)
+        let grouped = panels.revealingCompactViewer(browser: false)
+        XCTAssertEqual(grouped.active(.bottom), .program)
+        XCTAssertEqual(grouped.revealingCompactTimeline.active(.bottom), .sequence)
+        panels.float(.program)
+        panels.float(.controls)
+        XCTAssertEqual(panels.revealingCompactViewer(browser: false).windows, panels.windows)
+    }
+
+    func testCompactTabsFitBesideFixedBrowserAndLinkTargets() {
+        for width in [565, 568, 640, 667, 720, 812, 896, 932] {
+            let size = CGSize(width: width, height: 276)
+            for percent in 40...60 {
+                let available = size.width - PanelSplit.phoneWidth(size, fraction: CGFloat(percent) / 100) - 3
+                XCTAssertGreaterThanOrEqual(available - 2 * 44, 3 * 44)
+            }
+        }
+    }
+
     func testCompactTimelineLeavesVisibleToolsAndWindowOrderUntouched() throws {
         var panels = try XCTUnwrap(WorkspacePreset.wide.layout.panels)
         panels.reveal(.mixer)

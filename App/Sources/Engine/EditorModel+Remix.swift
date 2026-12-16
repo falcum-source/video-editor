@@ -77,16 +77,16 @@ extension EditorModel {
         }
         guard let entry = library.entry(item.id), entry.matchesCensorTracks(of: item),
               let trackID = entry.audio(stream: request.stream)?.trackID else {
-            message = RemixRequest.Failure.changed.message
+            message = RemixRequest.Failure.unavailable.message
             return nil
         }
         guard !Task.isCancelled, audioAnalysis.begin(.remix) else { return nil }
         defer { audioAnalysis.end() }
         let flag = audioAnalysis.flag
         let report = audioAnalysis.reporter()
-        guard let signal = await analysisAudio.signal(for: item, stream: request.stream, cancel: flag,
+        guard let signal = await analysisAudio.signal(for: item, stream: request.stream, mix: .music, cancel: flag,
                                                       progress: { report(0.4 * $0) }) else {
-            if !flag.isCancelled, !Task.isCancelled { message = "The sound of \(item.name) couldn't be read." }
+            if !flag.isCancelled, !Task.isCancelled, !isGone { message = RemixRequest.Failure.unavailable.message }
             return nil
         }
         let outcome: Result<(MusicRemixPlan, BeatGrid), Error> = await withTaskCancellationHandler {
@@ -113,41 +113,43 @@ extension EditorModel {
         }
         let identity = await MediaFileIdentity.read(entry.asset.url)
         guard !flag.isCancelled, !Task.isCancelled, !isGone else { return nil }
+        guard identity != nil, entry.fileIdentity == identity else {
+            message = RemixRequest.Failure.unavailable.message
+            return nil
+        }
         guard !isDragging, timelinePath == path, selection == selected, request.isCurrent(project),
               request.protectsSpeech(in: rootProject), let current = library.entry(item.id),
-              current.asset === entry.asset, identity != nil,
-              entry.fileIdentity == identity, current.audio(stream: request.stream)?.trackID == trackID,
+              current.asset === entry.asset, current.audio(stream: request.stream)?.trackID == trackID,
               current.matchesCensorTracks(of: item) else {
             message = RemixRequest.Failure.changed.message
             return nil
         }
         var pieces: [UUID] = []
+        var placed: MusicRemixPlan?
         var failure: Error?
         let done = edit("Remix music") { p in
             do {
                 if request.stream == 0, item.beats == nil { try p.setBeatGrid(grid, for: item.id) }
                 pieces = try p.applyMusicRemix(plan, to: id, at: request.range.start, crossfade: settings.crossfade)
+                placed = try request.placed(plan, pieces: pieces, in: p, settings: settings)
             } catch {
                 failure = error
                 throw error
             }
         }
-        guard done else {
+        guard done, let placed else {
             if let failure { message = EditorModel.describeRemix(failure) }
             return nil
         }
         if let first = pieces.first { selection = first }
-        let duration = (pieces.last.flatMap { project.clip($0)?.end } ?? request.range.end) - request.range.start
-        if !plan.withinTolerance {
-            message = String(format: "The closest the song allows is %.2f s (%.2f s asked).", duration.seconds,
-                             plan.target.seconds)
+        let seconds = placed.duration.seconds.formatted(.number.precision(.fractionLength(2)))
+        if !placed.withinTolerance {
+            let asked = placed.target.seconds.formatted(.number.precision(.fractionLength(2)))
+            message = "Remixed to \(seconds) s. You asked for \(asked) s. Undo restores the previous music."
         } else {
             let count = max(0, pieces.count - 1)
-            let seconds = duration.seconds.formatted(.number.precision(.fractionLength(2)))
             message = "Remixed to \(seconds) s (\(count) \(count == 1 ? "join" : "joins"))."
         }
-        var placed = plan
-        placed.mediaID = item.id
         return placed
     }
 
