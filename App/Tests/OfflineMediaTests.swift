@@ -80,6 +80,9 @@ final class OfflineMediaTests: XCTestCase {
         XCTAssertLessThan(try XCTUnwrap(model.rootProject.nested.first?.duration), clip.duration)
         model.undo()
         XCTAssertEqual(model.rootProject, project)
+        XCTAssertEqual(model.transcripts.transcript(item.id), transcript)
+        model.redo()
+        XCTAssertNil(model.transcripts.transcript(item.id))
         model.close()
     }
 
@@ -122,9 +125,25 @@ final class OfflineMediaTests: XCTestCase {
         XCTAssertNotEqual(updated.asset.url, original.asset.url)
         XCTAssertNotNil(updated.audio)
         XCTAssertNil(model.library.reversed.entry(item.id))
+        let detected = Transcript(mediaID: item.id, locale: "en", words: [], speakers: ["Replacement"])
+        try model.transcripts.saveDetected([item.id: detected], streams: [item.id: [0]], chosen: [item.id])
         model.undo()
         XCTAssertTrue(model.library.entry(item.id)?.asset === original.asset)
+        XCTAssertNil(model.transcripts.transcript(item.id))
+        XCTAssertNil(model.transcripts.sourceStreams(item.id))
         model.redo()
         XCTAssertTrue(model.library.entry(item.id)?.asset === updated.asset)
+        XCTAssertEqual(model.transcripts.transcript(item.id), detected)
+        XCTAssertEqual(model.transcripts.confirmedMicrophones[item.id], [0])
+
+        // A second window made a correction before Undo. Neither side may move.
+        let other = TranscriptStore(folder: model.transcripts.folder)
+        var corrected = detected
+        corrected.speakers = ["Guest"]
+        try other.save(corrected)
+        model.undo()
+        XCTAssertTrue(model.library.entry(item.id)?.asset === updated.asset)
+        XCTAssertFalse(model.canRedo)
+        XCTAssertEqual(TranscriptStore(folder: other.folder).transcript(item.id), corrected)
     }
 }

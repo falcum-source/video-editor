@@ -284,8 +284,8 @@ fn plan_view(ui: &mut egui::Ui, plan: &MusicRemixPlan) {
     let song = plan.song_range;
     let song_bar = Rect::from_min_size(Pos2::new(rect.left(), rect.top() + 12.0), Vec2::new(width, 14.0));
     let mix_bar = Rect::from_min_size(Pos2::new(rect.left(), rect.top() + 44.0), Vec2::new(width, 14.0));
-    painter.text(Pos2::new(rect.left(), rect.top()), Align2::LEFT_TOP, "The song", FontId::proportional(theme::SMALL_SIZE - 1.0), theme::TEXT_DIM);
-    painter.text(Pos2::new(rect.left(), rect.top() + 32.0), Align2::LEFT_TOP, "The remix", FontId::proportional(theme::SMALL_SIZE - 1.0), theme::TEXT_DIM);
+    painter.text(Pos2::new(rect.left(), rect.top()), Align2::LEFT_TOP, "The song", FontId::proportional(theme::SMALL_SIZE - 1.0), *theme::TEXT_DIM);
+    painter.text(Pos2::new(rect.left(), rect.top() + 32.0), Align2::LEFT_TOP, "The remix", FontId::proportional(theme::SMALL_SIZE - 1.0), *theme::TEXT_DIM);
     painter.rect_filled(song_bar, CornerRadius::same(2), theme::BG);
     painter.rect_filled(mix_bar, CornerRadius::same(2), theme::BG);
     let x_song = |t: Time| song_bar.left() + width * ((t - song.start).0 as f32 / song.duration.0.max(1) as f32).clamp(0.0, 1.0);

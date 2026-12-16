@@ -141,12 +141,12 @@ impl LibraryPanel {
                     let (rect, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), theme::ROW + 14.0), Sense::hover());
                     let p = ui.painter();
                     if on { p.rect_filled(rect, 0, theme::ACCENT_DIM); } else if ui.rect_contains_pointer(rect) { p.rect_filled(rect, 0, theme::HOVER); }
-                    else if n % 2 == 1 { p.rect_filled(rect, 0, Color32::from_rgb(26, 30, 40)); }
+                    else if n % 2 == 1 { p.rect_filled(rect, 0, theme::STRIPE); }
                     p.text(egui::pos2(rect.min.x + 10.0, rect.center().y), egui::Align2::LEFT_CENTER, if on { icons::PAUSE } else { icons::PLAY },
                         egui::FontId::proportional(theme::ICON_SIZE), if on { Color32::WHITE } else { theme::ACCENT });
                     // The waveform tile.
                     let tile = egui::Rect::from_min_size(egui::pos2(rect.min.x + 28.0, rect.center().y - 12.0), egui::vec2(72.0, 24.0));
-                    p.rect_filled(tile, 3, Color32::from_rgb(20, 40, 38));
+                    p.rect_filled(tile, crate::ui::theme::corner(3), Color32::from_rgb(20, 40, 38));
                     if let Some(length) = e.length {
                         if let Some((low, high)) = waveforms.peaks(&e.path, TimeRange::new(Time::ZERO, length), 36) {
                             for (i, (lo, hi)) in low.iter().zip(high.iter()).enumerate() {
@@ -159,13 +159,13 @@ impl LibraryPanel {
                     }
                     let (text_x, right) = (tile.max.x + 8.0, rect.max.x - 6.0);
                     let len = e.length.map_or("—".to_string(), |l| crate::ui::widgets::time_text(editor.project().settings.frame_rate, l));
-                    let l = p.text(egui::pos2(right, rect.center().y - 7.0), egui::Align2::RIGHT_CENTER, len, egui::FontId::monospace(10.5), theme::TEXT_DIM);
-                    let mut job = egui::text::LayoutJob::simple_singleline(e.name.clone(), egui::FontId::proportional(theme::TEXT_SIZE), theme::TEXT);
+                    let l = p.text(egui::pos2(right, rect.center().y - 7.0), egui::Align2::RIGHT_CENTER, len, egui::FontId::monospace(10.5), *theme::TEXT_DIM);
+                    let mut job = egui::text::LayoutJob::simple_singleline(e.name.clone(), egui::FontId::proportional(theme::TEXT_SIZE), *theme::TEXT);
                     job.wrap = egui::text::TextWrapping::truncate_at_width((l.min.x - text_x - 6.0).max(20.0));
                     let g = p.layout_job(job);
-                    p.galley(egui::pos2(text_x, rect.center().y - 15.0), g, theme::TEXT);
+                    p.galley(egui::pos2(text_x, rect.center().y - 15.0), g, *theme::TEXT);
                     if !e.folder.is_empty() {
-                        p.text(egui::pos2(text_x, rect.center().y + 8.0), egui::Align2::LEFT_CENTER, &e.folder, egui::FontId::proportional(theme::SMALL_SIZE), theme::TEXT_DIM);
+                        p.text(egui::pos2(text_x, rect.center().y + 8.0), egui::Align2::LEFT_CENTER, &e.folder, egui::FontId::proportional(theme::SMALL_SIZE), *theme::TEXT_DIM);
                     }
                 }).response;
                 let r = ui.interact(response.rect, egui::Id::new(("library-click", &e.path)), Sense::click());

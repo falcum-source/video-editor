@@ -73,6 +73,25 @@ final class ChangeSettingsTests: XCTestCase {
         XCTAssertEqual(item.frameRate, .ntsc30)
     }
 
+    func testACompoundClipAtTheEndOfItsSequenceStaysOnTheNewFrames() throws {
+        var (p, video, _, _, v1, _) = makeProject()
+        try p.changeSettings(rate: .fps60)
+        let f = FrameRate.fps60.frame
+        let clip = try p.insert(media: video, inTrack: v1, at: .zero)
+        // The nested sequence is one 60 fps frame longer than a whole number of 30 fps frames…
+        _ = try p.trimEnd(clip.id, to: s(2) + f)
+        _ = try p.nest(clipIDs: [clip.id])
+        let compound = try XCTUnwrap(p.tracks[0].clips.first)
+        // …and the compound clip shows only that last frame.
+        _ = try p.trimStart(compound.id, to: compound.end - f)
+        try p.changeSettings(rate: .fps30)
+        let after = try XCTUnwrap(p.tracks[0].clips.first)
+        XCTAssertEqual(after.sourceStart, FrameRate.fps30.snap(after.sourceStart))
+        XCTAssertEqual(p.problems(), [])
+        _ = try p.unnest(after.id)
+        XCTAssertEqual(p.problems(), [])
+    }
+
     func test60To30SnapsToTheNewFrames() throws {
         var (p, video, _, _, v1, _) = makeProject()
         p.settings.frameRate = .fps60

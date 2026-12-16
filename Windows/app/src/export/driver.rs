@@ -293,7 +293,9 @@ impl<'a> Drawer<'a> {
         self.used.insert(clip.id);
         let (w, h) = (self.size.0 as u32, self.size.1 as u32);
         let path = self.folder.join(&item.file_name);
-        if !self.visuals.contains_key(&clip.id) {
+        // A graphic's shapes (and a counter's words) change as it plays: its picture is made again for each frame.
+        let moving = item.kind == MediaKind::Title && clip.graphic.as_ref().is_some_and(|g| !g.shapes.is_empty() || g.counter.is_some());
+        if !self.visuals.contains_key(&clip.id) || moving {
             let opened = match item.kind {
                 MediaKind::Video => {
                     let from = clip.source_time(t).max(Time::ZERO);
@@ -316,22 +318,37 @@ impl<'a> Drawer<'a> {
                     }),
                 },
                 MediaKind::Title => {
-                    let look = TitleLook::read(clip.title.as_ref());
+                    let mut look = TitleLook::read(clip.title.as_ref());
+                    if let Some(g) = &clip.graphic { look.text = g.words(&look.text, t - clip.start, clip.duration); }
                     let key = {
                         use std::hash::{Hash, Hasher};
                         let mut hasher = std::collections::hash_map::DefaultHasher::new();
                         (format!("{look:?}"), w, h).hash(&mut hasher);
                         hasher.finish()
                     };
-                    Ok(match self.titles.get(&key) {
-                        Some(img) => Visual::Still(img.clone()),
-                        None => media.title(&look, w, h)
-                            .map(|p| {
-                                let img = Arc::new(Image::from_bgra_premultiplied(p.width as usize, p.height as usize, &p.bgra));
-                                self.titles.insert(key, img.clone());
-                                Visual::Still(img)
-                            })
-                            .unwrap_or(Visual::Nothing),
+                    let words = match self.titles.get(&key) {
+                        Some(img) => Some(img.clone()),
+                        None => media.title(&look, w, h).ok().map(|p| {
+                            let img = Arc::new(Image::from_bgra_premultiplied(p.width as usize, p.height as usize, &p.bgra));
+                            self.titles.insert(key, img.clone());
+                            img
+                        }),
+                    };
+                    Ok(match (words, clip.graphic.as_ref().filter(|g| !g.shapes.is_empty())) {
+                        // The shapes under the words, as the iPad draws a graphic.
+                        (words, Some(g)) => {
+                            let progress = if clip.duration > Time::ZERO { (t - clip.start).as_seconds() / clip.duration.as_seconds() } else { 0.0 };
+                            let mut img = crate::render::shapes::draw(g, clip.source_time(t), progress, w as usize, h as usize);
+                            if let Some(words) = words.filter(|wd| wd.width == img.width && wd.height == img.height) {
+                                for (d, s) in img.px.iter_mut().zip(words.px.iter()) {
+                                    let k = 1.0 - s[3];
+                                    for i in 0..4 { d[i] = s[i] + d[i] * k; }
+                                }
+                            }
+                            Visual::Still(Arc::new(img))
+                        }
+                        (Some(words), None) => Visual::Still(words),
+                        (None, None) => Visual::Nothing,
                     })
                 }
                 _ => Ok(Visual::Nothing),
@@ -509,7 +526,7 @@ impl<'a> Drawer<'a> {
                 GpuPicture::Video(id) => match self.visuals.get(id) {
                     Some(Visual::Video(v)) => {
                         if let Some(c) = v.card() {
-                            LayerSource::Nv12Texture { texture: &c.texture, yuv: Default::default() }
+                            LayerSource::Nv12Texture { texture: &c.texture, yuv: c.yuv }
                         } else if let Some(f) = v.frame() {
                             match &f.deep {
                                 Some(deep) => LayerSource::Rgba16 { size: (f.width, f.height), pixels: deep },

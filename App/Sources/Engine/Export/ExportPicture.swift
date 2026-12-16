@@ -7,8 +7,11 @@ extension Project {
         var picture = self
         func hideMasks(_ tracks: inout [Track]) {
             for i in tracks.indices {
-                for j in tracks[i].clips.indices where tracks[i].clips[j].color.grade.secondary?.showMask == true {
-                    tracks[i].clips[j].color.grade.secondary?.showMask = false
+                for j in tracks[i].clips.indices {
+                    var keys = tracks[i].clips[j].color.grade.secondaries
+                    guard keys.contains(where: \.showMask) else { continue }
+                    for k in keys.indices { keys[k].showMask = false }
+                    tracks[i].clips[j].color.grade.secondaries = keys
                 }
             }
         }

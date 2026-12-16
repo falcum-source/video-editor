@@ -144,7 +144,7 @@ Only gaps (rows where Windows is partial or missing) are listed; 128 features ar
 | setTransitionEasing | partial: transition kind and length present; easing of the transition missing | ui/inspector.rs `transition_ui` | S | 2 |
 | clip.stabilize / removeStabilization | partial: stabilise present, remove only maybe in panel | `Stabilize`, `ui/stabilize.rs` | S | 2 |
 | clip.blurFaces | missing | none (no face detection) | L | 2 |
-| clip.autoReframe | missing | none | L | 2 |
+| clip.autoReframe | done: the Auto reframe card (follows the cutout when there is one, else what draws the eye; Calm; optional zoom with Scale keyframes; frame-shape buttons), core autoReframe(zoom:) compared in slots 59–60 | ui/reframe.rs, analysis/reframe.rs, core reframe.rs | – | – |
 | Motion/animation via MotionOverlay handles keyframing | see motion overlay row (keyframe diamonds, graph, curves are PRESENT) | ui/keyframes.rs, value_graph.rs, curve_editor.rs | n/a | n/a |
 
 ### colour
@@ -308,3 +308,11 @@ speaker names as voices, whole timeline or in to out); Import SRT / VTT can star
 a test checks that the captions burned into the export are the track's own clips and match the subtitle cues (and that
 "Captions off" hides them). Still missing: "Embed switchable subtitles" (a text track inside the MP4 or MOV; the core has the
 sample writer in `subtitles::timed_text`, the Windows writer has no text track), and "Embed marker chapters" (M each).
+
+Embedded text tracks (Dec 16): the Export window has "In the file": Switchable subtitles (the top captions track as a tx3g
+`sbtl` track) and Chapters from markers (a tx3g chapter track the picture points at with `tref/chap`), for MP4 and MOV. They
+are added to the finished file (`export/mp4_text.rs`: new `trak` boxes in `moov`, the samples in a new `mdat` at the end,
+old chunk offsets moved when `moov` comes first), so the encoder is untouched. Tests write synthetic MP4 files (moov last and
+first), read the tracks back through the box tables and check the cues, chapters, the picture's bytes and the chapter
+reference. Not yet tried: a real export played in Windows Media Player, VLC, QuickTime and an iPhone; the subtitle track
+has no style (white text at the bottom), the name is "Subtitles" and the language "und".

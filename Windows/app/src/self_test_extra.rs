@@ -282,7 +282,7 @@ fn render_cache_check(r: &mut Report, folder: &Path, made: &Made) -> Result<(), 
     let heavy = units.iter().filter(|u| u.needs_render()).count();
     r.check("render cache: a heavy unit is found", heavy >= 1, format!("{} units, {heavy} heavy: {:?}", units.len(), units.iter().map(|u| (u.range.start.as_seconds(), u.range.duration.as_seconds(), u.cost)).collect::<Vec<_>>()));
     if heavy == 0 { return Ok(()); }
-    let queued = cache.render(&p, made.media.clone(), &units, Time::ZERO, None, false);
+    let queued = cache.render(&p, made.media.clone(), &units, Time::ZERO, None, crate::render_cache::Which::Heavy);
     r.check("render cache: queued", queued >= 1, format!("{queued}"));
     let t = Instant::now();
     while cache.is_rendering() {
@@ -1377,7 +1377,7 @@ fn library_check(r: &mut Report, folder: &Path, made: &Made) -> Result<(), Strin
 fn saved_presets_check(r: &mut Report, _folder: &Path) -> Result<(), String> {
     use crate::ui::export_presets::{add, list, remove, UserPreset};
     let make = |name: &str, mbps: Option<f64>| UserPreset { name: name.into(), size: "vertical".into(), quality: "high".into(), codec: "h264".into(),
-        container: "mp4".into(), rate: Some((30, 1)), mbps, keyframe_seconds: 2.0, ten_bit: false, hardware: false, captions: true, burn_timecode: false };
+        container: "mp4".into(), rate: Some((30, 1)), mbps, keyframe_seconds: 2.0, ten_bit: false, hardware: false, captions: true, burn_timecode: false, part: "all".into() };
     let name = "Self-test preset";
     remove(name);
     add(make(name, Some(12.0)));

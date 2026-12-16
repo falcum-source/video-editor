@@ -160,16 +160,18 @@ final class ExchangeExportTests: XCTestCase {
         let back = try reimport(out)
         XCTAssertEqual(clips(back.project, .video), clips(sample.project, .video))
 
-        // Backwards: the file's piece is the same; the importer plays it forwards and says so.
+        // Backwards: the file's piece is the same, and it comes back playing backwards.
         sample.project.tracks[0].clips[0].speed = 1
         sample.project.tracks[3].clips[0].speed = 1
         sample.project.tracks[0].clips[0].reversed = true
         let reversed = ExchangeExporter.export(sample.project, format: .fcpxml)
         XCTAssertTrue(reversed.text.contains("<timept time=\"0s\" value=\"180180/30000s\" interp=\"linear\"/>"))
         let backwards = try reimport(reversed)
-        XCTAssertTrue(backwards.warnings.contains { $0.contains("backwards") })
+        XCTAssertFalse(backwards.warnings.contains { $0.contains("backwards") })
         let first = backwards.project.videoTracks[0].clips.first { $0.start == .zero }!
         XCTAssertEqual(first.sourceStart, fr(30))
+        XCTAssertTrue(first.reversed)
+        XCTAssertEqual(first.speed, 1)
 
         // A ramp: many straight pieces.
         sample.project.tracks[0].clips[0].reversed = false
@@ -209,10 +211,18 @@ final class ExchangeExportTests: XCTestCase {
         XCTAssertTrue(out.text.contains("<ref-clip ref="))
         XCTAssertTrue(out.text.contains("<media id="))
         XCTAssertTrue(out.text.contains("name=\"Opening\""))
-        // The importer opens compound clips up: the same clips at the same places.
+        // It comes back as a compound clip of a sequence holding the same clips.
         let back = try reimport(out)
-        let after = clips(back.project, .video).filter { !$0.hasPrefix("Hello") && !$0.hasPrefix("logo") }
-        XCTAssertEqual(after, before)
+        XCTAssertEqual(back.warnings, [])
+        XCTAssertEqual(back.project.problems(), [])
+        let q = back.project
+        let main = clips(q, .video).filter { !$0.hasPrefix("Hello") && !$0.hasPrefix("logo") }
+        XCTAssertEqual(main, ["Beach 300+60 @600 x2.0", "Opening 0+240 @0 x1.0"])
+        let opening = try XCTUnwrap(q.videoTracks.flatMap(\.clips).first { q.mediaItem($0.mediaID)?.name == "Opening" })
+        XCTAssertTrue(q.isCompoundClip(opening))
+        let inside = try XCTUnwrap(q.focused(on: opening.mediaID))
+        XCTAssertEqual(clips(inside, .video), before.filter { !$0.contains("x2.0") })
+        XCTAssertEqual(clips(inside, .audio), clips(sample.project.focused(on: sample.project.clip(compound)!.mediaID)!, .audio))
     }
 
     // MARK: Final Cut Pro 7 XML
@@ -249,6 +259,81 @@ final class ExchangeExportTests: XCTestCase {
         XCTAssertEqual(title.size, 0.1, accuracy: 0.0001)
         XCTAssertEqual(p.markers.map(\.time), [fr(45), fr(90)])
         XCTAssertEqual(p.markers.map(\.name), ["Wave", "Chapter"])
+    }
+
+    /// A typical project through Premiere XML and FCPXML and back: tracks, clips, speed, transitions, markers, a
+    /// title, opacity and position, fades, and opacity and volume keyframes all come back, with nothing to warn about.
+    func testATypicalProjectRoundTripsThroughPremiereAndFinalCutXML() throws {
+        var p = sample().project
+        // On City (its file from frame 300 on): opacity on the picture, volume on its sound.
+        p.tracks[0].clips[1].keyframes.opacity = [Keyframe(time: fr(310), value: 1), Keyframe(time: fr(350), value: 0.2)]
+        p.tracks[3].clips[1].keyframes.volume = [Keyframe(time: fr(310), value: 1), Keyframe(time: fr(350), value: 0.3)]
+        struct Point: Equatable { var frame: Int64; var value: Double }
+        func points(_ list: [Keyframe]) -> [Point] {
+            list.map { Point(frame: $0.time.flicks / fr(1).flicks, value: ($0.value * 1000).rounded() / 1000) }
+        }
+        for format in [ExchangeFormat.xmeml, .fcpxml] {
+            let out = ExchangeExporter.export(p, format: format)
+            XCTAssertEqual(out.warnings, [], "\(format)")
+            let back = try reimport(out)
+            XCTAssertEqual(back.warnings, [], "\(format)")
+            let q = back.project
+            XCTAssertEqual(q.problems(), [])
+            XCTAssertEqual(clips(q, .video), clips(p, .video), "\(format)")
+            XCTAssertEqual(q.markers.map(\.time), [fr(45), fr(90)])
+            XCTAssertEqual(q.markers.map(\.name), ["Wave", "Chapter"])
+            let v = q.videoTracks
+            let city = v[0].clips[1]
+            XCTAssertEqual(city.transitionIn?.kind, .crossDissolve, "\(format)")
+            XCTAssertEqual(city.transitionIn?.duration, fr(30), "\(format)")
+            XCTAssertEqual(v[0].clips[2].speed, 2)
+            XCTAssertEqual(points(city.keyframes.opacity), [Point(frame: 310, value: 1), Point(frame: 350, value: 0.2)], "\(format)")
+            // The sound's volume: on City's own sound clip (Premiere), or on City itself (Final Cut keeps them together).
+            let sound = q.audioTracks.flatMap(\.clips).first { $0.mediaID == city.mediaID } ?? city
+            XCTAssertEqual(points(sound.keyframes.volume), [Point(frame: 310, value: 1), Point(frame: 350, value: 0.3)], "\(format)")
+            let logo = v[1].clips[0]
+            XCTAssertEqual(logo.opacity, 0.75, accuracy: 1e-9)
+            XCTAssertEqual(logo.transform.x, 0.1, accuracy: 1e-6)
+            XCTAssertEqual(logo.transform.y, -0.2, accuracy: 1e-6)
+            XCTAssertEqual(logo.transform.scale, 0.5, accuracy: 1e-6)
+            XCTAssertEqual(logo.transform.rotation, 30, accuracy: 1e-6)
+            XCTAssertEqual(v[2].clips[0].title?.text, "Hello world")
+            XCTAssertEqual(v[2].clips[0].title?.fontName, "HelveticaNeue-Bold")
+            let song = q.audioTracks.flatMap(\.clips).first { q.mediaItem($0.mediaID)?.kind == .audio }!
+            XCTAssertEqual(song.start, fr(30))
+            XCTAssertEqual(song.fadeIn, fr(15))
+        }
+    }
+
+    /// A reversed clip, at normal and double speed, comes back reversed from each format that can say so: the same
+    /// part of its file, at the same speed.
+    func testReversedClipsComeBackReversed() throws {
+        for speed in [1.0, 2.0] {
+            var p = sample().project
+            // Beach (V1's first clip) and its sound, backwards.
+            for t in [0, 3] {
+                p.tracks[t].clips[0].reversed = true
+                p.tracks[t].clips[0].speed = speed
+            }
+            if speed != 1 { for t in [0, 3] { p.tracks[t].clips[0].duration = fr(75) } }
+            XCTAssertEqual(p.problems(), [])
+            let original = p.tracks[0].clips[0]
+            for format in ExchangeFormat.allCases {
+                let back = try reimport(ExchangeExporter.export(p, format: format))
+                XCTAssertFalse(back.warnings.contains { $0.contains("backwards") }, "\(format)")
+                let clip = try XCTUnwrap(back.project.videoTracks[0].clips.first { $0.start == .zero }, "\(format)")
+                XCTAssertTrue(clip.reversed, "\(format) at \(speed)")
+                XCTAssertEqual(clip.speed, speed, accuracy: 0.001, "\(format)")
+                XCTAssertEqual(clip.sourceStart, original.sourceStart, "\(format) at \(speed)")
+                XCTAssertEqual(clip.duration, original.duration, "\(format)")
+                if format != .fcpxml {
+                    // Its sound is a clip of its own there, backwards too.
+                    let sound = back.project.audioTracks.flatMap(\.clips).first { $0.start == .zero && $0.mediaID == clip.mediaID }
+                    XCTAssertEqual(sound?.reversed, true, "\(format)")
+                }
+                XCTAssertEqual(back.project.problems(), [])
+            }
+        }
     }
 
     func testXMEMLLinksSpeedAndTransitionEdges() throws {
@@ -311,6 +396,21 @@ final class ExchangeExportTests: XCTestCase {
         let id = nested[0]["id"]!
         XCTAssertEqual(sequences.filter { $0["id"] == id }.count, 2)
         XCTAssertNotNil(nested[0].path(["media", "video", "track", "clipitem"]))
+        // Read back: a compound clip (picture and its sound) of one sequence holding the same clips.
+        let back = try reimport(ExchangeExporter.export(sample.project, format: .xmeml))
+        XCTAssertEqual(back.warnings, [])
+        let q = back.project
+        XCTAssertEqual(q.problems(), [])
+        XCTAssertEqual(q.nested.count, 1)
+        XCTAssertEqual(q.nested.first?.name, "Opening")
+        let compounds = q.tracks.flatMap(\.clips).filter { q.isCompoundClip($0) }
+        XCTAssertEqual(compounds.count, 2)
+        XCTAssertEqual(Set(compounds.map(\.mediaID)).count, 1)
+        let original = sample.project.focused(on: sample.project.nested[0].id)!
+        let inside = try XCTUnwrap(q.focused(on: compounds[0].mediaID))
+        XCTAssertEqual(clips(inside, .video), clips(original, .video))
+        XCTAssertEqual(clips(inside, .audio), clips(original, .audio))
+        XCTAssertEqual(clips(q, .video), clips(sample.project, .video))
     }
 
     // MARK: EDL

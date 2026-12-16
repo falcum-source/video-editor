@@ -147,7 +147,7 @@ pub fn tag(p: &Painter, at: Pos2, text: &str, left: bool) {
     let galley = p.layout_no_wrap(text.to_string(), font, Color32::WHITE);
     let size = galley.size() + Vec2::new(10.0, 4.0);
     let rect = if left { Rect::from_min_size(at + Vec2::new(6.0, 6.0), size) } else { Rect::from_min_size(at + Vec2::new(-6.0 - size.x, 6.0), size) };
-    p.rect_filled(rect, 3, Color32::from_black_alpha(160));
+    p.rect_filled(rect, crate::ui::theme::corner(3), Color32::from_black_alpha(160));
     p.galley(rect.min + Vec2::new(5.0, 2.0), galley, Color32::WHITE);
 }
 

@@ -195,7 +195,7 @@ impl SubjectMasker {
         let mut find = false;
         let mut cancel = false;
         let mut child = ui.new_child(egui::UiBuilder::new().max_rect(bar));
-        egui::Frame::popup(child.style()).fill(theme::PANEL).inner_margin(6).corner_radius(4).show(&mut child, |ui| {
+        egui::Frame::popup(child.style()).fill(*theme::PANEL).inner_margin(6).corner_radius(crate::ui::theme::corner(4)).show(&mut child, |ui| {
             ui.horizontal(|ui| {
                 let hint = if geometry.is_none() { "Move the playhead onto the clip." }
                            else if picking.brush == Some(StrokeMode::Add) { "Paint over what belongs to the subject." }
@@ -217,7 +217,7 @@ impl SubjectMasker {
         if picking.correcting.is_some() {
             let tools = egui::Rect::from_min_size(bar.min + egui::vec2(0.0, 46.0), egui::vec2(bar.width().min(520.0), 36.0));
             let mut child = ui.new_child(egui::UiBuilder::new().max_rect(tools));
-            egui::Frame::popup(child.style()).fill(theme::PANEL).inner_margin(4).corner_radius(4).show(&mut child, |ui| {
+            egui::Frame::popup(child.style()).fill(*theme::PANEL).inner_margin(4).corner_radius(crate::ui::theme::corner(4)).show(&mut child, |ui| {
                 ui.horizontal(|ui| {
                     for (label, tool, tip) in [("Points", None, "Click the subject; Alt-click what isn't it"),
                                                ("Keep brush", Some(StrokeMode::Add), "Paint what belongs to the subject"),
@@ -255,7 +255,7 @@ impl SubjectMasker {
         let length = clip.duration.0.max(1) as f32;
         let x_of = |time: editor_core::Time| strip.min.x + ((time - clip.start).0 as f32 / length).clamp(0.0, 1.0) * strip.width();
         let painter = ui.painter_at(area);
-        painter.rect_filled(strip, 3.0, Color32::from_rgb(40, 40, 46));
+        painter.rect_filled(strip, crate::ui::theme::corner(3), Color32::from_rgb(40, 40, 46));
         let range = clip.source_range();
         for e in checking.entries.iter().filter(|e| e.time + e.duration > range.start && e.time < range.end()) {
             let (a, b) = (clip.timeline_time_at_source(e.time.max(range.start)), clip.timeline_time_at_source((e.time + e.duration).min(range.end())));
@@ -288,7 +288,7 @@ impl SubjectMasker {
         let bar = egui::Rect::from_min_size(area.min + egui::vec2(8.0, 8.0), egui::vec2((area.width() - 16.0).max(120.0), 40.0));
         let (mut correct, mut over, mut done) = (false, false, false);
         let mut child = ui.new_child(egui::UiBuilder::new().max_rect(bar));
-        egui::Frame::popup(child.style()).fill(theme::PANEL).inner_margin(6).corner_radius(4).show(&mut child, |ui| {
+        egui::Frame::popup(child.style()).fill(*theme::PANEL).inner_margin(6).corner_radius(crate::ui::theme::corner(4)).show(&mut child, |ui| {
             ui.horizontal(|ui| {
                 ui.label(RichText::new(state).size(theme::SMALL_SIZE));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {

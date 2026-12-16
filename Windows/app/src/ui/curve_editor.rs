@@ -39,7 +39,7 @@ pub fn button(ui: &mut egui::Ui, editor: &mut Editor, clip: &Clip, target: Targe
     let open = egui::Popup::is_id_open(ui.ctx(), id);
     let (rect, r) = ui.allocate_exact_size(vec2(size, size), if enabled { Sense::click() } else { Sense::hover() });
     if open || (enabled && r.hovered()) { ui.painter().rect_filled(rect, theme::RADIUS, if open { theme::ACCENT_DIM } else { theme::HOVER }); }
-    let colour = if !enabled { theme::TEXT_DIM.gamma_multiply(0.5) } else if open || r.hovered() { theme::ACCENT } else { theme::TEXT_DIM };
+    let colour = if !enabled { theme::TEXT_DIM.gamma_multiply(0.5) } else if open || r.hovered() { theme::ACCENT } else { *theme::TEXT_DIM };
     let glyph = rect.shrink(size * 0.25);
     let points: Vec<Pos2> = (0..=12).map(|i| {
         let x = i as f64 / 12.0;
@@ -218,8 +218,8 @@ fn graph(ui: &mut egui::Ui, editor: &mut Editor, clip: &Clip, target: Target, ea
         let sy = view.screen(0.0, y).y;
         painter.hline(square.x_range(), sy, Stroke::new(1.0_f32, theme::LINE));
     }
-    painter.text(view.screen(0.0, 1.0) + vec2(2.0, -2.0), egui::Align2::LEFT_BOTTOM, "next value", egui::FontId::proportional(9.5), theme::TEXT_DIM);
-    painter.text(view.screen(1.0, 0.0) + vec2(-2.0, 2.0), egui::Align2::RIGHT_TOP, "time", egui::FontId::proportional(9.5), theme::TEXT_DIM);
+    painter.text(view.screen(0.0, 1.0) + vec2(2.0, -2.0), egui::Align2::LEFT_BOTTOM, "next value", egui::FontId::proportional(9.5), *theme::TEXT_DIM);
+    painter.text(view.screen(1.0, 0.0) + vec2(-2.0, 2.0), egui::Align2::RIGHT_TOP, "time", egui::FontId::proportional(9.5), *theme::TEXT_DIM);
     // Linear, faintly, to compare with.
     painter.line_segment([view.screen(0.0, 0.0), view.screen(1.0, 1.0)], Stroke::new(1.0_f32, theme::LINE));
 
@@ -242,7 +242,7 @@ fn graph(ui: &mut egui::Ui, editor: &mut Editor, clip: &Clip, target: Target, ea
         let r = r.on_hover_cursor(egui::CursorIcon::Grab);
         r.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Slider, true, format!("Curve handle {}", n + 1)));
         let hot = r.hovered() || r.dragged();
-        let colour = if held { theme::TEXT_DIM } else if hot { theme::ACCENT_FILL } else { theme::AMBER };
+        let colour = if held { *theme::TEXT_DIM } else if hot { theme::ACCENT_FILL } else { theme::AMBER };
         painter.line_segment([ends[n], at_screen], Stroke::new(1.2_f32, colour.gamma_multiply(0.8)));
         painter.circle(at_screen, if hot { 6.0 } else { 5.0 }, colour, Stroke::new(1.0_f32, Color32::from_black_alpha(200)));
         if r.drag_started() {

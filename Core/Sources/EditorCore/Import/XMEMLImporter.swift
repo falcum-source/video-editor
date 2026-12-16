@@ -38,6 +38,11 @@ enum XMEMLImporter {
         var builder: ImportBuilder
         let rate: FrameRate
         var files: [String: XMLNode] = [:]
+        /// Every sequence described in full, by id (a nested one is described once, then referred to by its id).
+        var sequencesByID: [String: XMLNode] = [:]
+        /// The nested sequences being read, so one that holds itself isn't read for ever.
+        var reading: Set<String> = []
+        var anonymous = 0
 
         init(root: XMLNode, sequence: XMLNode, fallbackName: String) {
             self.sequence = sequence
@@ -57,6 +62,9 @@ enum XMEMLImporter {
             var all: [XMLNode] = []
             root.all("file", into: &all)
             for file in all { if let id = file["id"], !file.children.isEmpty, files[id] == nil { files[id] = file } }
+            var sequences: [XMLNode] = []
+            root.all("sequence", into: &sequences)
+            for s in sequences { if let id = s["id"], s.child("media") != nil, sequencesByID[id] == nil { sequencesByID[id] = s } }
         }
 
         mutating func run() {
@@ -121,7 +129,7 @@ enum XMEMLImporter {
                     if let percent = filterValue(item, effect: "timeremap", parameter: "speed", label: label), percent != 0 {
                         speed = ImportTime.speed(percent / 100)
                         if percent < 0 || filterValue(item, effect: "timeremap", parameter: "reverse", label: label) == 1 {
-                            builder.warn("\(label) plays backwards in the original; it plays forwards here.")
+                            raw.reversed = true
                         }
                         // Some programs give in and out in the file's frames, others in the clip's slowed or sped-up
                         // frames: the length tells which.
@@ -134,8 +142,11 @@ enum XMEMLImporter {
                     }
                     raw.sourceStart = source
                     raw.speed = speed
-                    if let level = filterValue(item, effect: "audiolevels", parameter: "level", label: label) { raw.volume = level }
-                    if let opacity = filterValue(item, effect: "opacity", parameter: "opacity", label: label) { raw.opacity = opacity / 100 }
+                    if let level = filterValue(item, effect: "audiolevels", parameter: "level", label: label, animated: true) { raw.volume = level }
+                    if let opacity = filterValue(item, effect: "opacity", parameter: "opacity", label: label, animated: true) { raw.opacity = opacity / 100 }
+                    raw.keyframes.volume = filterKeyframes(item, effect: "audiolevels", parameter: "level") { $0 }
+                    raw.keyframes.opacity = filterKeyframes(item, effect: "opacity", parameter: "opacity") { $0 / 100 }
+                    if let motion = basicMotion(item, label: label) { raw.transform = motion }
                     otherFilters(item, label: label)
                 }
                 // Transitions on each side: between two clips, or from or to nothing (a fade).
@@ -164,10 +175,7 @@ enum XMEMLImporter {
         }
 
         mutating func mediaKey(_ item: XMLNode, label: String) -> String? {
-            if item.child("sequence") != nil {
-                builder.warn("The nested sequence \(label) wasn't brought in.")
-                return nil
-            }
+            if let seq = item.child("sequence") { return nestedSequence(seq, label: label) }
             guard let ref = item.child("file"), let id = ref["id"], let file = files[id] ?? (ref.children.isEmpty ? nil : ref) else {
                 builder.warn("The clip \(label) has no file and was left out.")
                 return nil
@@ -199,13 +207,53 @@ enum XMEMLImporter {
             return key
         }
 
-        /// A setting's value from a filter, e.g. the speed of `timeremap` (keyframed values: the first one).
-        mutating func filterValue(_ item: XMLNode, effect: String, parameter: String, label: String) -> Double? {
+        /// A nested sequence, read once into a sequence of its own (a compound clip here); its media's key.
+        mutating func nestedSequence(_ ref: XMLNode, label: String) -> String? {
+            let id = ref["id"]
+            guard let content = ref.child("media") != nil ? ref : id.flatMap({ sequencesByID[$0] }) else {
+                builder.warn("The nested sequence \(label) wasn't brought in.")
+                return nil
+            }
+            // One without an id can't be referred to again: a key of its own.
+            if id == nil { anonymous += 1 }
+            let key = "sequence:" + (id ?? "#\(anonymous)")
+            if builder.hasMedia(key) { return key }
+            guard !reading.contains(key) else {
+                builder.warn("The nested sequence \(label) holds itself; it was left out.")
+                return nil
+            }
+            reading.insert(key)
+            let (outerVideo, outerAudio) = (builder.video, builder.audio)
+            builder.video = [:]
+            builder.audio = [:]
+            let media = content.child("media")
+            for (i, track) in (media?.child("video")?.children("track") ?? []).enumerated() { readTrack(track, video: true, key: i) }
+            for (i, track) in (media?.child("audio")?.children("track") ?? []).enumerated() { readTrack(track, video: false, key: i) }
+            let name = content.value("name").flatMap { $0.isEmpty ? nil : $0 } ?? "Nested sequence"
+            let hasAudio = builder.audio.values.contains { !$0.clips.isEmpty }
+            builder.sequences.append(ImportBuilder.SequenceDraft(key: key, name: name, video: builder.video, audio: builder.audio))
+            (builder.video, builder.audio) = (outerVideo, outerAudio)
+            reading.remove(key)
+            var d = ImportBuilder.MediaDraft(key: key, name: name)
+            d.kind = .sequence
+            d.duration = XMEMLImporter.int(content, "duration").map { ImportTime.frames(max(0, $0), rate) }
+            d.width = builder.settings.width
+            d.height = builder.settings.height
+            d.frameRate = rate
+            d.hasAudio = hasAudio
+            builder.addMedia(d)
+            return key
+        }
+
+        /// A setting's value from a filter, e.g. the speed of `timeremap` (keyframed values: the first one, and a
+        /// warning unless `animated`: the keyframes are read by `filterKeyframes`).
+        mutating func filterValue(_ item: XMLNode, effect: String, parameter: String, label: String,
+                                  animated: Bool = false) -> Double? {
             for filter in item.children("filter") where filter.value("enabled")?.uppercased() != "FALSE" {
                 guard let fx = filter.child("effect"), fx.value("effectid")?.lowercased() == effect else { continue }
                 for p in fx.children("parameter") where p.value("parameterid")?.lowercased() == parameter {
                     let keyframes = p.children("keyframe")
-                    if keyframes.count > 1 { builder.warn("Changes over time to \(fx.value("name") ?? effect) on \(label) weren't brought in.") }
+                    if keyframes.count > 1, !animated { builder.warn("Changes over time to \(fx.value("name") ?? effect) on \(label) weren't brought in.") }
                     let text = p.value("value") ?? keyframes.first?.value("value")
                     if let text, text.uppercased() == "TRUE" { return 1 }
                     if let text, text.uppercased() == "FALSE" { return 0 }
@@ -215,25 +263,63 @@ enum XMEMLImporter {
             return nil
         }
 
+        /// A filter setting's keyframes, at the clip's source times (`when` counts the sequence's frames from the
+        /// start of the file, as the exporter writes them), straight lines between them. None for one keyframe or
+        /// none.
+        func filterKeyframes(_ item: XMLNode, effect: String, parameter: String, value: (Double) -> Double) -> [Keyframe] {
+            for filter in item.children("filter") where filter.value("enabled")?.uppercased() != "FALSE" {
+                guard let fx = filter.child("effect"), fx.value("effectid")?.lowercased() == effect else { continue }
+                for p in fx.children("parameter") where p.value("parameterid")?.lowercased() == parameter {
+                    var list: [Keyframe] = []
+                    for k in p.children("keyframe") {
+                        guard let when = k.value("when").flatMap({ Int64($0) }), let v = k.value("value").flatMap(Double.init),
+                              v.isFinite else { continue }
+                        list.append(Keyframe(time: ImportTime.frames(max(0, when), rate), value: value(v)))
+                    }
+                    list.sort { $0.time < $1.time }
+                    // Two at the same time: the later in the file.
+                    var out: [Keyframe] = []
+                    for k in list { if out.last?.time == k.time { out[out.count - 1] = k } else { out.append(k) } }
+                    return out.count > 1 ? out : []
+                }
+            }
+            return []
+        }
+
+        /// Basic Motion's place, size and turn, as the exporter writes them (centre in frame shares, scale in
+        /// percent). nil when there is none; keyframed ones keep their first value, with a warning.
+        mutating func basicMotion(_ item: XMLNode, label: String) -> ClipTransform? {
+            for filter in item.children("filter") where filter.value("enabled")?.uppercased() != "FALSE" {
+                guard let fx = filter.child("effect"), fx.value("effectid")?.lowercased() == "basic" else { continue }
+                var t = ClipTransform.identity
+                var animated = false
+                for p in fx.children("parameter") {
+                    if p.children("keyframe").count > 1 { animated = true }
+                    let first = p.children("keyframe").first
+                    func number(_ n: XMLNode?) -> Double? { n?.value("value").flatMap(Double.init).flatMap { $0.isFinite ? $0 : nil } }
+                    switch p.value("parameterid")?.lowercased() {
+                    case "scale": if let v = number(p) ?? number(first) { t.scale = v / 100 }
+                    case "rotation": if let v = number(p) ?? number(first) { t.rotation = v }
+                    case "center":
+                        let value = p.child("value") ?? first?.child("value")
+                        if let h = value?.value("horiz").flatMap(Double.init), h.isFinite { t.x = h }
+                        if let v = value?.value("vert").flatMap(Double.init), v.isFinite { t.y = v }
+                    default: break
+                    }
+                }
+                if animated { builder.warn("Changes over time to the position, size and turn of \(label) weren't brought in.") }
+                return t
+            }
+            return nil
+        }
+
         mutating func otherFilters(_ item: XMLNode, label: String) {
             for filter in item.children("filter") where filter.value("enabled")?.uppercased() != "FALSE" {
                 guard let fx = filter.child("effect") else { continue }
                 let id = fx.value("effectid")?.lowercased() ?? ""
                 if ["timeremap", "audiolevels", "opacity", "audiopan"].contains(id) { continue }
-                if id == "basic" {
-                    // Basic Motion at its defaults changes nothing.
-                    let changed = fx.children("parameter").contains { p in
-                        switch p.value("parameterid") {
-                        case "scale": return p.value("value").flatMap(Double.init).map { $0 != 100 } ?? true
-                        case "rotation": return p.value("value").flatMap(Double.init).map { $0 != 0 } ?? true
-                        case "center": return p.path(["value", "horiz"]).flatMap { Double($0.text) } != 0
-                            || p.path(["value", "vert"]).flatMap { Double($0.text) } != 0
-                        default: return false
-                        }
-                    }
-                    if changed { builder.warn("The position, size and turn of \(label) weren't brought in.") }
-                    continue
-                }
+                // Basic Motion is read by `basicMotion`.
+                if id == "basic" { continue }
                 builder.warn("The effect \u{201C}\(fx.value("name") ?? id)\u{201D} on \(label) wasn't brought in.")
             }
         }

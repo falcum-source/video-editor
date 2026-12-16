@@ -76,14 +76,18 @@ pub struct ProjectsScreen {
     /// The list being read on a thread of its own (`new_lazy`): reading every project file and measuring every project
     /// folder takes seconds on a PC with many big projects, and the start page shouldn't wait for it.
     loading: Option<Receiver<(RecentPrefs, Vec<Entry>)>>,
+    /// The words typed in the search box over the projects.
+    query: String,
 }
 
 /// What the start page offers after a crash.
 struct Recovery {
     folder: PathBuf,
     name: String,
-    /// The newest backup copy, if there is one.
-    backup: Option<crate::autosave::Backup>,
+    /// The newest backup copies (up to five), newest first.
+    backups: Vec<crate::autosave::Backup>,
+    /// When the project was last changed on disk, for the dialog's words.
+    saved: Option<SystemTime>,
 }
 
 /// A project's card in the grid: its smallest width (cards stretch to fill a row), the gap between cards, and the
@@ -149,15 +153,25 @@ impl ProjectsScreen {
     /// A placeholder while the screens change over.
     pub fn empty() -> ProjectsScreen {
         ProjectsScreen { projects: vec![], selected: None, renaming: None, deleting: None, settings: None, error: None,
-            picked: None, show_about: false, prefs: RecentPrefs::default(), recovery: None, crash_log: None, thumbs: Default::default(), opener: Default::default(), loading: None }
+            picked: None, show_about: false, prefs: RecentPrefs::default(), recovery: None, crash_log: None, thumbs: Default::default(), opener: Default::default(), loading: None, query: String::new() }
     }
 
     /// After a crash: offers to reopen the project that was open, or to go back to its newest backup copy.
+    /// For the build's screenshots ("projects-search", "recovery").
+    pub fn set_up_demo(&mut self, scene: &str) {
+        match scene {
+            "projects-search" => self.query = "tri".into(),
+            "recovery" => if let Some(p) = store::Store::in_documents().list().into_iter().next() { self.offer_recovery(p.folder); },
+            _ => {}
+        }
+    }
+
     pub fn offer_recovery(&mut self, folder: PathBuf) {
         let name = crate::store::open(&folder).map(|p| p.name)
             .unwrap_or_else(|_| folder.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default());
-        let backup = crate::autosave::backups(&folder).into_iter().next();
-        self.recovery = Some(Recovery { folder, name, backup });
+        let backups: Vec<_> = crate::autosave::backups(&folder).into_iter().take(5).collect();
+        let saved = std::fs::metadata(folder.join(store::PROJECT_FILE)).and_then(|m| m.modified()).ok();
+        self.recovery = Some(Recovery { folder, name, backups, saved });
     }
 
     pub fn show_error(&mut self, e: String) { self.error = Some(e); }
@@ -168,40 +182,48 @@ impl ProjectsScreen {
     /// An archive is being unpacked.
     pub fn is_opening(&self) -> bool { self.opener.is_busy() }
 
-    /// The strip under the menu bar after a crash. Gives what to open.
+    /// The window offered after a crash: reopen the project as it was saved (it is saved moments after every change),
+    /// or go back to one of its backup copies. Gives what to open.
     fn recovery_bar(&mut self, ctx: &egui::Context) -> Option<Go> {
         let r = self.recovery.as_ref()?;
         let mut go = None;
-        let mut close = false;
-        let mut failed = None;
-        let mut crash_log = None;
-        egui::TopBottomPanel::top("projects-recovery").show_separator_line(true)
-            .frame(egui::Frame::new().fill(egui::Color32::from_rgb(58, 46, 24)).inner_margin(egui::Margin::symmetric(12, 6)))
-            .show(ctx, |ui| {
-                ui.horizontal_wrapped(|ui| {
-                    ui.label(RichText::new(icons::ALERT).color(theme::AMBER));
-                    ui.label(RichText::new(format!("Destinova Studio closed unexpectedly while “{}” was open.", r.name)).color(theme::TEXT));
-                    let open = widgets::accent_button(ui, "Reopen", "Open the project as it was last saved", true);
-                    if open.on_hover_text("The project is saved moments after every change, so little or nothing is lost").clicked() {
-                        go = Some(Go::Open(r.folder.clone()));
-                    }
-                    if let Some(b) = &r.backup {
-                        let label = format!("Go back to the backup from {}", crate::autosave::ago(b.made));
-                        let tip = "Opens the newest backup copy instead; the project as it is now is kept as a copy too";
-                        if widgets::plain_button(ui, &label, tip, true).on_hover_text(tip).clicked() {
-                            match crate::autosave::restore(&r.folder, &b.file) {
-                                Ok(()) => go = Some(Go::Open(r.folder.clone())),
-                                Err(e) => failed = Some(e),
-                            }
+        let (mut close, mut failed, mut crash_log) = (false, None, None);
+        let modal = egui::Modal::new(egui::Id::new("recovery")).frame(widgets::dialog_frame(ctx)).show(ctx, |ui| {
+            ui.set_width(420.0);
+            ui.horizontal(|ui| {
+                ui.label(RichText::new(icons::ALERT).size(20.0).color(theme::AMBER));
+                ui.label(RichText::new("Recover your project?").font(theme::bold(theme::HEADING_SIZE)).color(egui::Color32::WHITE));
+            });
+            ui.add_space(4.0);
+            ui.label(format!("Destinova Studio closed unexpectedly while “{}” was open.", r.name));
+            ui.label(RichText::new(match r.saved {
+                Some(t) => format!("The project was last saved {}. It is saved moments after every change, so little or nothing is lost.", crate::autosave::ago(t)),
+                None => "It is saved moments after every change, so little or nothing is lost.".to_string(),
+            }).size(theme::SMALL_SIZE).color(theme::TEXT_DIM));
+            ui.add_space(8.0);
+            if widgets::accent_button(ui, "Reopen the project", "Open the project as it was last saved", true).clicked() { go = Some(Go::Open(r.folder.clone())); }
+            if !r.backups.is_empty() {
+                ui.add_space(8.0);
+                ui.label(RichText::new("Or go back to a backup copy (the project as it is now is kept as a copy too):").size(theme::SMALL_SIZE).color(theme::TEXT_DIM));
+                for b in &r.backups {
+                    let label = format!("The backup from {}", crate::autosave::ago(b.made));
+                    if widgets::plain_button(ui, &label, "Open this backup copy instead", true).clicked() {
+                        match crate::autosave::restore(&r.folder, &b.file) {
+                            Ok(()) => go = Some(Go::Open(r.folder.clone())),
+                            Err(e) => failed = Some(e),
                         }
                     }
-                    let why = widgets::plain_button(ui, "What happened?", "The app's log from that run, to see (or send) what went wrong", true);
-                    if why.clicked() {
-                        crash_log = Some(crate::applog::previous(400).unwrap_or_else(|| "No log was kept of that run.".into()));
-                    }
-                    if widgets::icon_button(ui, icons::CLOSE, "Dismiss", true).clicked() { close = true; }
-                });
+                }
+            }
+            ui.add_space(8.0);
+            ui.horizontal(|ui| {
+                if widgets::plain_button(ui, "What happened?", "The app's log from that run, to see (or send) what went wrong", true).clicked() {
+                    crash_log = Some(crate::applog::previous(400).unwrap_or_else(|| "No log was kept of that run.".into()));
+                }
+                if widgets::plain_button(ui, "Not now", "Close this and look at the other projects", true).clicked() { close = true; }
             });
+        });
+        if modal.should_close() { close = true; }
         if crash_log.is_some() { self.crash_log = crash_log; }
         if let Some(e) = failed { self.error = Some(e); }
         if close || go.is_some() { self.recovery = None; }
@@ -282,7 +304,7 @@ impl ProjectsScreen {
             }
         }
         egui::TopBottomPanel::bottom("projects-status").exact_height(theme::STATUS_HEIGHT).show_separator_line(false)
-            .frame(egui::Frame::new().fill(theme::BG).inner_margin(egui::Margin::symmetric(10, 0)))
+            .frame(egui::Frame::new().fill(*theme::BG).inner_margin(egui::Margin::symmetric(10, 0)))
             .show(ctx, |ui| {
                 ui.horizontal_centered(|ui| {
                     let n = self.projects.len();
@@ -306,7 +328,7 @@ impl ProjectsScreen {
                 });
             });
         egui::CentralPanel::default()
-            .frame(egui::Frame::new().fill(theme::BG).inner_margin(egui::Margin::symmetric(32, 20)))
+            .frame(egui::Frame::new().fill(*theme::BG).inner_margin(egui::Margin::symmetric(32, 20)))
             .show(ctx, |ui| {
                 let full = ui.available_rect_before_wrap();
                 let width = full.width().min(1100.0);
@@ -337,7 +359,7 @@ impl ProjectsScreen {
             let (mark, _) = ui.allocate_exact_size(egui::vec2(52.0, 52.0), Sense::hover());
             let p = ui.painter();
             widgets::gradient_rect(p, mark, 12.0, egui::Color32::from_rgb(44, 86, 138), egui::Color32::from_rgb(22, 44, 76));
-            p.rect_stroke(mark, 12, egui::Stroke::new(1.0_f32, egui::Color32::from_rgb(70, 116, 170)), egui::StrokeKind::Inside);
+            p.rect_stroke(mark, crate::ui::theme::corner(12), egui::Stroke::new(1.0_f32, egui::Color32::from_rgb(70, 116, 170)), egui::StrokeKind::Inside);
             p.text(mark.center(), egui::Align2::CENTER_CENTER, icons::FILM, egui::FontId::proportional(24.0), theme::ACCENT);
             ui.add_space(8.0);
             ui.vertical(|ui| {
@@ -381,11 +403,17 @@ impl ProjectsScreen {
         ui.horizontal(|ui| {
             ui.label(RichText::new("Recent projects").font(theme::bold(theme::HEADING_SIZE)).color(theme::TEXT));
             if !self.projects.is_empty() {
-                let n = self.projects.len().to_string();
-                let g = ui.painter().layout_no_wrap(n, theme::bold(theme::SMALL_SIZE), theme::TEXT_DIM);
+                let n = if self.query.trim().is_empty() { self.projects.len().to_string() } else { format!("{} of {}", self.visible().len(), self.projects.len()) };
+                let g = ui.painter().layout_no_wrap(n, theme::bold(theme::SMALL_SIZE), *theme::TEXT_DIM);
                 let (chip, _) = ui.allocate_exact_size(g.size() + egui::vec2(12.0, 4.0), Sense::hover());
-                ui.painter().rect_filled(chip, 9, theme::RAISED);
-                ui.painter().galley(chip.center() - g.size() / 2.0, g, theme::TEXT_DIM);
+                ui.painter().rect_filled(chip, crate::ui::theme::corner(9), theme::RAISED);
+                ui.painter().galley(chip.center() - g.size() / 2.0, g, *theme::TEXT_DIM);
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    let r = ui.add(egui::TextEdit::singleline(&mut self.query).hint_text(RichText::new(format!("{}  Search projects", icons::SEARCH)).color(theme::TEXT_FAINT))
+                        .desired_width(240.0).margin(egui::vec2(8.0, 4.0)));
+                    r.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::TextEdit, true, "Search the projects"));
+                    if !self.query.is_empty() && widgets::icon_button(ui, icons::CLOSE, "Clear the search", true).clicked() { self.query.clear(); }
+                });
             }
         });
         ui.add_space(10.0);
@@ -394,14 +422,23 @@ impl ProjectsScreen {
             return go;
         }
         if self.projects.is_empty() {
-            egui::Frame::new().fill(theme::PANEL).stroke(egui::Stroke::new(1.0_f32, theme::LINE)).corner_radius(theme::PANEL_RADIUS).show(ui, |ui| {
+            egui::Frame::new().fill(*theme::PANEL).stroke(egui::Stroke::new(1.0_f32, theme::LINE)).corner_radius(theme::PANEL_RADIUS).show(ui, |ui| {
                 ui.set_min_size(egui::vec2(ui.available_width(), 220.0_f32.min(ui.available_height())));
                 widgets::empty_state(ui, icons::FILM, "No projects yet", "Make one with New project, then import your videos, sounds and pictures.");
             });
             return go;
         }
+        if !self.query.trim().is_empty() && self.visible().is_empty() {
+            ui.label(RichText::new(format!("No project matches “{}”.", self.query.trim())).color(theme::TEXT_DIM));
+            return go;
+        }
         if let Some(g) = self.table(ui, store) { go = Some(g); }
         go
+    }
+
+    /// The projects the search leaves: every one whose name has all the words typed (any case, accents folded).
+    fn visible(&self) -> Vec<Entry> {
+        self.projects.iter().filter(|e| matches_search(&e.summary.name, &self.query)).cloned().collect()
     }
 
     /// The grid of projects. Keys: Enter opens the selected one, F2 renames it, Delete deletes it (after asking), Up
@@ -418,9 +455,11 @@ impl ProjectsScreen {
                 if f2 && e.problem.is_none() { self.renaming = Some((e.folder.clone(), e.name.clone())); }
                 if delete { self.deleting = Some(e.clone()); }
             }
-            let n = self.projects.len();
+            let visible = self.visible();
+            let n = visible.len();
+            let index = self.selected.as_ref().and_then(|s| visible.iter().position(|e| &e.summary.folder == s));
             let moved = match index { Some(i) if up && i > 0 => Some(i - 1), Some(i) if down && i + 1 < n => Some(i + 1), None if down || up => Some(0), _ => None };
-            if let Some(i) = moved { self.selected = Some(self.projects[i].summary.folder.clone()); }
+            if let Some(i) = moved { self.selected = Some(visible[i].summary.folder.clone()); }
         }
         let now = SystemTime::now();
         egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
@@ -428,7 +467,7 @@ impl ProjectsScreen {
             let columns = (((width + CARD_GAP) / (CARD_MIN_WIDTH + CARD_GAP)).floor() as usize).max(1);
             let card_w = (width - CARD_GAP * (columns - 1) as f32) / columns as f32;
             let card = egui::vec2(card_w, card_w * 9.0 / 16.0 + CARD_TEXT);
-            let entries = self.projects.clone();
+            let entries = self.visible();
             for (row, chunk) in entries.chunks(columns).enumerate() {
                 let (line, _) = ui.allocate_exact_size(egui::vec2(width, card.y), Sense::hover());
                 for (col, e) in chunk.iter().enumerate() {
@@ -510,19 +549,19 @@ impl ProjectsScreen {
                 let format = match (e.size, e.rate) { (Some((w, h)), Some(r)) => format!("{w}×{h} · {}", widgets::rate_text(r)), _ => "—".into() };
                 let mut job = egui::text::LayoutJob::default();
                 job.append(&length, 0.0, egui::text::TextFormat { font_id: theme::timecode(theme::SMALL_SIZE), color: theme::ACCENT, ..Default::default() });
-                job.append(&format!("   {format}"), 0.0, egui::text::TextFormat { font_id: egui::FontId::proportional(theme::SMALL_SIZE), color: theme::TEXT_DIM, ..Default::default() });
+                job.append(&format!("   {format}"), 0.0, egui::text::TextFormat { font_id: egui::FontId::proportional(theme::SMALL_SIZE), color: *theme::TEXT_DIM, ..Default::default() });
                 job.wrap = egui::text::TextWrapping::truncate_at_width(text_w);
-                painter.galley(egui::pos2(text_x, y1), painter.layout_job(job), theme::TEXT_DIM);
+                painter.galley(egui::pos2(text_x, y1), painter.layout_job(job), *theme::TEXT_DIM);
             }
         }
-        line(y2, format!("{}  ·  {}", store::describe_time(p.modified, now), bytes_text(e.bytes)), theme::TEXT_FAINT, egui::FontId::proportional(theme::SMALL_SIZE));
+        line(y2, format!("{}  ·  {}", store::describe_time(p.modified, now), bytes_text(e.bytes)), *theme::TEXT_FAINT, egui::FontId::proportional(theme::SMALL_SIZE));
 
         // The pin: a round button on the picture's corner, shown when pinned, or while the card is hovered.
         let pinned = self.prefs.is_pinned(&p.folder);
         let pin = egui::Rect::from_center_size(egui::pos2(picture.max.x - 18.0, picture.min.y + 18.0), egui::vec2(26.0, 26.0));
         let pin_response = ui.interact(pin, ui.id().with(("pin", &p.folder)), Sense::click());
         if pinned || r.hovered() || pin_response.hovered() {
-            let colour = if pinned { theme::AMBER } else if pin_response.hovered() { egui::Color32::WHITE } else { theme::TEXT };
+            let colour = if pinned { theme::AMBER } else if pin_response.hovered() { egui::Color32::WHITE } else { *theme::TEXT };
             painter.circle_filled(pin.center(), 13.0, egui::Color32::from_black_alpha(if pin_response.hovered() { 170 } else { 120 }));
             painter.text(pin.center(), egui::Align2::CENTER_CENTER, recent::PIN_ICON, egui::FontId::proportional(theme::ICON_SIZE), colour);
         }
@@ -676,19 +715,19 @@ fn big_action(ui: &mut egui::Ui, width: f32, icon: &str, title: &str, detail: &s
     let (rect, r) = ui.allocate_exact_size(egui::vec2(width, 74.0), Sense::click());
     let p = ui.painter();
     let (hover, down) = (r.hovered(), r.is_pointer_button_down_on());
-    let radius = theme::PANEL_RADIUS as f32 + 2.0;
+    let radius = f32::from(theme::PANEL_RADIUS) + 2.0;
     if primary {
         let top = if down { egui::Color32::from_rgb(150, 198, 246) } else if hover { egui::Color32::from_rgb(184, 222, 255) } else { theme::ACCENT_FILL };
         widgets::gradient_rect(p, rect, radius, top, top.lerp_to_gamma(egui::Color32::from_rgb(110, 168, 232), 0.55));
     } else {
         let top = if down { theme::PRESSED } else if hover { theme::HOVER } else { theme::RAISED };
-        widgets::gradient_rect(p, rect, radius, top, top.lerp_to_gamma(theme::PANEL, 0.5));
+        widgets::gradient_rect(p, rect, radius, *top, top.lerp_to_gamma(*theme::PANEL, 0.5));
         p.rect_stroke(rect, radius as u8, egui::Stroke::new(1.0_f32, if hover { theme::LINE_STRONG } else { theme::LINE }), egui::StrokeKind::Inside);
     }
-    let (ink, sub) = if primary { (theme::BG, egui::Color32::from_rgb(28, 52, 84)) } else { (egui::Color32::WHITE, theme::TEXT_DIM) };
+    let (ink, sub) = if primary { (*theme::BG, egui::Color32::from_rgb(28, 52, 84)) } else { (egui::Color32::WHITE, *theme::TEXT_DIM) };
     let tile = egui::Rect::from_min_size(egui::pos2(rect.min.x + 14.0, rect.center().y - 20.0), egui::vec2(40.0, 40.0));
-    p.rect_filled(tile, 9, if primary { egui::Color32::from_white_alpha(70) } else { theme::ACCENT_DIM });
-    p.text(tile.center(), egui::Align2::CENTER_CENTER, icon, egui::FontId::proportional(19.0), if primary { theme::BG } else { theme::ACCENT });
+    p.rect_filled(tile, crate::ui::theme::corner(9), if primary { egui::Color32::from_white_alpha(70) } else { *theme::ACCENT_DIM });
+    p.text(tile.center(), egui::Align2::CENTER_CENTER, icon, egui::FontId::proportional(19.0), if primary { *theme::BG } else { theme::ACCENT });
     let x = tile.max.x + 14.0;
     p.text(egui::pos2(x, rect.center().y - 9.0), egui::Align2::LEFT_CENTER, title, theme::bold(theme::HEADING_SIZE), ink);
     let mut job = egui::text::LayoutJob::simple_singleline(detail.to_string(), egui::FontId::proportional(theme::SMALL_SIZE + 0.5), sub);
@@ -696,6 +735,12 @@ fn big_action(ui: &mut egui::Ui, width: f32, icon: &str, title: &str, detail: &s
     p.galley(egui::pos2(x, rect.center().y + 3.0), p.layout_job(job), sub);
     r.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, title));
     r
+}
+
+/// Whether a name has every word of the search (any case, accents folded); an empty search leaves everything.
+pub fn matches_search(name: &str, query: &str) -> bool {
+    let name = editor_core::bins::fold_text(name);
+    query.split_whitespace().all(|w| name.contains(&editor_core::bins::fold_text(w)))
 }
 
 /// "My project", then "My project 2", "My project 3"… whichever isn't taken.
@@ -723,6 +768,15 @@ fn bytes_text(bytes: u64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_search_finds_names_by_every_word_ignoring_case_and_accents() {
+        assert!(matches_search("Summer Trip", ""));
+        assert!(matches_search("Summer Trip", "trip summer"));
+        assert!(matches_search("Éclair vidéo", "eclair VIDEO"));
+        assert!(!matches_search("Summer Trip", "winter"));
+        assert!(!matches_search("Summer Trip", "summer winter"));
+    }
 
     #[test]
     fn names() {

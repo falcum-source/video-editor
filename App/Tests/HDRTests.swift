@@ -122,7 +122,9 @@ final class HDRTests: XCTestCase {
         selection.showMask = true
         selection.maskPreview = .whiteOnBlack
         var adjustment = ColorAdjustment()
-        adjustment.grade.secondary = selection
+        var turn = HSLSecondary(hue: 0)
+        turn.hueShift = 120
+        adjustment.grade.secondaries = [turn, selection]
         let highlight = linear(3, 0, 0)
         let mask = pixel(ColorGradeRenderer.apply(highlight, adjustment, sourceTime: .zero, keepHighlights: true))
         XCTAssertEqual(mask[0], mask[1], accuracy: 0.01)

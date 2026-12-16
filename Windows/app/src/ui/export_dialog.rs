@@ -117,6 +117,7 @@ impl Choice {
             hardware: o.hardware,
             captions: o.captions,
             burn_timecode: o.burn_timecode,
+            part: match self.part { Part::All => "all", Part::InToOut => "inToOut", Part::Clip => "clip" }.into(),
         }
     }
 
@@ -137,6 +138,7 @@ impl Choice {
         self.options.keyframe_seconds = if u.keyframe_seconds.is_finite() { u.keyframe_seconds.clamp(0.0, 60.0) } else { 2.0 };
         (self.options.ten_bit, self.options.hardware, self.options.captions, self.options.burn_timecode) =
             (u.ten_bit, u.hardware, u.captions, u.burn_timecode);
+        match u.part.as_str() { "all" => self.part = Part::All, "inToOut" => self.part = Part::InToOut, "clip" => self.part = Part::Clip, _ => {} }
     }
 }
 
@@ -226,7 +228,7 @@ fn core_settings(p: &Project, s: &ExportSettings, o: &EncodeOptions) -> editor_c
         frame_rate, bitrate: ExportBitrate::Custom { mbps: video }, keyframe_interval: o.keyframe_seconds, audio,
         range: s.range.map_or(ExportRange::Whole, ExportRange::Range),
         file_type: if o.container == Container::Mov { ExportFileType::Mov } else { ExportFileType::Mp4 },
-        include_captions: o.captions, ..ExportSettings::default()
+        include_captions: o.captions, embed_subtitles: o.embed_subtitles, embed_chapters: o.embed_chapters, ..ExportSettings::default()
     }
 }
 
@@ -695,6 +697,15 @@ fn video_rows(ui: &mut egui::Ui, p: &Project, base: &ExportSettings, settings: &
             .on_hover_text("Draw the caption tracks into the picture; off leaves them out");
     });
     ui.end_row();
+    ui.label("In the file");
+    ui.horizontal(|ui| {
+        let has_text = !p.subtitle_source_tracks().is_empty();
+        ui.add_enabled(has_text, egui::Checkbox::new(&mut choice.options.embed_subtitles, "Switchable subtitles"))
+            .on_hover_text("Also write the captions as a subtitle track that players can turn on and off (turn Captions off above to avoid showing the words twice)");
+        ui.add_enabled(!p.markers.is_empty(), egui::Checkbox::new(&mut choice.options.embed_chapters, "Chapters from markers"))
+            .on_hover_text("Write the markers into the file as chapters");
+    });
+    ui.end_row();
     ui.label("Encoder");
     ui.checkbox(&mut choice.options.hardware, "Use the graphics chip (faster)")
         .on_hover_text(encoder_list_text(encoders));
@@ -807,7 +818,7 @@ fn encoder_list_text(encoders: &[EncoderInfo]) -> String {
 /// A group's name in the settings grid, across both columns.
 fn heading(ui: &mut egui::Ui, name: &str) {
     ui.end_row();
-    ui.label(super::widgets::spaced(&name.to_uppercase(), theme::bold(10.5), theme::ACCENT, 1.2));
+    ui.label(super::widgets::spaced(&name.to_uppercase(), theme::bold(10.5), *theme::TEXT_DIM, 1.2));
     ui.end_row();
 }
 
@@ -1020,6 +1031,7 @@ mod tests {
         c.rate = Some(FrameRate::FPS30);
         c.options.container = Container::Mov; c.options.bitrate = VideoBitrate::Mbps(12.5);
         c.options.keyframe_seconds = 1.0; c.options.ten_bit = true; c.options.hardware = false;
+        c.part = Part::InToOut;
         let u = c.user_preset("Mine".into());
         let text = serde_json::to_string(&u).unwrap();
         let back: super::super::export_presets::UserPreset = serde_json::from_str(&text).unwrap();
@@ -1027,6 +1039,10 @@ mod tests {
         d.apply_user_preset(&back);
         assert_eq!((d.size, d.quality, d.codec, d.rate), (c.size, c.quality, c.codec, c.rate));
         assert_eq!(d.options, c.options);
+        assert_eq!(d.part, Part::InToOut, "the part of the timeline comes back too");
+        // A preset saved before parts existed means the whole timeline.
+        let old: super::super::export_presets::UserPreset = serde_json::from_str(&text.replace(",\"part\":\"inToOut\"", "")).unwrap();
+        assert_eq!(old.part, "all");
     }
 
     #[test]

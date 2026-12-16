@@ -19,7 +19,7 @@ final class ColourGradingTests: XCTestCase {
         if !red.isSelected { red.tap() }
         app.buttons["Effect Controls"].tap()
         let grading = app.buttons["Colour grading"].firstMatch
-        XCTAssertTrue(grading.waitForExistence(timeout: 5))
+        scrollInspectorTo(grading, in: app)
         grading.tap()
         let tool = app.descendants(matching: .any)["grade.tool"].firstMatch
         let luma = app.sliders["Luma"].firstMatch
@@ -38,23 +38,28 @@ final class ColourGradingTests: XCTestCase {
         app.buttons["Curves"].tap()
         let remove = app.buttons["Remove curve point"]
         XCTAssertTrue(remove.waitForExistence(timeout: 4))
-        app.buttons["Add curve point"].tap()
+        let addPoint = app.buttons["Add curve point"]
+        scrollInspectorTo(addPoint, in: app)
+        addPoint.tap()
         capture("Colour curve and points", app)
+        scrollInspectorTo(remove, in: app)
         remove.tap()
         scrollInspectorTo(tool, in: app)
         tool.tap()
         app.buttons["HSL secondary"].tap()
         let mask = app.switches["Show HSL mask"].firstMatch
         XCTAssertTrue(mask.waitForExistence(timeout: 4))
+        scrollInspectorTo(mask, in: app)
         mask.tap()
         XCTAssertTrue(app.buttons["Hide HSL mask"].waitForExistence(timeout: 4))
         capture("HSL selection", app)
+        scrollInspectorTo(mask, in: app)
         mask.tap()
         scrollInspectorTo(tool, in: app)
         tool.tap()
         app.buttons["Match colour"].tap()
         let references = app.buttons["Match to clip"]
-        XCTAssertTrue(references.waitForExistence(timeout: 4))
+        scrollInspectorTo(references, in: app)
         references.tap()
         let green = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Green' AND label CONTAINS ' · '")).firstMatch
         XCTAssertTrue(green.waitForExistence(timeout: 4))
@@ -74,13 +79,21 @@ final class ColourGradingTests: XCTestCase {
         undoInspectorEdit(app, expecting: "Match strength")
         XCTAssertEqual(strength.value as? String, original)
 
-        app.buttons["Scopes"].tap()
+        let scopes = app.buttons["Scopes"]
+        scrollInspectorTo(scopes, in: app)
+        scopes.tap()
         let scope = app.descendants(matching: .any)["grade.scopeType"].firstMatch
-        XCTAssertTrue(scope.waitForExistence(timeout: 5))
+        scrollInspectorTo(scope, in: app)
         scope.tap()
         app.buttons["Vectorscope"].tap()
         capture("Colour scopes", app)
-        app.buttons["Scopes"].tap()
+        scrollInspectorTo(scopes, in: app)
+        scopes.tap()
+        let export = app.buttons["grade.exportCube"]
+        scrollInspectorTo(export, in: app)
+        XCTAssertTrue(export.waitForHittable())
+        capture("Export cube LUT", app)
+        scrollInspectorTo(app.buttons["Reset grade"], in: app)
         app.buttons["Reset grade"].tap()
         XCTAssertFalse(app.buttons["Reset grade"].isEnabled)
     }

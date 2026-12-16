@@ -95,11 +95,12 @@ impl BuiltIn {
                 let [top, _] = s.split_below(main, 0.64, vec![Timeline]);
                 s.split_left(top, 0.36, vec![Scopes, Project]);
             }
-            // The mixer big, beside the program monitor, above the timeline.
+            // As Premiere's Audio workspace: the mixer the whole height at the left, beside the program monitor and
+            // the timeline (tall faders, every strip in view), Effect Controls (with its sound cards) at the right.
             BuiltIn::Audio => {
-                let [top, _] = s.split_below(NodeIndex::root(), 0.55, vec![Timeline]);
-                let [program, _] = s.split_left(top, 0.5, vec![Mixer, Project]);
-                s.split_right(program, 0.6, vec![EffectControls, Captions]);
+                let [right, _] = s.split_left(NodeIndex::root(), 0.36, vec![Mixer, Project]);
+                let [top, _] = s.split_below(right, 0.5, vec![Timeline]);
+                s.split_right(top, 0.6, vec![EffectControls, Captions, Transcript]);
             }
             // Effect Controls next to the monitor, the Effects browser at the right.
             BuiltIn::Effects => {
@@ -350,16 +351,16 @@ pub fn style(egui_style: &egui::Style) -> Style {
     s.separator.width = 6.0;
     s.separator.extra_interact_width = 2.0;
     s.separator.extra = 120.0;
-    s.separator.color_idle = theme::BG;
-    s.separator.color_hovered = theme::ACCENT_DIM;
+    s.separator.color_idle = *theme::BG;
+    s.separator.color_hovered = *theme::ACCENT_DIM;
     s.separator.color_dragged = theme::ACCENT_MID;
 
     // The tab strip: the top of the card, a shade lighter than its body, with the card's rounded top corners.
     let r = theme::PANEL_RADIUS;
-    s.tab_bar.bg_fill = theme::SURFACE;
+    s.tab_bar.bg_fill = *theme::SURFACE;
     s.tab_bar.height = theme::TAB_HEIGHT;
-    s.tab_bar.hline_color = theme::LINE;
-    s.tab_bar.corner_radius = egui::CornerRadius { nw: r, ne: r, sw: 0, se: 0 };
+    s.tab_bar.hline_color = *theme::LINE;
+    s.tab_bar.corner_radius = egui::CornerRadius { nw: *r, ne: *r, sw: 0, se: 0 };
     s.tab_bar.fill_tab_bar = false;
     // Tabs that don't fit scroll with the wheel; no bar under them (it read as a stray line).
     s.tab_bar.show_scroll_bar_on_overflow = false;
@@ -370,28 +371,28 @@ pub fn style(egui_style: &egui::Style) -> Style {
     let tab = |bg, text, outline| egui_dock::TabInteractionStyle {
         bg_fill: bg, text_color: text, outline_color: outline, corner_radius: egui::CornerRadius { nw: 6, ne: 6, sw: 0, se: 0 },
     };
-    s.tab.active = tab(theme::PANEL, egui::Color32::WHITE, theme::LINE);
-    s.tab.inactive = tab(theme::SURFACE, theme::TEXT_DIM, egui::Color32::TRANSPARENT);
-    s.tab.hovered = tab(egui::Color32::from_rgb(34, 40, 54), theme::TEXT, egui::Color32::TRANSPARENT);
+    s.tab.active = tab(*theme::PANEL, egui::Color32::WHITE, *theme::LINE);
+    s.tab.inactive = tab(*theme::SURFACE, *theme::TEXT_DIM, egui::Color32::TRANSPARENT);
+    s.tab.hovered = tab(*theme::RAISED, *theme::TEXT, egui::Color32::TRANSPARENT);
     // The panel the person works in, as Premiere marks it: its tab's name in the accent colour.
-    s.tab.focused = tab(theme::PANEL, theme::ACCENT, theme::LINE);
+    s.tab.focused = tab(*theme::PANEL, theme::ACCENT, *theme::LINE);
     s.tab.active_with_kb_focus = s.tab.active.clone();
     s.tab.inactive_with_kb_focus = s.tab.inactive.clone();
     s.tab.focused_with_kb_focus = s.tab.focused.clone();
     s.tab.hline_below_active_tab_name = false;
     s.tab.spacing = 2.0;
-    s.tab.tab_body.bg_fill = theme::PANEL;
+    s.tab.tab_body.bg_fill = *theme::PANEL;
     s.tab.tab_body.stroke = egui::Stroke::new(1.0_f32, theme::LINE);
-    s.tab.tab_body.corner_radius = egui::CornerRadius { nw: 0, ne: 0, sw: r, se: r };
+    s.tab.tab_body.corner_radius = egui::CornerRadius { nw: 0, ne: 0, sw: *r, se: *r };
     // The panels' own drawing keeps PANEL_PAD at its sides (and reaches over it for strips that run edge to edge).
     s.tab.tab_body.inner_margin = egui::Margin { left: theme::PANEL_PAD, right: theme::PANEL_PAD, top: 0, bottom: 2 };
 
-    s.buttons.close_tab_color = theme::TEXT_DIM;
+    s.buttons.close_tab_color = *theme::TEXT_DIM;
     s.buttons.close_tab_active_color = egui::Color32::WHITE;
-    s.buttons.close_tab_bg_fill = theme::HOVER;
+    s.buttons.close_tab_bg_fill = *theme::HOVER;
 
     s.overlay.selection_color = theme::ACCENT.gamma_multiply(0.35);
-    s.overlay.button_color = theme::ACCENT_DIM;
+    s.overlay.button_color = *theme::ACCENT_DIM;
     s.overlay.button_border_stroke = egui::Stroke::new(1.0_f32, theme::ACCENT);
     s.overlay.hovered_leaf_highlight.color = theme::ACCENT.gamma_multiply(0.12);
     s.overlay.hovered_leaf_highlight.stroke = egui::Stroke::new(1.0_f32, theme::ACCENT);

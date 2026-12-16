@@ -222,10 +222,18 @@ pub(crate) fn measure_frame_times(gpu: Option<&mut crate::render::gpu::GpuRender
     ];
     clip.effects = all.iter().take(effects).cloned().collect();
     if grade {
+        // Every part of the Lumetri grade: tone, look, creative with sharpen, all the curves, wheels, an HSL
+        // secondary with its key blurred, and the vignette.
+        let pts = |p: &[(f64, f64)]| serde_json::json!({"points": p.iter().map(|(x, y)| serde_json::json!({"x": x, "y": y})).collect::<Vec<_>>()});
         clip.color = serde_json::json!({"exposure": 0.2, "lut": {"id": "builtin.tealOrange", "name": "Teal", "intensity": 0.6},
             "grade": {"tone": {"shadows": 0.3, "highlights": -0.2}, "creative": {"vibrance": 0.4, "sharpen": 0.3},
-                      "curves": {"luma": {"points": [{"x": 0, "y": 0}, {"x": 0.4, "y": 0.35}, {"x": 1, "y": 1}]}},
-                      "gain": {"red": 0.05, "green": 0, "blue": -0.03, "luma": 0}, "vignette": {"amount": -0.4}}});
+                      "curves": {"luma": pts(&[(0.0, 0.0), (0.4, 0.35), (1.0, 1.0)]), "red": pts(&[(0.0, 0.02), (1.0, 0.97)]),
+                                 "hueVsSaturation": pts(&[(0.0, 1.2), (0.5, 0.8)]), "hueVsHue": pts(&[(0.1, 1.1), (0.6, 0.95)]),
+                                 "hueVsLuma": pts(&[(0.3, 1.1)]), "lumaVsSaturation": pts(&[(0.0, 0.8), (1.0, 1.1)]),
+                                 "saturationVsSaturation": pts(&[(0.0, 1.2), (1.0, 0.9)])},
+                      "gain": {"red": 0.05, "green": 0, "blue": -0.03, "luma": 0},
+                      "secondary": {"hue": 25, "hueRange": 30, "hueSoftness": 15, "saturation": 0.8, "temperature": 0.2, "blur": 0.5},
+                      "vignette": {"amount": -0.4}}});
     }
     p.tracks[0].clips.push(clip);
     p.media.push(item);
@@ -1153,7 +1161,7 @@ mod tests {
             format: if nv12 { wgpu::TextureFormat::NV12 } else { wgpu::TextureFormat::Rgba8Unorm },
             usage: wgpu::TextureUsages::TEXTURE_BINDING, view_formats: &[],
         });
-        let card = crate::media::CardFrame { texture, keep: Arc::new(()) };
+        let card = crate::media::CardFrame { texture, keep: Arc::new(()), yuv: Default::default() };
         let on_card = Arc::new(Frame { width: 16, height: 8, rgba: vec![], card: Some(card), deep: None, time: Time::ZERO });
         let p = project();
         let f = on_card.clone();

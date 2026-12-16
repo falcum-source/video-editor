@@ -59,6 +59,51 @@ final class OtherEditorExportTests: XCTestCase {
         }
     }
 
+    func testFCPXMLFadersApplyOnceToVolumeKeysAndStaticNeighbours() async throws {
+        let duration = Time(seconds: 2)
+        let item = MediaItem(name: "Host", kind: .audio, fileName: "host.m4a", duration: duration, hasAudio: true)
+        var spoken = Clip(mediaID: item.id, start: .zero, duration: duration, volume: 0.6)
+        spoken.keyframes.volume = [Keyframe(time: .zero, value: 1.2), Keyframe(time: duration, value: 0.4)]
+        let plain = Clip(mediaID: item.id, start: duration, duration: duration, volume: 0.5)
+        for gain in [0.0, 0.5, 2.0, 4.0] {
+            for nested in [false, true] {
+                var project = Project(name: "Interview", settings: .init(width: 1280, height: 720, frameRate: .fps30))
+                project.media = [item]
+                project.tracks = [Track(kind: .audio, name: "Guest", clips: [spoken, plain])]
+                if nested {
+                    _ = try project.nest(clipIDs: [spoken.id, plain.id])
+                    project.nested[0].tracks[0].volume = gain
+                } else {
+                    project.tracks[0].volume = gain
+                }
+                let result = try await OtherEditorExporter.export(project, mediaFolder: root, format: .fcpxml,
+                                                                  media: .none, handle: .zero, mediaBaseURL: nil) { _ in }
+                let xml = try Data(contentsOf: result.url)
+                let back = try ProjectImporter.importProject(data: xml, fileName: result.url.lastPathComponent).project
+                let timeline: Project
+                if nested {
+                    let outer = back.tracks.flatMap(\.clips)
+                    XCTAssertEqual(outer.count, 1)
+                    let compound = try XCTUnwrap(outer.first)
+                    XCTAssertTrue(back.isCompoundClip(compound))
+                    timeline = try XCTUnwrap(back.focused(on: compound.mediaID))
+                } else {
+                    timeline = back
+                }
+                let clips = timeline.audioTracks.flatMap(\.clips).sorted { $0.start < $1.start }
+                guard clips.count == 2 else { return XCTFail("Lost audio clips at gain \(gain), nested \(nested)") }
+                // FCPXML writes silence at −96 dB and rounds decimal decibels.
+                let peak = min(1.2 * gain, pow(10.0, 12.0 / 20.0))
+                XCTAssertEqual(clips[0].volume, 0.6 * gain, accuracy: 0.00002)
+                XCTAssertEqual(clips[0].keyframes.volume.count, 2)
+                XCTAssertEqual(clips[0].volume(at: .zero), peak, accuracy: 0.00002)
+                XCTAssertEqual(clips[0].volume(at: Time(seconds: 1)), (peak + 0.4 * gain) / 2, accuracy: 0.00002)
+                XCTAssertEqual(clips[1].volume, 0.5 * gain, accuracy: 0.00002)
+                XCTAssertEqual(result.warnings.contains { $0.contains("+12 dB") }, gain == 4)
+            }
+        }
+    }
+
     func testTrimmedAndFileOnly() async throws {
         let model = try await openDemo()
         let edl = try await model.exportForOtherEditor(format: .edl, includeMedia: .none)

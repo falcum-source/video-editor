@@ -25,8 +25,9 @@ final class EffectControlsWindowTests: XCTestCase {
         try XCTSkipUnless(open.waitForExistence(timeout: 3), "This environment does not support multiple windows.")
         open.tap()
 
-        let title = app.staticTexts["controls.window.title"].firstMatch
+        let title = app.descendants(matching: .any)["controls.window.title"].firstMatch
         XCTAssertTrue(title.waitForExistence(timeout: 10))
+        XCTAssertEqual(title.label, "Effect Controls")
         let slider = app.sliders["effect.parameter.motionBlur.shutterAngle"].firstMatch
         XCTAssertTrue(slider.waitForExistence(timeout: 5))
         let initialValue = slider.value as? String

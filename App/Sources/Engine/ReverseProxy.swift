@@ -18,6 +18,8 @@ final class ReversedMedia {
         let assets: [AVURLAsset]
         /// The reversed sound of every stream of a file with several (`audio` is the first's), by stream index.
         var audioStreams: [AVAssetTrack?] = []
+        /// IDs on the original recording. A CAF gets its own unrelated track ID.
+        var sourceTrackIDs: [Int] = []
 
         /// The reversed sound of a stream (AudioStreams.swift); nil when not made.
         func audio(stream: Int) -> AVAssetTrack? {
@@ -44,11 +46,12 @@ final class ReversedMedia {
         return (folder.appendingPathComponent(base + "-reversed.mov"), folder.appendingPathComponent(base + "-reversed.caf"))
     }
 
-    /// Where the reversed sound of a stream goes: the first at `audio`, the others beside it ("-reversed-s2.caf").
-    static func audioURL(_ audio: URL, stream: Int) -> URL {
-        guard stream > 0 else { return audio }
+    /// Never read the old index-only CAFs. A file replaced at the same path
+    /// can have a different microphone at the same stream index.
+    static func audioURL(_ audio: URL, stream: Int, sourceTrackID: Int) -> URL {
         let base = audio.deletingPathExtension().lastPathComponent
-        return audio.deletingLastPathComponent().appendingPathComponent(base + "-s\(stream + 1).caf")
+        let name = "\(base)-s\(stream + 1)-track\(sourceTrackID).caf"
+        return audio.deletingLastPathComponent().appendingPathComponent(name)
     }
 }
 

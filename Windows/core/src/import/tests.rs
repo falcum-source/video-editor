@@ -109,12 +109,21 @@ fn fcpxml_lanes_storylines_and_compounds() {
     assert_eq!(p.settings.width, 3840);
     assert_eq!(names(p), ["V1", "V2", "V3", "A1"]);
     let (v1, v2, v3) = (&p.tracks[0].clips, &p.tracks[1].clips, &p.tracks[2].clips);
-    // Main fades in from nothing; the compound clip shows 1–3 s of its contents: 1 s of InA, then 1 s of InB.
-    assert_eq!(starts(v1), [Time::ZERO, g(250), g(275)]);
+    // Main fades in from nothing; the compound clip shows 1–3 s of its contents (InA, then InB).
+    assert_eq!(starts(v1), [Time::ZERO, g(250)]);
     assert_eq!(v1[0].fade_in, g(25));
-    assert_eq!(v1[1].source_start, g(275));
-    assert_eq!(v1[1].duration, g(25));
-    assert_eq!(v1[2].source_start, Time::ZERO);
+    assert!(p.is_compound_clip(&v1[1]));
+    assert_eq!(v1[1].source_start, g(25));
+    assert_eq!(v1[1].duration, g(50));
+    let nested = p.nested_sequence(v1[1].media_id).unwrap();
+    assert_eq!(nested.name, "Compound");
+    assert_eq!(p.media_item(v1[1].media_id).map(|m| m.name.as_str()), Some("Compound"));
+    let inner: Vec<&Clip> = nested.tracks.iter().filter(|t| t.kind == TrackKind::Video).flat_map(|t| &t.clips).collect();
+    assert_eq!(inner.iter().map(|c| c.start).collect::<Vec<_>>(), [Time::ZERO, g(50)]);
+    assert_eq!(inner.iter().map(|c| c.source_start).collect::<Vec<_>>(), [g(250), Time::ZERO]);
+    assert_eq!(inner.iter().map(|c| c.duration).collect::<Vec<_>>(), [g(50), g(50)]);
+    // No file to relink for it.
+    assert!(!result.media.iter().any(|m| m.name == "Compound"));
     // Over2 overlapped Over1 by two seconds: cut back to where Over1 ends.
     assert_eq!(starts(v2), [g(25), g(100)]);
     assert_eq!(v2[1].duration, g(25));
@@ -126,7 +135,7 @@ fn fcpxml_lanes_storylines_and_compounds() {
     // B has no sound: its clips are silent; Main's sound plays with it.
     assert!(v2.iter().all(|c| c.muted));
     assert!(!v1[0].muted);
-    assert!(has_warning(&result, |w| w.contains("Compound")));
+    assert!(!has_warning(&result, |w| w.contains("Compound")));
 }
 
 #[test]

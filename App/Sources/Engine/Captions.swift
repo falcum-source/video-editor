@@ -304,7 +304,8 @@ enum TimelineTranscriber {
             // Recovery reuses the already mixed PCM. Never send extra requests to a server.
             if presence.mayHaveSpeech || (onDevice && !presence.isSilent), let first = pieces.last?.words {
                 if !first.isEmpty { emptyRetries = 0 }
-                let attempts = SpeechPass.recoveryChunks(duration: chunk.range.duration, words: first)
+                let attempts = SpeechPass.recoveryChunks(duration: chunk.range.duration, words: first,
+                                                         allowQuietBoost: onDevice && !presence.mayHaveSpeech)
                 if presence.mayHaveSpeech && first.isEmpty && attempts.isEmpty {
                     // A short final chunk cannot be shortened again. Still protect
                     // any existing transcript when speech here was not recognised.
@@ -323,11 +324,13 @@ enum TimelineTranscriber {
                     if audio.boosted { quietGaps += possible } else { gaps += possible }
                     // Bound extra work on music or game audio that resembles speech.
                     guard onDevice, emptyRetries < 6 else { continue }
+                    try Task.checkCancellation()
                     emptyRetries += 1
                     let retry = folder.appendingPathComponent("retry-\(i)-\(index).wav")
                     defer { try? FileManager.default.removeItem(at: retry) }
                     do {
                         try write(audio.samples, to: retry)
+                        try Task.checkCancellation()
                         let answer = try await recognize(retry, with: recognizer, onDevice: true)
                         if !answer.isEmpty { emptyRetries = 0 }
                         retries.append((attempt, answer))

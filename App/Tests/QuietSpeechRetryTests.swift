@@ -64,6 +64,62 @@ final class QuietSpeechRetryTests: XCTestCase {
         XCTAssertFalse(SpeechPass.unresolvedGaps(gaps, after: merged).contains { $0.contains(word.start) })
     }
 
+    func testEmptyFinalPartialChunkOnlyRepeatsForAChangedLocalCopy() throws {
+        let duration = Time(seconds: 56.67)
+        let chunk = try XCTUnwrap(SpeechPass.chunks(for: duration).last)
+        XCTAssertEqual(chunk.range.duration, Time(seconds: 4.67))
+        XCTAssertTrue(SpeechPass.recoveryChunks(duration: chunk.range.duration, words: []).isEmpty)
+        let attempts = SpeechPass.recoveryChunks(duration: chunk.range.duration, words: [], allowQuietBoost: true)
+        XCTAssertEqual(attempts.map(\.range), [TimeRange(start: .zero, duration: chunk.range.duration)])
+        let quiet = Array(phrase(level: 0.0025).prefix(74_720))
+        let first = SpeechPresence.analyze(quiet, sampleRate: rate)
+        XCTAssertFalse(first.mayHaveSpeech)
+        XCTAssertNil(SpeechPass.recoveryAudio(quiet, sampleRate: rate, firstPass: first, onDevice: false))
+        let retry = try XCTUnwrap(SpeechPass.recoveryAudio(quiet, sampleRate: rate, firstPass: first, onDevice: true))
+        XCTAssertTrue(retry.boosted)
+        XCTAssertEqual(retry.samples.count, quiet.count)
+        let input = TranscribedWord(text: "Closing.", start: Time(seconds: 4.4), duration: Time(seconds: 0.6))
+        let words = SpeechPass.recovered([(attempts[0], [input])], retaining: [], duration: chunk.range.duration)
+        XCTAssertTrue(words.isEmpty, "Do not insert an answer that is mostly outside the recording")
+        let heard = TranscribedWord(text: "Closing.", start: Time(seconds: 4.4), duration: Time(seconds: 0.3))
+        let clipped = SpeechPass.recovered([(attempts[0], [heard])], retaining: [], duration: chunk.range.duration)
+        XCTAssertEqual(SpeechPass.join([(chunk, clipped)]).last?.end, duration)
+    }
+
+    func testChangingFanAndRingingTapsDoNotTriggerQuietRetries() {
+        var seed: UInt64 = 42
+        func random() -> Double {
+            seed = seed &* 6364136223846793005 &+ 1
+            return Double(seed >> 32) / Double(UInt32.max)
+        }
+        var fan = [Float](repeating: 0, count: 96_000)
+        var taps = fan
+        var filtered = 0.0
+        let gains = (0...30).map { _ in random() }
+        for i in fan.indices {
+            let n = i / 3200, fraction = Double(i % 3200) / 3200
+            let db = (gains[n] + (gains[n + 1] - gains[n]) * fraction) * 25 - 25
+            filtered = 0.94 * filtered + random() - 0.5
+            fan[i] = Float(filtered * 0.0014 * pow(10, db / 20))
+            taps[i] = Float(filtered * 0.00007)
+        }
+        for _ in 0..<40 {
+            let start = Int(random() * 93_000)
+            for j in 0..<2600 {
+                let t = Double(j) / rate
+                let ring = exp(-26 * t) * sin(2 * .pi * 340 * t)
+                let noise = exp(-115 * t) * (random() - 0.5) * 6
+                taps[start + j] += Float(0.001 * (ring + noise))
+            }
+        }
+        for samples in [fan, taps] {
+            let first = SpeechPresence.analyze(samples, sampleRate: rate)
+            XCTAssertFalse(first.isSilent)
+            XCTAssertFalse(first.mayHaveSpeech)
+            XCTAssertNil(SpeechPass.recoveryAudio(samples, sampleRate: rate, firstPass: first, onDevice: true))
+        }
+    }
+
     func testSilenceHissAndRepeatedBassWithHighNotesAreNotBoosted() {
         var music = [Float](repeating: 0, count: 96_000)
         for i in music.indices {

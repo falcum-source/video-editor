@@ -9,13 +9,15 @@ struct StoredTranscript: Codable {
     let value: Transcript
     let streams: [Int]?
     let confirmed: Bool
-    private enum Keys: String, CodingKey { case sourceAudioStreams, microphoneChoiceConfirmed }
+    let source: String?
+    private enum Keys: String, CodingKey { case sourceAudioStreams, microphoneChoiceConfirmed, sourceMediaFile }
 
-    init(_ value: Transcript, streams: [Int]?, confirmed: Bool) throws {
+    init(_ value: Transcript, streams: [Int]?, confirmed: Bool, source: String? = nil) throws {
         if let streams, streams.isEmpty || streams.contains(where: { $0 < 0 }) || Set(streams).count != streams.count {
             throw CocoaError(.fileReadCorruptFile)
         }
         self.value = value
+        self.source = source
         self.streams = streams?.sorted()
         self.confirmed = confirmed && streams != nil
     }
@@ -25,12 +27,14 @@ struct StoredTranscript: Codable {
         guard value.format <= Transcript.currentFormat else { throw CocoaError(.fileReadCorruptFile) }
         let container = try decoder.container(keyedBy: Keys.self)
         try self.init(value, streams: container.decodeIfPresent([Int].self, forKey: .sourceAudioStreams),
-                      confirmed: container.decodeIfPresent(Bool.self, forKey: .microphoneChoiceConfirmed) ?? false)
+                      confirmed: container.decodeIfPresent(Bool.self, forKey: .microphoneChoiceConfirmed) ?? false,
+                      source: container.decodeIfPresent(String.self, forKey: .sourceMediaFile))
     }
 
     func encode(to encoder: Encoder) throws {
         try value.encode(to: encoder)
         var container = encoder.container(keyedBy: Keys.self)
+        try container.encodeIfPresent(source, forKey: .sourceMediaFile)
         try container.encodeIfPresent(streams, forKey: .sourceAudioStreams)
         if confirmed { try container.encode(true, forKey: .microphoneChoiceConfirmed) }
     }
@@ -57,18 +61,84 @@ final class TranscriptStore: ObservableObject {
     var confirmedMicrophones: [UUID: [Int]] { routes.filter { confirmed.contains($0.key) } }
     func sourceStreams(_ id: UUID) -> [Int]? { routes[id] }
 
-    init(folder: URL) {
+    // Session only. Older files contain no evidence of how a number was assigned.
+    // Keep source-word indices for the live scan, never voice features or audio.
+    private(set) var inferredSpeakerWords: [UUID: Set<Int>] = [:]
+    private struct Guess: Equatable {
+        let range: TimeRange
+        let speaker: Int
+
+        init?(_ file: Transcript?, at index: Int) {
+            guard let file, file.words.indices.contains(index), let id = file.words[index].speaker,
+                  file.words[index].speakerCleared != true else { return nil }
+            range = file.words[index].range
+            speaker = id
+        }
+    }
+    private var archivedGuesses: [URL: (streams: [Int]?, words: [Int: Guess])] = [:]
+
+    /// Call only after the disk write succeeds. Editing text or renaming a
+    /// person leaves the assignment alone. Explicitly picking even the same
+    /// number confirms the selected words, not every word with that number.
+    private func updateGuesses(_ file: Transcript, streams: [Int]?, inferred: Bool,
+                               edited: Set<Int> = []) {
+        let id = file.mediaID, old = all[id]
+        var kept: Set<Int> = []
+        if streams == routes[id], let prior = inferredSpeakerWords[id] {
+            for i in prior where !edited.contains(i) {
+                if let guess = Guess(file, at: i), guess == Guess(old, at: i) { kept.insert(i) }
+            }
+        }
+        if inferred {
+            for i in file.words.indices where !edited.contains(i) && file.words[i].speaker != nil {
+                if Guess(old, at: i) == nil && file.words[i].speakerCleared != true { kept.insert(i) }
+            }
+        }
+        inferredSpeakerWords[id] = kept.isEmpty ? nil : kept
+    }
+
+    private var sources: [UUID: String] = [:]
+    // Local to the editable project. Portable archives use the actual filename
+    // saved in StoredTranscript and never need the optimiser's history.
+    private var originals: [String: String] = [:]
+    private var sourceMap: URL {
+        folder.deletingLastPathComponent().appendingPathComponent(".optimized-audio-sources.json")
+    }
+
+    init(folder: URL, media: [MediaItem] = []) {
         self.folder = folder
+        if let data = try? Data(contentsOf: sourceMap),
+           let saved = try? JSONDecoder().decode([String: String].self, from: data) { originals = saved }
         let files = (try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)) ?? []
         var found: [UUID: Transcript] = [:]
         for file in files where file.pathExtension == "json" {
             guard let data = try? Data(contentsOf: file), let record = try? JSONDecoder().decode(StoredTranscript.self, from: data)
             else { continue }
             found[record.value.mediaID] = record.value
+            sources[record.value.mediaID] = record.source
             routes[record.value.mediaID] = record.streams
             if record.confirmed { confirmed.insert(record.value.mediaID) }
         }
         all = found
+        // A transcript switch can reach disk before the delayed project save.
+        // Reconcile only the live editor, never an export snapshot.
+        let backups = media.isEmpty ? [] : backupFiles()
+        var changes: [Switch] = []
+        for item in media {
+            let id = item.id
+            if sources[id] == nil { sources[id] = item.fileName }
+            guard sources[id] != item.fileName ||
+                    (!backups.isEmpty && all[id] == nil && backups.contains(backupName(id, item.fileName))) else { continue }
+            changes.append((id, all[id] == nil ? nil : sources[id], item.fileName))
+        }
+        do { try switchSources(changes) } catch {
+            // Never expose a different recording's words if recovery failed.
+            for change in changes {
+                all[change.id] = nil
+                routes[change.id] = nil
+                confirmed.remove(change.id)
+            }
+        }
     }
 
     func transcript(_ mediaID: UUID) -> Transcript? { all[mediaID] }
@@ -80,10 +150,11 @@ final class TranscriptStore: ObservableObject {
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         let route = streams?.sorted() ?? routes[transcript.mediaID]
         let keep = confirmed.contains(transcript.mediaID) && route == routes[transcript.mediaID]
-        let record = try StoredTranscript(transcript, streams: route, confirmed: keep)
+        let record = try StoredTranscript(transcript, streams: route, confirmed: keep, source: sources[transcript.mediaID])
         let data = try record.encoded()
         _ = try checkedOriginal(transcript.mediaID)
         try data.write(to: file(transcript.mediaID), options: .atomic)
+        updateGuesses(transcript, streams: record.streams, inferred: false)
         routes[transcript.mediaID] = record.streams
         if !keep { confirmed.remove(transcript.mediaID) }
         all[transcript.mediaID] = transcript
@@ -108,6 +179,7 @@ final class TranscriptStore: ObservableObject {
             return nil
         } catch { throw StaleTranscript() }
         guard let expected = all[id], let record = try? JSONDecoder().decode(StoredTranscript.self, from: data),
+              record.source == nil || record.source == sources[id],
               record.value == expected, record.streams == routes[id], record.confirmed == confirmed.contains(id) else { throw StaleTranscript() }
         return data
     }
@@ -126,7 +198,8 @@ final class TranscriptStore: ObservableObject {
 
     /// Stage the replacement files beside the originals. Publish the entire set only after every write succeeds.
     func saveDetected(_ changes: [UUID: Transcript], streams: [UUID: [Int]] = [:],
-                      chosen: Set<UUID> = []) throws {
+                      chosen: Set<UUID> = [], inferred: Bool = false,
+                      editedSpeakers: [UUID: Set<Int>] = [:]) throws {
         guard !changes.isEmpty else { return }
         let fm = FileManager.default
         // Project archives skip hidden folders, including backups retained after a failed rollback.
@@ -145,7 +218,8 @@ final class TranscriptStore: ObservableObject {
                 if chosen.contains(id) { next.insert(id) }
                 else if route.sorted() != routes[id] { next.remove(id) }
             }
-            let record = try StoredTranscript(value, streams: streams[id] ?? routes[id], confirmed: next.contains(id))
+            let record = try StoredTranscript(value, streams: streams[id] ?? routes[id], confirmed: next.contains(id),
+                                              source: sources[id])
             try record.encoded().write(to: staging.appendingPathComponent(id.uuidString))
         }
         var installed: [UUID] = []
@@ -174,26 +248,170 @@ final class TranscriptStore: ObservableObject {
             }
             throw error
         }
-        for id in changes.keys where streams[id] != nil { routes[id] = streams[id]?.sorted() }
+        for (id, file) in changes {
+            let route = streams[id]?.sorted() ?? routes[id]
+            updateGuesses(file, streams: route, inferred: inferred, edited: editedSpeakers[id] ?? [])
+            routes[id] = route
+        }
         confirmed = next
         all.merge(changes) { _, detected in detected }
     }
 
-    /// Relinking keeps a corrected transcript outside the active set and outside future archives.
-    func archiveForRelink(_ id: UUID) throws {
-        guard try checkedOriginal(id) != nil else { return }
-        let backups = folder.deletingLastPathComponent().appendingPathComponent("Previous Transcripts")
-        try FileManager.default.createDirectory(at: backups, withIntermediateDirectories: true)
-        let backup = backups.appendingPathComponent("\(id.uuidString)-\(UUID().uuidString).json")
-        try FileManager.default.moveItem(at: file(id), to: backup)
-        confirmed.remove(id)
-        routes[id] = nil
-        all[id] = nil
+    // The copied filename identifies a particular recording across versions and
+    // restarts. Hash it for a bounded, path-safe backup name and verify it on read.
+    private var backups: URL { folder.deletingLastPathComponent().appendingPathComponent("Previous Transcripts") }
+    private func recording(_ id: UUID, _ source: String) -> String {
+        originals[id.uuidString + "/" + source] ?? source
+    }
+
+    /// Only the same file or copies explicitly paired by the optimiser qualify.
+    /// A different media ID, a similar name or matching stream numbers cannot link files.
+    func sameRecording(id: UUID, source: String, candidate: String) -> Bool {
+        !source.isEmpty && !candidate.isEmpty && recording(id, source) == recording(id, candidate)
+    }
+
+    private func backupName(_ id: UUID, _ source: String) -> String {
+        let digest = TransferHashing.sha256(Array(recording(id, source).utf8))
+        return id.uuidString + "-" + TransferEncoding.hex(digest) + ".json"
+    }
+
+    /// Only the optimiser may register two copies of the same sound. A normal
+    /// relink, even with identical track names and order, remains independent.
+    func useOptimizedCopy(_ id: UUID, from source: String, to copy: String) throws {
+        guard !source.isEmpty, !copy.isEmpty, source != copy,
+              sources[id] == nil || sources[id] == source else { throw StaleTranscript() }
+        try checkCurrent([id])
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let key = id.uuidString + "/" + copy
+        let saved: [String: String]
+        do { saved = try JSONDecoder().decode([String: String].self, from: Data(contentsOf: sourceMap)) }
+        catch let error as CocoaError where error.code == .fileReadNoSuchFile { saved = [:] }
+        guard saved[key] == nil else { throw StaleTranscript() }
+        originals = saved
+        originals[key] = recording(id, source)
+        do {
+            try JSONEncoder().encode(originals).write(to: sourceMap, options: .atomic)
+            try switchSources([(id, source, copy)])
+        } catch {
+            originals = saved
+            try? JSONEncoder().encode(originals).write(to: sourceMap, options: .atomic)
+            throw error
+        }
+    }
+
+    private func backupFiles() -> Set<String> {
+        Set((try? FileManager.default.contentsOfDirectory(atPath: backups.path)) ?? [])
+    }
+
+    private typealias Switch = (id: UUID, from: String?, to: String?)
+
+    func followRelinkHistory(from before: Project, to after: Project) throws {
+        guard before.media != after.media else { return }
+        var names = sources
+        for item in before.media { names[item.id] = item.fileName }
+        let changes: [Switch] = after.media.compactMap { item in
+            let from = names[item.id]
+            guard from != item.fileName else { return nil }
+            return (item.id, from, item.fileName)
+        }
+        try switchSources(changes)
+    }
+
+    func archiveForRelink(_ id: UUID, from source: String? = nil, restoring target: String? = nil) throws {
+        try switchSources([(id, source ?? sources[id], target)])
+    }
+
+    /// Preflight the entire version, including stale-window checks. Keep each
+    /// outgoing transcript recoverable until every replacement has succeeded.
+    private func switchSources(_ changes: [Switch]) throws {
+        guard !changes.isEmpty else { return }
+        let fm = FileManager.default
+        var rebound: [UUID: (original: Data, record: StoredTranscript)] = [:]
+        var incoming: [UUID: (URL, StoredTranscript, rebind: Bool)] = [:]
+        var outgoing: [UUID: (URL, Data)] = [:]
+        for (id, from, to) in changes {
+            if let original = try checkedOriginal(id) {
+                let record = try JSONDecoder().decode(StoredTranscript.self, from: original)
+                if let from, let to, recording(id, from) == recording(id, to) {
+                    let next = try StoredTranscript(record.value, streams: record.streams, confirmed: record.confirmed,
+                                                    source: to)
+                    rebound[id] = (original, next)
+                    continue
+                }
+                let source = from ?? UUID().uuidString
+                let bound = try StoredTranscript(record.value, streams: record.streams, confirmed: record.confirmed,
+                                                source: source)
+                outgoing[id] = (backups.appendingPathComponent(backupName(id, source)), try bound.encoded())
+            }
+            guard let to else { continue }
+            let url = backups.appendingPathComponent(backupName(id, to))
+            let data: Data
+            do { data = try Data(contentsOf: url) }
+            catch let error as CocoaError where error.code == .fileReadNoSuchFile { continue }
+            let record = try JSONDecoder().decode(StoredTranscript.self, from: data)
+            guard record.value.mediaID == id, let source = record.source,
+                  recording(id, source) == recording(id, to) else { throw StaleTranscript() }
+            incoming[id] = (url, try StoredTranscript(record.value, streams: record.streams,
+                                                      confirmed: record.confirmed, source: to), source != to)
+        }
+        if !outgoing.isEmpty { try fm.createDirectory(at: backups, withIntermediateDirectories: true) }
+        if !incoming.isEmpty { try fm.createDirectory(at: folder, withIntermediateDirectories: true) }
+        for (backup, data) in outgoing.values { try data.write(to: backup, options: .atomic) }
+        var installed: [UUID] = []
+        do {
+            for (id, _, _) in changes {
+                if let change = rebound[id] {
+                    try change.record.encoded().write(to: file(id), options: .atomic)
+                } else if let (url, record, rebind) = incoming[id] {
+                    if rebind { try record.encoded().write(to: url, options: .atomic) }
+                    if outgoing[id] != nil { try replace(file(id), with: url) }
+                    else { try fm.moveItem(at: url, to: file(id)) }
+                } else if outgoing[id] != nil {
+                    try fm.removeItem(at: file(id))
+                } else { continue }
+                installed.append(id)
+            }
+        } catch {
+            for id in installed.reversed() {
+                if let change = rebound[id] {
+                    try? change.original.write(to: file(id), options: .atomic)
+                    continue
+                }
+                if let (url, _, _) = incoming[id] { try? fm.moveItem(at: file(id), to: url) }
+                if let (url, _) = outgoing[id] { try? fm.moveItem(at: url, to: file(id)) }
+            }
+            throw error
+        }
+        var active = all
+        for (id, _, to) in changes {
+            let next = rebound[id]?.record ?? incoming[id]?.1
+            // The optimiser keeps the same audio. Other sources must never
+            // inherit marks, including when Undo restores an old recording.
+            if rebound[id] == nil {
+                if let (url, _) = outgoing[id] {
+                    var saved: [Int: Guess] = [:]
+                    for i in inferredSpeakerWords[id] ?? [] { saved[i] = Guess(all[id], at: i) }
+                    archivedGuesses[url] = saved.isEmpty ? nil : (routes[id], saved)
+                }
+                inferredSpeakerWords[id] = nil
+                if let (url, record, _) = incoming[id], let saved = archivedGuesses.removeValue(forKey: url),
+                   saved.streams == record.streams {
+                    let kept = saved.words.keys.filter { saved.words[$0] == Guess(record.value, at: $0) }
+                    if !kept.isEmpty { inferredSpeakerWords[id] = Set(kept) }
+                }
+            }
+            sources[id] = to
+            if next?.confirmed == true { confirmed.insert(id) } else { confirmed.remove(id) }
+            routes[id] = next?.streams
+            active[id] = next?.value
+        }
+        if !installed.isEmpty { all = active }
     }
 
     func remove(_ mediaID: UUID) {
         try? FileManager.default.removeItem(at: file(mediaID))
         confirmed.remove(mediaID)
+        inferredSpeakerWords[mediaID] = nil
         routes[mediaID] = nil
         all[mediaID] = nil
     }

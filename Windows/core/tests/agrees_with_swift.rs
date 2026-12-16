@@ -173,6 +173,17 @@ fn grade(rng: &mut Rng) -> Value {
         }
         g["secondary"] = s;
     }
+    if rng.chance(25) {
+        // Several secondaries (now and then the list beside a single one, which the list wins over; or an empty list).
+        let list: Vec<Value> = (0..rng.below(4)).map(|_| {
+            let mut s = json!({"hue": around(rng, 0.0, 360.0), "hueRange": around(rng, 0.0, 90.0), "hueShift": around(rng, -180.0, 180.0),
+                               "saturation": around(rng, 0.0, 2.0), "brightness": around(rng, -1.0, 1.0)});
+            if rng.chance(30) { s["temperature"] = json!(around(rng, -1.0, 1.0)); }
+            if rng.chance(15) { s["showMask"] = json!(true); }
+            s
+        }).collect();
+        g["secondaries"] = json!(list);
+    }
     if rng.chance(25) { g["match"] = color_match(rng); }
     if rng.chance(40) {
         g["tone"] = json!({"highlights": around(rng, -1.0, 1.0), "shadows": around(rng, -1.0, 1.0),
@@ -843,6 +854,12 @@ fn random_request(rng: &mut Rng, dragging: bool) -> (Value, Vec<(&'static str, T
         }
         // Colour keyframes, and what the colour is at a time.
         115..=118 => {
+            if rng.chance(12) {
+                // A clip's colour as a small table, now and then at a time (animated numbers taken there).
+                let mut request = json!({"op": "exportLUT", "lutSize": 2 + rng.below(4)});
+                if rng.chance(50) { at(rng, &mut request); }
+                return (request, vec![("clipID", if rng.chance(30) { Target::Clip(rng.below(6)) } else { clip })]);
+            }
             if rng.chance(15) {
                 let mut request = json!({"op": "applyAutoTone", "colors": frame_colors(rng)});
                 if rng.chance(70) { at(rng, &mut request); }
@@ -1140,7 +1157,7 @@ fn random_newer_request(rng: &mut Rng) -> (Value, Vec<(&'static str, Target)>) {
     let modes = ["nearestFree", "ripple", "overwrite"];
     let bits = |rng: &mut Rng| if rng.chance(10) { 0 } else { (rng.next() as u32) & (rng.next() as u32) };
     let tracks = |rng: &mut Rng| rng.below(3) as i64 - 1;
-    match rng.below(59) {
+    match rng.below(61) {
         // Close gaps, and sequences of their own (new, or a copy of one).
         51 => (json!({"op": "closeGaps"}), vec![("trackID", Target::Track(rng.below(8)))]),
         52 => {
@@ -1192,6 +1209,22 @@ fn random_newer_request(rng: &mut Rng) -> (Value, Vec<(&'static str, Target)>) {
             if rng.chance(50) { request["duration"] = json!(rng.time(2)); }
             if rng.chance(30) { request["name"] = json!(rng.pick(&["", "Montage", "  "])); }
             (request, vec![("mediaID", Target::Media(rng.below(6)))])
+        }
+        // Auto reframe with a zoom: a subject wandering and changing size, the share of the frame it should fill
+        // (out of range and not a number now and then).
+        59 | 60 => {
+            let s = Time::PER_SECOND;
+            let (mut x, mut y, mut h) = (rng.unit() - 0.5, rng.unit() - 0.5, 0.05 + rng.unit() * 0.6);
+            let subject: Vec<Value> = (0..rng.below(40)).map(|i| {
+                x += (rng.unit() - 0.5) * 0.1;
+                y += (rng.unit() - 0.5) * 0.05;
+                if rng.chance(60) { h = (h + (rng.unit() - 0.5) * 0.08).max(0.0); }
+                json!({"time": i as i64 * s / 10 + rng.below(2) as i64 * 1000, "box": {"centerX": x, "centerY": y, "width": h * 0.6, "height": h}})
+            }).collect();
+            let zoom = match rng.below(8) { 0 => json!(1.5), 1 => json!(0.05), 2 => Value::Null, _ => json!(0.2 + rng.unit() * 0.7) };
+            let mut request = json!({"op": "autoReframe", "subject": subject, "zoom": zoom});
+            if rng.chance(70) { request["smoothness"] = json!(rng.unit() * 140.0 - 20.0); }
+            (request, vec![("clipID", Target::Clip(rng.below(50)))])
         }
         // Auto reframe: a subject wandering (or standing still) through the clip's media time.
         46 | 47 => {
@@ -1900,4 +1933,91 @@ fn pasting_a_compound_clip_brings_its_sequence_back_as_swift_does() {
             assert_eq!(checked["ok"], true, "the Swift core finds problems: {}\n{context}", checked["error"]);
         }
     }
+}
+
+/// Random projects written for other editors: both sides write the same file, word for word, with the same
+/// warnings; and reading that file back gives both sides the same project.
+#[test]
+fn random_projects_export_and_import_the_same_files_in_rust_and_swift() {
+    let Some(mut swift) = Swift::start() else { return };
+    let runs: u64 = std::env::var("AGREE_RUNS").ok().and_then(|v| v.parse().ok()).unwrap_or(150) / 5;
+    let only: Option<u64> = std::env::var("AGREE_SEED").ok().and_then(|v| v.parse().ok());
+    let folder = std::env::temp_dir().join(format!("agree-exchange-{}", std::process::id()));
+    let mut nested_read: std::collections::BTreeMap<&str, usize> = Default::default();
+    std::fs::create_dir_all(&folder).unwrap();
+    for seed in only.map(|s| s..=s).unwrap_or(1..=runs.max(1)) {
+        let mut rng = Rng(seed.wrapping_mul(0xD1B5_4A32_D192_ED03) | 1);
+        let mut rust = Session::default();
+        let rate = [None, Some((25, 1)), Some((30000, 1001)), Some((24000, 1001))][rng.below(4)];
+        rust.handle(&json!({"op": "new", "name": "Exchange <&> \"one\""}).to_string());
+        rust.handle(&json!({"op": "addMedia", "media": media(rate, rng.chance(50), (rng.below(4), rng.below(4))), "time": rng.time(5)}).to_string());
+        let mut dragging = false;
+        let mut log = vec![];
+        let steps = rng.below(60);
+        let limit: usize = std::env::var("AGREE_STEPS").ok().and_then(|v| v.parse().ok()).unwrap_or(usize::MAX);
+        for step in 0..steps {
+            let (template, targets) = random_request(&mut rng, dragging);
+            if step >= limit { continue; }
+            let request = concrete(&template, &targets, rust.project());
+            if request["op"] == "openSequence" { continue; }
+            log.push(request.to_string());
+            let answer: Value = serde_json::from_str(&rust.handle(&request.to_string())).unwrap();
+            dragging = answer["state"]["dragging"].as_bool().unwrap_or(dragging);
+        }
+        if dragging { rust.handle(&json!({"op": "endDrag", "name": "Drag"}).to_string()); }
+        let context = || format!("seed {seed}:\n{}", log.join("\n"));
+        let opened = swift.send(&json!({"op": "open", "file": rust.project().encode()}));
+        assert_eq!(opened["ok"], true, "Swift can't open the project: {opened}\n{}", context());
+        let theirs: Project = serde_json::from_value(opened["state"]["project"].clone()).unwrap();
+        let (x, y) = (comparable(rust.project()), comparable(&theirs));
+        if !same(&x, &y) {
+            let pretty = |v: &Value| serde_json::to_string_pretty(v).unwrap();
+            let (pa, pb) = (pretty(&x), pretty(&y));
+            let line = pa.lines().zip(pb.lines()).position(|(a, b)| a != b).unwrap_or(0);
+            let around = |p: &str| p.lines().skip(line.saturating_sub(8)).take(16).collect::<Vec<_>>().join("\n");
+            panic!("Swift opens the project differently\n--- rust\n{}\n--- swift\n{}\n{}", around(&pa), around(&pb), context());
+        }
+        for format in ["fcpxml", "xmeml", "edl"] {
+            // Importing (below) replaced the Swift side's project: the same one again.
+            swift.send(&json!({"op": "open", "file": rust.project().encode()}));
+            let request = json!({"op": "exportExchange", "exchangeFormat": format});
+            let mine: Value = serde_json::from_str(&rust.handle(&request.to_string())).unwrap();
+            let theirs = swift.send(&request);
+            assert_eq!(mine["ok"], true, "{mine}");
+            assert_eq!(theirs["ok"], true, "{theirs}");
+            let (a, b) = (mine["file"].as_str().unwrap(), theirs["file"].as_str().unwrap());
+            if a != b {
+                if let Ok(dir) = std::env::var("AGREE_DUMP_EXCHANGE") {
+                    std::fs::write(format!("{dir}/project.json"), rust.project().encode()).unwrap();
+                    std::fs::write(format!("{dir}/rust.{format}"), a).unwrap();
+                    std::fs::write(format!("{dir}/swift.{format}"), b).unwrap();
+                }
+                let line = a.lines().zip(b.lines()).position(|(x, y)| x != y).unwrap_or(0);
+                let around = |t: &str| t.lines().skip(line.saturating_sub(6)).take(12).collect::<Vec<_>>().join("\n");
+                panic!("the {format} files differ at line {line}\n--- rust\n{}\n--- swift\n{}\n{}", around(a), around(b), context());
+            }
+            let list = |v: &Value| v.as_array().cloned().unwrap_or_default();
+            assert_eq!(list(&mine["warnings"]), list(&theirs["warnings"]), "{format} warnings\n{}", context());
+            // Read back: the same project on both sides.
+            let extension = if format == "xmeml" { "xml" } else { format };
+            let path = folder.join(format!("exchange.{extension}"));
+            std::fs::write(&path, a).unwrap();
+            let read = editor_core::import::import_project(a.as_bytes(), &format!("exchange.{extension}"), None);
+            let imported = swift.send(&json!({"op": "importProject", "path": path}));
+            let Ok(read) = read else {
+                assert_eq!(imported["ok"], false, "only Swift reads the {format} file: {imported:.300}\n{}", context());
+                continue;
+            };
+            assert_eq!(imported["ok"], true, "only Rust reads the {format} file: {imported:.300}\n{}", context());
+            let project: Project = serde_json::from_value(imported["state"]["project"].clone()).unwrap();
+            assert!(same(&comparable(&read.project), &comparable(&project)), "the {format} file reads differently\n{}", context());
+            assert_eq!(json!(read.warnings), json!(list(&imported["warnings"])), "{format} import warnings\n{}", context());
+            assert_eq!(read.project.problems(), Vec::<String>::new(), "{format} read back\n{}", context());
+            if !read.project.nested.is_empty() { *nested_read.entry(format).or_insert(0) += 1; }
+        }
+        // The next run starts from a new project on the Swift side too.
+        swift.send(&json!({"op": "new", "name": "Agree"}));
+    }
+    std::fs::remove_dir_all(&folder).ok();
+    if std::env::var("AGREE_STATS").is_ok() { eprintln!("read back with nested sequences: {nested_read:?}"); }
 }

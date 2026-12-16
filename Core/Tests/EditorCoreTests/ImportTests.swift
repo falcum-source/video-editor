@@ -188,12 +188,21 @@ final class ImportTests: XCTestCase {
         XCTAssertEqual(p.settings.width, 3840)
         XCTAssertEqual(p.tracks.map(\.name), ["V1", "V2", "V3", "A1"])
         let v1 = p.tracks[0].clips, v2 = p.tracks[1].clips, v3 = p.tracks[2].clips
-        // Main fades in from nothing; the compound clip shows 1–3 s of its contents: 1 s of InA, then 1 s of InB.
-        XCTAssertEqual(v1.map(\.start), [.zero, f(250, rate), f(275, rate)])
+        // Main fades in from nothing; the compound clip shows 1–3 s of its contents (InA, then InB).
+        XCTAssertEqual(v1.map(\.start), [.zero, f(250, rate)])
         XCTAssertEqual(v1[0].fadeIn, f(25, rate))
-        XCTAssertEqual(v1[1].sourceStart, f(275, rate))
-        XCTAssertEqual(v1[1].duration, f(25, rate))
-        XCTAssertEqual(v1[2].sourceStart, .zero)
+        XCTAssertTrue(p.isCompoundClip(v1[1]))
+        XCTAssertEqual(v1[1].sourceStart, f(25, rate))
+        XCTAssertEqual(v1[1].duration, f(50, rate))
+        let nested = try XCTUnwrap(p.nestedSequence(v1[1].mediaID))
+        XCTAssertEqual(nested.name, "Compound")
+        XCTAssertEqual(p.mediaItem(v1[1].mediaID)?.name, "Compound")
+        let inner = nested.tracks.filter { $0.kind == .video }.flatMap(\.clips)
+        XCTAssertEqual(inner.map(\.start), [.zero, f(50, rate)])
+        XCTAssertEqual(inner.map(\.sourceStart), [f(250, rate), .zero])
+        XCTAssertEqual(inner.map(\.duration), [f(50, rate), f(50, rate)])
+        // No file to relink for it.
+        XCTAssertFalse(result.media.contains { $0.name == "Compound" })
         // Over2 overlapped Over1 by two seconds: cut back to where Over1 ends.
         XCTAssertEqual(v2.map(\.start), [f(25, rate), f(100, rate)])
         XCTAssertEqual(v2[1].duration, f(25, rate))
@@ -205,7 +214,7 @@ final class ImportTests: XCTestCase {
         // B has no sound: its clips are silent; Main's sound plays with it.
         XCTAssertTrue(v2.allSatisfy(\.muted))
         XCTAssertFalse(v1[0].muted)
-        XCTAssertTrue(result.warnings.contains { $0.contains("Compound") })
+        XCTAssertFalse(result.warnings.contains { $0.contains("Compound") })
     }
 
     // MARK: Final Cut Pro 7 XML

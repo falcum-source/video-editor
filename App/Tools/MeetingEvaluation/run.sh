@@ -35,7 +35,9 @@ fi
 
 ffmpeg -version | sed -n "1p"
 shasum -a 256 "${sources[@]}"
-swiftc -module-cache-path "$work/cache" -O -whole-module-optimization "${sources[@]}" "$here/main.swift" -o "$work/evaluate"
+flags=(-O -whole-module-optimization)
+if [[ ${RESCAN:-0} == 1 ]]; then flags+=(-D RESCAN); fi
+swiftc -module-cache-path "$work/cache" "${flags[@]}" "${sources[@]}" "$here/main.swift" -o "$work/evaluate"
 for id in "${files[@]}"; do
     ffmpeg -nostdin -loglevel error -i "$id.wav" -ar 48000 -ac 1 -f f32le "$work/${id/ñ/n}.pcm"
 done

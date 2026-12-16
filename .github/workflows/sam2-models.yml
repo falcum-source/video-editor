@@ -1,0 +1,44 @@
+name: SAM 2.1 models
+
+# Makes the SAM 2.1 Tiny ONNX graphs the Windows cutout runs (Meta's SAM 2.1: Apache 2.0 code and weights) and
+# publishes them as a release asset, because Meta doesn't publish them as ONNX files the app could download.
+# Run by hand; the app downloads the zip at a fixed address and checks its SHA-256 (analysis/model_download.rs).
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: sam2-models
+  cancel-in-progress: false
+
+jobs:
+  export:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Install
+        run: |
+          pip install --index-url https://download.pytorch.org/whl/cpu torch torchvision
+          pip install onnx onnxruntime onnxscript hydra-core iopath pillow numpy
+          git clone https://github.com/facebookresearch/sam2 /tmp/sam2
+          git -C /tmp/sam2 log -1 --format='sam2 at %H'
+          curl -fL -o /tmp/sam2.1_hiera_tiny.pt https://huggingface.co/facebook/sam2.1-hiera-tiny/resolve/main/sam2.1_hiera_tiny.pt
+      - name: Export and check
+        run: python Windows/cutout/models/export_sam2.py --sam2 /tmp/sam2 --checkpoint /tmp/sam2.1_hiera_tiny.pt --out out/sam2 --check
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cd out && zip -r -X ../sam2.1-tiny-onnx.zip sam2 && cd ..
+          ls -l sam2.1-tiny-onnx.zip
+          sha256sum sam2.1-tiny-onnx.zip | tee sha256.txt
+          unzip -l sam2.1-tiny-onnx.zip
+          gh release delete models-sam2.1-tiny --yes --cleanup-tag || true
+          gh release create models-sam2.1-tiny sam2.1-tiny-onnx.zip sha256.txt --title "SAM 2.1 Tiny ONNX graphs" \
+            --notes "Made from Meta's SAM 2.1 Hiera Tiny (Apache 2.0) by Windows/cutout/models/export_sam2.py, for the Windows app's Remove background."

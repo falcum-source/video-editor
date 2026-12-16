@@ -125,7 +125,7 @@ impl Tint {
 fn tint_wheel(ui: &mut egui::Ui, editor: &mut Editor, id: Id, color: &ColorAdjustment, tint: Tint, width: f32) {
     let (hue, amount) = tint.get(color);
     let name = tint.name();
-    ui.label(RichText::new(name).size(12.5).color(if amount == 0.0 { theme::TEXT_DIM } else { theme::ACCENT }));
+    ui.label(RichText::new(name).size(12.5).color(if amount == 0.0 { *theme::TEXT_DIM } else { theme::ACCENT }));
     let (rect, r) = ui.allocate_exact_size(egui::vec2(width, width), Sense::click_and_drag());
     let centre = rect.center();
     let radius = width / 2.0 - 4.0;

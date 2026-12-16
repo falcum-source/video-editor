@@ -14,6 +14,8 @@ struct ImportBuilder {
         var width = 0, height = 0
         var frameRate: FrameRate?
         var hasAudio: Bool?
+        /// A nested sequence's: whether anything in it has a picture.
+        var hasVideo: Bool?
         var reel: String?
         var sourceTimesAreTimecode = false
     }
@@ -28,10 +30,14 @@ struct ImportBuilder {
         var duration: Time
         var sourceStart: Time = .zero
         var speed = 1.0
+        /// Plays its part of the file backwards (the part itself as for a clip playing forwards).
+        var reversed = false
         var volume = 1.0
         var opacity = 1.0
         var muted = false
         var transform = ClipTransform.identity
+        /// Opacity and volume over time, at source times (the others aren't read).
+        var keyframes = ClipKeyframes()
         var transitionIn: Transition?
         var fadeIn = Time.zero
         var fadeOut = Time.zero
@@ -44,8 +50,19 @@ struct ImportBuilder {
         var locked = false
     }
 
+    /// A nested sequence (a Premiere nested sequence, a Final Cut compound clip): its own tracks, used by compound
+    /// clips through a media draft of kind `.sequence` under the same key.
+    struct SequenceDraft {
+        var key: String
+        var name: String
+        var video: [Int: TrackDraft] = [:]
+        var audio: [Int: TrackDraft] = [:]
+    }
+
     var name: String
     var settings: ProjectSettings
+    /// In the order they were read (a sequence before the ones that use it).
+    var sequences: [SequenceDraft] = []
     private(set) var media: [String: MediaDraft] = [:]
     private(set) var mediaOrder: [String] = []
     /// Keyed by layer: video lower keys are lower layers; audio lower keys come first (A1).
@@ -71,6 +88,7 @@ struct ImportBuilder {
         mediaOrder.append(draft.key)
     }
     func hasMedia(_ key: String) -> Bool { media[key] != nil }
+    func media(for key: String) -> MediaDraft? { media[key] }
     mutating func updateMedia(_ key: String, _ change: (inout MediaDraft) -> Void) {
         guard var m = media[key] else { return }
         change(&m)
@@ -101,8 +119,12 @@ struct ImportBuilder {
 
         // What each file is.
         var onVideo = Set<String>(), onAudio = Set<String>()
-        for track in video.values { for clip in track.clips { if let m = clip.media { onVideo.insert(m) } } }
-        for track in audio.values { for clip in track.clips { if let m = clip.media { onAudio.insert(m) } } }
+        for videos in [video] + sequences.map(\.video) {
+            for track in videos.values { for clip in track.clips { if let m = clip.media { onVideo.insert(m) } } }
+        }
+        for audios in [audio] + sequences.map(\.audio) {
+            for track in audios.values { for clip in track.clips { if let m = clip.media { onAudio.insert(m) } } }
+        }
         var items: [String: MediaItem] = [:]
         for key in mediaOrder where onVideo.contains(key) || onAudio.contains(key) {
             let d = media[key]!
@@ -157,10 +179,18 @@ struct ImportBuilder {
                 let transform = [t.x, t.y, t.scale, t.rotation].allSatisfy(\.isFinite) ? t : .identity
                 var clip = Clip(mediaID: item.id, start: start, duration: duration, sourceStart: source, speed: speed,
                                 volume: raw.volume.isFinite ? min(max(raw.volume, 0), 4) : 1,
-                                muted: raw.muted || (videoClipsSilent && kind == .video && item.kind == .video),
+                                muted: raw.muted || (videoClipsSilent && kind == .video && (item.kind == .video || item.kind == .sequence)),
                                 opacity: raw.opacity.isFinite ? min(max(raw.opacity, 0), 1) : 1,
                                 transform: transform, fadeIn: raw.fadeIn, fadeOut: raw.fadeOut,
                                 title: item.kind == .title ? raw.title?.clamped() : nil)
+                // Inside what each can be: opacity 0…1, volume 0…4.
+                if kind == .video {
+                    clip.keyframes.opacity = raw.keyframes.opacity.map { k in var k = k; k.value = min(max(k.value, 0), 1); return k }
+                }
+                if item.kind == .video || item.kind == .audio {
+                    clip.keyframes.volume = raw.keyframes.volume.map { k in var k = k; k.value = min(max(k.value, 0), 4); return k }
+                }
+                clip.reversed = raw.reversed && (item.kind == .video || item.kind == .audio || item.kind == .sequence)
                 if kind == .audio { clip.opacity = 1; clip.transform = .identity }
                 if item.kind == .title { titleItems.append(item) }
                 if let t = raw.transitionIn { pendingTransitions.append((clip.id, t, raw.name)) }
@@ -187,24 +217,37 @@ struct ImportBuilder {
                          locked: draft.locked)
         }
 
-        var made: [Track] = []
-        for key in video.keys.sorted() { made.append(makeTrack(video[key]!, kind: .video)) }
-        for key in audio.keys.sorted() { made.append(makeTrack(audio[key]!, kind: .audio)) }
-        project.tracks = made
-        // Tracks with nothing left on them are of no use, but a project always has one of each kind.
-        project.tracks.removeAll { $0.clips.isEmpty }
-        if !project.tracks.contains(where: { $0.kind == .video }) { project.tracks.insert(Track(kind: .video, name: ""), at: 0) }
-        if !project.tracks.contains(where: { $0.kind == .audio }) { project.tracks.append(Track(kind: .audio, name: "")) }
-        var counts: [TrackKind: Int] = [:]
-        for i in project.tracks.indices {
-            let kind = project.tracks[i].kind
-            counts[kind, default: 0] += 1
-            project.tracks[i].name = (kind == .video ? "V" : "A") + String(counts[kind]!)
+        /// A timeline's tracks, made: tracks with nothing left on them are of no use, but a timeline always has one
+        /// of each kind; named V1…, A1….
+        func makeTracks(video: [Int: TrackDraft], audio: [Int: TrackDraft]) -> [Track] {
+            var made: [Track] = []
+            for key in video.keys.sorted() { made.append(makeTrack(video[key]!, kind: .video)) }
+            for key in audio.keys.sorted() { made.append(makeTrack(audio[key]!, kind: .audio)) }
+            made.removeAll { $0.clips.isEmpty }
+            if !made.contains(where: { $0.kind == .video }) { made.insert(Track(kind: .video, name: ""), at: 0) }
+            if !made.contains(where: { $0.kind == .audio }) { made.append(Track(kind: .audio, name: "")) }
+            var counts: [TrackKind: Int] = [:]
+            for i in made.indices {
+                let kind = made[i].kind
+                counts[kind, default: 0] += 1
+                made[i].name = (kind == .video ? "V" : "A") + String(counts[kind]!)
+            }
+            return made
         }
+
+        // Nested sequences first, each with the transitions inside it.
+        var nestedTracks: [(draft: SequenceDraft, tracks: [Track], transitions: [(UUID, Transition, String)])] = []
+        for draft in sequences where items[draft.key] != nil {
+            let before = pendingTransitions.count
+            let tracks = makeTracks(video: draft.video, audio: draft.audio)
+            nestedTracks.append((draft, tracks, Array(pendingTransitions[before...])))
+            pendingTransitions.removeSubrange(before...)
+        }
+        project.tracks = makeTracks(video: video, audio: audio)
 
         // Files must be at least as long as what the clips play of them, until the real file says otherwise.
         var need: [UUID: Time] = [:]
-        for track in project.tracks {
+        for track in project.tracks + nestedTracks.flatMap(\.tracks) {
             for clip in track.clips { need[clip.mediaID] = max(need[clip.mediaID] ?? .zero, clip.sourceStart + clip.sourceDuration) }
         }
         var imported: [ImportedMedia] = []
@@ -212,6 +255,8 @@ struct ImportBuilder {
             guard var item = items[key], let used = need[item.id] else { continue }
             if item.kind == .video || item.kind == .audio { item.duration = max(item.duration, used) }
             project.media.append(item)
+            // A nested sequence's media is made from it (below), with no file to relink.
+            if item.kind == .sequence { continue }
             let d = media[key]!
             imported.append(ImportedMedia(id: item.id, name: item.name, originalPath: d.path, kind: item.kind,
                                           duration: d.duration, width: d.width, height: d.height,
@@ -219,11 +264,27 @@ struct ImportBuilder {
                                           sourceTimesAreTimecode: d.sourceTimesAreTimecode))
         }
         project.media += titleItems
+        // Every sequence a compound clip uses (directly or inside another), as the compound clips need it.
+        for (draft, tracks, _) in nestedTracks {
+            guard let item = items[draft.key], need[item.id] != nil else { continue }
+            project.nested.append(NestedSequence(id: item.id, name: draft.name, tracks: tracks))
+        }
+        // Sequences that only an unused one held: their media goes too.
+        let kept = Set(project.nested.map(\.id))
+        project.media.removeAll { $0.kind == .sequence && !kept.contains($0.id) }
+        if !project.nested.isEmpty { project.refreshNestedMedia() }
 
         for (id, transition, name) in pendingTransitions {
             if (try? project.setTransition(id, transition)) == nil {
                 warn("A transition into \(name) was left out: it isn't between two clips that touch.")
             }
+        }
+        for (draft, _, transitions) in nestedTracks where !transitions.isEmpty {
+            guard let id = items[draft.key]?.id, var view = project.focused(on: id) else { continue }
+            for (clip, transition, name) in transitions where (try? view.setTransition(clip, transition)) == nil {
+                warn("A transition into \(name) was left out: it isn't between two clips that touch.")
+            }
+            project.absorb(view)
         }
 
         for marker in markers {
@@ -238,7 +299,16 @@ struct ImportBuilder {
     }
 
     /// Drops audio clips that repeat one on an earlier audio track exactly (same file, place and part of the file).
+    /// In the main timeline and in each nested sequence.
     private mutating func mergeAudioCopies() {
+        var merged = Self.mergeAudioCopies(&audio)
+        for i in sequences.indices { merged += Self.mergeAudioCopies(&sequences[i].audio) }
+        if merged > 0 {
+            warn("\(merged) audio clip\(merged == 1 ? "" : "s") repeating another channel of the same file \(merged == 1 ? "was" : "were") merged into one (a video's sound is stereo in one clip here).")
+        }
+    }
+
+    private static func mergeAudioCopies(_ audio: inout [Int: TrackDraft]) -> Int {
         struct Key: Hashable { var media: String; var start: Time; var duration: Time; var source: Time }
         var seen = Set<Key>()
         var merged = 0
@@ -251,9 +321,7 @@ struct ImportBuilder {
                 return true
             }
         }
-        if merged > 0 {
-            warn("\(merged) audio clip\(merged == 1 ? "" : "s") repeating another channel of the same file \(merged == 1 ? "was" : "were") merged into one (a video's sound is stereo in one clip here).")
-        }
+        return merged
     }
 }
 

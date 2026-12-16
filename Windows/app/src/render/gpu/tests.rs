@@ -302,6 +302,19 @@ fn colour_is_drawn_alike() {
         json!({"grade": {"secondary": {"hue": 20, "hueRange": 50, "hueSoftness": 10, "saturation": 0.2, "blur": 0.8}}}),
         json!({"grade": {"secondary": {"hue": 20, "hueRange": 50, "hueSoftness": 10, "brightness": 0.2, "blur": 1.0},
                          "creative": {"sharpen": 0.4}}}),
+        // Several secondaries, each keyed on what the ones before it left; a blurred key in the middle.
+        json!({"grade": {"secondaries": [
+            {"hue": 20, "hueRange": 40, "hueSoftness": 20, "hueShift": 120, "saturation": 1.3},
+            {"hue": 140, "hueRange": 40, "hueSoftness": 20, "brightness": -0.1, "invert": true},
+            {"hue": 200, "hueRange": 60, "hueSoftness": 20, "saturation": 0.3, "contrast": 0.4}]}}),
+        json!({"grade": {"secondaries": [
+            {"hue": 20, "hueRange": 40, "hueSoftness": 20, "hueShift": 120},
+            {"hue": 140, "hueRange": 50, "hueSoftness": 10, "saturation": 0.2, "blur": 0.8},
+            {"hue": 200, "hueRange": 60, "hueSoftness": 20, "temperature": 0.5, "tint": -0.3}],
+                         "creative": {"sharpen": 0.3}}}),
+        json!({"grade": {"secondaries": [
+            {"hue": 20, "hueRange": 50, "hueSoftness": 10, "brightness": 0.2, "blur": 0.6},
+            {"hue": 200, "hueRange": 60, "hueSoftness": 20, "showMask": true, "maskPreview": "colorOnGray"}]}}),
         json!({"grade": {"vignette": {"amount": 0.6, "midpoint": 0.5, "roundness": -0.8, "feather": 0.2},
                          "tone": {"shadows": 0.3}, "creative": {"vibrance": -0.5, "sharpen": 0.4}}}),
     ];

@@ -70,6 +70,8 @@ public final class EditorSession {
     struct Request: Decodable {
         var id: Int?
         var op: String
+        /// `exportExchange`: which file for another editor.
+        var exchangeFormat: ExchangeFormat?
         var name: String?
         /// A sound mood's name (setSoundMood) and a microphone's (setVoiceMic).
         var mood: String?
@@ -198,6 +200,8 @@ public final class EditorSession {
         /// `autoReframe` (Reframe.swift): the subject's boxes in the clip's media time, and how calm the moves are.
         var subject: [SubjectSample]?
         var smoothness: Double?
+        /// For `autoReframe`: the share of the frame's height the subject should fill.
+        var zoom: Double?
         /// `highlights` (Highlights.swift): a recording's signals (for `mediaID`), how cues count and highlights are
         /// picked, and what to make of them ("markers", "subclips" or "assemble"; `name` and a crossfade of
         /// `duration` for the last). The transcript, when given, gives the excited words.
@@ -259,6 +263,8 @@ public final class EditorSession {
         var colors: [[Double]]?
         /// A frame's statistics for Auto (autoTone), in place of measuring `colors`.
         var colorStats: FrameColorStats?
+        /// Entries a side of an exported colour table (exportLUT).
+        var lutSize: Int?
         var aspect: Double?
         /// For `changeSettings`: the frame's new size (both or neither); the new rate is `frameRate`.
         var width: Int?
@@ -864,11 +870,23 @@ public final class EditorSession {
             // The curves and the HSL secondary on the same colour.
             let curved = grade.curves.apply(c)
             out.values! += [curved.x, curved.y, curved.z]
-            if let secondary = grade.secondary {
-                let keyed = secondary.apply(c)
-                out.values! += [secondary.mask(c), keyed.x, keyed.y, keyed.z]
+            if let first = grade.secondaries.first {
+                // The first one's key, then all of them in order.
+                var keyed = c
+                for s in grade.secondaries where !s.isIdentity { keyed = s.apply(keyed) }
+                out.values! += [first.mask(c), keyed.x, keyed.y, keyed.z]
             }
             changes = false
+        // A clip's colour as a table (ColorExport.swift): its numbers, for checks.
+        case "exportLUT":
+            let id = try need(r.clipID)
+            guard let clip = view.clip(id) else { throw EditError.noSuchClip }
+            let table = clip.color.lut?.builtInLook?.cube()
+            let source = r.time.map { clip.sourceTime(at: $0) }
+            let lut = clip.color.exportedLUT(size: r.lutSize ?? 3, lut: table, at: source)
+            out.values = lut.values.map(Double.init)
+            changes = false
+
         // Auto in the Basic correction (AutoTone.swift).
         case "autoTone":
             let stats = try r.colorStats ?? FrameColorStats.measure(sampled(try need(r.colors)))
@@ -910,6 +928,13 @@ public final class EditorSession {
         case "changeClipGain":
             let id = try need(r.clipID), db = try need(r.decibels)
             try perform("Clip gain") { _ = try $0.changeClipGain(id, by: db) }
+
+        // The project as a file for another editor (Exchange/): its text and what it couldn't carry.
+        case "exportExchange":
+            let result = ExchangeExporter.export(project, format: try need(r.exchangeFormat))
+            out.file = String(decoding: result.data, as: UTF8.self)
+            out.warnings = result.warnings
+            changes = false
 
         // Another editor's timeline (Import/): a new project, as `open` gives, with the importer's warnings.
         case "importProject":
@@ -1233,7 +1258,7 @@ public final class EditorSession {
             }
         case "autoReframe":
             let id = try need(r.clipID), subject = TrackedPath(try need(r.subject).map { TrackSample(time: $0.time, box: $0.box) })
-            try perform("Auto reframe") { try $0.autoReframe(id, subject: subject, smoothness: r.smoothness ?? 50) }
+            try perform("Auto reframe") { try $0.autoReframe(id, subject: subject, smoothness: r.smoothness ?? 50, zoom: r.zoom) }
         case "autoCensor":
             let template = try need(r.transcript), sound = try need(r.censorSound), cleanup = r.cleanup ?? CaptionCleanup()
             try perform("Censor words") { p in

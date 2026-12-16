@@ -7,6 +7,8 @@ use super::fcpxml::transition_kind_named;
 use super::xml_tree::XmlNode;
 use super::ImportError;
 use crate::model::*;
+use crate::easing::Easing;
+use crate::keyframes::Keyframe;
 use crate::time::FrameRate;
 use std::collections::HashMap;
 
@@ -50,6 +52,11 @@ struct Reader<'a> {
     builder: ImportBuilder,
     rate: FrameRate,
     files: HashMap<&'a str, &'a XmlNode>,
+    /// Every sequence described in full, by id (a nested one is described once, then referred to by its id).
+    sequences_by_id: HashMap<&'a str, &'a XmlNode>,
+    /// The nested sequences being read, so one that holds itself isn't read for ever.
+    reading: std::collections::HashSet<String>,
+    anonymous: usize,
 }
 
 impl<'a> Reader<'a> {
@@ -76,7 +83,15 @@ impl<'a> Reader<'a> {
                 if !file.children.is_empty() { files.entry(id).or_insert(file); }
             }
         }
-        Reader { sequence, builder, rate: rate_here, files }
+        let mut sequences = vec![];
+        root.all("sequence", &mut sequences);
+        let mut sequences_by_id = HashMap::new();
+        for s in sequences {
+            if let Some(id) = s.attr("id") {
+                if s.child("media").is_some() { sequences_by_id.entry(id).or_insert(s); }
+            }
+        }
+        Reader { sequence, builder, rate: rate_here, files, sequences_by_id, reading: Default::default(), anonymous: 0 }
     }
 
     fn run(&mut self) {
@@ -151,7 +166,7 @@ impl<'a> Reader<'a> {
                 if let Some(percent) = percent {
                     speed = ImportTime::speed(percent / 100.0);
                     if percent < 0.0 || self.filter_value(item, "timeremap", "reverse", &label) == Some(1.0) {
-                        self.builder.warn(format!("{label} plays backwards in the original; it plays forwards here."));
+                        raw.reversed = true;
                     }
                     // Some programs give in and out in the file's frames, others in the clip's slowed or sped-up
                     // frames: the length tells which.
@@ -163,8 +178,11 @@ impl<'a> Reader<'a> {
                 }
                 raw.source_start = source;
                 raw.speed = speed;
-                if let Some(level) = self.filter_value(item, "audiolevels", "level", &label) { raw.volume = level; }
-                if let Some(opacity) = self.filter_value(item, "opacity", "opacity", &label) { raw.opacity = opacity / 100.0; }
+                if let Some(level) = self.filter_value_animated(item, "audiolevels", "level", &label, true) { raw.volume = level; }
+                if let Some(opacity) = self.filter_value_animated(item, "opacity", "opacity", &label, true) { raw.opacity = opacity / 100.0; }
+                raw.volume_keyframes = self.filter_keyframes(item, "audiolevels", "level", |v| v);
+                raw.opacity_keyframes = self.filter_keyframes(item, "opacity", "opacity", |v| v / 100.0);
+                if let Some(motion) = self.basic_motion(item, &label) { raw.transform = motion; }
                 self.other_filters(item, &label);
             }
             // Transitions on each side: between two clips, or from or to nothing (a fade).
@@ -192,11 +210,49 @@ impl<'a> Reader<'a> {
         if r == self.rate { n } else { (n as f64 * r.per_second() / self.rate.per_second()).round() as i64 }
     }
 
-    fn media_key(&mut self, item: &XmlNode, label: &str) -> Option<String> {
-        if item.child("sequence").is_some() {
+    /// A nested sequence, read once into a sequence of its own (a compound clip here); its media's key.
+    fn nested_sequence(&mut self, reference: &'a XmlNode, label: &str) -> Option<String> {
+        let id = reference.attr("id");
+        let content = if reference.child("media").is_some() { Some(reference) } else { id.and_then(|i| self.sequences_by_id.get(i).copied()) };
+        let Some(content) = content else {
             self.builder.warn(format!("The nested sequence {label} wasn't brought in."));
             return None;
+        };
+        // One without an id can't be referred to again: a key of its own.
+        if id.is_none() { self.anonymous += 1; }
+        let key = format!("sequence:{}", id.map(str::to_string).unwrap_or_else(|| format!("#{}", self.anonymous)));
+        if self.builder.has_media(&key) { return Some(key); }
+        if self.reading.contains(&key) {
+            self.builder.warn(format!("The nested sequence {label} holds itself; it was left out."));
+            return None;
         }
+        self.reading.insert(key.clone());
+        let outer_video = std::mem::take(&mut self.builder.video);
+        let outer_audio = std::mem::take(&mut self.builder.audio);
+        let media = content.child("media");
+        let video: Vec<&XmlNode> = media.and_then(|m| m.child("video")).map(|v| v.children_named("track").collect()).unwrap_or_default();
+        for (i, track) in video.into_iter().enumerate() { self.read_track(track, true, i as i64); }
+        let audio: Vec<&XmlNode> = media.and_then(|m| m.child("audio")).map(|v| v.children_named("track").collect()).unwrap_or_default();
+        for (i, track) in audio.into_iter().enumerate() { self.read_track(track, false, i as i64); }
+        let name = content.value("name").filter(|n| !n.is_empty()).unwrap_or_else(|| "Nested sequence".into());
+        let has_audio = self.builder.audio.values().any(|t| !t.clips.is_empty());
+        let video = std::mem::replace(&mut self.builder.video, outer_video);
+        let audio = std::mem::replace(&mut self.builder.audio, outer_audio);
+        self.builder.sequences.push(SequenceDraft { key: key.clone(), name: name.clone(), video, audio });
+        self.reading.remove(&key);
+        let mut d = MediaDraft::new(key.clone(), name, String::new());
+        d.kind = Some(MediaKind::Sequence);
+        d.duration = int(Some(content), "duration").map(|n| ImportTime::frames(n.max(0), self.rate));
+        d.width = self.builder.settings.width;
+        d.height = self.builder.settings.height;
+        d.frame_rate = Some(self.rate);
+        d.has_audio = Some(has_audio);
+        self.builder.add_media(d);
+        Some(key)
+    }
+
+    fn media_key(&mut self, item: &'a XmlNode, label: &str) -> Option<String> {
+        if let Some(seq) = item.child("sequence") { return self.nested_sequence(seq, label); }
         let found = item.child("file").and_then(|f| f.attr("id").map(|id| (f, id)))
             .and_then(|(f, id)| self.files.get(id).copied().or(if f.children.is_empty() { None } else { Some(f) }).map(|file| (id, file)));
         let Some((id, file)) = found else {
@@ -234,13 +290,18 @@ impl<'a> Reader<'a> {
 
     /// A setting's value from a filter, e.g. the speed of `timeremap` (keyframed values: the first one).
     fn filter_value(&mut self, item: &XmlNode, effect: &str, parameter: &str, label: &str) -> Option<f64> {
+        self.filter_value_animated(item, effect, parameter, label, false)
+    }
+
+    /// The same, with no warning for keyframes when `animated` (`filter_keyframes` reads them).
+    fn filter_value_animated(&mut self, item: &XmlNode, effect: &str, parameter: &str, label: &str, animated: bool) -> Option<f64> {
         for filter in item.children_named("filter") {
             if upper(filter, "enabled").as_deref() == Some("FALSE") { continue; }
             let Some(fx) = filter.child("effect") else { continue };
             if fx.value("effectid").map(|v| v.to_lowercase()).as_deref() != Some(effect) { continue; }
             if let Some(p) = fx.children_named("parameter").find(|p| p.value("parameterid").map(|v| v.to_lowercase()).as_deref() == Some(parameter)) {
                 let keyframes: Vec<&XmlNode> = p.children_named("keyframe").collect();
-                if keyframes.len() > 1 {
+                if keyframes.len() > 1 && !animated {
                     let what = fx.value("name").unwrap_or_else(|| effect.to_string());
                     self.builder.warn(format!("Changes over time to {what} on {label} weren't brought in."));
                 }
@@ -253,24 +314,70 @@ impl<'a> Reader<'a> {
         None
     }
 
+    /// A filter setting's keyframes, at the clip's source times (`when` counts the sequence's frames from the start
+    /// of the file, as the exporter writes them), straight lines between them. None for one keyframe or none.
+    fn filter_keyframes(&self, item: &XmlNode, effect: &str, parameter: &str, value: impl Fn(f64) -> f64) -> Vec<Keyframe> {
+        for filter in item.children_named("filter") {
+            if upper(filter, "enabled").as_deref() == Some("FALSE") { continue; }
+            let Some(fx) = filter.child("effect") else { continue };
+            if fx.value("effectid").map(|v| v.to_lowercase()).as_deref() != Some(effect) { continue; }
+            if let Some(p) = fx.children_named("parameter").find(|p| p.value("parameterid").map(|v| v.to_lowercase()).as_deref() == Some(parameter)) {
+                let mut list: Vec<Keyframe> = vec![];
+                for k in p.children_named("keyframe") {
+                    let Some(when) = k.value("when").and_then(|w| w.parse::<i64>().ok()) else { continue };
+                    let Some(v) = k.value("value").and_then(|v| parse_double(&v)).filter(|v| v.is_finite()) else { continue };
+                    list.push(Keyframe::new(ImportTime::frames(when.max(0), self.rate), value(v), Easing::Linear));
+                }
+                list.sort_by_key(|k| k.time);
+                // Two at the same time: the later in the file.
+                let mut out: Vec<Keyframe> = vec![];
+                for k in list {
+                    match out.last_mut() { Some(last) if last.time == k.time => *last = k, _ => out.push(k) }
+                }
+                return if out.len() > 1 { out } else { vec![] };
+            }
+        }
+        vec![]
+    }
+
+    /// Basic Motion's place, size and turn, as the exporter writes them (centre in frame shares, scale in percent).
+    /// None when there is none; keyframed ones keep their first value, with a warning.
+    fn basic_motion(&mut self, item: &XmlNode, label: &str) -> Option<ClipTransform> {
+        for filter in item.children_named("filter") {
+            if upper(filter, "enabled").as_deref() == Some("FALSE") { continue; }
+            let Some(fx) = filter.child("effect") else { continue };
+            if fx.value("effectid").map(|v| v.to_lowercase()).as_deref() != Some("basic") { continue; }
+            let mut t = ClipTransform::default();
+            let mut animated = false;
+            let number = |n: Option<&XmlNode>| n.and_then(|n| n.value("value")).and_then(|v| parse_double(&v)).filter(|v| v.is_finite());
+            for p in fx.children_named("parameter") {
+                if p.children_named("keyframe").count() > 1 { animated = true; }
+                let first = p.children_named("keyframe").next();
+                match p.value("parameterid").map(|v| v.to_lowercase()).as_deref() {
+                    Some("scale") => if let Some(v) = number(Some(p)).or_else(|| number(first)) { t.scale = v / 100.0 },
+                    Some("rotation") => if let Some(v) = number(Some(p)).or_else(|| number(first)) { t.rotation = v },
+                    Some("center") => {
+                        let value = p.child("value").or_else(|| first.and_then(|f| f.child("value")));
+                        if let Some(h) = value.and_then(|v| v.value("horiz")).and_then(|h| parse_double(&h)).filter(|h| h.is_finite()) { t.x = h; }
+                        if let Some(v) = value.and_then(|v| v.value("vert")).and_then(|h| parse_double(&h)).filter(|h| h.is_finite()) { t.y = v; }
+                    }
+                    _ => {}
+                }
+            }
+            if animated { self.builder.warn(format!("Changes over time to the position, size and turn of {label} weren't brought in.")); }
+            return Some(t);
+        }
+        None
+    }
+
     fn other_filters(&mut self, item: &XmlNode, label: &str) {
         for filter in item.children_named("filter") {
             if upper(filter, "enabled").as_deref() == Some("FALSE") { continue; }
             let Some(fx) = filter.child("effect") else { continue };
             let id = fx.value("effectid").map(|v| v.to_lowercase()).unwrap_or_default();
             if ["timeremap", "audiolevels", "opacity", "audiopan"].contains(&id.as_str()) { continue; }
-            if id == "basic" {
-                // Basic Motion at its defaults changes nothing.
-                let number = |p: &XmlNode, path: &[&str]| p.path(path).and_then(|n| parse_double(&n.text));
-                let changed = fx.children_named("parameter").any(|p| match p.value("parameterid").as_deref() {
-                    Some("scale") => p.value("value").and_then(|v| parse_double(&v)).is_none_or(|v| v != 100.0),
-                    Some("rotation") => p.value("value").and_then(|v| parse_double(&v)).is_none_or(|v| v != 0.0),
-                    Some("center") => number(p, &["value", "horiz"]) != Some(0.0) || number(p, &["value", "vert"]) != Some(0.0),
-                    _ => false,
-                });
-                if changed { self.builder.warn(format!("The position, size and turn of {label} weren't brought in.")); }
-                continue;
-            }
+            // Basic Motion is read by `basic_motion`.
+            if id == "basic" { continue; }
             self.builder.warn(format!("The effect \u{201C}{}\u{201D} on {label} wasn't brought in.", fx.value("name").unwrap_or(id)));
         }
     }
