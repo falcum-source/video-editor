@@ -668,18 +668,10 @@ final class EditorModel: ObservableObject {
             rebuildWaits = false
             let before = shown
             shown = project
-            let built = buildForPlayer()
-            // A change that only draws or mixes differently (an effect turned on, a look picked, an undo of a
-            // colour change…) swaps the player's drawing and mix in place, as a drag does: no new player item, so
-            // the decoders keep their frames and the picture doesn't flash or stall. Anything that moves pieces of
-            // files in time loads the new timeline (`update` checks the layout itself and says no).
-            let swapped: Bool
-            if let built, let before, EditorModel.timing(of: before) == EditorModel.timing(of: project) {
-                swapped = player.update(built)
-            } else {
-                swapped = false
-            }
-            if !swapped { player.load(built) }
+            // Once built, the actual media segments decide whether the player can keep its item.
+            // A caption retime changes the project timing but may only change the drawing. A cleared
+            // snapshot (explicit media refresh) or a different frame grid still forces a fresh item.
+            player.load(buildForPlayer(), allowingReuse: before?.settings.frameRate == project.settings.frameRate)
             if mediaIsOpen { prepareReversedMedia() }
         }
         // Seek after loading the parent. An empty sequence clamps every seek to zero.

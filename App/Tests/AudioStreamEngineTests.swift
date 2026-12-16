@@ -239,6 +239,33 @@ final class AudioStreamEngineTests: XCTestCase {
         XCTAssertThrowsError(try model.validateExportSources(legacy, range: clip.range, video: true, audio: true))
     }
 
+    @MainActor
+    func testEditCannotReuseForeignItemOrWrongMicrophoneInSameFile() async throws {
+        var (project, library, item) = try await importGame()
+        let picture = try project.insert(media: item.id, inTrack: project.videoTracks[0].id, at: .zero)
+        let sound = try project.mergeAudioStreams(picture.id)
+        try project.setAudioStream(sound.id, to: 0)
+        let game = try XCTUnwrap(CompositionBuilder.build(project, library: library, filler: nil))
+        let engine = PlayerEngine()
+        engine.load(game)
+        let foreign = AVPlayerItem(asset: game.composition)
+        engine.player.replaceCurrentItem(with: foreign)
+        engine.load(game, allowingReuse: true)
+        let loaded = try XCTUnwrap(engine.player.currentItem)
+        XCTAssertFalse(foreign === loaded)
+        try project.setAudioStream(sound.id, to: 1)
+        let mic = try XCTUnwrap(CompositionBuilder.build(project, library: library, filler: nil))
+        XCTAssertEqual(mic.duration, game.duration)
+        engine.load(mic, allowingReuse: true)
+        let replacement = try XCTUnwrap(engine.player.currentItem)
+        XCTAssertFalse(loaded === replacement)
+        let composition = try XCTUnwrap(replacement.asset as? AVComposition)
+        let streams = composition.tracks(withMediaType: .audio)
+            .flatMap { $0.segments.filter { !$0.isEmpty }.map(\.sourceTrackID) }
+        let entry = try XCTUnwrap(library.entry(item.id))
+        XCTAssertEqual(streams, [entry.streams[1].trackID])
+    }
+
     func testEachStreamPlaysOnItsOwnTrack() async throws {
         var (project, library, item) = try await importGame()
         let picture = try project.insert(media: item.id, inTrack: project.tracks[0].id, at: .zero)
