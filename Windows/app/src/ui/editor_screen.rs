@@ -64,6 +64,7 @@ pub struct EditorScreen {
     export: ExportDialog,
     archive: super::archive_dialog::ArchiveDialog,
     versions: super::archive_dialog::VersionsWindow,
+    reframe_copy: super::reframe_copy::ReframeCopy,
     stills: super::stills_dialog::StillsDialog,
     exchange: super::exchange_dialog::ExchangeDialog,
     ducking: super::ducking_dialog::DuckingDialog,
@@ -130,7 +131,7 @@ impl EditorScreen {
         let saved_workspaces = workspaces.to_json();
         EditorScreen {
             editor, timeline: Timeline::default(), preview: Preview::default(), bin: MediaBin::default(),
-            inspector: Inspector::default(), voice: Default::default(), color: Default::default(), name, picked: None, export: ExportDialog::default(), archive: Default::default(), versions: Default::default(), stills: Default::default(), exchange: Default::default(), ducking: Default::default(), noise: Default::default(), markers_panel: Default::default(), templates: Default::default(), library: Default::default(), title_edit: Default::default(),
+            inspector: Inspector::default(), voice: Default::default(), color: Default::default(), name, picked: None, export: ExportDialog::default(), archive: Default::default(), versions: Default::default(), reframe_copy: Default::default(), stills: Default::default(), exchange: Default::default(), ducking: Default::default(), noise: Default::default(), markers_panel: Default::default(), templates: Default::default(), library: Default::default(), title_edit: Default::default(),
             layout, saved_layout: layout, workspaces, saved_workspaces, remember: true, maximized: None, panel_rects: HashMap::new(),
             new_workspace: None, speed: None, show_about: false,
             clipboard: Default::default(), shuttle: 0.0, go: None, analysis: Default::default(), source: Default::default(), clip_tools: Default::default(), relink: Default::default(),
@@ -273,7 +274,7 @@ impl EditorScreen {
             }
         }
         // While the Export window (or another window that takes the keyboard) is open, the project stays as it is.
-        let busy = self.export.is_open() || self.archive.is_open() || self.versions.is_open() || self.stills.is_open() || self.exchange.is_open() || self.ducking.is_open() || self.noise.is_running() || self.speed.is_some() || self.multicam_dialog.open || self.preferences.is_open() || self.palette.is_open() || blocked;
+        let busy = self.export.is_open() || self.archive.is_open() || self.versions.is_open() || self.reframe_copy.is_open() || self.stills.is_open() || self.exchange.is_open() || self.ducking.is_open() || self.noise.is_running() || self.speed.is_some() || self.multicam_dialog.open || self.preferences.is_open() || self.palette.is_open() || blocked;
         self.dropped_files(ctx, busy);
         self.shuttle_step(ctx);
         // 1–9 cut between angles while the multicam view shows.
@@ -321,6 +322,7 @@ impl EditorScreen {
         self.stills.ui(ctx, &mut self.editor);
         self.exchange.ui(ctx, &mut self.editor);
         self.versions.ui(ctx, &mut self.editor);
+        if let Some(folder) = self.reframe_copy.ui(ctx, &mut self.editor) { self.go = Some(Go::Open(folder)); }
         self.versions.tick(&self.editor);
         self.multicam_dialog.ui(ctx, &mut self.editor);
         match self.preferences.ui(ctx) {
@@ -784,8 +786,10 @@ impl EditorScreen {
             NextMarker | PreviousMarker => !p.markers.is_empty(),
             MarkIn | MarkOut | ClearInOut | PlayPause | FrameBack | FrameForward | GoToStart | GoToEnd if self.source_has_keys() => true,
             ClearInOut => p.in_point.is_some() || p.out_point.is_some(),
+            InsertSource | OverwriteSource if self.timeline.trim_mode && self.timeline.trim_edit.is_some() => true,
             InsertSource | OverwriteSource => self.source.media().is_some_and(|m| p.source_range_of(m).is_some() || p.media_item(m).is_some_and(|i| !i.has_length())),
             Lift | Extract => p.marked_range().is_some(),
+            NudgeBackFive | NudgeForwardFive => self.timeline.trim_edit.is_some(),
             PipLayout => self.editor.selected_ids().iter().any(|id| p.locate(*id).is_some_and(|(t, _)| p.tracks[t].kind == TrackKind::Video && !p.tracks[t].locked)),
             Group => self.editor.selected_ids().len() > 1 && unlocked,
             Ungroup => self.editor.selected_ids().iter().any(|id| p.is_grouped(*id)),
@@ -849,6 +853,15 @@ impl EditorScreen {
             ExportChapters => self.exchange.open_chapters(&self.editor),
             OpenArchive => {}
             Versions => self.versions.open(),
+            ReframeSequence => self.reframe_copy.open(),
+            TrimMode => { self.timeline.trim_mode = !self.timeline.trim_mode; if !self.timeline.trim_mode { self.timeline.trim_edit = None; } }
+            // In trim mode with an edit picked, the comma and full stop nudge it instead of inserting or overwriting.
+            InsertSource | OverwriteSource if self.timeline.trim_mode && self.timeline.trim_edit.is_some() => {
+                if let Some(edit) = self.timeline.trim_edit { super::timeline::nudge_edit(&mut self.editor, edit, if a == InsertSource { -1 } else { 1 }); }
+            }
+            NudgeBackFive | NudgeForwardFive => {
+                if let Some(edit) = self.timeline.trim_edit { super::timeline::nudge_edit(&mut self.editor, edit, if a == NudgeBackFive { -5 } else { 5 }); }
+            }
             CloseProject => self.go = Some(Go::BackToProjects),
             Exit => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
             Undo => e.undo(),

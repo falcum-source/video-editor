@@ -37,7 +37,7 @@ The lead assigns items here (claims made on a branch aren't seen by the others u
 piece done, merge origin/main into your branch so it merges cleanly; the lead only merges clean branches.
 Done: 1 detection screens; 2, 9, 17 (win-screens); 3, 5, 12, 13, 16 (win-analysis-ui); 6 (win-core-analysis); 7, 20
 (win-docking); 14, 15 (win-parity); 18 (win-gpu-render); 22 (win-design); 24 (win-e2e).
-- win-parity: Auto reframe sequence (a 9:16 or 1:1 copy, every clip reframed); then a keyboard trim mode (, and . nudge).
+- win-parity: multicam editing (a multicam source from synced clips, angle viewer, switch angles live while playing, cut to angle 1–9 keys); then match frame (F) and reveal in bin.
 - win-screens: a first-run welcome with a sample project and tips, Help → Getting started, and a hold-? key overlay.
 - win-analysis-ui: 16 done; a titler with motion presets, then background rendering of in-to-out while idle.
 - win-docking: several sequences as tabs in the Timeline panel; Source can open a sequence.

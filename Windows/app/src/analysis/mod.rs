@@ -25,6 +25,7 @@ pub mod frames;
 pub mod job;
 pub mod noise;
 pub mod proxies;
+pub mod reframe;
 pub mod reverse;
 pub mod scenes;
 pub mod silence;
