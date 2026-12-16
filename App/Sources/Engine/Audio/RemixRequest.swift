@@ -5,7 +5,7 @@ import Foundation
 /// enough because a relink or stream change preserves both UUIDs.
 struct RemixRequest: Sendable {
     enum Failure: Error {
-        case changed, unavailable, silent, mixedEdits, animated, transition, protected, memory
+        case changed, unavailable, silent, mixedEdits, animated, transition, handles, protected, memory
 
         var message: String {
             switch self {
@@ -15,6 +15,7 @@ struct RemixRequest: Sendable {
             case .mixedEdits: return "These pieces have different audio settings or word replacements. Ungroup them before remixing."
             case .animated: return "Remix would erase clip keyframes. Export the automated mix as one file, then remix it."
             case .transition: return "Remove the transition into this music before remixing."
+            case .handles: return "There isn't enough sound after a cut to crossfade. Keep another ending bar or choose No fade."
             case .protected: return "This recording has other word replacements. Export the censored mix as one file, then remix it."
             case .memory: return "This recording needs too much memory to remix here. Export a shorter song and remix that file."
             }
@@ -92,10 +93,10 @@ struct RemixRequest: Sendable {
             && latest.item.audioStreams == item.audioStreams && latest.knownBeats == knownBeats
     }
 
-    /// Rebuild the reported timings from the actual clips. The last piece
-    /// can lose a frame at EOF, even after rounding the join to a frame.
-    func placed(_ plan: MusicRemixPlan, pieces ids: [UUID], in project: Project,
-                settings: MusicRemixSettings) throws -> MusicRemixPlan {
+    /// Finish inside the same undo step. The last piece can lose a frame
+    /// at EOF, even after rounding the join to a frame.
+    func finishPlacement(_ plan: MusicRemixPlan, pieces ids: [UUID], in project: inout Project,
+                         settings: MusicRemixSettings) throws -> (plan: MusicRemixPlan, shorterFade: Bool) {
         guard let track = project.tracks.first(where: { $0.id == trackID }) else { throw Failure.changed }
         let wanted = Set(ids)
         let clips = track.clips.filter { wanted.contains($0.id) }
@@ -110,15 +111,30 @@ struct RemixRequest: Sendable {
         // exact landing beat, keeping its similarity and bar information.
         var remaining = plan.jumps[...]
         result.jumps = []
+        var shorterFade = false
         for (outgoing, incoming) in zip(clips, clips.dropFirst()) {
             guard let index = remaining.firstIndex(where: { $0.to == incoming.sourceStart }) else { throw Failure.changed }
             var jump = remaining[index]
             jump.from = outgoing.sourceRange.end
             result.jumps.append(jump)
             remaining = remaining[(index + 1)...]
+            // A loop may restart at the very first sample. Playing a
+            // centred fade there would jump from silence to half volume.
+            // playedTransitions puts an odd frame on the outgoing tail.
+            if var fade = incoming.transitionIn {
+                let head = rate.floor(max(.zero, incoming.sourceStart - plan.songRange.start))
+                let tail = rate.floor(max(.zero, min(item.duration, plan.songRange.end) - outgoing.sourceRange.end))
+                let safe = min(fade.duration, head + head + rate.frame, tail + tail)
+                guard safe >= rate.frame else { throw Failure.handles }
+                if safe < fade.duration {
+                    fade.duration = safe
+                    try project.setTransition(incoming.id, fade)
+                    shorterFade = true
+                }
+            }
         }
         result.withinTolerance = abs(result.error.seconds) <= Self.tolerance(settings) * plan.beat.seconds + 1e-6
-        return result
+        return (result, shorterFade)
     }
 
     private static func tolerance(_ settings: MusicRemixSettings) -> Double {
