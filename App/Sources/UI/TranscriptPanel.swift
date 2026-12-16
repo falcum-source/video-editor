@@ -32,11 +32,20 @@ struct TranscriptPanel: View {
     @State private var renameScope: TranscriptDocument.Scope?
     @State private var replacement = ""
     @State private var speakerChange: SpeakerChange?
+    @State private var naming: Naming?
+    @State private var namingTask: Task<Void, Never>?
     @State private var reviewingSpeakers = false
     @State private var reviewFilter = TranscriptDocument.ReviewFilter.all
     @State private var lastConfirmation: (token: TranscriptStore.Confirmation, run: ClosedRange<Int>)?
     @State private var reviewSpeakers: [UUID: Set<Int>] = [:]
     @State private var resumeReview: (input: Input, selection: ClosedRange<Int>)?
+
+    private struct Naming {
+        let offer: IsolatedSpeaker
+        let documentID: UUID
+        let run: ClosedRange<Int>
+        let detail: String
+    }
 
     private struct SpeakerChange {
         let documentID: UUID
@@ -157,6 +166,16 @@ struct TranscriptPanel: View {
         } message: { change in
             Text(change.scope.summary + " Applies everywhere the source audio is used. This cannot be undone.")
         }
+        .alert("Name Speaker \((naming?.offer.speaker ?? 0) + 1)", isPresented: Binding(
+            get: { naming != nil }, set: { if !$0 { naming = nil } }
+        ), presenting: naming) { request in
+            TextField("Speaker name", text: $replacement)
+            Button("Cancel", role: .cancel) {}
+            Button("Save name") { saveName(request, name: replacement) }
+                .disabled(replacement.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+        } message: { request in
+            Text(request.detail)
+        }
         .interactiveDismissDisabled(starting || progress.isRunning)
         .tint(sky)
         .task(id: input) { await reload() }
@@ -188,6 +207,7 @@ struct TranscriptPanel: View {
         }
         .onDisappear {
             model.speakerAudition.stop()
+            namingTask?.cancel()
             quietReplacement?.discard()
             quietReplacement = nil
             model.player.pause()
@@ -381,6 +401,7 @@ struct TranscriptPanel: View {
         selection = nil
         correcting = false
         speakerChange = nil
+        naming = nil
         matches = []
         query = ""
         jumpToFirstMatch = false
@@ -536,6 +557,22 @@ struct TranscriptPanel: View {
         if source == nil, let selection { model.editorSeek(next.words[selection.lowerBound].start) }
     }
 
+    private func saveName(_ request: Naming, name: String) {
+        guard let doc = document, doc.id == request.documentID else { return }
+        namingTask?.cancel()
+        namingTask = Task { @MainActor in
+            do {
+                try await model.nameIsolatedSpeaker(request.offer, name: name) {
+                    reviewingSpeakers && canEdit(request.run, in: doc)
+                }
+                lastConfirmation = nil
+                resumeReview = (input, request.run)
+            } catch {
+                if !Task.isCancelled { self.error = error.localizedDescription }
+            }
+        }
+    }
+
     @ViewBuilder
     private func confirmationActions(_ run: ClosedRange<Int>, in doc: TranscriptDocument) -> some View {
         let candidate = doc.detection(run)
@@ -553,6 +590,21 @@ struct TranscriptPanel: View {
                             .lineLimit(2).foregroundStyle(.secondary)
                     }
                     Spacer(minLength: 0)
+                    if let offer = store.isolatedSpeakers[candidate.mediaID]?[candidate.speaker],
+                       let item = model.project.mediaItem(candidate.mediaID),
+                       let file = store.all[candidate.mediaID] {
+                        Button("Name") {
+                            guard canEdit(run, in: doc) else { return }
+                            model.speakerAudition.stop()
+                            let scope = doc.renameScope(candidate.speaker, in: file)
+                            let turns = offer.turns == 1 ? "1 passage" : "\(offer.turns) passages"
+                            let detail = "\(item.name) · \(offer.input)\n\(turns) · \(scope.summary)\n"
+                                + "Check this mic had one speaker. Only the existing group is renamed."
+                            replacement = ""
+                            naming = Naming(offer: offer, documentID: doc.id, run: run, detail: detail)
+                        }
+                        .accessibilityLabel("Name \(label) from \(offer.input)")
+                    }
                     Button("Confirm") {
                         guard canEdit(run, in: doc) else { return }
                         model.speakerAudition.stop()

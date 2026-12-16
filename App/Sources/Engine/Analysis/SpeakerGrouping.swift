@@ -173,6 +173,8 @@ struct SpeakerReading: Sendable {
         return result
     }
 
+    static let minimumMicWords = 3
+
     private static func recordingLabels(_ words: [(reading: Self, speaker: Int?)], reserved: Set<Int>) -> [Int?] {
         // A microphone is evidence only within one recording. Require repeated, clean
         // observations from two inputs before using it instead of a pitch estimate.
@@ -180,7 +182,7 @@ struct SpeakerReading: Sendable {
         for (index, word) in words.enumerated() {
             if let mic = word.reading.microphone { byMic[mic, default: []].append(index) }
         }
-        let supported = byMic.filter { $0.value.count >= 3 }
+        let supported = byMic.filter { $0.value.count >= minimumMicWords }
         let sources = Dictionary(grouping: supported.keys, by: \.mediaID)
         let independent = Set(sources.filter { $0.value.count >= 2 }.keys)
         if independent.isEmpty && !words.contains(where: { $0.reading.requiresIndependentMic }) {
@@ -192,7 +194,7 @@ struct SpeakerReading: Sendable {
         var covered = Set<Int>()
         for (mic, indices) in byMic.sorted(by: { $0.value[0] < $1.value[0] }) where independent.contains(mic.mediaID) {
             covered.formUnion(indices)
-            guard indices.count >= 3 else { continue }
+            guard indices.count >= minimumMicWords else { continue }
             let corrections = indices.compactMap { result[$0] }
             let distinct = Set(corrections)
             guard distinct.count <= 1,

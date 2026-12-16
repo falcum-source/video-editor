@@ -64,9 +64,31 @@ final class TranscriptStore: ObservableObject {
     // Session only. Older files contain no evidence of how a number was assigned.
     // Keep source-word indices for the live scan, never voice features or audio.
     @Published private(set) var inferredSpeakerWords: [UUID: Set<Int>] = [:] {
-        didSet { reviewRevision = UUID() }
+        didSet {
+            reviewRevision = UUID()
+            if !isolatedSpeakers.isEmpty { isolatedSpeakers.removeAll() }
+        }
     }
     private var reviewRevision = UUID()
+    @Published var isolatedSpeakers: [UUID: [Int: IsolatedSpeaker]] = [:]
+
+    /// Saving a name changes no group membership. Keep the other offers
+    /// from this same scan available, including the opposite stereo side.
+    func nameIsolatedSpeaker(_ offer: IsolatedSpeaker, name: String) throws {
+        let id = offer.mediaID, speaker = offer.speaker
+        let cleaned = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleaned.isEmpty, isolatedSpeakers[id]?[speaker]?.id == offer.id,
+              routes[id] == offer.route.map(\.index), var file = all[id],
+              file.speakers.indices.contains(speaker), file.speakers[speaker] == "Speaker \(speaker + 1)",
+              let guesses = inferredSpeakerWords[id],
+              file.words.indices.allSatisfy({ file.words[$0].speaker != speaker || guesses.contains($0) })
+        else { throw StaleTranscript() }
+        var others = isolatedSpeakers
+        others[id]?[speaker] = nil
+        file.speakers[speaker] = cleaned
+        try save(file)
+        isolatedSpeakers = others
+    }
 
     /// Confirmation changes only this session's evidence for future scans. Never
     /// rewrite the transcript or its microphone choices to toggle this flag.

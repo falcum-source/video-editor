@@ -120,6 +120,7 @@ extension EditorModel {
             let ids = timeline.map(\.mediaID).filter { seen.insert($0).inserted }
             var observations: [(reading: SpeakerReading, speaker: Int?)] = []
             var positions: [(id: UUID, start: Int, indices: [Int])] = []
+            var routes: [UUID: (tracks: [MediaAudioStream], identity: MediaFileIdentity)] = [:]
             for (i, id) in ids.enumerated() {
                 guard !progress.isCancelled, !Task.isCancelled, !isGone else { return false }
                 guard let source = sources[id], let item = snapshot.mediaItem(id), let t = working[id] else {
@@ -136,6 +137,12 @@ extension EditorModel {
                 let readings = try await withTaskCancellationHandler {
                     try await job.value
                 } onCancel: { job.cancel() }
+                if let identity = source.entry.fileIdentity, readings.values.contains(where: { $0.microphone != nil }),
+                   let route = await Self.namingRoute(item, source.entry, streams: source.streams,
+                                                     split: splitStereo.contains(id)),
+                   await MediaFileIdentity.read(source.entry.asset.url) == identity {
+                    routes[id] = (route, identity)
+                }
                 let first = observations.count
                 var measured: [Int] = []
                 for index in indices {
@@ -148,7 +155,7 @@ extension EditorModel {
             }
             guard !progress.isCancelled, !Task.isCancelled, !isGone else { return false }
             // Group immutable snapshots and edit each transcript once, away from the editor.
-            let grouping = Task.detached(priority: .userInitiated) { [working, observations, positions] in
+            let grouping = Task.detached(priority: .userInitiated) { [working, observations, positions, routes] in
                 try Task.checkCancellation()
                 let observed = Set(observations.compactMap(\.speaker))
                 let reserved = Self.reservedSpeakerIDs(in: working, observed: observed)
@@ -162,6 +169,7 @@ extension EditorModel {
                 let labels = SpeakerReading.labels(observations, reserved: reserved, inferred: inferred)
                 try Task.checkCancellation()
                 var hasSpeaker = timeline.contains { $0.speaker != nil }
+                var offers: [UUID: [Int: IsolatedSpeaker]] = [:]
                 var changes = working.filter { original[$0.key] == nil }
                 for (id, start, indices) in positions {
                     try Task.checkCancellation()
@@ -175,9 +183,20 @@ extension EditorModel {
                         }
                         changed = true
                     }
-                    if changed { changes[id] = file; hasSpeaker = true }
+                    guard changed else { continue }
+                    changes[id] = file
+                    hasSpeaker = true
+                    if let route = routes[id], let before = working[id] {
+                        var microphones: [Int: Int] = [:]
+                        for (offset, index) in indices.enumerated() {
+                            microphones[index] = observations[start + offset].reading.microphone?.stream
+                        }
+                        offers[id] = IsolatedSpeaker.offers(before: before, after: file, microphones: microphones,
+                                                           route: route.tracks, split: splitStereo.contains(id),
+                                                           identity: route.identity)
+                    }
                 }
-                return (changes: changes, hasSpeaker: hasSpeaker)
+                return (changes: changes, hasSpeaker: hasSpeaker, offers: offers)
             }
             progress.attach(grouping)
             let result = try await withTaskCancellationHandler {
@@ -202,6 +221,9 @@ extension EditorModel {
                 message = notice
                 return false
             }
+            transcripts.isolatedSpeakers = result.offers.filter { id, offers in
+                !offers.isEmpty && transcripts.sourceStreams(id) == sources[id]?.streams
+            }
             if let (id, time) = firstMiss, let item = snapshot.mediaItem(id) {
                 message = "Check \(item.name) near \(snapshot.settings.frameRate.timecode(time)) for possible missed speech."
             }
@@ -210,6 +232,36 @@ extension EditorModel {
             if !progress.isCancelled && !Task.isCancelled { message = error.localizedDescription }
             return false
         }
+    }
+
+    /// A route suitable for detection might be a downmix or have legacy
+    /// track IDs. Only advertise actual mono tracks or verified stereo sides.
+    private static func namingRoute(_ item: MediaItem, _ entry: MediaLibrary.Loaded, streams: [Int],
+                                    split: Bool) async -> [MediaAudioStream]? {
+        let route = streams.compactMap { item.audioStream($0) }
+        guard route.map(\.index) == streams, IsolatedSpeaker.inputs(route, split: split) != nil else { return nil }
+        for stream in route {
+            guard !Task.isCancelled, let track = entry.audio(stream: stream.index),
+                  Int(track.trackID) == stream.trackID,
+                  let formats = try? await track.load(.formatDescriptions), !formats.isEmpty,
+                  formats.allSatisfy({
+                      CMAudioFormatDescriptionGetStreamBasicDescription($0)?.pointee.mChannelsPerFrame == UInt32(stream.channels)
+                  }) else { return nil }
+            let name = await MediaLibrary.trackName(track)
+            guard SpeakerCapture.individualMic(channels: 1, name: name) else { return nil }
+        }
+        return route
+    }
+
+    @MainActor
+    func nameIsolatedSpeaker(_ offer: IsolatedSpeaker, name: String, stillCurrent: () -> Bool) async throws {
+        let streams = offer.route.map(\.index)
+        guard let item = project.mediaItem(offer.mediaID), let entry = library.reviewedAudio(item, streams: streams),
+              entry.fileIdentity == offer.identity, await MediaFileIdentity.read(entry.asset.url) == offer.identity,
+              !Task.isCancelled, stillCurrent(), project.mediaItem(offer.mediaID) == item,
+              library.entry(item.id)?.asset === entry.asset,
+              streams.compactMap({ item.audioStream($0) }) == offer.route else { throw SpeakerMicrophones.Failure.changed }
+        try transcripts.nameIsolatedSpeaker(offer, name: name)
     }
 
     /// A complete recognition pass can be useful even when no speaker was identifiable.
