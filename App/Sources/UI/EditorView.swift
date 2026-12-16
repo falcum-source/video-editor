@@ -8,6 +8,7 @@ struct EditorView: View {
     @Environment(\.supportsMultipleWindows) private var supportsMultipleWindows
     @Environment(\.openWindow) private var openWindow
     @State private var controlWindowID = UUID()
+    @Environment(\.dynamicTypeSize) private var typeSize
     @Environment(\.scenePhase) private var phase
 
     @State private var showTranscript = false
@@ -64,7 +65,8 @@ struct EditorView: View {
             let canvas = PanelLayout(size: size, rowFraction: CGFloat(monitorPercent) / 100,
                                      sideFraction: CGFloat(browserPercent) / 168, timelineFirst: timelineFirst)
             let width = PanelSplit.phoneWidth(size, fraction: canvas.rowFraction)
-            let height = size.height * canvas.rowFraction
+            let height = PanelSplit.programHeight(size, fraction: canvas.rowFraction)
+            let short = !sideBySide && size.height - height - 3 < PanelLayout.contentHeight(.sequence)
             // The browser and Program keep their columns when a different tab is selected.
             // Only a deliberate split or dock change adds a column.
             let separate = docked && landscapeSplit
@@ -74,7 +76,7 @@ struct EditorView: View {
             let standard = layout {
                 ForEach(timelineFirst ? [true, false] : [false, true], id: \.self) { timeline in
                     if timeline {
-                        sequence(docked: docked, compact: sideBySide)
+                        standardSequence(docked: docked, compact: sideBySide, short: short)
                             .frame(maxWidth: .infinity, maxHeight: .infinity)
                             .background(Studio.panel)
                             .dropDestination(for: String.self) { items, _ in move(items, to: .sequence) }
@@ -448,7 +450,8 @@ struct EditorView: View {
                         tab = item
                     } label: {
                         let symbol = item == .effects ? "sparkles" : (item == .controls ? "slider.horizontal.3" : "rectangle.stack")
-                        let iconOnly = narrow && (item != .effects || area.size.width < 160)
+                        let iconOnly = (narrow && (item != .effects || area.size.width < 160))
+                            || (typeSize.isAccessibilitySize && area.size.width < 420)
                         WorkspaceTab(title: item.rawValue, selected: active, movable: movable,
                                      compactSymbol: iconOnly ? symbol : nil)
                     }
@@ -462,6 +465,18 @@ struct EditorView: View {
         }
         .frame(height: 44)
         .background(Studio.canvas)
+    }
+
+    @ViewBuilder
+    private func standardSequence(docked: Bool, compact: Bool, short: Bool) -> some View {
+        if short {
+            ScrollView {
+                sequence(docked: docked, compact: compact)
+                    .frame(height: PanelLayout.contentHeight(.sequence))
+            }
+        } else {
+            sequence(docked: docked, compact: compact)
+        }
     }
 
     private func sequence(docked: Bool, compact: Bool) -> some View {
@@ -499,6 +514,9 @@ struct EditorView: View {
                 if let clip = model.selectedClip, let location = model.project.locate(clip.id),
                    !model.project.tracks[location.track].locked {
                     ClipLinkAction(model: model, clip: clip, compact: true)
+                } else if !docked {
+                    // The appearance of Link must not collapse tab titles into icons.
+                    Color.clear.frame(width: 44, height: 44).allowsHitTesting(false)
                 }
             }
             .disabled(model.isDragging)
@@ -511,7 +529,8 @@ struct EditorView: View {
                     effectsPanel(controls: tab == .controls)
                 }
             } else {
-                EditorTools(model: model, showsTitles: !compact, openVoiceOver: { showVoiceOver = true })
+                EditorTools(model: model, showsTitles: !compact && !typeSize.isAccessibilitySize,
+                            openVoiceOver: { showVoiceOver = true })
                     .frame(height: compact ? 44 : 56)
                     .padding(.leading, 44)
                     .overlay(alignment: .leading) { multiSelectButton }
