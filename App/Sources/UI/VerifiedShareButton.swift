@@ -28,7 +28,7 @@ struct VerifiedShareButton<Content: View>: View {
                 try Task.checkCancellation()
                 prepared = copy
             } catch {
-                if !Task.isCancelled { failure = error.localizedDescription }
+                if !Task.isCancelled { failure = VerifiedShare.message(for: error) }
             }
         }
         .sheet(item: $prepared) { copy in
