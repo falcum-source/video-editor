@@ -77,6 +77,16 @@ vs Saturation. The eyedropper samples a Rec. 709 thumbnail before secondary corr
 supports mask modes, spatial blur, temperature, tint and contrast. Check preview and exported pixels
 on Apple hardware, including HDR highlights with a mask visible.
 
+## Waiting in `Core/` for the iPad engine: several secondaries, and Export .cube
+- `ColorGrade.secondaries` is a list (at most 8), applied in order, each keyed on the colour the ones before it
+  gave (`ColorGrade.applyAfterLook`). `grade.secondary` still reads and writes the first one, so the code that knows
+  one keeps working, but the compositor should draw them all in order. That includes each one's own blurred key,
+  worked out from the picture as it is after the secondaries before it. The inspector needs a way to add, choose,
+  reorder and remove them. The eyedropper's picture for one is the clip with only the secondaries before it.
+  "Hide the mask" should hide every secondary's mask.
+- "Export .cube…": `clip.color.exportedLUT(lut: <the look's CubeLUT>, at: clip.sourceTime(at: playhead), title:)`
+  then `.cubeText()` written to a file the person picks (33 points, the same file the Windows app writes).
+
 ## When the owner says "stop" (or "Claude is back")
 1. Commit and push what you have, even if it's unfinished (say so in the commit message).
 2. Update each pull request's description: what is done, what is half done, and what you would do next.
