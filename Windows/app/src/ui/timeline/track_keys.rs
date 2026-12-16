@@ -16,7 +16,7 @@ use egui::{Color32, Painter, Pos2, Rect, Stroke};
 const KEY_REACH: f32 = 7.0;
 const LINE_REACH: f32 = 5.0;
 /// Teal, apart from the clips' own keyframe lines (yellow).
-const LINE: Color32 = Color32::from_rgb(96, 214, 200);
+pub const LINE: Color32 = Color32::from_rgb(96, 214, 200);
 
 pub fn name(param: MixAutomation) -> &'static str {
     match param { MixAutomation::Volume => "Track volume", MixAutomation::Pan => "Track pan" }
@@ -60,6 +60,18 @@ pub enum Pick {
     Key(Time),
     /// The line, at this time (on a frame).
     Line(Time),
+}
+
+/// The value at the playhead for the track header: "Vol −3.1 dB" or "Pan L30", and whether it comes from
+/// automation.
+pub fn readout(project: &Project, track: Id, param: MixAutomation, at: Time) -> (String, bool) {
+    let v = value(project, track, param, at);
+    let automated = project.mix_automation_value(param, MixStrip::Track(track), at).is_some();
+    let text = match param {
+        MixAutomation::Volume => format!("Vol {} dB", crate::ui::mixer::db_text(v)),
+        MixAutomation::Pan => format!("Pan {}", crate::ui::mixer::pan_text(v)),
+    };
+    (text, automated)
 }
 
 /// The keyframe, or else the line, under `pos` in a track's lane.
@@ -183,6 +195,16 @@ mod tests {
         assert!(e.project().problems().is_empty());
         e.undo();
         assert_eq!(e.project().mix_automation(MixAutomation::Volume, strip).len(), 3);
+    }
+
+    #[test]
+    fn the_header_reads_the_automation_at_the_playhead() {
+        let (mut e, track) = editor();
+        let s = Time::seconds;
+        assert_eq!(readout(e.project(), track, MixAutomation::Volume, s(1.0)), ("Vol 0.0 dB".to_string(), false));
+        e.edit("Mix automation", |p| p.set_mix_automation(&[(s(1.0), 0.5)], MixAutomation::Volume, MixStrip::Track(track)));
+        let (text, automated) = readout(e.project(), track, MixAutomation::Volume, s(1.0));
+        assert!(automated && text.starts_with("Vol ") && text.contains("6.0"), "{text}");
     }
 
     #[test]
