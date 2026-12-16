@@ -6,7 +6,7 @@
 //! keyframe at the playhead, a clip without gets its plain value.
 
 use super::keyframes::Target;
-use crate::editor::looks::{self, ClipProperty};
+use crate::editor::looks;
 use crate::editor::Editor;
 use editor_core::{Clip, EditError, Id, Project, Time};
 
@@ -178,6 +178,5 @@ mod tests {
         assert!(editor.edit("Fade in", |p| { p.adjust(ids[0], |c| c.fade_in = Time::seconds(0.5))?; set_others(p, &selected, Slot::FadeIn, 0.5, playhead); Ok(()) }));
         assert!(ids.iter().all(|&id| editor.project().clip(id).unwrap().fade_in == Time::seconds(0.5)));
         assert!(!is_mixed(editor.project(), &selected, Slot::FadeIn, playhead));
-        let _ = ClipProperty::Opacity;
     }
 }
