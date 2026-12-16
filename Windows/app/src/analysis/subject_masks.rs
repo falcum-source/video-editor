@@ -245,6 +245,7 @@ pub fn request(media_id: Id, source: &SourceIdentity, frame_count: usize, start:
         key: JobKey { media_id, source_revision: source.revision.clone(), correction_revision: 1 },
         start: start.min(frame_count.saturating_sub(1)),
         prompt: Prompt { include: include.to_vec(), exclude: exclude.to_vec(), corrected: None },
+        corrections: vec![],
         propagation: if start == 0 { Propagation::Forward } else { Propagation::Both },
         first: 0,
         last: frame_count.saturating_sub(1),
@@ -254,6 +255,64 @@ pub fn request(media_id: Id, source: &SourceIdentity, frame_count: usize, start:
         stop_at_scene_cut: false,
         memory_cap: 1 << 30,
     }
+}
+
+/// A correction's request: the subject chosen again on frame `at` and followed on to the clip's end, found afresh
+/// at every later correction (`later`, frame indexes and prompts) on the way. The frames before `at` aren't
+/// looked at: they are kept as they were (`save_corrected`).
+pub fn correction_request(media_id: Id, source: &SourceIdentity, frame_count: usize, at: usize, prompt: Prompt,
+                          later: Vec<(usize, Prompt)>, revision: u32) -> JobRequest {
+    let mut r = request(media_id, source, frame_count, at, &prompt.include, &prompt.exclude);
+    r.key.correction_revision = revision;
+    r.propagation = Propagation::Forward;
+    r.corrections = std::iter::once((r.start, prompt)).chain(later.into_iter().filter(|(i, _)| *i > at)).collect();
+    r
+}
+
+/// The clicks saved with a cutout as prompts, one per frame time, in time order.
+pub fn prompts(seeds: &[SubjectSeed]) -> Vec<(Time, Prompt)> {
+    let mut out: Vec<(Time, Prompt)> = vec![];
+    let mut sorted: Vec<&SubjectSeed> = seeds.iter().collect();
+    sorted.sort_by_key(|s| s.time);
+    for s in sorted {
+        if out.last().is_none_or(|(t, _)| *t != s.time) { out.push((s.time, Prompt::default())); }
+        let prompt = &mut out.last_mut().expect("just pushed").1;
+        let point = (s.x as f32, s.y as f32);
+        if s.exclude { prompt.exclude.push(point) } else { prompt.include.push(point) }
+    }
+    out
+}
+
+/// The clicks of a prompt as saved seeds, on the frame at `time`.
+pub fn seeds(time: Time, include: &[(f32, f32)], exclude: &[(f32, f32)]) -> Vec<SubjectSeed> {
+    let seed = |&(x, y): &(f32, f32), exclude: bool| SubjectSeed { time, x: x as f64, y: y as f64, exclude };
+    include.iter().map(|p| seed(p, false)).chain(exclude.iter().map(|p| seed(p, true))).collect()
+}
+
+/// Saves a correction's frames over an older cutout's as a new cutout (the old one stays, so undo goes back to
+/// it): the frames the correction made replace the old ones from its frame on, the earlier ones are kept, and its
+/// clicks replace any made on the same frame. Gives the new cutout's id.
+pub fn save_corrected(project_folder: &Path, old: Id, at: Time, clicks: Vec<SubjectSeed>, result: &JobResult) -> Result<Id, String> {
+    match &result.stop {
+        Stop::Cancelled => return Err("Cancelled.".into()),
+        Stop::Failed(why) => return Err(why.clone()),
+        _ => {}
+    }
+    if result.frames.is_empty() { return Err("The subject wasn't found on that frame.".into()); }
+    let (asset, file) = MatteAsset::load(project_folder, old).map_err(|e| format!("The cutout can't be read: {e}"))?;
+    let kept = (0..file.entries.len()).map(|i| file.encoded(i)).collect::<Result<Vec<_>, _>>()
+        .map_err(|e| format!("The cutout is damaged: {e}"))?;
+    let frames = cutout::job::merge(kept, result.frames.clone());
+    let revision = asset.correction_revision + 1;
+    let (first, last) = (frames.first().expect("frames"), frames.last().expect("frames"));
+    let mut seeds: Vec<SubjectSeed> = asset.seeds.iter().filter(|s| s.time != at).cloned().collect();
+    seeds.extend(clicks);
+    let corrected = MatteAsset {
+        id: Id::new(), correction_revision: revision, frames: cutout::asset::frames_name(revision),
+        covered_start: first.entry.time, covered_end: last.entry.time + last.entry.duration, seeds, ..asset
+    };
+    corrected.save(project_folder, &frames).map_err(|e| format!("The cutout couldn't be saved: {e}"))?;
+    Ok(corrected.id)
 }
 
 /// The frame of a clip's frame list shown at a media time.
@@ -376,7 +435,7 @@ mod tests {
         assert_eq!(frame_index(&list, Time::seconds(2.5 / 30.0)), 2);
         let result = cutout::job::run(&backend, &mut frames, &list, &req, &Default::default(), &Default::default());
         assert_eq!(result.frames.len(), list.len(), "{:?}", result.stop);
-        let seeds = vec![SubjectSeed { time: list[2].0, x: 0.25, y: 0.5 }];
+        let seeds = vec![SubjectSeed { time: list[2].0, x: 0.25, y: 0.5, exclude: false }];
         let id = save(&folder, media, source, (8, 4), seeds, backend.name(), backend.version(), &result).unwrap();
 
         // The effect names it, and the renderer finds its frames.
@@ -400,6 +459,42 @@ mod tests {
         m.mattes.forget(id);
         assert!(m.at(Time::seconds(0.05)).is_none());
         assert!(m.mattes.problem(id, "a.mp4").is_some());
+        let _ = std::fs::remove_dir_all(folder);
+    }
+
+    #[test]
+    fn a_correction_is_saved_as_a_new_cutout_keeping_the_earlier_frames() {
+        let folder = std::env::temp_dir().join(format!("destinova-cutout-fix-{}", Id::new()));
+        std::fs::create_dir_all(folder.join("Media")).unwrap();
+        std::fs::write(folder.join("Media").join("a.mp4"), b"a video").unwrap();
+        let source = SourceIdentity::of_file(&folder.join("Media").join("a.mp4")).unwrap();
+        let flat = |v: f32| Matte::from_coverage(8, 4, Precision::Bits8, &[v; 32]);
+        let mut frames = ClipFrames::from_source(Box::new(VecSource::new(pictures(6))), TimeRange::new(Time::ZERO, Time::seconds(0.2)));
+        let list = frames.frames();
+        let media = Id::new();
+        // First: the subject everywhere half covered.
+        let backend = SuppliedMattes::new(8, 4, list.iter().map(|f| (f.0, flat(0.5))));
+        let first = cutout::job::run(&backend, &mut frames, &list, &request(media, &source, list.len(), 0, &[(0.5, 0.5)], &[]),
+                                     &Default::default(), &Default::default());
+        let old = save(&folder, media, source.clone(), (8, 4), seeds(list[0].0, &[(0.5, 0.5)], &[]), "t", "1", &first).unwrap();
+        // Corrected on frame 3: from there the subject is fully covered.
+        let backend = SuppliedMattes::new(8, 4, list.iter().map(|f| (f.0, flat(1.0))));
+        let fix = Prompt { include: vec![(0.4, 0.4)], exclude: vec![(0.9, 0.9)], corrected: None };
+        let req = correction_request(media, &source, list.len(), 3, fix.clone(), vec![], 2);
+        let again = cutout::job::run(&backend, &mut frames, &list, &req, &Default::default(), &Default::default());
+        let new = save_corrected(&folder, old, list[3].0, seeds(list[3].0, &fix.include, &fix.exclude), &again).unwrap();
+        assert_ne!(new, old);
+        let (asset, file) = MatteAsset::load(&folder, new).unwrap();
+        let values: Vec<u16> = (0..file.entries.len()).map(|i| file.frame(i).unwrap().values[0]).collect();
+        assert_eq!(values.len(), list.len());
+        assert!(values[..3].iter().all(|&v| v < 40000) && values[3..].iter().all(|&v| v == 65535), "{values:?}");
+        assert_eq!(asset.correction_revision, 2);
+        // Both clicks of both frames kept, Alt-clicks marked, and read back as prompts.
+        let p = prompts(&asset.seeds);
+        assert_eq!(p.len(), 2);
+        assert_eq!((p[1].0, p[1].1.include.clone(), p[1].1.exclude.clone()), (list[3].0, vec![(0.4, 0.4)], vec![(0.9, 0.9)]));
+        // The old cutout is still there for undo.
+        assert!(MatteAsset::load(&folder, old).is_ok());
         let _ = std::fs::remove_dir_all(folder);
     }
 }
