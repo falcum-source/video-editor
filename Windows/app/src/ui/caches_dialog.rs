@@ -71,7 +71,7 @@ impl CachesDialog {
         let total: u64 = self.sizes.iter().map(|s| s.1).sum();
         let modal = egui::Modal::new(egui::Id::new("caches-dialog")).frame(widgets::dialog_frame(ctx)).show(ctx, |ui| {
             ui.set_width(520.0);
-            ui.label(RichText::new("Caches").font(theme::bold(theme::HEADING_SIZE)).color(Color32::WHITE));
+            super::widgets::dialog_title(ui, "Caches", true);
             ui.label(RichText::new("Files kept to make the app faster. Deleting them frees the space and never touches your footage or projects.")
                 .color(theme::TEXT_DIM).size(theme::SMALL_SIZE));
             ui.add_space(8.0);

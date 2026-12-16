@@ -3,6 +3,7 @@ import Foundation
 
 enum TimelineTool: String, CaseIterable {
     case select = "Select", ripple = "Ripple", roll = "Roll", slip = "Slip", slide = "Slide"
+    case splitEdit = "J/L cut"
 
     var symbol: String {
         switch self {
@@ -11,6 +12,7 @@ enum TimelineTool: String, CaseIterable {
         case .roll: return "arrow.left.and.right"
         case .slip: return "film"
         case .slide: return "rectangle.center.inset.filled"
+        case .splitEdit: return "scissors"
         }
     }
 
@@ -21,6 +23,7 @@ enum TimelineTool: String, CaseIterable {
         case .roll: return "Move the cut between touching clips"
         case .slip: return "Change the source frames inside a clip"
         case .slide: return "Move a clip and trim its neighbours"
+        case .splitEdit: return "Trim one edge and unlink sound from picture"
         }
     }
 
@@ -85,6 +88,7 @@ struct TimelineDrag {
     // Only the clips changing under the finger get ghosts. Their old edges and
     // audio beats must not attract the selection back to its starting position.
     mutating func prepare(in project: Project, selected: [UUID], playhead: Time, beats: Bool) -> Set<UUID> {
+        if tool == .splitEdit { return [clip.id] }
         guard tool == .select else { return Set(project.linkedClips(of: clip.id).map(\.id)) }
         let affected: Set<UUID>
         switch mode {
@@ -142,6 +146,8 @@ struct TimelineDrag {
         // Restoring the grabbed tracks keeps shared edges and fades stable when reversing a drag.
         project.tracks = baseline
         switch tool {
+        case .splitEdit:
+            try Self.trimOneEdge(in: &project, clip: clip, start: mode == .start, to: time)
         case .ripple:
             if mode == .start { try project.rippleTrimStart(clip.id, to: time) }
             else { try project.rippleTrimEnd(clip.id, to: time) }
@@ -152,6 +158,15 @@ struct TimelineDrag {
         case .slide: try project.slide(clip.id, toStart: time)
         case .select: try applySelection(to: &project, track: track, time: time)
         }
+    }
+
+    static func trimOneEdge(in project: inout Project, clip: Clip, start: Bool, to time: Time) throws {
+        // Dragging back onto the original edge must restore the original link.
+        guard time != (start ? clip.start : clip.end) else { return }
+        if let link = clip.linkID, project.tracks.contains(where: { track in
+            track.locked && track.clips.contains { $0.linkID == link }
+        }) { throw EditError.trackLocked }
+        try project.trimEdgeAlone(clip.id, atStart: start, to: time)
     }
 
     private func applySelection(to project: inout Project, track: UUID, time: Time) throws {

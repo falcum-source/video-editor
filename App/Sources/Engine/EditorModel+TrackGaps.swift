@@ -15,6 +15,17 @@ extension Track {
 }
 
 extension EditorModel {
+    /// A track lock temporarily overrides sync lock without changing the user's setting.
+    @discardableResult
+    func setTrackSyncLocked(_ trackID: UUID, _ enabled: Bool) -> Bool {
+        guard !isDragging, !isRecordingVoiceOver, let track = project.track(trackID),
+              track.syncLocked != enabled else { return false }
+        return proEdit(enabled ? "Sync lock \(track.name)" : "Remove sync lock from \(track.name)") { project in
+            guard let index = project.tracks.firstIndex(where: { $0.id == trackID }) else { throw EditError.noSuchTrack }
+            project.tracks[index].syncLocked = enabled
+        }
+    }
+
     /// Close gaps on this track in the open sequence. Core moves later clips on
     /// linked tracks too, skipping individual gaps where that would collide.
     @discardableResult
@@ -28,7 +39,7 @@ extension EditorModel {
             closed = try project.closeGaps(on: trackID)
         }) else { return 0 }
         if closed < count {
-            let reason = "A linked track is locked or has a clip in the way."
+            let reason = "Check for locked linked tracks or clips in the way on linked or sync-locked tracks."
             message = closed == 0 ? "No gaps closed on \(track.name). \(reason)"
                 : "Closed \(closed) of \(count) gaps on \(track.name). \(reason)"
         }

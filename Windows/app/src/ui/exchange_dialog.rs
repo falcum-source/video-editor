@@ -9,7 +9,7 @@ use crossbeam_channel::Receiver;
 use editor_core::exchange::{self, package, ExchangeFormat, ExchangeOptions};
 use editor_core::export_settings::ExportRange;
 use editor_core::{Id, Project};
-use egui::{Align, Color32, Layout, RichText};
+use egui::{Align, Layout, RichText};
 use std::collections::HashMap;
 use std::path::PathBuf;
 
@@ -69,7 +69,7 @@ impl ExchangeDialog {
         }
         let busy = self.running.is_some() || self.picking.is_some();
         let modal = egui::Modal::new(egui::Id::new("exchange-dialog"))
-            .frame(egui::Frame::popup(&ctx.style()).fill(theme::PANEL).inner_margin(14).corner_radius(4))
+            .frame(super::widgets::dialog_frame(ctx))
             .show(ctx, |ui| {
                 ui.set_width(460.0);
                 match kind {
@@ -82,7 +82,7 @@ impl ExchangeDialog {
     }
 
     fn editors_ui(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, project: &Project, busy: bool, close: &mut bool) {
-        ui.label(RichText::new("Export for other editors").font(theme::bold(theme::HEADING_SIZE)).color(Color32::WHITE));
+        super::widgets::dialog_title(ui, "Export for other editors", true);
         ui.label(RichText::new("The main timeline as a file another editing app opens: cuts, tracks, speed, transitions and markers.")
             .size(theme::SMALL_SIZE).color(theme::TEXT_DIM));
         ui.add_space(8.0);
@@ -138,7 +138,7 @@ impl ExchangeDialog {
     }
 
     fn chapters_ui(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, project: &Project, close: &mut bool) {
-        ui.label(RichText::new("Export chapters").font(theme::bold(theme::HEADING_SIZE)).color(Color32::WHITE));
+        super::widgets::dialog_title(ui, "Export chapters", true);
         ui.label(RichText::new("Chapter lines for a YouTube description, from the markers (each marker starts a chapter).")
             .size(theme::SMALL_SIZE).color(theme::TEXT_DIM));
         ui.add_space(6.0);

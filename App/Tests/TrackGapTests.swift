@@ -28,6 +28,61 @@ final class TrackGapTests: XCTestCase {
         return project
     }
 
+    private func unlinkedMusic() throws -> Project {
+        var project = Project(name: "Ripple")
+        let shot = MediaItem(name: "Shot", kind: .video, fileName: "shot.mov", duration: t(2))
+        let music = MediaItem(name: "Music", kind: .audio, fileName: "song.wav", duration: t(0.5), hasAudio: true)
+        project.media = [shot, music]
+        for start in [0.0, 2] {
+            try project.insert(media: shot.id, inTrack: project.videoTracks[0].id, at: t(start), linkSound: false)
+        }
+        for start in [1.0, 5] {
+            try project.insert(media: music.id, inTrack: project.audioTracks[0].id, at: t(start))
+        }
+        return project
+    }
+
+    @MainActor
+    func testSyncLockMovesLaterMusicAndUndoesSeparatelyFromTheRipple() throws {
+        let project = try unlinkedMusic()
+        let audio = project.audioTracks[0].id
+        withModel(project) { model in
+            XCTAssertTrue(model.setTrackSyncLocked(audio, true))
+            XCTAssertFalse(model.setTrackSyncLocked(audio, true))
+            let enabled = model.project
+            XCTAssertTrue(enabled.audioTracks[0].syncLocked)
+            model.selection = project.videoTracks[0].clips[1].id
+            model.deleteSelection(ripple: true)
+            XCTAssertEqual(model.project.audioTracks[0].clips.map(\.start), [t(1), t(3)])
+            model.undo()
+            XCTAssertEqual(model.project, enabled)
+            model.undo()
+            XCTAssertEqual(model.project, project)
+            XCTAssertFalse(model.canUndo)
+            model.redo()
+            XCTAssertEqual(model.project, enabled)
+        }
+    }
+
+    @MainActor
+    func testBlockedRippleReportsSyncLockWithoutAddingAnUndoStep() throws {
+        let project = try unlinkedMusic()
+        withModel(project) { model in
+            let audio = project.audioTracks[0]
+            model.selection = project.videoTracks[0].clips[0].id
+            XCTAssertTrue(model.setTrackSyncLocked(audio.id, true))
+            let enabled = model.project
+            model.deleteSelection(ripple: true)
+            XCTAssertEqual(model.message, "A clip on a sync-locked track is in the way.")
+            XCTAssertEqual(model.project, enabled)
+            XCTAssertEqual(model.undoName, "Sync lock \(audio.name)")
+            XCTAssertTrue(model.setTrackSyncLocked(audio.id, false))
+            model.deleteSelection(ripple: true)
+            XCTAssertEqual(model.project.videoTracks[0].clips.count, 1)
+            XCTAssertEqual(model.project.audioTracks[0], audio)
+        }
+    }
+
     @MainActor
     func testClosingFromAudioMovesLinkedVideoInOneUndoStep() throws {
         let project = try spacedClips()
