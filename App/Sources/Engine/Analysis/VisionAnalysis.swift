@@ -188,13 +188,11 @@ enum VisionAnalysis {
     /// Calls `each` for frames about `perSecond` apart (every frame when the file has fewer).
     private static func sampled(_ reader: FrameReader, range: TimeRange, perSecond: Double, progress: (Double) -> Void,
                                 _ each: (FrameReader.Frame) throws -> Void) throws {
-        let gap = Time(seconds: 1 / max(1, perSecond))
-        var next = range.start
-        try reader.forEachFrame(in: range) { frame in
+        // Apply the same 4 ms tolerance before converting and rotating a
+        // decoded frame. A 30 fps file still gives every other frame at 15 Hz.
+        let gap = Time(seconds: 1 / max(1, perSecond)) - Time(seconds: 0.004)
+        try reader.forEachFrame(in: range, every: gap) { frame in
             progress(fraction(frame.time, in: range))
-            // A little early counts, so a 30 fps file sampled 15 times a second takes every other frame.
-            guard frame.time + Time(seconds: 0.004) >= next else { return true }
-            next = frame.time + gap
             try each(frame)
             return true
         }

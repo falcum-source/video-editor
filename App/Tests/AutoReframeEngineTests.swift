@@ -37,11 +37,12 @@ final class AutoReframeEngineTests: XCTestCase {
         XCTAssertEqual(target.clip.keyframes.scale.count, 2)
         let point = sample(0, width: 0, height: 0)
         for samples in [[], [point], [sample(0, width: 0)], [sample(0, height: -1)], [sample(5)]] {
-            XCTAssertFalse(model.applyReframe(TrackedPath(samples), to: target, smoothness: 50, zoom: 0.5))
+            XCTAssertThrowsError(try ReframePlan(in: before, id: id, found: TrackedPath(samples), smoothness: 50, zoom: 0.5))
             XCTAssertEqual(model.project, before)
             XCTAssertFalse(model.canUndo)
         }
-        XCTAssertTrue(model.applyReframe(TrackedPath([point]), to: target, smoothness: 50, zoom: nil))
+        let plan = try ReframePlan(in: before, id: id, found: TrackedPath([point]), smoothness: 50, zoom: nil)
+        XCTAssertTrue(model.applyReframe(plan, to: target))
         let changed = try XCTUnwrap(model.project.clip(id))
         XCTAssertEqual(changed.transform.fit, .fill)
         XCTAssertLessThan(changed.transform.x, 0)
@@ -56,7 +57,8 @@ final class AutoReframeEngineTests: XCTestCase {
         let before = model.project
         let target = try XCTUnwrap(model.reframeTarget(id))
         let path = TrackedPath([sample(0), sample(1, width: 0, height: 0), sample(2, height: 0.5)])
-        XCTAssertTrue(model.applyReframe(path, to: target, smoothness: 0, zoom: 0.5))
+        let plan = try ReframePlan(in: before, id: id, found: path, smoothness: 0, zoom: 0.5)
+        XCTAssertTrue(model.applyReframe(plan, to: target))
         let changed = try XCTUnwrap(model.project.clip(id))
         XCTAssertEqual(changed.keyframes.scale.map(\.value), [2, 1])
         XCTAssertLessThan(changed.transform.x, 0)
@@ -96,6 +98,7 @@ final class AutoReframeEngineTests: XCTestCase {
         defer { model.release() }
         let target = try XCTUnwrap(model.reframeTarget(id))
         let location = try XCTUnwrap(model.project.locate(id))
+        let plan = try ReframePlan(in: model.project, id: id, found: TrackedPath([sample(0)]), smoothness: 0, zoom: 0.5)
         let changes: [(inout Project) -> Void] = [
             { $0.tracks[location.track].locked = true },
             { $0.tracks[location.track].clips[location.clip].keyframes.scale = [] },
@@ -104,13 +107,13 @@ final class AutoReframeEngineTests: XCTestCase {
         for change in changes {
             XCTAssertTrue(model.edit("Another edit", change))
             let edited = model.project
-            XCTAssertFalse(model.applyReframe(TrackedPath([sample(0)]), to: target, smoothness: 0, zoom: 0.5))
+            XCTAssertFalse(model.applyReframe(plan, to: target))
             XCTAssertEqual(model.project, edited)
             model.undo()
             XCTAssertFalse(model.canUndo)
         }
         model.selection = nil
-        XCTAssertFalse(model.applyReframe(TrackedPath([sample(0)]), to: target, smoothness: 0, zoom: nil))
+        XCTAssertFalse(model.applyReframe(plan, to: target))
         XCTAssertFalse(model.canUndo)
     }
 }

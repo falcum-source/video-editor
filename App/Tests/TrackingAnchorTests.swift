@@ -23,5 +23,10 @@ final class TrackingAnchorTests: XCTestCase {
         clip.reversed = true
         let reversed = try reader.trackingAnchor(XCTUnwrap(TrackingWindow(clip: clip, at: cursor)))
         XCTAssertEqual(reversed.time, cursor - FrameRate.fps30.frame)
+
+        // Sampling before the upright conversion must preserve Vision's cadence.
+        let frames = try VisionAnalysis.detectFaces(reader, range: clip.sourceRange, perSecond: 15) { _ in }
+        let expected = stride(from: Int64(0), to: 30, by: 2).map { FrameRate.fps30.time(ofFrame: $0) }
+        XCTAssertEqual(frames.map(\.time), expected)
     }
 }
