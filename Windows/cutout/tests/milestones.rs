@@ -27,7 +27,7 @@ fn supplied(f: &Fixture, precision: Precision) -> Arc<SuppliedMattes> {
 
 fn request(key: JobKey, f: &Fixture, precision: Precision) -> JobRequest {
     JobRequest {
-        key, start: 0, prompt: Prompt { include: vec![(0.25, 0.55)], ..Default::default() },
+        key, start: 0, prompt: Prompt { include: vec![(0.25, 0.55)], ..Default::default() }, corrections: vec![],
         propagation: Propagation::Forward, first: 0, last: f.times.len() - 1, precision,
         unsure_confidence: 0.6, stop_confidence: 0.2, stop_at_scene_cut: false, memory_cap: 64 << 20,
     }
@@ -50,7 +50,7 @@ fn saved_cutout(f: &Fixture, precision: Precision, tag: &str) -> (PathBuf, Matte
         width: f.width, height: f.height, bits_per_sample: precision.bits(), correction_revision: 1,
         frames: asset::frames_name(1),
         covered_start: f.times[0].0, covered_end: f.times.last().map(|t| t.0 + t.1).unwrap(),
-        seeds: vec![asset::SubjectSeed { time: f.times[0].0, x: 0.25, y: 0.55 }], strokes: vec![],
+        seeds: vec![asset::SubjectSeed { time: f.times[0].0, x: 0.25, y: 0.55, exclude: false }], strokes: vec![],
         generator: Generator { name: "Supplied mattes".into(), version: "1".into(), platform: "test".into() },
         extra: Default::default(),
     };
