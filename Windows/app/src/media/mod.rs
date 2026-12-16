@@ -19,6 +19,8 @@ pub(crate) mod maths;
 #[allow(dead_code)]
 pub mod lanes;
 pub mod mix;
+/// Sound while scrubbing and shuttling.
+pub mod scrub_sound;
 // The preview's decode scheduling and pixel copying: used by the Windows engine, tested on every machine.
 #[cfg_attr(not(windows), allow(dead_code))]
 #[path = "windows/pixels.rs"]
@@ -407,6 +409,9 @@ impl AudioPlayer {
 
     /// Starts playing the mix from timeline time `from`. Replaces whatever was playing.
     pub fn play(&mut self, mix: impl Into<SoundMix>, from: Time) { self.inner.play(mix.into(), from) }
+
+    /// Plays the sound of scrubbing or shuttling (`scrub_sound`) until `play` or `stop`; `position` stays None.
+    pub fn scrub(&mut self, feed: std::sync::Arc<scrub_sound::ScrubFeed>) { self.inner.scrub(feed) }
 
     /// Changes the mix while playing (an edit was made), keeping the place.
     pub fn update(&mut self, mix: impl Into<SoundMix>) { self.inner.update(mix.into()) }

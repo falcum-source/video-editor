@@ -26,6 +26,7 @@ mod tests;
 pub use engine::PendingRead;
 pub use layer::needs_cpu;
 /// Waits for a wgpu future (device requests) without an async runtime.
+#[cfg(windows)]
 pub(crate) use engine::pollster_free_wait;
 
 use super::look::{BlendMode, ClipLook};

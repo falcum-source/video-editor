@@ -148,6 +148,8 @@ pub struct EditorScreen {
     output: super::program_output::ProgramOutput,
     /// When K and J (or L) began to be held together, for slow motion.
     slow_since: Option<std::time::Instant>,
+    /// The sound of scrubbing and shuttling: where the playhead was last frame, and when the mouse was let go.
+    scrub_sound: ScrubSound,
     /// Find a command (Ctrl+Shift+P).
     palette: super::command_palette::CommandPalette,
     /// Edit → Preferences.
@@ -169,7 +171,7 @@ impl EditorScreen {
             new_workspace: None, speed: None, show_about: false,
             clipboard: Default::default(), shuttle: 0.0, go: None, analysis: Default::default(), source: Default::default(), clip_tools: Default::default(), relink: Default::default(),
             mixer: Default::default(), angles: Default::default(), multicam_view: false, multicam_dialog: Default::default(),
-            preferences: Default::default(), palette: Default::default(), slow_since: None, window_motion: Default::default(), output: Default::default(), seq_tabs: vec![None], tab_shown: None, tab_playheads: HashMap::new(), renaming_tab: None, backup_seen: None,
+            preferences: Default::default(), palette: Default::default(), slow_since: None, scrub_sound: Default::default(), window_motion: Default::default(), output: Default::default(), seq_tabs: vec![None], tab_shown: None, tab_playheads: HashMap::new(), renaming_tab: None, backup_seen: None,
             render_cache: Default::default(),
         }
     }
@@ -380,6 +382,7 @@ impl EditorScreen {
         let busy = self.export.is_open() || self.archive.is_open() || self.versions.is_open() || self.reframe_copy.is_open() || self.caches.is_open() || self.rename_clip.is_open() || self.stills.is_open() || self.exchange.is_open() || self.ducking.is_open() || self.remix.is_open() || self.noise.is_running() || self.masker.is_working() || self.models.is_open() || self.masker.is_running() || self.speed.is_some() || self.multicam_dialog.open || self.preferences.is_open() || self.palette.is_open() || blocked;
         self.dropped_files(ctx, busy);
         self.shuttle_step(ctx);
+        self.scrub_sound_step(ctx);
         // 1–9 cut between angles while the multicam view shows.
         if self.multicam_view && !busy { super::multicam::multicam_keys(ctx, &mut self.editor); }
         if !busy { let p = self.editor.project().clone(); self.source.angle_keys(ctx, &p); }
@@ -1099,6 +1102,7 @@ impl EditorScreen {
             }
         }
         s.checked.insert(Action::ToggleSnap, crate::prefs::get().snap);
+        s.checked.insert(Action::AudioScrubbing, crate::prefs::get().audio_scrubbing);
         s.checked.insert(Action::SnapToBeats, self.timeline.snap_beats);
         s.checked.insert(Action::MaximizePanel, self.maximized.is_some());
         s.workspaces = self.workspaces.names();
@@ -1428,6 +1432,12 @@ impl EditorScreen {
                 p.snap = !p.snap;
                 if let Err(err) = crate::prefs::set(p) { e.show_message(format!("Couldn't keep the preference: {err}")); }
             }
+            AudioScrubbing => {
+                let mut p = crate::prefs::get();
+                p.audio_scrubbing = !p.audio_scrubbing;
+                if !p.audio_scrubbing { e.quiet(); }
+                if let Err(err) = crate::prefs::set(p) { e.show_message(format!("Couldn't keep the preference: {err}")); }
+            }
             ResetLayout => { self.workspaces.reset(); self.maximized = None; }
             FullScreen => {
                 let full = ctx.input(|i| i.viewport().fullscreen.unwrap_or(false));
@@ -1620,8 +1630,8 @@ impl EditorScreen {
     }
 
     /// J, K and L as in Premiere: L plays, pressed again 2×, 4×, 8×; J the same backwards; K stops. With K held,
-    /// J and L step a frame. Normal speed forwards plays with sound; other speeds move the picture only (the sound
-    /// player plays forwards at normal speed only).
+    /// J and L step a frame. Normal speed forwards is plain playing; other speeds and backwards play their sound
+    /// from `scrub_sound_step` (pitch kept or sped up, Preferences > Audio).
     fn shuttle_key(&mut self, a: Action, ctx: &egui::Context) {
         let e = &mut self.editor;
         let k_held = ctx.input(|i| i.key_down(egui::Key::K));
@@ -1670,6 +1680,46 @@ impl EditorScreen {
         e.seek(next);
         if next <= Time::ZERO || next >= end { self.shuttle = 0.0; }
         ctx.request_repaint();
+    }
+
+    /// The sound while shuttling (at the shuttle's speed) and while the playhead is dragged (a grain wherever it
+    /// goes; Sequence > Playback > Audio scrubbing). It stops when they do.
+    fn scrub_sound_step(&mut self, ctx: &egui::Context) {
+        let e = &mut self.editor;
+        let s = &mut self.scrub_sound;
+        let playhead = e.playhead();
+        if e.is_playing() {
+            *s = ScrubSound::default();
+            return;
+        }
+        if self.shuttle != 0.0 {
+            e.shuttle_sound(self.shuttle, playhead);
+            s.shuttling = true;
+            s.last = Some(playhead);
+            return;
+        }
+        if s.shuttling {
+            s.shuttling = false;
+            e.quiet();
+        }
+        let down = ctx.input(|i| i.pointer.primary_down());
+        let moved = s.last.is_some_and(|l| l != playhead);
+        s.last = Some(playhead);
+        if down && moved {
+            e.scrub_sound(playhead);
+            s.released = None;
+            s.scrubbing = true;
+        } else if s.scrubbing && !down {
+            // Let the last grain play out, then the sound card goes quiet.
+            let at = *s.released.get_or_insert_with(std::time::Instant::now);
+            if at.elapsed() > std::time::Duration::from_millis(150) {
+                s.scrubbing = false;
+                s.released = None;
+                e.quiet();
+            } else {
+                ctx.request_repaint_after(std::time::Duration::from_millis(50));
+            }
+        }
     }
 
     /// Clip → Speed…: the speed as a percentage, a few common ones, OK and Cancel.
@@ -1967,4 +2017,13 @@ mod window_tests {
         std::thread::sleep(WindowMotion::SETTLE + std::time::Duration::from_millis(50));
         assert!(!m.settled_over(Panel::Scopes, away, main));
     }
+}
+
+/// The sound of scrubbing and shuttling, between frames (`EditorScreen::scrub_sound_step`).
+#[derive(Default)]
+struct ScrubSound {
+    last: Option<Time>,
+    shuttling: bool,
+    scrubbing: bool,
+    released: Option<std::time::Instant>,
 }
