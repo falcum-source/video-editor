@@ -23,7 +23,7 @@ enum CompositionBuilder {
     /// `color`: how to draw (an export's dynamic range, `ResolvedExport.colorPipeline`); nil, as the project is.
     static func build(_ project: Project, library: MediaLibrary, filler: MediaLibrary.Loaded?,
                       media resolver: MediaResolver? = nil, meters: AudioMeterBus? = nil,
-                      color: ColorPipeline? = nil) -> BuiltTimeline? {
+                      color: ColorPipeline? = nil, measuredSources: AudioScanSources? = nil) -> BuiltTimeline? {
         // No resolver: export (and thumbnails), which read the originals and want the best picture.
         let finalQuality = resolver == nil
         let resolver = resolver ?? .originals(library)
@@ -141,6 +141,8 @@ enum CompositionBuilder {
                             let reversedFrom = reversedCopy?.audio(stream: source.stream)
                             if let to = audioLanes[k][l], piece.insert(source.track, reversed: reversedFrom, into: to, freezeEdges: false),
                                let mix = mixes2[k][l] {
+                                measuredSources?.include(item, source: media,
+                                                         reverse: reversedFrom == nil ? nil : reversedCopy?.loadID)
                                 let boost = Volume.shape(mix, clip: clip, in: into?.window, out: outOf?.window, gain: paths[k].rampGain)
                                 programs[k][l]?.add(clip, boost: boost, stream: source.stream, into: into, outOf: outOf)
                             }
