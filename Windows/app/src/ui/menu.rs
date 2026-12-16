@@ -77,8 +77,19 @@ pub fn bar(ui: &mut egui::Ui, s: &MenuState) -> Option<Chosen> {
             Some(TrackObject), Some(ReverseClip), None, Some(InsertSource), Some(OverwriteSource), Some(MakeSubclip), None, Some(Group), Some(Ungroup),
             Some(PipLayout), Some(ReplaceClip)], o));
         title(ui, "Sequence", |ui| {
-            items(ui, s, &[Some(ProjectSettings), None, Some(AddVideoTrack), Some(AddAudioTrack), Some(AddMarker), Some(AddChapterMarker), Some(AddRangeMarker), None, Some(MarkIn), Some(MarkOut), Some(MarkClip),
-                Some(GoToIn), Some(GoToOut), Some(ClearIn), Some(ClearOut), Some(ClearInOut), Some(RemoveMarker), Some(ClearAllMarkers), Some(ToggleClipEnabled), Some(RenameClip), Some(MarkSelection), Some(NextGap), Some(PreviousGap), Some(ExtendEdit), Some(SelectClipAtPlayhead), Some(Lift), Some(Extract), None, Some(VoiceOver), Some(MatchFrame), Some(ReverseMatchFrame), Some(RevealInBin), None, Some(TrimMode), None, Some(ReframeSequence), None, Some(RenderInToOut), Some(RenderSelection), Some(RenderAll), Some(DeleteRenderFiles), Some(BackgroundRender), None, Some(NextEdit), Some(PreviousEdit), Some(NextMarker), Some(PreviousMarker), None, Some(NudgeClipBack), Some(NudgeClipForward), Some(NudgeClipBackFive), Some(NudgeClipForwardFive), Some(CloseGaps), None], o);
+            // Grouped into submenus so the menu fits on a 1080p screen, as Premiere's Sequence and Marker menus do.
+            items(ui, s, &[Some(ProjectSettings), None, Some(AddVideoTrack), Some(AddAudioTrack), None, Some(RenderInToOut),
+                Some(RenderSelection), Some(RenderAll), Some(DeleteRenderFiles), Some(BackgroundRender), None, Some(Lift), Some(Extract),
+                Some(CloseGaps), Some(ExtendEdit), Some(TrimMode), None, Some(VoiceOver), Some(ReframeSequence)], o);
+            ui.separator();
+            widgets::submenu(ui, "Markers", |ui| items(ui, s, &[Some(AddMarker), Some(AddChapterMarker), Some(AddRangeMarker), None,
+                Some(NextMarker), Some(PreviousMarker), None, Some(RemoveMarker), Some(ClearAllMarkers)], o));
+            widgets::submenu(ui, "In and out", |ui| items(ui, s, &[Some(MarkIn), Some(MarkOut), Some(MarkClip), Some(MarkSelection), None,
+                Some(GoToIn), Some(GoToOut), None, Some(ClearIn), Some(ClearOut), Some(ClearInOut)], o));
+            widgets::submenu(ui, "Clip", |ui| items(ui, s, &[Some(ToggleClipEnabled), Some(RenameClip), Some(SelectClipAtPlayhead), None,
+                Some(MatchFrame), Some(ReverseMatchFrame), Some(RevealInBin), None, Some(NudgeClipBack), Some(NudgeClipForward),
+                Some(NudgeClipBackFive), Some(NudgeClipForwardFive)], o));
+            widgets::submenu(ui, "Go to", |ui| items(ui, s, &[Some(NextEdit), Some(PreviousEdit), None, Some(NextGap), Some(PreviousGap)], o));
             widgets::submenu(ui, "Timeline follows playhead", |ui| items(ui, s, &[Some(FollowPage), Some(FollowSmooth), Some(FollowNone)], o));
             widgets::submenu(ui, "Playback", |ui| items(ui, s, &[Some(PlayPause), Some(PlayAround), Some(Stop), Some(ShuttleBack), Some(ShuttleForward),
                 None, Some(FrameBack), Some(FrameForward), Some(FiveFramesBack), Some(FiveFramesForward), None, Some(GoToStart),
