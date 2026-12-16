@@ -324,21 +324,13 @@ enum CaptionGenerationReview {
     /// Match script as well as speech. For example zh-Hant-TW may be offered
     /// as zh-TW. A local Simplified recognizer should never take its place.
     static func language(for id: String, available: [RecognitionLanguage]) -> RecognitionLanguage? {
-        func key(_ value: String) -> String {
-            value.replacingOccurrences(of: "_", with: "-").lowercased()
-        }
-        let target = key(id)
-        if let match = available.first(where: { key($0.id) == target }) { return match }
-        let wanted = Locale.Language(identifier: target)
-        guard let base = wanted.languageCode else { return nil }
-        let same = available.filter {
-            let candidate = Locale.Language(identifier: $0.id)
-            return candidate.languageCode == base && candidate.script == wanted.script
-        }
-        if let region = wanted.region, let match = same.first(where: {
-            Locale.Language(identifier: $0.id).region == region
-        }) { return match }
-        return same.first(where: { $0.onDevice }) ?? same.first
+        let preference = SpeechLocalePreference(id)
+        return available.compactMap { option -> (RecognitionLanguage, Int)? in
+            guard let rank = preference.rank(option.id) else { return nil }
+            return (option, rank)
+        }.min { a, b in
+            a.1 == b.1 ? a.0.onDevice && !b.0.onDevice : a.1 < b.1
+        }?.0
     }
 
     static func canHide(_ track: Track) -> Bool {
