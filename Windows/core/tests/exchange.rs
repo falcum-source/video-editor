@@ -280,15 +280,50 @@ fn fcpxml_speed_reverse_and_ramp() {
     let reversed = export(&sample.project, ExchangeFormat::Fcpxml);
     assert!(reversed.text().contains("<timept time=\"0s\" value=\"180180/30000s\" interp=\"linear\"/>"));
     let backwards = reimport(&reversed, None);
-    assert!(backwards.warnings.iter().any(|w| w.contains("backwards")));
+    // The same piece of the file, and it comes back playing backwards.
+    assert!(!backwards.warnings.iter().any(|w| w.contains("backwards")));
     let first = videos(&backwards.project)[0].clips.iter().find(|c| c.start == Time::ZERO).unwrap();
     assert_eq!(first.source_start, f(30));
+    assert!(first.reversed);
+    assert_eq!(first.speed, 1.0);
 
     sample.project.tracks[0].clips[0].reversed = false;
     sample.project.set_speed_ramp(v, &[SpeedKey { time: Time::ZERO, speed: 1.0, easing: Easing::EaseInOut },
                                        SpeedKey { time: f(149), speed: 2.0, easing: Easing::EaseInOut }]).unwrap();
     let ramp = export(&sample.project, ExchangeFormat::Fcpxml).text();
     assert!(ramp.matches("<timept").count() > 9);
+}
+
+/// A reversed clip, at normal and double speed, comes back reversed from each format that can say so: the same part
+/// of its file, at the same speed.
+#[test]
+fn reversed_clips_come_back_reversed() {
+    for speed in [1.0, 2.0] {
+        let mut p = sample(FrameRate::NTSC30).project;
+        // Beach (V1's first clip) and its sound, backwards.
+        for t in [0, 3] {
+            p.tracks[t].clips[0].reversed = true;
+            p.tracks[t].clips[0].speed = speed;
+            if speed != 1.0 { p.tracks[t].clips[0].duration = f(75); }
+        }
+        assert_eq!(p.problems(), Vec::<String>::new());
+        let original = p.tracks[0].clips[0].clone();
+        for format in ExchangeFormat::ALL {
+            let back = reimport(&export(&p, format), None);
+            assert!(!back.warnings.iter().any(|w| w.contains("backwards")), "{format:?}");
+            let clip = videos(&back.project)[0].clips.iter().find(|c| c.start == Time::ZERO).unwrap();
+            assert!(clip.reversed, "{format:?} at {speed}");
+            assert!((clip.speed - speed).abs() < 0.001, "{format:?}");
+            assert_eq!(clip.source_start, original.source_start, "{format:?} at {speed}");
+            assert_eq!(clip.duration, original.duration, "{format:?}");
+            if format != ExchangeFormat::Fcpxml {
+                // Its sound is a clip of its own there, backwards too.
+                let sound = audios(&back.project).iter().flat_map(|t| &t.clips).find(|c| c.start == Time::ZERO && c.media_id == clip.media_id);
+                assert_eq!(sound.map(|c| c.reversed), Some(true), "{format:?}");
+            }
+            assert_eq!(back.project.problems(), Vec::<String>::new());
+        }
+    }
 }
 
 #[test]
@@ -326,8 +361,18 @@ fn fcpxml_nested_sequence_as_compound_clip() {
     assert!(out.contains("<ref-clip ref="));
     assert!(out.contains("<media id="));
     assert!(out.contains("name=\"Opening\""));
+    // It comes back as a compound clip of a sequence holding the same clips.
     let back = reimport(&export(&sample.project, ExchangeFormat::Fcpxml), None);
-    assert_eq!(keep(clips(&back.project, TrackKind::Video, r)), before);
+    assert_eq!(back.warnings, Vec::<String>::new());
+    let q = &back.project;
+    assert_eq!(q.problems(), Vec::<String>::new());
+    assert_eq!(keep(clips(q, TrackKind::Video, r)), ["Beach 300+60 @600 x2.0", "Opening 0+240 @0 x1.0"]);
+    let opening = videos(q).iter().flat_map(|t| &t.clips).find(|c| q.media_item(c.media_id).is_some_and(|m| m.name == "Opening")).unwrap();
+    assert!(q.is_compound_clip(opening));
+    let inside = q.focused(opening.media_id).unwrap();
+    assert_eq!(clips(&inside, TrackKind::Video, r), before.iter().filter(|c| !c.contains("x2.0")).cloned().collect::<Vec<_>>());
+    let original = sample.project.focused(compound_clip.media_id).unwrap();
+    assert_eq!(clips(&inside, TrackKind::Audio, r), clips(&original, TrackKind::Audio, r));
 }
 
 // MARK: Final Cut Pro 7 XML
@@ -424,6 +469,22 @@ fn xmeml_nested_sequence() {
     let id = nested[0].attr("id").unwrap();
     assert_eq!(sequences.iter().filter(|s| s.attr("id") == Some(id)).count(), 2);
     assert!(nested[0].path(&["media", "video", "track", "clipitem"]).is_some());
+    // Read back: a compound clip (picture and its sound) of one sequence holding the same clips.
+    let back = reimport(&export(&sample.project, ExchangeFormat::Xmeml), None);
+    assert_eq!(back.warnings, Vec::<String>::new());
+    let q = &back.project;
+    assert_eq!(q.problems(), Vec::<String>::new());
+    assert_eq!(q.nested.len(), 1);
+    assert_eq!(q.nested[0].name, "Opening");
+    let compounds: Vec<&Clip> = q.tracks.iter().flat_map(|t| &t.clips).filter(|c| q.is_compound_clip(c)).collect();
+    assert_eq!(compounds.len(), 2);
+    assert!(compounds.iter().all(|c| c.media_id == compounds[0].media_id));
+    let r = FrameRate::NTSC30;
+    let original = sample.project.focused(sample.project.nested[0].id).unwrap();
+    let inside = q.focused(compounds[0].media_id).unwrap();
+    assert_eq!(clips(&inside, TrackKind::Video, r), clips(&original, TrackKind::Video, r));
+    assert_eq!(clips(&inside, TrackKind::Audio, r), clips(&original, TrackKind::Audio, r));
+    assert_eq!(clips(q, TrackKind::Video, r), clips(&sample.project, TrackKind::Video, r));
 }
 
 // MARK: EDL

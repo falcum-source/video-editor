@@ -38,6 +38,11 @@ enum XMEMLImporter {
         var builder: ImportBuilder
         let rate: FrameRate
         var files: [String: XMLNode] = [:]
+        /// Every sequence described in full, by id (a nested one is described once, then referred to by its id).
+        var sequencesByID: [String: XMLNode] = [:]
+        /// The nested sequences being read, so one that holds itself isn't read for ever.
+        var reading: Set<String> = []
+        var anonymous = 0
 
         init(root: XMLNode, sequence: XMLNode, fallbackName: String) {
             self.sequence = sequence
@@ -57,6 +62,9 @@ enum XMEMLImporter {
             var all: [XMLNode] = []
             root.all("file", into: &all)
             for file in all { if let id = file["id"], !file.children.isEmpty, files[id] == nil { files[id] = file } }
+            var sequences: [XMLNode] = []
+            root.all("sequence", into: &sequences)
+            for s in sequences { if let id = s["id"], s.child("media") != nil, sequencesByID[id] == nil { sequencesByID[id] = s } }
         }
 
         mutating func run() {
@@ -121,7 +129,7 @@ enum XMEMLImporter {
                     if let percent = filterValue(item, effect: "timeremap", parameter: "speed", label: label), percent != 0 {
                         speed = ImportTime.speed(percent / 100)
                         if percent < 0 || filterValue(item, effect: "timeremap", parameter: "reverse", label: label) == 1 {
-                            builder.warn("\(label) plays backwards in the original; it plays forwards here.")
+                            raw.reversed = true
                         }
                         // Some programs give in and out in the file's frames, others in the clip's slowed or sped-up
                         // frames: the length tells which.
@@ -167,10 +175,7 @@ enum XMEMLImporter {
         }
 
         mutating func mediaKey(_ item: XMLNode, label: String) -> String? {
-            if item.child("sequence") != nil {
-                builder.warn("The nested sequence \(label) wasn't brought in.")
-                return nil
-            }
+            if let seq = item.child("sequence") { return nestedSequence(seq, label: label) }
             guard let ref = item.child("file"), let id = ref["id"], let file = files[id] ?? (ref.children.isEmpty ? nil : ref) else {
                 builder.warn("The clip \(label) has no file and was left out.")
                 return nil
@@ -198,6 +203,44 @@ enum XMEMLImporter {
             d.height = Int(XMEMLImporter.int(chars, "height") ?? 0)
             if hasVideo { d.frameRate = XMEMLImporter.rate(chars) ?? fileRate }
             d.reel = file.path(["timecode", "reel"])?.value("name")
+            builder.addMedia(d)
+            return key
+        }
+
+        /// A nested sequence, read once into a sequence of its own (a compound clip here); its media's key.
+        mutating func nestedSequence(_ ref: XMLNode, label: String) -> String? {
+            let id = ref["id"]
+            guard let content = ref.child("media") != nil ? ref : id.flatMap({ sequencesByID[$0] }) else {
+                builder.warn("The nested sequence \(label) wasn't brought in.")
+                return nil
+            }
+            // One without an id can't be referred to again: a key of its own.
+            if id == nil { anonymous += 1 }
+            let key = "sequence:" + (id ?? "#\(anonymous)")
+            if builder.hasMedia(key) { return key }
+            guard !reading.contains(key) else {
+                builder.warn("The nested sequence \(label) holds itself; it was left out.")
+                return nil
+            }
+            reading.insert(key)
+            let (outerVideo, outerAudio) = (builder.video, builder.audio)
+            builder.video = [:]
+            builder.audio = [:]
+            let media = content.child("media")
+            for (i, track) in (media?.child("video")?.children("track") ?? []).enumerated() { readTrack(track, video: true, key: i) }
+            for (i, track) in (media?.child("audio")?.children("track") ?? []).enumerated() { readTrack(track, video: false, key: i) }
+            let name = content.value("name").flatMap { $0.isEmpty ? nil : $0 } ?? "Nested sequence"
+            let hasAudio = builder.audio.values.contains { !$0.clips.isEmpty }
+            builder.sequences.append(ImportBuilder.SequenceDraft(key: key, name: name, video: builder.video, audio: builder.audio))
+            (builder.video, builder.audio) = (outerVideo, outerAudio)
+            reading.remove(key)
+            var d = ImportBuilder.MediaDraft(key: key, name: name)
+            d.kind = .sequence
+            d.duration = XMEMLImporter.int(content, "duration").map { ImportTime.frames(max(0, $0), rate) }
+            d.width = builder.settings.width
+            d.height = builder.settings.height
+            d.frameRate = rate
+            d.hasAudio = hasAudio
             builder.addMedia(d)
             return key
         }

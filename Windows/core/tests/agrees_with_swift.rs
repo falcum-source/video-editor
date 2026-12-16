@@ -1943,6 +1943,7 @@ fn random_projects_export_and_import_the_same_files_in_rust_and_swift() {
     let runs: u64 = std::env::var("AGREE_RUNS").ok().and_then(|v| v.parse().ok()).unwrap_or(150) / 5;
     let only: Option<u64> = std::env::var("AGREE_SEED").ok().and_then(|v| v.parse().ok());
     let folder = std::env::temp_dir().join(format!("agree-exchange-{}", std::process::id()));
+    let mut nested_read: std::collections::BTreeMap<&str, usize> = Default::default();
     std::fs::create_dir_all(&folder).unwrap();
     for seed in only.map(|s| s..=s).unwrap_or(1..=runs.max(1)) {
         let mut rng = Rng(seed.wrapping_mul(0xD1B5_4A32_D192_ED03) | 1);
@@ -2012,9 +2013,11 @@ fn random_projects_export_and_import_the_same_files_in_rust_and_swift() {
             assert!(same(&comparable(&read.project), &comparable(&project)), "the {format} file reads differently\n{}", context());
             assert_eq!(json!(read.warnings), json!(list(&imported["warnings"])), "{format} import warnings\n{}", context());
             assert_eq!(read.project.problems(), Vec::<String>::new(), "{format} read back\n{}", context());
+            if !read.project.nested.is_empty() { *nested_read.entry(format).or_insert(0) += 1; }
         }
         // The next run starts from a new project on the Swift side too.
         swift.send(&json!({"op": "new", "name": "Agree"}));
     }
     std::fs::remove_dir_all(&folder).ok();
+    if std::env::var("AGREE_STATS").is_ok() { eprintln!("read back with nested sequences: {nested_read:?}"); }
 }
