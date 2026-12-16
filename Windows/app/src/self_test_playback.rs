@@ -68,6 +68,8 @@ pub fn run_checks(folder: &Path, report: &mut Report) {
     if made {
         report.group("playback: effects (1080p, three effects and a look)");
         report.step("play with effects", |r| effects_play_check(r, &media, &path));
+        report.group("export speed (1080p, three effects and a look)");
+        report.step("export speed", |r| export_speed_check(r, folder, &media, &path));
     }
     report.group("export: smart rendering");
     report.step("smart rendering", |r| smart_render_check(r, folder));
@@ -220,15 +222,10 @@ fn play_check(r: &mut Report, path: &Path, speed: f64, frames_in_file: u32) {
                     decoded as f64 / start.elapsed().as_secs_f64(), m.seeks.saturating_sub(before.seeks), m.gpu_decoders, m.cpu_decoders));
 }
 
-/// Plays `path` (1080p, 30 fps) for 4 s in a 1080p project as the preview does when a clip has effects: each screen
-/// refresh builds the frame's layers from what is decoded, asks the preview's drawing thread for the frame (on the
-/// graphics card when there is one, else the processor) and has the next frames drawn ahead. A frame is late when
-/// its own drawing never showed while the clock was in it.
-fn effects_play_check(r: &mut Report, media_dir: &Path, path: &Path) -> Result<(), String> {
-    use crate::export::plan::Timeline;
-    use crate::ui::program::{build_layers, Canvas, Key, Program, Scene, Shown};
+/// A 1080p, 30 fps project of `path` (from its start) with three effects (blur, vignette, film grain) and a look
+/// (exposure, saturation, a built-in LUT): what the playback and export speed checks use.
+fn effects_project(path: &Path) -> Result<editor_core::Project, String> {
     use editor_core::{FrameRate, PlaceMode, Project};
-    use std::sync::Arc;
     let probe = media::probe(path)?;
     let mut p = Project::new("Effects");
     (p.settings.width, p.settings.height, p.settings.frame_rate) = (1920, 1080, FrameRate::new(FPS as i64, 1));
@@ -247,7 +244,59 @@ fn effects_play_check(r: &mut Report, media_dir: &Path, path: &Path) -> Result<(
         ];
         c.color = serde_json::json!({"exposure": 0.3, "saturation": 1.2, "lut": {"id": "builtin.tealOrange", "name": "Teal", "intensity": 0.7}});
     }).map_err(|e| format!("effects: {e:?}"))?;
-    let project = Arc::new(p);
+    Ok(p)
+}
+
+/// The effects project exported from its start, three ways: on the card with the graphics chip's encoder (as the
+/// app does when it can), on the card with Windows' own (processor) encoder, and drawn on the processor. Frames a
+/// second each, and what a 60 s export would take at that speed.
+fn export_speed_check(r: &mut Report, folder: &Path, media_dir: &Path, path: &Path) -> Result<(), String> {
+    use crate::export::{EncodeOptions, ExportJob, ExportSettings};
+    let project = effects_project(path)?;
+    // Encoded, not copied (effects aren't copyable anyway).
+    std::env::set_var("DESTINOVA_SMART_RENDER", "off");
+    let mut lines = vec![];
+    // (what, renderer, the graphics chip's encoder, seconds exported): the processor gets fewer, it is slow.
+    for (what, renderer, hardware, seconds) in [("card + graphics-chip encoder", None, true, 10.0),
+                                                ("card + processor encoder", None, false, 10.0),
+                                                ("processor + graphics-chip encoder", Some("cpu"), true, 3.0)] {
+        match renderer { Some(v) => std::env::set_var("DESTINOVA_RENDERER", v), None => std::env::remove_var("DESTINOVA_RENDERER") }
+        let settings = ExportSettings { range: Some(editor_core::TimeRange::new(Time::ZERO, Time::seconds(seconds))),
+                                        ..ExportSettings::for_project(&project) };
+        let out = folder.join(format!("export-speed-{}.mp4", lines.len()));
+        let started = Instant::now();
+        let options = EncodeOptions { hardware, ..EncodeOptions::default() };
+        let job = ExportJob::start_with(project.clone(), media_dir.to_path_buf(), out, settings, options);
+        let result = loop {
+            if let Some(result) = job.is_done() { break result; }
+            if started.elapsed() > Duration::from_secs(600) { job.cancel(); break Err("didn't finish within 10 minutes".into()); }
+            std::thread::sleep(Duration::from_millis(20));
+        };
+        std::env::remove_var("DESTINOVA_RENDERER");
+        let took = started.elapsed().as_secs_f64();
+        let frames = seconds * FPS as f64;
+        let line = match result {
+            Ok(()) => format!("{what}: {:.1} frames a second, a 60 s export in {:.0} s ({})", frames / took, 60.0 * FPS as f64 / (frames / took),
+                              job.encoder().unwrap_or_default()),
+            Err(e) => format!("{what}: failed ({e})"),
+        };
+        r.check(&format!("export speed: {what}"), true, line.clone());
+        lines.push(line);
+    }
+    std::env::remove_var("DESTINOVA_SMART_RENDER");
+    log(&format!("export speed: {}", lines.join("; ")));
+    Ok(())
+}
+
+/// Plays `path` (1080p, 30 fps) for 4 s in a 1080p project as the preview does when a clip has effects: each screen
+/// refresh builds the frame's layers from what is decoded, asks the preview's drawing thread for the frame (on the
+/// graphics card when there is one, else the processor) and has the next frames drawn ahead. A frame is late when
+/// its own drawing never showed while the clock was in it.
+fn effects_play_check(r: &mut Report, media_dir: &Path, path: &Path) -> Result<(), String> {
+    use crate::export::plan::Timeline;
+    use crate::ui::program::{build_layers, Canvas, Key, Program, Scene, Shown};
+    use std::sync::Arc;
+    let project = Arc::new(effects_project(path)?);
     let timeline = Arc::new(Timeline::new(&project));
     let server = FrameServer::new();
     let mut program = Program::new(Arc::new(|| {}));

@@ -23,7 +23,8 @@ mod layer;
 mod tests;
 
 #[allow(unused_imports)] // for the hooks' callers
-pub use layer::{needs_cpu, CPU_ONLY};
+pub use engine::PendingRead;
+pub use layer::needs_cpu;
 
 use super::look::{BlendMode, ClipLook};
 use super::lut::LutLibrary;
@@ -312,6 +313,15 @@ impl GpuRenderer {
         self.engine.flush();
         self.engine.nv12(frame, out);
     }
+
+    /// `read_nv12` started: the frame converted and on its way back while the next one is drawn. Collect it with
+    /// `finish_read` (before the frame after next is drawn, as the output texture is reused).
+    pub fn start_nv12(&mut self, frame: &wgpu::Texture) -> PendingRead {
+        self.engine.flush();
+        self.engine.nv12_start(frame)
+    }
+
+    pub fn finish_read(&mut self, pending: PendingRead, out: &mut Vec<u8>) { self.engine.finish_read(pending, out); }
 
     // MARK: Drawing
 
