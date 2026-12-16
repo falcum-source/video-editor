@@ -16,6 +16,48 @@ struct CensorReview: Sendable {
         let text: String
     }
 
+    /// A merged strip has one decision for all routed streams. An edit
+    /// found on only one stream cannot silently be replaced on the others.
+    struct Route: Equatable, Sendable {
+        let track: String
+        let source: TimeRange
+        let reversed: Bool
+        let streams: [Int]
+        let edits: [WordCensor]
+
+        var partial: Bool { !edits.isEmpty && Set(edits.map(\.stream)).count < streams.count }
+
+        func label(part: String? = nil) -> String {
+            let indices = streams.map { String($0 + 1) }.joined(separator: ", ")
+            return "\(part ?? track) · \(streams.count == 1 ? "Stream" : "Streams") \(indices)"
+        }
+
+        var existing: String? {
+            guard let first = edits.first else { return nil }
+            if edits.allSatisfy({ $0.sound == first.sound }) {
+                return first.sound == .custom ? "Project sound" : first.sound.rawValue.capitalized
+            }
+            return "Mixed edits"
+        }
+
+        var warning: String? {
+            guard partial, let existing else { return nil }
+            let indices = edits.map { String($0.stream + 1) }.joined(separator: ", ")
+            return "\(existing) on \(indices) only. A new treatment affects all listed streams."
+        }
+    }
+
+    struct Decisions: Sendable {
+        var choices: [String: WordCensor.Sound] = [:]
+        var undecided = Set<String>()
+
+        mutating func choose(_ sound: WordCensor.Sound?, for id: String) {
+            choices[id] = sound
+            undecided.remove(id)
+        }
+    }
+
+    var routes: [String: Route] = [:]
     var hits: [TimelineWord] = []
     var previous: [PreviousCensor] = []
     var labels: [String: String] = [:]
@@ -23,7 +65,7 @@ struct CensorReview: Sendable {
 
     func scoped(to id: UUID?) -> Self {
         guard let id else { return self }
-        return Self(hits: hits.filter { $0.clipID == id }, previous: previous.filter { $0.clipID == id },
+        return Self(routes: routes, hits: hits.filter { $0.clipID == id }, previous: previous.filter { $0.clipID == id },
                     labels: labels, gaps: gaps.filter { $0.clipID == id })
     }
 
@@ -33,6 +75,33 @@ struct CensorReview: Sendable {
         return selected
     }
 
+    func needsDecision(_ decisions: Decisions) -> Bool {
+        !decisions.undecided.isEmpty && hits.contains { decisions.undecided.contains($0.id) }
+    }
+
+    /// Preserve deliberate skips as well as replacements, but never transfer
+    /// consent to another microphone or to a newly changed audio edit.
+    func refreshed(from prior: Self, keeping decisions: Decisions) -> Decisions {
+        let old = Dictionary(prior.hits.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        let oldMutes = Dictionary(grouping: previous.filter { $0.sound == .mute }, by: \.clipID)
+        var next = Decisions()
+        for hit in hits {
+            let id = hit.id
+            guard let route = routes[id] else { continue }
+            if let before = old[id], before.text == hit.text, before.range == hit.range,
+               before.mediaID == hit.mediaID, before.trackID == hit.trackID, prior.routes[id] == route {
+                next.choices[id] = decisions.choices[id]
+                if decisions.undecided.contains(id) { next.undecided.insert(id) }
+            } else if route.partial {
+                next.undecided.insert(id)
+            } else if route.edits.isEmpty {
+                let wasMuted = oldMutes[hit.clipID]?.contains { $0.timeline.overlaps(hit.range) } == true
+                next.choices[id] = wasMuted ? .mute : .bleep
+            }
+        }
+        return next
+    }
+
     /// Some versions omit short cut fragments or compare a whole speech
     /// segment as one word. Flag only audible gaps on the
     /// reviewed microphones. Never invent an edit the engine can't apply.
@@ -40,6 +109,7 @@ struct CensorReview: Sendable {
                                 sourceStreams: [UUID: [Int]]) {
         labels = [:]
         gaps = []
+        routes = [:]
         var pending: [String: [Gap]] = [:]
         var uncovered: Set<Gap> = []
         let allowed = Set(rules.allowedWords.map(TranscriptSearch.token))
@@ -70,7 +140,13 @@ struct CensorReview: Sendable {
             guard !streams.isEmpty else { continue }
             let source = clip.sourceRange
             let clipHits = byClip[clip.id] ?? []
-            let matches = Dictionary(uniqueKeysWithValues: clipHits.map { ($0.index, $0.id) })
+            let matches = Dictionary(clipHits.map { ($0.index, $0.id) }, uniquingKeysWith: { first, _ in first })
+            let edits = Dictionary(grouping: (clip.censors ?? []).filter { streams.contains($0.stream) }, by: \.source)
+            for hit in clipHits where file.words.indices.contains(hit.index) {
+                let heard = file.words[hit.index].range
+                routes[hit.id] = Route(track: track.name, source: heard, reversed: clip.reversed, streams: streams,
+                                       edits: (edits[heard] ?? []).sorted { $0.stream < $1.stream })
+            }
             // One returned hit may represent identical recognizer entries. Use the
             // untrimmed recording range so a cut can't merge distinct segments.
             let covered = Set(clipHits.compactMap { hit -> Segment? in
