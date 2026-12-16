@@ -69,7 +69,9 @@ final class PlayerEngine: ObservableObject {
     /// One frame of the loaded timeline.
     private(set) var frame: Time = FrameRate.fps30.frame
     /// The J/K/L shuttle's speed while playing: 1 for normal play, 2, 4, 8 faster, negative backward (`shuttle`).
-    @Published private(set) var shuttleRate: Double = 1
+    @Published private(set) var shuttleRate: Double = 1 {
+        didSet { meter.setRate(shuttleRate) }
+    }
     /// Steps the playhead back frame by frame while shuttling backward on a timeline the player can't play
     /// backward itself; nil otherwise.
     private var reverseStepper: Timer?
@@ -95,6 +97,7 @@ final class PlayerEngine: ObservableObject {
     /// A new preview size waits for playing to stop: swapping the drawing while playing makes the picture jump.
     private var previewSizeWaits = false
     private let meter = PlaybackMeter()
+    var measurementStartedAt: TimeInterval? { meter.startedAt }
     /// When observers were last told of the playhead, and whether a late telling is on its way.
     private var lastAnnounced: TimeInterval = 0
     private var announcing = false
@@ -242,7 +245,10 @@ final class PlayerEngine: ObservableObject {
         meter.invalidate()
         item.audioMix = built.audioMix
         let oneFrame = Time(built.videoComposition.frameDuration)
-        if oneFrame > .zero { frame = oneFrame }
+        if oneFrame > .zero, frame != oneFrame {
+            meter.stop()
+            frame = oneFrame
+        }
         if !isPlaying { seek(to: time) }
         return true
     }
@@ -410,7 +416,9 @@ final class PlayerEngine: ObservableObject {
         if isPlaying && !playWhenSeekLands && reverseStepper == nil { seeks.invalidatePicture() }
         // A short jump can look like dozens of dropped frames. Suspend the
         // counter through the whole chase and start a fresh window on the next tick.
-        if isPlaying { meter.stop() }
+        // Reverse stepping deliberately seeks on every tick. Measure its
+        // throughput as one continuous run, without counting skipped frames.
+        if isPlaying && reverseStepper == nil { meter.stop() }
         let generation = seekGeneration
         let tolerance = near ? PlayerEngine.scrubTolerance : .zero
         // Never allow a tolerant scrub to land in the empty interval at duration.
@@ -623,7 +631,9 @@ final class PlayerEngine: ObservableObject {
     private func follow() {
         // During a seek the player still reports the time it is leaving. Avoid
         // asking AVFoundation for that stale clock on every display refresh.
-        guard isPlaying, !seeks.inFlight, reverseStepper == nil else { return }
+        guard isPlaying else { return }
+        if reverseStepper != nil { refreshStats(); return }
+        guard !seeks.inFlight else { return }
         let now = player.currentTime()
         guard now.isNumeric else { return }
         setTime(Time(now).clamped(.zero, duration))

@@ -272,13 +272,13 @@ class Compositor: NSObject, AVVideoCompositing, @unchecked Sendable {
             let time = Time(request.compositionTime)
             let pipeline = self.pipeline
             let context = Compositor.context(for: instruction, pipeline: pipeline)
-            self.stats.asked(time, frame: instruction.frame)
+            self.stats.asked(time, frame: instruction.frame, began: began)
             if Compositor.passesFramesThrough, pipeline == .sdr, let source = Compositor.passthroughFrame(instruction, request: request, at: time) {
                 // Through the finisher, so frames are handed back in the order they were asked for.
                 self.requests.finisher.async {
                     guard self.requests.isCurrent(asked) else { request.finishCancelledRequest(); return }
                     request.finish(withComposedVideoFrame: source)
-                    self.stats.drew(time, seconds: ProcessInfo.processInfo.systemUptime - began)
+                    self.stats.drew(time, seconds: ProcessInfo.processInfo.systemUptime - began, began: began)
                     self.scopeTap?.offer(source, context: context)
                 }
                 return
@@ -328,7 +328,7 @@ class Compositor: NSObject, AVVideoCompositing, @unchecked Sendable {
                     _ = try task.waitUntilCompleted()
                     guard self.requests.isCurrent(asked) else { request.finishCancelledRequest(); return }
                     request.finish(withComposedVideoFrame: output)
-                    self.stats.drew(time, seconds: ProcessInfo.processInfo.systemUptime - began)
+                    self.stats.drew(time, seconds: ProcessInfo.processInfo.systemUptime - began, began: began)
                     self.scopeTap?.offer(output, context: context)
                 } catch {
                     if self.requests.isCurrent(asked) { request.finish(with: error) }
