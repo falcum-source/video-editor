@@ -70,6 +70,34 @@ final class SceneToolsTests: XCTestCase {
         }
     }
 
+    @MainActor
+    func testCancelledCachedSceneCommandCannotSplitOrMark() async throws {
+        let model = try await openDemo()
+        defer { model.close() }
+        let before = model.project
+        let clip = before.videoTracks[0].clips[0]
+        let media = try XCTUnwrap(before.mediaItem(clip.mediaID))
+        let range = TimeRange(start: .zero, duration: media.duration)
+        let signal = SceneSignal(mediaID: media.id, range: range, flashWindow: .zero,
+                                 times: [.zero, Time(seconds: 1.5)], difference: [0, 1], flash: [1, 1])
+        try SceneLibrary.shared.save(signal, in: model.analysisFolder)
+        defer { SceneLibrary.shared.forget(media.id, in: model.analysisFolder) }
+        XCTAssertEqual(model.sceneCuts(in: clip.id)?.count, 1)
+        // The task cannot run on main until the await, by which time it is cancelled.
+        let command = Task { @MainActor in
+            await model.detectScenes(in: clip.id, markers: true, subclips: true)
+        }
+        command.cancel()
+        let applied = await command.value
+        XCTAssertFalse(applied)
+        XCTAssertEqual(model.project, before)
+        XCTAssertFalse(model.analysis.isRunning)
+        XCTAssertTrue(model.analysis.begin(.scenes, clipID: clip.id))
+        model.close()
+        XCTAssertTrue(model.analysis.isCancelled)
+        model.analysis.end()
+    }
+
     func testShotsBecomeSubclipsInANewBin() async throws {
         let model = try await openDemo()
         await MainActor.run {

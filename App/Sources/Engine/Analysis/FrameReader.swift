@@ -59,11 +59,12 @@ final class FrameReader {
     /// Every frame in a stretch of media time, in order. `each` returns false to stop early. With `every`, only a
     /// frame at least that long after the last one handed over (the others are decoded but not made small: for
     /// analyses that need a few frames a second of a long recording).
-    func forEachFrame(in range: TimeRange, every: Time? = nil, _ each: (Frame) throws -> Bool) throws {
+    func forEachFrame(in range: TimeRange, every: Time? = nil, includePreroll: Bool = false,
+                      _ each: (Frame) throws -> Bool) throws {
         var lastHandedOver: Time?
         try samples(in: range) { frame in
             // A reader can include the frame held across the range start.
-            guard frame.time + Time(seconds: 0.001) >= range.start, frame.time < range.end else { return true }
+            guard includePreroll || frame.time + Time(seconds: 0.001) >= range.start, frame.time < range.end else { return true }
             if let every, let last = lastHandedOver, frame.time < last + every { return true }
             guard let small = upright(frame.buffer) else { return true }
             lastHandedOver = frame.time

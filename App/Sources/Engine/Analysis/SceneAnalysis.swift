@@ -12,11 +12,15 @@ enum SceneAnalysis {
     /// Every frame of a stretch of the media, in order.
     static func read(_ reader: FrameReader, mediaID: UUID, range: TimeRange, progress: (Double) -> Void) throws -> SceneSignal {
         var builder = SceneSignalBuilder(mediaID: mediaID, range: range)
-        try reader.forEachFrame(in: range) { frame in
-            builder.add(time: frame.time, histogram: histogram(frame.buffer))
-            progress(VisionAnalysis.fraction(frame.time, in: range))
+        try reader.forEachFrame(in: range, includePreroll: true) { frame in
+            guard let at = SceneRead.sampleTime(frame.time, duration: frame.duration, in: range) else { return true }
+            let bins = histogram(frame.buffer)
+            guard !bins.isEmpty else { throw FrameReader.Failure.unreadable }
+            builder.add(time: at, histogram: bins)
+            progress(VisionAnalysis.fraction(at, in: range))
             return true
         }
+        guard builder.frameCount > 0 else { throw FrameReader.Failure.unreadable }
         progress(1)
         return builder.finish()
     }
@@ -68,10 +72,10 @@ final class SceneLibrary {
     }
 
     /// Keeps a signal (in place of an older one of the same media) and writes it to `folder`.
-    func save(_ signal: SceneSignal, in folder: URL) throws {
+    func save(_ signal: SceneSignal, in folder: URL, encoded: Data? = nil) throws {
         signals[folder.appendingPathComponent(Self.fileName(signal.mediaID))] = signal
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        let data = try JSONEncoder().encode(signal)
+        let data = try encoded ?? JSONEncoder().encode(signal)
         try data.write(to: folder.appendingPathComponent(SceneLibrary.fileName(signal.mediaID)), options: .atomic)
     }
 
