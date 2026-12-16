@@ -62,4 +62,44 @@ final class CaptionMicrophoneChoicesTests: XCTestCase {
         project.media[0].audioStreams?[1].trackID = 5
         XCTAssertNil(choices.resolved(in: project, missing: [interview.id]))
     }
+
+    func testStereoOptInUsesTheSavedTrackInsteadOfAnOldPickerChoice() throws {
+        var item = recording()
+        item.audioStreams?[0].channels = 2
+        item.audioStreams?[1].channels = 2
+        let picked = try XCTUnwrap(CaptionStereoInput(item, hasTranscript: false, saved: nil,
+                                                         selection: [1], automatic: [0, 1]))
+        XCTAssertEqual(picked.stream.index, 1)
+        let saved = try XCTUnwrap(CaptionStereoInput(item, hasTranscript: true, saved: [0],
+                                                       selection: [1], automatic: [0, 1]))
+        XCTAssertEqual(saved.stream.index, 0)
+        XCTAssertNotEqual(saved, picked)
+        XCTAssertNil(CaptionStereoInput(item, hasTranscript: true, saved: [0, 1],
+                                        selection: [1], automatic: [0]))
+        XCTAssertNil(CaptionStereoInput(item, hasTranscript: true, saved: [0, 0],
+                                        selection: nil, automatic: [0]))
+        XCTAssertNil(CaptionStereoInput(item, hasTranscript: true, saved: nil,
+                                        selection: [0], automatic: [0, 1]))
+    }
+
+    func testStereoChoiceRequiresOneKnownStereoStreamAndDoesNotFollowRelinks() throws {
+        var item = recording()
+        item.audioStreams = [MediaAudioStream(index: 0, trackID: 99, channels: 2)]
+        func input(_ source: MediaItem) -> CaptionStereoInput? {
+            CaptionStereoInput(source, hasTranscript: false, saved: nil, selection: nil, automatic: [0])
+        }
+        let eligible = try XCTUnwrap(input(item))
+        var choices: Set<CaptionStereoInput> = [eligible]
+        XCTAssertEqual(choices.map(\.id), [item.id])
+        item.fileName = "Different.mov"
+        choices.formIntersection([try XCTUnwrap(input(item))])
+        XCTAssertTrue(choices.isEmpty)
+        for count in [0, 1, 6] {
+            item.audioStreams?[0].channels = count
+            XCTAssertNil(input(item))
+        }
+        item.audioStreams?[0].channels = 2
+        item.audioStreams?[0].trackID = 0
+        XCTAssertNil(input(item))
+    }
 }

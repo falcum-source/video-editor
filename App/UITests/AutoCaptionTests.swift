@@ -110,6 +110,32 @@ final class AutoCaptionTests: XCTestCase {
 
     #if DEBUG
     @MainActor
+    func testSeparateStereoMicrophonesAreOptInAndOnlyForSpeakerLabels() {
+        let app = openDemoCaptions(["-demoStereoMics"])
+        let source = app.buttons["captions.source"]
+        let split = app.switches["captions.splitStereo"].firstMatch
+        XCTAssertFalse(split.exists)
+        source.tap()
+        app.buttons["Detect speakers"].tap()
+        XCTAssertTrue(split.waitForHittable())
+        XCTAssertEqual(split.value as? String, "0")
+        XCTAssertFalse(app.buttons["captions.microphones"].exists)
+        split.tap()
+        XCTAssertEqual(split.value as? String, "1")
+        capture("Stereo microphone labels", in: app)
+        source.tap()
+        app.buttons["Timeline audio"].tap()
+        XCTAssertTrue(split.waitForNonExistence(timeout: 5))
+        app.buttons["Close"].firstMatch.tap()
+        XCTAssertTrue(app.buttons["Auto captions"].waitForHittable())
+        app.buttons["Auto captions"].tap()
+        source.tap()
+        app.buttons["Detect speakers"].tap()
+        XCTAssertTrue(split.waitForHittable())
+        XCTAssertEqual(split.value as? String, "0")
+    }
+
+    @MainActor
     func testMicrophonesBeforeSpeechAccessAndSavedTranscriptLock() {
         let app = openDemoCaptions(["-demoMicrophones"])
         let microphones = app.buttons["captions.microphones"]
@@ -128,6 +154,7 @@ final class AutoCaptionTests: XCTestCase {
         guest.tap()
         XCTAssertTrue(guest.waitForNonExistence(timeout: 5))
         XCTAssertEqual(microphones.value as? String, "1 selected")
+        XCTAssertFalse(app.switches["captions.splitStereo"].firstMatch.exists)
         microphones.tap()
         let host = app.buttons["1 · Host mic"]
         XCTAssertTrue(host.waitForExistence(timeout: 5))

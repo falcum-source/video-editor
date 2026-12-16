@@ -33,6 +33,7 @@ struct AutoCaptionSheet: View {
     @ObservedObject var progress: CaptionProgress
     @ObservedObject private var transcripts: TranscriptStore
     @State private var microphoneChoices = CaptionMicrophoneChoices()
+    @State private var stereoChoices: Set<CaptionStereoInput> = []
     @State private var unreadable: [MediaItem] = []
 
     private var pendingRecordings: [MediaItem] {
@@ -77,6 +78,7 @@ struct AutoCaptionSheet: View {
         let files: [UUID: Transcript]?
         let localOnly: Bool
         let listening: CaptionAudioChoice
+        let stereo: Set<CaptionStereoInput>
 
         var summary: String {
             var parts: [String] = []
@@ -323,6 +325,7 @@ struct AutoCaptionSheet: View {
             if pending.isEmpty {
                 let recordings = CaptionMicrophoneChoices.recordings(in: model.project)
                 if !recordings.isEmpty { microphoneMenu(recordings) }
+                stereoOptions(stereoInputs)
             } else if pending == unreadable {
                 Button { unreadable = [] } label: {
                     Label("Couldn’t read microphones. Retry", systemImage: "arrow.clockwise")
@@ -357,6 +360,66 @@ struct AutoCaptionSheet: View {
             .disabled(!loadedLanguages || languages.isEmpty)
             .accessibilityLabel("Spoken language")
             .accessibilityValue(selectedLanguage?.name ?? (loadedLanguages ? "Choose language" : "Checking…"))
+        }
+    }
+
+    private var stereoInputs: [CaptionStereoInput] {
+        let missing = Set(model.untranscribedMedia)
+        var spoken: Set<UUID>?
+        return model.project.media.compactMap { item in
+            guard item.audioStreams?.contains(where: { $0.channels == 2 }) == true else { return nil }
+            let saved = transcripts.transcript(item.id) != nil
+            guard saved || missing.contains(item.id),
+                  let input = CaptionStereoInput(item, hasTranscript: saved, saved: transcripts.sourceStreams(item.id),
+                                                 selection: microphoneChoices.selection(item),
+                                                 automatic: model.automaticSpeakerMicrophones(for: item)),
+                  model.canSplitStereo(item, streams: [input.stream.index]) else { return nil }
+            if saved {
+                if spoken == nil { spoken = Set(model.savedCaptionWords.map(\.mediaID)) }
+                guard spoken?.contains(item.id) == true else { return nil }
+            }
+            return input
+        }
+    }
+
+    private func splitChoice(_ input: CaptionStereoInput) -> Binding<Bool> {
+        Binding(get: { stereoChoices.contains(input) }, set: { enabled in
+            if enabled { stereoChoices.insert(input) } else { stereoChoices.remove(input) }
+        })
+    }
+
+    private func stereoOptions(_ inputs: [CaptionStereoInput]) -> some View {
+        VStack(alignment: .leading, spacing: 0) {
+            if let first = inputs.first {
+                if inputs.count == 1 {
+                    Toggle(isOn: splitChoice(first)) {
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text("One mic on each side")
+                            Text(first.name).font(.caption).foregroundStyle(.secondary).lineLimit(2)
+                        }
+                    }
+                    .padding(.horizontal, 10).frame(minHeight: controlHeight)
+                    .accessibilityIdentifier("captions.splitStereo")
+                } else {
+                    Menu {
+                        ForEach(inputs) { input in
+                            Toggle(input.name, isOn: splitChoice(input))
+                                .menuActionDismissBehavior(.disabled)
+                        }
+                    } label: {
+                        let count = stereoChoices.intersection(inputs).count
+                        field("One mic on each side", value: count == 0 ? "Off" : "\(count) selected")
+                    }
+                    .accessibilityIdentifier("captions.splitStereo")
+                }
+                Text("Uses left and right channels for speaker labels only. Words and audio stay unchanged.")
+                    .font(.caption).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.horizontal, 10).padding(.bottom, 6)
+            }
+        }
+        .onChange(of: inputs, initial: true) { _, valid in
+            if !stereoChoices.isSubset(of: valid) { stereoChoices.formIntersection(valid) }
         }
     }
 
@@ -593,7 +656,8 @@ struct AutoCaptionSheet: View {
         }
         let checked = GenerationReview(project: model.project, tracks: visible, warning: warning,
                                        files: saved ? model.transcripts.all : nil,
-                                       localOnly: privateSpeech || CaptionSpeechPrivacy.localOnly(), listening: listen)
+                                       localOnly: privateSpeech || CaptionSpeechPrivacy.localOnly(), listening: listen,
+                                       stereo: detecting ? stereoChoices : [])
         if !visible.isEmpty || warning != nil { review = checked }
         else { submit(checked) }
     }
@@ -662,11 +726,6 @@ struct AutoCaptionSheet: View {
                 error = "Wait for transcription to finish before detecting speakers."
                 return
             }
-            guard let microphones = microphoneChoices.resolved(in: model.project, missing: Set(model.untranscribedMedia)) else {
-                microphoneChoices = CaptionMicrophoneChoices()
-                error = "A recording changed. Check the microphone choices again."
-                return
-            }
             submitting = true
             detection = Task { @MainActor in
                 // Keep the controls locked until the engine has stopped, even if it finishes after Cancel.
@@ -676,7 +735,19 @@ struct AutoCaptionSheet: View {
                     cancelling = false
                 }
                 guard !Task.isCancelled else { return }
-                let detected = await model.detectTimelineSpeakers(locale: locale, microphones: microphones)
+                // Recheck the reviewed source after the task hop. A relink can retain its media ID.
+                guard CaptionInputs.match(model.project, checked.project), checked.files == model.transcripts.all,
+                      checked.stereo == stereoChoices,
+                      checked.stereo.isEmpty || checked.stereo.isSubset(of: stereoInputs),
+                      let microphones = microphoneChoices.resolved(in: model.project,
+                                                                   missing: Set(model.untranscribedMedia)) else {
+                    microphoneChoices = CaptionMicrophoneChoices()
+                    stereoChoices.removeAll()
+                    error = "A recording or transcript changed. Check the microphone choices again."
+                    return
+                }
+                let detected = await model.detectTimelineSpeakers(locale: locale, microphones: microphones,
+                                                                   splitStereo: Set(checked.stereo.map(\.id)))
                 guard !Task.isCancelled, !cancelling else { return }
                 guard detected, model.isOpen else {
                     finish(false, fallback: "Couldn’t group speakers. Check the labels in Transcript or try Timeline audio.")
