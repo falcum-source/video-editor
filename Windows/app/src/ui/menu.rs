@@ -18,6 +18,8 @@ pub struct MenuState {
     /// Window → Workspaces: every workspace's name, and the one in use.
     pub workspaces: Vec<String>,
     pub workspace: usize,
+    /// The timeline's look, for the check marks in View > Timeline (None: no timeline to change).
+    pub look: Option<super::timeline::look::TimelineLook>,
 }
 
 /// What was chosen in the menus.
@@ -27,6 +29,8 @@ pub enum Chosen {
     Quality(PreviewQuality),
     /// A workspace, by its place in `MenuState::workspaces`.
     Workspace(usize),
+    /// A choice from View > Timeline.
+    Look(super::timeline::look::LookChange),
 }
 
 impl MenuState {
@@ -90,6 +94,20 @@ pub fn bar(ui: &mut egui::Ui, s: &MenuState) -> Option<Chosen> {
                     for q in PreviewQuality::ALL {
                         if widgets::menu_check(ui, q.title(), "", q == current) { *o = Some(Chosen::Quality(q)); }
                     }
+                });
+            }
+            if let Some(look) = s.look {
+                use super::timeline::look::*;
+                ui.menu_button("Timeline", |ui| {
+                    ui.set_min_width(180.0);
+                    ui.label(egui::RichText::new("Clip pictures").size(theme::SMALL_SIZE).color(theme::TEXT_DIM));
+                    for c in ClipPictures::ALL { if widgets::menu_check(ui, c.title(), "", look.pictures == c) { *o = Some(Chosen::Look(LookChange::Pictures(c))); } }
+                    ui.separator();
+                    ui.label(egui::RichText::new("Waveform").size(theme::SMALL_SIZE).color(theme::TEXT_DIM));
+                    for c in WaveStyle::ALL { if widgets::menu_check(ui, c.title(), "", look.wave == c) { *o = Some(Chosen::Look(LookChange::Wave(c))); } }
+                    ui.separator();
+                    ui.label(egui::RichText::new("Track height").size(theme::SMALL_SIZE).color(theme::TEXT_DIM));
+                    for c in TrackSize::ALL { if widgets::menu_check(ui, c.title(), "", look.size == c) { *o = Some(Chosen::Look(LookChange::Size(c))); } }
                 });
             }
             items(ui, s, &[None, Some(FullScreen)], o);

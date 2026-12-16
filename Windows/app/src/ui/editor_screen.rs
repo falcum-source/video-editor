@@ -226,6 +226,9 @@ impl EditorScreen {
             // A panel floating in a window of its own over the Editing workspace.
             "floating" => self.workspaces.focus(Panel::Scopes),
             "maximised" => self.maximized = Some(Panel::Timeline),
+            "timeline-large" => self.timeline.look = super::TimelineLook { size: super::timeline::look::TrackSize::Large, pictures: super::timeline::look::ClipPictures::First,
+                wave: super::timeline::look::WaveStyle::Rectified },
+            "timeline-small" => self.timeline.look = super::TimelineLook { size: super::timeline::look::TrackSize::Small, pictures: super::timeline::look::ClipPictures::None, ..Default::default() },
             "project-list" => { self.maximized = Some(Panel::Project); self.bin.set_up_demo(true); }
             "project-icons" => { self.maximized = Some(Panel::Project); self.bin.set_up_demo(false); }
             "command-palette" => self.palette.set_up_demo("panel"),
@@ -331,6 +334,7 @@ impl EditorScreen {
                 match chosen {
                     Some(Chosen::Action(a)) => self.run(a, ctx),
                     Some(Chosen::Quality(q)) => self.layout.preview_quality = q,
+                    Some(Chosen::Look(change)) => self.timeline.choose_look(change),
                     Some(Chosen::Workspace(i)) => { self.workspaces.switch(i); self.maximized = None; }
                     None => {}
                 }
@@ -904,6 +908,7 @@ impl EditorScreen {
         if let Some(n) = self.editor.undo_name().filter(|n| !n.is_empty()) { s.labels.insert(Action::Undo, format!("Undo {n}")); }
         if let Some(n) = self.editor.redo_name().filter(|n| !n.is_empty()) { s.labels.insert(Action::Redo, format!("Redo {n}")); }
         s.quality = Some(self.layout.preview_quality);
+        s.look = Some(self.timeline.look);
         s
     }
 
