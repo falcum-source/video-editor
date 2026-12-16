@@ -53,8 +53,8 @@ impl Grader {
 }
 
 /// Rows of the waveforms and sides of the vectorscope.
-const LEVELS: usize = 128;
-const VECTOR: usize = 128;
+const LEVELS: usize = crate::scopes::SCOPE_LEVELS;
+const VECTOR: usize = crate::scopes::SCOPE_VECTOR;
 /// Brightens the traces a little, so a few pixels still show.
 const GAIN: f64 = 1.25;
 
@@ -67,6 +67,8 @@ pub struct ScopesView {
     texture: Option<TextureHandle>,
     /// Colour bars measured instead of a picture (the demo, where there are no real files).
     pattern: Option<Arc<Frame>>,
+    /// The program frame's scopes measured on the card that are drawn now.
+    measured_on_card: Option<crate::ui::program::Measured>,
 }
 
 impl ScopesView {
@@ -77,6 +79,14 @@ impl ScopesView {
         let options: Vec<(ScopeKind, &str)> = ScopeKind::ALL.iter().map(|k| (*k, k.title())).collect();
         choices(ui, &mut self.kind, &options, "Scope");
         let kind = self.kind;
+        // The program monitor's drawing thread measures this scope on the card with each frame it draws (while
+        // playing too); without that (one picture the window draws itself, or no card), the frame is measured here.
+        crate::ui::program::want_scopes(kind);
+        if let Some(m) = crate::ui::program::shown_scopes().filter(|m| m.0 == kind) {
+            self.draw_measured(ui, m);
+            return;
+        }
+        self.measured_on_card = None;
         // The picture on screen, while the playhead is on a picture (not over a gap or titles only).
         let under = super::super::preview::layers_at(editor.project(), editor.playhead()).picture.cloned();
         let (frame, label) = match shown.filter(|_| under.is_some()) {
@@ -123,6 +133,39 @@ impl ScopesView {
         }
         if kind == ScopeKind::Vectorscope { targets(&p, rect); }
         ui.label(egui::RichText::new(label).size(11.0).color(theme::TEXT_DIM));
+    }
+}
+
+impl ScopesView {
+    /// The scopes measured on the card for the frame the program monitor shows (it already has its colour).
+    fn draw_measured(&mut self, ui: &mut egui::Ui, m: crate::ui::program::Measured) {
+        let kind = self.kind;
+        let width = ui.available_width();
+        let height = if kind == ScopeKind::Vectorscope { width.min(260.0) } else { (width / 1.65).min(220.0) };
+        let (outer, r) = ui.allocate_exact_size(egui::vec2(width, height), egui::Sense::hover());
+        let rect = if kind == ScopeKind::Vectorscope { Rect::from_center_size(outer.center(), egui::vec2(height, height)) } else { outer };
+        let p = ui.painter_at(outer);
+        p.rect_filled(rect, 3, Color32::BLACK);
+        r.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Other, true, kind.title()));
+        if !self.measured_on_card.as_ref().is_some_and(|old| Arc::ptr_eq(old, &m)) {
+            if let Some(image) = picture(&m.1) {
+                match &mut self.texture {
+                    Some(t) => t.set(image, TextureOptions::LINEAR),
+                    None => self.texture = Some(ui.ctx().load_texture("color-scope", image, TextureOptions::LINEAR)),
+                }
+            }
+            self.analysis = Some(m.1.clone());
+            self.measured = None;
+            self.measured_on_card = Some(m);
+        }
+        graticule(&p, rect, kind);
+        if kind == ScopeKind::Histogram {
+            if let Some(h) = self.analysis.as_ref().and_then(|a| a.histogram.as_ref()) { histogram(&p, rect.shrink(2.0), h); }
+        } else if let Some(t) = &self.texture {
+            p.image(t.id(), rect, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
+        }
+        if kind == ScopeKind::Vectorscope { targets(&p, rect); }
+        ui.label(egui::RichText::new("The frame on screen, with its colour (measured on the graphics card)").size(11.0).color(theme::TEXT_DIM));
     }
 }
 

@@ -231,6 +231,10 @@ impl GpuRenderer {
 
     pub fn device(&self) -> &wgpu::Device { &self.engine.device }
 
+    /// The renderer's queue (for work of the caller's own on the same device: slow motion's flow, the export's
+    /// hand-off to the encoder).
+    pub fn queue(&self) -> &wgpu::Queue { &self.engine.queue }
+
     /// Waits until the card has finished everything sent to it (for timing).
     pub fn wait(&mut self) {
         self.engine.flush();
@@ -287,6 +291,41 @@ impl GpuRenderer {
         self.engine.encode(linear, &output.create_view(&Default::default()), size, true);
         self.engine.release(linear);
         self.read_rgba(&output, out);
+    }
+
+    /// The colour scopes of an 8-bit frame of this renderer (`render_frame`'s), counted on the card: the same
+    /// numbers as `crate::scopes::ScopeAnalysis::analyse` of the frame shrunk to `width` by `FramePixels::shrink`
+    /// (the vectorscope's cells may fall a rounding the other way). Only the counts come back.
+    pub fn scopes(&mut self, frame: &wgpu::Texture, kinds: &[crate::scopes::ScopeKind], width: usize, levels: usize, vector_size: usize)
+                  -> crate::scopes::ScopeAnalysis {
+        use crate::scopes::{ScopeAnalysis, ScopeGrid, ScopeHistogram, ScopeKind};
+        let (w, h) = (frame.width() as usize, frame.height() as usize);
+        if w == 0 || h == 0 { return ScopeAnalysis::analyse(&crate::scopes::FramePixels::rgba(0, 0, vec![]), kinds, levels, vector_size); }
+        let sw = w.min(width.max(1));
+        let sh = ((h * sw + w / 2) / w).max(1);
+        let (top, side) = (levels.max(2) - 1, vector_size.max(8));
+        let wants = |k| kinds.contains(&k);
+        let grid = sw * (top + 1);
+        let mut at = 0usize;
+        let mut place = |on: bool, n: usize| { let o = at; if on { at += n; } o };
+        let (wave, parade) = (place(wants(ScopeKind::Waveform), grid), place(wants(ScopeKind::Parade), 3 * grid));
+        let (vector, hist) = (place(wants(ScopeKind::Vectorscope), side * side), place(wants(ScopeKind::Histogram), 4 * 256));
+        let flags = wants(ScopeKind::Waveform) as u32 | (wants(ScopeKind::Parade) as u32) << 1
+            | (wants(ScopeKind::Vectorscope) as u32) << 2 | (wants(ScopeKind::Histogram) as u32) << 3;
+        let params = Params::new().u(0, w as u32).u(1, h as u32).u(2, sw as u32).u(3, sh as u32).u(4, top as u32).u(5, side as u32)
+            .u(6, flags).u(7, wave as u32).u(8, parade as u32).u(9, vector as u32).u(10, hist as u32);
+        self.engine.flush();
+        let counts = self.engine.count("scopes", frame, at as u64, params, ((sw as u32).div_ceil(8), (sh as u32).div_ceil(8)));
+        let take = |o: usize, n: usize| counts.get(o..o + n).map(<[u32]>::to_vec).unwrap_or_else(|| vec![0; n]);
+        let g = |o: usize, gw: usize, gh: usize| ScopeGrid { width: gw, height: gh, counts: take(o, gw * gh) };
+        ScopeAnalysis {
+            waveform: wants(ScopeKind::Waveform).then(|| g(wave, sw, top + 1)),
+            parade: wants(ScopeKind::Parade).then(|| [g(parade, sw, top + 1), g(parade + grid, sw, top + 1), g(parade + 2 * grid, sw, top + 1)]),
+            vectorscope: wants(ScopeKind::Vectorscope).then(|| g(vector, side, side)),
+            histogram: wants(ScopeKind::Histogram).then(|| ScopeHistogram {
+                red: take(hist, 256), green: take(hist + 256, 256), blue: take(hist + 512, 256), luma: take(hist + 768, 256),
+            }),
+        }
     }
 
     /// Lets go of the working pictures kept between frames. For when frames stop for a while: the preview paused, or

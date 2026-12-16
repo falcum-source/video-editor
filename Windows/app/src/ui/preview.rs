@@ -410,6 +410,7 @@ impl Preview {
                     self.drawn = Some(frame.clone());
                 }
                 if let Some(frame) = &drawn.frame { self.shown = Some(frame.clone()); }
+                super::program::set_shown_scopes(drawn.scopes.clone());
                 self.full = Some(drawn);
                 self.texture_is_full = true;
             }
@@ -607,6 +608,8 @@ impl Preview {
         let Some(frame) = frame else { self.on_time = false; self.draw_texture(painter, area); return };
         if !good_enough(&frame) { self.on_time = false; }
         self.shown = Some(frame.clone());
+        // One picture the window draws itself: its scopes are measured from it (crate::ui::color::scopes_view).
+        super::program::set_shown_scopes(None);
         // The clip's effects, colour and masks, drawn as the export draws them; until they are, the picture
         // already on screen stays (rather than a flash of the picture without its look).
         let ctx = ui.ctx().clone();
