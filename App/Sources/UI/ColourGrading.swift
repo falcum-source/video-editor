@@ -5,6 +5,18 @@ struct ColourGrading: View {
     private enum Tool: String, CaseIterable {
         case wheels = "Wheels", curves = "Curves", secondary = "HSL secondary", match = "Match colour"
         case tone = "Tone", creative = "Creative", vignette = "Vignette"
+
+        var section: GradeSection? {
+            switch self {
+            case .tone: .tone
+            case .creative: .creative
+            case .curves: .curves
+            case .wheels: .wheels
+            case .secondary: .secondary
+            case .vignette: .vignette
+            case .match: nil
+            }
+        }
     }
 
     @ObservedObject var model: EditorModel
@@ -38,24 +50,21 @@ struct ColourGrading: View {
                 }
                 if measuring { ProgressView("Measuring colour…") }
                 GradeScopes(model: model)
-                Picker("Tool", selection: $tool) {
-                    ForEach(Tool.allCases, id: \.self) { item in
-                        if item != .match || measurable { Text(item.rawValue).tag(item) }
+                toolBar
+                Group {
+                    switch tool {
+                    case .wheels: GradeWheel(model: model, grade: grade)
+                    case .tone: GradeToneControls(model: model, tone: grade.tone)
+                    case .creative: GradeCreativeControls(model: model, creative: grade.creative)
+                    case .vignette: GradeVignetteControls(model: model, vignette: grade.vignette)
+                    case .curves: GradeCurve(model: model, curves: grade.curves)
+                    case .secondary: secondary
+                    case .match: if measurable { match }
                     }
                 }
-                .pickerStyle(.menu)
-                .frame(minHeight: 44)
-                .accessibilityLabel("Grading tool")
-                .accessibilityIdentifier("grade.tool")
-                switch tool {
-                case .wheels: GradeWheel(model: model, grade: grade)
-                case .tone: GradeToneControls(model: model, tone: grade.tone)
-                case .creative: GradeCreativeControls(model: model, creative: grade.creative)
-                case .vignette: GradeVignetteControls(model: model, vignette: grade.vignette)
-                case .curves: GradeCurve(model: model, curves: grade.curves)
-                case .secondary: secondary
-                case .match: if measurable { match }
-                }
+                .disabled(!sectionEnabled)
+                .allowsHitTesting(sectionEnabled)
+                .opacity(sectionEnabled ? 1 : 0.55)
                 Divider()
                 Button("Reset grade") { model.resetGrade() }
                     .disabled(clip.color.grade == .identity)
@@ -74,11 +83,52 @@ struct ColourGrading: View {
         .onChange(of: measurable) { _, available in
             if !available && tool == .match { tool = .wheels }
         }
-        if clip.color.grade.secondary?.showMask == true {
+        if clip.color.grade.active.secondary?.showMask == true {
             Button("Hide HSL mask") { grade.wrappedValue.secondary?.showMask = false }
                 .frame(minHeight: 44)
             Text("The HSL mask is visible in exports until you hide it.")
                 .font(.caption).foregroundStyle(.orange)
+        }
+    }
+
+    private var sectionEnabled: Bool {
+        guard let section = tool.section else { return true }
+        return clip.color.grade.isOn(section)
+    }
+
+    private var toolBar: some View {
+        HStack(spacing: 2) {
+            Picker("Tool", selection: $tool) {
+                ForEach(Tool.allCases, id: \.self) { item in
+                    if item != .match || measurable { Text(item.rawValue).tag(item) }
+                }
+            }
+            .pickerStyle(.menu)
+            .frame(minHeight: 44)
+            .accessibilityLabel("Grading tool")
+            .accessibilityIdentifier("grade.tool")
+            if let section = tool.section {
+                let enabled = sectionEnabled
+                Button {
+                    guard model.selection == clip.id, !model.isDragging else { return }
+                    let name = (enabled ? "Bypass " : "Enable ") + tool.rawValue
+                    model.adjustGrade(name) { grade in
+                        if enabled { grade.off.append(section) }
+                        else { grade.off.removeAll { $0 == section } }
+                    }
+                } label: {
+                    Image(systemName: enabled ? "eye" : "eye.slash")
+                        .font(.body)
+                        .foregroundStyle(enabled ? Studio.sky : Color.orange)
+                        .frame(width: 44, height: 44)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("grade.section.\(section.rawValue)")
+                .accessibilityLabel("\(tool.rawValue) adjustments")
+                .accessibilityValue(enabled ? "On" : "Bypassed")
+                .accessibilityHint("Switch this section on or off without losing its settings.")
+            }
         }
     }
 
@@ -149,7 +199,8 @@ struct ColourGrading: View {
         )
         Toggle("Show HSL mask", isOn: key.showMask).frame(minHeight: 44)
         if key.wrappedValue.showMask {
-            Text("Selected colours stay visible. Hide the mask before exporting.")
+            Text(sectionEnabled ? "Selected colours stay visible. Hide the mask before exporting."
+                                : "The mask will return when you enable HSL secondary.")
                 .font(.caption).foregroundStyle(.orange)
         }
         Toggle("Invert selection", isOn: key.invert).frame(minHeight: 44)
