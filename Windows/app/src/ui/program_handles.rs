@@ -90,6 +90,9 @@ enum Drag {
 }
 
 /// The handles over the monitor. `area`: where the frame is drawn.
+/// Where the monitor's guides are left (on screen) for a moved clip to snap to: (horizontal, at).
+pub const SNAP_GUIDES: &str = "program-snap-guides";
+
 pub fn overlay(ui: &mut egui::Ui, editor: &mut Editor, area: Rect) {
     if let Some(which) = super::demo_scene::take_mask() { set_editing_mask(ui.ctx(), Some(which)); }
     if area.width() < 40.0 || editor.is_playing() { return; }
@@ -203,15 +206,19 @@ fn transform_handles(ui: &mut egui::Ui, editor: &mut Editor, painter: &egui::Pai
             let mut d = p - from;
             if !snap_off {
                 let (fx, fy) = (g.area.x_range(), g.area.y_range());
-                let xs = [fx.min, (fx.min + fx.max) / 2.0, fx.max];
-                let ys = [fy.min, (fy.min + fy.max) / 2.0, fy.max];
+                let mut xs = vec![fx.min, (fx.min + fx.max) / 2.0, fx.max];
+                let mut ys = vec![fy.min, (fy.min + fy.max) / 2.0, fy.max];
+                // The monitor's own guides too, when "Snap to guides" is on (monitor_guides.rs puts them here).
+                for (horizontal, at) in ui.data(|d| d.get_temp::<Vec<(bool, f32)>>(egui::Id::new(SNAP_GUIDES))).unwrap_or_default() {
+                    if horizontal { ys.push(at); } else { xs.push(at); }
+                }
                 let moved = bounds.translate(d);
                 let bx = [moved.left(), moved.center().x, moved.right()];
                 let by = [moved.top(), moved.center().y, moved.bottom()];
-                let best = |lines: [f32; 3], edges: [f32; 3]| lines.iter().flat_map(|l| edges.iter().map(move |e| (l - e, *l)))
+                let best = |lines: &[f32], edges: [f32; 3]| lines.iter().flat_map(|l| edges.iter().map(move |e| (l - e, *l)))
                     .filter(|(gap, _)| gap.abs() < SNAP).min_by(|a, b| a.0.abs().total_cmp(&b.0.abs()));
-                if let Some((gap, line)) = best(xs, bx) { d.x += gap; guides.push((true, line)); }
-                if let Some((gap, line)) = best(ys, by) { d.y += gap; guides.push((false, line)); }
+                if let Some((gap, line)) = best(&xs, bx) { d.x += gap; guides.push((true, line)); }
+                if let Some((gap, line)) = best(&ys, by) { d.y += gap; guides.push((false, line)); }
             }
             let (nx, ny) = (x + (d.x / g.area.width()) as f64, y + (d.y / g.area.height()) as f64);
             let _ = editor.drag_update(move |p| {

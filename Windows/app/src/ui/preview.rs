@@ -12,7 +12,7 @@ use std::sync::Arc;
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
-const TRANSPORT_HEIGHT: f32 = 44.0;
+pub const TRANSPORT_HEIGHT: f32 = 44.0;
 /// How long the preview keeps looking for a picture the media engine hasn't sent yet before it waits for the next
 /// input instead (so a file that never decodes doesn't keep the computer busy).
 const WAIT_LIMIT: Duration = Duration::from_secs(3);
@@ -38,6 +38,8 @@ pub struct Preview {
     /// The room at the right end of the transport bar where the panel puts the monitor's View and settings menus
     /// (they belong to the panel, not to the picture), this frame.
     pub settings_slot: Option<Rect>,
+    /// A checkerboard behind the picture instead of black, so its see-through parts show.
+    pub transparency_grid: bool,
     /// One texture, updated in place with each new picture.
     texture: Option<TextureHandle>,
     /// The decoded picture on screen, before its look (the Color panel's scopes draw the grade themselves).
@@ -327,7 +329,7 @@ impl Preview {
         painter.rect_filled(screen, 0, theme::MONITOR);
         // The frame's edge, so a dark picture still shows where it ends.
         painter.rect_stroke(area.expand(1.0), 0, egui::Stroke::new(1.0_f32, theme::SURFACE), egui::StrokeKind::Outside);
-        painter.rect_filled(area, 0, Color32::BLACK);
+        if self.transparency_grid { super::monitor_guides::checkerboard(&painter, area); } else { painter.rect_filled(area, 0, Color32::BLACK); }
         self.profile_step(editor);
         let on_screen = |p: &Self| (p.full.as_ref().map(Arc::as_ptr), p.drawn.as_ref().map(Arc::as_ptr));
         let before = on_screen(self);
