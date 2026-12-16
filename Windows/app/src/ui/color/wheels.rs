@@ -89,7 +89,7 @@ fn one(ui: &mut egui::Ui, editor: &mut Editor, id: Id, color: &ColorAdjustment, 
 
 /// The hue (degrees, red at the right, going round anticlockwise as on the iPad's wheel) and strength (0 centre,
 /// 1 the rim) of a point on a wheel.
-fn puck_at(centre: Pos2, radius: f32, p: Pos2) -> (f64, f64) {
+pub(super) fn puck_at(centre: Pos2, radius: f32, p: Pos2) -> (f64, f64) {
     let d = p - centre;
     let mut degrees = (-d.y).atan2(d.x).to_degrees() as f64;
     if degrees < 0.0 { degrees += 360.0; }
@@ -97,7 +97,7 @@ fn puck_at(centre: Pos2, radius: f32, p: Pos2) -> (f64, f64) {
 }
 
 /// The colour circle: hues round the rim, fading to grey in the middle.
-fn draw_wheel(painter: &egui::Painter, centre: Pos2, radius: f32) {
+pub(super) fn draw_wheel(painter: &egui::Painter, centre: Pos2, radius: f32) {
     let steps = 72;
     let mut mesh = egui::Mesh::default();
     let grey = Color32::from_gray(70);

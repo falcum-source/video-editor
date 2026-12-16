@@ -1,4 +1,5 @@
 import AVFoundation
+import Combine
 import EditorCore
 import XCTest
 @testable import Editor
@@ -125,6 +126,35 @@ final class AudioStreamEngineTests: XCTestCase {
         XCTAssertEqual(model.rootProject.mediaItem(item.id)?.audioStreams, expected)
         model.redo()
         XCTAssertEqual(model.rootProject.mediaItem(item.id), changed)
+    }
+
+    @MainActor
+    func testTwoEditorsPrepareBothReverseStreamsBeforeLegacyMetadataDiscovery() async throws {
+        let store = ProjectStore(root: root.appendingPathComponent("Projects"))
+        var project = try store.create(name: "Legacy game")
+        let library = MediaLibrary(folder: store.mediaFolder(project.id))
+        let source = try await gameRecording()
+        var item = try await library.importFile(at: source)
+        item.audioStreams = nil
+        project.media.append(item)
+        let track = try XCTUnwrap(project.videoTracks.first)
+        let clip = try project.insert(media: item.id, inTrack: track.id, at: .zero)
+        _ = try project.setReversed(clip.id, true)
+        // Separate libraries, like the editor and a queued export. Neither can rely on
+        // the inspector having populated legacy stream metadata before playback.
+        let first = EditorModel(project: project, store: store, exportOnly: true)
+        let second = EditorModel(project: project, store: store, exportOnly: true)
+        defer { first.release(); second.release() }
+        async let opening: Void = first.open()
+        await second.open()
+        await opening
+        for editor in [first, second] {
+            await editor.waitForReversedMedia()
+            let copy = try XCTUnwrap(editor.library.reversed.entry(item.id))
+            XCTAssertNotNil(copy.video)
+            XCTAssertNotNil(copy.audio(stream: 0))
+            XCTAssertNotNil(copy.audio(stream: 1))
+        }
     }
 
     func testImportNotesEverySoundTrack() async throws {
@@ -287,6 +317,7 @@ final class AudioStreamEngineTests: XCTestCase {
                        [entry.streams[1].trackID], "only the microphone")
     }
 
+    @MainActor
     func testWaveformPerStream() async throws {
         let (_, library, item) = try await importGame()
         let cache = WaveformCache(library: library, folder: root.appendingPathComponent("Waveforms"))
@@ -322,5 +353,37 @@ final class AudioStreamEngineTests: XCTestCase {
         var stale = item
         stale.fileName = "replacement.mov"
         XCTAssertNil(cache.waveform(for: stale, stream: 0) { result in XCTAssertNil(result) })
+
+        // A replacement with one audio track shares the media ID. Until Undo reopens
+        // the two-track source, the replacement must not select the first cached strip.
+        let original = try XCTUnwrap(library.entry(item.id))
+        let replacement = MediaLibrary.Loaded(asset: AVURLAsset(url: library.url(stale)), video: nil,
+                                              audio: original.audio, naturalSize: .zero,
+                                              preferredTransform: .identity, length: original.length)
+        library.install(replacement, for: item.id)
+        XCTAssertEqual(cache.waveform(for: all, of: item) { _ in XCTFail() }, both)
+
+        var received: [Waveform] = []
+        let wait = cache.timelineWaveform(for: all, of: item) { wave in
+            if let wave { received.append(wave) }
+        }
+        let recycled = cache.timelineWaveform(for: all, of: item) { _ in XCTFail("Recycled clip received peaks") }
+        recycled?.cancel()
+        XCTAssertNotNil(wait)
+        cache.sourceReopened(stale)
+        XCTAssertTrue(received.isEmpty)
+        library.install(original, for: item.id)
+        cache.sourceReopened(item)
+        cache.sourceReopened(item)
+        XCTAssertEqual(received, [try XCTUnwrap(both)])
+        wait?.cancel()
+
+        // Splitting after the merge restores exactly the selected microphone, even if muted.
+        var mic = all
+        mic.audioStream = 1
+        mic.muted = true
+        var strip: Waveform?
+        XCTAssertNil(cache.timelineWaveform(for: mic, of: item) { strip = $0 })
+        XCTAssertEqual(strip, second)
     }
 }

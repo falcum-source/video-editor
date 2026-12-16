@@ -341,7 +341,11 @@ fn waveform(p: &Painter, s: &Scene, clip: &Clip, item: Option<&MediaItem>, rect:
     let half = area.height() / 2.0 - 2.0;
     let wave = item
         .filter(|item| item.has_audio || item.kind == MediaKind::Audio)
-        .and_then(|item| s.waveforms.waveform(&s.editor.media_path(item)));
+        .and_then(|item| {
+            // The sound track the clip plays (the first when it plays all of them mixed).
+            let track = if clip.plays_all_audio_streams() { 0 } else { clip.audio_stream_index().max(0) as usize };
+            s.waveforms.waveform(&crate::media::maths::stream_path(&s.editor.media_path(item), track))
+        });
     let Some(wave) = wave else {
         p.line_segment([egui::pos2(visible.min.x, mid), egui::pos2(visible.max.x, mid)], Stroke::new(1.0_f32, colour.gamma_multiply(0.6)));
         return;

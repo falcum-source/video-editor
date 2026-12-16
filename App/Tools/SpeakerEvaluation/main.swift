@@ -66,7 +66,7 @@ private struct Window {
 
 #if MICROPHONES
 private extension Window {
-    // Simulate isolated inputs with a delayed, quieter copy on the other microphone.
+    // One direct source per input. The quiet test puts an independent voice on the second mic.
     init(_ a: [Float], _ b: [Float], speaker: Int, file: UUID, gain: Float = 1) {
         let n = min(a.count, b.count)
         func signal(_ samples: [Float]) -> [Float] {
@@ -76,11 +76,18 @@ private extension Window {
             return crop.map { $0 * Float(0.04 / max(rms, 1e-12)) }
         }
         let x = speaker == 1 ? [Float](repeating: 0, count: n) : signal(a)
-        let y = speaker == 0 ? [Float](repeating: 0, count: n) : signal(b).map { $0 * gain }
+        #if QUIET_OVERLAP
+        let bleedGain: Float = 0
+        let secondGain: Float = speaker == 2 ? gain * 0.06 : gain
+        #else
+        let bleedGain: Float = 0.06
+        let secondGain = gain
+        #endif
+        let y = speaker == 0 ? [Float](repeating: 0, count: n) : signal(b).map { $0 * secondGain }
         var capture = SpeakerCapture()
         for (stream, direct, bleed) in [(0, x, y), (1, y, x)] {
             let pcm = (0..<n).map { i in
-                max(-1, min(1, direct[i] + (i >= 240 ? bleed[i - 240] * 0.06 : 0)))
+                max(-1, min(1, direct[i] + (i >= 240 ? bleed[i - 240] * bleedGain : 0)))
             }
             capture.add(pcm[...], stream: stream, complete: true)
         }
@@ -140,8 +147,13 @@ private struct Results {
     }
 
     func report(_ split: String) {
+        #if QUIET_OVERLAP
+        let levels = ("6%", "3% or 12%")
+        #else
+        let levels = ("equal", "unequal")
+        #endif
         print(split, "all separated", separation.text, "purity", purity.text, "coverage", coverage.text,
-              "measured", measured.text, "equal", equal.text, "unequal", unequal.text, "solo splits", splits.text)
+              "measured", measured.text, levels.0, equal.text, levels.1, unequal.text, "solo splits", splits.text)
     }
 }
 
@@ -197,18 +209,33 @@ private func evaluate(_ directory: URL, names: [String], offset: Int) throws -> 
     return results
 }
 
-#if MICROPHONES
+#if QUIET_OVERLAP
+print("Separate microphones, independent second voice at 3%, 6% or 12% RMS during overlap, no bleed")
+#elseif MICROPHONES
 print("Simulated two microphones, 6% bleed delayed by 5 ms, one fixed input per person")
 #endif
 let directory = URL(fileURLWithPath: CommandLine.arguments[1], isDirectory: true)
 let mode = CommandLine.arguments[2]
 do {
-    if mode != "held" {
-        try evaluate(directory, names: ["george", "jackson", "lucas"], offset: 0).report("dev")
+    let first = ["george", "jackson", "lucas"], second = ["nicolas", "theo", "yweweler"]
+    var batches: [(String, [String], Int)] = []
+    if mode != "held" { batches.append(("dev", first, 0)) }
+    if mode != "dev" { batches.append(("held", second, 25)) }
+    #if QUIET_OVERLAP
+    // Use the remaining takes only for the final comparison, never during development.
+    if mode == "all" { batches += [("extraA", first, 25), ("extraB", second, 0)] }
+    var errors = Rate()
+    #endif
+    for (label, names, offset) in batches {
+        let result = try evaluate(directory, names: names, offset: offset)
+        result.report(label)
+        #if QUIET_OVERLAP
+        errors.record(result.equal.hits + result.unequal.hits, of: result.equal.total + result.unequal.total)
+        #endif
     }
-    if mode != "dev" {
-        try evaluate(directory, names: ["nicolas", "theo", "yweweler"], offset: 25).report("held")
-    }
+    #if QUIET_OVERLAP
+    print("Quiet overlaps assigned a speaker", errors.text)
+    #endif
 } catch {
     FileHandle.standardError.write(Data("Could not read the FSDD recordings: \(error)\n".utf8))
     exit(1)

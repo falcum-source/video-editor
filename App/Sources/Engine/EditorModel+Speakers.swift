@@ -198,15 +198,21 @@ extension EditorModel {
 
     static func reservedSpeakerIDs(in files: [UUID: Transcript], observed: Set<Int>) -> Set<Int> {
         var reserved = Set<Int>()
+        var previousFiles = Set<Int>()
         for file in files.values {
             for (id, raw) in file.speakers.prefix(64).enumerated() {
                 let name = raw.trimmingCharacters(in: .whitespacesAndNewlines)
                 if !name.isEmpty, name != "Speaker \(id + 1)" { reserved.insert(id) }
             }
-            // Measured, unnamed speakers can anchor a returning voice. Other assigned numbers stay taken.
+            // A shared number is ambiguous even if only one of its recordings
+            // has a measurable word in this edit. Preserve both manual assignments.
+            var assigned = Set<Int>()
             for word in file.words {
-                if let id = word.speaker, !observed.contains(id) { reserved.insert(id) }
+                if let id = word.speaker { assigned.insert(id) }
             }
+            reserved.formUnion(assigned.subtracting(observed))
+            reserved.formUnion(assigned.intersection(previousFiles))
+            previousFiles.formUnion(assigned)
         }
         return reserved
     }
