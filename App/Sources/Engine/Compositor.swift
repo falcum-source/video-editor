@@ -35,11 +35,14 @@ struct FrameLayer {
     var previous: ShiftedLane? = nil
 
     // A photo or slowed source can supply the same decoded picture to several
-    // composition times while the grade continues to change.
-    var animatesColor: Bool {
+    // composition times while a grade or effect (such as a crop wipe) changes.
+    var animatesColorOrEffects: Bool {
         if clip.color.keyframes.values.contains(where: { $0.count > 1 })
             || (clip.color.lut?.intensityKeyframes.count ?? 0) > 1 { return true }
-        if case .nested(let layers) = source { return layers.contains(where: \.animatesColor) }
+        for effect in clip.effects where effect.enabled {
+            if effect.parameters.values.contains(where: { $0.keyframes.count > 1 }) { return true }
+        }
+        if case .nested(let layers) = source { return layers.contains(where: \.animatesColorOrEffects) }
         return false
     }
 
@@ -74,7 +77,7 @@ final class FrameInstruction: NSObject, AVVideoCompositionInstructionProtocol, @
     init(timeRange: CMTimeRange, layers: [FrameLayer], frame: Time, filler: CMPersistentTrackID, finalQuality: Bool = false) {
         self.timeRange = timeRange
         self.layers = layers
-        containsTweening = layers.contains(where: \.animatesColor)
+        containsTweening = layers.contains(where: \.animatesColorOrEffects)
         self.frame = frame
         self.finalQuality = finalQuality
         // Nested layers' tracks too.
