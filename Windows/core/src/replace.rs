@@ -129,7 +129,10 @@ impl Project {
             }
         };
         let latest = if clip.freeze { (item.duration - self.frame()).max(Time::ZERO) } else { (item.duration - need).max(Time::ZERO) };
-        let start = start.clamped(Time::ZERO, latest);
+        let mut start = start.clamped(Time::ZERO, latest);
+        // A nested sequence's time is on the project's frames: a compound clip starts in it on one (or unnesting it
+        // would cut its content between frames).
+        if item.kind == MediaKind::Sequence { start = self.settings.frame_rate.floor(start).max(Time::ZERO); }
         out.source_start = start;
         out.shift_source_keyframes(start - clip.source_start);
         Ok(out)

@@ -16,6 +16,7 @@ pub mod color;
 pub mod easing;
 pub mod edits;
 pub mod effects;
+pub mod exchange;
 pub mod export_settings;
 pub mod fft;
 pub mod graphics;

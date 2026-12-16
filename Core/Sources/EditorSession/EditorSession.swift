@@ -511,6 +511,28 @@ public final class EditorSession {
             let id = try need(r.clipID), effect = try need(r.effectID), key = try need(r.key), time = try need(r.time)
             try perform("Remove keyframe") { try $0.removeEffectKeyframe(parameter: key, of: effect, in: id, at: time) }
 
+        // Audio effects (AudioEffects.swift).
+        case "addAudioEffect":
+            let id = try need(r.clipID)
+            guard let kind = AudioEffectKind(rawValue: try need(r.effectKind)) else { throw EditError.outOfRange }
+            out.effectID = try perform("Add audio effect") { try $0.addAudioEffect(kind, to: id).id }
+        case "removeAudioEffect":
+            let id = try need(r.clipID), effect = try need(r.effectID)
+            try perform("Remove audio effect") { try $0.removeAudioEffect(effect, from: id) }
+        case "moveAudioEffect":
+            let id = try need(r.clipID), effect = try need(r.effectID), index = try need(r.index)
+            try perform("Move audio effect") { try $0.moveAudioEffect(effect, in: id, to: index) }
+        case "setAudioEffectEnabled":
+            let id = try need(r.clipID), effect = try need(r.effectID), on = try need(r.enabled)
+            try perform(on ? "Turn on audio effect" : "Turn off audio effect") { try $0.setAudioEffectEnabled(effect, in: id, on) }
+        case "setAudioEffectParameter":
+            let id = try need(r.clipID), effect = try need(r.effectID), key = try need(r.key), value = try need(r.value)
+            try perform("Audio effect setting") { try $0.setAudioEffectParameter(key, of: effect, in: id, to: value, at: r.time) }
+        case "setAudioEffectKeyframing":
+            let id = try need(r.clipID), effect = try need(r.effectID), key = try need(r.key), on = try need(r.on)
+            let time = try need(r.time)
+            try perform("Keyframes") { try $0.setAudioEffectKeyframing(on, parameter: key, of: effect, in: id, at: time) }
+
         // A clip's own keyframes (Keyframes.swift).
         case "setKeyframe":
             let id = try need(r.clipID), property = try clipProperty(r.property), time = try need(r.time), value = try need(r.value)

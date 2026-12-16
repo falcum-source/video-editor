@@ -8,7 +8,7 @@
 //!
 //! Kept in `Project::mix_store`, saved under "mix" only when something is set.
 
-use crate::audio_effects::{audio_effect_kind, AudioEffect, VOICE_MICS};
+use crate::audio_effects::{audio_effect_kind, AudioEffect};
 use crate::easing::Easing;
 use crate::edits::{EditError, EditResult};
 use crate::keyframes::{Keyframe, KeyframeList, Animatable};
@@ -24,6 +24,9 @@ use std::collections::HashSet;
 pub enum MixStrip { Track(Id), Submix(Id), Master }
 
 fn one() -> f64 { 1.0 }
+
+/// The microphones "Enhance voice" is tuned for (`VoiceMic`).
+pub const VOICE_MICS: &[&str] = &["general", "headset", "deskMic", "laptop", "phone"];
 
 /// Part of a track's sound sent to a submix as well as to its output (a reverb bus, say).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -536,8 +539,11 @@ impl Project {
     /// following the noise as it plays.
     pub fn set_mix_noise_profile(&mut self, profile: Option<Value>, effect_id: Id, strip: MixStrip) -> EditResult<()> {
         self.change_mix_effect(effect_id, strip, |e| {
-            if !e.info().is_some_and(|k| k.learns_noise()) { return Err(EditError::OutOfRange); }
-            e.noise_profile = profile;
+            if !matches!(e.kind.as_str(), "denoise" | "enhanceVoice") { return Err(EditError::OutOfRange); }
+            match profile {
+                Some(v) => { e.extra.insert("noiseProfile".into(), v); }
+                None => { e.extra.remove("noiseProfile"); }
+            }
             Ok(())
         })
     }
@@ -547,7 +553,7 @@ impl Project {
         if !VOICE_MICS.contains(&mic) { return Err(EditError::OutOfRange); }
         self.change_mix_effect(effect_id, strip, |e| {
             if e.kind != "enhanceVoice" { return Err(EditError::OutOfRange); }
-            e.voice_mic = Some(mic.to_string());
+            e.extra.insert("voiceMic".into(), Value::from(mic));
             Ok(())
         })
     }
@@ -585,7 +591,7 @@ impl Project {
                 if keys != kind.params.iter().map(|p| p.key).collect::<HashSet<_>>() {
                     out.push(format!("mix effect {} with the wrong settings on {place}", effect.kind));
                 }
-                if (effect.kind == "enhanceVoice") != effect.voice_mic.is_some() {
+                if (effect.kind == "enhanceVoice") != effect.extra.contains_key("voiceMic") {
                     out.push(format!("mix effect {} with the wrong microphone on {place}", effect.kind));
                 }
                 for p in kind.params {

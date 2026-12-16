@@ -1,0 +1,5 @@
+Compound clips are one source each in an EDL (“Opening”).
+An EDL holds only the first video track; clips on others aren't in it (“logo”, “Hello world”).
+An EDL holds only cuts, dissolves and speed: titles, effects, volume, opacity and positions aren't in it.
+0A1.mov Beach.mov
+0C3.m4a song.m4a

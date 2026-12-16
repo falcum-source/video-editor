@@ -6,12 +6,14 @@ use crate::media::recording::{CaptureSink, CaptureThread, RecordError};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
 use std::sync::Arc;
-use windows::core::HRESULT;
+use windows::core::{HRESULT, PCWSTR};
 use windows::Win32::Foundation::{CloseHandle, E_ACCESSDENIED, HANDLE};
 use windows::Win32::Media::Audio::*;
 use windows::Win32::Media::KernelStreaming::{KSDATAFORMAT_SUBTYPE_PCM, WAVE_FORMAT_EXTENSIBLE};
 use windows::Win32::Media::Multimedia::{KSDATAFORMAT_SUBTYPE_IEEE_FLOAT, WAVE_FORMAT_IEEE_FLOAT};
-use windows::Win32::System::Com::{CoCreateInstance, CoTaskMemFree, CLSCTX_ALL};
+use windows::Win32::System::Com::{CoCreateInstance, CoTaskMemFree, CLSCTX_ALL, STGM_READ};
+use windows::Win32::Foundation::PROPERTYKEY;
+use windows::Win32::System::Com::StructuredStorage::PropVariantToStringAlloc;
 use windows::Win32::System::Threading::{CreateEventW, WaitForSingleObject};
 
 /// A second of buffer in the sound card: writing to disk may pause now and then without losing sound.
@@ -66,7 +68,15 @@ impl Mic {
         // SAFETY: standard WASAPI set-up; the mix format is read without assuming alignment and freed after use.
         unsafe {
             let devices: IMMDeviceEnumerator = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL).map_err(|e| explain(&e))?;
-            let endpoint = devices.GetDefaultAudioEndpoint(eCapture, eConsole).map_err(|e| explain(&e))?;
+            // The microphone chosen for voice-overs, else (or if it was unplugged) Windows' default.
+            let chosen = crate::media::recording::chosen_microphone().and_then(|id| {
+                let wide: Vec<u16> = id.encode_utf16().chain(std::iter::once(0)).collect();
+                devices.GetDevice(PCWSTR(wide.as_ptr())).ok()
+            });
+            let endpoint = match chosen {
+                Some(device) => device,
+                None => devices.GetDefaultAudioEndpoint(eCapture, eConsole).map_err(|e| explain(&e))?,
+            };
             // Windows' privacy switch for the microphone shows up here (or at Initialize) as "access denied".
             let client: IAudioClient = endpoint.Activate(CLSCTX_ALL, None).map_err(|e| explain(&e))?;
             let mix = TaskMem(client.GetMixFormat().map_err(|e| explain(&e))?);
@@ -147,7 +157,44 @@ impl Mic {
     }
 }
 
-/// Opens the default microphone and records into `sink` on a thread of its own. Returns once recording has
+/// Windows' name of a sound device (PKEY_Device_FriendlyName), written out here to need no more of the `windows`
+/// crate's features.
+const FRIENDLY_NAME: PROPERTYKEY = PROPERTYKEY {
+    fmtid: windows::core::GUID::from_u128(0xa45c254e_df1c_4efd_8020_67d146a850e0),
+    pid: 14,
+};
+
+/// The microphones that are plugged in and on, with their names, in Windows' order.
+pub fn microphones() -> Vec<crate::media::recording::Microphone> {
+    com::ensure();
+    let mut out = vec![];
+    // SAFETY: standard device enumeration; every string Windows allocates is freed once copied.
+    unsafe {
+        let Ok(devices) = CoCreateInstance::<_, IMMDeviceEnumerator>(&MMDeviceEnumerator, None, CLSCTX_ALL) else { return out };
+        let Ok(list) = devices.EnumAudioEndpoints(eCapture, DEVICE_STATE_ACTIVE) else { return out };
+        let count = list.GetCount().unwrap_or(0);
+        for i in 0..count {
+            let Ok(device) = list.Item(i) else { continue };
+            let Ok(raw_id) = device.GetId() else { continue };
+            let id = raw_id.to_string().unwrap_or_default();
+            CoTaskMemFree(Some(raw_id.0 as *const _));
+            let name = device.OpenPropertyStore(STGM_READ).ok()
+                .and_then(|store| store.GetValue(&FRIENDLY_NAME).ok())
+                .and_then(|value| PropVariantToStringAlloc(&value).ok())
+                .map(|text| {
+                    let s = text.to_string().unwrap_or_default();
+                    CoTaskMemFree(Some(text.0 as *const _));
+                    s
+                })
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| format!("Microphone {}", i + 1));
+            if !id.is_empty() { out.push(crate::media::recording::Microphone { id, name }); }
+        }
+    }
+    out
+}
+
+/// Opens the chosen (or default) microphone and records into `sink` on a thread of its own. Returns once recording has
 /// started, or with why it couldn't (no microphone, not allowed, the file couldn't be made).
 pub fn start_capture(sink: Arc<CaptureSink>) -> Result<CaptureThread, RecordError> {
     let quit = Arc::new(AtomicBool::new(false));

@@ -802,9 +802,10 @@ impl Project {
     // MARK: First video
 
     /// Makes an empty project match the first video put in it: its frame rate and, while the size is the default
-    /// nobody picked, its size. True if anything changed.
+    /// nobody picked, its size. Not inside a nested sequence: the main timeline, not in that view, would stay on
+    /// the old frames. True if anything changed.
     pub fn match_first_video(&mut self, item: &MediaItem) -> bool {
-        if !self.is_empty() || item.kind != MediaKind::Video { return false; }
+        if !self.is_empty() || self.focused_sequence.is_some() || item.kind != MediaKind::Video { return false; }
         let mut next = self.settings;
         if let Some(rate) = item.frame_rate { next.frame_rate = FrameRate::nearest_standard(rate.per_second()); }
         if !next.size_chosen && next.width == ProjectSettings::DEFAULT_WIDTH && next.height == ProjectSettings::DEFAULT_HEIGHT
@@ -882,6 +883,7 @@ impl Project {
                 out.extend(Project::effect_problems(clip, track, &mut effects_seen));
                 out.extend(Project::keyframe_problems(clip, track));
                 out.extend(Project::mask_problems(clip, track, &mut masks_seen));
+                out.extend(self.audio_effect_problems(clip, track, &mut effects_seen));
                 let has_length = item.has_length();
                 if has_length && clip.source_start + clip.source_duration() > item.duration + Time(128) {
                     out.push(format!("clip runs past its media on {}", track.name))
