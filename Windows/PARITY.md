@@ -144,7 +144,7 @@ Only gaps (rows where Windows is partial or missing) are listed; 128 features ar
 | setTransitionEasing | partial: transition kind and length present; easing of the transition missing | ui/inspector.rs `transition_ui` | S | 2 |
 | clip.stabilize / removeStabilization | partial: stabilise present, remove only maybe in panel | `Stabilize`, `ui/stabilize.rs` | S | 2 |
 | clip.blurFaces | missing | none (no face detection) | L | 2 |
-| clip.autoReframe | missing | none | L | 2 |
+| clip.autoReframe | done: the Auto reframe card (follows the cutout when there is one, else what draws the eye; Calm; optional zoom with Scale keyframes; frame-shape buttons), core autoReframe(zoom:) compared in slots 59–60 | ui/reframe.rs, analysis/reframe.rs, core reframe.rs | – | – |
 | Motion/animation via MotionOverlay handles keyframing | see motion overlay row (keyframe diamonds, graph, curves are PRESENT) | ui/keyframes.rs, value_graph.rs, curve_editor.rs | n/a | n/a |
 
 ### colour

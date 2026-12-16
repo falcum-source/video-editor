@@ -200,6 +200,8 @@ public final class EditorSession {
         /// `autoReframe` (Reframe.swift): the subject's boxes in the clip's media time, and how calm the moves are.
         var subject: [SubjectSample]?
         var smoothness: Double?
+        /// For `autoReframe`: the share of the frame's height the subject should fill.
+        var zoom: Double?
         /// `highlights` (Highlights.swift): a recording's signals (for `mediaID`), how cues count and highlights are
         /// picked, and what to make of them ("markers", "subclips" or "assemble"; `name` and a crossfade of
         /// `duration` for the last). The transcript, when given, gives the excited words.
@@ -1242,7 +1244,7 @@ public final class EditorSession {
             }
         case "autoReframe":
             let id = try need(r.clipID), subject = TrackedPath(try need(r.subject).map { TrackSample(time: $0.time, box: $0.box) })
-            try perform("Auto reframe") { try $0.autoReframe(id, subject: subject, smoothness: r.smoothness ?? 50) }
+            try perform("Auto reframe") { try $0.autoReframe(id, subject: subject, smoothness: r.smoothness ?? 50, zoom: r.zoom) }
         case "autoCensor":
             let template = try need(r.transcript), sound = try need(r.censorSound), cleanup = r.cleanup ?? CaptionCleanup()
             try perform("Censor words") { p in
