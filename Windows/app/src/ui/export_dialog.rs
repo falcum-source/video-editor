@@ -226,7 +226,7 @@ fn core_settings(p: &Project, s: &ExportSettings, o: &EncodeOptions) -> editor_c
         frame_rate, bitrate: ExportBitrate::Custom { mbps: video }, keyframe_interval: o.keyframe_seconds, audio,
         range: s.range.map_or(ExportRange::Whole, ExportRange::Range),
         file_type: if o.container == Container::Mov { ExportFileType::Mov } else { ExportFileType::Mp4 },
-        include_captions: o.captions, ..ExportSettings::default()
+        include_captions: o.captions, embed_subtitles: o.embed_subtitles, embed_chapters: o.embed_chapters, ..ExportSettings::default()
     }
 }
 
@@ -693,6 +693,15 @@ fn video_rows(ui: &mut egui::Ui, p: &Project, base: &ExportSettings, settings: &
             .on_hover_text("The timeline's timecode at the bottom of every frame, for review copies");
         ui.checkbox(&mut choice.options.captions, "Captions")
             .on_hover_text("Draw the caption tracks into the picture; off leaves them out");
+    });
+    ui.end_row();
+    ui.label("In the file");
+    ui.horizontal(|ui| {
+        let has_text = !p.subtitle_source_tracks().is_empty();
+        ui.add_enabled(has_text, egui::Checkbox::new(&mut choice.options.embed_subtitles, "Switchable subtitles"))
+            .on_hover_text("Also write the captions as a subtitle track that players can turn on and off (turn Captions off above to avoid showing the words twice)");
+        ui.add_enabled(!p.markers.is_empty(), egui::Checkbox::new(&mut choice.options.embed_chapters, "Chapters from markers"))
+            .on_hover_text("Write the markers into the file as chapters");
     });
     ui.end_row();
     ui.label("Encoder");

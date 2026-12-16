@@ -130,12 +130,16 @@ pub struct EncodeOptions {
     pub burn_timecode: bool,
     /// Caption tracks drawn into the picture; off hides them (as the iPad's `includeCaptions`).
     pub captions: bool,
+    /// Also put the captions in the file as a soft subtitle track players can turn on and off, and the markers as
+    /// chapters (mp4_text.rs).
+    pub embed_subtitles: bool,
+    pub embed_chapters: bool,
 }
 
 impl Default for EncodeOptions {
     fn default() -> Self {
         EncodeOptions { container: Container::Mp4, bitrate: VideoBitrate::Auto, keyframe_seconds: 2.0, ten_bit: false,
-                        colour: ColourTags::REC709, sound: VideoSound::Auto, hardware: true, burn_timecode: false, captions: true }
+                        colour: ColourTags::REC709, sound: VideoSound::Auto, hardware: true, burn_timecode: false, captions: true, embed_subtitles: false, embed_chapters: false }
     }
 }
 
