@@ -91,7 +91,7 @@ final class SubjectStillUITests: XCTestCase {
 
     @MainActor
     private func capture(_ name: String, _ app: XCUIApplication) {
-        let shot = XCTAttachment(screenshot: app.screenshot())
+        let shot = XCTAttachment(screenshot: app.editorScreenshot())
         shot.name = name
         shot.lifetime = .keepAlways
         add(shot)

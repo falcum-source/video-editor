@@ -57,7 +57,7 @@ final class StudioWorkspaceTests: XCTestCase {
             XCTAssertTrue(tab.isSelected)
             XCTAssertTrue(clip.isSelected)
             checkDock()
-            let standard = XCTAttachment(screenshot: app.screenshot())
+            let standard = XCTAttachment(screenshot: app.editorScreenshot())
             standard.name = "Standard workspace with " + name
             standard.lifetime = .keepAlways
             add(standard)
@@ -83,7 +83,7 @@ final class StudioWorkspaceTests: XCTestCase {
         XCTAssertLessThan(play.frame.maxX, slider.frame.minX)
         app.buttons["Add Shutter angle keyframe"].tap()
         XCTAssertTrue(app.buttons["Remove Shutter angle keyframe"].waitForExistence(timeout: 4))
-        let shot = XCTAttachment(screenshot: app.screenshot())
+        let shot = XCTAttachment(screenshot: app.editorScreenshot())
         shot.name = "Effects, Program and Effect Controls"
         shot.lifetime = .keepAlways
         add(shot)
@@ -103,7 +103,7 @@ final class StudioWorkspaceTests: XCTestCase {
         XCTAssertTrue(mode.appears(within: 4))
         mode.tap()
         app.descendants(matching: .any)["Four ways"].firstMatch.tap()
-        let gaming = XCTAttachment(screenshot: app.screenshot())
+        let gaming = XCTAttachment(screenshot: app.editorScreenshot())
         gaming.name = "Mirror mode choices in the compact inspector"
         gaming.lifetime = .keepAlways
         add(gaming)

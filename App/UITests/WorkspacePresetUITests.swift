@@ -84,7 +84,7 @@ final class WorkspacePresetUITests: XCTestCase {
         let position = try XCTUnwrap(clock.value as? String)
         let before = program.frame
         let timeline = sequence.frame
-        let shot = XCTAttachment(screenshot: app.screenshot())
+        let shot = XCTAttachment(screenshot: app.editorScreenshot())
         shot.name = "Studio Wide with Colour and Captions"
         shot.lifetime = .keepAlways
         add(shot)
@@ -176,7 +176,7 @@ final class WorkspacePresetUITests: XCTestCase {
             if tab == "Transcript" {
                 XCTAssertTrue(app.buttons["workspace.transcript.open"].waitForHittable())
                 XCTAssertFalse(app.buttons["workspace.captions.open"].exists)
-                let pair = XCTAttachment(screenshot: app.screenshot())
+                let pair = XCTAttachment(screenshot: app.editorScreenshot())
                 pair.name = "Studio Wide with Mixer and Transcript"
                 pair.lifetime = .keepAlways
                 add(pair)
@@ -223,12 +223,15 @@ final class WorkspacePresetUITests: XCTestCase {
         choose()
         let close = app.buttons["Close workspaces"]
         XCTAssertTrue(close.waitForHittable())
-        assertMinimumTouchTarget(close)
-        XCTAssertFalse(app.buttons["editor.play"].exists, "The chooser should hide editor controls from VoiceOver")
-        let picker = XCTAttachment(screenshot: app.screenshot())
+        let picker = XCTAttachment(screenshot: app.editorScreenshot())
         picker.name = "Workspaces inside the editor"
         picker.lifetime = .keepAlways
         add(picker)
+        assertMinimumTouchTarget(close, name: "Close workspaces")
+        XCTAssertFalse(app.buttons["editor.play"].exists, "The chooser should hide editor controls from VoiceOver")
+        close.coordinate(withNormalizedOffset: CGVector(dx: 0.1, dy: 0.5)).tap()
+        XCTAssertTrue(app.buttons["editor.play"].waitForHittable())
+        choose()
         app.buttons["workspace.Studio"].tap()
         let effects = app.buttons["Effects panel menu"]
         let project = app.buttons["Project panel menu"]
@@ -258,7 +261,7 @@ final class WorkspacePresetUITests: XCTestCase {
         }
         let y = effects.frame.minY
         XCTAssertEqual(program.frame, before)
-        let shot = XCTAttachment(screenshot: app.screenshot())
+        let shot = XCTAttachment(screenshot: app.editorScreenshot())
         shot.name = "Studio with Project above Effects"
         shot.lifetime = .keepAlways
         add(shot)

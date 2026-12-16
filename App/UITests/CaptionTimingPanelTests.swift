@@ -51,7 +51,7 @@ final class CaptionTimingPanelTests: XCTestCase {
         app.buttons["Regroup captions"].tap()
         XCTAssertTrue(app.staticTexts["captions.timingWarning"].appears(within: 5))
         XCTAssertFalse(app.buttons["Review changes"].isEnabled)
-        let shot = XCTAttachment(screenshot: app.screenshot())
+        let shot = XCTAttachment(screenshot: app.editorScreenshot())
         shot.name = "Protect mixed tracks when regrouping captions"
         shot.lifetime = .keepAlways
         add(shot)
