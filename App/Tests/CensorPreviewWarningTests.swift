@@ -30,10 +30,14 @@ final class CensorPreviewWarningTests: XCTestCase {
                 model.versionKeeper.flush()
                 store.thumbnailer.cancel(edit.id)
             }
-            let fixture = try ReviewedAudioFixture.install(tracks, for: item, in: model)
+            // Opening revalidates the file revision before checking track IDs.
+            // Use a backed fixture so this exercises reordered tracks, not offline media.
+            let fixture = try ReviewedAudioFixture.install(tracks, for: item, in: model, speech: true)
+            let installed = try XCTUnwrap(model.library.entry(item.id)?.loadID)
             defer { withExtendedLifetime(fixture) {} }
             model.message = existing
             await model.open()
+            XCTAssertEqual(model.library.entry(item.id)?.loadID, installed)
             let message = model.message
             model.message = nil
             model.reloadPreview()
