@@ -31,11 +31,12 @@ final class ProjectStore: ObservableObject {
     }
 
     enum Failure: LocalizedError {
-        case noSuchProject, noName
+        case noSuchProject, noName, changed
 
         var errorDescription: String? {
             switch self {
             case .noSuchProject: return "That project is no longer on this device."
+            case .changed: return "The project changed or was removed. Open it again from Projects."
             case .noName: return "A project needs a name."
             }
         }

@@ -177,6 +177,15 @@ final class EditorModel: ObservableObject {
                                  outputFolder: folder.appendingPathComponent("Files", isDirectory: true))
     }()
 
+    /// The picker can hold a project while another window replaces a recording.
+    /// Check before creating TranscriptStore: opening a stale source could switch
+    /// the other editor's words back before the first autosave even runs.
+    convenience init(opening project: Project, store: ProjectStore) throws {
+        guard store.savedProject(project.id) == project else { throw ProjectStore.Failure.changed }
+        self.init(project: project, store: store)
+        saveBase = project
+    }
+
     init(project: Project, store: ProjectStore = .shared, exportOnly: Bool = false) {
         self.store = store
         self.exportOnly = exportOnly
