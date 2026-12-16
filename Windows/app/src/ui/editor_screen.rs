@@ -204,6 +204,15 @@ impl EditorScreen {
         if scene.name == "templates" { self.workspaces.focus(Panel::Templates); }
         if scene.name == "transcript" { self.workspaces.focus(Panel::Transcript); }
         if scene.name == "remix" { self.remix.set_up_demo(&mut self.editor); }
+        if scene.name == "track-keys" {
+            // The music track's fader written down under the voice and back up, shown as track keyframes.
+            if let Some(track) = self.editor.project().tracks.iter().find(|t| t.kind == TrackKind::Audio && !t.clips.is_empty()).map(|t| t.id) {
+                let s = Time::seconds;
+                let strip = editor_core::mix::MixStrip::Track(track);
+                self.editor.edit("Demo", |p| p.set_mix_automation(&[(s(9.0), 1.0), (s(10.0), 0.3), (s(13.0), 0.3), (s(14.0), 1.0)], editor_core::mix::MixAutomation::Volume, strip));
+                self.timeline.track_keys = Some(editor_core::mix::MixAutomation::Volume);
+            }
+        }
         if let Some(marker) = scene.marker { self.timeline.open_marker(&self.editor, marker); }
         self.analysis.set_up_demo(&mut self.editor, &scene.name);
         self.focus_analysis_tab();
@@ -258,7 +267,7 @@ impl EditorScreen {
                 wave: super::timeline::look::WaveStyle::Rectified, ..Default::default() },
             "timeline-small" => self.timeline.look = super::TimelineLook { size: super::timeline::look::TrackSize::Small, pictures: super::timeline::look::ClipPictures::None, ..Default::default() },
             "captions" => self.maximized = Some(Panel::Captions),
-            "title-styles" => self.maximized = Some(Panel::EffectControls),
+            "title-styles" | "graphic-styles" => self.maximized = Some(Panel::EffectControls),
             "project-list" => {
                 self.maximized = Some(Panel::Project);
                 self.bin.set_up_demo(true);
@@ -357,6 +366,7 @@ impl EditorScreen {
         self.analysis.detect.tick(ctx, &mut self.editor, waveforms);
         self.ducking.ui(ctx, &mut self.editor, waveforms);
         self.noise.ui(ctx, &mut self.editor);
+        if let Some((clip, end)) = self.timeline.remix_request.take() { self.remix.remix_to(&mut self.editor, clip, end); }
         self.remix.ui(ctx, &mut self.editor);
         self.masker.ui(ctx, &mut self.editor);
         self.models.ui(ctx, &mut self.editor);
@@ -693,6 +703,9 @@ impl EditorScreen {
                 ui.label(RichText::new("Compare the selected clip").color(theme::TEXT_DIM).size(theme::SMALL_SIZE));
                 for c in super::monitor_view::Compare::ALL {
                     if widgets::menu_check(ui, c.title(), "", preview.compare == c) { preview.compare = c; ui.close(); }
+                }
+                for b in super::monitor_view::Before::ALL {
+                    if widgets::menu_check(ui, b.title(), "", preview.before_shows == b) { preview.before_shows = b; ui.close(); }
                 }
                 ui.separator();
                 if widgets::menu_check(ui, "Safe margins (title and action)", "", *safe) { *safe = !*safe; ui.close(); }
@@ -1103,6 +1116,7 @@ impl EditorScreen {
         }
         s.checked.insert(Action::ToggleSnap, crate::prefs::get().snap);
         s.checked.insert(Action::SnapToBeats, self.timeline.snap_beats);
+        s.checked.insert(Action::RemixTrim, self.timeline.remix_trim);
         s.checked.insert(Action::MaximizePanel, self.maximized.is_some());
         s.workspaces = self.workspaces.names();
         s.workspace = self.workspaces.current;
@@ -1422,6 +1436,7 @@ impl EditorScreen {
             FollowNone => self.layout.follow = super::timeline::geometry::Follow::None,
             Preferences => self.preferences.open(),
             SnapToBeats => self.timeline.snap_beats = !self.timeline.snap_beats,
+            RemixTrim => self.timeline.remix_trim = !self.timeline.remix_trim,
             ClearBeats => {
                 let media = e.selected_clip().map(|c| c.media_id);
                 if let Some(media) = media { e.edit("Clear beats", |p: &mut Project| p.set_beat_grid(None, media)); }
