@@ -105,7 +105,7 @@ Done: 1 detection screens; 2, 9, 17 (win-screens); 3, 5, 12, 13, 16 (win-analysi
 
 - Dec 16 07:30: the owner wants fewer workers (2–3) and cheaper models for simple jobs. Still open for a later
   session: built-in template designs (core/src/templates.rs and Core's Templates, changed in both, with the
-  comparison); the Program monitor looking too dark/contrasty on SDR game footage (win-gpu-render on it); caption
+  comparison); the Program monitor looking too dark/contrasty on SDR game footage (not fixed yet: start with a grey-ramp self-test through card path, CPU path and export; screenshots in Windows/design/owner-program-*.webp); preview lag with a filter on (needs numbers from the owner's PC); stacked 4K drawing on the processor; caption
   recognition quality (owner to choose a speech model).
 
 Still unassigned (ask the lead first): ideas welcome.
