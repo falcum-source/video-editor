@@ -66,6 +66,10 @@ extension EditorModel {
             return nil
         }
         let path = timelinePath, selected = selection, item = request.item
+        guard request.protectsSpeech(in: rootProject) else {
+            message = RemixRequest.Failure.protected.message
+            return nil
+        }
         let budget = Double(ProcessInfo.processInfo.physicalMemory) / 8
         guard item.duration.seconds * AnalysisSignal.standardRate * Double(MemoryLayout<Float>.stride) <= budget else {
             message = RemixRequest.Failure.memory.message
@@ -110,7 +114,8 @@ extension EditorModel {
         let identity = await MediaFileIdentity.read(entry.asset.url)
         guard !flag.isCancelled, !Task.isCancelled, !isGone else { return nil }
         guard !isDragging, timelinePath == path, selection == selected, request.isCurrent(project),
-              let current = library.entry(item.id), current.asset === entry.asset, identity != nil,
+              request.protectsSpeech(in: rootProject), let current = library.entry(item.id),
+              current.asset === entry.asset, identity != nil,
               entry.fileIdentity == identity, current.audio(stream: request.stream)?.trackID == trackID,
               current.matchesCensorTracks(of: item) else {
             message = RemixRequest.Failure.changed.message

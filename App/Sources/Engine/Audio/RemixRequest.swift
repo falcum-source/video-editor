@@ -5,12 +5,15 @@ import Foundation
 /// enough because a relink or stream change preserves both UUIDs.
 struct RemixRequest: Sendable {
     enum Failure: Error {
-        case changed, mixedEdits, memory
+        case changed, mixedEdits, animated, transition, protected, memory
 
         var message: String {
             switch self {
             case .changed: return "The music, audio track or destination changed. Select the music and retry."
             case .mixedEdits: return "These pieces have different audio settings or word replacements. Ungroup them before remixing."
+            case .animated: return "Remix would erase clip keyframes. Export the automated mix as one file, then remix it."
+            case .transition: return "Remove the transition into this music before remixing."
+            case .protected: return "This recording has other word replacements. Export the censored mix as one file, then remix it."
             case .memory: return "This recording needs too much memory to remix here. Export a shorter song and remix that file."
             }
         }
@@ -46,9 +49,12 @@ struct RemixRequest: Sendable {
         guard first.audioStreams(of: media.audioStreamCount).contains(stream) else { throw Failure.changed }
         // Core builds every output piece from the first clip. Never silently
         // substitute that clip's mic, levels or censors for a different one.
-        for next in pieces.dropFirst() {
+        guard pieces.allSatisfy({ $0.keyframes.isEmpty }) else { throw Failure.animated }
+        guard first.transitionIn == nil else { throw Failure.transition }
+        for (previous, next) in zip(pieces, pieces.dropFirst()) {
             guard next.audioStream == first.audioStream, next.volume == first.volume, next.muted == first.muted,
                   next.isEnabled == first.isEnabled, next.censors == first.censors,
+                  previous.fadeOut == .zero, next.fadeIn == .zero, next.name == first.name, next.label == first.label,
                   next.audioEffects.count == first.audioEffects.count else { throw Failure.mixedEdits }
             for (original, effect) in zip(first.audioEffects, next.audioEffects) {
                 var matching = effect
@@ -56,6 +62,25 @@ struct RemixRequest: Sendable {
                 guard matching == original else { throw Failure.mixedEdits }
             }
         }
+    }
+
+    /// Planning starts from the whole song. A word removed on another
+    /// piece of this recording must not reappear when we revisit that part.
+    func protectsSpeech(in root: Project) -> Bool {
+        guard let first = pieces.first else { return false }
+        let aliases = Set(root.media.lazy.filter { $0.fileName == item.fileName }.map(\.id))
+        let kept = first.censors ?? []
+        func safe(_ tracks: [Track]) -> Bool {
+            for track in tracks {
+                for clip in track.clips where clip.censors != nil && aliases.contains(clip.mediaID) {
+                    for edit in clip.censors ?? [] where first.playsAllAudioStreams || edit.stream == stream {
+                        if !kept.contains(edit) { return false }
+                    }
+                }
+            }
+            return true
+        }
+        return safe(root.tracks) && root.nested.allSatisfy { safe($0.tracks) }
     }
 
     func isCurrent(_ project: Project) -> Bool {

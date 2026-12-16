@@ -87,6 +87,46 @@ final class RemixRequestTests: XCTestCase {
         XCTAssertEqual(merged.stream, 1)
     }
 
+    func testRemixCannotReplaceAnotherStreamOrRestoreProtectedWords() throws {
+        var (p, clip) = timeline()
+        let target = MusicRemixTarget.duration(Time(seconds: 12))
+        var automated = p
+        automated.tracks[1].clips[0].keyframes.volume = [Keyframe(time: .zero, value: 0)]
+        XCTAssertThrowsError(try RemixRequest(automated, clipID: clip.id, target: target)) {
+            XCTAssertEqual($0 as? RemixRequest.Failure, .animated)
+        }
+        let halves = try p.split(clip.id, at: Time(seconds: 6))
+        _ = try p.group([halves.left, halves.right])
+        try p.setAudioStream(halves.right, to: 0)
+        XCTAssertThrowsError(try RemixRequest(p, clipID: halves.right, target: target)) {
+            XCTAssertEqual($0 as? RemixRequest.Failure, .mixedEdits)
+        }
+        try p.ungroup([halves.left])
+        try p.setAudioStream(halves.right, to: 1)
+        let word = TranscriptWord(text: "secret", start: Time(seconds: 1), duration: Time(seconds: 0.5))
+        let files = [clip.mediaID: Transcript(mediaID: clip.mediaID, locale: "en", words: [word])]
+        let cleanup = CaptionCleanup(profanity: .mask, extraProfanity: ["secret"])
+        let routes = [clip.mediaID: [1]]
+        let hit = try XCTUnwrap(p.censorHits(files, cleanup: cleanup, sourceStreams: routes).first)
+        try p.autoCensor(files, choices: [hit.id: .mute], cleanup: cleanup, pitch: 880, level: 0.2, sourceStreams: routes)
+        let right = try RemixRequest(p, clipID: halves.right, target: target)
+        XCTAssertFalse(right.protectsSpeech(in: p), "A full-song remix from the right piece could restore the word")
+        let other = try RemixRequest(p, clipID: p.tracks[2].clips[0].id, target: target)
+        XCTAssertTrue(other.protectsSpeech(in: p), "The game stream does not play the censored microphone")
+    }
+
+    func testLateStartGapPrerollAndResamplingJitterUseFileTime() throws {
+        func align(_ pts: Double, _ written: Int) throws -> AnalysisSampleAlignment {
+            try XCTUnwrap(AnalysisSampleAlignment(pts: pts, rate: 11_025, length: 24, written: written, frames: 1024))
+        }
+        XCTAssertEqual(try align(1, 0).gap, 11_025)
+        XCTAssertEqual(try align(2, 21_050).gap, 1_000)
+        XCTAssertEqual(try align(-0.01, 0).skip, 110)
+        XCTAssertEqual(try align(1, 11_024).gap, 0)
+        XCTAssertEqual(try align(1, 11_026).skip, 0)
+        XCTAssertNil(AnalysisSampleAlignment(pts: .infinity, rate: 11_025, length: 24, written: 0, frames: 1024))
+    }
+
     func testPlanningMemoryIncludesQuadraticMatrixAndCancellationWins() throws {
         let count = 3 * 60 * 120
         let estimate = RemixRequest.planningBytes(beats: count, beatsPerBar: 4, samples: 0)
