@@ -33,6 +33,27 @@ struct CaptionListeningPlan: Equatable {
     }
 }
 
+struct CaptionPickerLayout {
+    let area: CGSize
+    let largeText: Bool
+    let actionLine: CGFloat
+
+    var tileWidth: CGFloat {
+        // Fit both leading presets. Leave a tappable part of the next style
+        // at ordinary text sizes, without shortening a large-text label.
+        let available = area.width - 24
+        let spacing: CGFloat = largeText ? 8 : 60
+        let preferred: CGFloat = largeText ? 210 : 124
+        return max(44, min(preferred, floor((available - spacing) / 2)))
+    }
+
+    var pinAction: Bool {
+        // A large wrapped action must still leave room to drag the form.
+        let lines: CGFloat = largeText ? 4 : 2
+        return area.height >= max(46, actionLine * lines) + 12 + 104
+    }
+}
+
 struct AutoCaptionButton: View {
     @ObservedObject var model: EditorModel
     let showsLabel: Bool
@@ -157,6 +178,7 @@ struct AutoCaptionSheet: View {
     // Compact presentations measured 42.25 pt for a 44 pt row. Keep the actual
     // target at least 44 pt after the system scales the sheet.
     private let controlHeight: CGFloat = 46
+    @ScaledMetric(relativeTo: .subheadline) private var actionLine: CGFloat = 20
     private let slate = Color(red: 0.106, green: 0.118, blue: 0.149)
     private let sky = Color(red: 0.49, green: 0.75, blue: 1)
     private var busy: Bool { submitting || progress.isRunning }
@@ -335,15 +357,16 @@ struct AutoCaptionSheet: View {
 
     private var options: some View {
         GeometryReader { area in
-            // In a short window a large, wrapped action can cover the fields.
-            optionList(pinAction: !typeSize.isAccessibilitySize || area.size.height >= 260)
+            let layout = CaptionPickerLayout(area: area.size, largeText: typeSize.isAccessibilitySize,
+                                             actionLine: actionLine)
+            optionList(layout)
         }
     }
 
-    private func optionList(pinAction: Bool) -> some View {
+    private func optionList(_ layout: CaptionPickerLayout) -> some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 6) {
-                presets
+                presets(width: layout.tileWidth)
                 VStack(spacing: 0) {
                     if trackID == nil, plan.source == .audio, !progress.reviewGaps.isEmpty {
                         Button { reviewingGaps = true } label: {
@@ -414,18 +437,20 @@ struct AutoCaptionSheet: View {
                     Text(languageProblem).font(.caption).foregroundStyle(.orange)
                         .fixedSize(horizontal: false, vertical: true)
                 }
-                Text(guidance)
-                    .font(.caption).foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .padding(.top, 4)
-                    .accessibilityIdentifier("captions.guidance")
+                if !dialogue || trackID != nil || source == .transcript {
+                    Text(guidance)
+                        .font(.caption).foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .padding(.top, 4)
+                        .accessibilityIdentifier("captions.guidance")
+                }
             }
             .padding(.horizontal, 12).padding(.vertical, 6)
-            if !pinAction { submitButton }
+            if !layout.pinAction { submitButton }
         }
         .scrollBounceBehavior(.basedOnSize)
         .safeAreaInset(edge: .bottom, spacing: 0) {
-            if pinAction { submitButton }
+            if layout.pinAction { submitButton }
         }
     }
 
@@ -499,7 +524,16 @@ struct AutoCaptionSheet: View {
         .accessibilityLabel("Source")
         .accessibilityValue(sourceName)
         .accessibilityIdentifier("captions.source")
-        if source == .audio || (dialogue && source == .detect) { listeningOptions }
+        if source == .audio || (dialogue && source == .detect) {
+            listeningOptions
+            if dialogue {
+                Text(guidance)
+                    .font(.caption).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.horizontal, 10).padding(.bottom, 6)
+                    .accessibilityIdentifier("captions.guidance")
+            }
+        }
         if source == .audio && !dialogue {
             Toggle(isOn: $onDeviceOnly) {
                 VStack(alignment: .leading, spacing: 1) {
@@ -690,7 +724,7 @@ struct AutoCaptionSheet: View {
         .accessibilityLabel("Listen to")
         .accessibilityValue(label)
         .accessibilityHint(dialogue
-            ? "Automatic detects speakers from original recordings, including muted audio. Full mix uses playback audio."
+            ? "Automatic uses original recordings, even on muted tracks. Full mix uses playback audio."
             : "Automatic favours voice tracks. Explicitly selected tracks include muted audio.")
         .accessibilityIdentifier("captions.listen")
     }
@@ -725,7 +759,9 @@ struct AutoCaptionSheet: View {
             }
             if source == .transcript { return "Uses saved words and speaker labels. No new recognition." }
             if detecting {
-                return "On device · Detects speakers from original recordings, including muted audio. Keeps saved words and labels."
+                return needsSpeech
+                    ? "Keeps saved words. Checks original recordings on device, even on muted tracks."
+                    : "Uses saved words. Checks voices in original recordings on device, even on muted tracks."
             }
             if case .tracks = listen { return "On device · Only selected tracks, even when muted." }
             return "On device · Listens to the timeline as it plays."
@@ -778,12 +814,12 @@ struct AutoCaptionSheet: View {
         .accessibilityValue(value)
     }
 
-    private var presets: some View {
+    private func presets(width: CGFloat) -> some View {
         ScrollViewReader { reader in
             ScrollView(.horizontal) {
                 HStack(alignment: .top, spacing: 8) {
                     if let custom {
-                        Button { editingStyle = true } label: { sample("Custom", custom, active: true) }
+                        Button { editingStyle = true } label: { sample("Custom", custom, active: true, width: width) }
                             .accessibilityLabel("Edit custom style")
                             .accessibilityAddTraits(.isSelected)
                             .id("custom")
@@ -794,7 +830,7 @@ struct AutoCaptionSheet: View {
                             selected = preset.id
                             custom = nil
                         } label: {
-                            sample(preset.name, preset.style.title, active: active)
+                            sample(preset.name, preset.style.title, active: active, width: width)
                         }
                         .accessibilityLabel(preset.name)
                         .accessibilityAddTraits(active ? .isSelected : [])
@@ -807,18 +843,23 @@ struct AutoCaptionSheet: View {
         }
     }
 
-    private func sample(_ name: String, _ look: TitleContent, active: Bool) -> some View {
+    private func sample(_ name: String, _ look: TitleContent, active: Bool, width: CGFloat) -> some View {
         VStack(spacing: 0) {
-            CaptionSample(look: look, animate: active).frame(height: 54).clipped()
-            HStack(spacing: 4) {
-                Text(name)
-                Spacer(minLength: 0)
-                if active { Image(systemName: "checkmark").foregroundStyle(sky) }
-            }
-            .font(.caption.weight(.medium))
-            .padding(8)
+            CaptionSample(look: look, animate: active, height: 54)
+                .overlay(alignment: .topTrailing) {
+                    if active {
+                        Image(systemName: "checkmark").font(.system(size: 11, weight: .bold))
+                            .foregroundStyle(sky).padding(5)
+                    }
+                }
+            Text(name)
+                .font(.caption.weight(.medium))
+                .multilineTextAlignment(.leading)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(8)
         }
-        .frame(width: typeSize.isAccessibilitySize ? 210 : 124)
+        .frame(width: width)
         .background(active ? sky.opacity(0.15) : Color.white.opacity(0.06))
         .clipShape(.rect(cornerRadius: 5))
         .overlay {
@@ -981,7 +1022,7 @@ struct AutoCaptionSheet: View {
                     // Show the newly saved words for review without running detection again.
                     source = .transcript
                     error = warning + (checked.plan.dialogue
-                        ? " Review saved words or choose Full mix to listen again."
+                        ? " Review saved words or choose Detect speakers, then Full mix, to listen again."
                         : " Review the saved transcript or switch to Timeline audio to listen again.")
                     return
                 }

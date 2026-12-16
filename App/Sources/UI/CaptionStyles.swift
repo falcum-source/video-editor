@@ -82,45 +82,96 @@ private struct SampleWordBounds: PreferenceKey {
     }
 }
 
+private struct DialogueSwatch: View {
+    let look: TitleContent
+    let animate: Bool
+    @Environment(\.scenePhase) private var phase
+    @State private var visible = false
+    @State private var image: CGImage?
+    @State private var opacity: Double = 1
+
+    var body: some View {
+        let request = visible && phase == .active ? DialoguePreview(look: look, animated: animate) : nil
+        Color.clear.overlay {
+            if let image {
+                Image(decorative: image, scale: 2)
+                    .renderingMode(.original)
+                    .resizable().scaledToFit()
+                    .opacity(opacity)
+            } else {
+                Text("LET’S GO!").font(.system(size: 16, weight: .black)).foregroundStyle(.white)
+            }
+        }
+        .onGeometryChange(for: Bool.self) { proxy in
+            let area = CGRect(origin: .zero, size: proxy.size)
+            guard !area.isEmpty else { return false }
+            if let row = proxy.bounds(of: .scrollView(axis: .horizontal)), !area.intersects(row) { return false }
+            if let list = proxy.bounds(of: .scrollView(axis: .vertical)), !area.intersects(list) { return false }
+            return true
+        } action: { visible = $0 }
+        .task(id: request) {
+            guard let request else { return }
+            let frames = await DialoguePreviewRenderer.shared.frames(for: request)
+            guard !Task.isCancelled, let first = frames.first else { return }
+            opacity = 1
+            image = first
+            guard request.animated else { return }
+            let times = request.times
+            let clock = ContinuousClock()
+            let duration = DialoguePreview.duration
+            do {
+                while !Task.isCancelled {
+                    let start = clock.now
+                    for (time, frame) in zip(times, frames) {
+                        try await clock.sleep(until: start.advanced(by: .seconds(time.seconds)))
+                        opacity = 1
+                        image = frame
+                    }
+                    if request.fade > .zero {
+                        try await clock.sleep(until: start.advanced(by: .seconds((duration - request.fade).seconds)))
+                        withAnimation(.linear(duration: request.fade.seconds)) { opacity = 0 }
+                    }
+                    try await clock.sleep(until: start.advanced(by: .seconds(duration.seconds)))
+                }
+            } catch { return }
+        }
+    }
+}
+
 struct CaptionSample: View {
     let look: TitleContent
     let animate: Bool
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.scenePhase) private var phase
 
-    private var sampleTitle: TitleContent {
-        var title = TitleContent(text: "Let's go!").withLook(of: look)
-        if GameDialogue.matches(title) {
-            title.words = [
-                TitleWord(text: "Let's", start: .zero, duration: .init(seconds: 0.45)),
-                TitleWord(text: "go!", start: .init(seconds: 0.45), duration: .init(seconds: 0.7))
-            ]
-        }
-        return title
-    }
+    var height: CGFloat = 76
 
     var body: some View {
         let paused = !animate || reduceMotion || !look.isAnimated || phase != .active
-        let title = sampleTitle
-        let dialogue = GameDialogue.matches(title)
-        let duration = EditorCore.Time(seconds: 2.4)
-        let words = title.displayText.split(separator: " ").map(String.init)
-        TimelineView(.animation(paused: paused)) { tick in
-            let cycle = tick.date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: 2.4)
-            let time = EditorCore.Time(seconds: paused ? 1.9 : cycle)
-            let frame = dialogue ? GameDialogue.frame(title, at: time, clipDuration: duration)
-                                 : title.layout(at: time, clipDuration: duration)
-            sample(words, state: frame.forDrawing(title))
+        Group {
+            if GameDialogue.matches(look) {
+                DialogueSwatch(look: look, animate: !paused)
+            } else {
+                let title = TitleContent(text: "Let's go!").withLook(of: look)
+                let words = title.displayText.split(separator: " ").map(String.init)
+                TimelineView(.animation(paused: paused)) { tick in
+                    let cycle = tick.date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: 2.4)
+                    let time = EditorCore.Time(seconds: paused ? 1.9 : cycle)
+                    let state = title.layout(at: time, clipDuration: EditorCore.Time(seconds: 2.4)).forDrawing(title)
+                    sample(words, state: state)
+                }
+            }
         }
-        .frame(maxWidth: .infinity, minHeight: 76)
-        .background(LinearGradient(colors: [.indigo.opacity(0.65), .black], startPoint: .topLeading, endPoint: .bottomTrailing))
+        .frame(maxWidth: .infinity)
+        .frame(height: height)
+        .background(LinearGradient(colors: [Color(red: 0.21, green: 0.20, blue: 0.41), .black],
+                                   startPoint: .topLeading, endPoint: .bottomTrailing))
         .clipped()
         .accessibilityHidden(true)
     }
 
     private func sample(_ words: [String], state: TitleFrameState) -> some View {
-        let dialogue = GameDialogue.matches(look)
-        let size = CGFloat(min(36, max(13, look.size * (dialogue ? 335 : 255))))
+        let size = CGFloat(min(36, max(13, look.size * 255)))
         let radius: CGFloat = look.backgroundStyle == .pill ? 40 : 4
         return HStack(spacing: 5) {
             ForEach(state.words.indices, id: \.self) { i in
@@ -140,7 +191,7 @@ struct CaptionSample: View {
                 }
             }
         }
-        .font(dialogue ? .custom(look.fontName, fixedSize: size) : .custom(look.fontName, size: size))
+        .font(.custom(look.fontName, size: size))
         .lineLimit(1)
         .minimumScaleFactor(0.5)
         .padding(.horizontal, 8).padding(.vertical, 4)
@@ -148,8 +199,6 @@ struct CaptionSample: View {
                     in: RoundedRectangle(cornerRadius: radius))
         .shadow(color: look.shadow?.captionColor ?? .clear, radius: size * look.shadowRadius,
                 x: size * look.shadowOffsetX, y: size * look.shadowOffsetY)
-        .shadow(color: GameDialogue.glows(look) ? (look.outline?.captionColor ?? .clear).opacity(0.7) : .clear,
-                radius: size * 0.2)
         .opacity(state.opacity)
         .scaleEffect(state.scale)
         .offset(x: size * state.offsetX, y: size * state.offsetY)
@@ -189,7 +238,7 @@ struct CaptionSample: View {
 
     private func word(_ text: String, _ state: TitleWordState, _ size: CGFloat) -> some View {
         let outline = look.outline?.captionColor ?? .clear
-        let width = size * look.outlineWidth * (GameDialogue.matches(look) ? 1 : 0.5)
+        let width = size * look.outlineWidth * 0.5
         return Text(text).hidden().overlay(alignment: .leading) {
             letters(text, state)
                 .shadow(color: outline, radius: 0, x: width)
