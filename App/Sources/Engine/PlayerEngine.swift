@@ -237,9 +237,20 @@ final class PlayerEngine: ObservableObject {
               built.duration == duration, !loadedLayout.values.isEmpty, layout == loadedLayout else { return false }
         // An inspector edit can refresh the drawing during a deferred size change.
         let keepSize = isPlaying && previewSizeWaits && built.videoComposition.renderSize == fullComposition?.renderSize
+        // Moving a microphone fader rebuilds the audio mix up to 30 times
+        // a second. Preserve the decoder, scopes, meter and outstanding seek
+        // when every input to the currently displayed picture is identical.
+        let keptSize = keepSize ? drawingSize : nil
+        if !layout.sourceLoads.isEmpty, let current = item.videoComposition,
+           built.videoComposition.renderSize == fullComposition?.renderSize,
+           current.renderSize == (keptSize ?? previewRenderSize(for: built.videoComposition.renderSize)),
+           Self.samePlainDrawing(current, built.videoComposition) {
+            item.audioMix = built.audioMix
+            return true
+        }
         fullComposition = built.videoComposition
         seeks.invalidatePicture()
-        item.videoComposition = previewComposition(built.videoComposition, keeping: keepSize ? drawingSize : nil)
+        item.videoComposition = previewComposition(built.videoComposition, keeping: keptSize)
         scopeDrawingChanged?()
         drawingSize = item.videoComposition?.renderSize
         meter.invalidate()
@@ -251,6 +262,23 @@ final class PlayerEngine: ObservableObject {
         }
         if !isPlaying { seek(to: time) }
         return true
+    }
+
+    /// Only after matching the AV track mappings, URLs, source revisions,
+    /// full canvas and requested preview size. No rendered buffers are kept.
+    private static func samePlainDrawing(_ current: AVVideoComposition, _ next: AVVideoComposition) -> Bool {
+        guard current.instructions.count == 1, next.instructions.count == 1,
+              let old = current.instructions.first as? FrameInstruction,
+              let new = next.instructions.first as? FrameInstruction,
+              !old.finalQuality, !new.finalQuality, old.frame == new.frame,
+              old.timeRange.start == new.timeRange.start, old.timeRange.duration == new.timeRange.duration,
+              let plain = old.plain, plain == new.plain,
+              let a = current.customVideoCompositorClass, let b = next.customVideoCompositorClass,
+              ObjectIdentifier(a) == ObjectIdentifier(b) else { return false }
+        return current.frameDuration == next.frameDuration && current.renderScale == next.renderScale
+            && current.sourceTrackIDForFrameTiming == next.sourceTrackIDForFrameTiming
+            && current.colorPrimaries == next.colorPrimaries && current.colorTransferFunction == next.colorTransferFunction
+            && current.colorYCbCrMatrix == next.colorYCbCrMatrix
     }
 
     private struct Layout: Equatable {
