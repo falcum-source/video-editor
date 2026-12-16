@@ -757,6 +757,7 @@ impl EditorScreen {
             let frame = self.preview.ui(&mut program, &mut self.editor, frames);
             self.analysis.preview_overlay(&mut program, &self.editor, frame);
             self.title_edit.overlay(&mut program, &mut self.editor, frame);
+            if !self.masker.is_running() { super::program_handles::overlay(&mut program, &mut self.editor, frame); }
             self.masker.overlay(&mut program, frame, &mut self.editor);
             shuttle_badge(&program, frame, self.shuttle);
             proxy_tag(&program, frame, &self.editor, &self.preview.proxies);
@@ -765,6 +766,7 @@ impl EditorScreen {
             let frame = self.preview.ui(&mut child, &mut self.editor, frames);
             self.analysis.preview_overlay(&mut child, &self.editor, frame);
             self.title_edit.overlay(&mut child, &mut self.editor, frame);
+            if !self.masker.is_running() { super::program_handles::overlay(&mut child, &mut self.editor, frame); }
             self.masker.overlay(&mut child, frame, &mut self.editor);
             shuttle_badge(&child, frame, self.shuttle);
             proxy_tag(&child, frame, &self.editor, &self.preview.proxies);

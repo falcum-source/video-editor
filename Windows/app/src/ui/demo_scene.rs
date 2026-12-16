@@ -16,6 +16,11 @@ use editor_core::{Easing, Id, MediaKind, Time, TrackKind};
 /// Effect Controls cards that start folded in this screenshot, so what it is about shows.
 static FOLDED: std::sync::OnceLock<Vec<&'static str>> = std::sync::OnceLock::new();
 
+static MASK: std::sync::Mutex<Option<(Id, Id)>> = std::sync::Mutex::new(None);
+
+/// In "mask-edit", once: the clip and mask whose outline the monitor shows.
+pub fn take_mask() -> Option<(Id, Id)> { MASK.lock().unwrap_or_else(|e| e.into_inner()).take() }
+
 /// Whether every animated value's graph starts open ("value-graph" and "curve-editor").
 pub fn graphs_open() -> bool { matches!(scene().as_deref(), Some("value-graph" | "curve-editor")) }
 
@@ -61,6 +66,31 @@ pub fn apply(editor: &mut Editor) -> Scene {
         "effects" => {
             editor.selection = first_video.map(|c| c.0);
             scene.effects_tab = true;
+        }
+        "transform-handles" | "mask-edit" => {
+            let Some((clip, start)) = first_video else { return scene };
+            editor.selection = Some(clip);
+            let mut mask = None;
+            editor.edit("Demo", |p| {
+                p.set_clip_value(ClipProperty::Scale, clip, 0.7, start)?;
+                p.set_clip_value(ClipProperty::Rotation, clip, 8.0, start)?;
+                p.set_clip_value(ClipProperty::X, clip, -0.08, start)?;
+                if name == "mask-edit" {
+                    use editor_core::masks::{MaskParameter as M, MaskShape};
+                    let m = p.add_mask(MaskShape::Ellipse, clip)?.id;
+                    p.set_mask_parameter(M::Width, m, clip, 0.45, None)?;
+                    p.set_mask_parameter(M::Height, m, clip, 0.6, None)?;
+                    p.set_mask_parameter(M::Rotation, m, clip, -15.0, None)?;
+                    p.set_mask_parameter(M::Feather, m, clip, 60.0, None)?;
+                    p.set_mask_keyframe(M::CenterX, m, clip, start + secs(1.0), -0.15, Easing::EaseInOut)?;
+                    p.set_mask_keyframe(M::CenterX, m, clip, start + secs(3.0), 0.15, Easing::Linear)?;
+                    mask = Some(m);
+                }
+                Ok(())
+            });
+            if let Some(m) = mask { *MASK.lock().unwrap_or_else(|e| e.into_inner()) = Some((clip, m)); }
+            editor.seek(start + secs(2.0));
+            if name == "mask-edit" { let _ = FOLDED.set(vec!["Motion", "Opacity", "Effects"]); }
         }
         "effect-stack" | "keyframes" | "value-graph" | "curve-editor" | "inspector" => {
             let Some((clip, start)) = first_video else { return scene };
