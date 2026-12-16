@@ -23,6 +23,10 @@ copy_source() {
 }
 copy_source SpeakerGrouping.swift
 if grep -q SpeechOverlap "$work/SpeakerGrouping.swift"; then copy_source SpeechOverlap.swift; fi
+if [[ ${BOUNDARY:-0} == 1 && ( ${FIXED:-0} == 1 || ${RESCAN:-0} == 1 || -n ${CORRECTIONS:-} ) ]]; then
+    echo "Run BOUNDARY separately from FIXED, RESCAN and CORRECTIONS." >&2
+    exit 2
+fi
 if [[ ${FIXED:-0} == 1 ]]; then
     if [[ ${RESCAN:-0} == 1 || -n ${CORRECTIONS:-} ]]; then
         echo "Run FIXED separately from RESCAN and CORRECTIONS." >&2

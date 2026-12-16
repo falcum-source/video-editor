@@ -95,7 +95,8 @@ struct CorrectionScore {
     var guardGuesses = false
     #endif
 
-    mutating func evaluate(_ observations: [Observation], references: [String?], limit: Int, starts: Int) {
+    mutating func evaluate(_ observations: [Observation], references: [String?], limit: Int, starts: Int,
+                           rotateEachVoice: Bool = false) {
         let voices = Set(references.compactMap { $0 }).sorted()
         guard voices.count >= 2 else { return }
         // Leave the low numbers free for newly assigned anonymous speakers.
@@ -104,11 +105,19 @@ struct CorrectionScore {
         for start in 0..<starts {
             var words = observations
             var counts: [Int: Int] = [:]
-            for j in words.indices {
-                let i = (j + start * words.count / starts) % words.count
-                guard let id = truth[i], counts[id, default: 0] < limit else { continue }
-                words[i].speaker = id
-                counts[id, default: 0] += 1
+            if rotateEachVoice {
+                for id in ids.values {
+                    let examples = truth.indices.filter { truth[$0] == id }
+                    words[examples[start % examples.count]].speaker = id
+                    counts[id] = 1
+                }
+            } else {
+                for j in words.indices {
+                    let i = (j + start * words.count / starts) % words.count
+                    guard let id = truth[i], counts[id, default: 0] < limit else { continue }
+                    words[i].speaker = id
+                    counts[id, default: 0] += 1
+                }
             }
             #if RESCAN
             // Scan a shorter cut, then reveal the rest of the same recording.
@@ -179,6 +188,40 @@ func evaluateCorrections(_ meetings: [Meeting], starts: Int) {
     }
 }
 
+/// Shift the segmentation independently of speaker changes. Group only
+/// measured windows touching annotated speech. A handoff and simultaneous
+/// voices both count as ambiguous, so neither can provide an example.
+func evaluateBoundaries(_ meetings: [Meeting]) {
+    let development = Set((0..<6).map { "trn0\($0)" })
+    let sets = [meetings.filter { development.contains($0.id) },
+                meetings.filter { !development.contains($0.id) }]
+    let speakers = sets.map { Set($0.flatMap { $0.turns.map(\.speaker) }) }
+    precondition(speakers[0].isDisjoint(with: speakers[1]))
+    print("split solo correct wrong anonymous multiple multipleLabeled")
+    for (index, subset) in sets.enumerated() {
+        var score = CorrectionScore()
+        for meeting in subset {
+            for ms in [170, 200, 260, 320, 410, 500] {
+                let width = ms * 48
+                for shift in [0, 17, 43, 79] {
+                    var observations: [Observation] = []
+                    var references: [String?] = []
+                    for start in stride(from: width * shift / 100, through: meeting.samples.count - width, by: width) {
+                        let window = start..<(start + width)
+                        let active = Set(meeting.turns.filter { $0.range.overlaps(window) }.map(\.speaker))
+                        guard !active.isEmpty, let reading = SpeakerReading.measure(meeting.samples[window]) else { continue }
+                        observations.append((reading, nil))
+                        references.append(active.count == 1 ? active.first : nil)
+                    }
+                    score.evaluate(observations, references: references, limit: 1, starts: 8, rotateEachVoice: true)
+                }
+            }
+        }
+        print(index == 0 ? "development" : "validation", score.solo, score.correct, score.wrong,
+              score.anonymous, score.overlap, score.overlapLabeled)
+    }
+}
+
 var turns: [String: [Turn]] = [:]
 for split in ["development", "test", "train"] {
     let rttm = try String(contentsOfFile: "debug.\(split).rttm", encoding: .utf8)
@@ -201,6 +244,10 @@ let meetings = try turns.keys.sorted().map { id in
 #if FIXED
 evaluateFixedWindows(meetings)
 #else
+if ProcessInfo.processInfo.environment["BOUNDARY"] == "1" {
+    evaluateBoundaries(meetings)
+    exit(0)
+}
 print("Turn-based estimates only. No word timestamps. Samples outside ±1 are clipped.")
 #if RESCAN
 let correctionMode: String? = ProcessInfo.processInfo.environment["CORRECTIONS"] ?? "1"
