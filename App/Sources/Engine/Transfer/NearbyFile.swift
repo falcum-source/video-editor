@@ -93,7 +93,10 @@ extension NearbyLink {
         let confirmed: Bool
     }
 
+    typealias WriteChunk = (FileHandle, Data) throws -> Void
+
     func download(accept: (TransferBatch) async throws -> Void, progress: Update,
+                  writeChunk: WriteChunk = { try $0.write(contentsOf: $1) },
                   folders: (cache: URL, documents: URL)? = nil) async throws -> Receipt {
         guard case .offer(let offer) = try await message() else { throw TransferPlan.Failure.invalid }
         let batch = try TransferBatch(offer, supportsBatch: supportsBatch)
@@ -117,7 +120,10 @@ extension NearbyLink {
             try Task.checkCancellation()
             let temp = root.appendingPathComponent(plan.file.name)
             let fd = Darwin.open(temp.path, O_RDWR | O_CREAT | O_NOFOLLOW | O_EXLOCK | O_NONBLOCK, 0o600)
-            guard fd >= 0 else { throw TransferPlan.Failure.invalid }
+            guard fd >= 0 else {
+                if errno == ENOSPC { throw CocoaError(.fileWriteOutOfSpace) }
+                throw TransferPlan.Failure.invalid
+            }
             let output = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
             outputs.append(output)
             let length = try output.seekToEnd()
@@ -137,19 +143,31 @@ extension NearbyLink {
         var results = [TransferFileDigest]()
         for (index, plan) in batch.plans.enumerated() {
             try Task.checkCancellation()
-            let hash = try await receiveFile(outputs[index], plan: plan, start: starts[index], progress: progress)
+            let hash = try await receiveFile(outputs[index], plan: plan, start: starts[index],
+                                             progress: progress, writeChunk: writeChunk)
             results.append(.init(i: index, sha256: hash))
         }
         guard try await message() == .done(.init(transfer: id, files: results)) else {
             for output in outputs { try output.truncate(atOffset: 0) }
             throw TransferPlan.Failure.integrity
         }
-        let contents = try manager.contentsOfDirectory(atPath: root.path)
-        guard Set(contents) == Set(offer.files.map(\.name)) else { throw TransferPlan.Failure.integrity }
         let documents = try folders?.documents ?? manager.url(for: .documentDirectory, in: .userDomainMask, appropriateFor: nil, create: true)
         let folder = documents.appendingPathComponent("Received-" + UUID().uuidString)
         try Task.checkCancellation()
         try await beginFinalization()
+        // Cache entries can disappear while a descriptor is open. Only publish the
+        // same regular files we hashed, at the promised sizes, with no extra entries.
+        let contents = try manager.contentsOfDirectory(atPath: root.path)
+        guard Set(contents) == Set(offer.files.map(\.name)) else { throw TransferPlan.Failure.integrity }
+        for (file, output) in zip(offer.files, outputs) {
+            let path = root.appendingPathComponent(file.name).path
+            var opened = stat(), staged = stat()
+            guard fstat(output.fileDescriptor, &opened) == 0, lstat(path, &staged) == 0,
+                  staged.st_mode & mode_t(S_IFMT) == mode_t(S_IFREG), opened.st_dev == staged.st_dev,
+                  opened.st_ino == staged.st_ino, staged.st_size == file.size else {
+                throw TransferPlan.Failure.integrity
+            }
+        }
         try manager.moveItem(at: root, to: folder)
         // The entire verified batch is now visible in Files. A lost reply must not prompt a second copy.
         let files = offer.files.map { folder.appendingPathComponent($0.name) }
@@ -161,7 +179,8 @@ extension NearbyLink {
         }
     }
 
-    private func receiveFile(_ output: FileHandle, plan: TransferPlan, start: Int, progress: Update) async throws -> String {
+    private func receiveFile(_ output: FileHandle, plan: TransferPlan, start: Int, progress: Update,
+                             writeChunk: WriteChunk) async throws -> String {
         await progress(plan.file, 0)
         var hashes = Data()
         for i in 0..<plan.count {
@@ -180,7 +199,17 @@ extension NearbyLink {
                 let hash = digest(data)
                 guard try await message() == .chunkEnd(.init(f: plan.file.i, c: i, sha256: TransferEncoding.hex(hash)))
                 else { throw TransferPlan.Failure.integrity }
-                try output.write(contentsOf: data)
+                // ENOSPC can follow a partial write. Keep only the verified prefix,
+                // never acknowledge a short write, and preserve the underlying error.
+                do {
+                    try writeChunk(output, data)
+                    guard try output.offset() == UInt64(chunk.offset) + UInt64(chunk.length) else {
+                        throw TransferPlan.Failure.integrity
+                    }
+                } catch {
+                    try? output.truncate(atOffset: UInt64(chunk.offset))
+                    throw error
+                }
                 hashes.append(contentsOf: hash)
                 try await send(.ack(.init(f: plan.file.i, c: i)))
             }
