@@ -270,7 +270,7 @@ struct EditorView: View {
             tab = .timeline
         }
         model.player.pause()
-        timelineZoom.request(step)
+        timelineZoom.request(step, in: model)
     }
 
     private var arrangement: PanelArrangement {
