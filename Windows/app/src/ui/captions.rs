@@ -106,6 +106,17 @@ pub struct Custom {
     profanity: Option<editor_core::censor::ProfanityFilter>,
     /// A colour from the palette for this many speakers.
     speaker_colours: Option<usize>,
+    /// One speaker's own colour and height, chosen on top of the palette (Speakers, under Apply).
+    speakers: Vec<SpeakerEdit>,
+}
+
+/// What was chosen for one speaker's captions.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SpeakerEdit {
+    speaker: i64,
+    colour: Option<Color32>,
+    /// Frame heights down from the centre.
+    vertical: Option<f64>,
 }
 
 /// How the word-by-word look comes in, in the order of the menu.
@@ -127,6 +138,14 @@ impl Custom {
         if let Some(f) = self.remove_fillers { base.cleanup.remove_fillers = f; }
         if let Some(p) = self.profanity { base.cleanup.profanity = p; }
         if let Some(n) = self.speaker_colours { base = base.with_speaker_colors(n); }
+        for e in &self.speakers {
+            let at = match base.speaker_styles.iter().position(|s| s.speaker == e.speaker) {
+                Some(i) => i,
+                None => { base.speaker_styles.push(captions::CaptionSpeakerStyle { speaker: e.speaker, ..Default::default() }); base.speaker_styles.len() - 1 }
+            };
+            if let Some(c) = e.colour { base.speaker_styles[at].color = Some(json_colour(c)); }
+            if let Some(v) = e.vertical { base.speaker_styles[at].vertical_position = Some(v); }
+        }
         if let Some(s) = self.size { base.title["size"] = serde_json::json!(s); }
         if let Some(u) = self.uppercase { base.title["uppercase"] = serde_json::json!(u); }
         if let Some(p) = self.position { base.vertical_position = p; }
@@ -326,6 +345,7 @@ pub fn ui(ui: &mut egui::Ui, editor: &mut Editor, state: &mut CaptionsPanel) {
                     state.custom.speaker_colours = if on { None } else { Some(speakers) };
                 }
             });
+            speakers_ui(ui, editor, state, track, speakers);
         }
     }
 
@@ -902,6 +922,19 @@ mod tests {
     }
 
     #[test]
+    fn a_speakers_own_colour_and_height_go_on_top_of_the_palette() {
+        let custom = Custom { speaker_colours: Some(2), speakers: vec![
+            SpeakerEdit { speaker: 1, colour: Some(Color32::from_rgb(255, 0, 0)), vertical: Some(0.2) },
+            SpeakerEdit { speaker: 3, colour: None, vertical: Some(-0.1) }], ..Default::default() };
+        let s = custom.apply(CaptionStyle::default());
+        let of = |n: i64| s.speaker_styles.iter().find(|x| x.speaker == n).unwrap();
+        assert_eq!(colour_of(of(1).color.as_ref()), Some(Color32::from_rgb(255, 0, 0)));
+        assert_eq!((of(1).vertical_position, of(3).vertical_position, of(3).color.clone()), (Some(0.2), Some(-0.1), None));
+        // The first speaker kept the palette's.
+        assert!(of(0).color.is_some());
+    }
+
+    #[test]
     fn cutting_choices_go_on_top_of_the_look() {
         let base = CaptionStyle::default();
         let custom = Custom { mode: Some(captions::CaptionMode::ShortPhrases), max_words: Some(4), close_gaps: Some(0.4), keep_together: Some(false),
@@ -937,4 +970,46 @@ mod tests {
         let c = e.project().track(track).unwrap().clips.iter().find(|c| c.id == first).unwrap().clone();
         assert_eq!(caption_speaker(&c), None);
     }
+}
+
+/// One row for each speaker: their captions' colour and height, and buttons to jump to their previous and next line.
+fn speakers_ui(ui: &mut egui::Ui, editor: &mut Editor, state: &mut CaptionsPanel, track: Id, speakers: usize) {
+    let style = state.style();
+    let palette = captions::CaptionSpeakerStyle::palette();
+    let lines: Vec<(Time, Option<i64>)> = editor.project().track(track).map(|t| t.clips.iter().map(|c| (c.start, caption_speaker(c))).collect()).unwrap_or_default();
+    let playhead = editor.playhead();
+    egui::CollapsingHeader::new("Speakers").default_open(false).show(ui, |ui| {
+        for speaker in 0..speakers.min(8) as i64 {
+            let now = style.speaker_styles.iter().find(|s| s.speaker == speaker);
+            let mut colour = now.and_then(|s| colour_of(s.color.as_ref()))
+                .or_else(|| colour_of(Some(&palette[speaker as usize % palette.len()]))).unwrap_or(Color32::WHITE);
+            let mut height = now.and_then(|s| s.vertical_position).unwrap_or(style.vertical_position) * 100.0;
+            let edit = |custom: &mut Custom| -> usize {
+                match custom.speakers.iter().position(|e| e.speaker == speaker) {
+                    Some(i) => i,
+                    None => { custom.speakers.push(SpeakerEdit { speaker, colour: None, vertical: None }); custom.speakers.len() - 1 }
+                }
+            };
+            ui.horizontal(|ui| {
+                ui.label(format!("Speaker {}", speaker + 1));
+                if ui.color_edit_button_srgba(&mut colour).on_hover_text("The colour of this speaker's captions").changed() {
+                    let i = edit(&mut state.custom);
+                    state.custom.speakers[i].colour = Some(colour);
+                }
+                if ui.add(egui::DragValue::new(&mut height).range(-45.0..=45.0).speed(0.5).suffix("%")).on_hover_text("How far down from the middle this speaker's captions sit").changed() {
+                    let i = edit(&mut state.custom);
+                    state.custom.speakers[i].vertical = Some(height / 100.0);
+                }
+                let before = lines.iter().rev().find(|l| l.1 == Some(speaker) && l.0 < playhead).map(|l| l.0);
+                let after = lines.iter().find(|l| l.1 == Some(speaker) && l.0 > playhead).map(|l| l.0);
+                if widgets::icon_button(ui, icons::LEFT, &format!("Previous line by speaker {}", speaker + 1), before.is_some()).on_hover_text("Go to this speaker's previous caption").clicked() {
+                    if let Some(t) = before { editor.pause(); editor.seek(t); }
+                }
+                if widgets::icon_button(ui, icons::RIGHT, &format!("Next line by speaker {}", speaker + 1), after.is_some()).on_hover_text("Go to this speaker's next caption").clicked() {
+                    if let Some(t) = after { editor.pause(); editor.seek(t); }
+                }
+            });
+        }
+        ui.label(RichText::new("Colours and heights are used when you apply the look to the track.").size(theme::SMALL_SIZE).color(theme::TEXT_DIM));
+    });
 }

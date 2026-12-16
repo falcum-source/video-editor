@@ -31,12 +31,14 @@ final class ExportTextTests: XCTestCase {
         app.buttons["Done"].firstMatch.tap()
         open("Subtitles", in: app)
         let format = app.descendants(matching: .any)["subtitle.format"].firstMatch
-        XCTAssertTrue(format.waitForExistence(timeout: 5))
+        XCTAssertTrue(format.waitForHittable())
         XCTAssertTrue(app.buttons["Share or save .srt"].exists)
         let speakers = app.switches["subtitle.speakers"].firstMatch
         XCTAssertFalse(speakers.exists)
         format.tap()
-        app.buttons["WebVTT"].tap()
+        let webVTT = app.buttons["WebVTT"]
+        XCTAssertTrue(webVTT.waitForHittable())
+        webVTT.tap()
         XCTAssertTrue(speakers.waitForExistence(timeout: 3))
         XCTAssertFalse(speakers.isEnabled) // A typed title has no assigned speaker.
         app.switches["Keep styling"].tap()
@@ -46,11 +48,15 @@ final class ExportTextTests: XCTestCase {
         XCTAssertTrue(preview.label.contains("After Hours"))
         capture("Styled WebVTT subtitle preview", app)
         format.tap()
-        app.buttons["Plain text transcript"].tap()
+        let transcript = app.buttons["Plain text transcript"]
+        XCTAssertTrue(transcript.waitForHittable())
+        transcript.tap()
+        XCTAssertTrue(app.buttons["Share or save .txt"].waitForExistence(timeout: 5))
         XCTAssertFalse(app.switches["Keep styling"].exists)
         XCTAssertFalse(speakers.exists)
-        XCTAssertTrue(app.buttons["Share or save .txt"].exists)
-        app.buttons["Copy subtitles"].tap()
+        let copy = app.buttons["Copy subtitles"]
+        XCTAssertTrue(copy.waitForHittable())
+        copy.tap()
         XCTAssertTrue(app.buttons["Copied"].waitForExistence(timeout: 1))
     }
 

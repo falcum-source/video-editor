@@ -91,7 +91,7 @@ pub fn apply(editor: &mut Editor) -> Scene {
             editor.seek(if name == "curve-editor" { start + secs(2.0) } else { b });
             if name == "effect-stack" { let _ = FOLDED.set(vec!["Motion", "Opacity"]); }
         }
-        "title" => {
+        "title" | "title-styles" => {
             editor.selection = title;
             if let Some(clip) = editor.project().clip(title.unwrap_or_default()).map(|c| c.start) { editor.seek(clip + secs(1.0)); }
         }

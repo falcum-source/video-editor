@@ -18,6 +18,32 @@ final class TimelinePlacementTests: XCTestCase {
         return (p, first, second)
     }
 
+    func testSplitEdgeDragRestoresLinkAtOriginAndHonoursLockedPartner() throws {
+        var (project, first, _) = try fixture()
+        let original = project
+        let audio = try XCTUnwrap(project.linkedClips(of: first.id).first { $0.id != first.id })
+        let scale = TimelineScale(rate: project.settings.frameRate, duration: project.duration, pointsPerSecond: 120)
+        for (clip, mode, distance) in [(first, TimelineDrag.Mode.start, CGFloat(60)), (audio, .end, -60)] {
+            var drag = try XCTUnwrap(TimelineDrag(mode: mode, id: clip.id, origin: .zero, project: project,
+                                                  scale: scale, playhead: .zero, tool: .splitEdit))
+            XCTAssertEqual(drag.prepare(in: project, selected: [], playhead: .zero, beats: false), [clip.id])
+            try drag.apply(to: &project, track: drag.originalTrack, x: distance)
+            let partner = clip.id == first.id ? audio : first
+            XCTAssertEqual(project.clip(partner.id)?.range, partner.range)
+            XCTAssertNotEqual(project.clip(clip.id)?.range, clip.range)
+            XCTAssertNil(project.clip(partner.id)?.linkID)
+            XCTAssertNil(project.clip(clip.id)?.linkID)
+            XCTAssertTrue(project.problems().isEmpty)
+            try drag.apply(to: &project, track: drag.originalTrack, x: 0)
+            XCTAssertEqual(project, original)
+        }
+        let lane = try XCTUnwrap(project.locate(audio.id)).track
+        project.tracks[lane].locked = true
+        let locked = project
+        XCTAssertThrowsError(try TimelineDrag.trimOneEdge(in: &project, clip: first, start: true, to: scale.rate.frame))
+        XCTAssertEqual(project, locked)
+    }
+
     private func place(_ project: Project, anchor: Clip, ids: [UUID], copying: Bool = false,
                        offset: Int64, row: Int) throws -> TimelinePlacement.Landing {
         let rate = project.settings.frameRate

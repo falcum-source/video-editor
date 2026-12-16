@@ -1,6 +1,7 @@
 import EditorCore
 import Foundation
 import XCTest
+import UIKit
 @testable import Editor
 
 /// Run the production handshake, record layer and disk path without local network permission.
@@ -269,6 +270,100 @@ final class NearbyTransferTests: XCTestCase {
         XCTAssertTrue(transfer.status.contains("Saved in Files"))
     }
 
+    func testReviewRejectsHiddenNamesLineSeparatorsAndWindowsDevices() throws {
+        func checked(_ name: String) throws -> TransferBatch {
+            let file = TransferFileInfo(i: 0, name: name, size: 1, kind: .video, modified: 0)
+            let offer = TransferOffer(transfer: UUID().uuidString.lowercased(), files: [file])
+            return try NearbyLink.checkedBatch(offer, supportsBatch: false)
+        }
+        for name in ["clip\u{2028}other.mov", "clip\u{2029}other.mov", ".\u{0301}hidden",
+                     "conin$", "ConOut$.mov", "AUX.\u{0301}mov", "com1.\u{0301}mov"] {
+            XCTAssertThrowsError(try checked(name), name)
+        }
+        for name in ["Concert.mov", "Cafe\u{0301}.mov", "COM10.mov", "CONOUT$2.mov"] {
+            XCTAssertEqual(try checked(name).plans.first?.file.name, name)
+        }
+    }
+
+    @MainActor
+    func testCodeConfirmationCannotAlsoAcceptTheFileOffer() async throws {
+        let transfer = NearbyTransfer(applicationState: { .active })
+        transfer.busy = true
+        defer { transfer.stop() }
+        let pairing = Task { try await transfer.ask("Compare codes", timeout: .seconds(3)) }
+        while transfer.busy && transfer.question == nil { await Task.yield() }
+        let first = try XCTUnwrap(transfer.question)
+        transfer.confirm(first.id)
+        try await pairing.value
+
+        let review = Task { try await transfer.ask("Receive clip.mov?", timeout: .seconds(3)) }
+        while transfer.busy && transfer.question == nil { await Task.yield() }
+        let second = try XCTUnwrap(transfer.question)
+        transfer.confirm(first.id)
+        XCTAssertEqual(transfer.question?.id, second.id)
+        transfer.confirm(second.id)
+        try await review.value
+        XCTAssertNil(transfer.question)
+    }
+
+    @MainActor
+    func testOnlyAppBackgroundExpiresAnUnapprovedOffer() async throws {
+        let notifications = NotificationCenter()
+        var state = UIApplication.State.active
+        let transfer = NearbyTransfer(notifications: notifications, applicationState: { state })
+        transfer.busy = true
+        defer { transfer.stop() }
+        let review = Task { try await transfer.ask("Receive clip.mov?", timeout: .seconds(3)) }
+        while transfer.busy && transfer.question == nil { await Task.yield() }
+        let offer = try XCTUnwrap(transfer.question)
+
+        // Another scene is still active, then the app is transiently inactive.
+        notifications.post(name: UIScene.didEnterBackgroundNotification, object: nil)
+        notifications.post(name: UIApplication.didEnterBackgroundNotification, object: nil)
+        state = .inactive
+        notifications.post(name: UIApplication.willResignActiveNotification, object: nil)
+        notifications.post(name: UIApplication.didEnterBackgroundNotification, object: nil)
+        XCTAssertEqual(transfer.question?.id, offer.id)
+        XCTAssertTrue(transfer.busy)
+
+        state = .background
+        notifications.post(name: UIApplication.didEnterBackgroundNotification, object: nil)
+        XCTAssertNil(transfer.question)
+        XCTAssertFalse(transfer.busy)
+        state = .active
+        transfer.confirm(offer.id)
+        do { try await review.value; XCTFail("A backgrounded offer was approved") }
+        catch is CancellationError {}
+        XCTAssertTrue(transfer.status.contains("expired"))
+    }
+
+    @MainActor
+    func testBackgroundPreservesRetryOrFinalReceiptDependingOnCommit() throws {
+        let notifications = NotificationCenter()
+        let transfer = NearbyTransfer(notifications: notifications, applicationState: { .background })
+        transfer.busy = true
+        transfer.progress = 0.5
+        notifications.post(name: UIApplication.didEnterBackgroundNotification, object: nil)
+        XCTAssertFalse(transfer.busy)
+        XCTAssertNil(transfer.progress)
+        XCTAssertTrue(transfer.status.contains("resume"))
+        transfer.browse([URL(fileURLWithPath: "/tmp/delayed-picker.mov")])
+        XCTAssertFalse(transfer.busy)
+
+        transfer.busy = true
+        try transfer.beginFinalization()
+        notifications.post(name: UIApplication.didEnterBackgroundNotification, object: nil)
+        XCTAssertTrue(transfer.busy)
+        XCTAssertFalse(transfer.status.contains("resume"))
+        let file = URL(fileURLWithPath: "/Documents/Received/clip.mov")
+        transfer.finishReceiving(.init(files: [file], confirmed: false))
+        let message = transfer.status
+        notifications.post(name: UIApplication.didEnterBackgroundNotification, object: nil)
+        XCTAssertEqual(transfer.received, [file])
+        XCTAssertEqual(transfer.status, message)
+        XCTAssertFalse(transfer.busy)
+    }
+
     @MainActor
     func testUnansweredPromptExpiresAndCannotBeConfirmedLater() async throws {
         let transfer = NearbyTransfer()
@@ -280,7 +375,7 @@ final class NearbyTransferTests: XCTestCase {
         XCTAssertFalse(transfer.busy)
         XCTAssertNil(transfer.question)
         let message = transfer.status
-        transfer.confirm()
+        transfer.confirm(UUID())
         XCTAssertEqual(transfer.status, message)
         XCTAssertTrue(message.contains("timed out"))
     }

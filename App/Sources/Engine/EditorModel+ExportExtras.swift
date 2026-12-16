@@ -20,7 +20,7 @@ extension EditorModel {
         await open()
         await waitForReversedMedia()
         // The open timeline: the playhead's time is on it (a nested sequence's own, when one is open).
-        let project = self.project
+        let project = self.project.withoutGradePreviews()
         let rate = project.settings.frameRate
         // On a frame, and inside the timeline (the frame at the very end is the last one).
         let last = max(.zero, project.duration - rate.frame)
@@ -48,7 +48,7 @@ extension EditorModel {
         guard StillRenderer.canWrite(format) else { throw StillExportError.formatNotSupported(format.title) }
         await open()
         await waitForReversedMedia()
-        let project = self.project
+        let project = self.project.withoutGradePreviews()
         let times = settings.times(in: project)
         guard !times.isEmpty, let range = settings.range.resolve(in: project) else { throw StillExportError.nothingInRange }
         try validateExportSources(project, range: range, video: true, audio: false)
@@ -126,7 +126,7 @@ extension EditorModel {
             }
             await self.open()
             await self.waitForReversedMedia()
-            let project = self.rootProject
+            let project = self.rootProject.withoutGradePreviews()
             guard let range = settings.range.resolve(in: project) else { throw StillExportError.nothingInRange }
             try self.validateExportSources(project, range: range, video: true, audio: false)
             guard let built = CompositionBuilder.build(project, library: self.library, filler: self.filler) else {

@@ -11,21 +11,28 @@ final class StillExportTests: XCTestCase {
         openExportSheet(in: app)
         openExportDestination("Still images", in: app)
         let frame = app.buttons["Export frame"]
-        XCTAssertTrue(frame.waitForExistence(timeout: 5))
+        XCTAssertTrue(frame.waitForHittable())
         capture("One frame at the playhead", app)
         frame.tap()
         let share = app.buttons["Share images"]
         XCTAssertTrue(share.waitForExistence(timeout: 60))
         XCTAssertTrue(app.buttons["Save to Photos"].exists)
-        app.buttons["Back to settings"].tap()
-        app.buttons["Frame sequence"].tap()
+        let back = app.buttons["Back to settings"]
+        if !back.isHittable { app.swipeUp() }
+        XCTAssertTrue(back.waitForHittable())
+        back.tap()
+        let sequence = app.buttons["Frame sequence"]
+        XCTAssertTrue(sequence.waitForHittable())
+        sequence.tap()
         let sheet = app.switches["Include contact sheet"]
-        XCTAssertTrue(sheet.waitForExistence(timeout: 5))
+        XCTAssertTrue(sheet.waitForHittable())
         sheet.coordinate(withNormalizedOffset: CGVector(dx: 0.94, dy: 0.5)).tap()
         capture("Frame sequence with a contact sheet", app)
-        app.buttons["Export 3 frames"].tap()
+        let batch = app.buttons["Export 3 frames"]
+        XCTAssertTrue(batch.waitForHittable())
+        batch.tap()
         let only = app.switches["Contact sheet only"]
-        XCTAssertTrue(only.waitForExistence(timeout: 60))
+        XCTAssertTrue(only.waitForHittable(timeout: 60))
         XCTAssertTrue(app.staticTexts["1 selected"].exists)
         only.coordinate(withNormalizedOffset: CGVector(dx: 0.94, dy: 0.5)).tap()
         XCTAssertTrue(app.staticTexts["4 selected"].waitForExistence(timeout: 5))
