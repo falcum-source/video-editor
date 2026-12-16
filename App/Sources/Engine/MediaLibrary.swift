@@ -47,20 +47,21 @@ final class MediaLibrary {
     private var loaded: [UUID: Loaded] = [:]
     private let lock = NSLock()
     private var photoFiles: [String: MediaFileIdentity] = [:]
-    private var photos: StillRevisions?
-    var stills: StillRevisions {
+    private var videoFiles: [UUID: MediaFileIdentity] = [:]
+    private var revisions: PictureRevisions?
+    var pictureRevisions: PictureRevisions {
         lock.withLock {
-            if let photos { return photos }
-            let snapshot = StillRevisions(photoFiles)
-            photos = snapshot
+            if let revisions { return revisions }
+            let snapshot = PictureRevisions(photoFiles, videos: videoFiles)
+            revisions = snapshot
             return snapshot
         }
     }
 
-    private func recordPhotos(_ changes: [(String, MediaFileIdentity?)]) {
+    func recordPhotos(_ changes: [(String, MediaFileIdentity?)]) {
         lock.withLock {
             for (name, revision) in changes where photoFiles[name] != revision {
-                photos = nil
+                revisions = nil
                 photoFiles[name] = revision
             }
         }
@@ -125,6 +126,11 @@ final class MediaLibrary {
             if let copy = reversed.entry(id), !copy.sourceTrackIDs.isEmpty,
                entry?.streams.map({ Int($0.trackID) }) != copy.sourceTrackIDs {
                 reversed.forget(id)
+            }
+            let video = entry?.video == nil ? nil : entry?.fileIdentity
+            if videoFiles[id] != video {
+                videoFiles[id] = video
+                revisions = nil
             }
             loaded[id] = entry
         }

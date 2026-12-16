@@ -106,8 +106,8 @@ final class StillMemoryTests: XCTestCase {
         _ = try project.insert(media: a.id, inTrack: lane, at: .zero)
         _ = try project.insert(media: b.id, inTrack: lane, at: project.duration)
         let settings = RenderCacheSettings(width: 640, height: 360, salt: "test")
-        func snapshot() -> StillRevisions {
-            StillRevisions([a.fileName: MediaFileIdentity.readOnWorker(url)].compactMapValues { $0 })
+        func snapshot() -> PictureRevisions {
+            PictureRevisions([a.fileName: MediaFileIdentity.readOnWorker(url)].compactMapValues { $0 })
         }
         let original = snapshot()
         let first = original.units(project, settings: settings)

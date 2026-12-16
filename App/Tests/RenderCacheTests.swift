@@ -271,6 +271,25 @@ final class RenderCacheEngineTests: XCTestCase {
         XCTAssertFalse(RenderCacheController.sourcesReady(relinked, range: unit.range, library: library))
     }
 
+    func testReopeningSamePathVideoRejectsThePreviousRender() async throws {
+        let (project, library, _, _) = try await demo()
+        let before = library.pictureRevisions
+        let unit = try XCTUnwrap(before.units(project, settings: settings).first)
+        let clip = try XCTUnwrap(project.videoTracks.first?.clips.first)
+        let item = try XCTUnwrap(project.mediaItem(clip.mediaID))
+        let file = library.url(item)
+        try Data(contentsOf: file).write(to: file, options: .atomic)
+        XCTAssertFalse(RenderCacheController.sourcesReady(project, range: unit.range, library: library))
+        let reopened = await library.prepare(item)
+        library.install(reopened, for: item.id)
+        XCTAssertTrue(RenderCacheController.sourcesReady(project, range: unit.range, library: library))
+        let after = library.pictureRevisions
+        XCTAssertFalse(before === after)
+        XCTAssertNotEqual(unit.hash, after.units(project, settings: settings).first?.hash)
+        library.install(reopened, for: item.id)
+        XCTAssertTrue(after === library.pictureRevisions)
+    }
+
     // MARK: Rendering
 
     func testRenderingAUnitWritesItsFileAtTheCacheSize() async throws {
@@ -384,7 +403,8 @@ final class RenderCacheEngineTests: XCTestCase {
         let cacheRoot = root.appendingPathComponent("Render")
         let disk = RenderCacheStore(projectID: project.id, root: cacheRoot)
         let settings = model.renderCache.settings(for: project)
-        let unit = try XCTUnwrap(RenderCachePlan.units(project, settings: settings).first)
+        await model.library.open(project.media)
+        let unit = try XCTUnwrap(model.library.pictureRevisions.units(project, settings: settings).first)
         _ = try await file(for: unit, seconds: unit.range.duration.seconds, in: disk)
         let cache = RenderCacheController(model: model, root: cacheRoot)
         model.renderCache = cache
