@@ -291,8 +291,8 @@ is closed (see the appendix above). What is still missing on Windows:
 | 5 | Find highlights in long recordings | `EditorModel+Highlights` | core has the scoring (`highlights.rs`); no analysis job or screen | L |
 | 6 | HDR: per-clip tone mapping, project dynamic range suggestion | `EditorModel+HDR` | core `hdr.rs`; only the project setting is shown | M |
 | 7 | Caption translation | `CaptionTranslation.swift` | core has the data; no translation engine | L |
-| 8 | Speaker labels: picker, review, per-speaker caption styles | `CaptionSpeakerPicker`, `TranscriptSpeakerReview` | done: per-line picker (win-screens), per-speaker colour and height and previous / next line buttons (Captions → Speakers); naming speakers and audition playback are not built | S |
-| 9 | Shot review: audition a whole recording beyond the clip's trims | `ShotReview.swift` | missing | S-M |
+| 8 | Speaker labels: picker, review, per-speaker caption styles | `CaptionSpeakerPicker`, `TranscriptSpeakerReview` | done: per-line picker (win-screens), per-speaker colour and height and previous / next line buttons (Captions → Speakers); names (kept in the transcripts as the iPad does, written into WebVTT as voices) and play-first-line done | - |
+| 9 | Shot review: audition a whole recording beyond the clip's trims | `ShotReview.swift` | done: Clip → Source shots… (scan, choose, subclips in a new bin) | - |
 | 10 | Title and graphic style presets (save, apply) | `TitleStyleSheet`, `GraphicStyleSheet` | missing; only "My styles" for captions | M |
 | 11 | Face-aware facecam layouts | `EditorModel+Layouts` (faces) | layouts without face finding | L |
 | 12 | Preview quality indicator (automatic quality and why) | `PerformanceMonitor.swift` | missing; manual quality only | S |

@@ -10,10 +10,10 @@ use egui::{Align2, Color32, FontId, Rect, Sense};
 const BLUE: Color32 = Color32::from_rgb(140, 200, 255);
 const PURPLE: Color32 = Color32::from_rgb(190, 150, 255);
 const GREEN: Color32 = Color32::from_rgb(120, 220, 170);
-/// A card's height: two rows of controls.
-const CARD_HEIGHT: f32 = theme::ROW + 8.0;
-/// The narrowest a card in two columns may be.
-const MIN_CARD: f32 = 150.0;
+/// The narrowest a tile may be (tiles stretch to fill a row).
+const MIN_TILE: f32 = 112.0;
+/// Room under a tile's picture for its name.
+const NAME_HEIGHT: f32 = 22.0;
 
 /// Each effect's icon and colour, in the order of `looks::EFFECT_KINDS`. The icon font is a small subset, so the
 /// newer effects share the older glyphs; the card's name tells them apart.
@@ -32,11 +32,11 @@ pub fn ui(ui: &mut egui::Ui, editor: &mut Editor) -> bool {
     egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
         ui.add_space(4.0);
         widgets::section(ui, "Video effects");
-        let gap = 4.0;
+        let gap = 8.0;
         let full = ui.available_width();
-        // Two cards a row, or one when the panel is too narrow for the names.
-        let columns = if full >= 2.0 * MIN_CARD + gap { 2 } else { 1 };
-        let card_width = if columns == 2 { ((full - gap) / 2.0).floor() } else { full };
+        // As many tiles a row as fit, at least two.
+        let columns = (((full + gap) / (MIN_TILE + gap)).floor() as usize).max(2);
+        let card_width = ((full - gap * (columns - 1) as f32) / columns as f32).floor();
         // Effects go on clips that show a picture: those on video tracks.
         let target = editor.selected_clip().cloned().filter(|c| {
             editor.project().locate(c.id).is_some_and(|(t, _)| editor.project().tracks[t].kind == TrackKind::Video)
@@ -51,7 +51,7 @@ pub fn ui(ui: &mut egui::Ui, editor: &mut Editor) -> bool {
             let kind = &looks::EFFECT_KINDS[i];
             let (icon, colour) = LOOKS[i];
             let on = used.iter().any(|k| k == kind.raw);
-            let r = card(ui, width, icon, colour, kind.title, on, usable);
+            let r = tile(ui, width, icon, colour, kind.title, on, usable, &super::effect_previews::Key::Effect(kind.raw));
             let r = if usable {
                 r.on_hover_text(format!("Add {} to the selected clip", kind.title))
             } else {
@@ -59,9 +59,7 @@ pub fn ui(ui: &mut egui::Ui, editor: &mut Editor) -> bool {
             };
             if r.clicked() { chosen = Some(kind); }
         };
-        show(ui, 0, full);
-        ui.add_space(gap - ui.spacing().item_spacing.y);
-        let rest: Vec<usize> = (1..looks::EFFECT_KINDS.len()).collect();
+        let rest: Vec<usize> = (0..looks::EFFECT_KINDS.len()).collect();
         for pair in rest.chunks(columns) {
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = gap;
@@ -90,7 +88,7 @@ pub fn ui(ui: &mut egui::Ui, editor: &mut Editor) -> bool {
                 ui.spacing_mut().item_spacing.x = gap;
                 for &kind in pair {
                     let on = current == Some(kind);
-                    let r = card(ui, card_width, icons::SWAP, theme::AMBER, kind.title(), on, target.is_some());
+                    let r = tile(ui, card_width, icons::SWAP, theme::AMBER, kind.title(), on, target.is_some(), &super::effect_previews::Key::Transition(kind));
                     let r = if target.is_some() {
                         r.on_hover_text(if on { "Used on the cut before the selected clip" } else { "Put it on the cut before the selected clip" })
                     } else {
@@ -114,39 +112,48 @@ pub fn ui(ui: &mut egui::Ui, editor: &mut Editor) -> bool {
     added
 }
 
-/// One effect or transition: its icon in its colour, the name and a "+". `on` lights it; it can be clicked only
-/// when `enabled`.
-fn card(ui: &mut egui::Ui, width: f32, icon: &str, colour: Color32, name: &str, on: bool, enabled: bool) -> egui::Response {
-    let (rect, r) = ui.allocate_exact_size(egui::vec2(width, CARD_HEIGHT), if enabled { Sense::click() } else { Sense::hover() });
+/// One effect or transition: its preview (drawn by the renderer on the built-in test picture; a transition plays
+/// its frames while hovered), its name under it, and a round "+" on hover. `on` outlines it in the accent; it can be
+/// clicked only when `enabled`. Until its preview is made, its icon stands in.
+#[allow(clippy::too_many_arguments)]
+fn tile(ui: &mut egui::Ui, width: f32, icon: &str, colour: Color32, name: &str, on: bool, enabled: bool,
+        key: &super::effect_previews::Key) -> egui::Response {
+    let picture_h = (width * 9.0 / 16.0).round();
+    let (rect, r) = ui.allocate_exact_size(egui::vec2(width, picture_h + NAME_HEIGHT), if enabled { Sense::click() } else { Sense::hover() });
     let hovered = enabled && r.hovered();
-    let (fill, stroke) = if on {
-        (theme::ACCENT_DIM, Color32::from_rgb(74, 127, 181))
-    } else if hovered {
-        (theme::HOVER, Color32::from_rgb(70, 80, 102))
-    } else {
-        (theme::RAISED, theme::LINE)
-    };
+    let picture = Rect::from_min_size(rect.min, egui::vec2(width, picture_h));
+    let radius = theme::RADIUS + 1;
     let p = ui.painter();
-    widgets::gradient_rect(p, rect, theme::RADIUS as f32 + 1.0, fill.lerp_to_gamma(Color32::WHITE, 0.03), fill.lerp_to_gamma(Color32::BLACK, 0.12));
-    p.rect_stroke(rect, theme::RADIUS + 1, egui::Stroke::new(1.0_f32, stroke), egui::StrokeKind::Inside);
-    let text = if enabled || on { theme::TEXT } else { Color32::from_rgb(196, 200, 210) };
-    let inner = Rect::from_min_max(rect.min + egui::vec2(6.0, 0.0), rect.max - egui::vec2(8.0, 0.0));
-    // The icon on a small tile of its colour.
-    let tile = Rect::from_min_size(egui::pos2(inner.min.x, inner.center().y - 10.0), egui::vec2(20.0, 20.0));
-    p.rect_filled(tile, theme::RADIUS, colour.gamma_multiply(0.16));
-    p.text(tile.center(), Align2::CENTER_CENTER, icon, FontId::proportional(theme::ICON_SIZE - 1.0), colour);
-    let plus_at = egui::pos2(inner.max.x - 7.0, inner.center().y);
-    if hovered { p.circle_filled(plus_at, 9.0, theme::ACCENT_DIM); }
-    let plus = p.text(plus_at, Align2::CENTER_CENTER, icons::PLUS, FontId::proportional(theme::ICON_SIZE - 1.0), if hovered { theme::ACCENT } else { theme::TEXT_FAINT });
-    let room = (plus.min.x - inner.min.x - 30.0).max(10.0);
-    let galley = p.layout(name.to_string(), FontId::proportional(theme::TEXT_SIZE), text, room);
-    let galley = if galley.rows.len() > 1 {
-        // Too narrow for the whole name on one line: cut it short rather than spill out of the card.
-        let mut job = egui::text::LayoutJob::simple_singleline(name.to_string(), FontId::proportional(theme::TEXT_SIZE), text);
-        job.wrap = egui::text::TextWrapping::truncate_at_width(room);
-        p.layout_job(job)
-    } else { galley };
-    p.galley(egui::pos2(tile.max.x + 8.0, inner.center().y - galley.size().y / 2.0), galley, text);
+    let frames = super::effect_previews::frames(ui.ctx(), key);
+    match &frames {
+        Some(frames) if !frames.is_empty() => {
+            // A transition plays while hovered (12 frames a second, then from the start again); otherwise its middle.
+            let i = if r.hovered() && frames.len() > 1 {
+                ui.ctx().request_repaint_after(std::time::Duration::from_millis(80));
+                (ui.input(|i| i.time) * 12.0) as usize % frames.len()
+            } else { frames.len() / 2 };
+            let uv = Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0));
+            let tint = if enabled || on { Color32::WHITE } else { Color32::from_gray(170) };
+            p.add(egui::epaint::RectShape::filled(picture, radius, tint).with_texture(frames[i].id(), uv));
+        }
+        _ => {
+            widgets::gradient_rect(p, picture, radius as f32, colour.gamma_multiply(0.20), colour.gamma_multiply(0.08));
+            p.text(picture.center(), Align2::CENTER_CENTER, icon, FontId::proportional((picture_h * 0.3).clamp(14.0, 26.0)), colour);
+        }
+    }
+    let edge = if on { egui::Stroke::new(2.0_f32, theme::ACCENT) } else if hovered { egui::Stroke::new(1.0_f32, theme::LINE_STRONG) } else { egui::Stroke::new(1.0_f32, theme::LINE) };
+    p.rect_stroke(picture, radius, edge, egui::StrokeKind::Inside);
+    if hovered {
+        let c = egui::pos2(picture.max.x - 13.0, picture.min.y + 13.0);
+        p.circle_filled(c, 10.0, theme::ACCENT_FILL);
+        p.text(c, Align2::CENTER_CENTER, icons::PLUS, FontId::proportional(theme::ICON_SIZE - 2.0), theme::BG);
+    }
+    // The name under the picture, cut short rather than spilling over.
+    let text = if enabled || on { theme::TEXT } else { theme::TEXT_DIM };
+    let mut job = egui::text::LayoutJob::simple_singleline(name.to_string(), FontId::proportional(theme::LABEL_SIZE), text);
+    job.wrap = egui::text::TextWrapping::truncate_at_width(width - 4.0);
+    let galley = p.layout_job(job);
+    p.galley(egui::pos2(rect.center().x - galley.size().x / 2.0, picture.max.y + 4.0), galley, text);
     r.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::Button, enabled, on, name));
     r
 }

@@ -215,7 +215,6 @@ private struct EffectParameterSlider: View {
     let clip: Clip
     let effect: Effect
     let parameter: EffectParameter
-    @State private var editing = false
 
     var body: some View {
         AnimatedReadout(clock: player.clock, rate: model.project.settings.frameRate, clip: clip,
@@ -265,29 +264,17 @@ private struct EffectParameterSlider: View {
                 .accessibilityLabel(parameter.title)
                 .disabled(outside)
             } else {
-                slider(binding, stepped: isQuality)
-                    .frame(minHeight: 44)
+                InspectorSlider(model: model, label: parameter.title, reading: label, value: binding,
+                                limits: parameter.range, step: isQuality ? 1 : nil, action: "Adjust effect",
+                                identifier: "effect.parameter.\(effect.kind.rawValue).\(parameter.key)")
                     .disabled(outside)
-                    .accessibilityLabel(parameter.title)
-                    .accessibilityValue(label)
-                    .accessibilityIdentifier("effect.parameter.\(effect.kind.rawValue).\(parameter.key)")
             }
             EffectKeyframes(model: model, clip: clip, effect: effect, parameter: parameter)
         }
         .font(.caption.monospacedDigit())
-        .onDisappear { edit(false) }
     }
 
     private var animated: Bool { effect.parameters[parameter.key]?.keyframes.isEmpty == false }
-
-    @ViewBuilder
-    private func slider(_ binding: Binding<Double>, stepped: Bool) -> some View {
-        if stepped {
-            Slider(value: binding, in: parameter.range, step: 1, onEditingChanged: edit)
-        } else {
-            Slider(value: binding, in: parameter.range, onEditingChanged: edit)
-        }
-    }
 
     private func qualityHint(_ value: Double) -> String {
         switch value {
@@ -302,17 +289,6 @@ private struct EffectParameterSlider: View {
         model.edit("Adjust effect") { project in
             try project.setEffectParameter(parameter.key, of: effect.id, in: clip.id, to: value,
                                            at: animated ? player.time : nil)
-        }
-    }
-
-    private func edit(_ active: Bool) {
-        guard active != editing else { return }
-        editing = active
-        if active {
-            player.pause()
-            model.beginDrag()
-        } else {
-            model.endDrag("Adjust effect")
         }
     }
 }

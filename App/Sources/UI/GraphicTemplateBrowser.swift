@@ -155,6 +155,7 @@ private struct TemplateSettings: View {
     let template: GraphicTemplate
     let close: () -> Void
     @State private var options: TemplateOptions
+    @FocusState private var editingField: String?
     @State private var seconds: Int
     @State private var toEnd: Bool
     @State private var nest = false
@@ -224,12 +225,29 @@ private struct TemplateSettings: View {
                 set: { options[field: field.id] = $0 }
             )
             LabeledContent(field.title) {
-                TextField(field.title, text: value, axis: field.multiline ? .vertical : .horizontal)
-                    .multilineTextAlignment(.trailing)
-                    .lineLimit(field.multiline ? 1...6 : 1...1)
-                    .frame(minHeight: 44)
-                    .accessibilityLabel(field.title)
-                    .accessibilityIdentifier("template.field.\(field.id)")
+                HStack(spacing: 4) {
+                    TextField(field.title, text: value, axis: field.multiline ? .vertical : .horizontal)
+                        .focused($editingField, equals: field.id)
+                        .multilineTextAlignment(.trailing)
+                        .lineLimit(field.multiline ? 1...6 : 1...1)
+                        .frame(minHeight: 44)
+                        .accessibilityLabel(field.title)
+                        .accessibilityIdentifier("template.field.\(field.id)")
+                    if editingField == field.id && !value.wrappedValue.isEmpty {
+                        Button {
+                            value.wrappedValue = ""
+                            editingField = field.id
+                        } label: {
+                            Image(systemName: "xmark.circle.fill")
+                                .foregroundStyle(.secondary)
+                                .frame(width: 44, height: 44)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.borderless)
+                        .accessibilityLabel("Clear \(field.title)")
+                        .accessibilityIdentifier("template.clear.\(field.id)")
+                    }
+                }
             }
         }
         if template != .progressBar {
