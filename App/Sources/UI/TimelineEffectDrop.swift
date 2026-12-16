@@ -12,7 +12,7 @@ struct TimelineEffectTarget: Equatable {
           rows: [Track], scale: TimelineScale) {
         guard viewport.contains(point), rowHeight > 4 else { return nil }
         let row = Int(floor((offset.y + point.y - viewport.minY) / rowHeight))
-        guard rows.indices.contains(row), rows[row].kind == .video, !rows[row].locked else { return nil }
+        guard rows.indices.contains(row), rows[row].kind == .video, !rows[row].locked, !rows[row].hidden else { return nil }
         // Don't round to a frame. At high zoom that would switch clips up to
         // half a frame before the cut, even though the old picture is visible.
         let x = offset.x + (point.x - viewport.midX)
@@ -30,7 +30,7 @@ struct TimelineEffectTarget: Equatable {
     func accepts(_ project: Project) -> Bool {
         guard let at = project.locate(clip) else { return false }
         let row = project.tracks[at.track]
-        return row.id == track && !row.locked && row.kind == .video
+        return row.id == track && !row.locked && !row.hidden && row.kind == .video
     }
 }
 
@@ -40,9 +40,10 @@ struct EffectDragSnapshot {
     let project: Project
     let path: [UUID]
     let selection: UUID?
+    var chosen: Set<UUID> = []
 
-    func matches(_ current: Project, path active: [UUID], selection selected: UUID?) -> Bool {
-        selection == selected && path == active && project == current
+    func matches(_ current: Project, path active: [UUID], selection selected: UUID?, chosen currentIDs: Set<UUID> = []) -> Bool {
+        selection == selected && chosen == currentIDs && path == active && project == current
     }
 
     private static let prefix = "com.destinovacall.editor.effect."

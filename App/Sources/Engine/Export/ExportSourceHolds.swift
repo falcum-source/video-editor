@@ -5,6 +5,10 @@ import Foundation
 /// rebuilds these holds at launch. There is no second on-disk index to go stale.
 final class ExportSourceHolds: @unchecked Sendable {
     private let lock = NSLock()
+    private let conflictFolder: URL?
+
+    init(conflictFolder: URL? = nil) { self.conflictFolder = conflictFolder }
+
     private var editors: [UUID: Set<UUID>] = [:]
     private var queued: [UUID: Set<String>] = [:]
     private var uncertain = false
@@ -76,6 +80,7 @@ final class ExportSourceHolds: @unchecked Sendable {
     func sweep(project: UUID, editor: UUID, _ perform: (Set<String>) -> Void) {
         lock.withLock {
             guard !uncertain, editors[project]?.allSatisfy({ $0 == editor }) != false else { return }
+            if let conflictFolder, ConflictDrafts.protects(project, root: conflictFolder) { return }
             perform(queued[project] ?? [])
         }
     }

@@ -8,11 +8,11 @@ struct EffectBrowser: View {
     let target: EffectTarget?
     let revealControls: () -> Void
 
-    init(model: EditorModel, state: Binding<EffectBrowserState>, width: CGFloat, clip: Clip?, revealControls: @escaping () -> Void) {
+    init(model: EditorModel, state: Binding<EffectBrowserState>, width: CGFloat, clip: Clip?, group: EffectSelection? = nil, revealControls: @escaping () -> Void) {
         self.model = model
         _state = state
         self.width = width
-        target = clip.map { EffectTarget(projectID: model.project.id, path: model.timelinePath, clip: $0) }
+        target = clip.map { EffectTarget(model: model, clip: $0, group: group) }
         self.revealControls = revealControls
     }
 
@@ -33,7 +33,7 @@ struct EffectBrowser: View {
             Text("No matching effects").foregroundStyle(Studio.muted)
         } else {
             previews(kinds)
-                .onChange(of: target?.clip.id) { _, _ in preview = nil }
+                .onChange(of: target) { _, _ in preview = nil }
         }
         if state.search == nil {
             if target == nil {
@@ -75,9 +75,7 @@ struct EffectBrowser: View {
         Menu {
             ForEach(EffectPreset.builtIn) { preset in
                 Button(preset.name) {
-                    guard let target, target.ready(model) else { return }
-                    model.player.pause()
-                    if model.applyEffectPreset(preset, to: target.clip.id) { revealControls() }
+                    if target?.apply(preset, to: model) == true { revealControls() }
                 }
             }
         } label: {
@@ -112,7 +110,7 @@ struct EffectBrowser: View {
         let browsing = target == nil || state.previewFirst
         let button = Button {
             if browsing {
-                guard model.selection == target?.clip.id else { return }
+                guard model.selection == target?.selectionID else { return }
                 preview = Sample(kind: kind, target: target)
             } else {
                 add(kind)
@@ -142,7 +140,7 @@ struct EffectBrowser: View {
         .help(session == nil ? (browsing ? "Preview \(title)" : "Add \(title) · Hold for a larger preview")
               : "Drag \(title) onto a visible video clip or into Effect Controls.")
         .accessibilityLabel(browsing ? "Preview \(title)" : "Add \(title)")
-        .accessibilityHint(browsing ? "Shows a larger sample." : "Adds this effect and opens Effect Controls.")
+        .accessibilityHint(browsing ? "Shows a larger sample." : addHint)
         .accessibilityIdentifier((browsing ? "effect.preview." : "effect.add.") + kind.rawValue)
         .disabled(model.isDragging)
         .popover(isPresented: Binding(
@@ -168,6 +166,11 @@ struct EffectBrowser: View {
                 Image(kind.previewAsset).resizable().frame(width: 240, height: 135)
             }
         }
+    }
+
+    private var addHint: String {
+        if let group = target?.group { return "Adds this effect to all \(group.clips.count) selected video clips." }
+        return "Adds this effect and opens Effect Controls."
     }
 
     private func sampleView(_ sample: Sample, title: String) -> some View {
@@ -198,8 +201,12 @@ struct EffectBrowser: View {
                     Image(sample.kind.previewAsset).resizable().aspectRatio(16.0 / 9, contentMode: .fit)
                         .accessibilityHidden(true)
                     Text(title).font(.headline)
-                    Text(sample.target == nil ? "Select a video clip to add this effect." : "Sample image")
-                        .font(.footnote).foregroundStyle(.secondary)
+                    if let count = sample.target?.group?.clips.count {
+                        Text("Add to \(count) video clips").font(.footnote).foregroundStyle(.secondary)
+                    } else {
+                        Text(sample.target == nil ? "Select a video clip to add this effect." : "Sample image")
+                            .font(.footnote).foregroundStyle(.secondary)
+                    }
                 }
                 .multilineTextAlignment(.center)
                 .padding(.bottom, 8)
@@ -283,7 +290,7 @@ struct EffectStack: View {
             .accessibilityHint("Drag onto another effect or choose a direction.")
         }
         Button {
-            guard !model.isDragging, model.selection == clip.id else { return }
+            guard !model.isDragging, model.selection == clip.id, model.selectedPictures == nil else { return }
             model.edit("Toggle effect") { try $0.setEffectEnabled(effect.id, in: clip.id, !effect.enabled) }
         } label: {
             Text("ƒx").italic().font(.callout).minimumScaleFactor(0.7).lineLimit(1)
@@ -315,7 +322,7 @@ struct EffectStack: View {
 
     private func removeButton(_ effect: Effect) -> some View {
         Button(role: .destructive) {
-            guard !model.isDragging, model.selection == clip.id else { return }
+            guard !model.isDragging, model.selection == clip.id, model.selectedPictures == nil else { return }
             model.edit("Remove effect") { try $0.removeEffect(effect.id, from: clip.id) }
         } label: {
             Image(systemName: "xmark").frame(width: 44, height: 44)
@@ -364,7 +371,7 @@ struct EffectStack: View {
 
     @discardableResult
     private func move(_ id: UUID, to index: Int) -> Bool {
-        guard !model.isDragging, model.selection == clip.id,
+        guard !model.isDragging, model.selection == clip.id, model.selectedPictures == nil,
               clip.effects.indices.contains(index), clip.effects[index].id != id,
               clip.effects.contains(where: { $0.id == id }) else { return false }
         // Only the drop changes the project, so even a long drag creates one undo step.
@@ -372,23 +379,27 @@ struct EffectStack: View {
     }
 }
 
-private struct EffectParameterSlider: View {
+struct EffectParameterSlider: View {
     @ObservedObject var model: EditorModel
     let player: PlayerEngine
     let clip: Clip
     let effect: Effect
     let parameter: EffectParameter
+    var shared: SharedEffect? = nil
 
     var body: some View {
-        AnimatedReadout(clock: player.clock, rate: model.project.settings.frameRate, clip: clip,
-                        animated: animated) { playhead in
+        let anchor = shared?.animatedClip(parameter.key)
+        AnimatedReadout(clock: player.clock, rate: model.project.settings.frameRate, clip: anchor ?? clip,
+                        animated: animated || anchor != nil) { playhead in
             controls(at: playhead)
         }
     }
 
     @ViewBuilder
     private func controls(at playhead: Time) -> some View {
-        let outside = animated && !(clip.start...clip.end).contains(playhead)
+        let mixed = shared?.mixed(parameter.key, at: playhead) == true
+        let outside = shared.map { !$0.editable(parameter.key, at: playhead) }
+            ?? (animated && !(clip.start...clip.end).contains(playhead))
         let source = clip.sourceTime(at: playhead)
         let isQuality = effect.kind == .motionBlur && parameter.key == "quality"
         let choices = effect.kind.options(parameter.key)
@@ -398,8 +409,9 @@ private struct EffectParameterSlider: View {
             ? value.formatted(.percent.precision(.fractionLength(0...1)))
             : value.formatted(.number.precision(.fractionLength(0...2))) + parameter.unit
         let binding = Binding<Double>(get: { value }, set: setValue)
-        InspectorParameterRow(title: parameter.title, reading: choices == nil ? label : nil,
-                              detail: isQuality ? qualityHint(value) : nil) {
+        let reading = mixed ? "—" : label
+        InspectorParameterRow(title: parameter.title, reading: choices == nil ? reading : nil,
+                              detail: detail(outside: outside, mixed: mixed, quality: isQuality, value: value)) {
             Button {
                 guard !model.isDragging else { return }
                 player.pause()
@@ -408,25 +420,35 @@ private struct EffectParameterSlider: View {
                 Image(systemName: "arrow.counterclockwise").frame(width: 44, height: 44).contentShape(Rectangle())
             }
             .accessibilityLabel("Reset \(parameter.title)")
-            .disabled(outside || model.isDragging || value == parameter.defaultValue)
+            .disabled(outside || model.isDragging || (!mixed && value == parameter.defaultValue))
         } input: {
             if let choices {
                 let index = Int(value.rounded())
-                let choice = choices.indices.contains(index) ? choices[index] : parameter.title
+                let choice = mixed ? "—" : (choices.indices.contains(index) ? choices[index] : parameter.title)
                 Menu {
-                    Picker(parameter.title, selection: Binding(
-                        get: { index },
-                        set: {
-                            guard !model.isDragging, model.selection == clip.id else { return }
-                            player.pause()
-                            setValue(Double($0))
-                        }
-                    )) {
+                    if mixed {
                         ForEach(choices.indices, id: \.self) { option in
-                            Text(choices[option]).tag(option)
+                            Button(choices[option]) {
+                                guard !model.isDragging else { return }
+                                player.pause()
+                                setValue(Double(option))
+                            }
                         }
+                    } else {
+                        Picker(parameter.title, selection: Binding(
+                            get: { index },
+                            set: {
+                                guard !model.isDragging, shared != nil || model.selection == clip.id else { return }
+                                player.pause()
+                                setValue(Double($0))
+                            }
+                        )) {
+                            ForEach(choices.indices, id: \.self) { option in
+                                Text(choices[option]).tag(option)
+                            }
+                        }
+                        .pickerStyle(.inline)
                     }
-                    .pickerStyle(.inline)
                 } label: {
                     HStack(spacing: 4) {
                         Text(choice).fixedSize(horizontal: false, vertical: true)
@@ -438,23 +460,33 @@ private struct EffectParameterSlider: View {
                 .buttonStyle(.plain)
                 .foregroundStyle(Studio.sky)
                 .accessibilityLabel(parameter.title)
-                .accessibilityValue(choice)
+                .accessibilityValue(mixed ? "Mixed" : choice)
                 .accessibilityIdentifier("effect.parameter.\(effect.kind.rawValue).\(parameter.key)")
                 .disabled(outside || model.isDragging)
             } else {
-                InspectorSlider(model: model, label: parameter.title, reading: label, value: binding,
-                                limits: parameter.range, step: isQuality ? 1 : nil, action: "Adjust effect",
+                InspectorSlider(model: model, label: parameter.title, reading: mixed ? "Mixed" : label, value: binding,
+                                limits: parameter.range, step: isQuality ? 1 : nil,
+                                action: shared == nil ? "Adjust effect" : "Adjust effects",
                                 identifier: "effect.parameter.\(effect.kind.rawValue).\(parameter.key)")
                     .disabled(outside)
                     .padding(.horizontal, 6)
             }
         } keys: {
-            EffectKeyframes(model: model, clip: clip, effect: effect, parameter: parameter)
+            if shared == nil {
+                EffectKeyframes(model: model, clip: clip, effect: effect, parameter: parameter)
+            }
         }
         .font(.caption.monospacedDigit())
     }
 
     private var animated: Bool { effect.parameters[parameter.key]?.keyframes.isEmpty == false }
+
+    private func detail(outside: Bool, mixed: Bool, quality: Bool, value: Double) -> String? {
+        if shared?.animatedClip(parameter.key) != nil {
+            return outside ? "Move inside all keyed clips or select one clip." : "Updates animated clips at the playhead."
+        }
+        return quality && !mixed ? qualityHint(value) : nil
+    }
 
     private func qualityHint(_ value: Double) -> String {
         switch value {
@@ -465,7 +497,11 @@ private struct EffectParameterSlider: View {
     }
 
     private func setValue(_ value: Double) {
-        guard model.selection == clip.id else { return }
+        if let shared {
+            model.editShared(shared, .value(parameter.key, value, player.time), action: "Adjust effects")
+            return
+        }
+        guard model.selection == clip.id, model.selectedPictures == nil else { return }
         model.edit("Adjust effect") { project in
             try project.setEffectParameter(parameter.key, of: effect.id, in: clip.id, to: value,
                                            at: animated ? player.time : nil)

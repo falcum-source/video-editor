@@ -152,6 +152,8 @@ final class EditorModel: ObservableObject {
     private(set) var retired = false
     enum SaveConflict: Equatable { case changed, removed }
     @Published var saveConflict: SaveConflict?
+    let conflictOwner = ConflictDrafts.Owner()
+    @Published private(set) var conflictBackupFailed = false
     /// Deleted while this model was still at work (an import can go on long after its screen is gone): nothing
     /// may bring the project back.
     var isGone: Bool { retired || (saveBase != nil && saved == nil) }
@@ -786,7 +788,13 @@ final class EditorModel: ObservableObject {
         // Seek after loading the parent. An empty sequence clamps every seek to zero.
         if let returnTime { player.seek(to: returnTime) }
         if exportOnly { return }
-        if !retired && saveBase != rootProject { scheduleSave() } else { cancelSave() }
+        if !retired && saveBase != rootProject {
+            scheduleSave()
+        } else {
+            cancelSave()
+            // Undo back to the loaded baseline resolves this editor's draft.
+            if !retired { clearConflictDraft() }
+        }
     }
 
     /// Gives the player its timeline again from the same project: media it plays became ready (a reversed copy).
@@ -901,10 +909,27 @@ final class EditorModel: ObservableObject {
         guard !retired, !exportOnly else { return false }
         let disk = saved
         guard disk == saveBase else {
+            if !isDragging, rootProject != saveBase { keepConflictDraft(rootProject) }
             saveConflict = disk == nil ? .removed : .changed
             return false
         }
         return true
+    }
+
+    private func keepConflictDraft(_ snapshot: Project) {
+        do {
+            try store.conflicts.keep(snapshot, for: conflictOwner) { item in
+                item.kind == .image ? library.photoRevision(item.fileName) : library.waveformSource(item)?.fileIdentity
+            }
+            if conflictBackupFailed { conflictBackupFailed = false }
+        } catch {
+            conflictBackupFailed = true
+        }
+    }
+
+    private func clearConflictDraft() {
+        store.conflicts.clear(conflictOwner)
+        if conflictBackupFailed { conflictBackupFailed = false }
     }
 
     /// Saves now if anything changed since the last save (not during a drag: its end saves).
@@ -919,6 +944,7 @@ final class EditorModel: ObservableObject {
             saveBase = snapshot
         } else if snapshot != saveBase {
             guard disk == saveBase else {
+                keepConflictDraft(snapshot)
                 saveConflict = disk == nil ? .removed : .changed
                 if disk == nil, store.contains(snapshot.id) {
                     message = "Couldn’t read the saved project. Restore the file or save your edits as a copy."
@@ -926,17 +952,22 @@ final class EditorModel: ObservableObject {
                 return false
             }
             do {
-                try store.save(snapshot)
+                try store.saveChanges(snapshot, from: saveBase)
                 voiceOverRecovery.committed(snapshot)
                 saveBase = snapshot
                 versionKeeper.projectSaved(snapshot)
                 store.thumbnailer.schedule(self)
+            } catch ProjectStore.Failure.changed {
+                keepConflictDraft(snapshot)
+                saveConflict = saved == nil ? .removed : .changed
+                return false
             } catch {
                 message = EditorModel.isOutOfSpace(error) ? "Couldn't save the project: the storage is full."
                     : "Couldn't save the project."
                 return false
             }
         }
+        clearConflictDraft()
         if saveConflict != nil { saveConflict = nil }
         return true
     }

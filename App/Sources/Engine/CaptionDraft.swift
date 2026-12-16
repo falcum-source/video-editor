@@ -69,14 +69,47 @@ struct CaptionDraft: Identifiable, Equatable {
 }
 
 extension EditorModel {
+    /// Only scan on demand, off the main actor. Timeline changes still clear
+    /// the live list immediately, including gap hints without title identities.
+    @MainActor
+    func restoreCaptionDrafts() async {
+        let progress = captionProgress
+        guard !isGone, !isDragging, !progress.isRunning else { return }
+        let snapshot = project, path = timelinePath, run = progress.run, rows = progress.reviewDrafts
+        let ledger = store.captionDrafts(snapshot.id)
+        let result = await Task.detached(priority: .userInitiated) { try ledger.pending(in: snapshot) }.result
+        guard !Task.isCancelled, !isGone, !isDragging, progress.run == run,
+              progress.reviewDrafts == rows, timelinePath == path, project == snapshot else { return }
+        switch result {
+        case .failure:
+            progress.draftWarning = "Couldn’t read local draft reminders. Check the wording before sharing."
+        case .success(let restored):
+            let shown = Set(rows.map(\.id))
+            let more = restored.filter { !shown.contains($0.id) }
+            if !more.isEmpty {
+                progress.rememberGaps(progress.reviewGaps, drafts: (rows + more).sorted { $0.start < $1.start }, in: self)
+            }
+        }
+    }
+
     /// Keeping a line only acknowledges the local review. Editing makes
     /// one undo step and reattaches the remaining review at unchanged times.
     @MainActor
-    func reviewCaption(_ row: CaptionDraft, text: String) throws {
+    func reviewCaption(_ row: CaptionDraft, text: String) async throws {
         let progress = captionProgress
         guard !isGone, !isDragging, !progress.isRunning,
               progress.reviewDrafts.contains(row), let clip = project.clip(row.id) else { throw CaptionDraft.Issue.changed }
         let corrected = try row.corrected(text, in: clip)
+        if corrected == clip.title {
+            let snapshot = project, path = timelinePath, ledger = store.captionDrafts(project.id)
+            do {
+                try await Task.detached(priority: .userInitiated) { try ledger.keep(row, in: snapshot) }.value
+            } catch {
+                throw CaptionGeneration.Issue(reason: "Couldn’t save this check. Reopen Auto captions and try again.")
+            }
+            guard !isGone, !isDragging, !progress.isRunning, progress.reviewDrafts.contains(row),
+                  timelinePath == path, snapshot == project else { throw CaptionDraft.Issue.changed }
+        }
         let remaining = progress.reviewDrafts.filter { $0.id != row.id }
         let gaps = progress.reviewGaps
         if corrected != clip.title {

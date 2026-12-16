@@ -154,7 +154,7 @@ extension EditorModel {
             return false
         }
         let request = CaptionGeneration(project: project, path: timelinePath, style: style, previous: previous, files: nil)
-        let added = await prepareCaptions(request, heard: words, sources: sources)
+        let added = await prepareCaptions(request, heard: words, sources: sources, provisional: provisional)
         guard added else {
             guard !progress.isCancelled, !Task.isCancelled, !isGone, await sources.isCurrent() else { return false }
             retainRetryGaps(gaps + provisional, for: timeline, path: reviewedPath)
@@ -262,14 +262,28 @@ extension EditorModel {
 
     @MainActor
     private func prepareCaptions(_ request: CaptionGeneration, heard: [TranscribedWord] = [],
-                                 allowPartial: Bool = false, sources: CaptionAudioGuard? = nil) async -> Bool {
+                                 allowPartial: Bool = false, sources: CaptionAudioGuard? = nil,
+                                 provisional: [TimeRange] = []) async -> Bool {
         let progress = captionProgress
+        let ledger = store.captionDrafts(request.project.id)
         let worker = Task.detached(priority: .userInitiated) {
-            try request.prepare(heard: heard, allowPartial: allowPartial)
+            let result = try request.prepare(heard: heard, allowPartial: allowPartial)
+            try Task.checkCancellation()
+            // Write before publication so a crash after autosave still leaves
+            // reminders. A cancelled run's new clip IDs can never match.
+            if !provisional.isEmpty {
+                let previous = Set(request.project.tracks.map(\.id))
+                if let track = result.project.tracks.first(where: { !previous.contains($0.id) }) {
+                    let rows = CaptionDraft.lines(in: track, windows: provisional)
+                    do { try ledger.record(rows, in: result.project) }
+                    catch { return (result, false) }
+                }
+            }
+            return (result, true)
         }
         progress.attach(worker, placing: true)
         do {
-            let result = try await withTaskCancellationHandler {
+            let (result, saved) = try await withTaskCancellationHandler {
                 try await worker.value
             } onCancel: { worker.cancel() }
             while isDragging, !isGone, !Task.isCancelled, !progress.isCancelled {
@@ -287,7 +301,9 @@ extension EditorModel {
                 message = "The timeline or transcript changed. Generate captions again."
                 return false
             }
-            return publishCaptions(result)
+            guard publishCaptions(result) else { return false }
+            if !saved { progress.draftWarning = "Couldn’t save draft reminders. Review these lines before leaving." }
+            return true
         } catch {
             if !isGone, !Task.isCancelled, !progress.isCancelled, !(error is CancellationError) {
                 message = error.localizedDescription

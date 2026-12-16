@@ -18,6 +18,7 @@ final class CaptionProgress: ObservableObject {
     /// makes these positions stale, including on Undo.
     @Published private(set) var reviewGaps: [TimeRange] = []
     @Published private(set) var reviewDrafts: [CaptionDraft] = []
+    @Published var draftWarning: String?
     var reviewCount: Int { reviewGaps.count + reviewDrafts.count }
     private var invalidateReview: AnyCancellable?
 

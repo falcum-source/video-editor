@@ -156,10 +156,37 @@ struct TranscriptDocument: Sendable {
         }
     }
 
-    func scope(of run: ClosedRange<Int>) -> Scope {
+    func sourceWords(in run: ClosedRange<Int>) -> [UUID: Set<Int>] {
         var selected: [UUID: Set<Int>] = [:]
         for word in words[run] { selected[word.mediaID, default: []].insert(word.index) }
-        return scope(selected)
+        return selected
+    }
+
+    func scope(of run: ClosedRange<Int>) -> Scope { scope(sourceWords(in: run)) }
+
+    /// Each detected run is contiguous in one recording, even in reverse.
+    /// Remove the intersection at every placement, splitting a longer run
+    /// around a partial confirmation without scanning all transcript words.
+    mutating func confirmDetected(_ run: ClosedRange<Int>) {
+        guard position(of: run, in: .detected) != nil else { return }
+        let anchor = words[run.lowerBound], end = words[run.upperBound].index
+        let confirmed = min(anchor.index, end)...max(anchor.index, end)
+        var remaining: [ClosedRange<Int>] = []
+        remaining.reserveCapacity(detected.count)
+        for part in detected {
+            let first = words[part.lowerBound], last = words[part.upperBound].index
+            let source = min(first.index, last)...max(first.index, last)
+            guard anchor.mediaID == first.mediaID, confirmed.overlaps(source) else {
+                remaining.append(part)
+                continue
+            }
+            let cut = confirmed.clamped(to: source)
+            let before = first.index <= last ? cut.lowerBound - first.index : first.index - cut.upperBound
+            let after = part.lowerBound + before + cut.count
+            if before > 0 { remaining.append(part.lowerBound...(part.lowerBound + before - 1)) }
+            if after <= part.upperBound { remaining.append(after...part.upperBound) }
+        }
+        detected = remaining
     }
 
     func renameScope(_ speaker: Int, in file: Transcript) -> Scope {

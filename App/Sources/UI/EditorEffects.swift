@@ -18,127 +18,43 @@ struct EditorEffects: View {
     @State private var browser = EffectBrowserState()
 
     var body: some View {
+        let group = model.selectedPictures
         GeometryReader { panel in
             ScrollViewReader { reader in
                 inspector(inset: controls ? InspectorSizing.inset(width: panel.size.width) : 10,
-                          reader: reader, size: panel.size)
+                          reader: reader, size: panel.size, group: group)
             }
             // Combined mobile tabs reuse this view, but their offsets belong
             // to different lists. Keep independent split panels mounted.
             .id(controls)
-            .modifier(EffectDropTarget(model: model, controls: controls))
+            .modifier(EffectDropTarget(model: model, controls: controls, group: group))
         }
     }
 
-    private func inspector(inset: CGFloat, reader: ScrollViewProxy, size: CGSize) -> some View {
+    private func inspector(inset: CGFloat, reader: ScrollViewProxy, size: CGSize, group: EffectSelection?) -> some View {
         let available = max(0, size.width - 2 * inset)
         return ScrollView {
             VStack(alignment: .leading, spacing: controls ? 4 : 7) {
-                if let clip = model.selectedClip, let location = model.project.locate(clip.id) {
-                    let track = model.project.tracks[location.track]
-                    if controls || track.kind == .audio {
-                        let words = clip.title?.text ?? ""
-                        let name = model.project.mediaItem(clip.mediaID)?.name ?? "Clip"
-                        Text(clip.name ?? (words.isEmpty ? name : words))
-                            .font(.caption.weight(.semibold)).lineLimit(1)
-                            .truncationMode(.middle)
-                            .padding(.horizontal, 6)
-                            .frame(maxWidth: .infinity, minHeight: 28, alignment: .leading)
-                            .background { WorkspaceStrip() }
-                            .accessibilityAddTraits(.isHeader)
-                    }
-                    if controls, model.selectedClipIsHDR {
-                        Picker("HDR to SDR", selection: Binding(
-                            get: { clip.toneMapping ?? .automatic },
-                            set: { model.setToneMapping($0, for: clip.id) }
-                        )) {
-                            ForEach(HDRToneMapping.allCases) { Text($0.title).tag($0) }
-                        }
-                        .frame(minHeight: 44)
-                        .disabled(track.locked)
-                    }
-                    effectPanels(clip, on: track, reader: reader, viewport: size.height, width: available)
-                    if controls, clip.title != nil, !track.locked {
-                        Button {
-                            model.player.pause()
-                            editTitle = true
-                        } label: {
-                            Label("Edit title", systemImage: "textformat")
-                                .frame(maxWidth: .infinity, minHeight: 44)
-                        }
-                        .buttonStyle(StudioButton())
-                    }
-                    if track.locked {
-                        Text("Unlock the track to change this clip.")
-                    } else if controls || track.kind == .audio || browser.search == nil,
-                              let item = model.project.mediaItem(clip.mediaID) {
-                        if !(paired && controls) && model.canHaveTransition(clip.id) {
-                            StudioHeading("Transitions")
-                            Button {
-                                model.player.pause()
-                                cut = TransitionCut(id: clip.id)
-                            } label: {
-                                Label("Incoming transition", systemImage: "arrow.left.arrow.right")
-                                    .frame(maxWidth: .infinity, minHeight: 44)
-                            }
-                            .buttonStyle(StudioButton())
-                        }
-                        if controls {
-                            if let title = clip.title {
-                                if let graphic = clip.graphic, !graphic.shapes.isEmpty {
-                                    GraphicControls(model: model, clip: clip, graphic: graphic)
-                                        .id(clip.id)
-                                }
-                                TitleStyleButton(model: model, clipID: clip.id, title: title)
-                            }
-                            InspectorTools(video: track.kind == .video,
-                                           hasSound: model.soundClip(of: clip.id) != nil, selection: tool)
-                            detail(clip, item: item, track: track)
-                            if track.kind == .video {
-                                if colourVisible {
-                                    Button { tool.wrappedValue = .colour } label: {
-                                        Label("Show colour controls", systemImage: "circle.hexagongrid")
-                                            .frame(maxWidth: .infinity, minHeight: 44)
-                                    }
-                                    .disabled(model.isDragging)
-                                    .accessibilityHint("Shows grading and basic correction in the Colour panel.")
-                                } else {
-                                    ClipColourControls(model: model, clip: clip, showColour: colourBinding)
-                                }
-                            }
-                        } else if track.kind == .video {
-                            Text("Colour presets").textCase(.uppercase).font(.caption2.bold()).tracking(1.2).foregroundStyle(.secondary)
-                            colourPreset("Monochrome", ColorAdjustment(contrast: 1.12, saturation: 0))
-                            colourPreset("Vivid", ColorAdjustment(contrast: 1.12, saturation: 1.3))
-                            colourPreset("Golden hour", ColorAdjustment(exposure: 0.15, saturation: 1.1, temperature: 0.45))
-                            colourPreset("Cool dusk", ColorAdjustment(exposure: -0.3, contrast: 1.08, temperature: -0.4))
-                            Divider()
-                            Button {
-                                tool.wrappedValue = .motion
-                                revealControls()
-                            } label: {
-                                Label("Motion", systemImage: "move.3d")
-                                    .frame(maxWidth: .infinity, minHeight: 44)
-                            }
-                            .buttonStyle(StudioButton())
-                            .accessibilityLabel("Open motion controls")
+                if let group {
+                    SharedEffectPanel(model: model, group: group, controls: controls, reader: reader, viewport: size.height,
+                                      width: available, browser: $browser, revealControls: revealControls)
+                        .id(group.clips.map(\.id))
+                        .id(group.chosen)
+                }
+                if group == nil || controls {
+                    if let clip = model.selectedClip, let location = model.project.locate(clip.id) {
+                        let track = model.project.tracks[location.track]
+                        if track.kind == .video && track.hidden {
+                            Text("Show this track to change the clip.").foregroundStyle(Studio.muted)
                         } else {
-                            preset("Half volume") { $0.volume = 0.5 }
-                            preset("Full volume") { $0.volume = 1 }
+                            clipInspector(clip, track: track, reader: reader, size: size, available: available, shared: group != nil)
                         }
-                    }
-                    if controls && (track.locked || tool.wrappedValue == .timing) {
-                        Divider()
-                        let rate = model.project.settings.frameRate
-                        LabeledContent("Start", value: rate.timecode(clip.start))
-                        LabeledContent("End", value: rate.timecode(clip.end))
-                        LabeledContent("Duration", value: rate.timecode(clip.duration))
-                    }
-                } else {
-                    if controls {
-                        Text("Select a clip on the timeline first.").foregroundStyle(Studio.muted)
-                    } else {
-                        EffectBrowser(model: model, state: $browser, width: available, clip: nil, revealControls: revealControls)
+                    } else if group == nil {
+                        if controls {
+                            Text("Select a clip on the timeline first.").foregroundStyle(Studio.muted)
+                        } else {
+                            EffectBrowser(model: model, state: $browser, width: available, clip: nil, revealControls: revealControls)
+                        }
                     }
                 }
             }
@@ -157,6 +73,118 @@ struct EditorEffects: View {
             if let clip = model.selectedClip, let title = clip.title {
                 TitleInspector(model: model, clipID: clip.id, content: title)
             }
+        }
+    }
+
+    @ViewBuilder
+    private func clipInspector(_ clip: Clip, track: Track, reader: ScrollViewProxy, size: CGSize, available: CGFloat, shared: Bool) -> some View {
+        if controls || track.kind == .audio {
+            let words = clip.title?.text ?? ""
+            let name = model.project.mediaItem(clip.mediaID)?.name ?? "Clip"
+            let heading = clip.name ?? (words.isEmpty ? name : words)
+            if shared {
+                Text("This clip only").font(.caption2.weight(.semibold)).foregroundStyle(Studio.muted)
+                    .accessibilityAddTraits(.isHeader).padding(.top, 6)
+            }
+            Text(heading)
+                .font(.caption.weight(.semibold)).lineLimit(1)
+                .truncationMode(.middle)
+                .padding(.horizontal, 6)
+                .frame(maxWidth: .infinity, minHeight: 28, alignment: .leading)
+                .background { WorkspaceStrip() }
+                .accessibilityAddTraits(.isHeader)
+        }
+        if controls, model.selectedClipIsHDR {
+            Picker("HDR to SDR", selection: Binding(
+                get: { clip.toneMapping ?? .automatic },
+                set: { model.setToneMapping($0, for: clip.id) }
+            )) {
+                ForEach(HDRToneMapping.allCases) { Text($0.title).tag($0) }
+            }
+            .frame(minHeight: 44)
+            .disabled(track.locked)
+        }
+        if !shared {
+            effectPanels(clip, on: track, reader: reader, viewport: size.height, width: available)
+        } else if controls, track.kind == .video, !track.locked {
+            CreativeLookControl(model: model, clip: clip, controls: true, revealControls: revealControls)
+                .id(clip.id)
+        }
+        if controls, clip.title != nil, !track.locked {
+            Button {
+                model.player.pause()
+                editTitle = true
+            } label: {
+                Label("Edit title", systemImage: "textformat")
+                    .frame(maxWidth: .infinity, minHeight: 44)
+            }
+            .buttonStyle(StudioButton())
+        }
+        if track.locked {
+            Text("Unlock the track to change this clip.")
+        } else if controls || track.kind == .audio || browser.search == nil,
+                  let item = model.project.mediaItem(clip.mediaID) {
+            if !(paired && controls) && model.canHaveTransition(clip.id) {
+                StudioHeading("Transitions")
+                Button {
+                    model.player.pause()
+                    cut = TransitionCut(id: clip.id)
+                } label: {
+                    Label("Incoming transition", systemImage: "arrow.left.arrow.right")
+                        .frame(maxWidth: .infinity, minHeight: 44)
+                }
+                .buttonStyle(StudioButton())
+            }
+            if controls {
+                if let title = clip.title {
+                    if let graphic = clip.graphic, !graphic.shapes.isEmpty {
+                        GraphicControls(model: model, clip: clip, graphic: graphic)
+                            .id(clip.id)
+                    }
+                    TitleStyleButton(model: model, clipID: clip.id, title: title)
+                }
+                InspectorTools(video: track.kind == .video,
+                               hasSound: model.soundClip(of: clip.id) != nil, selection: tool)
+                detail(clip, item: item, track: track)
+                if track.kind == .video {
+                    if colourVisible {
+                        Button { tool.wrappedValue = .colour } label: {
+                            Label("Show colour controls", systemImage: "circle.hexagongrid")
+                                .frame(maxWidth: .infinity, minHeight: 44)
+                        }
+                        .disabled(model.isDragging)
+                        .accessibilityHint("Shows grading and basic correction in the Colour panel.")
+                    } else {
+                        ClipColourControls(model: model, clip: clip, showColour: colourBinding)
+                    }
+                }
+            } else if track.kind == .video {
+                Text("Colour presets").textCase(.uppercase).font(.caption2.bold()).tracking(1.2).foregroundStyle(.secondary)
+                colourPreset("Monochrome", ColorAdjustment(contrast: 1.12, saturation: 0))
+                colourPreset("Vivid", ColorAdjustment(contrast: 1.12, saturation: 1.3))
+                colourPreset("Golden hour", ColorAdjustment(exposure: 0.15, saturation: 1.1, temperature: 0.45))
+                colourPreset("Cool dusk", ColorAdjustment(exposure: -0.3, contrast: 1.08, temperature: -0.4))
+                Divider()
+                Button {
+                    tool.wrappedValue = .motion
+                    revealControls()
+                } label: {
+                    Label("Motion", systemImage: "move.3d")
+                        .frame(maxWidth: .infinity, minHeight: 44)
+                }
+                .buttonStyle(StudioButton())
+                .accessibilityLabel("Open motion controls")
+            } else {
+                preset("Half volume") { $0.volume = 0.5 }
+                preset("Full volume") { $0.volume = 1 }
+            }
+        }
+        if controls && (track.locked || tool.wrappedValue == .timing) {
+            Divider()
+            let rate = model.project.settings.frameRate
+            LabeledContent("Start", value: rate.timecode(clip.start))
+            LabeledContent("End", value: rate.timecode(clip.end))
+            LabeledContent("Duration", value: rate.timecode(clip.duration))
         }
     }
 

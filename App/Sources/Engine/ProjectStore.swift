@@ -1,4 +1,5 @@
 import Combine
+import Darwin
 import EditorCore
 import Foundation
 
@@ -17,7 +18,12 @@ final class ProjectStore: ObservableObject {
     func recordingReviews(_ projectID: UUID) -> RecordingReviews {
         RecordingReviews(root: reviews, project: projectID)
     }
-    let exportSources = ExportSourceHolds()
+    func captionDrafts(_ projectID: UUID) -> CaptionDraftLedger {
+        CaptionDraftLedger(projectID: projectID, file: reviews.appendingPathComponent(projectID.uuidString + ".drafts"))
+    }
+
+    let exportSources: ExportSourceHolds
+    let conflicts: ConflictDrafts
 
     // A window can still own unsaved edits and recordings while backgrounded.
     // Keep only weak references so closing a scene never retains its player.
@@ -72,6 +78,9 @@ final class ProjectStore: ObservableObject {
     init(root: URL, reviews: URL? = nil) {
         self.root = root
         self.reviews = reviews ?? root.appendingPathComponent(".reviews", isDirectory: true)
+        let drafts = self.reviews.appendingPathComponent("TimelineDrafts", isDirectory: true)
+        conflicts = ConflictDrafts(root: drafts)
+        exportSources = ExportSourceHolds(conflictFolder: drafts)
         try? FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         reload()
     }
@@ -219,13 +228,29 @@ final class ProjectStore: ObservableObject {
         return project
     }
 
-    /// Writes the project and its summary. Each file is written beside the old one and then swapped for it, so a
-    /// crash half-way through can't leave a damaged project behind.
+    /// A new project or an explicit write without a loaded editor.
     func save(_ project: Project) throws {
+        try save(project, replacing: MediaFileIdentity.readOnWorker(file(project.id)))
+    }
+
+    /// Bind the write to the revision that supplied the editor's baseline.
+    /// Taking a fresh stat here could silently adopt a replacement from Files.
+    func saveChanges(_ project: Project, from base: Project?) throws {
+        if let base {
+            guard let known = onDisk[project.id], known.project == base else { throw Failure.changed }
+            try save(project, replacing: known.identity)
+        } else {
+            try save(project, replacing: nil)
+        }
+    }
+
+    private func save(_ project: Project, replacing revision: MediaFileIdentity?) throws {
         let data = try ProjectFile.encode(project)
-        try FileManager.default.createDirectory(at: folder(project.id), withIntermediateDirectories: true)
-        try ProjectStore.write(data, to: file(project.id))
-        cache(project)
+        if revision == nil {
+            try FileManager.default.createDirectory(at: folder(project.id), withIntermediateDirectories: true)
+        }
+        let published = try ProjectWrite.publish(data, to: file(project.id), replacing: revision)
+        onDisk[project.id] = (project, published)
         let now = Date()
         var fresh = ProjectSummary(project: project, created: summary(project.id)?.created ?? now, modified: now)
         // The summary is only a quicker way to read the list: without it the next launch reads the project itself.
@@ -317,6 +342,7 @@ final class ProjectStore: ObservableObject {
         guard !FileManager.default.fileExists(atPath: file(id).path) else { return false }
         if let source = coverSource(id) { try? FileManager.default.removeItem(at: source.receipt) }
         try? FileManager.default.removeItem(at: recordingReviews(id).file)
+        try? FileManager.default.removeItem(at: captionDrafts(id).file)
         try? FileManager.default.removeItem(at: SpeakerReviewReceipt.directory(folder(id)))
         summaries.removeAll { $0.id == id }
         projects.removeAll { $0.id == id }
@@ -331,8 +357,9 @@ final class ProjectStore: ObservableObject {
         let name = name.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !name.isEmpty else { throw Failure.noName }
         guard name != project.name else { return }
+        let base = project
         project.name = name
-        try save(project)
+        try saveChanges(project, from: base)
     }
 
     /// Called when the project's picture was written or removed, so the list shows the new one.
@@ -362,6 +389,33 @@ final class ProjectStore: ObservableObject {
     static var documents: URL {
         FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first
             ?? FileManager.default.temporaryDirectory
+    }
+}
+
+/// Encoding and writing a long timeline can outlast a restore from Files.
+/// Stage once, then recheck the exact revision just before the atomic rename.
+enum ProjectWrite {
+    static func publish(_ data: Data, to url: URL, replacing revision: MediaFileIdentity?) throws -> MediaFileIdentity {
+        let draft = url.deletingLastPathComponent().appendingPathComponent(".project-" + UUID().uuidString)
+        try data.write(to: draft, options: .atomic)
+        var moved = false
+        defer { if !moved { try? FileManager.default.removeItem(at: draft) } }
+        guard let staged = MediaFileIdentity.readOnWorker(draft), staged.byteCount == data.count else {
+            throw CocoaError(.fileWriteUnknown)
+        }
+        if let revision {
+            guard MediaFileIdentity.readOnWorker(url) == revision else { throw ProjectStore.Failure.changed }
+            guard rename(draft.path, url.path) == 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
+        } else if renamex_np(draft.path, url.path, UInt32(RENAME_EXCL)) != 0 {
+            if errno == EEXIST { throw ProjectStore.Failure.changed }
+            throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+        }
+        moved = true
+        // Never associate the in-memory edit with somebody else's new inode.
+        guard let published = MediaFileIdentity.readOnWorker(url), staged.matchesAfterRename(published) else {
+            throw ProjectStore.Failure.changed
+        }
+        return published
     }
 }
 
