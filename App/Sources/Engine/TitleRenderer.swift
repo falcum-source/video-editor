@@ -154,17 +154,18 @@ final class TitleRenderer {
                 cg.rotate(by: CGFloat(ws.rotation) * .pi / 180)
                 cg.scaleBy(x: CGFloat(ws.scale), y: CGFloat(ws.scale))
                 cg.translateBy(x: -rect.midX, y: -rect.midY)
-                // One see-through layer per word, so its outline and fill fade together.
-                cg.beginTransparencyLayer(auxiliaryInfo: nil)
+                // Only a fading word needs its outline and fill composited
+                // together. Avoid a full bitmap layer per settled word at 4K.
+                if ws.opacity < 1 { cg.beginTransparencyLayer(auxiliaryInfo: nil) }
                 // Its colour, blended towards the highlight colour as much as it is highlighted (a crossfade).
                 var color = content.color
                 if ws.emphasis, let e = content.emphasisColor { color = e }
                 if let h = content.highlight, ws.highlight > 0 { color = color.mixed(with: h, amount: ws.highlight) }
-                for piece in layout.pieces where piece.word == w {
+                for piece in layout.pieces[layout.pieceRanges[w]] {
                     TitleRenderer.draw(piece, visible: ws.visibleCharacters, next: ws.nextCharacterOpacity, in: cg,
                                        fill: color, outline: outline, lineWidth: lineWidth)
                 }
-                cg.endTransparencyLayer()
+                if ws.opacity < 1 { cg.endTransparencyLayer() }
                 cg.restoreGState()
             }
         }
@@ -277,13 +278,21 @@ final class TitleRenderer {
                              outline: RGBA?, lineWidth: CGFloat) {
         let all = characters.lowerBound == 0 && characters.upperBound >= piece.characterCount
         guard let glyphs = piece.glyphs else {
-            // Letters with no outline (emoji): drawn by Core Text, without the outline (from the start only).
+            // Core Text paints colour emoji. The neighbouring letters still
+            // have paths, so keep their outline even in a word like “GO🔥”.
             let text = all ? piece.text : String(piece.text.prefix(characters.upperBound))
             let line = CTLineCreateWithAttributedString(TitleLayout.attributed(text, font: piece.font))
             cg.saveGState()
             cg.setFillColor(UIColor(fill).cgColor)
             cg.translateBy(x: piece.origin.x, y: piece.origin.y)
+            if all, let outline, lineWidth > 0, !piece.path.isEmpty {
+                cg.addPath(piece.path)
+                cg.setLineWidth(lineWidth)
+                cg.setStrokeColor(UIColor(outline).cgColor)
+                cg.strokePath()
+            }
             cg.scaleBy(x: 1, y: -1)
+            cg.textMatrix = .identity
             cg.textPosition = .zero
             CTLineDraw(line, cg)
             cg.restoreGState()
@@ -380,6 +389,9 @@ final class TitleLayout {
     let id = UUID()
     let fontSize: CGFloat
     let pieces: [Piece]
+    /// Pieces are appended in logical word order, even for right-to-left
+    /// writing. Retain the spans to avoid rescanning every other word.
+    let pieceRanges: [Range<Int>]
     /// Each word's box (all its pieces).
     let wordRects: [CGRect]
     /// Each line's box.
@@ -433,7 +445,10 @@ final class TitleLayout {
 
         var pieces: [Piece] = []
         let ranges = TitleContent.wordRanges(in: text)
+        var spans: [Range<Int>] = []
+        spans.reserveCapacity(ranges.count)
         for (w, range) in ranges.enumerated() {
+            let first = pieces.count
             let characters = NSRange(range, in: text)
             let glyphRange = manager.glyphRange(forCharacterRange: characters, actualCharacterRange: nil)
             manager.enumerateLineFragments(forGlyphRange: glyphRange) { fragment, _, _, lineGlyphs, _ in
@@ -443,15 +458,22 @@ final class TitleLayout {
                 guard let swiftRange = Range(chars, in: text) else { return }
                 let pieceText = String(text[swiftRange])
                 let location = manager.location(forGlyphAt: glyphs.location)
-                let origin = CGPoint(x: margin + fragment.minX + location.x, y: top + fragment.minY + location.y)
+                // TextKit's first logical glyph can be at the right edge.
+                // CTLine positions its run relative to the visual left edge.
+                let last = manager.location(forGlyphAt: NSMaxRange(glyphs) - 1)
+                let left = last.x < location.x ? manager.boundingRect(forGlyphRange: glyphs, in: container).minX
+                    : fragment.minX + location.x
+                let origin = CGPoint(x: margin + left, y: top + fragment.minY + location.y)
                 let offset = text[range.lowerBound..<swiftRange.lowerBound].count
                 pieces.append(TitleLayout.piece(pieceText, word: w, font: font as CTFont, origin: origin,
                                                 characterOffset: offset))
             }
+            spans.append(first..<pieces.count)
         }
         self.pieces = pieces
-        wordRects = ranges.indices.map { w in
-            pieces.filter { $0.word == w }.reduce(CGRect.null) { $0.union($1.rect) }
+        pieceRanges = spans
+        wordRects = spans.map { range in
+            pieces[range].reduce(CGRect.null) { $0.union($1.rect) }
         }
         // Lines: pieces sharing a baseline.
         var lines: [CGFloat: CGRect] = [:]
@@ -481,7 +503,7 @@ final class TitleLayout {
             for i in 0..<count {
                 // Letters are drawn with y down, so the outline (y up) is flipped.
                 var t = CGAffineTransform(translationX: positions[i].x, y: -positions[i].y).scaledBy(x: 1, y: -1)
-                if let path = CTFontCreatePathForGlyph(runFont, ids[i], &t) {
+                if let path = CTFontCreatePathForGlyph(runFont, ids[i], &t), !path.isEmpty {
                     whole.addPath(path)
                     glyphs?.append(Glyph(path: path, offset: indices[i]))
                 } else if !TitleLayout.isBlank(text, utf16: indices[i]) {

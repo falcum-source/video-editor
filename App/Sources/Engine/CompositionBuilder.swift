@@ -39,6 +39,13 @@ enum CompositionBuilder {
         // Compound clips' content as tracks of their own (Nesting.swift): their media goes on lanes like any.
         let flat = project.flattenedForPlayback()
         let protectedAudio = project.censoredMediaIDs
+        // Every caption gets a media entry. Look up its index once instead
+        // of scanning the whole bin per clip and again per render segment.
+        let mediaIndices = Dictionary(project.media.indices.lazy.map { (project.media[$0].id, $0) },
+                                      uniquingKeysWith: { first, _ in first })
+        func mediaItem(_ id: UUID) -> MediaItem? {
+            mediaIndices[id].map { project.media[$0] }
+        }
 
         for (trackIndex, track) in flat.tracks.enumerated() {
             // Two lanes per kind: a clip that a transition brings in goes on the other lane than the clip before
@@ -66,7 +73,7 @@ enum CompositionBuilder {
             for clip in track.clips where clip.isEnabled {
                 let into = incoming[clip.id], outOf = outgoing[clip.id]
                 if into != nil { lane ^= 1 }
-                guard let item = project.mediaItem(clip.mediaID), item.kind == .video || item.kind == .audio,
+                guard let item = mediaItem(clip.mediaID), item.kind == .video || item.kind == .audio,
                       let media = resolver.entry(item.id) else { continue }
                 // How far the clip plays past its edges for its transitions.
                 let before = into.map { clip.start - $0.window.start } ?? .zero
@@ -177,7 +184,7 @@ enum CompositionBuilder {
         var stillTickets: [UUID: StillTicket] = [:]
         func frameLayer(_ layer: RenderSegment.Layer) -> FrameLayer? {
             let clip = layer.clip
-            guard let item = project.mediaItem(clip.mediaID) else { return nil }
+            guard let item = mediaItem(clip.mediaID) else { return nil }
             let source: FrameLayer.Source
             switch item.kind {
             case .image:
