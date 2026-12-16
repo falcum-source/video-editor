@@ -66,6 +66,7 @@ struct AutoCaptionSheet: View {
     @State private var language = Locale.current.identifier.replacingOccurrences(of: "_", with: "-")
     @State private var languages: [RecognitionLanguage] = []
     @State private var loadedLanguages = false
+    @State private var choosingLanguage = false
     @State private var submitting = false
     @State private var cancelling = false
     @State private var error: String?
@@ -126,32 +127,15 @@ struct AutoCaptionSheet: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            HStack(spacing: 8) {
-                Image(systemName: "captions.bubble").foregroundStyle(sky)
-                Text("Auto captions").font(.subheadline.bold()).accessibilityAddTraits(.isHeader)
-                Spacer(minLength: 0)
-                if !busy && !regroup {
-                    Button { editingStyle = true } label: {
-                        Image(systemName: "slider.horizontal.3")
-                            .foregroundStyle(sky).frame(width: controlHeight, height: controlHeight).contentShape(Rectangle())
-                    }
-                    .accessibilityLabel("Customize style")
-                }
-                Button { dismiss() } label: {
-                    Image(systemName: "xmark").frame(width: controlHeight, height: controlHeight).contentShape(Rectangle())
-                }
-                .accessibilityLabel("Close")
-                .disabled(busy)
-            }
-            .padding(.leading, 14)
-            .background(Color.white.opacity(0.04))
-            Divider()
-            if busy {
-                transcription
-            } else if regroup, let trackID {
-                CaptionTimingPanel(model: model, trackID: trackID, back: { regroup = false }, done: { dismiss() })
+            if choosingLanguage && needsSpeech && !busy {
+                CaptionLanguagePicker(languages: languages, selected: language, privateOnly: privateSpeech,
+                                      choose: { option in
+                    guard option.onDevice || !privateSpeech else { return }
+                    language = option.id
+                    choosingLanguage = false
+                }, back: { choosingLanguage = false })
             } else {
-                options
+                panel
             }
         }
         .font(.footnote.weight(.medium))
@@ -189,6 +173,38 @@ struct AutoCaptionSheet: View {
         }
     }
 
+    private var panel: some View {
+        VStack(spacing: 0) {
+            HStack(spacing: 8) {
+                if !typeSize.isAccessibilitySize { Image(systemName: "captions.bubble").foregroundStyle(sky) }
+                Text("Auto captions").font(.subheadline.bold()).accessibilityAddTraits(.isHeader)
+                Spacer(minLength: 0)
+                if !busy && !regroup {
+                    Button { editingStyle = true } label: {
+                        Image(systemName: "slider.horizontal.3")
+                            .foregroundStyle(sky).frame(width: controlHeight, height: controlHeight).contentShape(Rectangle())
+                    }
+                    .accessibilityLabel("Customize style")
+                }
+                Button { dismiss() } label: {
+                    Image(systemName: "xmark").frame(width: controlHeight, height: controlHeight).contentShape(Rectangle())
+                }
+                .accessibilityLabel("Close")
+                .disabled(busy)
+            }
+            .padding(.leading, 14)
+            .background(Color.white.opacity(0.04))
+            Divider()
+            if busy {
+                transcription
+            } else if regroup, let trackID {
+                CaptionTimingPanel(model: model, trackID: trackID, back: { regroup = false }, done: { dismiss() })
+            } else {
+                options
+            }
+        }
+    }
+
     private var transcription: some View {
         ScrollView {
             VStack(spacing: 16) {
@@ -213,6 +229,13 @@ struct AutoCaptionSheet: View {
     }
 
     private var options: some View {
+        GeometryReader { area in
+            // In a short window a large, wrapped action can cover the fields.
+            optionList(pinAction: !typeSize.isAccessibilitySize || area.size.height >= 260)
+        }
+    }
+
+    private func optionList(pinAction: Bool) -> some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 6) {
                 VStack(spacing: 0) {
@@ -256,41 +279,47 @@ struct AutoCaptionSheet: View {
                 if detecting { presets }
             }
             .padding(.horizontal, 12).padding(.vertical, 6)
+            if !pinAction { submitButton }
         }
         .scrollBounceBehavior(.basedOnSize)
         .safeAreaInset(edge: .bottom, spacing: 0) {
-            Button(action: reviewGeneration) {
-                Text(submitTitle)
-                    .font(.subheadline.bold())
-                    .foregroundStyle(slate)
-                    .frame(maxWidth: .infinity, minHeight: controlHeight)
-                    .background(sky, in: .rect(cornerRadius: 10))
-            }
-            .disabled(!model.isOpen || model.isImporting || !pendingRecordings.isEmpty)
-            .confirmationDialog("Review caption generation", isPresented: Binding(
-                get: { review != nil }, set: { if !$0 { review = nil } }
-            ), titleVisibility: .visible, presenting: review) { checked in
-                if checked.warning != nil {
-                    Button("Switch to Timeline audio") {
-                        onDeviceOnly = true
-                        source = .audio
-                    }
-                }
-                if !checked.tracks.isEmpty && checked.tracks.allSatisfy(CaptionGenerationReview.canHide) {
-                    Button(checked.warning == nil ? "Show only this result" : "Use saved words and hide earlier tracks") {
-                        submit(checked, hiding: checked.tracks)
-                    }
-                }
-                Button(checked.warning != nil ? "Use saved words anyway" : "Keep existing tracks visible") {
-                    submit(checked)
-                }
-                Button("Cancel", role: .cancel) {}
-            } message: { checked in
-                Text(checked.summary)
-            }
-            .padding(.horizontal, 12).padding(.bottom, 8).padding(.top, 4)
-            .background(slate)
+            if pinAction { submitButton }
         }
+    }
+
+    private var submitButton: some View {
+        Button(action: reviewGeneration) {
+            Text(submitTitle)
+                .font(.subheadline.bold())
+                .fixedSize(horizontal: false, vertical: true)
+                .foregroundStyle(slate)
+                .frame(maxWidth: .infinity, minHeight: controlHeight)
+                .background(sky, in: .rect(cornerRadius: 10))
+        }
+        .disabled(!model.isOpen || model.isImporting || !pendingRecordings.isEmpty)
+        .confirmationDialog("Review caption generation", isPresented: Binding(
+            get: { review != nil }, set: { if !$0 { review = nil } }
+        ), titleVisibility: .visible, presenting: review) { checked in
+            if checked.warning != nil {
+                Button("Switch to Timeline audio") {
+                    onDeviceOnly = true
+                    source = .audio
+                }
+            }
+            if !checked.tracks.isEmpty && checked.tracks.allSatisfy(CaptionGenerationReview.canHide) {
+                Button(checked.warning == nil ? "Show only this result" : "Use saved words and hide earlier tracks") {
+                    submit(checked, hiding: checked.tracks)
+                }
+            }
+            Button(checked.warning != nil ? "Use saved words anyway" : "Keep existing tracks visible") {
+                submit(checked)
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: { checked in
+            Text(checked.summary)
+        }
+        .padding(.horizontal, 12).padding(.bottom, 8).padding(.top, 4)
+        .background(slate)
     }
 
     @ViewBuilder
@@ -344,21 +373,10 @@ struct AutoCaptionSheet: View {
             }
         }
         if needsSpeech {
-            Menu {
-                ForEach(languages) { option in
-                    Button {
-                        language = option.id
-                    } label: {
-                        let name = option.name + (option.onDevice ? " · On device" : " · Server")
-                        if option.id == language { Label(name, systemImage: "checkmark") }
-                        else { Text(name) }
-                    }
-                    .disabled(privateSpeech && !option.onDevice)
-                }
-            } label: {
+            Button { choosingLanguage = true } label: {
                 field("Spoken language", value: selectedLanguage?.name ?? (loadedLanguages ? "Choose language" : "Checking…"))
             }
-            .disabled(!loadedLanguages || languages.isEmpty)
+            .disabled(!loadedLanguages)
             .accessibilityLabel("Spoken language")
             .accessibilityValue(selectedLanguage?.name ?? (loadedLanguages ? "Choose language" : "Checking…"))
         }

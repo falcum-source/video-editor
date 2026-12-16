@@ -82,6 +82,25 @@ final class AutoCaptionTests: XCTestCase {
         XCTAssertFalse(listen.exists)
         XCTAssertTrue(language.exists)
         capture("On-device voice grouping", in: app)
+
+        XCTAssertTrue(language.waitForHittable(timeout: 10))
+        let selectedLanguage = language.value as? String
+        language.tap()
+        let search = app.textFields["captions.languageSearch"]
+        XCTAssertTrue(search.waitForHittable())
+        search.tap()
+        search.typeText("zzzz")
+        let clear = app.buttons["Clear language search"]
+        XCTAssertTrue(clear.waitForHittable())
+        clear.tap()
+        capture("Spoken language search", in: app)
+        let back = app.buttons["Back to auto captions"]
+        XCTAssertTrue(back.waitForHittable())
+        back.tap()
+        XCTAssertTrue(source.waitForHittable())
+        XCTAssertFalse(search.exists)
+        XCTAssertEqual(language.value as? String, selectedLanguage)
+        XCTAssertEqual(source.value as? String, "Detect speakers")
         source.tap()
         app.buttons["Labelled transcript"].tap()
         XCTAssertTrue(language.waitForNonExistence(timeout: 5))
