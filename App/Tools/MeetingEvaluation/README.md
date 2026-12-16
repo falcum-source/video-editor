@@ -49,7 +49,10 @@ Reference identities remain hidden from the detector.
   after applying gain. The 4× run can introduce hard clipping. It tests sensitivity
   to level and distortion together. It cannot detect clipping already in the source.
 
-The 200 ms, 500 ms and 4× gain runs reuse the same material. All splits are exploratory.
+The 0.25× and 0.0625× gain runs simulate a quiet recording (about −12 and −24 dB).
+They attenuate room noise and voices together, so they test level sensitivity at fixed
+signal-to-noise ratio. Compare overlap labels as well as solo coverage. All timing and
+gain probes reuse the same recordings. All splits are exploratory.
 These slices use known turn boundaries and approximate word lengths. They do not measure
 real word timing, speech recognition, diarization error rate, multitrack routing,
 on-device speed or performance on an unseen population. Exact counts can change with

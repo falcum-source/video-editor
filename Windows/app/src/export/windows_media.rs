@@ -90,6 +90,10 @@ impl Media for MfMedia {
         MfVideo::open(path, from).map(|v| Box::new(v) as Box<dyn VideoSource>).map_err(|e| e.message())
     }
 
+    fn video_in_memory(&mut self, path: &Path, from: Time) -> Option<Result<Box<dyn VideoSource>, String>> {
+        Some(MfVideo::open(path, from).map(|v| Box::new(v) as Box<dyn VideoSource>).map_err(|e| e.message()))
+    }
+
     fn use_card(&mut self, device: &wgpu::Device) -> bool {
         self.card = CardShare::new(device).map(Arc::new);
         self.card.is_some()

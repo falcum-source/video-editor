@@ -68,7 +68,7 @@ Only gaps (rows where Windows is partial or missing) are listed; 128 features ar
 | pasteAttributes / removeAttributes | missing | core only on `win-core-edits` (attributes.rs) | M after core lands | 3 |
 | groupSelection / ungroupSelection / groupedClips | partial: core + timeline + right-click menu on win-core-edits only; not on main | `win-core-edits` (editor.rs, ui/timeline/mod.rs) | done on branch | 3 |
 | replaceClip / replaceClipMatchingFrame / replaceMediaEverywhere / canReplaceClip | missing | core only on `win-core-edits` (replace.rs) | M after core lands | 3 |
-| setSlowMotionQuality (frame sampling / blending / optical flow) | missing UI; field in core, only used by render_cache/plan.rs; analysis/flow.rs exists for optical flow | ui/inspector.rs has no picker | S | 3 |
+| setSlowMotionQuality (frame sampling / blending / optical flow) | done in the export: export/tween.rs mixes a slowed clip's frames, render/flow.rs (processor) and render/gpu/flow.rs (card) find the motion; self-test "slow motion" | the preview still shows frame sampling | S | 3 |
 | edit.copy / cut / paste, media.paste (system clipboard media) | partial: clip copy/cut/paste yes; pasting pictures/video/sound from other apps no | `ui/clipboard.rs`, `ui/multi_select.rs`; core clipboard module in branch | S | 3 |
 | edit.pasteInsert (Cmd+Shift+V) | missing | none; core clipboard in `claude/win-core-edits` (unmerged) | S after core-edits | 3 |
 | edit.pasteAttributes / edit.removeAttributes | missing | none; core `attributes.rs` in `claude/win-core-edits` (unmerged, no UI) | M (attribute picker dialog) | 3 |
@@ -278,3 +278,27 @@ Still missing (need a model field or are not meant for Windows):
 | Render selection | the render cache renders a range or all; no selection range |
 | Normalize master track, Edit in Audition, Adobe-only items | not applicable |
 | Chapter and flash-cue marker types | chapters exist as export chapters, not as a marker kind |
+
+## Fresh gap audit (Dec 16, 2026): iPad `App/Sources/UI` + `Engine` and `docs/` against the Windows app
+Checked each iPad screen and `EditorModel+*` against `Windows/app/src/ui` and `Windows/core`. Most of the earlier top 15
+is closed (see the appendix above). What is still missing on Windows:
+
+| # | Feature | Where on the iPad | Windows state | Size |
+|---|---|---|---|---|
+| 1 | Fit music to length (remix) | `EditorModel+Remix.swift` | done: Remix music screen | - |
+| 2 | Copy and paste keyframes | `KeyframeGraphSheet`, `EditorModel+KeyframeGraph` | core has it (`copy_keyframes`); no buttons | S |
+| 4 | Motion path and spatial keyframes on the preview | `MotionPathTools`, `MotionOverlay` | core has it (`set_motion_path`…); no preview handles | M |
+| 5 | Find highlights in long recordings | `EditorModel+Highlights` | core has the scoring (`highlights.rs`); no analysis job or screen | L |
+| 6 | HDR: per-clip tone mapping, project dynamic range suggestion | `EditorModel+HDR` | core `hdr.rs`; only the project setting is shown | M |
+| 7 | Caption translation | `CaptionTranslation.swift` | core has the data; no translation engine | L |
+| 8 | Speaker labels: picker, review, per-speaker caption styles | `CaptionSpeakerPicker`, `TranscriptSpeakerReview` | done: per-line picker (win-screens), per-speaker colour and height and previous / next line buttons (Captions → Speakers); naming speakers and audition playback are not built | S |
+| 9 | Shot review: audition a whole recording beyond the clip's trims | `ShotReview.swift` | missing | S-M |
+| 10 | Title and graphic style presets (save, apply) | `TitleStyleSheet`, `GraphicStyleSheet` | missing; only "My styles" for captions | M |
+| 11 | Face-aware facecam layouts | `EditorModel+Layouts` (faces) | layouts without face finding | L |
+| 12 | Preview quality indicator (automatic quality and why) | `PerformanceMonitor.swift` | missing; manual quality only | S |
+| 13 | Sound review of the timeline (silence and sync suggestions on a screen) | `TimelineSoundReview` | silences and duck exist as dialogs; no combined review | M |
+| n/a | Photo gallery, Nearby (AirDrop), gallery transfer, haptics | `PhotoBrowser`, `NearbySheet`, `GalleryTransfer` | not applicable on a desktop (files and the clipboard cover it) | - |
+
+Built from this audit (Dec 16): #1 Fit music to length (done on main as the Remix music screen), #2 copy and paste keyframes (a value's graph), and the
+core of #4: "Smooth motion path" and the path point kind in Motion (the preview already draws along the path; dragging the
+path's points and tangents on the preview is still missing, M).
