@@ -4,6 +4,7 @@ import SwiftUI
 struct ColourGrading: View {
     private enum Tool: String, CaseIterable {
         case wheels = "Wheels", curves = "Curves", secondary = "HSL secondary", match = "Match colour"
+        case tone = "Tone", creative = "Creative", vignette = "Vignette"
     }
 
     @ObservedObject var model: EditorModel
@@ -48,6 +49,9 @@ struct ColourGrading: View {
                 .accessibilityIdentifier("grade.tool")
                 switch tool {
                 case .wheels: GradeWheel(model: model, grade: grade)
+                case .tone: GradeToneControls(model: model, tone: grade.tone)
+                case .creative: GradeCreativeControls(model: model, creative: grade.creative)
+                case .vignette: GradeVignetteControls(model: model, vignette: grade.vignette)
                 case .curves: GradeCurve(model: model, curves: grade.curves)
                 case .secondary: secondary
                 case .match: if measurable { match }
