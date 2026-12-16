@@ -83,10 +83,18 @@ final class SoundMoodTests: XCTestCase {
         shot.name = "Underwater sound mood"
         shot.lifetime = .keepAlways
         add(shot)
-        app.buttons["Undo"].tap()
+        let undo = app.buttons["Undo"]
+        XCTAssertTrue(app.buttons["Bypass Underwater"].exists)
+        XCTAssertTrue(undo.waitForHittable())
+        undo.tap()
         let restored = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == true AND value == %@", before),
                                                  object: amount)
         XCTAssertEqual(XCTWaiter.wait(for: [restored], timeout: 3), .completed)
         XCTAssertEqual(amount.value as? String, before)
+        // A full drag leaves only the insertion beneath it in Undo history.
+        XCTAssertTrue(undo.waitForHittable())
+        undo.tap()
+        XCTAssertTrue(amount.waitForNonExistence(timeout: 3))
+        XCTAssertFalse(app.buttons["Bypass Underwater"].exists)
     }
 }
