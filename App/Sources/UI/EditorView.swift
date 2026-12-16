@@ -81,7 +81,7 @@ struct EditorView: View {
                     if timeline {
                         standardSequence(docked: docked, compact: sideBySide, short: short)
                             .frame(maxWidth: .infinity, maxHeight: .infinity)
-                            .background(Studio.panel)
+                            .background(WorkspaceStrip.surface)
                             .dropDestination(for: String.self) { items, _ in move(items, to: .sequence) }
                     } else {
                         HStack(spacing: 3) {
@@ -96,7 +96,7 @@ struct EditorView: View {
                                             mediaList
                                         }
                                     }
-                                    .background(Studio.panel)
+                                    .background(WorkspaceStrip.surface)
                                     .frame(width: separate ? sideWidth : browserWidth)
                                     .dropDestination(for: String.self) { items, _ in move(items, to: .browser) }
                                 } else {
@@ -113,7 +113,7 @@ struct EditorView: View {
                                         EditorTransport(model: model, player: model.player)
                                             .frame(height: sideBySide ? 44 : 48)
                                     }
-                                    .background(Studio.panel)
+                                    .background(WorkspaceStrip.surface)
                                     .dropDestination(for: String.self) { items, _ in move(items, to: .monitor) }
                                 }
                             }
@@ -418,7 +418,7 @@ struct EditorView: View {
             if !paired { selectPane(.controls) }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(Studio.panel)
+        .background(WorkspaceStrip.surface)
     }
 
     private func inspector(width: CGFloat) -> some View {
@@ -439,7 +439,7 @@ struct EditorView: View {
             .background { WorkspaceStrip() }
             effectsPanel(controls: true, paired: true)
         }
-        .background(Studio.panel)
+        .background(WorkspaceStrip.surface)
         .frame(width: width)
     }
 
@@ -798,7 +798,9 @@ struct EditorView: View {
         .foregroundStyle(selected ? Color.white : Studio.muted)
         .padding(.horizontal, 7)
         .frame(height: 28)
-        .background(selected ? Studio.header : Color.clear, in: .rect(cornerRadius: 4))
+        .overlay(alignment: .bottom) {
+            if selected { Rectangle().fill(Studio.sky).frame(height: 1).padding(.horizontal, 7) }
+        }
         .frame(minWidth: 44, minHeight: 44)
         .contentShape(Rectangle())
     }
@@ -824,7 +826,7 @@ struct EditorView: View {
                 ProjectBinBrowser(model: model) { projectGrid }
             }
         }
-        .background(Studio.panel)
+        .background(WorkspaceStrip.surface)
     }
 
     private var projectGrid: some View {

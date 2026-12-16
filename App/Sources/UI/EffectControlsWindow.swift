@@ -44,7 +44,7 @@ struct EffectControlsWindow: View {
                 }
             }
         }
-        .background(Color(red: 0.106, green: 0.118, blue: 0.149).ignoresSafeArea())
+        .background(WorkspaceStrip.surface.ignoresSafeArea())
     }
 }
 
