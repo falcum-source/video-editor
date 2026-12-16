@@ -183,6 +183,7 @@ extension EditorModel {
                 throw EditError.noRoom
             }
             for (target, path) in masks { try target.apply(path, to: &p) }
+            CensorReview.syncCaptionNames(from: original, to: &p)
         }
         if conflict {
             message = "Some words overlap. Skip one or select the previous audio edit to remove."
