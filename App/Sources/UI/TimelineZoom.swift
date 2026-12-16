@@ -3,9 +3,35 @@ import SwiftUI
 
 @MainActor
 final class TimelineZoom: ObservableObject {
-    enum Step { case narrower, fit, wider }
+    enum Step {
+        case narrower, fit, wider
+
+        init?(actionID: String) {
+            switch actionID {
+            case "view.zoomIn": self = .wider
+            case "view.zoomOut": self = .narrower
+            case "view.zoomToFit": self = .fit
+            default: return nil
+            }
+        }
+    }
     weak var surface: TimelineSurface?
     var lastScale: CGFloat?
+    private var pending: [Step] = []
+
+    // A keyboard command can reveal Sequence before its surface exists.
+    // Resolve Fit against the new viewport, never an outgoing tab's width.
+    func request(_ step: Step) {
+        if step == .fit { pending.removeAll(keepingCapacity: true) }
+        pending.append(step)
+        surface?.setNeedsLayout()
+    }
+
+    func takeRequests(for current: TimelineSurface) -> [Step] {
+        guard current === surface, !pending.isEmpty else { return [] }
+        defer { pending.removeAll() }
+        return pending
+    }
 }
 
 struct TimelineZoomButtons: View {

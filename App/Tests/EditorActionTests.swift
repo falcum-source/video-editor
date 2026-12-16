@@ -48,6 +48,25 @@ final class EditorActionTests: XCTestCase {
         }
     }
 
+    @MainActor
+    func testZoomWaitsForTheRevealedTimelineAndRunsOnce() {
+        let zoom = TimelineZoom()
+        XCTAssertNil(TimelineZoom.Step(actionID: "file.export"))
+        XCTAssertEqual(TimelineZoom.Step(actionID: "view.zoomIn"), .wider)
+        XCTAssertEqual(TimelineZoom.Step(actionID: "view.zoomOut"), .narrower)
+        XCTAssertEqual(TimelineZoom.Step(actionID: "view.zoomToFit"), .fit)
+        zoom.request(.narrower)
+        zoom.request(.fit)
+        zoom.request(.wider)
+        let outgoing = TimelineSurface(frame: .zero)
+        let current = TimelineSurface(frame: .zero)
+        outgoing.attach(zoom)
+        current.attach(zoom)
+        XCTAssertTrue(zoom.takeRequests(for: outgoing).isEmpty)
+        XCTAssertEqual(zoom.takeRequests(for: current), [.fit, .wider])
+        XCTAssertTrue(zoom.takeRequests(for: current).isEmpty)
+    }
+
     func testEditsPerformAndUndo() async throws {
         let model = try await openDemo()
         await MainActor.run {

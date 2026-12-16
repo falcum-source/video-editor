@@ -65,7 +65,6 @@ final class TimelineSurface: UIView, UIScrollViewDelegate {
     private var pool: [TimelineClip] = []
     private var subscription: AnyCancellable?
     private var playbackStart: AnyCancellable?
-    private var zoomRequest: AnyCancellable?
     private weak var model: EditorModel?
     private var project: Project?
     private var opened = false
@@ -209,16 +208,6 @@ final class TimelineSurface: UIView, UIScrollViewDelegate {
                 self.scrubbing = false
                 self.scroll.setContentOffset(self.scroll.contentOffset, animated: false)
                 self.positionHandles()
-            }
-            zoomRequest = model.interfaceRequests.sink { [weak self] request in
-                // A panel move can briefly leave the old surface alive.
-                guard let self, self.zoom?.surface === self, self.window != nil else { return }
-                switch request.actionID {
-                case "view.zoomIn": self.changeZoom(.wider)
-                case "view.zoomOut": self.changeZoom(.narrower)
-                case "view.zoomToFit": self.changeZoom(.fit)
-                default: break
-                }
             }
         }
         let refreshed = changed || project != model.project || opened != model.isOpen
@@ -383,6 +372,13 @@ final class TimelineSurface: UIView, UIScrollViewDelegate {
             // Keep both header targets at least 44 pt without taking any width from the timeline.
             header.frame = CGRect(x: 0, y: CGFloat(i) * rowHeight, width: gutter, height: rowHeight - 2)
         }
+        if let zoom, window != nil, scroll.bounds.width > 0, scale.duration > .zero {
+            let steps = zoom.takeRequests(for: self)
+            if !steps.isEmpty, canZoom {
+                for step in steps { applyZoom(step) }
+                recycle(Set(visible.keys))
+            }
+        }
         scroll.contentSize = CGSize(width: scroll.bounds.width + scale.x(scale.duration),
                                     height: CGFloat(rows.count) * rowHeight)
         scroll.contentOffset = CGPoint(x: scale.x(position), y: min(scroll.contentOffset.y,
@@ -437,10 +433,20 @@ final class TimelineSurface: UIView, UIScrollViewDelegate {
         if let saved = controls.lastScale { scale.pointsPerSecond = saved }
     }
 
+    private var canZoom: Bool {
+        gesture == nil && fading == nil && !scrubbing && zoomStart == nil &&
+            scale.duration > .zero && scroll.bounds.width > 0
+    }
+
     func changeZoom(_ step: TimelineZoom.Step) {
-        guard gesture == nil, fading == nil, !scrubbing, zoomStart == nil,
-              scale.duration > .zero, scroll.bounds.width > 0 else { return }
+        guard canZoom else { return }
         model?.player.pause()
+        applyZoom(step)
+        recycle(Set(visible.keys))
+        setNeedsLayout()
+    }
+
+    private func applyZoom(_ step: TimelineZoom.Step) {
         let fit = scale.fittedScale(width: scroll.bounds.width, around: position)
         switch step {
         case .fit: scale.pointsPerSecond = fit
@@ -450,8 +456,6 @@ final class TimelineSurface: UIView, UIScrollViewDelegate {
             scale.pointsPerSecond = max(minimum, scale.pointsPerSecond / 1.5)
         }
         zoom?.lastScale = scale.pointsPerSecond
-        recycle(Set(visible.keys))
-        setNeedsLayout()
     }
 
     @objc private func pinch(_ gesture: UIPinchGestureRecognizer) {
@@ -1022,6 +1026,10 @@ final class TimelineSurface: UIView, UIScrollViewDelegate {
             finishFade(cancel: true)
             finishEdit(cancel: true)
             dismissMarquee()
+        } else {
+            // The first size proposal can arrive offscreen, before queued
+            // zoom commands are allowed to use this surface.
+            setNeedsLayout()
         }
         super.willMove(toWindow: newWindow)
     }

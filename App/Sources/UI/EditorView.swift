@@ -146,6 +146,11 @@ struct EditorView: View {
                 }
             }
             .frame(width: size.width, height: size.height)
+            .onReceive(model.interfaceRequests) { request in
+                if let step = TimelineZoom.Step(actionID: request.actionID) {
+                    zoomSequence(step, docked: docked, arranged: arranged)
+                }
+            }
             .allowsHitTesting(!showVoiceOver && !showWorkspaces)
             .accessibilityHidden(showVoiceOver || showWorkspaces)
             .modifier(PanelDragSurface(enabled: docked && !showVoiceOver && !showWorkspaces && !model.isDragging, layout: canvas,
@@ -251,6 +256,21 @@ struct EditorView: View {
                                  blocked: showWorkspaces || cut != nil || activeMask != nil || cannotLeaveProject))
         .modifier(ProjectExit(model: model, request: homeRequest, showProjects: showProjects))
         .modifier(ProjectSaveConflict(model: model, saveCopy: saveCopy))
+    }
+
+    private func zoomSequence(_ step: TimelineZoom.Step, docked: Bool, arranged: Bool) {
+        guard !showVoiceOver, !showWorkspaces, !model.isDragging, model.project.duration > .zero else { return }
+        if arranged {
+            var next = arrangement
+            if next.dock(of: .sequence).flatMap({ next.active($0) }) != .sequence {
+                next.reveal(.sequence)
+            }
+            if next != arrangement { arrangement = next }
+        } else if !docked && (tab == .effects || tab == .controls) {
+            tab = .timeline
+        }
+        model.player.pause()
+        timelineZoom.request(step)
     }
 
     private var arrangement: PanelArrangement {
