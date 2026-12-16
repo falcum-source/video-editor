@@ -266,7 +266,9 @@ final class AudioLaneRenderer {
         }
         continuousPrefixes = prefixes
         chains = prepared
-        stageChains = program.stages.map { stage in stage.effects.filter(\.needsProcessing).map { AudioEffectUnit($0, format: format) } }
+        stageChains = program.stages.map { stage in
+            stage.effects.filter(\.needsProcessing).map { pool.independentUnit($0) }
+        }
         stagePans = program.stages.map { stage -> (left: Float, right: Float)? in
             guard stage.pan != 0 else { return nil }
             let g = Mixer.panGains(stage.pan)
