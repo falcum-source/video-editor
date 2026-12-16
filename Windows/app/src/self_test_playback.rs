@@ -574,6 +574,135 @@ fn effects_play_check(r: &mut Report, media_dir: &Path, path: &Path) -> Result<(
     Ok(())
 }
 
+/// The self-test's project (video, sound, a title, a still, a transition, a sped-up clip) repeated back to back to
+/// `DESTINOVA_SELFTEST_LONG_PLAY_SECONDS` (600) and played through as the preview plays it: the picture is the frame
+/// the sound clock is in, drawn on the preview's drawing thread with the next frames drawn ahead. Reports late
+/// frames over the whole run and minute by minute, the sound clock against real time, how long the picture stayed
+/// behind the sound at worst, and the app's memory from start to end (whether it kept growing).
+pub fn long_play_check(report: &mut Report, project: &editor_core::Project, media_dir: &Path) {
+    let seconds: f64 = std::env::var("DESTINOVA_SELFTEST_LONG_PLAY_SECONDS").ok().and_then(|v| v.parse().ok()).unwrap_or(600.0_f64).max(30.0);
+    report.group(&format!("playback: {:.0} minutes of the test project", seconds / 60.0));
+    report.step("long play", |r| long_play(r, project, media_dir, seconds));
+}
+
+/// `project` repeated back to back until it lasts `seconds`.
+fn repeated(project: &editor_core::Project, seconds: f64) -> editor_core::Project {
+    let mut p = project.clone();
+    let length = project.duration();
+    let times = (seconds / length.as_seconds().max(0.1)).ceil() as i64 + 1;
+    for (i, track) in project.tracks.iter().enumerate() {
+        p.tracks[i].clips = (0..times).flat_map(|k| track.clips.iter().map(move |c| {
+            let mut c = c.clone();
+            c.id = editor_core::Id::new();
+            c.start += Time(length.0 * k);
+            c
+        })).collect();
+    }
+    p
+}
+
+fn long_play(r: &mut Report, project: &editor_core::Project, media_dir: &Path, seconds: f64) -> Result<(), String> {
+    use crate::export::plan::Timeline;
+    use crate::ui::program::{build_layers, Canvas, Key, Program, Scene, Shown};
+    use editor_core::MediaKind;
+    use std::sync::Arc;
+    let project = Arc::new(repeated(project, seconds));
+    let timeline = Arc::new(Timeline::new(&project));
+    let frame = project.frame();
+    let server = FrameServer::new();
+    let mut program = Program::new(Arc::new(|| {}));
+    let width = (project.settings.width as u32).min(PREVIEW_WIDTH / 2);
+    let canvas = Canvas { width, height: (width as i64 * project.settings.height / project.settings.width.max(1)) as u32, frame };
+    let scene = |t: Time, layers| Scene { project: project.clone(), timeline: timeline.clone(), folder: media_dir.to_path_buf(),
+                                          layers, canvas, time: t, read_back: false };
+    // A layer shows its own picture for `t` (stills and titles have one picture, or none).
+    let exact = |layers: &[crate::ui::program::LayerInput], t: Time| layers.iter().all(|l| match (&l.picture, l.kind) {
+        (Some(f), MediaKind::Video) => f.time == l.clip.source_time(t),
+        (None, MediaKind::Video | MediaKind::Image) => false,
+        _ => true,
+    });
+    let mut player = media::AudioPlayer::new();
+    player.play(media::sound_clips(&project, media_dir), Time::ZERO);
+    let Some(first) = wait_for(Duration::from_secs(10), || player.position()) else {
+        return Err("the sound clock never started".into());
+    };
+    let start = Instant::now();
+    let memory_start = crate::startup::memory_bytes().unwrap_or(0);
+    let (mut memory_peak, mut memory_minute_two, mut memory_end) = (memory_start, None, memory_start);
+    let (mut late, mut frames, mut current, mut got) = (0u32, 0u32, i64::MIN, false);
+    let (mut run, mut longest_run) = (0u32, 0u32);
+    let mut by_minute: Vec<(u32, u32)> = vec![];
+    let mut clock = first;
+    while start.elapsed().as_secs_f64() < seconds {
+        let Some(now) = player.position() else { break };
+        clock = now;
+        let n = clock.0 / frame.0.max(1);
+        let t = Time(n * frame.0);
+        let layers = build_layers(&project, &timeline, t, media_dir, true, &mut |f: &Path, s: Time, _| server.frame(f, s, true, canvas.width));
+        let ready = exact(&layers, t);
+        let k = Key::new(t, 1, canvas, &layers);
+        let on_time = ready && matches!(program.show(k, || scene(t, layers)), Shown::Ready(_));
+        // The next frames, from what reading ahead has decoded, as the preview draws them ahead.
+        for a in 1..=3 {
+            let ahead = Time((n + a) * frame.0);
+            let layers = build_layers(&project, &timeline, ahead, media_dir, true, &mut |f: &Path, s: Time, _| server.cached(f, s, canvas.width));
+            if exact(&layers, ahead) {
+                let k = Key::new(ahead, 1, canvas, &layers);
+                program.prepare(k, || scene(ahead, layers));
+            }
+        }
+        if n != current {
+            if current != i64::MIN {
+                frames += 1;
+                let minute = (start.elapsed().as_secs_f64() / 60.0) as usize;
+                if by_minute.len() <= minute { by_minute.resize(minute + 1, (0, 0)); }
+                by_minute[minute].1 += 1;
+                if got { run = 0 } else {
+                    late += 1;
+                    by_minute[minute].0 += 1;
+                    run += 1;
+                    longest_run = longest_run.max(run);
+                }
+                // Memory once every 300 frames (10 s).
+                if frames.is_multiple_of(300) {
+                    let m = crate::startup::memory_bytes().unwrap_or(0);
+                    memory_peak = memory_peak.max(m);
+                    memory_end = m;
+                    if memory_minute_two.is_none() && start.elapsed().as_secs_f64() >= 120.0 { memory_minute_two = Some(m); }
+                }
+            }
+            current = n;
+            got = on_time;
+        } else {
+            got |= on_time;
+        }
+        std::thread::sleep(Duration::from_millis(4));
+    }
+    let wall = start.elapsed().as_secs_f64();
+    player.stop();
+    let share = if frames > 0 { late as f64 * 100.0 / frames as f64 } else { 100.0 };
+    let minutes: Vec<String> = by_minute.iter().map(|(l, f)| format!("{l}/{f}")).collect();
+    r.check("long play: late frames", frames > 0,
+            format!("{late} of {frames} frames late ({share:.2}%) over {wall:.0} s; late per minute {}; picture budget {:.0} MB",
+                    minutes.join(" "), server.budget() as f64 / (1 << 20) as f64));
+    // The picture is always the frame the sound is in (never ahead of it); a late picture leaves the one before up.
+    let frame_ms = frame.as_seconds() * 1000.0;
+    r.check("long play: the picture against the sound", frames > 0,
+            format!("the picture is the sound's own frame; at worst it stayed {longest_run} frame(s) behind ({:.0} ms)", longest_run as f64 * frame_ms));
+    let sound = (clock - first).as_seconds();
+    let drift_ms = (sound - wall) * 1000.0;
+    let device = super::win::has_output_device().map(|_| "the sound card's clock").unwrap_or("the system clock (no sound output here)");
+    r.check("long play: the sound clock against real time", drift_ms.abs() < 250.0,
+            format!("{sound:.3} s of sound in {wall:.3} s: {drift_ms:+.1} ms ({device})"));
+    let mb = |b: u64| b as f64 / (1 << 20) as f64;
+    let growth = memory_minute_two.map(|m| memory_end as i64 - m as i64);
+    r.check("long play: memory", growth.is_none_or(|g| g < 256 << 20),
+            format!("{:.0} MB at the start, {:.0} MB at most, {:.0} MB at the end{}", mb(memory_start), mb(memory_peak), mb(memory_end),
+                    growth.map(|g| format!("; {:+.0} MB since minute two{}", g as f64 / (1 << 20) as f64,
+                                           if g > 128 << 20 { ", growing" } else { ", steady" })).unwrap_or_default()));
+    Ok(())
+}
+
 /// Playback follows the sound card's clock (the picture is the frame the sound is in), so picture and sound can't
 /// drift apart; what can drift is that clock against real time. Measured over 20 s and given per 10 minutes.
 fn drift_check(r: &mut Report) {

@@ -54,6 +54,7 @@ windows = { version = "0.61", features = [
     "Win32_System_Threading",
     # The memory the app holds, for measuring its start (src/startup.rs).
     "Win32_System_ProcessStatus",
+    "Win32_System_SystemInformation",
     "Win32_UI_Shell_PropertiesSystem",
     "Win32_Graphics_Imaging",
     "Win32_Graphics_Direct3D",

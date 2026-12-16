@@ -52,7 +52,7 @@ unsafe impl Sync for CardShare {}
 /// keeps is one of these) and some more for those being drawn. Counted in bytes like the cache, so the pool never
 /// runs out before the cache is full: a picture that can't be shared fails, and its file then decodes on the
 /// processor.
-const MOST_BYTES: usize = crate::media::scheduler::CACHE_BYTES + (96 << 20);
+fn most_bytes() -> usize { crate::media::scheduler::budget() + (96 << 20) }
 
 fn bytes(size: (u32, u32)) -> usize { size.0 as usize * size.1 as usize * 3 / 2 }
 /// Bytes of free (unheld) pictures kept for reuse at most: about 20 4K pictures. Held ones (in the frame cache,
@@ -178,8 +178,8 @@ impl CardShare {
         }
         // Too much held: let go of free ones (of other sizes) first.
         let held = |pool: &Vec<Shared>| pool.iter().map(|s| bytes(s.size)).sum::<usize>() + bytes(size);
-        if held(&pool) > MOST_BYTES { pool.retain(|s| Arc::strong_count(&s.keep) > 1); }
-        if held(&pool) > MOST_BYTES { return None; }
+        if held(&pool) > most_bytes() { pool.retain(|s| Arc::strong_count(&s.keep) > 1); }
+        if held(&pool) > most_bytes() { return None; }
         let made = self.make(size)?;
         let out = (made.d11.clone(), made.texture.clone(), made.keep.clone());
         pool.push(made);

@@ -149,6 +149,11 @@ impl FrameServer {
     #[allow(dead_code)] // for the Program monitor's GPU path
     pub fn send_to_card(&self, device: Option<&wgpu::Device>) -> bool { self.inner.send_to_card(device) }
 
+    /// The memory preview pictures may take now (set from the computer's free memory, and the card's when pictures
+    /// stay there), in bytes.
+    #[allow(dead_code)]
+    pub fn budget(&self) -> usize { self.inner.budget() }
+
     /// As `send_to_card(Some(device))`, saying why not when the pictures can't stay on it (for the self-test).
     #[allow(dead_code)]
     pub fn send_to_card_or_why(&self, device: &wgpu::Device) -> Result<(), String> { self.inner.send_to_card_or_why(device) }

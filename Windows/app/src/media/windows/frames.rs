@@ -60,8 +60,19 @@ impl FrameServer {
         let t = thumbs.clone();
         // If the thread can't start there are simply no thumbnails.
         let _ = std::thread::Builder::new().name("thumbnails".into()).spawn(move || t.run());
-        FrameServer { previews, thumbs, card }
+        let server = FrameServer { previews, thumbs, card };
+        server.size_budget(false);
+        server
     }
+
+    /// Sizes the picture memory from the computer's free memory and, when pictures stay on the card, the card's.
+    fn size_budget(&self, on_card: bool) {
+        let card = if on_card { super::card::video_memory() } else { None };
+        if let Some(free) = free_memory() { self.previews.shared.set_budget(scheduler::budget_for(free, card)); }
+    }
+
+    /// The memory preview pictures may take now, in bytes.
+    pub fn budget(&self) -> usize { scheduler::budget() }
 
     pub fn frame(&self, path: &Path, t: Time, playing: bool, max_width: u32) -> Option<Arc<Frame>> {
         let found = self.previews.frame(path, t, playing, max_width);
@@ -80,6 +91,7 @@ impl FrameServer {
         com::ensure();
         let share = CardShare::try_new(device).map(Arc::new)?;
         *self.card.lock() = Some(share);
+        self.size_budget(true);
         Ok(())
     }
 
@@ -88,6 +100,7 @@ impl FrameServer {
         let share = device.and_then(CardShare::new).map(Arc::new);
         let on = share.is_some();
         *self.card.lock() = share;
+        self.size_budget(on);
         on || device.is_none()
     }
 
@@ -255,4 +268,13 @@ impl Thumbs {
         if result.is_none() { decoders.pop(); }
         result
     }
+}
+
+/// The computer's free memory, in bytes.
+fn free_memory() -> Option<u64> {
+    use windows::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
+    let mut m = MEMORYSTATUSEX { dwLength: std::mem::size_of::<MEMORYSTATUSEX>() as u32, ..Default::default() };
+    // SAFETY: a sized struct for Windows to fill.
+    unsafe { GlobalMemoryStatusEx(&mut m) }.ok()?;
+    Some(m.ullAvailPhys)
 }
