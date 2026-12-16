@@ -20,11 +20,12 @@ mod icons;
 mod inspector;
 mod keyframes;
 mod keys_window;
+pub(crate) mod marker_extras;
 mod markers;
 pub mod layout;
 mod look_worker;
 mod media_bin;
-pub(crate) mod export_presets; mod detect; mod export_queue; mod key_overlay; mod welcome; mod title_edit; pub(crate) mod library; mod effect_presets; mod graphics_inspector; mod markers_panel; mod templates_panel; mod transcript_panel; mod mixer; pub(crate) mod multi_select; pub(crate) mod recent; mod multicam; mod nesting;
+pub(crate) mod export_presets; mod project_settings; mod detect; mod export_queue; mod key_overlay; mod welcome; mod title_edit; pub(crate) mod library; mod effect_presets; mod graphics_inspector; mod markers_panel; mod templates_panel; mod transcript_panel; mod mixer; pub(crate) mod multi_select; pub(crate) mod recent; mod multicam; mod nesting; mod gaps;
 mod menu;
 mod monitor_view;
 mod audio_effects;
@@ -43,7 +44,7 @@ mod titles;
 mod value_graph;
 mod voice_over;
 mod widgets;
-mod analysis_jobs; mod analysis_panels; mod captions; mod source_monitor; pub(crate) mod clip_tools; pub(crate) mod relink; mod track_headers; mod proxies; mod reframe; mod caches_dialog; mod censor_section; mod reframe_copy; mod reverse; mod stabilize; mod tracking;
+mod analysis_jobs; mod analysis_panels; mod captions; mod source_monitor; pub(crate) mod clip_tools; pub(crate) mod relink; mod track_headers; mod proxies; mod reframe; mod caches_dialog; mod essential_sound; mod censor_section; mod reframe_copy; mod reverse; mod stabilize; mod tracking;
 
 use crate::editor::{Editor, Waker};
 use crate::media::{waveform::Waveforms, AudioPlayer, FrameServer};
@@ -116,18 +117,26 @@ impl StudioApp {
     pub fn new(cc: &eframe::CreationContext<'_>, args: Args, exit_code: Arc<AtomicI32>) -> StudioApp {
         crate::startup::mark("window made");
         theme::apply(&cc.egui_ctx);
+        crate::startup::mark("theme and fonts");
         let ctx = cc.egui_ctx.clone();
         let waker: Waker = Arc::new(move || ctx.request_repaint());
         let store = Store::in_documents();
         // The build's screenshots show the default keys, whatever this machine has.
         if args.screenshot.is_none() { shortcuts::load_saved(); }
+        crate::startup::mark("shortcuts loaded");
+        let projects = ProjectsScreen::new_lazy(&store);
+        crate::startup::mark("project list read");
+        let frames = FrameServer::new();
+        let waveforms = Waveforms::new();
+        let audio = AudioPlayer::new();
+        crate::startup::mark("media engines made");
         let mut app = StudioApp {
             look: None,
-            screen: Screen::Projects(Box::new(ProjectsScreen::new(&store))),
+            screen: Screen::Projects(Box::new(projects)),
             store,
-            frames: FrameServer::new(),
-            waveforms: Waveforms::new(),
-            audio: Some(AudioPlayer::new()),
+            frames,
+            waveforms,
+            audio: Some(audio),
             waker,
             shot: args.screenshot.map(|path| Screenshot { path, frames: 0, asked: false, started: Instant::now() }),
             clicks: args.clicks.clone(),
@@ -265,6 +274,7 @@ impl eframe::App for StudioApp {
         timeline::note_whole_frame(frame.info().cpu_usage);
         self.drawn_frames += 1;
         crate::startup::frame_drawn(self.drawn_frames);
+        if crate::startup::measuring() { ctx.request_repaint(); }
         let prefs = crate::prefs::get();
         let look = (prefs.ui_scale as f32, prefs.high_contrast);
         if self.look != Some(look) {

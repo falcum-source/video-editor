@@ -34,6 +34,13 @@ fn in_rgba8(@builtin(global_invocation_id) id: vec3<u32>) {
     put(id, vec4<f32>(to_linear3(c) * a, a));
 }
 
+// 16 bits a channel (an HDR video's frame in its file's coding), opaque, read with Rec. 709's curve.
+@compute @workgroup_size(8, 8)
+fn in_rgba16(@builtin(global_invocation_id) id: vec3<u32>) {
+    if (outside(id)) { return; }
+    put(id, vec4<f32>(to_linear3(here(id).rgb), 1.0));
+}
+
 // NV12: a brightness plane (A, one channel) and a half-size plane of colour pairs (B, two channels).
 // 0: BT.601 instead of BT.709, 1: full range instead of video range.
 @compute @workgroup_size(8, 8)
@@ -506,6 +513,18 @@ fn letterbox(@builtin(global_invocation_id) id: vec3<u32>) {
     put(id, s + (vec4<f32>(0.0, 0.0, 0.0, 1.0) - s) * pf(2u));
 }
 
+// Only the kept rectangle shows, its edges softened inwards. 0, 1: the left and right edges (x); 2, 3: the top and
+// bottom (y); 4: the feather's width. As `effects::crop_coverage`.
+@compute @workgroup_size(8, 8)
+fn crop(@builtin(global_invocation_id) id: vec3<u32>) {
+    if (outside(id)) { return; }
+    let x = f32(id.x) + 0.5;
+    let y = f32(id.y) + 0.5;
+    let d = min(min(x - pf(0u), pf(1u) - x), min(y - pf(2u), pf(3u) - y));
+    let t = clamp((d + 0.5) / max(pf(4u), 1.0), 0.0, 1.0);
+    put(id, here(id) * (t * t * (3.0 - 2.0 * t)));
+}
+
 // The picture moved into a bigger clear one. 0: the margin.
 @compute @workgroup_size(8, 8)
 fn pad(@builtin(global_invocation_id) id: vec3<u32>) {
@@ -680,14 +699,8 @@ fn wheel(x0: f32, lift: f32, gamma: f32, gain: f32) -> f32 {
 
 // The basic correction in linear light, then the grade on display values (`render::adjust`). The flags and
 // numbers are laid out by `layer::colour_params`.
-@compute @workgroup_size(8, 8)
-fn colour(@builtin(global_invocation_id) id: vec3<u32>) {
-    if (outside(id)) { return; }
-    let s = here(id);
-    let a = s.a;
-    if (a <= 0.0) { put(id, s); return; }
-    let flags = pu(0u);
-    var c = s.rgb / a;
+fn colour_basic(c0: vec3<f32>, flags: u32) -> vec3<f32> {
+    var c = c0;
     // Basic.
     if ((flags & 1u) != 0u) { c = c * pf(1u); }
     if ((flags & 2u) != 0u) {
@@ -698,71 +711,183 @@ fn colour(@builtin(global_invocation_id) id: vec3<u32>) {
         c = vec3<f32>(dot(vec3<f32>(pf(4u), pf(5u), pf(6u)), c), dot(vec3<f32>(pf(8u), pf(9u), pf(10u)), c),
                       dot(vec3<f32>(pf(12u), pf(13u), pf(14u)), c));
     }
+    return c;
+}
+
+// The grade before the creative section's sharpen: tone, match, look, creative (on display values).
+fn grade_first(c0: vec3<f32>, flags: u32) -> vec3<f32> {
+    var c = c0;
+    if ((flags & 8192u) != 0u) {
+        // Lumetri's tone (`color::ToneOps`): highlights, shadows, whites, blacks at D[t…t+3].
+        let t = pu(16u);
+        let y = clamp(luma709(c), 0.0, 1.0);
+        let push = 0.25 * (D[t + 1u] * (1.0 - ramp(y, 0.0, 0.6)) + D[t] * ramp(y, 0.4, 1.0))
+            + 0.15 * (D[t + 3u] * (1.0 - ramp(y, 0.0, 0.25)) + D[t + 2u] * ramp(y, 0.75, 1.0));
+        c = c + vec3<f32>(push);
+    }
+    if ((flags & 16u) != 0u) { c = lut_apply(c, 48u, L0); }
+    if ((flags & 32u) != 0u) {
+        let looked = lut_apply(c, 56u, L1);
+        c = c + (looked - c) * pf(15u);
+    }
+    if ((flags & 16384u) != 0u) {
+        // The creative section (`color::CreativeOps`): vibrance, faded film, the shadow and highlight tints
+        // (times their amounts) and the pivot, at D[k…k+8].
+        let k = pu(17u);
+        if (D[k] != 0.0) {
+            let y = luma709(c);
+            let v = max(1.0 + D[k] * (1.0 - hue_sat_turns(c).y), 0.0);
+            c = vec3<f32>(y) + (c - vec3<f32>(y)) * v;
+        }
+        if (D[k + 1u] != 0.0) { c = c + (vec3<f32>(0.12) + c * 0.82 - c) * D[k + 1u]; }
+        let st = vec3<f32>(D[k + 2u], D[k + 3u], D[k + 4u]);
+        let ht = vec3<f32>(D[k + 5u], D[k + 6u], D[k + 7u]);
+        let pivot = D[k + 8u];
+        let y = clamp(luma709(c), 0.0, 1.0);
+        c = c + (st * (1.0 - ramp(y, 0.0, 2.0 * pivot)) + ht * ramp(y, 2.0 * pivot - 1.0, 1.0));
+    }
+    return c;
+}
+
+// The grade after sharpen: curves, wheels, secondary (on display values).
+fn grade_second(c0: vec3<f32>, flags: u32) -> vec3<f32> {
+    var c = c0;
+    let cur = pu(7u);
+    if ((flags & 64u) != 0u) {
+        let y = luma709(c);
+        c = c + vec3<f32>(table_at(cur, y) - y);
+    }
+    if ((flags & 128u) != 0u) {
+        c = vec3<f32>(table_at(cur + 1024u, c.r), table_at(cur + 2048u, c.g), table_at(cur + 3072u, c.b));
+    }
+    if ((flags & 256u) != 0u) {
+        let h = hue_sat_turns(c).x * 60.0 / 360.0 * 1024.0;
+        let i0 = min(u32(h), 1023u);
+        let f = h - f32(i0);
+        var i1 = i0 + 1u;
+        if (i1 >= 1024u) { i1 = 0u; }
+        let k = D[cur + 4096u + i0] + (D[cur + 4096u + i1] - D[cur + 4096u + i0]) * f;
+        let y = luma709(c);
+        c = vec3<f32>(y) + (c - vec3<f32>(y)) * k;
+    }
+    if ((flags & 512u) != 0u) {
+        c = vec3<f32>(wheel(c.r, pf(20u), pf(24u), pf(28u)), wheel(c.g, pf(21u), pf(25u), pf(29u)),
+                      wheel(c.b, pf(22u), pf(26u), pf(30u)));
+    }
+    if ((flags & 1024u) != 0u) {
+        let hs = hue_sat_turns(c);
+        let hue = hs.x * 60.0;
+        var d = abs(hue - pf(32u)) % 360.0;
+        d = min(d, 360.0 - d);
+        let mh = 1.0 - ramp(d, pf(33u), pf(33u) + pf(34u));
+        let sl = pf(35u);
+        let shi = pf(36u);
+        let ss = pf(37u);
+        let ms = ramp(hs.y, sl - ss, sl) * (1.0 - ramp(hs.y, shi, shi + ss));
+        let y = luma709(c);
+        let ll = pf(38u);
+        let lh = pf(39u);
+        let ls = pf(40u);
+        let ml = ramp(y, ll - ls, ll) * (1.0 - ramp(y, lh, lh + ls));
+        var m = mh * ms * ml;
+        if ((flags & 4096u) != 0u) { m = 1.0 - m; }
+        if ((flags & 2048u) != 0u) {
+            c = vec3<f32>(y) + (c - vec3<f32>(y)) * m;
+        } else {
+            let k = 1.0 / 3.0;
+            let r3 = sqrt(k);
+            let ca = pf(41u);
+            let sa = pf(42u);
+            let m0 = vec3<f32>(ca + (1.0 - ca) * k, k * (1.0 - ca) - r3 * sa, k * (1.0 - ca) + r3 * sa);
+            let m1 = vec3<f32>(k * (1.0 - ca) + r3 * sa, ca + k * (1.0 - ca), k * (1.0 - ca) - r3 * sa);
+            let m2 = vec3<f32>(k * (1.0 - ca) - r3 * sa, k * (1.0 - ca) + r3 * sa, ca + k * (1.0 - ca));
+            let t = vec3<f32>(dot(m0, c), dot(m1, c), dot(m2, c));
+            let y2 = luma709(t);
+            let changed = vec3<f32>(y2) + (t - vec3<f32>(y2)) * pf(43u) + pf(44u);
+            c = c + (changed - c) * m;
+        }
+    }
+    return c;
+}
+
+// The clip's colour (`render::adjust_keeping`). 18: the stage: 0 all of it; 1 up to the creative section, giving
+// premultiplied display values for sharpen (`grade_detail`); 2 the rest from those (A), the light above white
+// worked out again from the colour before (B).
+@compute @workgroup_size(8, 8)
+fn colour(@builtin(global_invocation_id) id: vec3<u32>) {
+    if (outside(id)) { return; }
+    let s = here(id);
+    let a = s.a;
+    if (a <= 0.0) { put(id, s); return; }
+    let flags = pu(0u);
+    let keep = (flags & 32768u) != 0u;
+    if (pu(18u) == 2u) {
+        let c = grade_second(s.rgb / a, flags);
+        var above = vec3<f32>(0.0);
+        if (keep) {
+            let b = textureLoad(B, vec2<i32>(id.xy), 0);
+            above = max(colour_basic(b.rgb / b.a, flags) - vec3<f32>(1.0), vec3<f32>(0.0));
+        }
+        put(id, vec4<f32>((to_linear3(c) + above) * a, a));
+        return;
+    }
+    var c = colour_basic(s.rgb / a, flags);
     if ((flags & 8u) != 0u) {
-        c = to_display3(c);
-        if ((flags & 16u) != 0u) { c = lut_apply(c, 48u, L0); }
-        if ((flags & 32u) != 0u) {
-            let looked = lut_apply(c, 56u, L1);
-            c = c + (looked - c) * pf(15u);
-        }
-        let cur = pu(7u);
-        if ((flags & 64u) != 0u) {
-            let y = luma709(c);
-            c = c + vec3<f32>(table_at(cur, y) - y);
-        }
-        if ((flags & 128u) != 0u) {
-            c = vec3<f32>(table_at(cur + 1024u, c.r), table_at(cur + 2048u, c.g), table_at(cur + 3072u, c.b));
-        }
-        if ((flags & 256u) != 0u) {
-            let h = hue_sat_turns(c).x * 60.0 / 360.0 * 1024.0;
-            let i0 = min(u32(h), 1023u);
-            let f = h - f32(i0);
-            var i1 = i0 + 1u;
-            if (i1 >= 1024u) { i1 = 0u; }
-            let k = D[cur + 4096u + i0] + (D[cur + 4096u + i1] - D[cur + 4096u + i0]) * f;
-            let y = luma709(c);
-            c = vec3<f32>(y) + (c - vec3<f32>(y)) * k;
-        }
-        if ((flags & 512u) != 0u) {
-            c = vec3<f32>(wheel(c.r, pf(20u), pf(24u), pf(28u)), wheel(c.g, pf(21u), pf(25u), pf(29u)),
-                          wheel(c.b, pf(22u), pf(26u), pf(30u)));
-        }
-        if ((flags & 1024u) != 0u) {
-            let hs = hue_sat_turns(c);
-            let hue = hs.x * 60.0;
-            var d = abs(hue - pf(32u)) % 360.0;
-            d = min(d, 360.0 - d);
-            let mh = 1.0 - ramp(d, pf(33u), pf(33u) + pf(34u));
-            let sl = pf(35u);
-            let shi = pf(36u);
-            let ss = pf(37u);
-            let ms = ramp(hs.y, sl - ss, sl) * (1.0 - ramp(hs.y, shi, shi + ss));
-            let y = luma709(c);
-            let ll = pf(38u);
-            let lh = pf(39u);
-            let ls = pf(40u);
-            let ml = ramp(y, ll - ls, ll) * (1.0 - ramp(y, lh, lh + ls));
-            var m = mh * ms * ml;
-            if ((flags & 4096u) != 0u) { m = 1.0 - m; }
-            if ((flags & 2048u) != 0u) {
-                c = vec3<f32>(y) + (c - vec3<f32>(y)) * m;
-            } else {
-                let k = 1.0 / 3.0;
-                let r3 = sqrt(k);
-                let ca = pf(41u);
-                let sa = pf(42u);
-                let m0 = vec3<f32>(ca + (1.0 - ca) * k, k * (1.0 - ca) - r3 * sa, k * (1.0 - ca) + r3 * sa);
-                let m1 = vec3<f32>(k * (1.0 - ca) + r3 * sa, ca + k * (1.0 - ca), k * (1.0 - ca) - r3 * sa);
-                let m2 = vec3<f32>(k * (1.0 - ca) - r3 * sa, k * (1.0 - ca) + r3 * sa, ca + k * (1.0 - ca));
-                let t = vec3<f32>(dot(m0, c), dot(m1, c), dot(m2, c));
-                let y2 = luma709(t);
-                let changed = vec3<f32>(y2) + (t - vec3<f32>(y2)) * pf(43u) + pf(44u);
-                c = c + (changed - c) * m;
-            }
-        }
-        c = to_linear3(c);
+        // An HDR picture drawn for HDR: the grade works on the light up to white, what is above is added back.
+        var above = vec3<f32>(0.0);
+        if (keep) { above = max(c - vec3<f32>(1.0), vec3<f32>(0.0)); c = min(c, vec3<f32>(1.0)); }
+        c = grade_first(to_display3(c), flags);
+        if (pu(18u) == 1u) { put(id, vec4<f32>(c * a, a)); return; }
+        c = to_linear3(grade_second(c, flags)) + above;
     }
     put(id, vec4<f32>(c * a, a));
+}
+
+// The creative section's sharpen (`render::grade_detail`, the iPad's `gradeDetail`) on premultiplied display
+// values: 0 the amount.
+@compute @workgroup_size(8, 8)
+fn grade_detail(@builtin(global_invocation_id) id: vec3<u32>) {
+    if (outside(id)) { return; }
+    let s = here(id);
+    if (s.a <= 0.0) { put(id, s); return; }
+    let m = size_of(A) - vec2<i32>(1);
+    let p = vec2<i32>(id.xy);
+    let l = textureLoad(A, clamp(p - vec2<i32>(1, 0), vec2<i32>(0), m), 0);
+    let r = textureLoad(A, clamp(p + vec2<i32>(1, 0), vec2<i32>(0), m), 0);
+    let u = textureLoad(A, clamp(p - vec2<i32>(0, 1), vec2<i32>(0), m), 0);
+    let d = textureLoad(A, clamp(p + vec2<i32>(0, 1), vec2<i32>(0), m), 0);
+    let sum = 4.0 * s + l + r + u + d;
+    put(id, vec4<f32>(s.rgb + pf(0u) * (s.rgb - sum.rgb * (s.a / sum.a)), s.a));
+}
+
+// The grade's vignette (`render::grade_on_picture`, `GradeVignette`): 0 amount, 1 midpoint, 2 roundness, 3 feather,
+// 4 the picture's width over its height, 5 keep the light above white (HDR drawn for HDR).
+@compute @workgroup_size(8, 8)
+fn grade_vignette(@builtin(global_invocation_id) id: vec3<u32>) {
+    if (outside(id)) { return; }
+    let s = here(id);
+    let a = s.a;
+    if (a <= 0.0) { put(id, s); return; }
+    let size = vec2<f32>(textureDimensions(dst));
+    let x = (f32(id.x) + 0.5) / size.x - 0.5;
+    let y = (f32(id.y) + 0.5) / size.y - 0.5;
+    let round = pf(2u);
+    let xs = abs(x) * 2.0 * (1.0 + (pf(4u) - 1.0) * max(round, 0.0));
+    let ys = abs(y) * 2.0;
+    let p = 2.0 * pow(4.0, max(-round, 0.0));
+    // pow of 0 isn't defined everywhere: 0 by hand.
+    let sum = select(0.0, pow(xs, p), xs > 0.0) + select(0.0, pow(ys, p), ys > 0.0);
+    let d = select(0.0, pow(sum, 1.0 / p), sum > 0.0);
+    let r = 0.3 + 0.7 * pf(1u);
+    let soft = max(pf(3u), 0.01);
+    let k = ramp(d, r - soft / 2.0, r + soft / 2.0) * pf(0u);
+    if (k == 0.0) { put(id, s); return; }
+    var c = s.rgb / a;
+    var above = vec3<f32>(0.0);
+    if (pu(5u) != 0u) { above = max(c - vec3<f32>(1.0), vec3<f32>(0.0)); c = min(c, vec3<f32>(1.0)); }
+    c = to_display3(c);
+    if (k < 0.0) { c = c * (1.0 + k); } else { c = c + (vec3<f32>(1.0) - c) * k; }
+    put(id, vec4<f32>((to_linear3(c) + above) * a, a));
 }
 
 // MARK: Masks (render/masks.rs)
@@ -822,6 +947,44 @@ fn mask_redact(@builtin(global_invocation_id) id: vec3<u32>) {
     let k = shown(pu(0u), 1u, pf(2u), id);
     let h = textureLoad(B, vec2<i32>(id.xy), 0);
     put(id, h * k + here(id) * (1.0 - k));
+}
+
+// MARK: Remove background (render/effects.rs `remove_background`)
+
+// The subject mask (B, one channel, 255 the subject) stretched over the picture as `SubjectMasks::sample` does,
+// in every channel.
+@compute @workgroup_size(8, 8)
+fn subject_stretch(@builtin(global_invocation_id) id: vec3<u32>) {
+    if (outside(id)) { return; }
+    let s = size_of(B);
+    let o = vec2<f32>(textureDimensions(dst));
+    let fx = clamp(((f32(id.x) + 0.5) / o.x) * f32(s.x) - 0.5, 0.0, f32(s.x - 1));
+    let fy = clamp(((f32(id.y) + 0.5) / o.y) * f32(s.y) - 0.5, 0.0, f32(s.y - 1));
+    let x0 = i32(fx);
+    let y0 = i32(fy);
+    let x1 = min(x0 + 1, s.x - 1);
+    let y1 = min(y0 + 1, s.y - 1);
+    let ax = fx - f32(x0);
+    let ay = fy - f32(y0);
+    let g00 = textureLoad(B, vec2<i32>(x0, y0), 0).r;
+    let g10 = textureLoad(B, vec2<i32>(x1, y0), 0).r;
+    let g01 = textureLoad(B, vec2<i32>(x0, y1), 0).r;
+    let g11 = textureLoad(B, vec2<i32>(x1, y1), 0).r;
+    let top = g00 * (1.0 - ax) + g10 * ax;
+    let bottom = g01 * (1.0 - ax) + g11 * ax;
+    let k = top * (1.0 - ay) + bottom * ay;
+    put(id, vec4<f32>(k));
+}
+
+// The picture (A) where the mask (B) keeps it, and behind it the blurred copy (C) when 0 is 1, else the colour 1…4
+// (clear for see-through).
+@compute @workgroup_size(8, 8)
+fn subject_mix(@builtin(global_invocation_id) id: vec3<u32>) {
+    if (outside(id)) { return; }
+    let k = clamp(textureLoad(B, vec2<i32>(id.xy), 0).a, 0.0, 1.0);
+    var back = vec4<f32>(pf(1u), pf(2u), pf(3u), pf(4u));
+    if (pu(0u) == 1u) { back = textureLoad(C, vec2<i32>(id.xy), 0); }
+    put(id, here(id) * k + back * (1.0 - k));
 }
 
 // MARK: Placing (render/place.rs)

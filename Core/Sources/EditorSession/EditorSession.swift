@@ -185,6 +185,16 @@ public final class EditorSession {
         var pitch: Double?
         var samples: [Double]?
         var removePrevious: Bool?
+        /// `autoReframe` (Reframe.swift): the subject's boxes in the clip's media time, and how calm the moves are.
+        var subject: [SubjectSample]?
+        var smoothness: Double?
+        /// `highlights` (Highlights.swift): a recording's signals (for `mediaID`), how cues count and highlights are
+        /// picked, and what to make of them ("markers", "subclips" or "assemble"; `name` and a crossfade of
+        /// `duration` for the last). The transcript, when given, gives the excited words.
+        var highlightSignals: HighlightSignals?
+        var highlightWeights: HighlightWeights?
+        var highlightSettings: HighlightSettings?
+        var highlightAction: String?
         /// For `addTemplate`.
         var template: GraphicTemplate?
         var options: TemplateOptions?
@@ -221,6 +231,9 @@ public final class EditorSession {
         var influence: Double?
         var breakHandles: Bool?
         var point: PointRequest?
+        /// For `applyMusicRemix`: the plan worked out and how its joins are crossfaded.
+        var plan: MusicRemixPlan?
+        var crossfade: MusicRemixCrossfade?
         var spatial: SpatialInterpolation?
         /// For `lumetri`: a colour (three numbers 0…1) and the frame's width over its height (with `point`, the place
         /// in the frame from its centre).
@@ -254,6 +267,9 @@ public final class EditorSession {
                 return .mask(id, p)
             case "lutIntensity":
                 return .lutIntensity
+            case "color":
+                guard let p = parameter.flatMap(ColorParameter.init(rawValue:)) else { throw Unknown.missing }
+                return .color(p)
             default:
                 throw Unknown.op("keyframed \(kind)")
             }
@@ -671,6 +687,26 @@ public final class EditorSession {
         case "removeLUTIntensityKeyframe":
             let id = try need(r.clipID), time = try need(r.time)
             try perform("Remove keyframe") { try $0.removeLUTIntensityKeyframe(of: id, at: time) }
+
+        // Colour keyframes (ColorKeyframes.swift).
+        case "setColorValue":
+            let id = try need(r.clipID), value = try need(r.value), p = try colorParameter(r.parameter)
+            try perform(p.title) { try $0.setColorValue(p, value, of: id, at: r.time) }
+        case "setColorKeyframing":
+            let id = try need(r.clipID), on = try need(r.on), time = try need(r.time), p = try colorParameter(r.parameter)
+            try perform("Keyframes") { try $0.setColorKeyframing(p, on, of: id, at: time) }
+        case "setColorKeyframeEasing":
+            let id = try need(r.clipID), easing = try need(r.easing), time = try need(r.time), p = try colorParameter(r.parameter)
+            try perform("Keyframe easing") { try $0.setColorKeyframeEasing(p, easing, of: id, at: time) }
+        case "removeColorKeyframe":
+            let id = try need(r.clipID), time = try need(r.time), p = try colorParameter(r.parameter)
+            try perform("Remove keyframe") { try $0.removeColorKeyframe(p, of: id, at: time) }
+        case "colorAt":
+            let id = try need(r.clipID), time = try need(r.time)
+            guard let clip = view.clip(id) else { throw EditError.noSuchClip }
+            let color = clip.color.at(clip.sourceTime(at: time))
+            out.values = ColorParameter.allCases.map { $0.value(in: color) }
+            changes = false
         case "setGrade":
             let id = try need(r.clipID), grade = try need(r.grade)
             try perform("Grade") { try $0.setGrade(grade, of: id) }
@@ -717,6 +753,9 @@ public final class EditorSession {
                 let board = try p.copyKeyframes(property, of: id, at: times)
                 _ = try p.pasteKeyframes(board, into: target, of: id, at: time)
             }
+        case "applyMusicRemix":
+            let id = try need(r.clipID), plan = try need(r.plan)
+            try perform("Remix") { _ = try $0.applyMusicRemix(plan, to: id, at: r.time, crossfade: r.crossfade ?? .short) }
         case "setMotionPath":
             let id = try need(r.clipID), on = try need(r.on)
             try perform(on ? "Motion path" : "Remove motion path") { try $0.setMotionPath(on, of: id) }
@@ -1037,6 +1076,30 @@ public final class EditorSession {
             guard let mic = VoiceMic(rawValue: try need(r.voiceMic)) else { throw EditError.outOfRange }
             try perform("Microphone") { try $0.setMixVoiceMic(mic, of: effect, in: strip) }
 
+        case "highlights":
+            let media = try need(r.mediaID), action = try need(r.highlightAction)
+            var signals = try need(r.highlightSignals)
+            signals.mediaID = media
+            let hits = r.transcript.map { HighlightKeywords.standard.hits(in: $0.words) } ?? []
+            let scores = HighlightScorer.score(signals, keywordHits: hits, weights: r.highlightWeights ?? .standard)
+            let settings = r.highlightSettings ?? .standard
+            func found(_ p: Project) -> [Highlight] {
+                HighlightFinder.find(scores, duration: signals.duration, settings: settings, frameRate: p.settings.frameRate)
+            }
+            switch action {
+            case "markers":
+                try perform("Add highlight markers") { p in _ = try p.addHighlightMarkers(found(p), mediaID: media) }
+            case "subclips":
+                out.itemIDs = try history.perform("Make highlight subclips") { p in try p.makeHighlightSubclips(found(p), mediaID: media).subclips }
+            case "assemble":
+                out.itemID = try history.perform("Assemble highlights") { p in
+                    try p.assembleHighlights(found(p), mediaID: media, name: r.name, crossfade: r.duration ?? .zero)
+                }
+            default: throw Unknown.missing
+            }
+        case "autoReframe":
+            let id = try need(r.clipID), subject = TrackedPath(try need(r.subject).map { TrackSample(time: $0.time, box: $0.box) })
+            try perform("Auto reframe") { try $0.autoReframe(id, subject: subject, smoothness: r.smoothness ?? 50) }
         case "autoCensor":
             let template = try need(r.transcript), sound = try need(r.censorSound), cleanup = r.cleanup ?? CaptionCleanup()
             try perform("Censor words") { p in
@@ -1162,6 +1225,12 @@ public final class EditorSession {
         }
     }
 
+    /// One box of a followed subject, as `autoReframe` takes it.
+    struct SubjectSample: Decodable {
+        var time: Time
+        var box: PictureBox
+    }
+
     private func need<T>(_ value: T?) throws -> T {
         guard let value else { throw Unknown.missing }
         return value
@@ -1181,6 +1250,12 @@ public final class EditorSession {
         let name = try need(name)
         guard let property = ClipProperty(rawValue: name) else { throw Unknown.op("property \(name)") }
         return property
+    }
+
+    private func colorParameter(_ name: String?) throws -> ColorParameter {
+        let name = try need(name)
+        guard let parameter = ColorParameter(rawValue: name) else { throw Unknown.op("parameter \(name)") }
+        return parameter
     }
 
     private func maskParameter(_ name: String?) throws -> MaskParameter {

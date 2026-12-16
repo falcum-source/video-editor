@@ -71,14 +71,21 @@ final class EditorLayoutTests: XCTestCase {
                 XCTFail("No demo clip visible")
                 return
             }
-            if !first.isSelected { first.tap() }
+            let tabs = [docked ? "Project" : "Timeline", "Effects", "Effect Controls"]
+            if first.isSelected { first.tap() }
+            XCTAssertFalse(first.isSelected)
+            let frames = tabs.map { app.buttons[$0].frame }
+            first.tap()
             XCTAssertTrue(first.isSelected)
+            for (name, previous) in zip(tabs, frames) {
+                let tab = app.buttons[name]
+                XCTAssertEqual(tab.frame.minX, previous.minX, accuracy: 1)
+                XCTAssertEqual(tab.frame.width, previous.width, accuracy: 1)
+            }
             let selected = XCTAttachment(screenshot: app.screenshot())
             selected.name = landscape ? "Selected clip landscape" : "Selected clip portrait"
             selected.lifetime = .keepAlways
             add(selected)
-            let tabs = [docked ? "Project" : "Timeline", "Effects", "Effect Controls"]
-            let frames = tabs.map { app.buttons[$0].frame }
             let playFrame = play.frame
             for name in ["Effects", "Effect Controls"] {
                 XCTAssertTrue(app.buttons[name].isHittable)

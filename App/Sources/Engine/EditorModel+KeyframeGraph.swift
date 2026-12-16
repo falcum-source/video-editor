@@ -12,6 +12,21 @@ extension EditorModel {
         try? project.graphSamples(property: property, clip: clipID, range: range, count: count)
     }
 
+    /// Bound the dragged key so reversing direction responds immediately. Handles can extend further.
+    func keyframeValueLimits(_ property: KeyframedProperty, of clipID: UUID) -> ClosedRange<Double>? {
+        switch property {
+        case .clip(let p): return p.range
+        case .mask(_, let p): return p.range
+        case .shape(_, let p): return p.range
+        case .color(let p): return p.range
+        case .lutIntensity: return 0...1
+        case .effect(let id, let p):
+            return project.clip(clipID)?.effects.first { $0.id == id }?.kind.parameter(p)?.range
+        case .audioEffect(let id, let p):
+            return project.clip(clipID)?.audioEffects.first { $0.id == id }?.kind.parameter(p)?.range
+        }
+    }
+
     /// Every keyframe of a keyframed number (select all).
     func allKeyframeTimes(_ property: KeyframedProperty, of clipID: UUID) -> [Time] {
         (try? project.keyframeTimes(property, of: clipID)) ?? []

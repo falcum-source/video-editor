@@ -66,9 +66,50 @@ pub fn into_picture(px: Vec<[u16; 4]>, width: usize, height: usize, out: &mut Pi
     out.deep = Some(px.into_iter().flatten().collect());
 }
 
+/// Shrinks a 16-bit picture to `dw` × `dh` by averaging the pixels each one covers, as `maths::scale_rgba` does
+/// for 8-bit pictures (the preview decodes at its own size).
+pub fn shrink(px: &[[u16; 4]], w: usize, h: usize, dw: usize, dh: usize) -> Vec<[u16; 4]> {
+    let (dw, dh) = (dw.max(1), dh.max(1));
+    let mut out = vec![[0u16; 4]; dw * dh];
+    if w == 0 || h == 0 || px.len() < w * h { return out; }
+    let cols: Vec<(usize, usize)> = (0..dw).map(|x| {
+        let a = x * w / dw;
+        (a, ((x + 1) * w / dw).max(a + 1).min(w))
+    }).collect();
+    for (y, row_out) in out.chunks_mut(dw).enumerate() {
+        let y0 = y * h / dh;
+        let y1 = ((y + 1) * h / dh).max(y0 + 1).min(h);
+        for (o, &(x0, x1)) in row_out.iter_mut().zip(&cols) {
+            let mut s = [0u64; 4];
+            for row in px[y0 * w..y1 * w].chunks(w) {
+                for p in &row[x0..x1] { for c in 0..4 { s[c] += p[c] as u64; } }
+            }
+            let n = ((x1 - x0) * (y1 - y0)) as u64;
+            *o = std::array::from_fn(|c| ((s[c] + n / 2) / n) as u16);
+        }
+    }
+    out
+}
+
+/// The 16-bit picture's 8-bit copy, RGBA, opaque.
+pub fn to_rgba8(px: &[[u16; 4]]) -> Vec<u8> {
+    let byte = |v: u16| ((v as u32 + 128) / 257).min(255) as u8;
+    px.iter().flat_map(|p| [byte(p[0]), byte(p[1]), byte(p[2]), 255]).collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn shrinking_averages_and_keeps_the_fine_steps() {
+        // 4 × 2 into 2 × 1: each out pixel is its 2 × 2 block's average, to the 16-bit step.
+        let px: Vec<[u16; 4]> = (0..8u16).map(|i| [i * 1000, 64 + i, 65535 - i, 65535]).collect();
+        let out = shrink(&px, 4, 2, 2, 1);
+        assert_eq!(out, vec![[2500, 67, 65533, 65535], [4500, 69, 65531, 65535]]);
+        assert_eq!(shrink(&px, 4, 2, 4, 2), px);
+        assert_eq!(to_rgba8(&[[65535, 32768, 0, 65535]]), vec![255, 128, 0, 255]);
+    }
 
     fn p010(v: u16) -> u16 { v << 6 }
 

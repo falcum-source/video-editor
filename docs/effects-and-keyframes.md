@@ -1592,6 +1592,20 @@ and vignette. Bypassing creative adjustments leaves the separate LUT in place.
 applies detail and vignette to the picture because they depend on neighbouring pixels or position.
 The Metal kernels live in `Color/ColorKernels.metal`.
 
+### Animated colour
+```swift
+public enum ColorParameter: String, CaseIterable {   // .title, .range, value(in:), set(_:in:)
+    case exposure, contrast, saturation, temperature, tint, highlights, shadows, whites, blacks
+    case vibrance, fadedFilm, sharpen, vignetteAmount, vignetteMidpoint, vignetteRoundness, vignetteFeather
+}
+ColorAdjustment.keyframes: [ColorParameter: [Keyframe]]   // source time; written only when there are some
+ColorAdjustment.value(of:at:) -> Double; ColorAdjustment.at(_ sourceTime:) -> ColorAdjustment   // what to draw
+Project.setColorValue(_:_:of:at:)          // keyframe-aware: with keyframes, sets the one at the timeline time
+Project.setColorKeyframing(_:_:of:at:); Project.setColorKeyframeEasing(_:_:of:at:); Project.removeColorKeyframe(_:of:at:)
+KeyframedProperty.color(ColorParameter)    // every keyframe graph edit
+```
+Renderers draw `clip.color.at(clip.sourceTime(at: t))`, never `clip.color` directly.
+
 ### Looks (LUTs)
 ```swift
 public struct LUTReference {           // Codable, Hashable

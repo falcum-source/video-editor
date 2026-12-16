@@ -158,7 +158,7 @@ pub fn ui(ui: &mut egui::Ui, editor: &mut Editor, clip: &Clip, target: Target, n
         let r = ui.interact(Rect::from_center_size(centre, vec2(16.0, 16.0)), id.with(("key", i)), Sense::click_and_drag());
         let r = r.on_hover_cursor(egui::CursorIcon::Grab);
         r.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Slider, true,
-            format!("{name} keyframe {} at {}, {}", i + 1, rate.timecode(at), show(key.value))));
+            format!("{name} keyframe {} at {}, {}", i + 1, crate::ui::widgets::time_text(rate, at), show(key.value))));
         over_key |= r.hovered();
         let active = r.hovered() || r.dragged() || s.drag.is_some_and(|d| d.index == i);
         let fill = if active { theme::ACCENT_FILL } else { theme::ACCENT };
@@ -186,7 +186,7 @@ pub fn ui(ui: &mut egui::Ui, editor: &mut Editor, clip: &Clip, target: Target, n
                 let value = match s.mode { Mode::Value => v_of(pointer.y).max(min).min(max), Mode::Speed => d.value };
                 let _ = editor.drag_update(move_key(target, clip.id, d.from, to, value, d.easing));
                 painter.text(centre + vec2(8.0, -8.0), egui::Align2::LEFT_BOTTOM,
-                    format!("{}  {}", rate.timecode(to), show(value)), font.clone(), theme::TEXT);
+                    format!("{}  {}", crate::ui::widgets::time_text(rate, to), show(value)), font.clone(), theme::TEXT);
             }
         }
         if r.drag_stopped() {
@@ -227,6 +227,11 @@ pub fn move_key(target: Target, clip_id: ClipId, from: Time, to: Time, value: f6
                 p.set_shape_parameter(parameter, shape, clip_id, value, Some(to)).map_err(err)?;
                 keyframes::easing_change(target, clip_id, to, easing)(p)?;
                 if to != from { p.remove_shape_keyframe(parameter, shape, clip_id, from).map_err(err)?; }
+            }
+            Target::Color(c) => {
+                p.set_color_value(c, value, clip_id, Some(to))?;
+                keyframes::easing_change(target, clip_id, to, easing)(p)?;
+                if to != from { p.remove_color_keyframe(c, clip_id, from)?; }
             }
         }
         Ok(())

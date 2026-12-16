@@ -110,6 +110,9 @@ effect_tables! {
     "posterize" "Posterize" [("levels", "Levels", 2.0, 32.0, 6.0, "")]
     "invert" "Invert" [("amount", "Amount", 0.0, 1.0, 1.0, "")]
     "letterbox" "Letterbox" [("ratio", "Shape", 1.0, 4.0, 2.39, ""), ("opacity", "Opacity", 0.0, 1.0, 1.0, "")]
+    "crop" "Crop" [("left", "Left", 0.0, 1.0, 0.0, ""), ("top", "Top", 0.0, 1.0, 0.0, ""),
+                   ("right", "Right", 0.0, 1.0, 0.0, ""), ("bottom", "Bottom", 0.0, 1.0, 0.0, ""),
+                   ("feather", "Edge feather", 0.0, 0.5, 0.0, "")]
     "removeBackground" "Remove background" [
         ("subject", "Subject", 0.0, 1.0, 0.0, ""), ("feather", "Edge feather", 0.0, 50.0, 3.0, "px"),
         ("background", "Background", 0.0, 2.0, 0.0, ""), ("blur", "Background blur", 0.0, 100.0, 30.0, "px"),

@@ -32,6 +32,9 @@ const MEDIA_EXTENSIONS: &[&str] = &[
     "flac", "aiff", "aif", "jpg", "jpeg", "png", "heic", "heif", "bmp", "gif", "tif", "tiff", "webp",
 ];
 
+/// K held with J or L: a quarter of normal speed.
+const SLOW: f64 = 0.25;
+
 /// The Window menu's command for each panel (Shift+1 and its neighbours).
 const PANEL_ACTIONS: [(Action, Panel); 16] = [
     (Action::ToggleHistoryPanel, Panel::History),
@@ -63,6 +66,7 @@ pub struct EditorScreen {
     picked: Option<Receiver<Picked>>,
     export: ExportDialog,
     export_queue: super::export_queue::ExportQueue,
+    project_settings: super::project_settings::ProjectSettingsWindow,
     archive: super::archive_dialog::ArchiveDialog,
     versions: super::archive_dialog::VersionsWindow,
     reframe_copy: super::reframe_copy::ReframeCopy,
@@ -130,6 +134,8 @@ pub struct EditorScreen {
     window_motion: WindowMotion,
     /// The program shown full screen on a display of its own (program_output.rs).
     output: super::program_output::ProgramOutput,
+    /// When K and J (or L) began to be held together, for slow motion.
+    slow_since: Option<std::time::Instant>,
     /// Find a command (Ctrl+Shift+P).
     palette: super::command_palette::CommandPalette,
     /// Edit → Preferences.
@@ -146,12 +152,12 @@ impl EditorScreen {
         let saved_workspaces = workspaces.to_json();
         EditorScreen {
             editor, timeline: Timeline::default(), preview: Preview::default(), bin: MediaBin::default(),
-            inspector: Inspector::default(), voice: Default::default(), color: Default::default(), name, picked: None, export: ExportDialog::default(), export_queue: Default::default(), archive: Default::default(), versions: Default::default(), reframe_copy: Default::default(), caches: Default::default(), voice_toggle: false, stills: Default::default(), exchange: Default::default(), ducking: Default::default(), noise: Default::default(), masker: Default::default(), markers_panel: Default::default(), templates: Default::default(), library: Default::default(), title_edit: Default::default(),
+            inspector: Inspector::default(), voice: Default::default(), color: Default::default(), name, picked: None, export: ExportDialog::default(), export_queue: Default::default(), project_settings: Default::default(), archive: Default::default(), versions: Default::default(), reframe_copy: Default::default(), caches: Default::default(), voice_toggle: false, stills: Default::default(), exchange: Default::default(), ducking: Default::default(), noise: Default::default(), masker: Default::default(), markers_panel: Default::default(), templates: Default::default(), library: Default::default(), title_edit: Default::default(),
             layout, saved_layout: layout, workspaces, saved_workspaces, remember: true, maximized: None, panel_rects: HashMap::new(),
             new_workspace: None, speed: None, show_about: false,
             clipboard: Default::default(), shuttle: 0.0, go: None, analysis: Default::default(), source: Default::default(), clip_tools: Default::default(), relink: Default::default(),
             mixer: Default::default(), angles: Default::default(), multicam_view: false, multicam_dialog: Default::default(),
-            preferences: Default::default(), palette: Default::default(), window_motion: Default::default(), output: Default::default(), seq_tabs: vec![None], tab_shown: None, tab_playheads: HashMap::new(), renaming_tab: None, backup_seen: None,
+            preferences: Default::default(), palette: Default::default(), slow_since: None, window_motion: Default::default(), output: Default::default(), seq_tabs: vec![None], tab_shown: None, tab_playheads: HashMap::new(), renaming_tab: None, backup_seen: None,
             render_cache: Default::default(),
         }
     }
@@ -234,11 +240,30 @@ impl EditorScreen {
             "floating" => self.workspaces.focus(Panel::Scopes),
             "maximised" => self.maximized = Some(Panel::Timeline),
             "timeline-large" => self.timeline.look = super::TimelineLook { size: super::timeline::look::TrackSize::Large, pictures: super::timeline::look::ClipPictures::First,
-                wave: super::timeline::look::WaveStyle::Rectified },
+                wave: super::timeline::look::WaveStyle::Rectified, ..Default::default() },
             "timeline-small" => self.timeline.look = super::TimelineLook { size: super::timeline::look::TrackSize::Small, pictures: super::timeline::look::ClipPictures::None, ..Default::default() },
             "project-list" => { self.maximized = Some(Panel::Project); self.bin.set_up_demo(true); }
             "project-icons" => { self.maximized = Some(Panel::Project); self.bin.set_up_demo(false); }
             "command-palette" => self.palette.set_up_demo("panel"),
+            // A sound file in the Source monitor: its waveform (the demo's file is missing, so it says it is reading).
+            "source-sound" => {
+                if let Some(m) = self.editor.project().media.iter().find(|m| m.kind == editor_core::MediaKind::Audio).map(|m| m.id) { self.open_source(m); }
+            }
+            "command-palette-edit" => self.palette.set_up_demo("edit"),
+            // A range marker over 6–10 s and clip markers on the first video file, with the Markers panel.
+            "range-markers" => {
+                let video = self.editor.project().media.iter().find(|m| m.kind == editor_core::MediaKind::Video).map(|m| m.id);
+                self.editor.edit("Demo", |p: &mut Project| {
+                    let m = p.add_marker(Time::seconds(6.0), "Chorus", editor_core::MarkerColor::Blue);
+                    p.update_marker(m.id, |x| super::marker_extras::set_duration(x, Time::seconds(4.0)));
+                    if let Some(item) = video.and_then(|v| p.media.iter_mut().find(|i| i.id == v)) {
+                        super::marker_extras::toggle_clip_marker(item, Time::seconds(2.0));
+                        super::marker_extras::toggle_clip_marker(item, Time::seconds(7.0));
+                    }
+                    Ok::<_, editor_core::EditError>(())
+                });
+                self.workspaces.focus(Panel::Markers);
+            }
             // Safe margins and guides over the program, side by side with the selected clip before its look.
             "monitor-view" => {
                 self.layout.safe_margins = true;
@@ -268,6 +293,13 @@ impl EditorScreen {
                 crate::prefs::use_for_now(crate::prefs::Prefs { ui_scale: 1.2, high_contrast: true, ..crate::prefs::get() });
                 self.preferences.open_on_appearance();
             }
+            "project-settings" => {
+                let p = self.editor.project().clone();
+                self.project_settings.open(&p);
+                // A new frame rate and size, so the window shows what each does to this project.
+                self.project_settings.preview(&p, (1080, 1920), editor_core::FrameRate::FPS25);
+            }
+            "preferences-audio" => self.preferences.open_on_audio(),
             "history" => {
                 // A few changes, the last one undone, so the History panel has done and undone steps to show.
                 self.editor.add_marker();
@@ -296,6 +328,7 @@ impl EditorScreen {
         if let Some(w) = wake { ctx.request_repaint_after(w); }
         if self.editor.is_playing() { ctx.request_repaint(); }
         self.analysis.tick(ctx, &mut self.editor);
+        if self.analysis.essential.take_duck_request() { self.ducking.open(&self.editor); }
         self.analysis.detect.tick(ctx, &mut self.editor, waveforms);
         self.ducking.ui(ctx, &mut self.editor, waveforms);
         self.noise.ui(ctx, &mut self.editor);
@@ -380,6 +413,7 @@ impl EditorScreen {
         }
         self.export_queue.tick(ctx);
         self.export_queue.ui(ctx);
+        self.project_settings.ui(ctx, &mut self.editor);
         self.archive.ui(ctx, &mut self.editor);
         self.stills.ui(ctx, &mut self.editor);
         self.exchange.ui(ctx, &mut self.editor);
@@ -410,7 +444,7 @@ impl EditorScreen {
             None => {}
         }
         let mut palette = std::mem::take(&mut self.palette);
-        let chosen = palette.ui(ctx, |a| self.can(a));
+        let chosen = palette.ui(ctx, |a| if self.can(a) { None } else { Some(super::command_palette::why_not(a)) });
         self.palette = palette;
         if let Some(a) = chosen { self.run(a, ctx); }
         self.speed_window(ctx);
@@ -749,6 +783,7 @@ impl EditorScreen {
         rect.min.x = full.min.x - theme::PANEL_PAD as f32;
         rect.max.x = full.max.x + theme::PANEL_PAD as f32;
         let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect));
+        self.timeline.follow = self.layout.follow;
         self.timeline.ui(&mut child, &mut self.editor, frames, waveforms);
         ui.advance_cursor_after_rect(rect);
     }
@@ -847,6 +882,7 @@ impl EditorScreen {
         let p = self.editor.project().clone();
         match a {
             MarkIn => self.source.mark_in(&mut self.editor),
+            AddMarker => self.source.toggle_marker(&mut self.editor),
             MarkOut => self.source.mark_out(&mut self.editor),
             ClearInOut => self.source.clear_marks(&mut self.editor),
             PlayPause => self.source.toggle_play(&mut self.editor),
@@ -935,7 +971,7 @@ impl EditorScreen {
             Delete | RippleDelete | Duplicate | Speed | Cut => unlocked,
             Copy | Deselect => clip.is_some(),
             SelectAll => !p.is_empty(),
-            Paste => !self.clipboard.is_empty(),
+            Paste | PasteInsert => !self.clipboard.is_empty(),
             PrepareRemoveBackground => !self.masker.is_running() && self.editor.selection.is_some_and(|c| super::subject_masker::SubjectMasker::can_prepare(&self.editor, c)),
             ReduceNoise => !self.noise.is_running() && self.editor.selection.is_some_and(|c| super::ducking_dialog::NoiseLearner::can_learn(&self.editor, c)),
             AutoDuck => p.tracks.iter().filter(|t| t.kind == TrackKind::Audio && !t.clips.is_empty()).count() >= 2,
@@ -968,13 +1004,21 @@ impl EditorScreen {
             RemoveAttributes => unlocked,
             ReplaceClip => unlocked && clip.is_some_and(|c| p.media_item(c.media_id).is_some_and(|m| m.kind != editor_core::MediaKind::Title)),
             MarkClip => clip.is_some(),
-            PlayPause | ShuttleForward => p.duration() > Time::ZERO,
+            PlayPause | ShuttleForward | PlayAround => p.duration() > Time::ZERO,
             a if super::analysis_panels::ACTIONS.contains(&a) => self.analysis.can(a, &self.editor),
             Nest => super::nesting::can_nest(&self.editor),
             Unnest => super::nesting::can_unnest(&self.editor),
             OpenCompound => super::nesting::can_open_selection(&self.editor),
             CloseCompound => self.editor.open_sequence().is_some(),
             CreateMulticam => super::multicam::can_create_multicam(&self.editor),
+            NudgeClipBack | NudgeClipForward | NudgeClipBackFive | NudgeClipForwardFive => unlocked,
+            CloseGaps => !p.is_empty(),
+            ClearAllMarkers => !p.markers.is_empty(),
+            MarkSelection | ExtendEdit => !self.editor.selected_ids().is_empty(),
+            NextGap => super::gaps::next_gap(p, self.editor.playhead()).is_some(),
+            PreviousGap => super::gaps::previous_gap(p, self.editor.playhead()).is_some(),
+            AddRangeMarker => p.marked_range().is_some(),
+            MakeSubclip => self.source.media().is_some_and(|m| p.source_marks_of(m).is_some() && p.media_item(m).is_some_and(|i| matches!(i.kind, editor_core::MediaKind::Video | editor_core::MediaKind::Audio | editor_core::MediaKind::Sequence))),
             _ => true,
         }
     }
@@ -986,6 +1030,12 @@ impl EditorScreen {
         s.checked.insert(Action::TogglePlaybackStats, self.layout.playback_stats);
         s.checked.insert(Action::ToggleMulticamView, self.multicam_view);
         s.checked.insert(Action::ProgramOutput, self.output.is_showing());
+        {
+            use super::timeline::geometry::Follow;
+            for (a, f) in [(Action::FollowPage, Follow::Page), (Action::FollowSmooth, Follow::Smooth), (Action::FollowNone, Follow::None)] {
+                s.checked.insert(a, self.layout.follow == f);
+            }
+        }
         s.checked.insert(Action::ToggleSnap, crate::prefs::get().snap);
         s.checked.insert(Action::SnapToBeats, self.timeline.snap_beats);
         s.checked.insert(Action::MaximizePanel, self.maximized.is_some());
@@ -1021,6 +1071,13 @@ impl EditorScreen {
             Export => self.open_export(),
             ArchiveProject => self.archive.open(),
             ExportQueue => self.export_queue.open = !self.export_queue.open,
+            ProjectSettings => { let p = self.editor.project().clone(); self.project_settings.open(&p); }
+            PlayAround => {
+                if self.source.is_playing() { let p = self.editor.project().clone(); self.source.pause(&p); }
+                self.shuttle = 0.0;
+                let prefs = crate::prefs::get();
+                self.editor.play_around(Time::seconds(prefs.pre_roll_seconds), Time::seconds(prefs.post_roll_seconds));
+            }
             ExportFrame => self.stills.open_frame(),
             ExportGif => self.stills.open_gif(&self.editor),
             ExportForEditors => self.exchange.open_editors(),
@@ -1052,10 +1109,11 @@ impl EditorScreen {
                     if a == Cut { super::multi_select::delete(e, false); }
                 }
             }
-            Paste => {
+            Paste | PasteInsert => {
                 let board = self.clipboard.clone();
                 let mut pasted = vec![];
-                if e.edit("Paste", |p: &mut Project| board.paste_many(p, playhead, None).map(|ids| pasted = ids)) {
+                let (name, mode) = if a == PasteInsert { ("Paste insert", editor_core::PlaceMode::Ripple) } else { ("Paste", editor_core::PlaceMode::Overwrite) };
+                if e.edit(name, |p: &mut Project| board.paste_with(p, playhead, None, mode).map(|ids| pasted = ids)) {
                     // As in Premiere, the playhead moves to the end of what was pasted.
                     let end = pasted.iter().filter_map(|&id| e.project().clip(id)).map(|c| c.end()).max();
                     super::multi_select::select(e, pasted);
@@ -1105,6 +1163,17 @@ impl EditorScreen {
             AddVideoTrack => e.add_track(TrackKind::Video),
             AddAudioTrack => e.add_track(TrackKind::Audio),
             AddMarker => e.add_marker(),
+            AddRangeMarker => {
+                // A marker over the marked part, as long as it: one undo step.
+                if let Some(range) = e.project().marked_range() {
+                    let n = e.project().markers.len() + 1;
+                    e.edit("Add range marker", |p: &mut Project| {
+                        let m = p.add_marker(range.start, &format!("Marker {n}"), editor_core::MarkerColor::Blue);
+                        p.update_marker(m.id, |x| super::marker_extras::set_duration(x, range.duration));
+                        Ok::<_, editor_core::EditError>(())
+                    });
+                }
+            }
             NextEdit | PreviousEdit => {
                 let direction = if a == NextEdit { EditDirection::Next } else { EditDirection::Previous };
                 if let Some(t) = e.project().edit_point(direction, playhead) { e.pause(); e.seek(t); }
@@ -1125,6 +1194,34 @@ impl EditorScreen {
             SelectClipAtPlayhead => {
                 let found = e.project().tracks.iter().rev().find_map(|t| t.clip_at(playhead)).map(|c| c.id);
                 if let Some(id) = found { super::multi_select::select_only(e, id); }
+            }
+            ClearAllMarkers => { e.edit("Clear all markers", |p: &mut Project| { p.markers.clear(); Ok::<_, editor_core::EditError>(()) }); }
+            MarkSelection => {
+                let ids = e.selected_ids();
+                let span = ids.iter().filter_map(|&id| e.project().clip(id)).fold(None, |s: Option<(Time, Time)>, c| {
+                    Some(s.map_or((c.start, c.end()), |(a, b)| (a.min(c.start), b.max(c.end()))))
+                });
+                if let Some((a, b)) = span {
+                    e.edit("Mark selection", |p: &mut Project| { p.set_in_point(Some(a)); p.set_out_point(Some(b)); Ok::<_, editor_core::EditError>(()) });
+                }
+            }
+            NextGap | PreviousGap => {
+                let at = if a == NextGap { super::gaps::next_gap(e.project(), playhead) } else { super::gaps::previous_gap(e.project(), playhead) };
+                if let Some(t) = at { e.seek(t); }
+            }
+            ExtendEdit => {
+                // As in Premiere: the edge of each selected clip nearest the playhead moves to it, without rippling.
+                let ids = e.selected_ids();
+                e.edit("Extend edit to playhead", |p: &mut Project| {
+                    let at = p.settings.frame_rate.snap(playhead);
+                    for id in ids {
+                        let Some(c) = p.clip(id).cloned() else { continue };
+                        if at == c.start || at == c.end() { continue; }
+                        let near_start = (at.0 - c.start.0).abs() < (at.0 - c.end().0).abs();
+                        if near_start { p.trim_start(id, at)?; } else { p.trim_end(id, at, false)?; }
+                    }
+                    Ok(())
+                });
             }
             MarkClip => { if let Some(id) = e.selection { e.edit("Mark clip", |p: &mut Project| p.mark_clip(id)); } }
             ClearInOut => {
@@ -1179,6 +1276,26 @@ impl EditorScreen {
             CreateMulticam => self.multicam_dialog.open(&[]),
             ToggleMulticamView => self.multicam_view = !self.multicam_view,
             ProgramOutput => self.output.toggle(),
+            NudgeClipBack | NudgeClipForward | NudgeClipBackFive | NudgeClipForwardFive => {
+                let frames = match a { NudgeClipBack => -1, NudgeClipForward => 1, NudgeClipBackFive => -5, _ => 5 };
+                let delta = Time(e.project().frame().0 * frames);
+                let ids = e.selected_ids();
+                e.edit("Nudge", |p: &mut Project| super::multi_select::move_group(p, &ids, delta));
+            }
+            CloseGaps => {
+                // The selected clip's track, else every track that isn't locked.
+                let p = e.project();
+                let tracks: Vec<editor_core::Id> = match e.selected_clip().and_then(|c| p.locate(c.id)) {
+                    Some((t, _)) => vec![p.tracks[t].id],
+                    None => p.tracks.iter().filter(|t| !t.locked).map(|t| t.id).collect(),
+                };
+                let mut closed = 0;
+                e.edit("Close gaps", |p: &mut Project| { for t in &tracks { closed += p.close_gaps(*t)?; } Ok(()) });
+                if closed == 0 { e.show_message("No gap could be closed (a linked clip in the way leaves its gap)."); }
+            }
+            FollowPage => self.layout.follow = super::timeline::geometry::Follow::Page,
+            FollowSmooth => self.layout.follow = super::timeline::geometry::Follow::Smooth,
+            FollowNone => self.layout.follow = super::timeline::geometry::Follow::None,
             Preferences => self.preferences.open(),
             SnapToBeats => self.timeline.snap_beats = !self.timeline.snap_beats,
             ClearBeats => {
@@ -1201,6 +1318,20 @@ impl EditorScreen {
             About => self.show_about = true,
             DetectBeats | SplitAtScenes | RemoveSilences | AutoCaptions | Stabilize | TrackObject | ReverseClip | ImportSubtitles | ExportSubtitles => {
                 if self.analysis.run(a, &mut self.editor, ctx) { self.focus_analysis_tab(); }
+            }
+            MakeSubclip => {
+                // The Source monitor's marked part as a subclip in the Project panel, in its file's bin.
+                if let Some(m) = self.source.media() {
+                    if let Some(range) = self.editor.project().source_range_of(m) {
+                        let mut made = None;
+                        self.editor.edit("Make subclip", |p: &mut Project| {
+                            let bin = p.bin_of(m);
+                            made = Some(p.make_subclip(m, Some(range), "", bin, None).map_err(|_| editor_core::EditError::NoSuchMedia)?);
+                            Ok(())
+                        });
+                        if made.is_some() { self.editor.show_message("Made a subclip of the marked part: it is in the Project panel."); }
+                    }
+                }
             }
             InsertSource => self.source_edit(editor_core::SourceEditMode::Insert, false),
             OverwriteSource => self.source_edit(editor_core::SourceEditMode::Overwrite, false),
@@ -1396,6 +1527,20 @@ impl EditorScreen {
 
     /// Moves the playhead while shuttling; a click anywhere or reaching an end stops it.
     fn shuttle_step(&mut self, ctx: &egui::Context) {
+        // K held with J or L held too: slow motion, backwards or forwards (Premiere's quarter speed), while held.
+        let (k, j, l) = ctx.input(|i| (i.key_down(egui::Key::K), i.key_down(egui::Key::J), i.key_down(egui::Key::L)));
+        let typing = ctx.wants_keyboard_input();
+        if k && (j != l) && !typing {
+            let since = *self.slow_since.get_or_insert_with(std::time::Instant::now);
+            if since.elapsed() >= std::time::Duration::from_millis(300) {
+                self.editor.pause();
+                self.shuttle = if l { SLOW } else { -SLOW };
+            }
+            ctx.request_repaint();
+        } else {
+            self.slow_since = None;
+            if self.shuttle.abs() == SLOW { self.shuttle = 0.0; }
+        }
         if self.shuttle == 0.0 { return; }
         if ctx.input(|i| i.pointer.any_pressed()) || self.editor.is_playing() { self.shuttle = 0.0; return; }
         let dt = ctx.input(|i| i.stable_dt).min(0.1) as f64;
@@ -1497,7 +1642,7 @@ impl EditorScreen {
         painter.rect_filled(rect, 0, egui::Color32::from_black_alpha(120));
         painter.rect_stroke(rect.shrink(4.0), 3, egui::Stroke::new(2.0_f32, theme::ACCENT), egui::StrokeKind::Inside);
         let text = match over_timeline {
-            Some(t) => format!("Drop to import and place at {}", self.editor.project().settings.frame_rate.timecode(t)),
+            Some(t) => format!("Drop to import and place at {}", crate::ui::widgets::time_text(self.editor.project().settings.frame_rate, t)),
             None => "Drop to import into the project".to_string(),
         };
         painter.text(rect.center(), egui::Align2::CENTER_CENTER, text, egui::FontId::proportional(18.0), egui::Color32::WHITE);
@@ -1586,7 +1731,7 @@ impl egui_dock::TabViewer for Viewer<'_> {
                     let rect = ui.available_rect_before_wrap();
                     let rect = egui::Rect::from_min_max(egui::pos2(rect.min.x - theme::PANEL_PAD as f32, rect.min.y), egui::pos2(rect.max.x + theme::PANEL_PAD as f32, rect.max.y));
                     let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect));
-                    s.source.ui(&mut child, rect, &mut s.editor, frames, &s.preview.proxies);
+                    s.source.ui(&mut child, rect, &mut s.editor, frames, &s.preview.proxies, waveforms);
                     ui.advance_cursor_after_rect(rect);
                 } else {
                     ui.add_space(24.0);

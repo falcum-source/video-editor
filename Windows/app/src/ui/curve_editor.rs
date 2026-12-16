@@ -77,8 +77,8 @@ fn panel(ui: &mut egui::Ui, editor: &mut Editor, clip: &Clip, target: Target, na
     };
     let next = keys.get(i + 1).and_then(|k| looks::key_position(k, clip));
     let words = match next {
-        Some(b) => format!("Keyframe {} to {}:  {} to {}", i + 1, i + 2, rate.timecode(at), rate.timecode(rate.snap(b))),
-        None => format!("Keyframe {} at {}: add another keyframe after it to see the curve play", i + 1, rate.timecode(at)),
+        Some(b) => format!("Keyframe {} to {}:  {} to {}", i + 1, i + 2, crate::ui::widgets::time_text(rate, at), crate::ui::widgets::time_text(rate, rate.snap(b))),
+        None => format!("Keyframe {} at {}: add another keyframe after it to see the curve play", i + 1, crate::ui::widgets::time_text(rate, at)),
     };
     ui.add(egui::Label::new(RichText::new(words).color(theme::TEXT_DIM).size(theme::SMALL_SIZE)).wrap());
     ui.add_space(2.0);

@@ -12,7 +12,7 @@ use crossbeam_channel::Receiver;
 use editor_core::{FrameRate, Time};
 use egui::{Align, Layout, RichText, Sense};
 use std::path::PathBuf;
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime};
 
 /// A project in the table: what the list says, and what reading its file adds.
 #[derive(Clone)]
@@ -48,7 +48,6 @@ struct SettingsDraft {
     rate: FrameRate,
     original_rate: FrameRate,
     /// Clips or markers would have to move to the new frame rate's frames.
-    has_timing: bool,
     range: editor_core::hdr::ProjectDynamicRange,
     original_range: editor_core::hdr::ProjectDynamicRange,
 }
@@ -74,6 +73,9 @@ pub struct ProjectsScreen {
     thumbs: std::collections::HashMap<PathBuf, Option<egui::TextureHandle>>,
     /// File → Open archive…
     opener: super::archive_dialog::ArchiveOpener,
+    /// The list being read on a thread of its own (`new_lazy`): reading every project file and measuring every project
+    /// folder takes seconds on a PC with many big projects, and the start page shouldn't wait for it.
+    loading: Option<Receiver<(RecentPrefs, Vec<Entry>)>>,
 }
 
 /// What the start page offers after a crash.
@@ -91,15 +93,25 @@ const CARD_GAP: f32 = 16.0;
 const CARD_TEXT: f32 = 66.0;
 
 /// Frame rates offered in Project settings.
-const RATES: [(FrameRate, &str); 8] = [
+pub(super) const RATES: [(FrameRate, &str); 8] = [
     (FrameRate::NTSC24, "23.976 fps"), (FrameRate::FPS24, "24 fps"), (FrameRate::FPS25, "25 fps"), (FrameRate::NTSC30, "29.97 fps"),
     (FrameRate::FPS30, "30 fps"), (FrameRate::FPS50, "50 fps"), (FrameRate::NTSC60, "59.94 fps"), (FrameRate::FPS60, "60 fps"),
 ];
 /// Canvas sizes offered in Project settings.
-const SIZES: [(i64, i64, &str); 6] = [
+pub(super) const SIZES: [(i64, i64, &str); 6] = [
     (1920, 1080, "1080p HD"), (3840, 2160, "4K UHD"), (1280, 720, "720p"), (1080, 1920, "Vertical 1080×1920"),
     (1080, 1080, "Square 1080"), (1080, 1350, "Portrait 4:5"),
 ];
+
+/// The remembered pins and removals, and every project of the store as a table row: pinned ones first, each group
+/// newest first. Slow with many projects (it reads each one), so the start page runs it on a thread.
+fn load_all(store: &Store) -> (RecentPrefs, Vec<Entry>) {
+    let prefs = RecentPrefs::load(store);
+    let mut all: Vec<ProjectSummary> = store.list().into_iter().filter(|s| !prefs.is_removed(&s.folder)).collect();
+    all.sort_by_key(|s| !prefs.is_pinned(&s.folder));
+    let projects = all.into_iter().map(Entry::read).collect();
+    (prefs, projects)
+}
 
 impl ProjectsScreen {
     pub fn new(store: &Store) -> ProjectsScreen {
@@ -109,10 +121,35 @@ impl ProjectsScreen {
         s
     }
 
+    /// The start page at once, its list filled in from a thread when that has read the projects.
+    pub fn new_lazy(store: &Store) -> ProjectsScreen {
+        let mut s = ProjectsScreen::empty();
+        let (tx, rx) = crossbeam_channel::bounded(1);
+        let root = store.root.clone();
+        std::thread::spawn(move || { let _ = tx.send(load_all(&Store { root })); });
+        s.loading = Some(rx);
+        s
+    }
+
+    /// Takes the list when the thread has it (draws again soon until then).
+    fn take_loaded(&mut self, ctx: &egui::Context) {
+        let Some(rx) = &self.loading else { return };
+        match rx.try_recv() {
+            Ok((prefs, projects)) => {
+                self.loading = None;
+                self.prefs = prefs;
+                self.projects = projects;
+                if self.selected.is_none() { self.selected = self.projects.first().map(|e| e.summary.folder.clone()); }
+            }
+            Err(crossbeam_channel::TryRecvError::Empty) => ctx.request_repaint_after(Duration::from_millis(30)),
+            Err(_) => self.loading = None,
+        }
+    }
+
     /// A placeholder while the screens change over.
     pub fn empty() -> ProjectsScreen {
         ProjectsScreen { projects: vec![], selected: None, renaming: None, deleting: None, settings: None, error: None,
-            picked: None, show_about: false, prefs: RecentPrefs::default(), recovery: None, crash_log: None, thumbs: Default::default(), opener: Default::default() }
+            picked: None, show_about: false, prefs: RecentPrefs::default(), recovery: None, crash_log: None, thumbs: Default::default(), opener: Default::default(), loading: None }
     }
 
     /// After a crash: offers to reopen the project that was open, or to go back to its newest backup copy.
@@ -194,12 +231,9 @@ impl ProjectsScreen {
 
     /// Reads the list again: projects taken off it are left out, pinned ones come first (each group newest first).
     fn reload(&mut self, store: &Store) {
-        self.prefs = RecentPrefs::load(store);
         self.thumbs.clear();
-        let prefs = &self.prefs;
-        let mut all: Vec<ProjectSummary> = store.list().into_iter().filter(|s| !prefs.is_removed(&s.folder)).collect();
-        all.sort_by_key(|s| !prefs.is_pinned(&s.folder));
-        self.projects = all.into_iter().map(Entry::read).collect();
+        self.loading = None;
+        (self.prefs, self.projects) = load_all(store);
     }
 
     fn pin(&mut self, store: &Store, folder: &std::path::Path, pinned: bool) {
@@ -210,6 +244,7 @@ impl ProjectsScreen {
 
     pub fn ui(&mut self, ctx: &egui::Context, store: &Store, blocked: bool) -> Go {
         let mut go = Go::Stay;
+        self.take_loaded(ctx);
         if let Some(rx) = &self.picked {
             if let Ok(answer) = rx.try_recv() {
                 self.picked = None;
@@ -354,6 +389,10 @@ impl ProjectsScreen {
             }
         });
         ui.add_space(10.0);
+        if self.projects.is_empty() && self.loading.is_some() {
+            ui.label(RichText::new("Looking for your projects…").color(theme::TEXT_DIM));
+            return go;
+        }
         if self.projects.is_empty() {
             egui::Frame::new().fill(theme::PANEL).stroke(egui::Stroke::new(1.0_f32, theme::LINE)).corner_radius(theme::PANEL_RADIUS).show(ui, |ui| {
                 ui.set_min_size(egui::vec2(ui.available_width(), 220.0_f32.min(ui.available_height())));
@@ -467,7 +506,7 @@ impl ProjectsScreen {
         match &p.problem {
             Some(problem) => line(y1, format!("{}  {problem}", icons::ALERT), theme::DANGER, egui::FontId::proportional(theme::SMALL_SIZE)),
             None => {
-                let length = match (e.length, e.rate) { (Some(l), Some(r)) => r.timecode(l), _ => "—".into() };
+                let length = match (e.length, e.rate) { (Some(l), Some(r)) => crate::ui::widgets::time_text(r, l), _ => "—".into() };
                 let format = match (e.size, e.rate) { (Some((w, h)), Some(r)) => format!("{w}×{h} · {}", widgets::rate_text(r)), _ => "—".into() };
                 let mut job = egui::text::LayoutJob::default();
                 job.append(&length, 0.0, egui::text::TextFormat { font_id: theme::timecode(theme::SMALL_SIZE), color: theme::ACCENT, ..Default::default() });
@@ -525,10 +564,9 @@ impl ProjectsScreen {
 
     fn open_settings(&mut self, e: &Entry) {
         let Ok(project) = store::open(&e.summary.folder) else { return };
-        let has_timing = project.tracks.iter().any(|t| !t.clips.is_empty()) || !project.markers.is_empty();
         self.settings = Some(SettingsDraft {
             folder: e.summary.folder.clone(), name: project.name.clone(), width: project.settings.width, height: project.settings.height,
-            rate: project.settings.frame_rate, original_rate: project.settings.frame_rate, has_timing,
+            rate: project.settings.frame_rate, original_rate: project.settings.frame_rate,
             range: project.settings.dynamic_range, original_range: project.settings.dynamic_range,
         });
     }
@@ -560,15 +598,12 @@ impl ProjectsScreen {
                 });
                 ui.end_row();
                 ui.label("Frame rate");
-                // TODO: changing the frame rate of a project with clips needs the core's `change_settings` (the
-                // port of Core/Sources/EditorCore/ProjectSettingsChange.swift), which moves every clip and marker
-                // onto the new frames. Until it is in Windows/core, only an empty project's rate can change here.
-                ui.add_enabled_ui(!d.has_timing, |ui| {
+                ui.add_enabled_ui(true, |ui| {
                     let name = RATES.iter().find(|(r, _)| *r == d.rate).map(|r| r.1.to_string()).unwrap_or_else(|| widgets::rate_text(d.rate));
                     egui::ComboBox::from_id_salt("project-rate").selected_text(name).width(200.0).show_ui(ui, |ui| {
                         for (r, name) in RATES { ui.selectable_value(&mut d.rate, r, name); }
                     });
-                }).response.on_disabled_hover_text("Changing the frame rate of a project with clips is coming soon on Windows");
+                }).response.on_hover_text("Clips and markers move to the nearest frame of the new rate");
                 ui.end_row();
                 ui.label("Dynamic range");
                 egui::ComboBox::from_id_salt("project-range").selected_text(d.range.title()).width(200.0).show_ui(ui, |ui| {
@@ -586,13 +621,7 @@ impl ProjectsScreen {
         });
         if save {
             let result = store::open(&d.folder).and_then(|mut p| {
-                if (p.settings.width, p.settings.height) != (d.width, d.height) {
-                    p.settings.width = d.width;
-                    p.settings.height = d.height;
-                    // Picked by hand: the first video put in the project no longer replaces it.
-                    p.settings.size_chosen = true;
-                }
-                if d.rate != d.original_rate && !d.has_timing { p.settings.frame_rate = d.rate; }
+                p.change_settings(Some((d.width, d.height)), Some(d.rate)).map_err(|e| e.to_string())?;
                 if d.range != d.original_range { p.set_dynamic_range(d.range); }
                 store::save(&d.folder, &p)
             });

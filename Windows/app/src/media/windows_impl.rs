@@ -21,11 +21,11 @@ mod sound_file;
 #[path = "windows/video.rs"]
 mod video;
 
-pub use capture::{microphones, start_capture};
+pub use capture::{microphones, output_devices, start_capture};
 pub(crate) use card::CardShare;
 pub use frames::FrameServer;
 pub use probe::probe;
-pub use sound::AudioPlayer;
+pub use sound::{output_changed, AudioPlayer};
 
 pub fn open_sound_source(path: &std::path::Path, from: editor_core::Time) -> Result<Box<dyn super::mix::SoundSource>, String> {
     sound_file::FileSound::open(path, from)

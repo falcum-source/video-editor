@@ -14,6 +14,9 @@
 mod analysis;
 mod applog;
 mod archive;
+// Wired to the mixer once the core keeps track and submix automation.
+#[allow(dead_code)]
+mod automation;
 mod autosave;
 mod benchmark;
 mod editor;
@@ -113,7 +116,9 @@ fn main() {
     }
     // Tidies up after an update and, once a day, looks for a new build in the background (never for screenshots,
     // and not when the preferences say not to).
+    startup::mark("arguments read");
     update::startup(!screenshot_mode && prefs::get().check_updates);
+    startup::mark("updates and prefs");
     // This run's log (the last run's is kept for the crash report); not for the build's screenshots.
     if !screenshot_mode { applog::start(); }
     let options = eframe::NativeOptions {
@@ -136,6 +141,7 @@ fn main() {
         centered: true,
         ..Default::default()
     };
+    startup::mark("starting the window");
     let code = exit_code.clone();
     let result = eframe::run_native(
         "Destinova Studio",
@@ -183,7 +189,7 @@ fn graphics_setup() -> WgpuConfiguration {
     let egui_descriptor = create.device_descriptor.clone();
     create.device_descriptor = Arc::new(move |adapter| {
         let mut d = egui_descriptor(adapter);
-        d.required_features |= adapter.features() & wgpu::Features::TEXTURE_FORMAT_NV12;
+        d.required_features |= adapter.features() & (wgpu::Features::TEXTURE_FORMAT_NV12 | wgpu::Features::TEXTURE_FORMAT_16BIT_NORM);
         d
     });
     WgpuConfiguration { wgpu_setup: WgpuSetup::CreateNew(create), ..Default::default() }

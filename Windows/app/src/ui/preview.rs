@@ -697,8 +697,8 @@ impl TransportFit {
 fn transport_ui(ui: &mut egui::Ui, rect: Rect, editor: &mut Editor) {
     let rate = editor.project().settings.frame_rate;
     let end = editor.project().duration();
-    let now = rate.timecode(editor.playhead());
-    let total = format!(" / {}", rate.timecode(end));
+    let now = widgets::time_text(rate, editor.playhead());
+    let total = format!(" / {}", widgets::time_text(rate, end));
     let measure = |text: &str, size: f32| ui.painter().layout_no_wrap(text.to_string(), FontId::monospace(size), Color32::WHITE).size().x;
     let mut chosen = (TransportFit::ALL[TransportFit::ALL.len() - 1], 0.0);
     for fit in TransportFit::ALL {
@@ -712,7 +712,7 @@ fn transport_ui(ui: &mut egui::Ui, rect: Rect, editor: &mut Editor) {
     let mut left = row(rect.shrink2(egui::vec2(10.0, 0.0)), ui);
     let tc = left.label(RichText::new(now).font(theme::timecode(fit.timecode_size)).color(theme::ACCENT))
         .on_hover_text("Where the playhead is: hours, minutes, seconds and frames");
-    tc.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, format!("Playhead at {}", rate.timecode(editor.playhead()))));
+    tc.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, format!("Playhead at {}", widgets::time_text(rate, editor.playhead()))));
     if fit.total {
         left.add_space(-left.spacing().item_spacing.x);
         left.label(RichText::new(total).font(theme::timecode(11.0)).color(theme::TEXT_FAINT)).on_hover_text("The length of the project");

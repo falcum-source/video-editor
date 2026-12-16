@@ -35,7 +35,7 @@ impl Open for MediaFoundation {
             // Files the chip can't hand over as NV12 decode into memory as before.
             if let Ok(d) = VideoDecoder::open_for_card(path, max_width, share) { return Some(d); }
         }
-        VideoDecoder::open(path, max_width, gpu).ok()
+        VideoDecoder::open_preview(path, max_width, gpu).ok()
     }
     fn picture(&self, path: &Path, max_width: u32) -> Option<Frame> { picture::decode(path, max_width).ok() }
 }

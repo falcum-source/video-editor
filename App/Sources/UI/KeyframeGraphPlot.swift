@@ -55,7 +55,8 @@ struct KeyframeGraphPlot: View {
                         model.player.pause()
                         model.beginDrag()
                         selection = hit.key.time
-                        grab = Grab(axes: axes, hit: hit, limits: valueLimits, time: hit.key.time, value: hit.key.value)
+                        let limits = model.keyframeValueLimits(property, of: clipID)
+                        grab = Grab(axes: axes, hit: hit, limits: limits, time: hit.key.time, value: hit.key.value)
                     }
                     move(event.translation)
                 }
@@ -99,21 +100,6 @@ struct KeyframeGraphPlot: View {
         if let moved = model.moveKeyframes(property, of: clipID, at: [selection], by: offset, valueBy: value)?.first {
             self.selection = moved
             model.editorSeek(moved)
-        }
-    }
-
-    // Keep the accepted value at the property limit so reversing a drag responds immediately.
-    // Handle endpoints are allowed beyond these limits.
-    private var valueLimits: ClosedRange<Double>? {
-        switch property {
-        case .clip(let p): return p.range
-        case .mask(_, let p): return p.range
-        case .shape(_, let p): return p.range
-        case .lutIntensity: return 0...1
-        case .effect(let id, let p):
-            return model.project.clip(clipID)?.effects.first { $0.id == id }?.kind.parameter(p)?.range
-        case .audioEffect(let id, let p):
-            return model.project.clip(clipID)?.audioEffects.first { $0.id == id }?.kind.parameter(p)?.range
         }
     }
 

@@ -26,6 +26,8 @@ pub enum KeyframedProperty {
     Shape { id: Id, parameter: GraphicParameter },
     /// The creative look's intensity.
     LutIntensity,
+    /// A number of the colour correction (color_keyframes.rs).
+    Color { parameter: crate::color_keyframes::ColorParameter },
 }
 
 impl KeyframedProperty {
@@ -181,6 +183,10 @@ impl Project {
                 let lut = clip.color_adjustment().lut.ok_or(EditError::OutOfRange)?;
                 Ok((lut.intensity_keyframes, (0.0, 1.0), lut.intensity))
             }
+            KeyframedProperty::Color { parameter: p } => {
+                let color = clip.color_adjustment();
+                Ok((color.keyframes.get(p).cloned().unwrap_or_default(), p.range(), p.value(&color)))
+            }
         }
     }
 
@@ -227,6 +233,13 @@ impl Project {
                 let lut = color.lut.as_mut().ok_or(EditError::OutOfRange)?;
                 if lut.intensity_keyframes != keys {
                     lut.intensity_keyframes = keys;
+                    clip.set_color_adjustment(&color);
+                }
+            }
+            KeyframedProperty::Color { parameter: p } => {
+                let mut color = clip.color_adjustment();
+                if color.keyframes.get(p).cloned().unwrap_or_default() != keys {
+                    if keys.is_empty() { color.keyframes.remove(p); } else { color.keyframes.insert(*p, keys); }
                     clip.set_color_adjustment(&color);
                 }
             }
