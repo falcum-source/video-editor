@@ -44,20 +44,12 @@ extension AppSession {
             try Task.checkCancellation()
             let scoped = url.startAccessingSecurityScopedResource()
             defer { if scoped { url.stopAccessingSecurityScopedResource() } }
-            var coordinationError: NSError?
-            var outcome: Result<ArchiveImport, Error> = .failure(ArchiveFailure.notAnArchive)
-            // Coordinated, so a file in iCloud Drive or another app's folder is whole while it is read.
-            NSFileCoordinator().coordinate(readingItemAt: url, options: .withoutChanges, error: &coordinationError) { readable in
-                outcome = Result {
-                    try Task.checkCancellation()
-                    try CloudArchives.checkForImport(CloudArchives.state(of: readable, requireCloud: requireCloud))
-                    return try ProjectArchiver.unpack(readable, intoProjectsFolder: root) { value in
-                        Task { @MainActor in progress(value) }
-                    }
+            return try await ArchiveFileAccess.withFile(at: url, mode: .read) { readable in
+                try CloudArchives.checkForImport(CloudArchives.state(of: readable, requireCloud: requireCloud))
+                return try ProjectArchiver.unpack(readable, intoProjectsFolder: root) { value in
+                    Task { @MainActor in progress(value) }
                 }
             }
-            if let coordinationError { throw coordinationError }
-            return try outcome.get()
         }
         let result = try await withTaskCancellationHandler {
             try await worker.value
