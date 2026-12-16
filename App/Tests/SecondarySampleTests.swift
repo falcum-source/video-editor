@@ -22,6 +22,56 @@ final class SecondarySampleTests: XCTestCase {
         XCTAssertEqual(input.grade.vignette, .none)
     }
 
+    func testSamplingThirdCorrectionUsesOnlyEarlierCorrectionsWithoutMasks() {
+        var first = HSLSecondary()
+        first.hueRange = 180
+        first.hueShift = 75
+        first.blur = 0.2
+        first.showMask = true
+        var second = HSLSecondary()
+        second.saturation = 0.4
+        second.hueRange = 180
+        second.showMask = true
+        second.maskPreview = .whiteOnBlack
+        var later = HSLSecondary()
+        later.brightness = 0.5
+        var color = ColorAdjustment()
+        color.grade.secondaries = [first, second, later, later]
+        let sample = SecondarySample.input(color, at: .zero, before: 2)
+        first.showMask = false
+        second.showMask = false
+        XCTAssertEqual(sample.grade.secondaries, [first, second])
+        let red = SIMD3<Double>(1, 0, 0)
+        XCTAssertEqual(sample.grade.applyAfterLook(red), second.apply(first.apply(red)))
+        XCTAssertTrue(color.grade.secondaries[0].showMask)
+        XCTAssertTrue(color.grade.secondaries[1].showMask)
+        XCTAssertTrue(SecondarySample.input(color, at: .zero, before: 0).grade.secondaries.isEmpty)
+        color.grade.off = [.secondary]
+        XCTAssertTrue(SecondarySample.input(color, at: .zero, before: 2).grade.active.secondaries.isEmpty)
+    }
+
+    func testPickUpdatesOnlyTargetAndNeverRecreatesRemovedSlot() throws {
+        var key = HSLSecondary()
+        key.showMask = true
+        key.contrast = 0.25
+        let stack = ColorGrade(secondaries: [HSLSecondary(), key, HSLSecondary()])
+        let frame = FramePixels(width: 1, height: 1, bytes: [0, 255, 0, 255])
+        func pick(_ index: Int, in grade: ColorGrade) -> ColorGrade? {
+            SecondarySample.pickedGrade(grade, index: index, in: frame, along: [SIMD2(0.5, 0.5)])
+        }
+        let result = try XCTUnwrap(pick(1, in: stack))
+        XCTAssertEqual(result.secondaries.count, 3)
+        XCTAssertEqual(result.secondaries[0], stack.secondaries[0])
+        XCTAssertEqual(result.secondaries[1].hue, 120, accuracy: 0.001)
+        XCTAssertEqual(result.secondaries[1].contrast, 0.25)
+        XCTAssertTrue(result.secondaries[1].showMask)
+        XCTAssertEqual(result.secondaries[2], stack.secondaries[2])
+        XCTAssertNil(pick(3, in: stack))
+        XCTAssertNil(pick(-1, in: stack))
+        XCTAssertNil(pick(1, in: .identity))
+        XCTAssertEqual(pick(0, in: .identity)?.secondaries.count, 1)
+    }
+
     func testTapUsesVisibleRowsAndPreservesCorrections() throws {
         var key = HSLSecondary()
         key.temperature = 0.2
