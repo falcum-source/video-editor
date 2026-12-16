@@ -55,6 +55,16 @@ extension EditorModel {
                 }
             }
         }
+        // Pin all matched files before waiting for the first long copy.
+        // One provider URL can refer to a different recording by the next turn.
+        let candidates = Array(Set(matches.compactMap { id, match -> URL? in
+            guard names[id] != nil, !review.contains(id), case .unique(let url) = match else { return nil }
+            return url
+        }))
+        let selected = await MediaImportStorage.selections(candidates)
+        try Task.checkCancellation()
+        guard rootProject == request, ownsSavedSource() else { throw AppSession.SessionError.unsaved }
+        let revisions = Dictionary(uniqueKeysWithValues: zip(candidates, selected)).compactMapValues { $0 }
         var needsSnapshot = true
         // In name order, so the notes come in an order the user can follow.
         for (id, name) in names.sorted(by: { $0.value.localizedStandardCompare($1.value) == .orderedAscending }) {
@@ -68,11 +78,15 @@ extension EditorModel {
                 notes.append("Use Locate for \(name) to review its redactions.")
                 continue
             }
+            guard let revision = revisions[file] else {
+                notes.append("Use Locate for \(name) when the file is available.")
+                continue
+            }
             if needsSnapshot {
                 snapshotBefore("Relink media")
                 needsSnapshot = false
             }
-            if let changes = await relink(mediaID: id, to: file) {
+            if let changes = await relink(mediaID: id, to: file, automatic: revision) {
                 notes.append(contentsOf: changes)
             } else {
                 // Gathered here rather than shown one alert after another.

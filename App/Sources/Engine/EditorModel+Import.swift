@@ -11,21 +11,36 @@ extension EditorModel {
     /// or of another kind); nil, with `message` set, if the file couldn't be used. A security-scoped URL (Files app)
     /// is handled here. Without a reviewer, skip changes to clip lengths or existing redactions.
     @MainActor
-    func relink(mediaID: UUID, to url: URL,
+    func relink(mediaID: UUID, to url: URL, automatic: MediaFileIdentity? = nil,
                 confirmChanges: (@MainActor ([String]) async -> Bool)? = nil) async -> [String]? {
         guard let wanted = rootProject.mediaItem(mediaID), wanted.hasFile, !isGone, ownsSavedSource() else { return nil }
         let scoped = url.startAccessingSecurityScopedResource()
         defer { if scoped { url.stopAccessingSecurityScopedResource() } }
         let staged: MediaLibrary.Staged
+        var kept = false
+        var receipt: MediaImportReceipt?
+        defer {
+            if let receipt {
+                if kept { pendingImports.append(receipt) }
+                else { _ = receipt.retire(saved: rootProject, media: library.folder) }
+            }
+        }
         do {
-            // Publish only the accepted replacement under the original media ID.
-            staged = try await library.stageImport(at: url, name: wanted.name)
+            // A second window can duplicate the saved project while Locate
+            // waits for approval. Exclude this recording until autosave commits it.
+            var batch = try MediaImportBatch(root: store.root)
+            defer { batch.cleanUp() }
+            try await batch.add(url, index: 0, expected: automatic)
+            guard let input = batch.inputs.first, !isGone, ownsSavedSource(), !Task.isCancelled,
+                  rootProject.mediaItem(mediaID) == wanted else { return nil }
+            receipt = try MediaImportReceipt(batch, in: store.importReceipts(rootProject.id))
+            staged = try await library.stageImport(at: input.url, name: wanted.name, moving: true,
+                                                   expected: input.revision, id: input.id)
         } catch {
             message = "Couldn't use \(url.lastPathComponent): \(error.localizedDescription)"
             return nil
         }
         let copied = staged.item
-        var kept = false
         defer { if !kept { library.discard(staged) } }
         guard wanted.fileName.isEmpty || copied.kind == wanted.kind else {
             message = "Choose the same type of media as \(wanted.name)."
@@ -72,6 +87,20 @@ extension EditorModel {
         guard MediaFileIdentity.readOnWorker(library.url(copied)) == staged.revision else {
             message = "The file changed during review. Use Locate to choose it again."
             return nil
+        }
+        // A recording absent during the folder scan may since have come
+        // back online. Never redirect its clips on a name match alone.
+        if automatic != nil, !wanted.fileName.isEmpty {
+            do {
+                _ = try FileManager.default.attributesOfItem(atPath: library.url(wanted).path)
+                message = "The original for \(wanted.name) is back. Use Locate to replace it."
+                return nil
+            } catch let error as CocoaError where error.code == .fileReadNoSuchFile || error.code == .fileNoSuchFile {
+                // Confirmed missing.
+            } catch {
+                message = "Couldn’t check the original for \(wanted.name). Try Locate when it’s available."
+                return nil
+            }
         }
         if !notes.isEmpty { snapshotBefore("Relink media") }
         do {
