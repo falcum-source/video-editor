@@ -13,12 +13,18 @@ pub struct History {
     /// The state before a drag that is still going on.
     drag_start: Option<Project>,
     pub limit: usize,
+    /// Goes up by one each time the project changes (an edit, undo, redo or a drag given up), so a screen can keep
+    /// what it worked out from the project until it changes. Not saved; the Swift History has no need of it.
+    revision: u64,
 }
 
 impl History {
     pub fn new(project: Project) -> History {
-        History { project, undo_steps: vec![], redo_steps: vec![], drag_start: None, limit: 200 }
+        History { project, undo_steps: vec![], redo_steps: vec![], drag_start: None, limit: 200, revision: 0 }
     }
+
+    /// See `revision`: different whenever the project may have changed.
+    pub fn revision(&self) -> u64 { self.revision }
 
     pub fn project(&self) -> &Project { &self.project }
     pub fn can_undo(&self) -> bool { !self.undo_steps.is_empty() }
@@ -45,6 +51,7 @@ impl History {
         let mut next = self.project.clone();
         let result = edit(&mut next)?;
         let before = std::mem::replace(&mut self.project, next);
+        self.revision += 1;
         if self.drag_start.is_none() { self.record(name, before); }
         Ok(result)
     }
@@ -57,7 +64,7 @@ impl History {
     }
 
     pub fn cancel_drag(&mut self) {
-        if let Some(before) = self.drag_start.take() { self.project = before; }
+        if let Some(before) = self.drag_start.take() { self.project = before; self.revision += 1; }
     }
 
     pub fn undo(&mut self) -> bool {
@@ -65,6 +72,7 @@ impl History {
         let Some(step) = self.undo_steps.pop() else { return false };
         let current = std::mem::replace(&mut self.project, step.project);
         self.redo_steps.push(Step { name: step.name, project: current });
+        self.revision += 1;
         true
     }
 
@@ -73,6 +81,7 @@ impl History {
         let Some(step) = self.redo_steps.pop() else { return false };
         let current = std::mem::replace(&mut self.project, step.project);
         self.undo_steps.push(Step { name: step.name, project: current });
+        self.revision += 1;
         true
     }
 }
@@ -80,6 +89,28 @@ impl History {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_revision_moves_on_with_every_change_and_only_then() {
+        let mut h = History::new(Project::new("t"));
+        let r0 = h.revision();
+        assert!(h.perform("Fail", |_| Err::<(), _>("no")).is_err());
+        assert_eq!(h.revision(), r0, "a failed edit changes nothing");
+        h.perform("Add", |p| { p.add_marker(crate::time::Time::ZERO, "m", crate::model::MarkerColor::Red); Ok::<_, ()>(()) }).unwrap();
+        let r1 = h.revision();
+        assert!(r1 > r0);
+        assert!(h.undo() && h.revision() > r1);
+        let r2 = h.revision();
+        assert!(h.redo() && h.revision() > r2);
+        let r3 = h.revision();
+        h.begin_drag();
+        assert_eq!(h.revision(), r3);
+        h.perform("", |p| { p.name = "x".into(); Ok::<_, ()>(()) }).unwrap();
+        let r4 = h.revision();
+        h.cancel_drag();
+        assert!(h.revision() > r4 && h.project().name != "x");
+        assert!(!h.undo() || h.revision() > r4);
+    }
 
     #[test]
     fn the_steps_are_listed_in_the_order_they_were_made() {

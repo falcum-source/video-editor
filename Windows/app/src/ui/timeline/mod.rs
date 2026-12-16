@@ -18,7 +18,7 @@ mod key_lines;
 mod track_keys;
 pub use draw::marker_colour;
 pub mod geometry;
-mod profile;
+pub(crate) mod profile;
 pub mod readouts;
 pub use profile::note_whole_frame;
 pub(super) mod thumbs;
