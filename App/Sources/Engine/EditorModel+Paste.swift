@@ -43,8 +43,8 @@ extension EditorModel {
     @discardableResult
     func pasteMedia(from pasteboard: UIPasteboard = .general) async -> [UUID] {
         // Clips copied in the editor are pasted as clips (gives no media ids).
-        if canPasteClips(from: pasteboard), let board = clipboardContents(from: pasteboard) {
-            await pasteClips(board)
+        if canPasteClips(from: pasteboard) {
+            if let board = clipboardContents(from: pasteboard) { await pasteClips(board) }
             return []
         }
         let png = MediaTransfer.PasteboardPNG(pasteboard)
@@ -66,10 +66,7 @@ extension EditorModel {
 
     @MainActor
     private func pasteMedia(_ providers: [NSItemProvider], pngFallback: MediaTransfer.PasteboardPNG?) async -> [UUID] {
-        if let board = await clipboard(in: providers) {
-            await pasteClips(board)
-            return []
-        }
+        if await handleClipDrop(providers, at: nil, track: nil) { return [] }
         return await transfer(providers, at: nil, track: nil, verb: .paste, pngFallback: pngFallback)
     }
 
@@ -82,12 +79,29 @@ extension EditorModel {
     func importDropped(_ providers: [NSItemProvider], at time: Time?, track: UUID?) async -> [UUID] {
         // Clips dragged from another window of the app (`dragItemProvider`): pasted there, the lowest copied track
         // of the dropped-on track's kind on it.
-        if let board = await clipboard(in: providers) {
-            let kind = track.flatMap { project.track($0)?.kind }
-            await pasteClips(board, at: time, videoTrack: kind == .video ? track : nil, audioTrack: kind == .audio ? track : nil)
-            return []
-        }
+        if await handleClipDrop(providers, at: time, track: track) { return [] }
         return await transfer(providers, at: time, track: track, verb: .drop)
+    }
+
+    /// Loading a drag from another window can finish after the user has
+    /// opened a different sequence. Never redirect it to that new timeline.
+    @MainActor
+    private func handleClipDrop(_ providers: [NSItemProvider], at time: Time?, track: UUID?) async -> Bool {
+        guard providers.contains(where: { $0.hasItemConformingToTypeIdentifier(ClipClipboard.typeIdentifier) })
+        else { return false }
+        let destination = rootProject, path = timelinePath, at = time ?? player.time
+        guard let board = await clipboard(in: providers) else {
+            message = "Couldn’t read the copied clips."
+            return true
+        }
+        guard !Task.isCancelled, !retired else { return true }
+        guard destination == rootProject, path == timelinePath else {
+            message = "The timeline changed during paste. Try again."
+            return true
+        }
+        let kind = track.flatMap { project.track($0)?.kind }
+        await pasteClips(board, at: at, videoTrack: kind == .video ? track : nil, audioTrack: kind == .audio ? track : nil)
+        return true
     }
 
     enum TransferVerb {

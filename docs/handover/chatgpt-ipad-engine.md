@@ -60,10 +60,15 @@ the measured frame. Section resets clear only that section’s keys. Trimmed arc
 animation and censor intervals with the media. Run the encoded frame comparison and UI tests on a Mac.
 
 ## Mixer automation
-Preview and export route automated paths through the audio tap. Track and submix gain and pan and
-master gain follow timeline keys with ramps between values. The mixer supports Touch recording.
-Listen back after releasing the control. There is no live monitoring of a new pass during the drag.
-Thirteen focused DSP tests passed locally. Verify the encoded audio test on a Mac.
+Arm Touch, start playback and drag a track or submix fader, pan control or the master fader.
+Active preview taps read the new value once per audio buffer and smooth the change over up to 2 ms.
+Releasing the control saves one undoable pass. Cancelling returns to the stored mix. Mute, solo and
+pre-fader routing still apply. Export reads only committed automation.
+
+A fader at zero can be monitored if its curve rises elsewhere. If it stays at zero for the entire
+timeline, Core leaves that route out of the composition. Write one nonzero volume key while paused
+before recording a live pass there. A pre-fader send can still be heard independently.
+Verify playback latency and the encoded audio test on Apple hardware.
 
 ## Auto Tone
 Basic Correction uses the selected clip’s ungraded frame and applies the six shared Auto Tone values

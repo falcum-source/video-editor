@@ -37,9 +37,11 @@ extension EditorModel {
             message = "The playhead moved. Start recording again at the new position."
             return false
         }
-        let url = library.folder.appendingPathComponent(UUID().uuidString + ".m4a")
+        let id = UUID()
+        let url = voiceOverRecovery.recording(id)
         do {
             try voiceOver.start(to: url, at: start, sequence: sequence)
+            voiceOverRecovery.began(id)
         } catch VoiceOverRecorder.Failure.microphoneBusy {
             message = "Finish recording in the other window first."
             return false
@@ -61,6 +63,9 @@ extension EditorModel {
         let destination = VoiceOverPlacement(start: start, sequence: voiceOver.sequence)
         player.pause()
         guard let url = voiceOver.stop() else { return }
+        if let id = UUID(uuidString: url.deletingPathExtension().lastPathComponent) {
+            voiceOverRecovery.stopped(id)
+        }
         player.seek(to: start)
         pendingVoiceOvers += 1
         let time = VoiceOverSaveTime()
@@ -80,8 +85,17 @@ extension EditorModel {
         guard voiceOver.isRecording else { return }
         let start = voiceOver.startTime
         player.pause()
-        voiceOver.cancel()
+        if let file = voiceOver.stop(), let id = UUID(uuidString: file.deletingPathExtension().lastPathComponent) {
+            voiceOverRecovery.stopped(id)
+            discardCapturedVoiceOver(id)
+        }
         player.seek(to: start)
+    }
+
+    @MainActor
+    private func discardCapturedVoiceOver(_ id: UUID) {
+        do { try voiceOverRecovery.discardCapture(id, in: rootProject) }
+        catch { message = "Couldn’t safely delete this recording. Check the file in the project’s Media folder." }
     }
 
     // MARK: Placing the recording
@@ -91,6 +105,15 @@ extension EditorModel {
         guard let id = UUID(uuidString: url.deletingPathExtension().lastPathComponent),
               url.deletingLastPathComponent().standardizedFileURL.path == library.folder.standardizedFileURL.path,
               url.pathExtension == "m4a", !rootProject.media.contains(where: { $0.id == id }) else { return }
+        defer {
+            // An unreadable take becomes available for another attempt.
+            // An unsaved edit remains reserved until its snapshot is on disk.
+            if rootProject.mediaItem(id) == nil { voiceOverRecovery.release(id) }
+        }
+        guard let identity = voiceOverRecovery.sealedCapture(id, in: rootProject) else {
+            if !isGone { message = "The recording changed. Check the file in the project’s Media folder." }
+            return
+        }
         // An interruption can race the recorder closing its file. Retry a
         // failed probe once, without treating a read failure as a short take.
         var opened = await MediaLibrary.open(url)
@@ -98,12 +121,12 @@ extension EditorModel {
             do { try await Task.sleep(nanoseconds: 200_000_000) } catch { return }
             opened = await MediaLibrary.open(url)
         }
-        guard let loaded = opened, loaded.video == nil, loaded.streams.count == 1 else {
-            if !isGone { message = "Couldn’t read the microphone recording. No clip was added." }
+        guard let loaded = opened, loaded.fileIdentity == identity, loaded.video == nil, loaded.streams.count == 1 else {
+            if !isGone { message = "Couldn’t read this take. Open Voice-over to check for an unfinished recording." }
             return
         }
         guard loaded.length >= EditorModel.shortestVoiceOver else {
-            try? FileManager.default.removeItem(at: url)
+            discardCapturedVoiceOver(id)
             return
         }
         let streams = await MediaLibrary.audioStreams(of: loaded.streams)
@@ -112,7 +135,11 @@ extension EditorModel {
         while isDragging, !isGone {
             do { try await Task.sleep(nanoseconds: 100_000_000) } catch { return }
         }
-        guard !isGone, !Task.isCancelled, !rootProject.media.contains(where: { $0.id == id }) else { return }
+        guard !isGone, !Task.isCancelled else { return }
+        guard streams.first?.channels == 1, voiceOverRecovery.sealedCapture(id, in: rootProject) == identity else {
+            message = "The recording changed. Check the file in the project’s Media folder."
+            return
+        }
         var item = MediaItem(id: id, name: VoiceOverPlacement.nextName(in: rootProject), kind: .audio,
                              fileName: url.lastPathComponent, duration: loaded.length, hasAudio: true)
         item.audioStreams = streams
@@ -133,6 +160,51 @@ extension EditorModel {
         } else {
             message = "Couldn't put the voice-over on the timeline."
         }
+    }
+
+    @MainActor
+    func unfinishedVoiceOvers() async -> [PendingVoiceOver] {
+        guard !isGone, ownsSavedSource(), let saved = store.savedProject(rootProject.id) else { return [] }
+        let recovery = voiceOverRecovery, snapshot = rootProject
+        return await Task.detached(priority: .utility) {
+            recovery.pending(in: snapshot, saved: saved)
+        }.value
+    }
+
+    /// Explicit recovery never changes the current cut or plays private audio.
+    @MainActor
+    func recoverVoiceOver(_ take: PendingVoiceOver) async -> Bool {
+        let recovery = voiceOverRecovery
+        guard readyToLeave, ownsSavedSource(), let saved = store.savedProject(rootProject.id),
+              !take.receipt.referenced(in: saved), recovery.reserve(take, in: rootProject) else { return false }
+        pendingVoiceOvers += 1
+        defer {
+            pendingVoiceOvers -= 1
+            if rootProject.mediaItem(take.id) == nil { recovery.release(take.id) }
+        }
+        let file = recovery.recording(take.id)
+        guard let loaded = await MediaLibrary.open(file), loaded.fileIdentity == take.identity,
+              loaded.video == nil, loaded.streams.count == 1, loaded.length >= Self.shortestVoiceOver else { return false }
+        let streams = await MediaLibrary.audioStreams(of: loaded.streams)
+        guard streams.first?.channels == 1, !isGone, !Task.isCancelled, !isDragging, ownsSavedSource(),
+              recovery.matches(take, in: rootProject) else { return false }
+        var item = MediaItem(id: take.id, name: VoiceOverPlacement.nextName(in: rootProject), kind: .audio,
+                             fileName: take.receipt.name, duration: loaded.length, hasAudio: true)
+        item.audioStreams = streams
+        library.install(loaded, for: item.id)
+        guard editProject("Recover voice-over", { $0.media.append(item) }) else { return false }
+        return saveNow()
+    }
+
+    @MainActor
+    func discardVoiceOver(_ take: PendingVoiceOver) -> Bool {
+        guard readyToLeave, ownsSavedSource(), let saved = store.savedProject(rootProject.id),
+              !take.receipt.referenced(in: saved) else { return false }
+        do {
+            versionKeeper.flush()
+            try voiceOverRecovery.discard(take, in: rootProject)
+            return true
+        } catch { return false }
     }
 }
 

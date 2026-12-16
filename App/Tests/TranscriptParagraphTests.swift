@@ -44,4 +44,88 @@ final class TranscriptParagraphTests: XCTestCase {
         XCTAssertNil(doc.paragraph(containing: 46...48))
         XCTAssertNil(doc.paragraph(containing: 49...49))
     }
+
+    func testReviewSeparatesDeliberateClearsFromUnresolvedSpeech() {
+        let id = UUID()
+        var words = (0..<5).map {
+            TranscriptWord(text: "Yes", start: Time(seconds: Double($0)), duration: Time(seconds: 1))
+        }
+        words[1].speakerCleared = true
+        words[2].speakerCleared = true
+        let file = Transcript(mediaID: id, locale: "en", words: words)
+        let clip = Clip(mediaID: id, start: .zero, duration: Time(seconds: 5))
+        let timeline = clip.timelineWords(file, trackID: UUID())
+        for source in [id, nil] {
+            let doc = TranscriptDocument(timeline: timeline, source: source, files: [id: file], rate: .fps30)
+            XCTAssertTrue(doc.separatesCleared)
+            XCTAssertEqual(doc.unlabelled, [0...0, 1...2, 3...4])
+            XCTAssertEqual(doc.runs(.unresolved), [0...0, 3...4])
+            XCTAssertEqual(doc.speakerPassage(from: 0...0, forward: true, filter: .unresolved), 3...4)
+            XCTAssertEqual(doc.speakerPassage(from: 3...4, forward: false, filter: .unresolved), 0...0)
+            XCTAssertEqual(doc.tapSelection(at: (doc.text as NSString).range(of: "Speaker cleared").location), 1...2)
+            XCTAssertNil(doc.paragraph(containing: 2...3))
+        }
+    }
+
+    func testAutomaticReviewStopsForGapsOverlapsAndMissingSourceWords() {
+        let id = UUID()
+        let words = [0.0, 1, 5, 6, 6.5, 8, 9, 10].map {
+            TranscriptWord(text: "Here", start: Time(seconds: $0), duration: Time(seconds: 1), speaker: 0)
+        }
+        let file = Transcript(mediaID: id, locale: "en", words: words)
+        let clip = Clip(mediaID: id, start: .zero, duration: Time(seconds: 11))
+        var timeline = clip.timelineWords(file, trackID: UUID())
+        let doc = TranscriptDocument(timeline: timeline, source: nil, files: [id: file], rate: .fps30,
+                                     inferred: [id: Set(words.indices)])
+        XCTAssertEqual(doc.runs(.all), [0...1, 2...2, 3...3, 4...4, 5...7])
+        XCTAssertEqual(doc.detected, doc.runs(.all))
+        XCTAssertNil(doc.detection(1...2))
+        XCTAssertNil(doc.detection(2...3))
+        XCTAssertNil(doc.detection(3...4))
+        timeline.remove(at: 6)
+        let edited = TranscriptDocument(timeline: timeline, source: nil, files: [id: file], rate: .fps30)
+        XCTAssertEqual(edited.runs(.all).suffix(2), [5...5, 6...6])
+    }
+
+    func testReviewLimitUsesOriginalRecordingEvenInReverse() {
+        let id = UUID()
+        let words = (0..<10).map {
+            TranscriptWord(text: "Hello", start: Time(seconds: Double($0)), duration: Time(seconds: 1))
+        }
+        let file = Transcript(mediaID: id, locale: "en", words: words)
+        var clip = Clip(mediaID: id, start: .zero, duration: Time(seconds: 10))
+        clip.reversed = true
+        let timeline = clip.timelineWords(file, trackID: UUID())
+        XCTAssertEqual(timeline.first?.index, 9)
+        let doc = TranscriptDocument(timeline: timeline, source: nil, files: [id: file], rate: .fps30)
+        XCTAssertEqual(doc.unlabelled, [0...7, 8...9])
+        XCTAssertEqual(doc.paragraph(containing: 0...7), 0...9)
+        XCTAssertFalse(doc.separatesCleared)
+    }
+
+    func testHighlightFollowsOverlappingSpeechAndLeavesPausesEmpty() {
+        let id = UUID()
+        let text = ["你好", "👩🏽‍💻", "مَرْحَبًا", "שָׁלוֹם", "cafe\u{301}"]
+        let timing = [(1, 6), (2, 1), (2, 3), (4, 0), (8, 1)]
+        let words = zip(text, timing).map { value, span in
+            TranscriptWord(text: value, start: Time(seconds: Double(span.0)), duration: Time(seconds: Double(span.1)))
+        }
+        let file = Transcript(mediaID: id, locale: "zh", words: words)
+        let clip = Clip(mediaID: id, start: .zero, duration: Time(seconds: 10))
+        let timeline = clip.timelineWords(file, trackID: UUID())
+        let doc = TranscriptDocument(timeline: timeline, source: nil, files: [id: file], rate: .fps30)
+        XCTAssertEqual(doc.words.map(\.text), text)
+        let expected: [Int?] = [nil, 0, 1, 2, 2, 0, 0, nil, 4, nil]
+        for i in expected.indices.reversed() {
+            XCTAssertEqual(doc.playingWord(at: Time(seconds: Double(i))), expected[i], "Seek to \(i)")
+        }
+        for i in text.indices {
+            let range = doc.ranges[i]
+            XCTAssertEqual((doc.text as NSString).substring(with: range), text[i])
+            XCTAssertEqual(doc.tapSelection(at: NSMaxRange(range) - 1), i...i)
+        }
+        XCTAssertEqual(doc.selection(NSUnionRange(doc.ranges[1], doc.ranges[4])), 1...4)
+        let source = TranscriptDocument(timeline: timeline, source: id, files: [id: file], rate: .fps30)
+        XCTAssertNil(source.playingWord(at: Time(seconds: 2)))
+    }
 }

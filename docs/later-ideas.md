@@ -26,3 +26,13 @@ depth estimation on sampled frames and reuse the result between frames where mot
 Cache maps within a memory budget, pause analysis when playback needs the resources and do no scanning for
 clips without the effect. Compare dropped frames, memory, battery and export quality against the same shot
 without the effect before choosing defaults.
+
+Once approved, a first experiment could check the imported original for HEIF/JPEG auxiliary depth
+or disparity, or a Cinematic video disparity track. A Photos edit or transcode can discard this data. A
+subject mask supports simple background blur but cannot tell how far away objects are. Test ordinary footage
+separately, without model downloads or running inference during playback.
+
+Try a small rolling cache. At 256 × 144, a 16-bit map takes 72 KiB before padding, about 21 MiB per minute
+at five samples per second. Keep the source timestamps and orientation with the maps. Test focus changes,
+edge flicker and blur near cuts on rotated, variable-rate, reversed and HDR clips. Compare preview and export
+on both platforms before settling on a shared format or sample rate.

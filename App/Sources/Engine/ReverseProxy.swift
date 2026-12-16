@@ -20,6 +20,7 @@ final class ReversedMedia {
         var audioStreams: [AVAssetTrack?] = []
         /// IDs on the original recording. A CAF gets its own unrelated track ID.
         var sourceTrackIDs: [Int] = []
+        var hold = PictureHold()
 
         /// The reversed sound of a stream (AudioStreams.swift); nil when not made.
         func audio(stream: Int) -> AVAssetTrack? {

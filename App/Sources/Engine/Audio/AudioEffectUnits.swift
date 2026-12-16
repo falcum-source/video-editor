@@ -12,7 +12,7 @@ final class AudioEffectUnit {
     private let defaults: [Double]
     private let values: SampleBuffer<Double>
 
-    init(_ effect: AudioEffect, format: AudioFormat) {
+    init(_ effect: AudioEffect, format: AudioFormat, sharedMood: SoundMoodAudioProcessor? = nil) {
         kind = effect.kind
         let parameters = effect.kind.parameters
         settings = parameters.map { effect.parameters[$0.key] ?? Animatable(value: $0.defaultValue) }
@@ -36,7 +36,7 @@ final class AudioEffectUnit {
         case .deHum: processor = DeHumProcessor(format)
         case .limiter: processor = LimiterProcessor(format)
         // Sound moods: the core's chain (SoundMoods.swift, MoodDSP.swift).
-        case .mood: processor = SoundMoodAudioProcessor(format, mood: effect.mood ?? .behindWall)
+        case .mood: processor = sharedMood ?? SoundMoodAudioProcessor(format, mood: effect.mood ?? .behindWall)
         case .stereoWidth: processor = StereoWidthProcessor()
         }
     }

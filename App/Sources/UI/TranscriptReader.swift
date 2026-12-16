@@ -75,7 +75,7 @@ struct TranscriptReader: UIViewRepresentable {
             guard !doc.timeline.isEmpty else { return }
             let model = reader.model
             playback = model.player.$time
-                .map { model.transcriptWordIndex(at: $0, in: doc.timeline) }
+                .map { doc.playingWord(at: $0) }
                 .removeDuplicates()
                 .sink { [weak self, weak view] index in
                     guard let self, let view else { return }

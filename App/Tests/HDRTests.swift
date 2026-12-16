@@ -79,10 +79,18 @@ final class HDRTests: XCTestCase {
     }
 
     func testRenderCacheUnitsOfAnHDRProjectAreHDR() throws {
-        let settings = RenderUnitJob.videoSettings(width: 640, height: 360, frameRate: .fps30, hevc: true, color: .hdr(.hlg))
+        for transfer in [TransferFunction.hlg, .pq] {
+            XCTAssertNil(RenderUnitJob.videoSettings(width: 640, height: 360, frameRate: .fps30,
+                                                      hevc: false, color: .hdr(transfer)))
+        }
+        let settings = try XCTUnwrap(RenderUnitJob.videoSettings(width: 640, height: 360, frameRate: .fps30,
+                                                                  hevc: true, color: .hdr(.hlg)))
         let color = try XCTUnwrap(settings[AVVideoColorPropertiesKey] as? [String: Any])
         XCTAssertEqual(color[AVVideoTransferFunctionKey] as? String, AVVideoTransferFunction_ITU_R_2100_HLG)
-        let sdr = RenderUnitJob.videoSettings(width: 640, height: 360, frameRate: .fps30, hevc: true)
+        let fallback = try XCTUnwrap(RenderUnitJob.videoSettings(width: 640, height: 360, frameRate: .fps30,
+                                                                  hevc: false, color: .sdrToneMapped))
+        XCTAssertEqual(fallback[AVVideoCodecKey] as? AVVideoCodecType, AVVideoCodecType.h264)
+        let sdr = try XCTUnwrap(RenderUnitJob.videoSettings(width: 640, height: 360, frameRate: .fps30, hevc: true))
         let sdrColor = try XCTUnwrap(sdr[AVVideoColorPropertiesKey] as? [String: Any])
         XCTAssertEqual(sdrColor[AVVideoTransferFunctionKey] as? String, AVVideoTransferFunction_ITU_R_709_2)
     }

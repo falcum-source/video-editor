@@ -25,7 +25,7 @@ extension EditorModel {
     func exportForOtherEditor(format: ExchangeFormat, includeMedia: ArchiveMediaMode = .all,
                               handle: Time = Time(seconds: 1), mediaBaseURL: URL? = nil,
                               progress: @escaping @MainActor (Double) -> Void = { _ in }) async throws -> OtherEditorExport {
-        saveNow()
+        if !exportOnly { guard ownsSavedSource(), saveNow() else { throw AppSession.SessionError.unsaved } }
         let project = rootProject
         let mediaFolder = store.folder(project.id).appendingPathComponent(ProjectArchive.mediaFolder, isDirectory: true)
         return try await OtherEditorExporter.export(project, mediaFolder: mediaFolder, format: format, media: includeMedia,
@@ -37,6 +37,15 @@ extension EditorModel {
 
 /// The work behind `exportForOtherEditor`, off the main thread.
 enum OtherEditorExporter {
+    // An open share in another window may still need every byte. Only clear
+    // older launches once, as for project archives.
+    private static let sharingRoot: URL = {
+        let files = FileManager.default
+        let root = files.temporaryDirectory.appendingPathComponent("OtherEditors", isDirectory: true)
+        try? files.removeItem(at: root)
+        return root
+    }()
+
     // FCPXML uses absolute levels for volume keyframes. Fold an animated track's
     // fader into every clip once, including static neighbours on the same track.
     private static func foldFaders(_ tracks: inout [Track], notes: inout [String]) {
@@ -64,9 +73,10 @@ enum OtherEditorExporter {
                        handle: Time, mediaBaseURL: URL?,
                        progress: @escaping @Sendable (Double) -> Void) async throws -> OtherEditorExport {
         let files = FileManager.default
-        // The temporary folder holds the last export only (with media it can be large).
-        let folder = files.temporaryDirectory.appendingPathComponent("OtherEditors", isDirectory: true)
-        try? files.removeItem(at: folder)
+        try Task.checkCancellation()
+        let folder = sharingRoot.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        var published = false
+        defer { if !published { try? files.removeItem(at: folder) } }
         let scratch = folder.appendingPathComponent(".trims", isDirectory: true)
         try files.createDirectory(at: scratch, withIntermediateDirectories: true)
         defer { try? files.removeItem(at: scratch) }
@@ -76,6 +86,16 @@ enum OtherEditorExporter {
         var notes = review.notes
 
         // 1. For trimmed media, the cut copies; the project's clips move to match them.
+        var recordings: [URL: MediaFileIdentity] = [:]
+        func recording(_ name: String) async throws -> URL? {
+            guard ZipPath.isSafe(name), !name.unicodeScalars.contains("/") else { throw ArchiveFailure.damaged }
+            let url = mediaFolder.appendingPathComponent(name, isDirectory: false)
+            if recordings[url] != nil { return url }
+            guard files.fileExists(atPath: url.path) else { return nil }
+            guard let identity = await MediaFileIdentity.read(url) else { throw ArchiveFailure.damaged }
+            recordings[url] = identity
+            return url
+        }
         var exported = project
         var trimmed: [UUID: URL] = [:]
         if media == .trimmed {
@@ -88,8 +108,7 @@ enum OtherEditorExporter {
                 try Task.checkCancellation()
                 defer { done += 1; progress(0.4 * Double(done) / Double(max(1, wanted.count))) }
                 guard let item = project.mediaItem(id), !item.fileName.isEmpty else { continue }
-                let source = mediaFolder.appendingPathComponent(item.fileName)
-                guard files.fileExists(atPath: source.path) else { continue }
+                guard let source = try await recording(item.fileName) else { continue }
                 let reach = (used[id]?.end ?? range.end) - range.start
                 if let cut = try await MediaTrimmer.trim(source, item: item, range: range, mustReach: reach,
                                                          into: scratch, baseName: id.uuidString + "-trim") {
@@ -119,6 +138,8 @@ enum OtherEditorExporter {
         if media == .none {
             let url = folder.appendingPathComponent(result.fileName, isDirectory: false)
             try result.data.write(to: url, options: .atomic)
+            try Task.checkCancellation()
+            published = true
             progress(1)
             return OtherEditorExport(url: url, format: format, warnings: notes + result.warnings, disclosure: disclosure)
         }
@@ -127,8 +148,10 @@ enum OtherEditorExporter {
         var sources: [UUID: URL] = [:]
         var total: Int64 = Int64(result.data.count)
         for file in result.media where !file.projectFileName.isEmpty {
-            let url = trimmed[file.mediaID] ?? mediaFolder.appendingPathComponent(file.projectFileName)
-            guard files.fileExists(atPath: url.path) else {
+            let url: URL
+            if let cut = trimmed[file.mediaID] { url = cut }
+            else if let source = try await recording(file.projectFileName) { url = source }
+            else {
                 notes.append("The file of \(file.exportedName) is missing; it is left out.")
                 continue
             }
@@ -142,17 +165,28 @@ enum OtherEditorExporter {
         let zip = folder.appendingPathComponent(ExchangePackage.folderName(for: result) + ".zip", isDirectory: false)
         let start = media == .trimmed ? 0.4 : 0
         let package = result
-        let found = sources
-        try await Task.detached(priority: .userInitiated) {
-            do {
-                try ExchangePackage.writeZip(package, files: found, to: zip, options: options, codec: CompressionZipCodec()) { written in
-                    progress(start + (1 - start) * min(1, Double(written) / Double(max(1, total))))
-                }
-            } catch {
-                try? FileManager.default.removeItem(at: zip)
-                throw error
+        let found = sources, estimate = max(1, total)
+        let writer = Task.detached(priority: .userInitiated) {
+            try Task.checkCancellation()
+            var previous = -1
+            try ExchangePackage.writeZip(package, files: found, to: zip, options: options, codec: CompressionZipCodec()) { written in
+                let value = min(0.999, start + (1 - start) * Double(written) / Double(estimate))
+                guard Int(value * 100) > previous else { return }
+                previous = Int(value * 100)
+                progress(value)
             }
-        }.value
+        }
+        try await withTaskCancellationHandler {
+            try await writer.value
+        } onCancel: {
+            writer.cancel()
+        }
+        for (source, identity) in recordings {
+            try Task.checkCancellation()
+            guard await MediaFileIdentity.read(source) == identity else { throw ArchiveFailure.recordingChanged }
+        }
+        try Task.checkCancellation()
+        published = true
         progress(1)
         return OtherEditorExport(url: zip, format: format, warnings: notes + result.warnings, disclosure: disclosure)
     }

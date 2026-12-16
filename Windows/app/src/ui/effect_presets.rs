@@ -105,7 +105,6 @@ pub fn apply_drag(editor: &mut Editor, clip: Id, drag: &PresetDrag) -> bool {
 /// The Presets section of the Effects panel. Gives true when one was put on the selected clip.
 pub fn section(ui: &mut egui::Ui, editor: &mut Editor) -> bool {
     let mut applied = false;
-    widgets::section(ui, "Presets");
     let target = editor.selected_clip().map(|c| c.id).filter(|&id| super::nesting::can_apply_preset(editor) && editor.project().clip(id).is_some());
     let mut rows: Vec<(PresetDrag, String, bool, bool)> = EffectPreset::built_in().into_iter()
         .map(|p| (PresetDrag::BuiltIn(p.id.to_string()), p.name.to_string(), p.is_timed(), false)).collect();

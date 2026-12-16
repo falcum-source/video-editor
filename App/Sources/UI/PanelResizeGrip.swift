@@ -27,9 +27,10 @@ struct PanelDividers: View {
 }
 
 /// Only this overlay follows a pointer. Save the new size and reflow the editor once, on release.
-private struct PanelResizeGrip: View {
+struct PanelResizeGrip: View {
     let split: PanelSplit
     @Binding var percent: Int
+    var columnWidth: CGFloat? = nil
     @State private var drag: PanelSplit.Drag?
     @GestureState private var translation: CGSize? = nil
 
@@ -40,7 +41,7 @@ private struct PanelResizeGrip: View {
     }
 
     private func handle(at point: CGPoint) -> some View {
-        let vertical = split.direction == .rows
+        let vertical = split.vertical
         let resizing = drag?.split == split
         let target = resizing ? drag?.destination(translation ?? .zero).point ?? point : point
         return Capsule()
@@ -66,7 +67,7 @@ private struct PanelResizeGrip: View {
             .onChange(of: translation == nil) { _, ended in if ended { drag = nil } }
             .onDisappear { drag = nil }
             .accessibilityElement(children: .ignore)
-            .accessibilityLabel(split.isSide ? "Resize side panels" : "Resize preview")
+            .accessibilityLabel(split.stack != nil ? "Resize stacked panels" : (split.isSide ? "Resize side panels" : "Resize preview"))
             .accessibilityValue(split.isSide ? "Size \(percent)" : "\(percent) percent")
             .accessibilityAdjustableAction { direction in
                 let step = direction == .increment ? 1 : -1
@@ -79,7 +80,7 @@ private struct PanelResizeGrip: View {
             .overlay {
                 if resizing {
                     Rectangle().fill(Studio.sky)
-                        .frame(width: vertical ? split.layout.size.width : 2,
+                        .frame(width: vertical ? (columnWidth ?? split.layout.size.width) : 2,
                                height: vertical ? 2 : split.layout.size.height)
                         .offset(y: vertical ? 0 : split.layout.size.height / 2 - point.y)
                         .allowsHitTesting(false)

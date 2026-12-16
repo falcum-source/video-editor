@@ -45,25 +45,11 @@ struct SpeakerReading: Sendable {
             frames += 1
             energy += power
             guard power.isFinite, power > floor, high > 0 else { continue }
-            // Take the first convincing peak to avoid mistaking a multiple of the period for a lower voice.
-            var last = 0.0, previous = 0.0
-            for lag in 22...110 {
-                var cross = 0.0, norm = 0.0
-                for i in 0..<208 {
-                    let a = x[i], b = x[i + lag]
-                    cross += a * b
-                    norm += a * a + b * b
-                }
-                let match = 2 * cross / max(1e-12, norm)
-                if last > 0.78, last > previous, last >= match {
-                    // Quiet gaps and consonants should carry less weight than a strong vowel.
-                    voicedEnergy += power * last
-                    pitches.append(12 * log2(80 / Double(lag - 1)))
-                    balances.append(10 * log10(high / power))
-                    break
-                }
-                previous = last
-                last = match
+            if let peak = pitchPeak(x) {
+                // Quiet gaps and consonants should carry less weight than a strong vowel.
+                voicedEnergy += power * peak.strength
+                pitches.append(12 * log2(80 / Double(peak.lag)))
+                balances.append(10 * log10(high / power))
             }
         }
         guard pitches.count >= 3, voicedEnergy >= 0.8 * energy, energy.isFinite else { return nil }
@@ -73,6 +59,35 @@ struct SpeakerReading: Sendable {
         guard pitches[3*n/4] - pitches[n/4] < 3, !SpeechOverlap.likely(pcm, quietMic: quietMic) else { return nil }
         return SpeakerReading(pitch: pitches[n/2], brightness: balances[n/2],
                               level: 10 * log10(energy / Double(frames * x.count)), requiresIndependentMic: quietMic)
+    }
+
+    /// Compare four candidate periods at once, preserving the order of
+    /// additions for each correlation and the first convincing peak across
+    /// lane boundaries. A later multiple would suggest a lower voice.
+    static func pitchPeak(_ x: [Double]) -> (lag: Int, strength: Double)? {
+        guard x.count == 320 else { return nil }
+        var last = 0.0, previous = 0.0
+        // The padded search 21...112 fits exactly (207 + 112 == 319).
+        // Only 22...110 contributes to the peak decision.
+        for base in stride(from: 21, through: 109, by: 4) {
+            var cross = SIMD4<Double>.zero, norm = SIMD4<Double>.zero
+            for i in 0..<208 {
+                let j = i + base
+                let a = SIMD4<Double>(repeating: x[i])
+                let b = SIMD4(x[j], x[j + 1], x[j + 2], x[j + 3])
+                cross += a * b
+                norm += a * a + b * b
+            }
+            for lane in 0..<4 {
+                let lag = base + lane
+                guard (22...110).contains(lag) else { continue }
+                let match = 2 * cross[lane] / max(1e-12, norm[lane])
+                if last > 0.78, last > previous, last >= match { return (lag - 1, last) }
+                previous = last
+                last = match
+            }
+        }
+        return nil
     }
 
     /// Reject crosstalk: only use a microphone with a clear lead.

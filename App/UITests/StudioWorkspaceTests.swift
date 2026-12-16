@@ -126,6 +126,63 @@ final class StudioWorkspaceTests: XCTestCase {
     }
 
     @MainActor
+    func testStudioSourcesAndStackedEffectTargets() throws {
+        try XCTSkipUnless(UIDevice.current.userInterfaceIdiom == .pad)
+        continueAfterFailure = false
+        let device = XCUIDevice.shared
+        let previous = device.orientation
+        defer { device.orientation = previous }
+        device.orientation = .landscapeLeft
+        let app = XCUIApplication()
+        app.launchArguments = ["-demo"]
+        app.launch()
+        XCTAssertTrue(app.buttons["editor.play"].waitForHittable(timeout: 30))
+        restoreEditorLayout(app)
+        app.buttons["Layout"].tap()
+        app.buttons["Workspaces"].tap()
+        let studio = app.buttons["workspace.Studio"]
+        XCTAssertTrue(studio.waitForHittable())
+        studio.tap()
+
+        let project = app.buttons["Project media"]
+        XCTAssertTrue(project.waitForHittable())
+        project.tap()
+        let source = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Add Red'")).firstMatch
+        XCTAssertTrue(source.waitForHittable())
+        XCTAssertLessThanOrEqual(source.frame.maxY, app.buttons["Effects panel menu"].frame.minY)
+        XCTAssertTrue(app.buttons["Find project media"].isHittable)
+        app.buttons["Gallery"].tap()
+        XCTAssertTrue(app.buttons["gallery.request"].appears(within: 4))
+
+        let clip = app.buttons.matching(NSPredicate(
+            format: "identifier BEGINSWITH 'editor.clip.' AND label BEGINSWITH 'Red,'"
+        )).firstMatch
+        XCTAssertTrue(clip.waitForHittable())
+        if !clip.isSelected { clip.tap() }
+        let panel = app.scrollViews["editor.clipInspector"].firstMatch
+        for id in ["motionBlur", "crop"] {
+            let tile = app.buttons["effect.add." + id]
+            XCTAssertTrue(tile.waitForHittable())
+            tile.tap()
+            XCTAssertTrue(panel.buttons["effect.remove." + id].appears(within: 4))
+        }
+        let targets = ["Motion blur", "Move Motion blur", "Motion blur, effect 1", "effect.remove.motionBlur"]
+        var frames = [CGRect]()
+        for id in targets {
+            let button = panel.buttons[id].firstMatch
+            XCTAssertTrue(button.waitForHittable(), id)
+            assertMinimumTouchTarget(button, name: id)
+            XCTAssertGreaterThanOrEqual(button.frame.minX, panel.frame.minX - 1)
+            XCTAssertLessThanOrEqual(button.frame.maxX, panel.frame.maxX + 1)
+            for other in frames {
+                XCTAssertFalse(other.insetBy(dx: 1, dy: 1).intersects(button.frame), id)
+            }
+            frames.append(button.frame)
+        }
+        restoreEditorLayout(app)
+    }
+
+    @MainActor
     func testLegacyPortraitSplitDoesNotAddALandscapeColumn() throws {
         try XCTSkipUnless(UIDevice.current.userInterfaceIdiom == .pad)
         let device = XCUIDevice.shared

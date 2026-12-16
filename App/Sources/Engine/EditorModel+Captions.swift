@@ -321,15 +321,23 @@ enum CaptionSpeechPrivacy {
 }
 
 enum CaptionGenerationReview {
-    /// Resolve region spelling without silently switching to a different spoken language.
+    /// Match script as well as speech. For example zh-Hant-TW may be offered
+    /// as zh-TW. A local Simplified recognizer should never take its place.
     static func language(for id: String, available: [RecognitionLanguage]) -> RecognitionLanguage? {
         func key(_ value: String) -> String {
             value.replacingOccurrences(of: "_", with: "-").lowercased()
         }
         let target = key(id)
         if let match = available.first(where: { key($0.id) == target }) { return match }
-        guard let base = target.split(separator: "-").first else { return nil }
-        let same = available.filter { key($0.id).split(separator: "-").first == base }
+        let wanted = Locale.Language(identifier: target)
+        guard let base = wanted.languageCode else { return nil }
+        let same = available.filter {
+            let candidate = Locale.Language(identifier: $0.id)
+            return candidate.languageCode == base && candidate.script == wanted.script
+        }
+        if let region = wanted.region, let match = same.first(where: {
+            Locale.Language(identifier: $0.id).region == region
+        }) { return match }
         return same.first(where: { $0.onDevice }) ?? same.first
     }
 
@@ -348,17 +356,25 @@ enum CaptionGenerationReview {
                 .map { $0.trimmingCharacters(in: punctuation) }.joined(separator: " ")
         }
         let text = normalized(captions.map(\.text).joined(separator: " "))
-        // The same text can have new, corrected or cleared speaker assignments. As in
-        // Project.titleWords, expand a phrase returned as one word into its displayed tokens.
-        func speakers(_ caption: TimedCaption) -> [Int?] {
-            if caption.words.isEmpty {
-                return Array(repeating: nil, count: caption.text.split(whereSeparator: \.isWhitespace).count)
-            }
-            return caption.words.flatMap { word in
-                word.text.split(whereSeparator: \.isWhitespace).map { _ in word.speaker }
+        // Retiming a middle take can move the words without changing the text or
+        // the outer bounds. Expand phrases as Project.titleWords does. For untimed
+        // titles only the line's first token has a known start.
+        typealias Cue = (speaker: Int?, start: Time?)
+        func untimed(_ text: String, at start: Time) -> [Cue] {
+            text.split(whereSeparator: \.isWhitespace).indices.map { (nil, $0 == 0 ? start : nil) }
+        }
+        let requested = captions.flatMap { caption -> [Cue] in
+            if caption.words.isEmpty { return untimed(caption.text, at: caption.range.start) }
+            return caption.words.flatMap { word -> [Cue] in
+                let count = word.text.split(whereSeparator: \.isWhitespace).count
+                guard count > 0 else { return [] }
+                let step = word.duration.flicks / Int64(count)
+                return (0..<count).map { index in
+                    let start = word.start + Time(flicks: Int64(index) * step)
+                    return (word.speaker, start.clamped(caption.range.start, caption.range.end))
+                }
             }
         }
-        let requested = captions.flatMap(speakers)
         let tolerance = Time(seconds: 0.35).flicks
         // Prefer visible matches so a hidden copy cannot block consolidating duplicate tracks.
         let ordered = tracks.filter { !$0.hidden } + tracks.filter(\.hidden)
@@ -369,11 +385,19 @@ enum CaptionGenerationReview {
                   abs((end - last.range.end).flicks) <= tolerance else { return false }
             let existing = titles.compactMap(\.title)
             guard normalized(existing.map(\.text).joined(separator: " ")) == text else { return false }
-            let saved = existing.flatMap { title -> [Int?] in
-                if !title.words.isEmpty { return title.words.map(\.speaker) }
-                return Array(repeating: nil, count: title.text.split(whereSeparator: \.isWhitespace).count)
+            let saved = titles.flatMap { clip -> [Cue] in
+                guard let title = clip.title else { return [] }
+                if title.words.isEmpty { return untimed(title.text, at: clip.start) }
+                return title.words.map { word in
+                    (word.speaker, clip.timelineTime(atSource: word.start).clamped(clip.start, clip.end))
+                }
             }
-            return saved == requested
+            guard saved.count == requested.count else { return false }
+            return zip(saved, requested).allSatisfy { old, new in
+                guard old.speaker == new.speaker else { return false }
+                guard let a = old.start, let b = new.start else { return true }
+                return abs((a - b).flicks) <= tolerance
+            }
         }
     }
 

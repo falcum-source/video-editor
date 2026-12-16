@@ -13,12 +13,6 @@ struct EditorExchangeSheet: View {
     @State private var issue: String?
     @State private var acknowledged = false
 
-    // The engine replaces its previous temporary folder on each invocation.
-    // Keep a second window from replacing the file while the first can still share it.
-    private final class Slot {}
-    @MainActor private static weak var active: Slot?
-    @State private var slot = Slot()
-
     private let sky = Color(red: 0.49, green: 0.75, blue: 1)
     private let panel = Color(red: 0.106, green: 0.118, blue: 0.149)
     private var fileType: String { mode == .none ? format.fileExtension.uppercased() : "ZIP" }
@@ -157,20 +151,12 @@ struct EditorExchangeSheet: View {
 
     @MainActor private func prepare() {
         guard operation == nil, result == nil else { return }
-        guard Self.active == nil else {
-            issue = "Finish sharing the timeline in the other window first."
-            return
-        }
-        Self.active = slot
         let id = UUID()
         operation = id
         issue = nil
         percent = 0
         Task { @MainActor in
-            defer {
-                operation = nil
-                if result == nil { Self.active = nil }
-            }
+            defer { operation = nil }
             do {
                 result = try await model.exportForOtherEditor(format: format, includeMedia: mode) { fraction in
                     guard operation == id, fraction.isFinite else { return }

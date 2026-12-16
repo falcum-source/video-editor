@@ -51,8 +51,8 @@ final class StillImageTests: XCTestCase {
         let replacement = try XCTUnwrap(cache.frame(url, side: 640, ticket: StillTicket()))
         XCTAssertEqual(replacement.bitmap.extent.size, CGSize(width: 640, height: 320))
         XCTAssertNotEqual(final.revision, replacement.revision)
-        XCTAssertFalse(library.stills.matches(url))
+        XCTAssertFalse(library.pictureRevisions.matches(url))
         await library.open([item])
-        XCTAssertTrue(library.stills.matches(url))
+        XCTAssertTrue(library.pictureRevisions.matches(url))
     }
 }

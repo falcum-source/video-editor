@@ -27,20 +27,18 @@ typealias SlowMotionBlend = ShiftedLane
 enum TimeRemapRenderer {
     /// Longest piece where a ramp's speed changes, in project frames.
     static let stepFrames: Int64 = 2
-    /// How long one held frame is taken from the file (as the builder's edge handles).
-    static let holdFrame = Time(seconds: 1.0 / 60)
 
     /// Puts a remapped clip (with `before` and `after` of handle) on a composition track. `reversedFrom` is the same
     /// kind of track of the file's reversed copy, if made. `video`: held frames are shown (for sound they are
     /// silent). False if nothing could be put there.
     static func insert(_ clip: Clip, before: Time, after: Time, mediaLength: Time, from: AVAssetTrack,
-                       reversedFrom: AVAssetTrack?, into to: AVMutableCompositionTrack, video: Bool, frame: Time) -> Bool {
+                       reversedFrom: AVAssetTrack?, into to: AVMutableCompositionTrack, video: Bool, frame: Time, hold: PictureHold) -> Bool {
         if clip.reversed, reversedFrom == nil {
             return video ? insertSteppedReverse(clip, before: before, after: after, mediaLength: mediaLength, from: from,
-                                                into: to, frame: frame) : false
+                                                into: to, frame: frame, timing: hold) : false
         }
-        let pieces = clip.remapPieces(before: before, after: after, mediaLength: mediaLength,
-                                      step: Time(flicks: frame.flicks * stepFrames), holdFrame: holdFrame)
+        let pieces = hold.pieces(clip, before: before, after: after, length: mediaLength,
+                                step: Time(flicks: frame.flicks * stepFrames))
         return insert(pieces, from: from, reversedFrom: reversedFrom, into: to, video: video)
     }
 
@@ -52,7 +50,10 @@ enum TimeRemapRenderer {
         for piece in pieces where piece.timeline.duration > .zero && piece.source.duration > .zero {
             if piece.hold && !video { continue }
             guard let file = piece.reversedFile ? reversedFrom : from else { continue }
-            guard (try? to.insertTimeRange(piece.source.cm, of: file, at: piece.timeline.start.cm)) != nil else { continue }
+            guard (try? to.insertTimeRange(piece.source.cm, of: file, at: piece.timeline.start.cm)) != nil else {
+                if piece.hold { return false }
+                continue
+            }
             if piece.source.duration != piece.timeline.duration {
                 to.scaleTimeRange(CMTimeRange(start: piece.timeline.start.cm, duration: piece.source.duration.cm),
                                   toDuration: piece.timeline.duration.cm)
@@ -65,18 +66,22 @@ enum TimeRemapRenderer {
     /// A reversed clip whose reversed copy isn't ready: every few frames, the original's frame for that moment,
     /// held. Choppy but in the right place, so the edit can be seen at once.
     private static func insertSteppedReverse(_ clip: Clip, before: Time, after: Time, mediaLength: Time,
-                                             from: AVAssetTrack, into to: AVMutableCompositionTrack, frame: Time) -> Bool {
+                                             from: AVAssetTrack, into to: AVMutableCompositionTrack, frame: Time,
+                                             timing: PictureHold) -> Bool {
         let step = Time(flicks: frame.flicks * 4)
-        let hold = min(holdFrame, mediaLength)
         var at = clip.start - before
         let end = clip.end + after
         var pieces: [RemapPiece] = []
         while at < end {
             let next = min(end, at + step)
             // The end of the frame on screen is the moment shown (reversed); its start is a frame earlier.
-            let shown = clip.sourceTime(at: Time(flicks: (at.flicks + next.flicks) / 2)) - hold
-            let source = min(max(.zero, shown), mediaLength - hold)
-            pieces.append(RemapPiece(timeline: TimeRange(start: at, end: next), source: TimeRange(start: source, duration: hold),
+            let shown = clip.sourceTime(at: Time(flicks: (at.flicks + next.flicks) / 2))
+            let first = max(.zero, timing.track?.start ?? .zero)
+            let boundary = min(mediaLength, max(first + timing.limit, shown))
+            guard let source = timing.source(at: boundary, within: TimeRange(start: .zero, end: boundary)) else {
+                return false
+            }
+            pieces.append(RemapPiece(timeline: TimeRange(start: at, end: next), source: source,
                                      hold: true, reversedFile: false))
             at = next
         }
@@ -88,10 +93,10 @@ enum TimeRemapRenderer {
     /// compositor has the next frame to mix with. nil when not needed or not possible.
     static func blendTrack(for clip: Clip, item: MediaItem, before: Time, after: Time, mediaLength: Time,
                            from: AVAssetTrack, reversedFrom: AVAssetTrack?, lane: inout AVMutableCompositionTrack?,
-                           composition: AVMutableComposition, frame: Time) -> SlowMotionBlend? {
+                           composition: AVMutableComposition, frame: Time, hold: PictureHold) -> SlowMotionBlend? {
         guard clip.slowMotionQuality != .frameSampling, !clip.freeze, clip.speedBounds.lowerBound < 1 else { return nil }
         return shiftedTrack(for: clip, item: item, byMediaFrames: 1, before: before, after: after, mediaLength: mediaLength,
-                            from: from, reversedFrom: reversedFrom, lane: &lane, composition: composition, frame: frame)
+                            from: from, reversedFrom: reversedFrom, lane: &lane, composition: composition, frame: frame, hold: hold)
     }
 
     /// For a clip whose motion blur measures the movement in its picture (`EffectRenderer.measuresFlow`): the same
@@ -100,10 +105,10 @@ enum TimeRemapRenderer {
     /// first frame, so the clip's very first frame has no movement to blur. nil when not needed or not possible.
     static func previousFrameTrack(for clip: Clip, item: MediaItem, before: Time, after: Time, mediaLength: Time,
                                    from: AVAssetTrack, reversedFrom: AVAssetTrack?, lane: inout AVMutableCompositionTrack?,
-                                   composition: AVMutableComposition, frame: Time) -> ShiftedLane? {
+                                   composition: AVMutableComposition, frame: Time, hold: PictureHold) -> ShiftedLane? {
         guard !clip.freeze, EffectRenderer.measuresFlow(clip.effects) else { return nil }
         return shiftedTrack(for: clip, item: item, byMediaFrames: -1, before: before, after: after, mediaLength: mediaLength,
-                            from: from, reversedFrom: reversedFrom, lane: &lane, composition: composition, frame: frame)
+                            from: from, reversedFrom: reversedFrom, lane: &lane, composition: composition, frame: frame, hold: hold)
     }
 
     /// The clip's pieces shifted by whole frames of its media in the order they play (1: the next frame, −1: the one
@@ -112,7 +117,7 @@ enum TimeRemapRenderer {
     private static func shiftedTrack(for clip: Clip, item: MediaItem, byMediaFrames frames: Int64, before: Time,
                                      after: Time, mediaLength: Time, from: AVAssetTrack, reversedFrom: AVAssetTrack?,
                                      lane: inout AVMutableCompositionTrack?, composition: AVMutableComposition,
-                                     frame: Time) -> ShiftedLane? {
+                                     frame: Time, hold: PictureHold) -> ShiftedLane? {
         if clip.reversed, reversedFrom == nil { return nil }
         let mediaFrame = item.frameRate?.frame ?? frame
         guard mediaFrame > .zero else { return nil }
@@ -120,8 +125,8 @@ enum TimeRemapRenderer {
         // Later in the file played: later in the original, earlier in it when reversed.
         var shifted = clip
         shifted.sourceStart = clip.reversed ? clip.sourceStart - by : clip.sourceStart + by
-        let pieces = shifted.remapPieces(before: before, after: after, mediaLength: mediaLength,
-                                         step: Time(flicks: frame.flicks * stepFrames), holdFrame: holdFrame)
+        let pieces = hold.pieces(shifted, before: before, after: after, length: mediaLength,
+                                step: Time(flicks: frame.flicks * stepFrames))
         if lane == nil { lane = composition.addMutableTrack(withMediaType: .video, preferredTrackID: kCMPersistentTrackID_Invalid) }
         guard let track = lane, insert(pieces, from: from, reversedFrom: reversedFrom, into: track, video: true) else { return nil }
         return ShiftedLane(track: track.trackID, mediaFrame: mediaFrame, mediaLength: mediaLength)

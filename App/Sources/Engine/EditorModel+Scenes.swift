@@ -1,3 +1,4 @@
+import AVFoundation
 import EditorCore
 import Foundation
 
@@ -20,7 +21,7 @@ extension EditorModel {
     @discardableResult
     func detectScenes(in clipID: UUID, settings: SceneDetectionSettings = .standard, split: Bool = true,
                       markers: Bool = false, subclips: Bool = false) async -> Bool {
-        guard split || markers || subclips else { return false }
+        guard !Task.isCancelled, split || markers || subclips else { return false }
         guard let clip = project.clip(clipID), let item = project.mediaItem(clip.mediaID), item.kind == .video,
               !clip.freeze else {
             message = "Scene edit detection works on video clips."
@@ -30,7 +31,7 @@ extension EditorModel {
         let handle = Time(seconds: 1)
         let wanted = TimeRange(start: max(.zero, clip.sourceStart - handle),
                                end: min(item.duration, clip.sourceRange.end + handle))
-        guard await sceneSignal(of: item.id, covering: wanted, progressID: clipID) != nil else { return false }
+        guard await sceneSignal(of: item, clip: clip, covering: wanted) != nil else { return false }
         // The clip may have changed while it was read (the result waits for a drag to end).
         guard let mediaCuts = sceneMediaCuts(in: clipID, settings: settings) else { return false }
         guard !project.sceneCutTimes(in: clipID, cuts: mediaCuts).isEmpty else {
@@ -40,6 +41,7 @@ extension EditorModel {
         let shots = subclips ? (sceneMediaShots(in: clipID, settings: settings) ?? []) : []
         let mediaID = item.id, binName = EditorModel.shotBinName(item.name)
         let name = split ? "Scene edit detection" : markers ? "Add scene markers" : "Make subclips from shots"
+        guard !Task.isCancelled else { return false }
         let done = edit(name) { p in
             if markers { try p.addSceneMarkers(for: clipID, cuts: mediaCuts) }
             if split { try p.splitAtSceneCuts(clipID, cuts: mediaCuts) }
@@ -69,7 +71,7 @@ extension EditorModel {
         let handle = Time(seconds: 1)
         let wanted = TimeRange(start: max(.zero, clip.sourceStart - handle),
                                end: min(item.duration, clip.sourceRange.end + handle))
-        return await sceneSignal(of: item.id, covering: wanted, progressID: clipID) != nil
+        return await sceneSignal(of: item, clip: clip, covering: wanted) != nil
     }
 
     /// The shots in the part of its media a clip plays, in media time, back to back; nil when not read yet.
@@ -98,8 +100,7 @@ extension EditorModel {
             message = "Scene edit detection works on videos."
             return nil
         }
-        guard let signal = await sceneSignal(of: mediaID, covering: TimeRange(start: .zero, duration: item.duration),
-                                             progressID: mediaID) else { return nil }
+        guard let signal = await sceneSignal(of: item, clip: nil, covering: TimeRange(start: .zero, duration: item.duration)) else { return nil }
         return signal.shots(settings, in: TimeRange(start: .zero, duration: item.duration))
     }
 
@@ -133,6 +134,7 @@ extension EditorModel {
     func makeShotSubclips(of mediaID: UUID, settings: SceneDetectionSettings = .standard)
         async -> (bin: UUID?, subclips: [UUID])? {
         guard let shots = await detectScenes(inMedia: mediaID, settings: settings) else { return nil }
+        guard !Task.isCancelled else { return nil }
         return makeShotSubclips(of: mediaID, shots: shots)
     }
 
@@ -167,27 +169,31 @@ extension EditorModel {
     // MARK: Reading
 
     /// The scene signal of a media file covering `wanted`: the one kept, else read now in the background (with the
-    /// analysis bar for `progressID`) over `wanted` and whatever was read before, and kept. Waits for a drag to end
+    /// analysis bar for the clip or media item) over `wanted` and whatever was read before, and kept. Waits for a drag to end
     /// before answering. nil, with `message` except when cancelled, when it couldn't.
     @MainActor
-    private func sceneSignal(of mediaID: UUID, covering wanted: TimeRange, progressID: UUID) async -> SceneSignal? {
+    private func sceneSignal(of item: MediaItem, clip: Clip?, covering wanted: TimeRange) async -> SceneSignal? {
+        let request = SceneRead(sequence: timelinePath, clip: clip, item: item)
+        guard !Task.isCancelled, !isGone, !isDragging, request.matches(project, sequence: timelinePath) else { return nil }
+        let mediaID = item.id
         let folder = analysisFolder
         let known = SceneLibrary.shared.signal(for: mediaID, in: folder)
-        if let known, known.covers(wanted) { return known }
+        if let known, known.covers(wanted) { return Task.isCancelled ? nil : known }
         var range = wanted
         if let known {
             range = TimeRange(start: min(known.range.start, wanted.start), end: max(known.range.end, wanted.end))
         }
         let progress = analysis
-        guard progress.begin(.scenes, clipID: progressID) else {
+        guard progress.begin(.scenes, clipID: clip?.id ?? mediaID) else {
             message = "Another analysis is going on. Wait for it or cancel it first."
             return nil
         }
         defer { progress.end() }
         await open()
-        guard !progress.isCancelled else { return nil }
-        guard let item = project.mediaItem(mediaID), item.kind == .video else {
-            message = "Scene edit detection works on videos."
+        guard !Task.isCancelled, !progress.isCancelled, !isGone,
+              request.matches(project, sequence: timelinePath) else { return nil }
+        guard library.entry(mediaID)?.asset.url.standardizedFileURL == library.url(item).standardizedFileURL else {
+            message = "Couldn't open the recording for scene detection."
             return nil
         }
         range = TimeRange(start: max(.zero, range.start), end: min(item.duration, range.end))
@@ -201,28 +207,34 @@ extension EditorModel {
         }
         let report = progress.reporter()
         let readRange = range
-        let job = Task.detached(priority: .userInitiated) { () -> Result<SceneSignal, Error> in
-            Result { try SceneAnalysis.read(reader, mediaID: mediaID, range: readRange, progress: report) }
+        let job = Task.detached(priority: .userInitiated) { () -> Result<(SceneSignal, Data), Error> in
+            Result {
+                let signal = try SceneAnalysis.read(reader, mediaID: mediaID, range: readRange, progress: report)
+                try Task.checkCancellation()
+                // Several hundred thousand samples on an hour of Replay footage.
+                return (signal, try JSONEncoder().encode(signal))
+            }
         }
         progress.attach { job.cancel() }
-        let outcome = await job.value
-        guard !progress.isCancelled else { return nil }
+        let outcome = await withTaskCancellationHandler(operation: { await job.value }, onCancel: { job.cancel() })
+        guard !Task.isCancelled, !progress.isCancelled, !isGone else { return nil }
         switch outcome {
         case .failure(let error):
             if !(error is CancellationError) {
                 message = (error as? LocalizedError)?.errorDescription ?? "Scene detection failed: \(error.localizedDescription)"
             }
             return nil
-        case .success(let signal):
-            // A restore or relink can keep the media ID while the reader finishes.
-            guard rootProject.mediaItem(mediaID)?.fileName == item.fileName else { return nil }
-            do {
-                try SceneLibrary.shared.save(signal, in: folder)
-            } catch {
-                // Still usable now; it is read again next time.
+        case .success(let result):
+            let (signal, data) = result
+            guard await SceneRead.ready(dragging: { isDragging }, stopped: { isGone || progress.isCancelled }) else {
+                return nil
             }
-            while isDragging { try? await Task.sleep(nanoseconds: 100_000_000) }
-            guard !isGone, !progress.isCancelled, rootProject.mediaItem(mediaID)?.fileName == item.fileName else { return nil }
+            let revision = await MediaFileIdentity.read(library.url(item))
+            guard !Task.isCancelled, !progress.isCancelled, !isGone, !isDragging,
+                  request.matches(project, sequence: timelinePath), revision == reader.revision,
+                  library.entry(mediaID)?.asset === reader.asset else { return nil }
+            // Keep the in-memory signal even if the cache file cannot be written.
+            try? SceneLibrary.shared.save(signal, in: folder, encoded: data)
             return signal
         }
     }

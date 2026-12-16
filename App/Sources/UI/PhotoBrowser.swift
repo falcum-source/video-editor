@@ -3,8 +3,10 @@ import SwiftUI
 struct PhotoBrowser: View {
     @ObservedObject var model: EditorModel
 
+    let minimum: CGFloat
+
     var body: some View {
-        GalleryContent(model: model).equatable()
+        GalleryContent(model: model, minimum: minimum).equatable()
     }
 }
 
@@ -16,7 +18,10 @@ private struct GalleryContent: View, Equatable {
     private let isOpen: Bool
     private let isImporting: Bool
 
-    init(model: EditorModel) {
+    private let minimum: CGFloat
+
+    init(model: EditorModel, minimum: CGFloat) {
+        self.minimum = minimum
         self.model = model
         modelID = ObjectIdentifier(model)
         isOpen = model.isOpen
@@ -24,7 +29,8 @@ private struct GalleryContent: View, Equatable {
     }
 
     nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
-        lhs.modelID == rhs.modelID && lhs.isOpen == rhs.isOpen && lhs.isImporting == rhs.isImporting
+        lhs.modelID == rhs.modelID && lhs.minimum == rhs.minimum
+            && lhs.isOpen == rhs.isOpen && lhs.isImporting == rhs.isImporting
     }
 
     @ObservedObject private var gallery = PhotoGallery.shared
@@ -185,7 +191,7 @@ private struct GalleryContent: View, Equatable {
 
     // Capture one fetch result for both count and lookup, even if the library changes during a scroll.
     private func grid(_ items: GalleryItems) -> some View {
-        LazyVGrid(columns: [GridItem(.adaptive(minimum: 96, maximum: 156), spacing: 4)], spacing: 4) {
+        LazyVGrid(columns: [GridItem(.adaptive(minimum: minimum, maximum: 156), spacing: 4)], spacing: 4) {
             ForEach(0..<items.count, id: \.self) { index in
                 let item = items.item(at: index)
                 let order = selection.positions[item.id]

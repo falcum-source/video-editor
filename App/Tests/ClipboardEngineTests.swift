@@ -141,6 +141,58 @@ final class ClipboardEngineTests: XCTestCase {
         XCTAssertEqual(model.rootProject, target)
     }
 
+    @MainActor
+    func testLockedTargetRejectsPasteWithoutKeepingTheCopiedFile() async throws {
+        let store = makeStore()
+        var source = try store.create(name: "From")
+        let media = MediaItem(name: "Poster", kind: .image, fileName: "poster.png", duration: .zero)
+        source.media = [media]
+        let picture = try source.insert(media: media.id, inTrack: source.videoTracks[0].id, at: .zero)
+        let board = try source.copy(clips: [picture.id])
+        let original = store.mediaFolder(source.id).appendingPathComponent(media.fileName)
+        try Data([1, 2, 3]).write(to: original)
+        var target = try store.create(name: "To")
+        target.tracks[0].locked = true
+        try store.save(target)
+        let model = try EditorModel(opening: target, store: store)
+        defer { model.release() }
+        let pasted = await model.pasteClips(board, at: .zero)
+        XCTAssertFalse(pasted)
+        XCTAssertFalse(model.isImporting)
+        XCTAssertFalse(model.canUndo)
+        XCTAssertEqual(model.rootProject, target)
+        XCTAssertTrue(try FileManager.default.contentsOfDirectory(atPath: store.mediaFolder(target.id).path).isEmpty)
+        XCTAssertEqual(try Data(contentsOf: original), Data([1, 2, 3]))
+    }
+
+    @MainActor
+    func testWindowDropCannotLandInSequenceOpenedDuringProviderRead() async throws {
+        let store = makeStore()
+        var source = try store.create(name: "From")
+        let media = MediaItem(name: "Camera", kind: .video, fileName: "camera.mov", duration: Time(seconds: 2))
+        source.media = [media]
+        let picture = try source.insert(media: media.id, inTrack: source.videoTracks[0].id, at: .zero)
+        let bytes = try source.copy(clips: [picture.id]).encoded()
+        var target = try store.create(name: "To")
+        let sequence = try target.newSequence(name: "Other timeline")
+        try store.save(target)
+        let model = try EditorModel(opening: target, store: store)
+        defer { model.release() }
+        let provider = NSItemProvider()
+        provider.registerDataRepresentation(forTypeIdentifier: ClipClipboard.typeIdentifier, visibility: .ownProcess) { done in
+            Task { @MainActor in
+                XCTAssertTrue(model.openSequence(sequence))
+                done(bytes, nil)
+            }
+            return nil
+        }
+        _ = await model.importDropped([provider], at: .zero, track: nil)
+        XCTAssertEqual(model.timelinePath, [sequence])
+        XCTAssertEqual(model.rootProject, target)
+        XCTAssertTrue(model.message?.contains("timeline changed") == true)
+        XCTAssertFalse(model.canUndo)
+    }
+
     func testSeveralSelectedClipsGroupDeleteAndDuplicate() async throws {
         let model = try await openDemo(makeStore())
         await MainActor.run {

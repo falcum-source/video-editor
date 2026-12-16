@@ -38,8 +38,9 @@ enum CaptionTranslationStatus: Equatable {
 /// Translate only enabled titles. Keep the source track alongside the requests
 /// so an answer received after a censor, timing change or deletion is discarded.
 struct CaptionTranslationRequest: Sendable {
+    typealias Line = (id: UUID, text: String)
     let track: Track
-    let lines: [(id: UUID, text: String)]
+    let lines: [Line]
 
     init?(project: Project, trackID: UUID?) {
         guard let id = trackID ?? project.captionTracks.first?.id, let source = project.track(id) else { return nil }
@@ -64,6 +65,47 @@ struct CaptionTranslationRequest: Sendable {
         answers.count == lines.count && lines.allSatisfy {
             answers[$0.id]?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false
         }
+    }
+
+    /// Limit transient framework requests and discard the entire reply on a
+    /// missing, foreign or duplicate ID. Apple's responses can be out of order.
+    @MainActor
+    func collect(stillCurrent: @MainActor () -> Bool,
+                 translate: @MainActor (ArraySlice<Line>) async throws -> [Line]) async throws -> [UUID: String]? {
+        var answers: [UUID: String] = [:]
+        for start in stride(from: 0, to: lines.count, by: 128) {
+            guard !Task.isCancelled, stillCurrent() else { throw CancellationError() }
+            let batch = lines[start..<min(start + 128, lines.count)]
+            let expected = Set(batch.map(\.id))
+            let reply = try await translate(batch)
+            guard !Task.isCancelled, stillCurrent() else { throw CancellationError() }
+            guard reply.count == batch.count else { return nil }
+            for (id, text) in reply {
+                guard expected.contains(id), answers[id] == nil,
+                      !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
+                answers[id] = text
+            }
+        }
+        return answers
+    }
+
+    /// Title insertion is expensive on long tracks. Work on a private project
+    /// so an edit, a cancelled task or a failed placement cannot publish half a track.
+    func placed(in snapshot: Project, answers: [UUID: String], language: String,
+                style: CaptionStyle, hideSource: Bool) throws -> (project: Project, id: UUID) {
+        try Task.checkCancellation()
+        var p = snapshot
+        let id = try p.addTranslatedCaptions(from: track.id, translations: answers,
+                                             language: language, style: style)
+        try Task.checkCancellation()
+        guard p.track(id)?.clips.count == lines.count else { throw CaptionError.nothingToCaption }
+        CaptionTimelineBounds.ensureVisible(trackID: id, in: &p)
+        if hideSource {
+            guard canHideSource, let index = p.tracks.firstIndex(where: { $0.id == track.id }),
+                  p.tracks[index] == track else { throw EditError.trackLocked }
+            p.tracks[index].hidden = true
+        }
+        return (p, id)
     }
 }
 
@@ -128,10 +170,7 @@ extension EditorModel {
             message = "There are no captions to translate."
             return nil
         }
-        let requests = request.lines.map {
-            TranslationSession.Request(sourceText: $0.text, clientIdentifier: $0.id.uuidString)
-        }
-        var translations: [UUID: String] = [:]
+        let translations: [UUID: String]
         do {
             try await session.prepareTranslation()
             try Task.checkCancellation()
@@ -140,11 +179,22 @@ extension EditorModel {
                 message = "The captions changed. Translate the updated track again."
                 return nil
             }
-            let responses = try await session.translations(from: requests)
-            for response in responses {
-                guard let key = response.clientIdentifier, let clipID = UUID(uuidString: key) else { continue }
-                translations[clipID] = response.targetText
+            let answers = try await request.collect(stillCurrent: { !isGone && stillCurrent() }) { batch in
+                let requests = batch.map {
+                    TranslationSession.Request(sourceText: $0.text, clientIdentifier: $0.id.uuidString)
+                }
+                let responses = try await session.translations(from: requests)
+                guard responses.count == requests.count else { return [] }
+                return responses.compactMap { response in
+                    guard let key = response.clientIdentifier, let id = UUID(uuidString: key) else { return nil }
+                    return (id, response.targetText)
+                }
             }
+            guard let answers else {
+                message = "Some captions couldn’t be translated. No track was added."
+                return nil
+            }
+            translations = answers
         } catch is CancellationError {
             return nil
         } catch {
@@ -176,20 +226,24 @@ extension EditorModel {
             message = "Some captions couldn’t be translated. No track was added."
             return nil
         }
-        var made: UUID?
-        let done = edit("Translate captions") { p in
-            let id = try p.addTranslatedCaptions(from: request.track.id, translations: answers,
-                                                  language: language, style: style)
-            guard p.track(id)?.clips.count == request.lines.count else { throw CaptionError.nothingToCaption }
-            CaptionTimelineBounds.ensureVisible(trackID: id, in: &p)
-            if hideSource {
-                guard let index = p.tracks.firstIndex(where: { $0.id == request.track.id }),
-                      p.tracks[index] == request.track else { throw EditError.trackLocked }
-                p.tracks[index].hidden = true
-            }
-            made = id
+        let snapshot = project
+        let placement = Task.detached(priority: .userInitiated) {
+            try request.placed(in: snapshot, answers: answers, language: language, style: style, hideSource: hideSource)
         }
-        if !done { message = "Couldn't put the translated captions on the timeline." }
-        return done ? made : nil
+        do {
+            let made = try await withTaskCancellationHandler {
+                try await placement.value
+            } onCancel: { placement.cancel() }
+            guard !Task.isCancelled, !isGone, stillCurrent() else { return nil }
+            guard !isDragging, project == snapshot else {
+                message = "The timeline changed. Translate the updated track again."
+                return nil
+            }
+            if edit("Translate captions", { $0 = made.project }) { return made.id }
+        } catch {
+            guard !Task.isCancelled, !isGone, stillCurrent() else { return nil }
+        }
+        message = "Couldn't put the translated captions on the timeline."
+        return nil
     }
 }

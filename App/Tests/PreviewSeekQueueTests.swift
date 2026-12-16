@@ -34,6 +34,30 @@ final class PreviewSeekQueueTests: XCTestCase {
         XCTAssertEqual(exact.target, latest.target)
     }
 
+    func testPlayInterruptsEvenTheLastApproximateScrubAndKeepsTheNewestJump() {
+        let target = Time(seconds: 10)
+        var queue = PreviewSeekQueue()
+        XCTAssertNil(queue.playbackRetarget)
+        XCTAssertTrue(queue.begin(target, near: true))
+        XCTAssertNil(queue.pending)
+        XCTAssertEqual(queue.playbackRetarget, target)
+        for n in 1...120 {
+            let at = target + Time(flicks: Int64(n) * FrameRate.fps30.frame.flicks)
+            XCTAssertFalse(queue.begin(at, scrubbing: true))
+            XCTAssertEqual(queue.playbackRetarget, at)
+        }
+        XCTAssertFalse(queue.begin(.zero))
+        XCTAssertEqual(queue.playbackRetarget, .zero)
+        _ = queue.complete()
+        XCTAssertNil(queue.playbackRetarget)
+        XCTAssertTrue(queue.begin(target))
+        XCTAssertNil(queue.playbackRetarget, "Exact seeks need no restart")
+        XCTAssertFalse(queue.begin(.zero))
+        XCTAssertEqual(queue.playbackRetarget, .zero)
+        XCTAssertFalse(queue.begin(target))
+        XCTAssertNil(queue.playbackRetarget)
+    }
+
     func testResizeOrEditNeedsOneFreshPictureEvenAtSamePosition() {
         var queue = PreviewSeekQueue()
         let frame = FrameRate.ntsc30.frame

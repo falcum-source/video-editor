@@ -1,3 +1,4 @@
+import AVFoundation
 import Combine
 import EditorCore
 import Foundation
@@ -65,6 +66,19 @@ final class AudioAnalysisProgress: ObservableObject {
 }
 
 extension EditorModel {
+    /// Wait outside an interactive undo group. Once a task is cancelled, sleep
+    /// throws immediately. Retrying it would spin on the main actor until a
+    /// finger-up event that the actor can no longer process.
+    @MainActor
+    func canApplyAudioAnalysis(_ flag: AnalysisCancelFlag) async -> Bool {
+        while !isGone, !Task.isCancelled, !flag.isCancelled, audioAnalysis.flag === flag {
+            if !isDragging { return true }
+            do { try await Task.sleep(nanoseconds: 100_000_000) }
+            catch { return false }
+        }
+        return false
+    }
+
     // MARK: Beats
 
     /// The beats found in a media file, if detected.
@@ -83,22 +97,37 @@ extension EditorModel {
             message = "That has no sound to find beats in."
             return nil
         }
-        guard audioAnalysis.begin(.beats) else { return nil }
+        guard !Task.isCancelled, !isGone, audioAnalysis.begin(.beats) else { return nil }
         defer { audioAnalysis.end() }
         let flag = audioAnalysis.flag
         let report = audioAnalysis.reporter()
+        let path = timelinePath
+        guard let entry = library.entry(mediaID), entry.matchesCensorTracks(of: item) else {
+            message = "Check the recording and its sound tracks before detecting beats."
+            return nil
+        }
         guard let signal = await analysisAudio.signal(for: item, cancel: flag, progress: { report(0.8 * $0) }) else {
-            if !flag.isCancelled { message = "The sound of \(item.name) couldn't be read." }
+            if !flag.isCancelled, !Task.isCancelled { message = "The sound of \(item.name) couldn't be read." }
             return nil
         }
         let found: BeatGrid? = await Task.detached(priority: .utility) { BeatDetector.analyze(signal, settings: settings) }.value
-        guard !flag.isCancelled else { return nil }
+        guard !flag.isCancelled, !Task.isCancelled, !isGone else { return nil }
         guard let found, found.confidence >= 0.05 else {
             message = "No steady beat was found in \(item.name)."
             return nil
         }
-        while isDragging { try? await Task.sleep(nanoseconds: 100_000_000) }
-        guard !isGone, !flag.isCancelled else { return nil }
+        guard await canApplyAudioAnalysis(flag) else { return nil }
+        // The beat grid is reused by Remix. A relink, including an in-place
+        // replacement in Files, must not attach the previous song's timing.
+        let identity = await MediaFileIdentity.read(entry.asset.url)
+        guard !isGone, !flag.isCancelled, !Task.isCancelled else { return nil }
+        guard !isDragging, path == timelinePath, project.mediaItem(mediaID) == item,
+              identity != nil, identity == entry.fileIdentity,
+              let current = library.entry(mediaID), current.asset === entry.asset,
+              current.matchesCensorTracks(of: item) else {
+            message = "The recording or timeline changed. Detect beats again."
+            return nil
+        }
         guard proEdit("Detect beats", { try $0.setBeatGrid(found, for: mediaID) }) else { return nil }
         return beatGrid(of: mediaID)
     }
@@ -218,7 +247,7 @@ extension EditorModel {
         let parts = others.count + 1
         guard let refSignal = await analysisAudio.signal(for: refItem, stream: refClip.audioStreamIndex, cancel: flag,
                                                          progress: audioAnalysis.reporter(part: 0, of: parts)) else {
-            if !flag.isCancelled { message = "The sound of \(refItem.name) couldn't be read." }
+            if !flag.isCancelled, !Task.isCancelled { message = "The sound of \(refItem.name) couldn't be read." }
             return [:]
         }
         var out: [UUID: AudioSyncResult] = [:]
@@ -231,7 +260,7 @@ extension EditorModel {
             }.value
             if let result { out[id] = result }
         }
-        if flag.isCancelled { return [:] }
+        if flag.isCancelled || Task.isCancelled || isGone { return [:] }
         audioAnalysis.setLastSync(out)
         return out
     }
@@ -248,7 +277,10 @@ extension EditorModel {
             message = "Choose a clip to line it up with."
             return false
         }
+        let before = project, path = timelinePath
         let found = await findSync(reference: ref, clips: targets, maxLag: maxLag)
+        let flag = audioAnalysis.flag
+        guard !flag.isCancelled, !Task.isCancelled, !isGone else { return false }
         let sure = found.filter { $0.value.confidence >= minimumConfidence }
         guard !sure.isEmpty else {
             if !found.isEmpty { message = "The sounds didn't match clearly enough to line them up." }
@@ -256,7 +288,11 @@ extension EditorModel {
             return false
         }
         // Offsets are between the files whose sound was read: the clips' sound clips, which share their timing.
-        while isDragging { try? await Task.sleep(nanoseconds: 100_000_000) }
+        guard await canApplyAudioAnalysis(flag) else { return false }
+        guard timelinePath == path, project == before else {
+            message = "The timeline changed. Analyze the sound again."
+            return false
+        }
         let done = proEdit("Sync by sound") { try $0.syncClips(to: ref, offsets: sure.mapValues(\.offset)) }
         if done, sure.count < found.count {
             message = "\(found.count - sure.count) of the clips didn't match clearly enough and stayed where they were."
@@ -300,12 +336,19 @@ extension EditorModel {
     @MainActor
     @discardableResult
     func removeSilences(settings: SilenceSettings = SilenceSettings(), tracks: [UUID]? = nil) async -> Bool {
+        let before = project, path = timelinePath
         let found = await silencePreview(settings: settings, tracks: tracks)
+        let flag = audioAnalysis.flag
+        guard !flag.isCancelled, !Task.isCancelled, !isGone else { return false }
         guard !found.isEmpty else {
             message = "No silences that long were found."
             return false
         }
-        while isDragging { try? await Task.sleep(nanoseconds: 100_000_000) }
+        guard await canApplyAudioAnalysis(flag) else { return false }
+        guard timelinePath == path, project == before else {
+            message = "The timeline changed. Analyze the sound again."
+            return false
+        }
         return removeSilences(found)
     }
 

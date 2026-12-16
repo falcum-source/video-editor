@@ -26,23 +26,66 @@ struct PanelLayout: Equatable {
         }
     }
 
+    private func minimumHeight(_ dock: PanelDock, in panels: PanelArrangement) -> CGFloat {
+        (panels.groups[dock] ?? []).map { pane in
+            Self.contentHeight(pane) + (panels.usesOriginalHeader(pane) ? 0 : 45)
+        }.max() ?? 0
+    }
+
+    /// The upper and lower panes share one column edge. Drop guides and resize
+    /// grips must span both even when their first panel ends halfway down the row.
+    func columnFrame(_ top: PanelDock, in panels: PanelArrangement, frames: [PanelDock: CGRect]) -> CGRect? {
+        guard let upper = frames[top] else { return nil }
+        guard let lower = panels.column(top).dropFirst().first, let bottom = frames[lower] else { return upper }
+        return upper.union(bottom)
+    }
+
+    // Compress gutters too during the zero-height part of a window resize.
+    private func stackGap(_ total: CGFloat) -> CGFloat { min(3, max(0, total / 3)) }
+
+    func stackHeight(_ top: PanelDock, in panels: PanelArrangement, total: CGFloat, percent: Int) -> CGFloat {
+        let stack = panels.column(top)
+        guard stack.count == 2 else { return total }
+        let usable = max(0, total - stackGap(total))
+        let upper = minimumHeight(top, in: panels)
+        let lower = minimumHeight(stack[1], in: panels)
+        // When the window shrinks, first protect the smaller set of controls.
+        let minimum = min(upper, max(usable - lower, usable / 2))
+        let maximum = max(minimum, usable - min(lower, max(usable - upper, usable / 2)))
+        return min(maximum, max(minimum, usable * CGFloat(percent) / 100))
+    }
+
     private func balancedRows(_ requested: [CGFloat], groups: [[PanelDock]],
                               in panels: PanelArrangement, available: CGFloat) -> [CGFloat] {
         // Reserve room for every tab so choosing a different one doesn't move the dividers.
         let minima: [CGFloat] = groups.map { row in
-            row.flatMap { panels.groups[$0] ?? [] }.map { pane in
-                Self.contentHeight(pane) + (panels.usesOriginalHeader(pane) ? 0 : 45)
+            row.map { dock in
+                let stack = panels.column(dock)
+                return stack.map { minimumHeight($0, in: panels) }.reduce(0, +) + (stack.count > 1 ? 3 : 0)
             }.max() ?? 0
         }
         if minima.reduce(0, +) > available {
-            // Cap the tallest rows first. Switching straight to equal thirds at the
-            // threshold can move the Sequence header by 70 points in one resize tick.
-            var remaining = available
+            // Share the shortage per pane, not per column. At 330 pt a stacked
+            // Project and Effects need 181 pt together. Sequence can scroll in the
+            // remaining 146 pt. Cap each share at its minimum for a continuous resize.
+            let stacked = groups[0].contains { panels.column($0).count == 2 }
+            let gap = stacked ? stackGap(available) : 0
+            var remaining = available - gap
             var result = minima
-            for (offset, index) in minima.indices.sorted(by: { minima[$0] < minima[$1] }).enumerated() {
-                let share = remaining / CGFloat(minima.count - offset)
-                result[index] = min(minima[index], share)
+            if stacked {
+                let half = (minima[0] - gap) / 2
+                result[0] = half
+                result.append(half)
+            }
+            let order = result.indices.sorted { result[$0] < result[$1] }
+            for (offset, index) in order.enumerated() {
+                let share = remaining / CGFloat(order.count - offset)
+                result[index] = min(result[index], share)
                 remaining -= result[index]
+            }
+            if stacked {
+                let second = result.removeLast()
+                result[0] += second + gap
             }
             return result
         }
@@ -64,7 +107,8 @@ struct PanelLayout: Equatable {
             ? 220 : 208
         let side = standardWidth ?? min(max(sideMinimum, width * sideFraction), width / 3)
         let count = [!top.isEmpty, middle, bottom].filter { $0 }.count
-        let available = max(0, size.height - 3 * CGFloat(max(0, count - 1)))
+        let rowGap = min(3, size.height / CGFloat(max(1, 2 * count - 1)))
+        let available = max(0, size.height - rowGap * CGFloat(max(0, count - 1)))
         var height: CGFloat
         if top.isEmpty { height = 0 }
         else if standardWidth != nil && count == 2 {
@@ -86,7 +130,7 @@ struct PanelLayout: Equatable {
         }
         if middle {
             let preceding = timelineFirst ? lower : height
-            rects[.middle] = CGRect(x: 0, y: preceding > 0 ? preceding + 3 : 0, width: size.width, height: centre)
+            rects[.middle] = CGRect(x: 0, y: preceding > 0 ? preceding + rowGap : 0, width: size.width, height: centre)
         }
         var x: CGFloat = 0
         for dock in top {
@@ -94,7 +138,17 @@ struct PanelLayout: Equatable {
             if top.count > 3 || !top.contains(.centre) { w = width / CGFloat(top.count) }
             else if dock == .centre { w = width - side * CGFloat(top.count - 1) }
             else { w = side }
-            rects[dock] = CGRect(x: x, y: timelineFirst ? size.height - height : 0, width: w, height: height)
+            let y = timelineFirst ? size.height - height : 0
+            let stack = panels.column(dock)
+            if stack.count == 2 {
+                let first = stackHeight(dock, in: panels, total: height, percent: panels.stackPercent(dock))
+                let gap = stackGap(height)
+                rects[dock] = CGRect(x: x, y: y, width: w, height: first)
+                rects[stack[1]] = CGRect(x: x, y: y + min(height, first + gap),
+                                         width: w, height: max(0, height - first - gap))
+            } else {
+                rects[dock] = CGRect(x: x, y: y, width: w, height: height)
+            }
             x += w + 3
         }
         return rects
@@ -148,7 +202,8 @@ struct PanelLayout: Equatable {
             guard let other = initial.active(dock) else { continue }
             let (header, body) = rect.divided(atDistance: 44, from: .minYEdge)
             // Dropping near a single-panel column's original divider is a no-op.
-            if columns.contains(dock), columns.contains(source), initial.groups[source] == [pane],
+            if columns.contains(dock), columns.contains(source), initial.column(source).count == 1,
+               initial.groups[source] == [pane],
                let from = rects[source] {
                 let left = (from.minX - 24).nextUp
                 let neutral = CGRect(x: left, y: body.minY, width: from.maxX + 27 - left, height: body.height)
@@ -157,7 +212,7 @@ struct PanelLayout: Equatable {
             for (area, swap) in [(header, false), (body, true)] where !area.isEmpty {
                 var next = initial
                 next.move(pane, to: dock, swap: swap)
-                guard let frame = frames(next)[dock] else { continue }
+                guard let target = next.dock(of: pane), let frame = frames(next)[target] else { continue }
                 let label = (swap ? "Swap with " : "Group with ") + other.rawValue
                 map.regions.append((area, Landing(label: label, frame: frame, result: next)))
             }
@@ -169,7 +224,7 @@ struct PanelLayout: Equatable {
     func insertions(_ pane: EditorPane, in initial: PanelArrangement, standardWidth: CGFloat? = nil) -> [Landing] {
         let rects = frames(initial, standardWidth: standardWidth)
         let columns = initial.columns
-        guard let first = columns.first, let row = rects[first] else { return [] }
+        guard let first = columns.first, let row = columnFrame(first, in: initial, frames: rects) else { return [] }
         var plans: [Landing] = []
         let hasBottom = rects[.bottom] != nil
         let onlyMiddle = initial.groups[.middle] == [pane]

@@ -17,6 +17,7 @@ final class MediaLibrary {
         /// Every sound track of the file, in its order (`MediaItem.audioStreams`); `audio` is the first.
         var audioTracks: [AVAssetTrack] = []
         var fileIdentity: MediaFileIdentity? = nil
+        var hold = PictureHold()
 
         /// The file's sound tracks (just `audio` for an entry made without the list).
         var streams: [AVAssetTrack] { audioTracks.isEmpty ? (audio.map { [$0] } ?? []) : audioTracks }
@@ -46,20 +47,21 @@ final class MediaLibrary {
     private var loaded: [UUID: Loaded] = [:]
     private let lock = NSLock()
     private var photoFiles: [String: MediaFileIdentity] = [:]
-    private var photos: StillRevisions?
-    var stills: StillRevisions {
+    private var videoFiles: [UUID: MediaFileIdentity] = [:]
+    private var revisions: PictureRevisions?
+    var pictureRevisions: PictureRevisions {
         lock.withLock {
-            if let photos { return photos }
-            let snapshot = StillRevisions(photoFiles)
-            photos = snapshot
+            if let revisions { return revisions }
+            let snapshot = PictureRevisions(photoFiles, videos: videoFiles)
+            revisions = snapshot
             return snapshot
         }
     }
 
-    private func recordPhotos(_ changes: [(String, MediaFileIdentity?)]) {
+    func recordPhotos(_ changes: [(String, MediaFileIdentity?)]) {
         lock.withLock {
             for (name, revision) in changes where photoFiles[name] != revision {
-                photos = nil
+                revisions = nil
                 photoFiles[name] = revision
             }
         }
@@ -104,6 +106,17 @@ final class MediaLibrary {
     /// player rebuilds. Older entries are reopened by MediaManager on demand.
     private var recent: [Loaded] = []
 
+    /// A cached waveform may be queried just before Undo reinstalls the
+    /// source. Only the exact loaded revision can identify the right peaks.
+    func waveformSource(_ item: MediaItem) -> Loaded? {
+        let expected = url(item)
+        let snapshot = lock.withLock { (loaded[item.id], recent) }
+        if let current = snapshot.0, current.asset.url == expected { return current }
+        let path = expected.standardizedFileURL
+        if let current = snapshot.0, current.asset.url.standardizedFileURL == path { return current }
+        return snapshot.1.last { $0.asset.url.standardizedFileURL == path }
+    }
+
     func install(_ entry: Loaded?, for id: UUID) {
         lock.withLock {
             if let previous = loaded[id], previous.asset.url != entry?.asset.url {
@@ -113,6 +126,11 @@ final class MediaLibrary {
             if let copy = reversed.entry(id), !copy.sourceTrackIDs.isEmpty,
                entry?.streams.map({ Int($0.trackID) }) != copy.sourceTrackIDs {
                 reversed.forget(id)
+            }
+            let video = entry?.video == nil ? nil : entry?.fileIdentity
+            if videoFiles[id] != video {
+                videoFiles[id] = video
+                revisions = nil
             }
             loaded[id] = entry
         }
@@ -151,7 +169,7 @@ final class MediaLibrary {
         var size = CGSize.zero, transform = CGAffineTransform.identity
         if let video, let (s, t) = try? await video.load(.naturalSize, .preferredTransform) { size = s; transform = t }
         return Loaded(asset: asset, video: video, audio: audio.first, naturalSize: size, preferredTransform: transform,
-                      length: length, audioTracks: audio, fileIdentity: fileIdentity)
+                      length: length, audioTracks: audio, fileIdentity: fileIdentity, hold: await PictureHold.load(video))
     }
 
     /// Opens a file that isn't part of a project (the black filler video).
@@ -270,7 +288,7 @@ final class MediaLibrary {
         }
         let playback = Loaded(asset: asset, video: video, audio: audio, naturalSize: naturalSize,
                               preferredTransform: preferredTransform, length: item.duration, audioTracks: audioTracks,
-                              fileIdentity: identity)
+                              fileIdentity: identity, hold: await PictureHold.load(video))
         guard playback.canPlay(item) else { throw ImportFailure.noPictureOrSound }
         return Staged(item: item, playback: playback)
     }
@@ -334,5 +352,24 @@ final class MediaLibrary {
         let known: [FrameRate] = [.ntsc24, .fps24, .fps25, .ntsc30, .fps30, .fps50, .ntsc60, .fps60, FrameRate(120), FrameRate(240)]
         if let match = known.first(where: { abs($0.framesPerSecond - Double(fps)) < 0.005 }) { return match }
         return FrameRate(Int64((Double(fps) * 1000).rounded()), 1000)
+    }
+}
+
+extension PictureHold {
+    /// Loaded once per asset, never from the main-thread composition builder.
+    static func load(_ video: AVAssetTrack?) async -> PictureHold {
+        guard let video else { return PictureHold() }
+        var timing = PictureHold()
+        if let span = try? await video.load(.timeRange), span.start.isNumeric,
+           span.duration.isNumeric, span.duration > .zero {
+            timing.track = TimeRange(start: Time(span.start), duration: Time(span.duration))
+        }
+        if let shortest = try? await video.load(.minFrameDuration), shortest.isNumeric, shortest > .zero {
+            timing.minimum = Time(shortest)
+        }
+        if let rate = try? await video.load(.nominalFrameRate), rate.isFinite, rate > 0, rate < 1_000_000 {
+            timing.nominal = MediaLibrary.frameRate(rate).frame
+        }
+        return timing
     }
 }

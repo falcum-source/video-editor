@@ -83,7 +83,7 @@ pub fn transcribe(source: &mut dyn SoundSource, media: Id, recognizer: &mut dyn 
 /// when there is no recogniser or nothing could be made of any file.
 pub fn transcribe_job(files: Vec<(Id, PathBuf)>) -> Job<Vec<Transcript>> {
     Job::spawn("transcripts", move |cancel, progress| {
-        let mut recognizer = platform_recognizer()?;
+        let mut recognizer = platform_recognizer(crate::prefs::get().caption_language.as_deref())?;
         let mut out = vec![];
         let count = files.len().max(1) as f64;
         for (n, (id, path)) in files.iter().enumerate() {

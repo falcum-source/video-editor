@@ -58,6 +58,17 @@ final class CaptionEngineTests: XCTestCase {
         XCTAssertNil(CaptionGenerationReview.language(for: "nl", available: []))
     }
 
+    func testCaptionLanguageKeepsTheRequestedWritingSystem() {
+        let simplified = RecognitionLanguage(id: "zh-CN", name: "Simplified", onDevice: true)
+        let traditional = RecognitionLanguage(id: "zh-TW", name: "Traditional", onDevice: false)
+        let offered = [simplified, traditional]
+        XCTAssertEqual(CaptionGenerationReview.language(for: "zh_Hant_TW", available: offered), traditional)
+        XCTAssertEqual(CaptionGenerationReview.language(for: "zh-Hans", available: offered), simplified)
+        XCTAssertNil(CaptionGenerationReview.language(for: "zh-Hant", available: [simplified]))
+        let serbian = RecognitionLanguage(id: "sr-Cyrl-RS", name: "Serbian Cyrillic", onDevice: true)
+        XCTAssertNil(CaptionGenerationReview.language(for: "sr-Latn-RS", available: [serbian]))
+    }
+
     @MainActor
     func testQuietGapConfirmationRejectsAnInterveningCorrectionAndPreservesTheRoute() throws {
         let store = ProjectStore(root: root.appendingPathComponent("Projects"))
