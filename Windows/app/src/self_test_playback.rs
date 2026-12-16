@@ -75,6 +75,7 @@ pub fn run_checks(folder: &Path, report: &mut Report) {
         report.step("program frame times", |r| { program_frame_times_check(r); Ok(()) });
         report.group("export speed (1080p, three effects and a look)");
         report.step("export speed", |r| export_speed_check(r, folder, &media, &path));
+        report.step("export frame times", |r| { export_frame_times_check(r); Ok(()) });
     }
     report.group("proxies (60 s of 4K)");
     let long_4k = media.join("4k-60s-h264.mp4");
@@ -445,6 +446,24 @@ fn video_memory_check(r: &mut Report, media_dir: &Path, path: &Path) -> Result<(
             format!("{seconds} s, 4K on four tracks: {detail}; the renderer's own pictures at most {:.0} MB; {late} of {frames} frames late; drawn on the {}",
                     mb(pool_peak), renderer.name));
     Ok(())
+}
+
+/// The export's own costs on this PC's card, encoder aside: drawing a frame and reading it back as NV12, at 1080p
+/// and 4K with no effects, three, and three with a Lumetri grade. Exports hand frames to the encoder on the card
+/// where they can (export/windows_card_out.rs), skipping the read-back: what is left is the drawing.
+fn export_frame_times_check(r: &mut Report) {
+    let Some(mut card) = crate::render::gpu::headless(false).ok() else {
+        r.skip("export frame times", "no graphics card here");
+        return;
+    };
+    for size in [(1920u32, 1080u32), (3840, 2160)] {
+        for (effects, grade) in [(0, false), (3, false), (3, true)] {
+            let (draw, read, all) = crate::export::measure_export(&mut card, size, effects, grade, 30);
+            r.check(&format!("export frame time {}×{}, {effects} effects{}", size.0, size.1, if grade { " and a grade" } else { "" }), true,
+                    format!("drawing {draw:.1} ms, reading back {read:.1} ms: {:.0} frames a second with the read-back, {:.0} without",
+                            1000.0 / all.max(0.001), 1000.0 / draw.max(0.001)));
+        }
+    }
 }
 
 /// The Program monitor's frame times on this PC's card (as the preview's renderer: pictures shrunk before their

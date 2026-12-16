@@ -35,9 +35,13 @@ mod windows_media;
 #[cfg(windows)]
 mod windows_writer;
 #[cfg(windows)]
+mod windows_card_out;
+#[cfg(windows)]
 mod windows_smart;
 
 // The preview draws its frames with the export's drawer (ui/program.rs).
+#[cfg(windows)]
+pub(crate) use driver::measure_export;
 pub(crate) use driver::{card_renderer, draw_frame, draw_frame_gpu, time_export, Kept, Media, PatternMedia, VideoSource};
 pub(crate) use picture::Picture;
 #[cfg(windows)]
@@ -160,6 +164,8 @@ pub(crate) struct Shared {
     missing: Mutex<Vec<String>>,
     /// The encoder that is writing the file, once it has started; with notes on what isn't as asked.
     encoder: Arc<Mutex<Option<String>>>,
+    /// Frames handed to the encoder on the graphics card, when the export draws on one (driver::CardOutput).
+    card_out: driver::CardOutSlot,
 }
 
 impl Shared {
@@ -172,6 +178,9 @@ impl Shared {
     /// Where the writer, on a thread of its own, says which encoder it got.
     #[cfg_attr(not(windows), allow(dead_code))]
     fn encoder_slot(&self) -> Arc<Mutex<Option<String>>> { self.encoder.clone() }
+    /// Where the writer finds the card output.
+    #[cfg_attr(not(windows), allow(dead_code))]
+    fn card_out_slot(&self) -> driver::CardOutSlot { self.card_out.clone() }
 }
 
 /// An export running on its own thread.
@@ -281,7 +290,7 @@ fn encode(project: &Project, folder: &Path, output: &Path, settings: ExportSetti
     let mut media = windows_media::MfMedia::new()?;
     // Drawn in 10 bits when the first choice of encoder takes them; a fallback to 8 bits gets them rounded.
     let deep = plan.attempts.first().is_some_and(|a| a.ten_bit);
-    let encoder = windows_writer::make_encoder(output.to_path_buf(), settings, plan, shared.encoder_slot());
+    let encoder = windows_writer::make_encoder(output.to_path_buf(), settings, plan, shared.encoder_slot(), shared.card_out_slot());
     // Captions off: their tracks are hidden in what is drawn (the soft subtitle track, when there is one, is apart).
     let shown = if options.captions { project.clone() } else { project.hiding_captions() };
     let out = driver::PictureOut { range: options.colour.range(), timecode: options.burn_timecode };
