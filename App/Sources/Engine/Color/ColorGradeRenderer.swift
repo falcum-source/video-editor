@@ -122,7 +122,19 @@ enum ColorGradeRenderer {
     /// where a translated shutter sample has no coverage.
     static func mix(_ a: CIImage, _ b: CIImage, _ t: Double, extent: CGRect? = nil) -> CIImage {
         if let kernel = mixKernel, let mixed = kernel.apply(extent: extent ?? a.extent, arguments: [a, b, t]) { return mixed }
-        return b.applyingFilter("CIDissolveTransition", parameters: [kCIInputTargetImageKey: a, kCIInputTimeKey: 1 - t])
+        return dissolve(a, b, t, extent: extent)
+    }
+
+    /// Without the compiled kernel, still include the outer edge of
+    /// both shutter samples regardless of the filter's input extent.
+    static func dissolve(_ a: CIImage, _ b: CIImage, _ t: Double, extent: CGRect?) -> CIImage {
+        func cover(_ image: CIImage) -> CIImage {
+            guard let extent, image.extent != extent else { return image }
+            return image.composited(over: CIImage(color: .clear).cropped(to: extent))
+        }
+        return cover(b).applyingFilter("CIDissolveTransition", parameters: [
+            kCIInputTargetImageKey: cover(a), kCIInputTimeKey: 1 - t
+        ])
     }
 
     private static func curves(_ image: CIImage, _ curves: ColorCurves) -> CIImage {

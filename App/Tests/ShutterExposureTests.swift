@@ -42,4 +42,38 @@ final class ShutterExposureTests: XCTestCase {
             }
         }
     }
+
+    func testDissolveFallbackIncludesBothNonoverlappingEdges() throws {
+        let white = CIImage(color: .white)
+        let a = white.cropped(to: CGRect(x: -3, y: 0, width: 2, height: 1))
+        let b = white.cropped(to: CGRect(x: 1, y: 0, width: 2, height: 1))
+        let extent = a.extent.union(b.extent)
+        let result = ColorGradeRenderer.dissolve(a, b, 0.25, extent: extent)
+        XCTAssertEqual(result.extent, extent)
+        var row = [Float](repeating: 0, count: 24)
+        context.render(result, toBitmap: &row, rowBytes: 96, bounds: extent, format: .RGBAf, colorSpace: nil)
+        for (x, coverage) in [Float](arrayLiteral: 0.75, 0.75, 0, 0, 0.25, 0.25).enumerated() {
+            XCTAssertEqual(row[x * 4], coverage, accuracy: 0.005)
+            XCTAssertEqual(row[x * 4 + 3], coverage, accuracy: 0.005)
+        }
+    }
+
+    func testKernelAndRotatedFirstAndLastFramesKeepOpaqueCentre() throws {
+        let data = try XCTUnwrap(EffectRenderer.library)
+        _ = try CIColorKernel(functionName: "gradeMix", fromMetalLibraryData: data)
+        let size = CGSize(width: 96, height: 64)
+        let image = CIImage(color: .white).cropped(to: CGRect(origin: .zero, size: size))
+        let frame = FrameRate.fps30.frame
+        var clip = Clip(mediaID: UUID(), start: .zero, duration: frame.scaled(by: 3))
+        let last = clip.duration - frame
+        clip.keyframes.rotation = [Keyframe(time: .zero, value: -50), Keyframe(time: last, value: 50)]
+        for time in [Time.zero, last] {
+            let placed = MotionBlur.place(image, in: size, clip: clip, at: time, frame: frame, shutter: 360)
+            XCTAssertGreaterThan(placed.extent.height, size.height)
+            var pixel = [Float](repeating: 0, count: 4)
+            context.render(placed, toBitmap: &pixel, rowBytes: 16, bounds: CGRect(x: 48, y: 32, width: 1, height: 1),
+                           format: .RGBAf, colorSpace: nil)
+            for value in pixel { XCTAssertEqual(value, 1, accuracy: 0.005) }
+        }
+    }
 }
