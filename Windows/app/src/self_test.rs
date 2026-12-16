@@ -579,6 +579,18 @@ mod win {
         })
     }
 
+    /// Four seconds of a textured grey background with a bright checked square moving right 4 pixels a frame: what
+    /// optical flow can follow (a flat background gives it nothing to match).
+    pub(super) unsafe fn write_moving_square_mp4(path: &Path) -> windows::core::Result<()> {
+        write_video(path, 0.0, &|n| {
+            let (w, h) = (SRC_W as usize, SRC_H as usize);
+            let px = crate::render::flow::pattern(w, h, 40 + 4 * n as usize, 140, 48);
+            let mut out = vec![128u8; w * h * 3 / 2];
+            for i in 0..w * h { out[i] = 16 + (px[i * 4 + 1] as u32 * 219 / 255) as u8; }
+            out
+        })
+    }
+
     unsafe fn write_video(path: &Path, silent_until: f64, frame: &dyn Fn(u32) -> Vec<u8>) -> windows::core::Result<()> {
         let _ = std::fs::remove_file(path);
         let mut attributes = None;
