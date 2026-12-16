@@ -283,7 +283,7 @@ impl Project {
         for track in &self.tracks {
             if audible_only && track.muted { continue; }
             for clip in &track.clips {
-                if clip.muted || !self.has_sound(clip) { continue; }
+                if !clip.enabled || clip.muted || !self.has_sound(clip) { continue; }
                 if track.kind == TrackKind::Video && !self.plays_own_sound(clip) { continue; }
                 out.push((clip.clone(), track.id));
             }

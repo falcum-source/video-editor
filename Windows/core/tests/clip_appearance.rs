@@ -67,3 +67,21 @@ fn a_disabled_clip_changes_the_render_units_and_drops_its_transitions() {
     assert!(off.iter().all(|seg| seg.layers.iter().all(|l| l.transition.is_none() && l.clip.id != a.id)));
     assert_eq!(off.last().unwrap().range.end(), p.duration());
 }
+
+#[test]
+fn disabled_clips_do_not_feed_speech_or_nested_audio() {
+    let (mut p, video, _, _, v1, _) = make_project();
+    let first = p.insert(video, v1, s(0.0), PlaceMode::Overwrite, true).unwrap();
+    let second = p.insert(video, v1, first.end(), PlaceMode::Overwrite, true).unwrap();
+    assert_eq!(p.transcribed_clips(false).len(), 2);
+    p.set_clip_enabled(first.id, false).unwrap();
+    assert_eq!(p.transcribed_clips(false).len(), 1);
+    p.set_clip_enabled(first.id, true).unwrap();
+    let compound = p.nest(&[first.id, second.id], None).unwrap();
+    let count = p.tracks.len();
+    assert!(p.flattened_for_playback().tracks.len() > count);
+    p.set_clip_enabled(compound, false).unwrap();
+    assert_eq!(p.flattened_for_playback().tracks.len(), count);
+    p.set_clip_enabled(compound, true).unwrap();
+    assert!(p.flattened_for_playback().tracks.len() > count);
+}

@@ -59,6 +59,12 @@ Done: 1 detection screens; 2, 9, 17 (win-screens); 3, 5, 12, 13, 16 (win-analysi
   reference.png (before/after in Windows/design/after/); win-curves transform handles and mask editing on Program,
   graph editor and motion path; win-screens caption panel options once captions are on main.
 
+- Dec 16 early-morning jobs: win-core-edits clipboard fix (pasted compound clip keeps colliding ids) and render-time
+  adaptive preview; win-looks-core Auto colour (both cores) and before/after view; win-design one dialog title style;
+  win-parity gap audit to Windows/PARITY.md, then the top three; win-docking source patching and track targeting
+  (slots 121|122); win-screens Project panel (hover scrub, columns, search, filters); win-core-analysis optical-flow
+  slow motion on the card; win-mixer-nesting-ui the Remix screen.
+
 Still unassigned (ask the lead first): ideas welcome.
 
 ## Rules that still hold

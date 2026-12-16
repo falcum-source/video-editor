@@ -48,6 +48,8 @@ struct Request {
     muted: Option<bool>,
     hidden: Option<bool>,
     locked: Option<bool>,
+    #[serde(rename = "syncLocked")]
+    sync_locked: Option<bool>,
     by: Option<i64>,
     color: Option<MarkerColor>,
     transition: Option<Transition>,
@@ -195,6 +197,8 @@ struct Request {
     spatial: Option<crate::keyframe_graph::SpatialInterpolation>,
     // For `lumetri`: a colour and the frame's shape.
     rgb: Option<Vec<f64>>,
+    /// Colours sampled in the picture (pickSecondary), each red, green, blue.
+    colors: Option<Vec<Vec<f64>>>,
     aspect: Option<f64>,
     // Project settings (settings_change.rs).
     width: Option<i64>,
@@ -412,6 +416,7 @@ impl Session {
                     if let Some(v) = r.muted { t.muted = v }
                     if let Some(v) = r.hidden { t.hidden = v }
                     if let Some(v) = r.locked { t.locked = v }
+                    if let Some(v) = r.sync_locked { t.sync_locked = v }
                     if let Some(n) = r.name.filter(|n| !n.is_empty()) { t.name = n }
                     Ok(())
                 }).ok();
@@ -824,7 +829,24 @@ impl Session {
                 let aspect = r.aspect.unwrap_or(16.0 / 9.0);
                 let strength = grade.vignette.strength(point.x, point.y, aspect);
                 let v = grade.vignette.apply(creative, point.x, point.y, aspect);
-                out["values"] = json!([toned[0], toned[1], toned[2], creative[0], creative[1], creative[2], strength, v[0], v[1], v[2]]);
+                let mut values = vec![toned[0], toned[1], toned[2], creative[0], creative[1], creative[2], strength, v[0], v[1], v[2]];
+                // The curves and the HSL secondary on the same colour.
+                values.extend(grade.curves.apply(c));
+                if let Some(secondary) = grade.secondary {
+                    values.push(secondary.mask(c));
+                    values.extend(secondary.apply(c));
+                }
+                out["values"] = json!(values);
+                changes = false;
+            }
+            "pickSecondary" => {
+                let samples: Vec<[f64; 3]> = need(r.colors.clone())?.iter()
+                    .map(|c| [0, 1, 2].map(|i| c.get(i).copied().unwrap_or(0.0))).collect();
+                let base = r.grade.as_ref().and_then(|g| g.secondary).unwrap_or_default();
+                out["values"] = match base.picked(&samples) {
+                    Some(s) => json!([s.hue, s.hue_range, s.saturation_low, s.saturation_high, s.luma_low, s.luma_high]),
+                    None => json!([]),
+                };
                 changes = false;
             }
 
