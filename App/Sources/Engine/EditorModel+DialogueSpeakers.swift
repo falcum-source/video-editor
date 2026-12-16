@@ -58,6 +58,7 @@ struct DialogueSpeakers: Sendable {
         var example: TitleContent?
         var count = 0
         var mixedColors = false
+        var hasDialogue = false
 
         var color: RGBA? { mixedColors ? nil : example.map(DialogueSpeakers.color) }
     }
@@ -84,6 +85,7 @@ struct DialogueSpeakers: Sendable {
                 voice.example = title
             }
             voice.count += 1
+            if GameDialogue.matches(title) { voice.hasDialogue = true }
             voices[id] = voice
         }
     }
@@ -104,7 +106,9 @@ struct DialogueSpeakers: Sendable {
         var style = CaptionStyle(title: title, verticalPosition: clip.transform.y)
         if let id {
             guard (0..<64).contains(id) else { return nil }
-            let color = voices[id]?.color ?? Self.defaultColor(id, for: title)
+            // A plain preset's white face says nothing about a new dialogue outline.
+            let useExisting = !GameDialogue.matches(title) || voices[id]?.hasDialogue == true
+            let color = (useExisting ? voices[id]?.color : nil) ?? Self.defaultColor(id, for: title)
             style.speakerStyles = [CaptionSpeakerStyle(speaker: id, color: color)]
         } else if GameDialogue.matches(title) {
             GameDialogue.apply(GameDialogue.color(for: nil), to: &title)

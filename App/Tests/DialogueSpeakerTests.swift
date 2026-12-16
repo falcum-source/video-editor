@@ -191,6 +191,18 @@ final class DialogueSpeakerTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: current.aliases.file), Data("unreadable".utf8))
     }
 
+    func testPlainCaptionFillDoesNotBecomeAWhiteDialogueOutline() throws {
+        var (project, track) = try fixture()
+        let t = try XCTUnwrap(project.tracks.firstIndex(where: { $0.id == track.id }))
+        project.tracks[t].clips[6].title?.fontName = "HelveticaNeue"
+        track = project.tracks[t]
+        let speakers = try list(project, track)
+        XCTAssertEqual(speakers.voices[63]?.color, .white)
+        XCTAssertEqual(speakers.assignment(63, for: track.clips[4])?.speakerStyles.first?.color,
+                       GameDialogue.color(for: 63))
+        XCTAssertEqual(speakers.assignment(63, for: track.clips[5])?.speakerStyles.first?.color, .white)
+    }
+
     func testLockedReplacedOrUnassignedSpeakersRefuseChanges() throws {
         let (project, track) = try fixture()
         let speakers = try list(project, track)

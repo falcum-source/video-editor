@@ -10,6 +10,7 @@ struct DialogueSpeakerDraft: Identifiable {
 
 struct DialogueSpeakerEditor: View {
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.dynamicTypeSize) private var typeSize
     let draft: DialogueSpeakerDraft
     let save: (String, RGBA?) -> Bool
     @State private var name: String
@@ -44,6 +45,7 @@ struct DialogueSpeakerEditor: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 12) {
                     Text(draft.list.scope.track.name).font(.headline)
+                    Text("Speaker name").font(.subheadline.bold())
                     TextField(draft.fallback, text: $name)
                         .focused($typing).submitLabel(.done).onSubmit { typing = false }
                         .autocorrectionDisabled().textInputAutocapitalization(.words)
@@ -101,7 +103,9 @@ struct DialogueSpeakerEditor: View {
         return VStack(alignment: .leading, spacing: 10) {
             CaptionSample(look: sample, animate: false)
             Text(color.map(Self.colorName) ?? "Mixed colours").font(.subheadline.bold())
-            LazyVGrid(columns: [GridItem(.adaptive(minimum: 80), spacing: 6)], spacing: 6) {
+            let columns = Array(repeating: GridItem(.flexible(minimum: 46), spacing: 6),
+                                count: typeSize.isAccessibilitySize ? 2 : 3)
+            LazyVGrid(columns: columns, spacing: 6) {
                 ForEach(GameDialogue.palette.indices, id: \.self) { i in
                     let swatch = GameDialogue.palette[i]
                     let active = color == swatch

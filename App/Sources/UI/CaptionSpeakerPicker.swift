@@ -130,12 +130,15 @@ struct CaptionSpeakerPicker: View {
         let current = assigned.count == 1 ? words.first?.speaker : nil
         let label = current.map { name($0, names: names) } ?? (assigned.count > 1 ? "Mixed" : "Unassigned")
         let indices = Set(0..<6).union(names.keys).union(list.voices.keys).filter { (0..<64).contains($0) }.sorted()
+        let counts = Dictionary(grouping: indices) { name($0, names: names) }
         return Menu {
             ForEach(indices, id: \.self) { speaker in
+                let base = name(speaker, names: names)
+                let title = counts[base]?.count == 1 ? base : "\(base) · Speaker \(speaker + 1)"
                 Button {
                     assign(speaker, to: clip, in: list)
                 } label: {
-                    Label(name(speaker, names: names), systemImage: current == speaker ? "checkmark" : "person")
+                    Label(title, systemImage: current == speaker ? "checkmark" : "person")
                 }
                 .accessibilityIdentifier("caption.speaker.\(speaker)")
             }
