@@ -1965,11 +1965,14 @@ model.blurFaces(clipID: UUID, mode: MaskMode = .blur, amount: Double = Mask.defa
 
 ### Auto reframe
 ```swift
-model.autoReframe(clipID: UUID, smoothness: Double = 50)   // "Auto reframe"
-// Core: Project.autoReframe(_:subject:smoothness:), Project.centringPosition(of:pictureX:pictureY:)
+model.autoReframe(clipID: UUID, smoothness: Double = 50, zoom: Double? = nil) async -> Bool
+// Project.autoReframe(_:subject:smoothness:zoom:), Project.centringPosition(of:pictureX:pictureY:)
 ```
-Sets the clip's fit to `.fill` and keyframes its x/y so the subject (largest face, else what draws the eye) stays in
-the middle without showing an edge. Change the project's shape first (e.g. 1080 × 1920); scale and turn stay.
+Choose the project shape first. Auto reframe fills the frame and replaces the position keys and
+motion path. With Auto zoom off, it follows the largest face or a point of interest, preserving scale
+animation. Auto zoom uses measured face heights and replaces scale keys in the same undo step.
+The target is 20–90% of frame height (`zoom` 0.2–0.9), capped at 4× scale. When no face size can be
+measured, the editor leaves the clip unchanged. Both modes retain rotation.
 
 ### Suggested interface
 - Inspector of a video clip, section "Stabilise": a Stabilise button (shows `model.analysis` progress with Cancel
@@ -1982,8 +1985,8 @@ the middle without showing an edge. Change the project's shape first (e.g. 1080 
 - A "Blur faces" one-tap button in the clip's toolbar or Effects browser.
 - On a title or overlay clip: "Follow…", then pick a tracked mask of a clip under it (or draw a box on the
   preview), calling `attach`.
-- "Auto reframe" next to the project's shape picker and in the clip's toolbar, with a Smoothness slider shown
-  after it ran (running it again replaces the keyframes).
+- In Motion, select Auto reframe on an unlocked video clip. Set Smoothness and optionally Auto zoom
+  before running the analysis. The command palette uses position-only mode.
 
 ## Loudness, noise reduction and mixer (Core: LoudnessMeter.swift, TruePeakLimiter.swift, SpectralDenoise.swift, DeEssHum.swift, Mixer.swift; engine: Audio/, Export/ExportAudioFinish.swift, EditorModel+Audio.swift)
 
