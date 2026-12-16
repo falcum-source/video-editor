@@ -33,7 +33,7 @@ struct TemplatePreviewRequest: Hashable, Sendable {
 /// Serialise gallery work and skip requests that scrolled out of view while queued.
 /// The editor stays on the main actor. Only value snapshots and finished CGImages cross over.
 actor TemplatePreviewRenderer {
-    static let shared = TemplatePreviewRenderer()
+    static let gallery = TemplatePreviewRenderer()
 
     private final class Key: NSObject {
         let request: TemplatePreviewRequest
