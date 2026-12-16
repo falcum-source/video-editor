@@ -23,6 +23,11 @@ extension EditorModel {
         guard !Task.isCancelled, !isGone else { return false }
         let requested = project
         let recordings = Set(requested.transcribedClips().map { $0.clip.mediaID })
+        if requested.media.contains(where: { $0.kind == .sequence && recordings.contains($0.id) }) {
+            let route = gameDialogue ? "Full mix" : "Timeline audio"
+            message = "Open the nested sequence to detect speakers there, or choose \(route) to listen to this timeline."
+            return false
+        }
         let revisions: [UUID: MediaFileIdentity] = Dictionary(uniqueKeysWithValues: recordings.compactMap { id in
             guard let revision = library.entry(id)?.fileIdentity else { return nil }
             return (id, revision)

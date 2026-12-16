@@ -400,7 +400,11 @@ extension EditorModel {
         return project.captionTracks.first?.id
     }
 
-    var captionSpeakerNames: [Int: String] { transcripts.captionSpeakerNames }
+    var captionSpeakerNames: [Int: String] { transcripts.captionSpeakerNames(in: project) }
+
+    func captionSpeakerNames(on track: UUID) -> [Int: String] {
+        transcripts.captionSpeakerNames(in: project, track: track)
+    }
 
     // MARK: Swear words
 

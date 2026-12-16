@@ -53,7 +53,7 @@ final class TranscriptStore: ObservableObject {
     let folder: URL
     /// By media id.
     @Published private(set) var all: [UUID: Transcript] = [:] {
-        didSet { cachedCaptionNames = nil }
+        didSet { cachedCaptionNames = nil; cachedTimelineNames = nil }
     }
 
     // Caption words retain only a number. One recording's name cannot safely
@@ -62,8 +62,14 @@ final class TranscriptStore: ObservableObject {
     private var cachedCaptionNames: [Int: String]?
     var captionSpeakerNames: [Int: String] {
         if let cachedCaptionNames { return cachedCaptionNames }
+        let names = Self.resolveNames(all)
+        cachedCaptionNames = names
+        return names
+    }
+
+    private static func resolveNames(_ files: [UUID: Transcript]) -> [Int: String] {
         var names: [Int: String] = [:], conflicts = Set<Int>()
-        for transcript in all.values {
+        for transcript in files.values {
             var named = Set<Int>()
             for (index, value) in transcript.speakers.prefix(64).enumerated() {
                 let name = value.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -85,7 +91,61 @@ final class TranscriptStore: ObservableObject {
             }
         }
         for index in conflicts { names[index] = "Speaker \(index + 1)" }
-        cachedCaptionNames = names
+        return names
+    }
+
+    // A cut, nested focus or Undo can change the owners without a transcript edit.
+    // Keep one copy-on-write snapshot so the picker needn't remap every playback tick.
+    private var cachedTimelineNames: (project: Project, track: UUID?, names: [Int: String])?
+
+    func captionSpeakerNames(in project: Project, track: UUID? = nil) -> [Int: String] {
+        if let cached = cachedTimelineNames, cached.track == track, cached.project == project { return cached.names }
+        let names = timelineNames(in: project, track: track)
+        cachedTimelineNames = (project, track, names)
+        return names
+    }
+
+    private func timelineNames(in project: Project, track: UUID?) -> [Int: String] {
+        // Standalone titles can have a name dictionary without any recording.
+        if all.isEmpty { return [:] }
+        if all.values.allSatisfy({ $0.words.isEmpty }), project.media.allSatisfy({ all[$0.id] == nil }) {
+            return captionSpeakerNames
+        }
+        let rate = project.settings.frameRate
+        var sources: [UUID: Transcript] = [:], owners = Set<Int>(), starts: [Int64: Int] = [:]
+        for passage in CaptionTranscript.passages(in: project) {
+            let id = passage.first.mediaID
+            guard let file = all[id], project.mediaItem(id)?.kind != .sequence else { continue }
+            let words = passage.words(file)
+            if !words.isEmpty { sources[id] = file }
+            for word in words {
+                let speaker = word.speaker ?? -1
+                if (0..<64).contains(speaker) { owners.insert(speaker) }
+                // Simultaneous conflicting or unidentified speech has no safe name.
+                let frame = rate.frameIndex(at: word.start)
+                starts[frame] = (starts[frame] ?? speaker) == speaker ? speaker : -1
+            }
+        }
+        var names = Self.resolveNames(sources).filter { owners.contains($0.key) }
+        guard let track else { return names }
+        guard let captions = project.track(track) else { return [:] }
+        // Title words keep only an integer, including after their source has
+        // been relinked or corrected. Require evidence for every occurrence
+        // before naming that number. Allow frame snapping and spelling edits.
+        for clip in captions.clips where clip.graphic == nil {
+            guard let title = clip.title else { continue }
+            for word in title.words {
+                guard let id = word.speaker, names[id] != nil else { continue }
+                let time = clip.timelineTime(atSource: word.start).clamped(clip.start, clip.end)
+                let frame = rate.frameIndex(at: time)
+                if let exact = starts[frame] {
+                    if exact != id { names[id] = nil }
+                } else {
+                    let before = starts[frame - 1], after = starts[frame + 1]
+                    if (before ?? after) != id || (after ?? before) != id { names[id] = nil }
+                }
+            }
+        }
         return names
     }
 

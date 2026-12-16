@@ -174,7 +174,9 @@ extension EditorModel {
         var names: [Int: String] = [:]
         if let id = track ?? CaptionExport.selection(in: rootProject.captionTracks, explicit: nil)?.id,
            let local = try? DialogueSpeakerNames(folder: store.folder(rootProject.id), sequence: nil, track: id) {
-            names = captionSpeakerNames.mapValues { $0.components(separatedBy: .newlines).joined(separator: " ") }
+            names = transcripts.captionSpeakerNames(in: rootProject, track: id).mapValues {
+                $0.components(separatedBy: .newlines).joined(separator: " ")
+            }
             names.merge(local.values) { _, chosen in chosen }
         }
         for index in 0..<64 where names[index] == nil { names[index] = "Speaker \(index + 1)" }

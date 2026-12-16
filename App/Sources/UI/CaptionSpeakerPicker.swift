@@ -48,7 +48,7 @@ struct CaptionSpeakerPicker: View {
     @ViewBuilder
     private func controls(_ list: DialogueSpeakers) -> some View {
         let track = list.scope.track
-        let names = model.captionSpeakerNames.merging(list.aliases.values) { _, chosen in chosen }
+        let names = model.captionSpeakerNames(on: trackID).merging(list.aliases.values) { _, chosen in chosen }
         if let clip = model.selectedClip, clip.title?.words.isEmpty == false,
            clip.graphic == nil, track.clips.contains(where: { $0.id == clip.id }) {
             assignment(clip, list: list, names: names)
@@ -96,7 +96,7 @@ struct CaptionSpeakerPicker: View {
         let color = voice.color.map(DialogueSpeakerEditor.colorName) ?? (voice.mixedColors ? "Mixed colours" : "Shared lines")
         let number = "Speaker \(voice.id + 1)"
         return Button {
-            editing = DialogueSpeakerDraft(voice: voice, list: list, fallback: self.name(voice.id, names: model.captionSpeakerNames))
+            editing = DialogueSpeakerDraft(voice: voice, list: list, fallback: self.name(voice.id, names: model.captionSpeakerNames(on: trackID)))
         } label: {
             HStack(spacing: 10) {
                 if let color = voice.color {
