@@ -366,16 +366,27 @@ final class EditorModel: ObservableObject {
 
     func undo() {
         guard history.canUndo || dragStart != nil else { return }
-        // The history gives up a drag that is going on before it steps back.
-        dragStart = nil
-        history.undo()
-        projectChanged()
+        var next = history
+        next.undo()
+        restoreHistory(next)
     }
 
     func redo() {
         guard history.canRedo || dragStart != nil else { return }
+        var next = history
+        next.redo()
+        restoreHistory(next)
+    }
+
+    private func restoreHistory(_ next: History) {
+        do {
+            try transcripts.followRelinkHistory(from: history.project, to: next.project)
+        } catch {
+            message = "Couldn’t switch the saved transcript. The recording hasn’t changed."
+            return
+        }
         dragStart = nil
-        history.redo()
+        history = next
         projectChanged()
     }
 

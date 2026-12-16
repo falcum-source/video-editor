@@ -179,16 +179,60 @@ final class TranscriptStore: ObservableObject {
         all.merge(changes) { _, detected in detected }
     }
 
-    /// Relinking keeps a corrected transcript outside the active set and outside future archives.
-    func archiveForRelink(_ id: UUID) throws {
-        guard try checkedOriginal(id) != nil else { return }
+    // Relink keeps the media ID but gives each copied file a unique name. Remember
+    // only this window’s backups for as long as its undo history can revisit them.
+    private var previous: [UUID: [String: URL]] = [:]
+
+    func followRelinkHistory(from before: Project, to after: Project) throws {
+        guard !previous.isEmpty, before.media != after.media else { return }
+        var names: [UUID: String] = [:]
+        for item in before.media where previous[item.id] != nil { names[item.id] = item.fileName }
+        var change: (id: UUID, from: String, to: String)?
+        for item in after.media {
+            guard let from = names[item.id], from != item.fileName else { continue }
+            // Relink commits a single file at a time. Never partially swap a batch.
+            guard change == nil else { throw StaleTranscript() }
+            change = (item.id, from, item.fileName)
+        }
+        if let change { try archiveForRelink(change.id, from: change.from, restoring: change.to) }
+    }
+
+    /// Keep inactive transcripts outside project archives. An accepted relink is
+    /// one history step per file. Check both sides before switching the active file.
+    func archiveForRelink(_ id: UUID, from source: String? = nil, restoring target: String? = nil) throws {
+        let active = file(id)
+        let original = try checkedOriginal(id)
+        let restore = target.flatMap { previous[id]?[$0] }
+        let next = try restore.map { try JSONDecoder().decode(StoredTranscript.self, from: Data(contentsOf: $0)) }
+        if let next, next.value.mediaID != id { throw StaleTranscript() }
+
+        let fm = FileManager.default
         let backups = folder.deletingLastPathComponent().appendingPathComponent("Previous Transcripts")
-        try FileManager.default.createDirectory(at: backups, withIntermediateDirectories: true)
         let backup = backups.appendingPathComponent("\(id.uuidString)-\(UUID().uuidString).json")
-        try FileManager.default.moveItem(at: file(id), to: backup)
-        confirmed.remove(id)
-        routes[id] = nil
-        all[id] = nil
+        if let original {
+            try fm.createDirectory(at: backups, withIntermediateDirectories: true)
+            if let restore {
+                // Leave the active file in place until the atomic swap succeeds.
+                try original.write(to: backup, options: .atomic)
+                try replace(active, with: restore)
+            } else {
+                try fm.moveItem(at: active, to: backup)
+            }
+        } else if let restore {
+            try fm.createDirectory(at: folder, withIntermediateDirectories: true)
+            try fm.moveItem(at: restore, to: active)
+        }
+
+        if let source {
+            // Track even an empty original. A transcript may arrive after relinking.
+            var versions = previous[id] ?? [:]
+            versions[source] = original == nil ? nil : backup
+            if let target { versions[target] = nil }
+            previous[id] = versions
+        }
+        if next?.confirmed == true { confirmed.insert(id) } else { confirmed.remove(id) }
+        routes[id] = next?.streams
+        all[id] = next?.value
     }
 
     func remove(_ mediaID: UUID) {
