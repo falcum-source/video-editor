@@ -1,5 +1,5 @@
 //! The "Game dialogue" caption look (docs/captions-reference-style.md) on Windows. The look itself is the core's
-//! preset (`captions::game_dialogue`, as in Captions.swift): each speaker's outline, its darker extrusion and glow
+//! preset (`captions::game_dialogue`, as in Captions.swift): each speaker's outline and its darker extrusion
 //! come from the style's speaker styles. What is here: the speaker colours for the panel, "Follow the speaker",
 //! and reading looks saved before the core had those fields (a style whose title said `"speakerColour":
 //! "outline"` and `"followSpeaker": true`), so captions and saved looks made then still come out the same.
@@ -33,7 +33,7 @@ pub fn follows(style: &CaptionStyle) -> bool {
 }
 
 /// A style read as the core has it now: an old marked style gets speaker outlines (its speakers' colours, else
-/// the palette's, a glow for the second) and the follow switch, and loses the marks.
+/// the palette's) and the follow switch, and loses the marks.
 pub fn upgraded(style: &CaptionStyle) -> CaptionStyle {
     let mut out = style.clone();
     if follows(style) { out.follow_speaker = true; }
@@ -42,10 +42,9 @@ pub fn upgraded(style: &CaptionStyle) -> CaptionStyle {
     if let Some(o) = out.title.as_object_mut() { o.remove("speakerColour"); }
     for n in 0..captions::speaker_outlines().len() as i64 {
         let colour = style.speaker_styles.iter().find(|s| s.speaker == n).and_then(|s| s.color.clone()).unwrap_or_else(|| speaker_colour(n));
-        let glow = (n == 1).then(|| colour.clone());
         match out.speaker_styles.iter_mut().find(|s| s.speaker == n) {
-            Some(s) => { s.color = None; s.outline = Some(colour); s.glow = glow; }
-            None => out.speaker_styles.push(CaptionSpeakerStyle { speaker: n, outline: Some(colour), glow, ..Default::default() }),
+            Some(s) => { s.color = None; s.outline = Some(colour); s.glow = None; }
+            None => out.speaker_styles.push(CaptionSpeakerStyle { speaker: n, outline: Some(colour), ..Default::default() }),
         }
     }
     if out.title.get("extrude").is_none_or(Value::is_null) { out.title["extrude"] = CaptionSpeakerStyle::extrusion(&speaker_colour(0)); }
@@ -92,7 +91,7 @@ mod tests {
         assert_eq!(a["outline"], speaker_colour(0));
         assert_eq!(b["outline"], speaker_colour(1));
         assert_eq!(a["color"], rgba(1.0, 1.0, 1.0, 1.0));
-        assert!(a.get("glow").is_none_or(Value::is_null) && b.get("glow").is_some());
+        assert!(a.get("glow").is_none_or(Value::is_null) && b.get("glow").is_none_or(Value::is_null));
         assert_eq!(a["extrude"], CaptionSpeakerStyle::extrusion(&speaker_colour(0)));
         assert_eq!(b["extrude"], CaptionSpeakerStyle::extrusion(&speaker_colour(1)));
     }
@@ -108,7 +107,7 @@ mod tests {
         assert!(new.follow_speaker && new.title.get("speakerColour").is_none() && new.title.get("followSpeaker").is_none());
         let of = |n: i64| new.speaker_styles.iter().find(|s| s.speaker == n).unwrap().clone();
         assert_eq!(of(0).outline, Some(speaker_colour(0)));
-        assert_eq!(of(1).glow, Some(speaker_colour(1)));
+        assert_eq!(of(1).glow, None);
         assert_eq!(of(2).outline, Some(rgba(0.0, 1.0, 0.0, 1.0)));
         assert_eq!(of(2).color, None);
         assert!(new.title.get("extrude").is_some());

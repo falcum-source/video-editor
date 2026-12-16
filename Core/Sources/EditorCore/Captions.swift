@@ -222,7 +222,7 @@ extension CaptionStyle {
                                                  RGBA(0.2, 0.8, 0.25), RGBA(0.6, 0.3, 0.95), RGBA(1, 0.5, 0.1)]
 
     /// The owner's reference style (docs/captions-reference-style.md): heavy white capitals, an outline in the
-    /// speaker's colour with a darker solid offset shadow, a glow for cyan, a soft dark shadow, snapping in word by
+    /// speaker's colour with a darker solid offset shadow, a soft dark shadow (no glow), snapping in word by
     /// word, one to three words on one line, following the speaker.
     public static let gameDialogue = CaptionPreset(id: "gameDialogue", name: "Game dialogue", style: CaptionStyle(
         maxCharactersPerLine: 24, maxLines: 1, minDuration: Time(seconds: 0.5), gapToSplit: Time(seconds: 0.5),
@@ -235,7 +235,7 @@ extension CaptionStyle {
             extrude: CaptionSpeakerStyle.extrusion(of: speakerOutlines[0])),
         verticalPosition: 0.3, mode: .shortPhrases, maxWordsPerCaption: 3, closeGapsUnder: Time(seconds: 0.5),
         speakerStyles: speakerOutlines.enumerated().map { n, c in
-            CaptionSpeakerStyle(speaker: n, outline: c, glow: n == 1 ? c : nil)
+            CaptionSpeakerStyle(speaker: n, outline: c)
         },
         followSpeaker: true))
 
