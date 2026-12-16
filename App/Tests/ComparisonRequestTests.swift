@@ -52,6 +52,40 @@ final class ComparisonRequestTests: XCTestCase {
         XCTAssertNil(available(at: clip.start))
     }
 
+    func testPausingWithinCutUsesTheDisplayedFrameForReverseAndRamp() throws {
+        for frameRate in [FrameRate.fps30, .fps60, .ntsc30, FrameRate(60_000, 1001)] {
+            var p = fixture()
+            p.settings.frameRate = frameRate
+            var first = p.tracks[0].clips[0]
+            first.start = .zero
+            first.duration = frameRate.time(ofFrame: 180)
+            first.speedRamp = [SpeedKey(time: .zero, speed: 0.5), SpeedKey(time: first.duration, speed: 2)]
+            var next = first
+            next.id = UUID()
+            next.reversed = false
+            next.start = first.end
+            p.tracks[0].clips = [first, next]
+            for clip in [first, next] {
+                for n in [0, 1, 57, 179] {
+                    let frame = clip.start + frameRate.time(ofFrame: Int64(n))
+                    for phase in [Time.zero, frameRate.frame.scaled(by: 0.7), frameRate.frame - Time(flicks: 1)] {
+                        let paused = frame + phase
+                        let (selected, _, picture) = try XCTUnwrap(ComparisonRequest.target(p, selection: clip.id, at: paused))
+                        XCTAssertEqual(frameRate.timecode(picture), frameRate.timecode(paused))
+                        XCTAssertEqual(picture, frame)
+                        XCTAssertEqual(selected.sourceTime(at: picture), clip.sourceTime(at: frame))
+                    }
+                }
+                XCTAssertNil(ComparisonRequest.target(p, selection: clip.id, at: clip.end))
+                XCTAssertNil(ComparisonRequest.target(p, selection: clip.id, at: clip.start - Time(flicks: 1)))
+            }
+            // A project from a different clock can end partway through
+            // a frame. The actual end is still an exclusive boundary.
+            p.tracks[0].clips[1].duration -= Time(flicks: 1)
+            XCTAssertNil(ComparisonRequest.target(p, selection: next.id, at: p.duration))
+        }
+    }
+
     func testBothModesKeepRampedReverseAndFreezeClockWhileIsolatingSelectedLayer() throws {
         let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: file) }

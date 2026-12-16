@@ -26,8 +26,11 @@ struct ComparisonRequest: Equatable, Sendable {
         let track = project.tracks[index.track]
         guard track.kind == .video, !track.hidden else { return nil }
         let clip = track.clips[index.clip]
-        let frame = project.settings.frameRate.snap(time)
-        guard clip.isEnabled, clip.start <= frame, frame < clip.end,
+        // Pausing AVPlayer can land anywhere within a frame. Match
+        // TransportTimecode's containing frame, never the nearest edit
+        // boundary (which can already belong to the next clip).
+        let frame = project.settings.frameRate.floor(time)
+        guard clip.isEnabled, clip.start <= frame, time < clip.end,
               let item = project.mediaItem(clip.mediaID), item.kind == .video || item.kind == .image,
               project.settings.width > 0, project.settings.height > 0 else { return nil }
         return (clip, item, frame)
