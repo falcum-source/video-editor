@@ -98,25 +98,52 @@ struct AudioLaneProgram: Sendable {
         !pieces.isEmpty || stages.contains(where: \.doesSomething) || (meters != nil && meterSlot != nil)
     }
 
+    /// Both sides of a crossfade can play the same recording. After a split
+    /// a newly reviewed word belongs to just one side, but the opposite
+    /// lane can also play it in the handle outside its visible cut.
+    mutating func add(_ clip: Clip, boost: Double, stream: Int, into: PlayedTransition?, outOf: PlayedTransition?) {
+        add(clip, before: into.map { clip.start - $0.window.start } ?? .zero,
+            after: outOf.map { $0.window.end - clip.end } ?? .zero, boost: boost, stream: stream,
+            rise: into?.window, fall: outOf?.window, previous: into?.outgoing, next: outOf?.incoming)
+    }
+
     /// Adds a clip placed on the lane, if it has audio effects that are on. `before` and `after` are how far it
     /// sounds past its start and end for transitions.
     mutating func add(_ clip: Clip, before: Time = .zero, after: Time = .zero, boost: Double = 1, stream: Int = 0,
-                      rise: TimeRange? = nil, fall: TimeRange? = nil) {
+                      rise: TimeRange? = nil, fall: TimeRange? = nil, previous: Clip? = nil, next: Clip? = nil) {
         let effects = clip.audioEffects.filter(\.needsProcessing)
         let boost = boost.isFinite ? Float(max(boost, 0)) : 1
         let range = TimeRange(start: clip.start - before, end: clip.end + after)
         guard !range.isEmpty else { return }
-        let censors = (clip.censors ?? []).compactMap { edit -> (TimeRange, TimeRange, WordCensor, [Float])? in
-            guard edit.stream == stream, !clip.freeze else { return nil }
-            // Crossfades play extra source audio outside the cut. Clip the stored
-            // word to the full lane interval so its edges cannot leak there.
-            let a = clip.timelineTime(atSource: edit.source.start)
-            let b = clip.timelineTime(atSource: edit.source.end)
-            let word = TimeRange(start: min(a, b), end: max(a, b))
-            let span = TimeRange(start: max(range.start, word.start), end: min(range.end, word.end))
-            guard !span.isEmpty else { return nil }
-            return (span, word, edit, edit.decoded())
-        }.sorted { $0.0.start < $1.0.start }
+        typealias Replacement = (range: TimeRange, word: TimeRange, edit: WordCensor, samples: [Float])
+        var censors: [Replacement] = []
+        func protect(_ source: Clip?, over span: TimeRange) {
+            guard let source, source.mediaID == clip.mediaID, !span.isEmpty, !clip.freeze else { return }
+            let existing = censors
+            for edit in source.censors ?? [] where edit.stream == stream {
+                let a = clip.timelineTime(atSource: edit.source.start)
+                let b = clip.timelineTime(atSource: edit.source.end)
+                let word = TimeRange(start: min(a, b), end: max(a, b))
+                var start = max(span.start, word.start)
+                let end = min(span.end, word.end)
+                guard start < end else { continue }
+                // Local replacements take precedence. A split made after
+                // censoring already copied the same edit to both sides.
+                func append(until stop: Time) {
+                    guard start < stop else { return }
+                    censors.append((TimeRange(start: start, end: stop), word, edit, edit.decoded()))
+                }
+                for prior in existing where prior.range.end > start && prior.range.start < end {
+                    append(until: prior.range.start)
+                    start = max(start, prior.range.end)
+                }
+                append(until: end)
+            }
+            censors.sort { $0.range.start < $1.range.start }
+        }
+        protect(clip, over: range)
+        protect(previous, over: TimeRange(start: range.start, end: clip.start))
+        protect(next, over: TimeRange(start: clip.end, end: range.end))
         guard !effects.isEmpty || boost != 1 || !censors.isEmpty else { return }
         let piece = Piece(range: range, stream: stream, clip: clip, effects: effects, boost: boost,
                           envelope: censors.isEmpty ? [] : clip.loudness(rise: rise, fall: fall), censors: censors)
