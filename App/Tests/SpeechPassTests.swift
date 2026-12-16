@@ -15,6 +15,24 @@ final class SpeechPassTests: XCTestCase {
         XCTAssertEqual(SpeechPass.reviewGaps(reported, duration: Time(seconds: 56)), [gap(0, 1), gap(10, 21), gap(55, 56)])
     }
 
+    func testAutomaticFullMixKeepsUnresolvedMicWindowsWhenOnlyTheLastWordReturns() {
+        func gap(_ start: Double, _ end: Double) -> TimeRange {
+            TimeRange(start: Time(seconds: start), end: Time(seconds: end))
+        }
+        let duration = Time(seconds: 56)
+        let mic = [gap(0, 3), gap(3, 6), gap(50, 53), gap(53, 56)]
+        let initial = SpeechPass.listeningGaps(mic, earlier: [], words: [])
+        func review(_ words: [TranscribedWord], mix: [TimeRange] = []) -> [TimeRange] {
+            let gaps = SpeechPass.listeningGaps(mix, earlier: initial, words: words)
+            return SpeechPass.reviewGaps(gaps, duration: duration)
+        }
+        XCTAssertEqual(review([]), [gap(0, 6), gap(50, 56)])
+        let closing = word("Closing", 55.7)
+        XCTAssertEqual(review([closing]), [gap(0, 6), gap(50, 53)])
+        XCTAssertEqual(review([closing], mix: [gap(2, 7), gap(20, 21)]), [gap(0, 7), gap(20, 21), gap(50, 53)])
+        XCTAssertTrue(review([word("First", 1), word("next", 4), word("last", 51), closing]).isEmpty)
+    }
+
     func testKeepsUtterancesAcrossPausesAndReplacesRevisions() {
         var pass = SpeechPass()
         pass.receive([word("Hello", 0.2), word("word", 0.6)])
