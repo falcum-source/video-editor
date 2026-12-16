@@ -6,7 +6,8 @@ private extension XCUIElement {
     /// predicate and full timeout when the inspector is still changing.
     @MainActor
     func matchesInspectorState(_ predicate: NSPredicate, timeout: TimeInterval) -> Bool {
-        if exists && predicate.evaluate(with: self) { return true }
+        // Each predicate starts with exists, including the first evaluation.
+        if predicate.evaluate(with: self) { return true }
         let ready = XCTNSPredicateExpectation(predicate: predicate, object: self)
         return XCTWaiter.wait(for: [ready], timeout: timeout) == .completed
     }
@@ -24,6 +25,7 @@ extension XCTestCase {
         let inspector = app.scrollViews["editor.clipInspector"].firstMatch
         var viewport: CGRect?
         if inspector.exists {
+            var previousY: CGFloat?
             var stalled = false
             for _ in 0..<12 {
                 let view = inspector.frame, target = control.frame
@@ -35,6 +37,14 @@ extension XCTestCase {
                 }
                 let distance = target.midY - view.midY
                 guard abs(distance) > 6 else { break }
+                // Use this fresh frame for both the movement check and the next
+                // drag. An intercepted gesture gets a retry on the other edge.
+                if let previousY {
+                    let moved = abs(target.midY - previousY) >= 1
+                    if !moved && stalled { break }
+                    stalled = !moved
+                }
+                previousY = target.midY
                 // The inspector can extend to the bottom of the phone. Keep
                 // both endpoints clear of the Home gesture, in the 10 pt gutter.
                 let x = stalled ? 8 / view.width : 1 - 8 / view.width
@@ -43,11 +53,6 @@ extension XCTestCase {
                 let start = inspector.coordinate(withNormalizedOffset: CGVector(dx: x, dy: y))
                 let end = inspector.coordinate(withNormalizedOffset: CGVector(dx: x, dy: y + (distance > 0 ? -delta : delta)))
                 start.press(forDuration: 0.08, thenDragTo: end, withVelocity: .slow, thenHoldForDuration: 0.2)
-                // An edge gesture can be intercepted. Try the other gutter
-                // once before concluding that the inspector has reached its end.
-                let moved = abs(control.frame.midY - target.midY) >= 1
-                if !moved && stalled { break }
-                stalled = !moved
             }
         }
         XCTAssertTrue(control.waitForHittable(within: viewport), "Cannot reach \(control.debugDescription)",
@@ -69,7 +74,9 @@ extension XCTestCase {
         point(from).press(forDuration: 0.15, thenDragTo: point(to), withVelocity: .slow, thenHoldForDuration: 0.2)
         if let before {
             let moved = NSPredicate(format: "exists == true AND value != %@", before)
-            XCTAssertTrue(slider.matchesInspectorState(moved, timeout: 4), file: file, line: line)
+            XCTAssertTrue(slider.matchesInspectorState(moved, timeout: 4),
+                          "Inspector slider did not change from \(before). \(slider.debugDescription)",
+                          file: file, line: line)
         }
     }
 
@@ -85,7 +92,8 @@ extension XCTestCase {
         // The narrow Program panel scrolls horizontally. Only scroll when a
         // control is enabled but clipped, never to bypass a live edit.
         let strip = app.scrollViews["editor.transportScroll"].firstMatch
-        for _ in 0..<3 where !undo.isHittable && strip.exists {
+        for _ in 0..<3 {
+            guard !undo.isHittable, strip.exists else { break }
             if undo.frame.midX < strip.frame.midX { strip.swipeRight() }
             else { strip.swipeLeft() }
         }
@@ -93,12 +101,12 @@ extension XCTestCase {
             return XCTFail("Transport Undo enabled but obscured. \(undo.debugDescription)", file: file, line: line)
         }
         if let action {
-            let committed = NSPredicate(format: "value == %@", action)
+            let committed = NSPredicate(format: "exists == true AND value == %@", action)
             guard undo.matchesInspectorState(committed, timeout: 4) else {
                 return XCTFail("Expected Undo \(action). \(undo.debugDescription)", file: file, line: line)
             }
         }
-        let name = undo.value as? String
+        let name = action ?? (undo.value as? String)
         undo.tap()
         let redo = app.buttons["editor.redo"].firstMatch
         let completed = name.map { NSPredicate(format: "exists == true AND enabled == true AND value == %@", $0) }
