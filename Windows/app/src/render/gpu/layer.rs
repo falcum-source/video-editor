@@ -5,7 +5,7 @@ use super::engine::{Engine, Params, Tex};
 use crate::export::plan::Affine;
 use crate::render::color::{hue_value, white_balance, CreativeOps, MonotoneCubic, ToneOps};
 use crate::analysis::subject_masks::SubjectMasks;
-use crate::render::effects::{hash21, hsb, motion, Affine2};
+use crate::render::effects::{crop_rect, hash21, hsb, motion, Affine2};
 use crate::render::look::{ColorAdjustment, Effect, EffectKind, Grade, Mask, MaskMode, MaskShape};
 use crate::render::lut::{CubeLut, LutKind, LutLibrary};
 use crate::render::place::Rect;
@@ -328,6 +328,10 @@ fn effect(e: &mut Engine, t: Tex, effect: &Effect, ps: f32, st: Time, subject: O
         EffectKind::Invert => {
             let amount = v("amount") as f32;
             if amount > 0.001 { e.then("invert", t, Params::new().f(0, amount)) } else { t }
+        }
+        EffectKind::Crop => {
+            let Some(c) = crop_rect(&v, w, h) else { return t };
+            e.then("crop", t, Params::new().f(0, c.left).f(1, c.right).f(2, c.top).f(3, c.bottom).f(4, c.feather))
         }
         EffectKind::Letterbox => {
             let (ratio, opacity) = (v("ratio") as f32, v("opacity") as f32);

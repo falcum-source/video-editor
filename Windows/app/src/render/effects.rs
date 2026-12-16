@@ -25,6 +25,25 @@ pub struct EffectContext<'a> {
     pub subject: Option<&'a SubjectMasks>,
 }
 
+/// The kept rectangle of a Crop, in pixels (x: left to right, y: top to bottom) and its feather's width.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct CropRect { pub left: f32, pub right: f32, pub top: f32, pub bottom: f32, pub feather: f32 }
+
+/// What a Crop keeps of a `w` x `h` picture; None when it cuts nothing.
+pub fn crop_rect(v: &impl Fn(&str) -> f64, w: f32, h: f32) -> Option<CropRect> {
+    let (l, r, t, b) = (v("left") as f32, v("right") as f32, v("top") as f32, v("bottom") as f32);
+    if l <= 0.0005 && r <= 0.0005 && t <= 0.0005 && b <= 0.0005 { return None; }
+    Some(CropRect { left: l * w, right: w - r * w, top: t * h, bottom: h - b * h, feather: v("feather") as f32 * h })
+}
+
+/// How much of a pixel (its centre at `x`, `y`) a Crop keeps: 1 well inside, 0 outside, a smooth ramp over the
+/// feather's width inwards from each edge (and over one pixel at a hard edge, so it isn't jagged).
+pub fn crop_coverage(c: &CropRect, x: f32, y: f32) -> f32 {
+    let d = (x - c.left).min(c.right - x).min(y - c.top).min(c.bottom - y);
+    let t = ((d + 0.5) / c.feather.max(1.0)).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
 /// Every switched-on effect, in order.
 pub fn apply_all(effects: &[Effect], img: &mut Image, c: &EffectContext) {
     for e in effects.iter().filter(|e| e.enabled) {
@@ -266,6 +285,16 @@ pub fn apply(effect: &Effect, img: &mut Image, c: &EffectContext) {
                 let black = [0.0, 0.0, 0.0, 1.0];
                 std::array::from_fn(|k| s[k] + (black[k] - s[k]) * opacity)
             });
+        }
+
+        EffectKind::Crop => {
+            let c = crop_rect(&v, w, h);
+            if let Some(c) = c {
+                img.map(|x, y, s| {
+                    let k = crop_coverage(&c, x as f32 + 0.5, y as f32 + 0.5);
+                    [s[0] * k, s[1] * k, s[2] * k, s[3] * k]
+                });
+            }
         }
 
         // NOT DRAWN ON WINDOWS: the iPad finds the subject with Apple's Vision (person segmentation). Windows has
@@ -647,7 +676,7 @@ mod tests {
             ("glitch", json!({"intensity": 0})), ("zoomPunch", json!({"amount": 0})), ("flash", json!({"amount": 0})),
             ("radialBlur", json!({"amount": 0})), ("outlineGlow", json!({"intensity": 0})),
             ("lensDistortion", json!({"amount": 0, "zoom": 1})), ("invert", json!({"amount": 0})),
-            ("letterbox", json!({"opacity": 0})), ("motionBlur", json!({})), ("removeBackground", json!({})),
+            ("letterbox", json!({"opacity": 0})), ("crop", json!({})), ("motionBlur", json!({})), ("removeBackground", json!({})),
         ];
         for (kind, values) in none {
             let mut out = img.clone();
@@ -682,6 +711,20 @@ mod tests {
         let mut img = Image::filled(21, 21, [1.0; 4]);
         apply(&effect("vignette", json!({"intensity": 1, "radius": 1})), &mut img, &ctx());
         assert!((img.at(10, 10)[0] - 1.0).abs() < 1e-3 && img.at(0, 0)[0] < 0.1 && img.at(0, 0)[3] == 1.0);
+        // Crop: only the kept rectangle stays, the rest turns see-through; a feather softens the edges inwards.
+        let mut img = Image::filled(40, 20, [1.0; 4]);
+        apply(&effect("crop", json!({"left": 0.25, "right": 0.25, "top": 0.5})), &mut img, &ctx());
+        assert_eq!(img.at(20, 15)[3], 1.0);
+        assert_eq!((img.at(5, 15)[3], img.at(35, 15)[3], img.at(20, 3)[3]), (0.0, 0.0, 0.0));
+        let mut img = Image::filled(40, 20, [1.0; 4]);
+        apply(&effect("crop", json!({"left": 0.5, "feather": 0.2})), &mut img, &ctx());
+        let (a, b, c) = (img.at(20, 10)[3], img.at(22, 10)[3], img.at(30, 10)[3]);
+        assert!(a > 0.0 && a < b && b < c && c == 1.0, "{a} {b} {c}");
+        assert_eq!(img.at(10, 10)[3], 0.0);
+        // Everything cropped away leaves nothing.
+        let mut img = Image::filled(8, 8, [1.0; 4]);
+        apply(&effect("crop", json!({"left": 0.6, "right": 0.6})), &mut img, &ctx());
+        assert!(img.px.iter().all(|p| p[3] == 0.0));
         // Letterbox: black bars above and below a wide band.
         let mut img = Image::filled(40, 40, [1.0; 4]);
         apply(&effect("letterbox", json!({"ratio": 2, "opacity": 1})), &mut img, &ctx());

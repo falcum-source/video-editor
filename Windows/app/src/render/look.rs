@@ -232,10 +232,10 @@ impl ColorAdjustment {
 pub enum EffectKind {
     MotionBlur, GaussianBlur, DirectionalBlur, Sharpen, Vignette, Glow, ChromaKey, FilmGrain, Pixelate,
     CameraShake, RgbSplit, Glitch, ZoomPunch, Flash, Vhs, RadialBlur, Mirror, Kaleidoscope, OutlineGlow,
-    LensDistortion, Posterize, Invert, Letterbox, RemoveBackground,
+    LensDistortion, Posterize, Invert, Letterbox, Crop, RemoveBackground,
 }
 
-const KINDS: [(&str, EffectKind); 24] = [
+const KINDS: [(&str, EffectKind); 25] = [
     ("motionBlur", EffectKind::MotionBlur), ("gaussianBlur", EffectKind::GaussianBlur),
     ("directionalBlur", EffectKind::DirectionalBlur), ("sharpen", EffectKind::Sharpen),
     ("vignette", EffectKind::Vignette), ("glow", EffectKind::Glow), ("chromaKey", EffectKind::ChromaKey),
@@ -245,6 +245,7 @@ const KINDS: [(&str, EffectKind); 24] = [
     ("radialBlur", EffectKind::RadialBlur), ("mirror", EffectKind::Mirror), ("kaleidoscope", EffectKind::Kaleidoscope),
     ("outlineGlow", EffectKind::OutlineGlow), ("lensDistortion", EffectKind::LensDistortion),
     ("posterize", EffectKind::Posterize), ("invert", EffectKind::Invert), ("letterbox", EffectKind::Letterbox),
+    ("crop", EffectKind::Crop),
     ("removeBackground", EffectKind::RemoveBackground),
 ];
 

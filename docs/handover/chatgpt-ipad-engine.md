@@ -33,6 +33,14 @@ screens. The owner is not a programmer: explain things to them in plain words.
 `AudioEffectUnits.swift` has a first `StereoWidthProcessor` (mid/side on the first two channels, nothing for mono
 sound); check that it plays in the preview and the export, and that the effect shows in the audio effect stack.
 
+## New picture effect: crop
+`EffectKind.crop` (`Core/.../GamingEffects.swift`; settings `left`, `top`, `right`, `bottom` as fractions of the frame
+cut away, and `feather`, a fraction of the frame's height; all keyframable, offered after Letterbox) is in `Core/` and
+on Windows. A first Core Image version is in `GamingEffectRenderer.swift` (a white patch for the kept rectangle,
+blurred for the feather, `CISourceInCompositing` to cut the picture with it; what is cut turns see-through). Check
+that it draws in the preview and the export, that keyframed sides wipe smoothly, and that it shows in the effect
+browser and stack (it needs no screen of its own: the stack lists its five sliders).
+
 ## iPad grading status
 Tone, creative adjustments, vignette and the six section switches are implemented in the inspector and
 renderer. Preview and export use `grade.active` and follow the [drawing order](../effects-and-keyframes.md#looks-luts)
