@@ -201,7 +201,8 @@ pub fn read(data: &[u8], name: &str, given: Option<FrameRate>) -> Result<ImportB
         if e.speed.is_none() && e.source.1 > e.source.0 && e.source.1 - e.source.0 != length {
             raw.speed = ImportTime::speed((e.source.1 - e.source.0) as f64 / length as f64);
         }
-        if e.speed.unwrap_or(1.0) < 0.0 { builder.warn(format!("{label} plays backwards in the original; it plays forwards here.")); }
+        // A negative speed plays backwards, from the same source in (as the exporter writes it).
+        raw.reversed = e.speed.unwrap_or(1.0) < 0.0;
         if is_transition {
             let d = e.transition.min(length);
             if !from_black && extend_previous(&mut builder, &e, record_in, d / 2, rate, false) {

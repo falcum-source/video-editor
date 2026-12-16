@@ -52,6 +52,11 @@ struct Reader<'a> {
     builder: ImportBuilder,
     rate: FrameRate,
     files: HashMap<&'a str, &'a XmlNode>,
+    /// Every sequence described in full, by id (a nested one is described once, then referred to by its id).
+    sequences_by_id: HashMap<&'a str, &'a XmlNode>,
+    /// The nested sequences being read, so one that holds itself isn't read for ever.
+    reading: std::collections::HashSet<String>,
+    anonymous: usize,
 }
 
 impl<'a> Reader<'a> {
@@ -78,7 +83,15 @@ impl<'a> Reader<'a> {
                 if !file.children.is_empty() { files.entry(id).or_insert(file); }
             }
         }
-        Reader { sequence, builder, rate: rate_here, files }
+        let mut sequences = vec![];
+        root.all("sequence", &mut sequences);
+        let mut sequences_by_id = HashMap::new();
+        for s in sequences {
+            if let Some(id) = s.attr("id") {
+                if s.child("media").is_some() { sequences_by_id.entry(id).or_insert(s); }
+            }
+        }
+        Reader { sequence, builder, rate: rate_here, files, sequences_by_id, reading: Default::default(), anonymous: 0 }
     }
 
     fn run(&mut self) {
@@ -153,7 +166,7 @@ impl<'a> Reader<'a> {
                 if let Some(percent) = percent {
                     speed = ImportTime::speed(percent / 100.0);
                     if percent < 0.0 || self.filter_value(item, "timeremap", "reverse", &label) == Some(1.0) {
-                        self.builder.warn(format!("{label} plays backwards in the original; it plays forwards here."));
+                        raw.reversed = true;
                     }
                     // Some programs give in and out in the file's frames, others in the clip's slowed or sped-up
                     // frames: the length tells which.
@@ -197,11 +210,49 @@ impl<'a> Reader<'a> {
         if r == self.rate { n } else { (n as f64 * r.per_second() / self.rate.per_second()).round() as i64 }
     }
 
-    fn media_key(&mut self, item: &XmlNode, label: &str) -> Option<String> {
-        if item.child("sequence").is_some() {
+    /// A nested sequence, read once into a sequence of its own (a compound clip here); its media's key.
+    fn nested_sequence(&mut self, reference: &'a XmlNode, label: &str) -> Option<String> {
+        let id = reference.attr("id");
+        let content = if reference.child("media").is_some() { Some(reference) } else { id.and_then(|i| self.sequences_by_id.get(i).copied()) };
+        let Some(content) = content else {
             self.builder.warn(format!("The nested sequence {label} wasn't brought in."));
             return None;
+        };
+        // One without an id can't be referred to again: a key of its own.
+        if id.is_none() { self.anonymous += 1; }
+        let key = format!("sequence:{}", id.map(str::to_string).unwrap_or_else(|| format!("#{}", self.anonymous)));
+        if self.builder.has_media(&key) { return Some(key); }
+        if self.reading.contains(&key) {
+            self.builder.warn(format!("The nested sequence {label} holds itself; it was left out."));
+            return None;
         }
+        self.reading.insert(key.clone());
+        let outer_video = std::mem::take(&mut self.builder.video);
+        let outer_audio = std::mem::take(&mut self.builder.audio);
+        let media = content.child("media");
+        let video: Vec<&XmlNode> = media.and_then(|m| m.child("video")).map(|v| v.children_named("track").collect()).unwrap_or_default();
+        for (i, track) in video.into_iter().enumerate() { self.read_track(track, true, i as i64); }
+        let audio: Vec<&XmlNode> = media.and_then(|m| m.child("audio")).map(|v| v.children_named("track").collect()).unwrap_or_default();
+        for (i, track) in audio.into_iter().enumerate() { self.read_track(track, false, i as i64); }
+        let name = content.value("name").filter(|n| !n.is_empty()).unwrap_or_else(|| "Nested sequence".into());
+        let has_audio = self.builder.audio.values().any(|t| !t.clips.is_empty());
+        let video = std::mem::replace(&mut self.builder.video, outer_video);
+        let audio = std::mem::replace(&mut self.builder.audio, outer_audio);
+        self.builder.sequences.push(SequenceDraft { key: key.clone(), name: name.clone(), video, audio });
+        self.reading.remove(&key);
+        let mut d = MediaDraft::new(key.clone(), name, String::new());
+        d.kind = Some(MediaKind::Sequence);
+        d.duration = int(Some(content), "duration").map(|n| ImportTime::frames(n.max(0), self.rate));
+        d.width = self.builder.settings.width;
+        d.height = self.builder.settings.height;
+        d.frame_rate = Some(self.rate);
+        d.has_audio = Some(has_audio);
+        self.builder.add_media(d);
+        Some(key)
+    }
+
+    fn media_key(&mut self, item: &'a XmlNode, label: &str) -> Option<String> {
+        if let Some(seq) = item.child("sequence") { return self.nested_sequence(seq, label); }
         let found = item.child("file").and_then(|f| f.attr("id").map(|id| (f, id)))
             .and_then(|(f, id)| self.files.get(id).copied().or(if f.children.is_empty() { None } else { Some(f) }).map(|file| (id, file)));
         let Some((id, file)) = found else {

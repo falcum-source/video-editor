@@ -180,6 +180,7 @@ fn clip_ui(ui: &mut egui::Ui, editor: &mut Editor, clip: &Clip, title: &mut Titl
             });
         });
         fold(ui, "Effects", true, |ui| effects_ui(ui, editor, clip, track.locked));
+        fold(ui, "Masks", true, |ui| super::mask_controls::ui(ui, editor, clip, track.locked));
     }
     if has_sound && plays_sound {
         fold(ui, "Volume", true, |ui| {
