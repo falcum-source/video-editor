@@ -442,3 +442,29 @@ fn reference_caption_style_fields_read_old_files_and_round_trip() {
     assert_eq!(times, [0, Time::PER_SECOND]);
     assert_eq!(serde_json::from_value::<CaptionStyle>(written).unwrap(), style);
 }
+
+#[test]
+fn radiant_glow_is_added_with_its_defaults_and_keyframes_like_any_effect() {
+    let (mut p, clip) = one_clip(FrameRate::FPS30);
+    let kind = editor_core::effects::effect_kind("radiantGlow").unwrap();
+    assert_eq!(kind.title, "Radiant glow");
+    // Offered beside the plain glow, as Swift's allCases.
+    let order: Vec<&str> = editor_core::effects::EFFECTS.iter().map(|k| k.raw).collect();
+    assert_eq!(order.iter().position(|k| *k == "radiantGlow"), order.iter().position(|k| *k == "glow").map(|i| i + 1));
+    assert_eq!(kind.options("blend"), Some(&["Add", "Screen"][..]));
+    assert_eq!(kind.options("luminanceOnly"), Some(&["Off", "On"][..]));
+    let id = p.add_effect("radiantGlow", clip).unwrap().id;
+    let e = p.clip(clip).unwrap().effect_list()[0].clone().unwrap();
+    assert_eq!(e.parameters.len(), 13);
+    assert_eq!((e.parameters["radius"].value, e.parameters["quality"].value), (150.0, 9.0));
+    // Kept in range, and keyframed like any other setting.
+    p.set_effect_parameter("exposure", id, clip, 9.0, None).unwrap();
+    assert_eq!(p.clip(clip).unwrap().effect_list()[0].as_ref().unwrap().parameters["exposure"].value, 4.0);
+    p.set_effect_keyframing(true, "radius", id, clip, secs(1.0)).unwrap();
+    p.set_effect_parameter("radius", id, clip, 600.0, Some(secs(2.0))).unwrap();
+    let e = p.clip(clip).unwrap().effect_list()[0].clone().unwrap();
+    assert_eq!(e.keys("radius").len(), 2);
+    let between = e.value("radius", secs(1.5));
+    assert!(between > 150.0 && between < 600.0, "{between}");
+    assert!(p.problems().is_empty());
+}

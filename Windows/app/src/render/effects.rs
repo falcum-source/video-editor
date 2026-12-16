@@ -114,6 +114,8 @@ pub fn apply(effect: &Effect, img: &mut Image, c: &EffectContext) {
             if intensity > 0.001 && r >= 0.5 { *img = blur::bloom(img, r, intensity); }
         }
 
+        EffectKind::RadiantGlow => super::radiant_glow::apply(img, &super::radiant_glow::Settings::read(effect, c.source_time, c.pixel_scale)),
+
         EffectKind::ChromaKey => {
             let (hue, tol, soft, spill) = ((v("hue") / 360.0) as f32, v("tolerance") as f32, v("softness") as f32, v("spill") as f32);
             img.map(|_, _, s| chroma_key(s, hue, tol, soft, spill));

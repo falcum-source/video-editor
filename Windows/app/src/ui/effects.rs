@@ -16,7 +16,7 @@ const FOLDERS: [(&str, &[&str]); 6] = [
     ("Color Correction", &["vignette", "invert", "posterize"]),
     ("Distort", &["lensDistortion", "mirror", "kaleidoscope", "cameraShake", "zoomPunch", "rgbSplit"]),
     ("Keying", &["chromaKey"]),
-    ("Stylize", &["glow", "outlineGlow", "filmGrain", "pixelate", "vhs", "glitch", "flash"]),
+    ("Stylize", &["glow", "radiantGlow", "outlineGlow", "filmGrain", "pixelate", "vhs", "glitch", "flash"]),
     ("Transform", &["crop", "letterbox"]),
 ];
 

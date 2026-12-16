@@ -270,6 +270,7 @@ fn effect(e: &mut Engine, t: Tex, effect: &Effect, ps: f32, st: Time, subject: O
             let (intensity, r) = (v("intensity") as f32, px("radius"));
             if intensity > 0.001 && r >= 0.5 { bloom(e, t, r, intensity) } else { t }
         }
+        EffectKind::RadiantGlow => radiant_glow(e, t, &crate::render::radiant_glow::Settings::read(effect, st, ps)),
         EffectKind::ChromaKey => {
             let p = Params::new().f(0, (v("hue") / 360.0) as f32).f(1, v("tolerance") as f32).f(2, v("softness") as f32)
                 .f(3, v("spill") as f32);
@@ -614,6 +615,41 @@ fn secondary_table(list: &[&Secondary]) -> Vec<f32> {
                    if s.show_mask { 1.0 } else { 0.0 }, s.preview as f64, 0.0];
         out.extend(row.map(|v| v as f32));
     }
+    out
+}
+
+/// Radiant glow (`render::radiant_glow`, the same steps): the chain of halvings, summed back up with their weights,
+/// laid over the picture; consumes `t`.
+fn radiant_glow(e: &mut Engine, t: Tex, s: &crate::render::radiant_glow::Settings) -> Tex {
+    use crate::render::radiant_glow::{half, halvings, plan};
+    let (w, h) = e.size(t);
+    if w < 2 || h < 2 { return t; }
+    let (first, weights) = plan(s, halvings(w, h));
+    let top = first + weights.len() as u32 - 1;
+    let weight = |j: u32| if j >= first { weights[(j - first) as usize] } else { 0.0 };
+    let mut levels = Vec::with_capacity(top as usize);
+    let (mut src, mut size) = (t, (w, h));
+    for j in 1..=top {
+        size = (half(size.0), half(size.1));
+        let p = Params::new().u(0, (j == 1) as u32).f(1, s.threshold).f(2, s.knee).u(3, s.luminance_only as u32);
+        let l = e.run("rg_down", Some(src), None, size, p);
+        levels.push(l);
+        src = l;
+    }
+    let widest = levels[top as usize - 1];
+    let mut acc = e.run("rg_scale", Some(widest), None, e.size(widest), Params::new().f(0, weight(top)));
+    for j in (1..top).rev() {
+        let l = levels[j as usize - 1];
+        let next = e.run("rg_up", Some(acc), Some(l), e.size(l), Params::new().f(0, weight(j)));
+        e.release(acc);
+        acc = next;
+    }
+    for l in levels { e.release(l); }
+    let p = Params::new().f(0, s.gain).f(1, s.chromatic).f(2, s.saturation).f(3, s.tint[0]).f(4, s.tint[1]).f(5, s.tint[2])
+        .f(6, s.tint_amount).u(7, s.glow_only as u32).u(8, s.screen as u32);
+    let out = e.run("rg_compose", Some(t), Some(acc), (w, h), p);
+    e.release(acc);
+    e.release(t);
     out
 }
 

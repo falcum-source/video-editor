@@ -1272,3 +1272,108 @@ fn fill(@builtin(global_invocation_id) id: vec3<u32>) {
     if (outside(id)) { return; }
     put(id, vec4<f32>(pf(0u), pf(1u), pf(2u), pf(3u)));
 }
+
+// Radiant glow (render/radiant_glow.rs, step by step). Positions: pixel middles at whole numbers.
+
+fn rg_read(t: texture_2d<f32>, x: f32, y: f32) -> vec4<f32> { return sample_clamped(t, x + 0.5, y + 0.5); }
+
+fn rg_luma(c: vec3<f32>) -> f32 { return dot(c, vec3<f32>(0.2126, 0.7152, 0.0722)); }
+
+// The bright part of a straight colour: 1 threshold, 2 knee, 3 luminance only.
+fn rg_bright(c: vec3<f32>) -> vec3<f32> {
+    var b = max(c.r, max(c.g, c.b));
+    if (pu(3u) != 0u) { b = rg_luma(c); }
+    if (b <= 1e-5) { return vec3<f32>(0.0); }
+    let t = pf(1u);
+    let k = pf(2u);
+    var soft = 0.0;
+    if (k > 0.0) { let s = clamp(b - t + k, 0.0, 2.0 * k); soft = s * s / (4.0 * k); }
+    let kept = max(soft, b - t) / b;
+    if (pu(3u) != 0u) { return vec3<f32>(b * kept); }
+    return max(c, vec3<f32>(0.0)) * kept;
+}
+
+fn rg_tap(x: f32, y: f32) -> vec4<f32> {
+    let p = rg_read(A, x, y);
+    if (pu(0u) == 0u) { return p; }
+    if (p.a <= 0.0) { return vec4<f32>(0.0); }
+    return vec4<f32>(rg_bright(p.rgb / p.a) * p.a, 0.0);
+}
+
+// A halving of A with the 13-tap filter; 0: the first (A is the picture: its bright part is taken).
+@compute @workgroup_size(8, 8)
+fn rg_down(@builtin(global_invocation_id) id: vec3<u32>) {
+    if (outside(id)) { return; }
+    let s = vec2<f32>(textureDimensions(A));
+    let d = vec2<f32>(dst_size());
+    let c = (vec2<f32>(id.xy) + 0.5) * s / d - 0.5;
+    var o = rg_tap(c.x, c.y) * 0.125;
+    o += (rg_tap(c.x - 1.0, c.y - 1.0) + rg_tap(c.x + 1.0, c.y - 1.0) + rg_tap(c.x - 1.0, c.y + 1.0) + rg_tap(c.x + 1.0, c.y + 1.0)) * 0.125;
+    o += (rg_tap(c.x - 2.0, c.y - 2.0) + rg_tap(c.x + 2.0, c.y - 2.0) + rg_tap(c.x - 2.0, c.y + 2.0) + rg_tap(c.x + 2.0, c.y + 2.0)) * 0.03125;
+    o += (rg_tap(c.x, c.y - 2.0) + rg_tap(c.x, c.y + 2.0) + rg_tap(c.x - 2.0, c.y) + rg_tap(c.x + 2.0, c.y)) * 0.0625;
+    put(id, o);
+}
+
+// The widest level × its weight (0).
+@compute @workgroup_size(8, 8)
+fn rg_scale(@builtin(global_invocation_id) id: vec3<u32>) {
+    if (outside(id)) { return; }
+    put(id, here(id) * pf(0u));
+}
+
+fn rg_tent(t: texture_2d<f32>, x: f32, y: f32) -> vec4<f32> {
+    var o = vec4<f32>(0.0);
+    for (var j = -1; j <= 1; j++) {
+        for (var i = -1; i <= 1; i++) {
+            let w = (0.5 - 0.25 * abs(f32(i))) * (0.5 - 0.25 * abs(f32(j)));
+            o += rg_read(t, x + f32(i), y + f32(j)) * w;
+        }
+    }
+    return o;
+}
+
+// The sum so far (A, smaller) brought up to this level, plus this level (B) × its weight (0).
+@compute @workgroup_size(8, 8)
+fn rg_up(@builtin(global_invocation_id) id: vec3<u32>) {
+    if (outside(id)) { return; }
+    let s = vec2<f32>(textureDimensions(A));
+    let d = vec2<f32>(dst_size());
+    let c = (vec2<f32>(id.xy) + 0.5) * s / d - 0.5;
+    put(id, rg_tent(A, c.x, c.y) + textureLoad(B, vec2<i32>(id.xy), 0) * pf(0u));
+}
+
+// The glow (B, level 1) over the picture (A): 0 gain, 1 chromatic, 2 saturation, 3–5 tint, 6 tint amount, 7 glow
+// only, 8 screen.
+@compute @workgroup_size(8, 8)
+fn rg_compose(@builtin(global_invocation_id) id: vec3<u32>) {
+    if (outside(id)) { return; }
+    let d = vec2<f32>(dst_size());
+    let s = vec2<f32>(textureDimensions(B));
+    let p = vec2<f32>(id.xy);
+    var g: vec3<f32>;
+    let ch = pf(1u);
+    if (ch > 0.0) {
+        let mid = (d - 1.0) / 2.0;
+        let ks = vec3<f32>(1.0 - 0.05 * ch, 1.0, 1.0 + 0.05 * ch);
+        for (var k = 0; k < 3; k++) {
+            let q = mid + (p - mid) * ks[k];
+            let c = (q + 0.5) * s / d - 0.5;
+            g[k] = rg_read(B, c.x, c.y)[k];
+        }
+    } else {
+        let c = (p + 0.5) * s / d - 0.5;
+        g = rg_read(B, c.x, c.y).rgb;
+    }
+    g *= pf(0u);
+    let y = rg_luma(g);
+    g = vec3<f32>(y) + (g - vec3<f32>(y)) * pf(2u);
+    let tint = vec3<f32>(pf(3u), pf(4u), pf(5u));
+    if (pf(6u) > 0.0) { g += (y * tint / max(rg_luma(tint), 1e-5) - g) * pf(6u); }
+    g = max(g, vec3<f32>(0.0));
+    if (pu(7u) != 0u) { put(id, vec4<f32>(g, 1.0)); return; }
+    let src = here(id);
+    let a = max(src.a, min(1.0, max(g.r, max(g.g, g.b))));
+    var rgb = src.rgb + g;
+    if (pu(8u) != 0u) { rgb = src.rgb + g * (1.0 - min(src.rgb, vec3<f32>(1.0))); }
+    put(id, vec4<f32>(rgb, a));
+}
