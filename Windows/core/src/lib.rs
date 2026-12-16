@@ -3,6 +3,7 @@
 //! clip's look: effects, keyframes, masks, colour and titles. Stabilising is kept as read (the iPad does it).
 
 pub mod actions;
+pub mod adaptive_preview;
 pub mod archive;
 pub mod attributes;
 pub mod audio_effects;
@@ -10,6 +11,7 @@ pub mod audio_streams;
 pub mod audio_sync;
 pub mod beats;
 pub mod bins;
+pub mod caption_listening;
 pub mod censor;
 pub mod chapters;
 pub mod clipboard;
@@ -33,6 +35,7 @@ pub mod keyframe_graph;
 pub mod keyframe_graph_edits;
 pub mod keyframes;
 pub mod layouts;
+pub mod loudness;
 pub mod marks;
 pub mod masks;
 pub mod mix;
@@ -51,7 +54,9 @@ pub mod scenes;
 pub mod session;
 pub mod settings_change;
 pub mod sha256;
+pub mod shuttle;
 pub mod silence;
+pub mod speech_presence;
 pub mod still;
 pub mod still_export;
 pub mod subtitles;
