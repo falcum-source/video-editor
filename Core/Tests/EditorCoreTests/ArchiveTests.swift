@@ -189,6 +189,38 @@ final class ArchiveTests: XCTestCase {
         XCTAssertEqual(t.problems(), [])
     }
 
+    func testTrimRebasesNestedAnimationAndCensorsToTheKeptFile() throws {
+        var (p, video, sound, _, _) = sampleProject()
+        var clip = p.tracks[0].clips[0]
+        let keys = [Keyframe(time: Time(seconds: 8), value: 0.25),
+                    Keyframe(time: Time(seconds: 13), value: 0.75)]
+        clip.color.keyframes[.exposure] = keys
+        clip.color.lut = .builtIn(.tealOrange)
+        clip.color.lut?.intensityKeyframes = keys
+        clip.keyframes.opacity = keys
+        p.tracks[0].clips[0] = clip
+        p.nested = [NestedSequence(name: "Inner", tracks: [Track(kind: .video, name: "V", clips: [clip])])]
+        func mute(_ start: Double) -> WordCensor {
+            WordCensor(source: TimeRange(start: Time(seconds: start), duration: Time(seconds: 1)),
+                       stream: 0, sound: .mute, pitch: 440, level: 0.5)
+        }
+        p.tracks[1].clips[0].sourceStart = Time(seconds: 2)
+        p.tracks[1].clips[0].censors = [mute(0), mute(1.5), mute(8), mute(21.5), mute(23)]
+        let trimmed = p.trimmingMedia([
+            video.id: MediaTrim(range: TimeRange(start: Time(seconds: 9), end: Time(seconds: 36)), fileName: "v.mov"),
+            sound.id: MediaTrim(range: TimeRange(start: Time(seconds: 2), end: Time(seconds: 22)), fileName: "s.m4a")
+        ])
+        for copy in [trimmed.tracks[0].clips[0], trimmed.nested[0].tracks[0].clips[0]] {
+            let times = [Time(seconds: -1), Time(seconds: 4)]
+            XCTAssertEqual(copy.keyframes.opacity.map(\.time), times)
+            XCTAssertEqual(copy.color.lut?.intensityKeyframes.map(\.time), times)
+            XCTAssertEqual(copy.color.at(copy.sourceStart).exposure, clip.color.at(clip.sourceStart).exposure)
+        }
+        let edits = try XCTUnwrap(trimmed.tracks[1].clips[0].censors)
+        XCTAssertEqual(edits.map(\.source), [TimeRange(start: .zero, duration: Time(seconds: 0.5)),
+            mute(6).source, TimeRange(start: Time(seconds: 19.5), duration: Time(seconds: 0.5))])
+    }
+
     func testArchivePreservesClearedSpeakersAcrossBothTrimEdges() throws {
         var words = [TranscriptWord(text: "left", start: Time(seconds: 1), duration: Time(seconds: 2)),
                      TranscriptWord(text: "right", start: Time(seconds: 4), duration: Time(seconds: 2))]
