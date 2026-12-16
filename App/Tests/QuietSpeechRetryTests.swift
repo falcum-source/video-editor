@@ -272,4 +272,78 @@ final class QuietSpeechRetryTests: XCTestCase {
         let restored = SpeechPass.recovered([(tail, [answer])], retaining: firstWords, duration: duration)
         XCTAssertEqual(restored.map(\.start), [opening.start, Time(seconds: 11.3), closing.start])
     }
+
+    func testOverlapWordLeavesShortFinalRetryAndTimedReviewOnConfirmedMic() throws {
+        let duration = Time(seconds: 56.67)
+        let chunks = SpeechPass.chunks(for: duration)
+        let previous = chunks[chunks.count - 2], last = try XCTUnwrap(chunks.last)
+        let overlap = previous.range.end - last.range.start
+        XCTAssertEqual(overlap, Time(seconds: 2))
+        let prior = TranscribedWord(text: "Encore.", start: Time(seconds: 13.5), duration: Time(seconds: 0.4))
+        let echoed = TranscribedWord(text: "Encore!", start: Time(seconds: 0.5), duration: Time(seconds: 0.4))
+        let closing = TranscribedWord(text: "終わり", start: Time(seconds: 3.92), duration: Time(seconds: 0.4))
+        var pass = SpeechPass()
+        pass.receive([echoed])
+        pass.receive([closing])
+
+        // This recording has separate game and voice tracks. Only the voice
+        // track contains a phrase beyond the previous request's end at 54 s.
+        var p = Project(name: "Screen recording")
+        var item = MediaItem(name: "Screen", kind: .audio, fileName: "capture.mov", duration: duration, hasAudio: true)
+        item.audioStreams = [MediaAudioStream(index: 0, trackID: 11, name: "Game"),
+                             MediaAudioStream(index: 1, trackID: 22, name: "Mic")]
+        p.media = [item]
+        _ = try p.insert(media: item.id, inTrack: p.audioTracks[0].id, at: .zero, streams: .separate)
+        let chosen = try XCTUnwrap(p.transcribedClips().first { $0.clip.audioStreamIndex == 1 })
+        let listening = p.captionListening(.tracks([chosen.trackID]))
+        let other = try XCTUnwrap(p.transcribedClips().first { $0.clip.audioStreamIndex == 0 })
+        XCTAssertEqual(listening.track(other.trackID)?.muted, true)
+        XCTAssertEqual(listening.track(chosen.trackID)?.muted, false)
+        let saved = TranscriptWord(text: "مرحبا", start: Time(seconds: 54.1), duration: Time(seconds: 0.4))
+        let file = Transcript(mediaID: item.id, locale: "ar", words: [saved])
+        let request = TranscriptRequest(source: item.id, locale: Locale(identifier: "ar"), localOnly: false,
+                                        project: p, files: [item.id: file], streams: { _ in [1] })
+        XCTAssertTrue(request.requiresDevice(item.id, currentPreference: false))
+        let game = [Float](repeating: 0, count: 74_720)
+        var mic = game
+        mic.replaceSubrange(8_000..<14_400, with: phrase(level: 0.2).prefix(6_400))
+        mic.replaceSubrange(33_600..<62_720, with: phrase(level: 0.15).prefix(29_120))
+        mic.replaceSubrange(62_720..<69_120, with: phrase(level: 0.2).prefix(6_400))
+        let first = SpeechPresence.analyze(mic, sampleRate: rate)
+        let attempts = SpeechPass.recoveryChunks(duration: last.range.duration, words: pass.words, onDevice: true,
+                                                 firstPassMayHaveSpeech: first.mayHaveSpeech,
+                                                 finalChunk: true, leadingOverlap: overlap)
+        let attempt = try XCTUnwrap(attempts.first)
+        XCTAssertEqual(attempts.count, 1)
+        XCTAssertEqual(attempt.range, TimeRange(start: echoed.end, end: closing.start))
+        XCTAssertNil(SpeechPass.recoveryAudio(Array(game[14_400..<62_720]), sampleRate: rate,
+                                              firstPass: first, onDevice: true))
+        let retry = try XCTUnwrap(SpeechPass.recoveryAudio(Array(mic[14_400..<62_720]), sampleRate: rate,
+                                                          firstPass: first, onDevice: true))
+        XCTAssertFalse(retry.boosted)
+        let span = TimeRange(start: last.range.start + attempt.range.start, duration: attempt.range.duration)
+        let gaps = SpeechPass.possibleGaps(retry.samples, sampleRate: rate, window: span)
+        var silentEdge = retry.samples
+        let half = silentEdge.count / 2
+        silentEdge.replaceSubrange(0..<half, with: repeatElement(Float.zero, count: half))
+        let onlySpeech = TimeRange(start: span.start + span.duration.scaled(by: 0.5), end: span.end)
+        XCTAssertEqual(SpeechPass.possibleGaps(silentEdge, sampleRate: rate, window: span), [onlySpeech])
+        let partial = SpeechPass.join([(previous, [prior]), (last, pass.words)])
+        let unresolved = SpeechPass.unresolvedGaps(gaps, after: partial)
+        XCTAssertEqual(request.missedSavedWord(item.id, gaps: unresolved), saved.start)
+        let edge = TranscribedWord(text: saved.text, start: saved.start, duration: saved.duration)
+        XCTAssertFalse(SpeechPass.unresolvedGaps(gaps, after: [edge]).isEmpty)
+        let reported = SpeechPass.listeningGaps([], earlier: unresolved, words: partial)
+        XCTAssertFalse(SpeechPass.reviewGaps(reported, duration: duration).isEmpty)
+        let answer = TranscribedWord(text: saved.text, start: Time(seconds: 1.58), duration: saved.duration)
+        let local = SpeechPass.recovered([(attempt, [answer])], retaining: pass.words, duration: last.range.duration)
+        let restored = SpeechPass.join([(previous, [prior]), (last, local)])
+        XCTAssertEqual(restored.map(\.text), ["Encore.", saved.text, closing.text])
+        XCTAssertEqual(restored.map(\.start), [52.5, 54.48, 55.92].map { Time(seconds: $0) })
+        XCTAssertTrue(SpeechPass.unresolvedGaps(gaps, after: restored).isEmpty)
+        for (device, final, amount) in [(false, true, overlap), (true, false, overlap), (true, true, Time.zero)] {
+            XCTAssertTrue(SpeechPass.recoveryChunks(duration: last.range.duration, words: pass.words, onDevice: device,
+                                                     finalChunk: final, leadingOverlap: amount).isEmpty)
+        }
+    }
 }

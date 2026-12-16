@@ -14,7 +14,7 @@ struct SpeechPass {
     /// the remaining audio. The caller checks for speech before any local retry.
     static func recoveryChunks(duration: Time, words: [TranscribedWord],
                                onDevice: Bool = false, firstPassMayHaveSpeech: Bool = true,
-                               finalChunk: Bool = false) -> [TranscriptionChunk] {
+                               finalChunk: Bool = false, leadingOverlap: Time = .zero) -> [TranscriptionChunk] {
         var result: [TranscriptionChunk] = []
         var cursor = Time.zero
         func consider(until end: Time) {
@@ -24,8 +24,12 @@ struct SpeechPass {
             // can leave less than four seconds for the rest of the sentence.
             // At most two shorter requests per recording, local only. The
             // normal speech check still applies and quiet boosting needs 4 s.
+            // A carry-over word in the first two seconds can make the only
+            // unheard opening look like an interior gap. Never retry the
+            // word itself or add a second short opening to the request.
+            let opening = result.isEmpty && cursor <= max(.zero, leadingOverlap)
             let shortEdge = finalChunk && onDevice && firstPassMayHaveSpeech && !words.isEmpty &&
-                (cursor == .zero || end == duration) && length >= Time(seconds: 2)
+                (opening || end == duration) && length >= Time(seconds: 2)
             guard length >= minimum || shortEdge else { return }
             for var chunk in Project.transcriptionChunks(duration: length, maxLength: Time(seconds: 6),
                                                           overlap: Time(seconds: 1)) {
@@ -75,6 +79,19 @@ struct SpeechPass {
         // speech threshold on both sides.
         if detected.isEmpty, spans.count > 1, SpeechPresence.analyze(samples, sampleRate: sampleRate).mayHaveSpeech {
             return [range(samples.indices)]
+        }
+        // In a short final retry, the midpoint can fall just inside a
+        // sentence. Keep a half-second of adjacent evidence for the first
+        // or last saved word. Also keep the narrow window so an echo in
+        // the margin alone cannot mark the stronger half as recovered.
+        if spans.count == 2, detected.count == 1, samples.count < Int(sampleRate * 4) {
+            let first = detected[0].start == window.start
+            let margin = Int(sampleRate * 0.5)
+            let adjacent = first ? half..<(half + margin) : (half - margin)..<half
+            if SpeechPresence.analyze(Array(samples[adjacent]), sampleRate: sampleRate).speechLikeSeconds >= 0.2 {
+                let expanded = first ? 0..<adjacent.upperBound : adjacent.lowerBound..<samples.count
+                return [range(expanded), detected[0]]
+            }
         }
         return detected
     }
