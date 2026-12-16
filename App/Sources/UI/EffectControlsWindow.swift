@@ -33,6 +33,7 @@ final class EffectWindowStore: ObservableObject {
         let mask: Binding<UUID?>
         weak var origin: UIWindowScene?
         var activation: AnyCancellable?
+        var closeRequest: UUID?
 
         init(model: EditorModel, mask: Binding<UUID?>, origin: UIWindowScene?) {
             self.model = model
@@ -61,9 +62,12 @@ final class EffectWindowStore: ObservableObject {
             dismiss()
             return
         }
-        guard session.activation == nil else { return }
+        guard session.closeRequest == nil else { return }
+        let request = UUID()
+        session.closeRequest = request
         let finish = { [weak self, weak session] in
-            guard let session, self?.sessions[id] === session, session.activation != nil else { return }
+            guard let session, self?.sessions[id] === session, session.closeRequest == request else { return }
+            session.closeRequest = nil
             session.activation = nil
             dismiss()
         }
@@ -73,6 +77,9 @@ final class EffectWindowStore: ObservableObject {
             // iPadOS can deny a scene change. Close must still work.
             finish()
         }
+        // A scene can disconnect between the request and its activation.
+        // Don't leave the inspector waiting for an event that never arrives.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 3) { finish() }
     }
 }
 
