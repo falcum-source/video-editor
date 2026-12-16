@@ -263,6 +263,15 @@ extension Project {
         for i in p.media.indices {
             guard let trim = trims[p.media[i].id] else { continue }
             p.media[i].fileName = trim.fileName
+            if var grid = p.media[i].beats?.cleaned(length: p.media[i].duration) {
+                // Keep a beat at the file end as a boundary for remix. The first retained
+                // beat keeps its place in the bar, even when the handle starts mid-beat.
+                let beats = grid.beats.drop(while: { $0 < trim.range.start }).prefix(while: { $0 <= trim.range.end })
+                let bar = grid.beatsPerBar
+                grid.firstDownbeat = (grid.firstDownbeat + bar - beats.startIndex % bar) % bar
+                grid.beats = beats.map { $0 - trim.range.start }
+                p.media[i].beats = grid.beats.isEmpty ? nil : grid
+            }
             p.media[i].duration = trim.range.duration
             if let streams = p.media[i].audioStreams {
                 p.media[i].audioStreams = streams.map { stream in
@@ -276,6 +285,26 @@ extension Project {
             guard let trim = trims[clip.mediaID] else { return }
             let offset = trim.range.start
             clip.sourceStart = clip.sourceStart - offset
+            // Keep keys outside the retained interval too. They may control
+            // interpolation at either edge of the first or last visible clip.
+            clip.shiftSourceKeyframes(by: .zero - offset)
+            if let edits = clip.censors {
+                // Match the trimmed transcript's source ranges so a reviewed
+                // word still covers the same sound and can be edited again.
+                let kept = edits.compactMap { edit -> WordCensor? in
+                    let start = max(edit.source.start, offset)
+                    let end = min(edit.source.end, trim.range.end)
+                    guard start < end else { return nil }
+                    // Reverse samples can include speech outside the retained file.
+                    // Their original clip bounds and direction are unknown after edits,
+                    // so a partial word cannot be safely sliced. Keep it muted instead.
+                    let mute = edit.sound == .reverse && (start != edit.source.start || end != edit.source.end)
+                    return WordCensor(source: TimeRange(start: start - offset, end: end - offset),
+                                      stream: edit.stream, sound: mute ? .mute : edit.sound, pitch: edit.pitch,
+                                      level: edit.level, replacement: mute ? nil : edit.replacement)
+                }
+                clip.censors = kept.isEmpty ? nil : kept
+            }
             if var s = clip.stabilization {
                 s.sourceRange.start = s.sourceRange.start - offset
                 clip.stabilization = s

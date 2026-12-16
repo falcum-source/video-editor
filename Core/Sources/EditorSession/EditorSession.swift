@@ -185,6 +185,16 @@ public final class EditorSession {
         var pitch: Double?
         var samples: [Double]?
         var removePrevious: Bool?
+        /// `autoReframe` (Reframe.swift): the subject's boxes in the clip's media time, and how calm the moves are.
+        var subject: [SubjectSample]?
+        var smoothness: Double?
+        /// `highlights` (Highlights.swift): a recording's signals (for `mediaID`), how cues count and highlights are
+        /// picked, and what to make of them ("markers", "subclips" or "assemble"; `name` and a crossfade of
+        /// `duration` for the last). The transcript, when given, gives the excited words.
+        var highlightSignals: HighlightSignals?
+        var highlightWeights: HighlightWeights?
+        var highlightSettings: HighlightSettings?
+        var highlightAction: String?
         /// For `addTemplate`.
         var template: GraphicTemplate?
         var options: TemplateOptions?
@@ -1084,6 +1094,30 @@ public final class EditorSession {
             guard let mic = VoiceMic(rawValue: try need(r.voiceMic)) else { throw EditError.outOfRange }
             try perform("Microphone") { try $0.setMixVoiceMic(mic, of: effect, in: strip) }
 
+        case "highlights":
+            let media = try need(r.mediaID), action = try need(r.highlightAction)
+            var signals = try need(r.highlightSignals)
+            signals.mediaID = media
+            let hits = r.transcript.map { HighlightKeywords.standard.hits(in: $0.words) } ?? []
+            let scores = HighlightScorer.score(signals, keywordHits: hits, weights: r.highlightWeights ?? .standard)
+            let settings = r.highlightSettings ?? .standard
+            func found(_ p: Project) -> [Highlight] {
+                HighlightFinder.find(scores, duration: signals.duration, settings: settings, frameRate: p.settings.frameRate)
+            }
+            switch action {
+            case "markers":
+                try perform("Add highlight markers") { p in _ = try p.addHighlightMarkers(found(p), mediaID: media) }
+            case "subclips":
+                out.itemIDs = try history.perform("Make highlight subclips") { p in try p.makeHighlightSubclips(found(p), mediaID: media).subclips }
+            case "assemble":
+                out.itemID = try history.perform("Assemble highlights") { p in
+                    try p.assembleHighlights(found(p), mediaID: media, name: r.name, crossfade: r.duration ?? .zero)
+                }
+            default: throw Unknown.missing
+            }
+        case "autoReframe":
+            let id = try need(r.clipID), subject = TrackedPath(try need(r.subject).map { TrackSample(time: $0.time, box: $0.box) })
+            try perform("Auto reframe") { try $0.autoReframe(id, subject: subject, smoothness: r.smoothness ?? 50) }
         case "autoCensor":
             let template = try need(r.transcript), sound = try need(r.censorSound), cleanup = r.cleanup ?? CaptionCleanup()
             try perform("Censor words") { p in
@@ -1207,6 +1241,12 @@ public final class EditorSession {
             case .missing: return "A value the request needs is missing."
             }
         }
+    }
+
+    /// One box of a followed subject, as `autoReframe` takes it.
+    struct SubjectSample: Decodable {
+        var time: Time
+        var box: PictureBox
     }
 
     private func need<T>(_ value: T?) throws -> T {

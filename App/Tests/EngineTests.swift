@@ -181,6 +181,59 @@ final class EngineTests: XCTestCase {
         XCTAssertFalse(audio.isEmpty, "no audio track")
     }
 
+    @MainActor
+    func testAnimatedColourMatchesPreviewInEncodedMovieAfterSourceTrim() async throws {
+        let store = makeStore()
+        let (initial, library) = try makeSmallProject("Animated colour", in: store)
+        let file = root.appendingPathComponent("green.mp4")
+        try await SampleMedia.makeVideo(at: file, width: 640, height: 360, seconds: 2,
+                                        color: SampleMedia.demoGreen, marker: false)
+        let item = try await library.importFile(at: file, name: "Green")
+        var project = initial
+        project.media.append(item)
+        // The colour keys live half a second later in the source than in the movie.
+        let clip = Clip(mediaID: item.id, start: .zero, duration: Time(seconds: 1.5), sourceStart: Time(seconds: 0.5))
+        project.tracks[0].clips = [clip]
+        let times = [6, 21, 36].map { FrameRate.fps30.time(ofFrame: Int64($0)) }
+        try project.setColorKeyframing(.saturation, true, of: clip.id, at: times[0])
+        try project.setColorValue(.saturation, 0, of: clip.id, at: times[2])
+        XCTAssertEqual(project.problems(), [])
+
+        let model = EditorModel(project: project, store: store, exportOnly: true)
+        defer { model.release() }
+        await model.open()
+        let built = try XCTUnwrap(CompositionBuilder.build(project, library: model.library, filler: model.filler,
+                                                           media: .originals(model.library)))
+        let preview = AVAssetImageGenerator(asset: built.composition)
+        preview.videoComposition = built.videoComposition
+        let job = model.export(settings: ExportSettings(codec: .h264, audio: .none),
+                               to: root.appendingPathComponent("graded.mp4"))
+        let url = try await job.finished()
+        let movie = AVAssetImageGenerator(asset: AVURLAsset(url: url))
+
+        var reference: [Int] = []
+        for generator in [preview, movie] {
+            generator.requestedTimeToleranceBefore = .zero
+            generator.requestedTimeToleranceAfter = .zero
+            var chroma: [Int] = []
+            for time in times {
+                let image = try await generator.image(at: time.cm).image
+                let pixel = try color(of: image, x: 0.5, y: 0.5)
+                XCTAssertGreaterThan(pixel.g, 70, "A black frame must not count as grey")
+                chroma.append(pixel.g - pixel.r)
+            }
+            XCTAssertGreaterThan(chroma[0], 90)
+            XCTAssertGreaterThan(chroma[0] - chroma[1], 20)
+            XCTAssertGreaterThan(chroma[1] - chroma[2], 20)
+            XCTAssertLessThan(abs(chroma[2]), 12)
+            // Allow for the extra 4:2:0 encode and decode on the movie path.
+            for (expected, actual) in zip(reference, chroma) {
+                XCTAssertLessThanOrEqual(abs(expected - actual), 24)
+            }
+            reference = chroma
+        }
+    }
+
     func testSpeed() async throws {
         let store = makeStore()
         let made = try makeSmallProject("Speed", in: store)

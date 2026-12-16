@@ -985,7 +985,64 @@ fn random_newer_request(rng: &mut Rng) -> (Value, Vec<(&'static str, Target)>) {
     let modes = ["nearestFree", "ripple", "overwrite"];
     let bits = |rng: &mut Rng| if rng.chance(10) { 0 } else { (rng.next() as u32) & (rng.next() as u32) };
     let tracks = |rng: &mut Rng| rng.below(3) as i64 - 1;
-    match rng.below(46) {
+    match rng.below(51) {
+        // Highlights from random per-second signals (values a 32-bit float holds exactly, as Swift reads them).
+        48..=50 => {
+            let n = 10 + rng.below(110);
+            let q = |rng: &mut Rng, lo: f64, hi: f64| lo + (rng.below(((hi - lo) * 8.0) as usize + 1) as f64) / 8.0;
+            let series = |rng: &mut Rng, lo: f64, hi: f64, len: usize| -> Vec<f64> {
+                let spike = rng.below(len.max(1));
+                (0..len).map(|i| if i == spike || rng.chance(5) { hi } else { q(rng, lo, (lo + hi) / 2.0) }).collect()
+            };
+            let audio = |rng: &mut Rng, pitch: bool| {
+                let len = if rng.chance(15) { n / 2 } else { n };
+                let mut a = json!({"loudness": series(rng, -60.0, -10.0, len), "transients": series(rng, 0.0, 30.0, len),
+                                   "bursts": series(rng, 0.0, 10.0, len), "pitch": [], "voiced": []});
+                if pitch { a["pitch"] = json!(series(rng, 0.0, 400.0, len)); a["voiced"] = json!(series(rng, 0.0, 1.0, len)); }
+                a
+            };
+            let mut signals = json!({"format": 1, "mediaID": "00000000-0000-0000-0000-000000000000", "duration": Time::seconds(n as f64 - rng.unit()).0});
+            if rng.chance(80) { let p = rng.chance(40); signals["audio"] = audio(rng, p); }
+            if rng.chance(40) { signals["voice"] = audio(rng, true); signals["voiceStream"] = json!(1); }
+            if rng.chance(50) {
+                let region = if rng.chance(50) { series(rng, 0.0, 1.0, n) } else { vec![] };
+                signals["video"] = json!({"motion": series(rng, 0.0, 1.0, n), "region": region});
+            }
+            let mut request = json!({"op": "highlights", "highlightSignals": signals,
+                                     "highlightAction": rng.pick(&["markers", "markers", "subclips", "assemble", "nope"])});
+            if rng.chance(50) {
+                request["highlightWeights"] = json!({"action": q(rng, -1.0, 3.0), "intensity": q(rng, 0.0, 2.0), "voice": q(rng, 0.0, 2.0),
+                                                     "keywords": q(rng, 0.0, 2.0), "motion": q(rng, 0.0, 2.0), "region": q(rng, 0.0, 12.0)});
+            }
+            if rng.chance(60) {
+                let mut settings = json!({"padBefore": rng.time(5) - rng.time(1), "padAfter": rng.time(5), "minLength": rng.time(8),
+                                          "maxLength": rng.time(40), "mergeGap": rng.time(6)});
+                if rng.chance(70) { settings["maxCount"] = json!(rng.below(6) as i64); }
+                if rng.chance(50) { settings["threshold"] = json!(q(rng, 0.0, 1.0)); }
+                request["highlightSettings"] = settings;
+            }
+            if rng.chance(40) {
+                let said = ["so", "oh", "my", "god", "CLUTCH!", "let's", "gooo", "noooo", "table", "ace"];
+                let words: Vec<Value> = (0..rng.below(12)).map(|_| json!({"text": rng.pick(&said), "start": rng.time(n as i64), "duration": Time::PER_SECOND / 3})).collect();
+                request["transcript"] = json!({"mediaID": "00000000-0000-0000-0000-000000000000", "words": words});
+            }
+            if rng.chance(50) { request["duration"] = json!(rng.time(2)); }
+            if rng.chance(30) { request["name"] = json!(rng.pick(&["", "Montage", "  "])); }
+            (request, vec![("mediaID", Target::Media(rng.below(6)))])
+        }
+        // Auto reframe: a subject wandering (or standing still) through the clip's media time.
+        46 | 47 => {
+            let s = Time::PER_SECOND;
+            let still = rng.chance(20);
+            let (mut x, mut y) = (rng.unit() - 0.5, rng.unit() - 0.5);
+            let subject: Vec<Value> = (0..rng.below(40)).map(|i| {
+                if !still { x += (rng.unit() - 0.5) * 0.1; y += (rng.unit() - 0.5) * 0.05; }
+                json!({"time": i as i64 * s / 10 + rng.below(2) as i64 * 1000, "box": {"centerX": x, "centerY": y, "width": 0.2, "height": 0.3}})
+            }).collect();
+            let mut request = json!({"op": "autoReframe", "subject": subject});
+            if rng.chance(70) { request["smoothness"] = json!(rng.unit() * 140.0 - 20.0); }
+            (request, vec![("clipID", Target::Clip(rng.below(50)))])
+        }
         // Censoring swear words: a transcript said in every file, the clean-up rules and one sound for every hit.
         43 | 44 => {
             let said = ["Well", "fuck", "this", "shit!", "is", "WTF", "nice", "Scheiße", "assess"];

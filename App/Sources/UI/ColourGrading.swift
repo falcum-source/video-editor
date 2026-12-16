@@ -54,9 +54,11 @@ struct ColourGrading: View {
                 Group {
                     switch tool {
                     case .wheels: GradeWheel(model: model, grade: grade)
-                    case .tone: GradeToneControls(model: model, tone: grade.tone)
-                    case .creative: GradeCreativeControls(model: model, creative: grade.creative)
-                    case .vignette: GradeVignetteControls(model: model, vignette: grade.vignette)
+                    case .tone, .creative, .vignette:
+                        if let section = tool.section {
+                            GradeAdjustmentControls(model: model, clip: clip, section: section, creative: grade.creative)
+                                .id(section)
+                        }
                     case .curves: GradeCurve(model: model, curves: grade.curves)
                     case .secondary: secondary
                     case .match: if measurable { match }
@@ -66,10 +68,14 @@ struct ColourGrading: View {
                 .allowsHitTesting(sectionEnabled)
                 .opacity(sectionEnabled ? 1 : 0.55)
                 Divider()
-                Button("Reset grade") { model.resetGrade() }
-                    .disabled(clip.color.grade == .identity)
-                    .frame(minHeight: 44)
-                    .accessibilityHint("Keeps the basic correction and look.")
+                Button("Reset grade") {
+                    guard model.selection == clip.id, !model.isDragging else { return }
+                    model.player.pause()
+                    model.resetGrade()
+                }
+                .disabled(clip.color.grade == .identity && !hasGradeKeys)
+                .frame(minHeight: 44)
+                .accessibilityHint("Removes grading keyframes. Keeps the basic correction and look.")
             }
             .font(.footnote.monospacedDigit())
             .padding(.horizontal, 8)
@@ -89,6 +95,10 @@ struct ColourGrading: View {
             Text("The HSL mask is visible in exports until you hide it.")
                 .font(.caption).foregroundStyle(.orange)
         }
+    }
+
+    private var hasGradeKeys: Bool {
+        clip.color.keyframes.contains { $0.key.gradeSection != nil && !$0.value.isEmpty }
     }
 
     private var sectionEnabled: Bool {
