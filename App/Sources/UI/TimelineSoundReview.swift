@@ -15,6 +15,8 @@ struct TimelineSoundReview: View {
     @State private var reference: UUID?
     @State private var match: AudioSyncResult?
     @State private var snapshot: Project?
+    @State private var pauses: SilenceReview?
+    @State private var applying: Task<Void, Never>?
     @State private var running = false
     @State private var notice: String?
     @State private var confirming = false
@@ -58,13 +60,16 @@ struct TimelineSoundReview: View {
                         }
                     }.disabled(blocked)
                     if let notice { Text(notice).foregroundStyle(Studio.gold) }
-                    if !syncing && !ranges.isEmpty { review }
+                    if !syncing && !ranges.isEmpty { review.disabled(blocked) }
                 }
             }
             if running {
                 HStack {
                     ProgressView(progress.job?.title ?? "Analyzing…", value: progress.fraction)
-                    Button("Cancel") { progress.cancel() }.buttonStyle(StudioButton())
+                    Button("Cancel") {
+                        if let applying { applying.cancel() }
+                        else { progress.cancel() }
+                    }.buttonStyle(StudioButton())
                 }
             } else {
                 actions
@@ -89,6 +94,7 @@ struct TimelineSoundReview: View {
         .onChange(of: reference) { _, _ in reset() }
         .interactiveDismissDisabled(running)
         .onDisappear {
+            applying?.cancel()
             if running && (progress.job == .sync || progress.job == .silence) { progress.cancel() }
             model.player.pause()
         }
@@ -115,7 +121,9 @@ struct TimelineSoundReview: View {
             Picker("Listen to", selection: $trackID) {
                 Text("All audible tracks").tag(nil as UUID?)
                 ForEach(model.project.tracks.filter { track in
-                    model.project.isAudible(track) && track.clips.contains { model.project.playsOwnSound($0) }
+                    !model.project.mixPaths(for: track).isEmpty && track.clips.contains {
+                        $0.isEnabled && !$0.muted && model.project.playsOwnSound($0)
+                    }
                 }) { track in Text(track.name).tag(Optional(track.id)) }
             }
             .pickerStyle(.menu).frame(minHeight: 44)
@@ -267,6 +275,7 @@ struct TimelineSoundReview: View {
         stop()
         match = nil
         snapshot = nil
+        pauses = nil
         ranges = []
         included = []
         notice = nil
@@ -283,7 +292,8 @@ struct TimelineSoundReview: View {
                 match = await model.findSync(reference: reference, clips: [target])[target]
                 if match == nil { notice = "No matching sound found." }
             } else {
-                ranges = await model.reviewSilences(settings: settings, track: trackID) ?? []
+                pauses = await model.reviewSilences(settings: settings, tracks: trackID.map { [$0] })
+                ranges = pauses?.ranges ?? []
                 included = Set(ranges)
                 adjusting = ranges.isEmpty
                 if ranges.isEmpty { notice = "No pauses found. Try adjusting the threshold." }
@@ -293,8 +303,10 @@ struct TimelineSoundReview: View {
                 notice = message
                 model.message = nil
             }
-            guard original == model.project else { stale(); return }
-            snapshot = original
+            if syncing {
+                guard original == model.project else { stale(); return }
+                snapshot = original
+            }
         }
     }
 
@@ -305,13 +317,26 @@ struct TimelineSoundReview: View {
 
     private func apply() {
         stop()
-        guard !blocked, let snapshot, snapshot == model.project else { stale(); return }
-        let changed: Bool
-        if syncing, let target, let reference, let match, canMove {
-            changed = model.applyReviewedSync(match, clip: target, reference: reference, snapshot: snapshot)
-        } else if !syncing {
-            changed = model.removeSilences(ranges.filter { included.contains($0) })
-        } else { return }
+        guard !blocked else { return }
+        if syncing {
+            guard let target, let reference, let match, canMove, let snapshot, snapshot == model.project else {
+                stale()
+                return
+            }
+            finish(model.applyReviewedSync(match, clip: target, reference: reference, snapshot: snapshot))
+        } else if let pauses {
+            running = true
+            applying = Task { @MainActor in
+                defer { running = false; applying = nil }
+                let changed = await model.applyReviewedSilences(pauses, selected: included)
+                guard !Task.isCancelled, !progress.flag.isCancelled else { return }
+                if !changed { reset() }
+                finish(changed)
+            }
+        }
+    }
+
+    private func finish(_ changed: Bool) {
         if changed { dismiss() }
         else {
             notice = model.message ?? "Check for locked tracks or overlapping clips."

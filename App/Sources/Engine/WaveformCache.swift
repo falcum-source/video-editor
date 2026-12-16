@@ -202,8 +202,8 @@ final class WaveformCache {
     /// finishes decoding. Give the decoder one completion per stream or mix,
     /// and keep the read only while a view or analysis still needs it.
     @MainActor
-    private func listen(_ item: MediaItem, source: MediaLibrary.Loaded, streams: [Int],
-                        receive: @escaping (Waveform?) -> Void) -> AnyCancellable? {
+    func listen(_ item: MediaItem, source: MediaLibrary.Loaded, streams: [Int],
+                receive: @escaping (Waveform?) -> Void) -> AnyCancellable? {
         guard let first = streams.first else { receive(nil); return nil }
         let key = Key(id: item.id, source: source, stream: first, mix: streams)
         if let pending = visible[key], pending.viewers.join() { return pending.watch(receive) }

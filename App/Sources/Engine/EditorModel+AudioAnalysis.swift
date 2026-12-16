@@ -34,7 +34,26 @@ final class AudioAnalysisProgress: ObservableObject {
     private var run = 0
 
     /// Stops what is running; it then ends without changing anything.
-    func cancel() { flag.cancel() }
+    func cancel() { flag.cancel(); cancelled.send() }
+
+    private let cancelled = PassthroughSubject<Void, Never>()
+
+    /// Join the visible waveform read. Cancelling a scan detaches only its
+    /// own listener and resumes immediately, even when playback still needs it.
+    @MainActor
+    func readWaveform(_ cache: WaveformCache, item: MediaItem, source: MediaLibrary.Loaded,
+                      stream: Int) async -> Waveform? {
+        let (values, sender) = AsyncStream<Waveform>.makeStream()
+        let stop = cancelled.sink { sender.finish() }
+        let ticket = cache.listen(item, source: source, streams: [stream]) { waveform in
+            if let waveform { sender.yield(waveform) }
+            sender.finish()
+        }
+        defer { ticket?.cancel(); stop.cancel() }
+        guard !flag.isCancelled else { return nil }
+        var iterator = values.makeAsyncIterator()
+        return await iterator.next()
+    }
 
     func begin(_ job: Job) -> Bool {
         guard self.job == nil else { return false }
@@ -307,17 +326,7 @@ extension EditorModel {
     @MainActor
     func silencePreview(settings: SilenceSettings = SilenceSettings(), tracks: [UUID]? = nil,
                         within: TimeRange? = nil) async -> [TimeRange] {
-        guard audioAnalysis.begin(.silence) else { return [] }
-        defer { audioAnalysis.end() }
-        let flag = audioAnalysis.flag
-        let clips = project.tracks.filter { tracks?.contains($0.id) ?? true }.flatMap(\.clips)
-            .filter { project.mediaItem($0.mediaID)?.hasAudio == true }
-        let report = audioAnalysis.reporter()
-        // Each file's streams as its clips there play them (a clip per stream: those streams drawn as one).
-        let waves = await streamWaveforms(for: clips)
-        guard !flag.isCancelled else { return [] }
-        report(1)
-        return project.findSilences(waveforms: waves, settings: settings, tracks: tracks, within: within ?? markedRange)
+        await reviewSilences(settings: settings, tracks: tracks, within: within)?.ranges ?? []
     }
 
     /// Cuts the silences out and closes the gaps on every unlocked track (or only `tracks`) and the tracks linked
@@ -336,20 +345,12 @@ extension EditorModel {
     @MainActor
     @discardableResult
     func removeSilences(settings: SilenceSettings = SilenceSettings(), tracks: [UUID]? = nil) async -> Bool {
-        let before = project, path = timelinePath
-        let found = await silencePreview(settings: settings, tracks: tracks)
-        let flag = audioAnalysis.flag
-        guard !flag.isCancelled, !Task.isCancelled, !isGone else { return false }
-        guard !found.isEmpty else {
+        guard let review = await reviewSilences(settings: settings, tracks: tracks) else { return false }
+        guard !review.ranges.isEmpty else {
             message = "No silences that long were found."
             return false
         }
-        guard await canApplyAudioAnalysis(flag) else { return false }
-        guard timelinePath == path, project == before else {
-            message = "The timeline changed. Analyze the sound again."
-            return false
-        }
-        return removeSilences(found)
+        return await applyReviewedSilences(review)
     }
 
     /// Stops a beat, sync or silence analysis going on.

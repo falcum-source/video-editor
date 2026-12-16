@@ -188,6 +188,53 @@ final class AudioAnalysisEngineTests: XCTestCase {
         }
     }
 
+    @MainActor
+    func testReviewedPausesRequireOriginalRecordingAndEditThroughConfirmation() async throws {
+        let model = try await openDemo()
+        defer { model.close() }
+        let audio = try XCTUnwrap(model.project.audioTracks.first)
+        let clip = try XCTUnwrap(audio.clips.first)
+        let item = try XCTUnwrap(model.project.mediaItem(clip.mediaID))
+        XCTAssertTrue(model.edit("Shorten tone") { _ = try $0.trimEnd(clip.id, to: Time(seconds: 6)) })
+        let before = model.project
+        let settings = SilenceSettings()
+        let cancel = Task { @MainActor in await model.removeSilences(settings: settings) }
+        cancel.cancel()
+        let cancelled = await cancel.value
+        XCTAssertFalse(cancelled)
+        XCTAssertEqual(model.project.tracks, before.tracks)
+        XCTAssertFalse(model.audioAnalysis.isRunning)
+
+        let first = await model.reviewSilences(settings: settings, tracks: [audio.id])
+        let review = try XCTUnwrap(first)
+        XCTAssertEqual(review.ranges.count, 1)
+        let removed = await model.applyReviewedSilences(review, selected: Set(review.ranges))
+        XCTAssertTrue(removed)
+        XCTAssertLessThan(model.project.duration, before.duration)
+        model.undo()
+        XCTAssertEqual(model.project.tracks, before.tracks)
+
+        let next = await model.reviewSilences(settings: settings, tracks: [audio.id])
+        let stale = try XCTUnwrap(next)
+        XCTAssertTrue(model.edit("Change level") { try $0.adjust(clip.id) { $0.volume = 0.4 } })
+        let overEdit = await model.applyReviewedSilences(stale)
+        XCTAssertFalse(overEdit)
+        XCTAssertEqual(model.project.clip(clip.id)?.volume, 0.4)
+        model.undo()
+        XCTAssertEqual(model.project.tracks, before.tracks)
+
+        let last = await model.reviewSilences(settings: settings, tracks: [audio.id])
+        let replaced = try XCTUnwrap(last)
+        let url = model.library.url(item)
+        try Data(contentsOf: url).write(to: url, options: .atomic)
+        let overReplacement = await model.applyReviewedSilences(replaced)
+        let oneClick = await model.removeSilences(settings: settings, tracks: [audio.id])
+        XCTAssertFalse(overReplacement)
+        XCTAssertFalse(oneClick)
+        XCTAssertEqual(model.project.tracks, before.tracks)
+        XCTAssertTrue(model.message?.contains("recordings") == true)
+    }
+
     func testSilencePreviewAndRemoval() async throws {
         let model = try await openDemo()
         // The tone plays 0…9 s; nothing heard after it.
