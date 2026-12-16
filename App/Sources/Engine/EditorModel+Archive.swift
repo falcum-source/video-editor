@@ -11,10 +11,9 @@ extension EditorModel {
     @MainActor
     func exportArchive(options: ArchiveOptions = ArchiveOptions(),
                        progress: @escaping @MainActor (Double) -> Void = { _ in }) async throws -> ArchiveExport {
-        saveNow()
+        guard ownsSavedSource(), saveNow() else { throw AppSession.SessionError.unsaved }
         let project = rootProject
-        let url = try ProjectArchiver.temporaryURL(for: project.name)
-        return try await ProjectArchiver.export(project, from: store.folder(project.id), to: url, options: options) { value in
+        return try await ProjectArchiver.forSharing(project, from: store.folder(project.id), options: options) { value in
             Task { @MainActor in progress(value) }
         }
     }
