@@ -52,6 +52,21 @@ final class KeyframeGraphTests: XCTestCase {
         XCTAssertTrue(plot.appears(within: 5))
         XCTAssertEqual(plot.label, "Value graph")
         capture("Blur radius value graph", in: app)
+        let zoom = app.descendants(matching: .any)["keyframe.graph.zoom"].firstMatch
+        XCTAssertTrue(zoom.appears(within: 3))
+        zoom.tap()
+        app.buttons["Frame detail"].tap()
+        waitForValue("2 frames", of: zoom)
+        let easing = app.descendants(matching: .any)["keyframe.graph.interpolation"].firstMatch
+        let initial = easing.value as? String
+        easing.tap()
+        app.buttons["Easy Ease"].tap()
+        waitForValue("Easy Ease", of: easing)
+        capture("Frame detail and graph undo", in: app)
+        app.buttons["keyframe.graph.undo"].tap()
+        waitForValue(initial ?? "Linear", of: easing)
+        zoom.tap()
+        app.buttons["Fit clip"].tap()
         let speed = app.buttons["keyframe.graph.speed"]
         speed.tap()
         XCTAssertTrue(speed.isSelected)
@@ -59,6 +74,12 @@ final class KeyframeGraphTests: XCTestCase {
         capture("Blur radius speed graph", in: app)
         app.buttons["Close keyframe graph"].tap()
         XCTAssertTrue(speed.waitForNonExistence(timeout: 5))
+    }
+
+    @MainActor
+    private func waitForValue(_ value: String, of control: XCUIElement, line: UInt = #line) {
+        let expected = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", value), object: control)
+        XCTAssertEqual(XCTWaiter.wait(for: [expected], timeout: 4), .completed, line: line)
     }
 
     @MainActor
