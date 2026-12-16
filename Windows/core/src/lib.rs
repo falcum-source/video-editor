@@ -36,6 +36,7 @@ pub mod placing;
 pub mod remap;
 pub mod render_cache;
 pub mod replace;
+pub mod routing;
 pub mod scenes;
 pub mod session;
 pub mod settings_change;

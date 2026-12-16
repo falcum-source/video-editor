@@ -400,14 +400,17 @@ impl EffectChain {
     /// Takes new settings for the same effects (an edit while playing), keeping what the effects hold (an echo
     /// going on). False, changing nothing, when the effects themselves differ: make a new chain then.
     pub fn retune(&mut self, effects: &[AudioEffect]) -> bool {
+        if !self.fits(effects) { return false; }
         let on: Vec<&AudioEffect> = effects.iter().filter(|e| e.enabled).collect();
-        if on.len() != self.units.len()
-            || on.iter().zip(&self.units).any(|(e, (u, _))| e.kind != u.kind || e.noise_profile != u.noise_profile)
-        {
-            return false;
-        }
         for (e, (u, _)) in on.into_iter().zip(self.units.iter_mut()) { *u = e.clone(); }
         true
+    }
+
+    /// Whether `retune` would take these effects: the same kinds in the same order.
+    pub fn fits(&self, effects: &[AudioEffect]) -> bool {
+        let mut on = effects.iter().filter(|e| e.enabled);
+        self.units.iter().all(|(u, _)| on.next().is_some_and(|e| e.kind == u.kind && e.noise_profile == u.noise_profile))
+            && on.next().is_none()
     }
 
     /// Forgets all sound held in the effects (echoes, reverb tails, compressor levels).
@@ -438,6 +441,15 @@ impl EffectChain {
         for (k, stretch) in x.chunks_mut(STRETCH * ch).enumerate() {
             let t = start + Time(((k * STRETCH) as f64 * flicks_per_frame).round() as i64);
             self.run(stretch, clip.source_time(t));
+        }
+    }
+
+    /// As `run_clip`, for effects whose keyframes are timeline times (a mixer strip's).
+    pub fn run_timeline(&mut self, x: &mut [f32], start: Time, flicks_per_frame: f64) {
+        if self.units.is_empty() { return; }
+        let ch = self.channels;
+        for (k, stretch) in x.chunks_mut(STRETCH * ch).enumerate() {
+            self.run(stretch, start + Time(((k * STRETCH) as f64 * flicks_per_frame).round() as i64));
         }
     }
 }

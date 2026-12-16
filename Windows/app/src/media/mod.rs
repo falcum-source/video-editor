@@ -16,6 +16,7 @@ pub mod audio_fx;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod maths;
 #[allow(dead_code)]
+pub mod lanes;
 pub mod mix;
 // The preview's decode scheduling and pixel copying: used by the Windows engine, tested on every machine.
 #[cfg_attr(not(windows), allow(dead_code))]
@@ -272,6 +273,23 @@ pub fn sound_clips(project: &Project, media_folder: &Path) -> Vec<SoundClip> {
     out
 }
 
+/// What playback plays: the heard clips and, when the project has routing (track or master effects, submixes,
+/// sends), the lanes they go through (`lanes`). Without routing the clips carry their fader and pan themselves.
+#[derive(Clone, Debug, PartialEq, Default)]
+pub struct SoundMix {
+    pub clips: Vec<SoundClip>,
+    pub routing: Option<Arc<lanes::RoutingPlan>>,
+}
+
+impl From<Vec<SoundClip>> for SoundMix {
+    fn from(clips: Vec<SoundClip>) -> SoundMix { SoundMix { clips, routing: None } }
+}
+
+/// The project's sound for playback: `sound_clips` with the routing.
+pub fn sound_mix(project: &Project, media_folder: &Path) -> SoundMix {
+    SoundMix { clips: sound_clips(project, media_folder), routing: mix::routing_plan(project).map(Arc::new) }
+}
+
 /// One channel of the meters, dBFS (never under `AudioLevels::FLOOR`).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ChannelLevel {
@@ -334,10 +352,10 @@ impl AudioPlayer {
     pub fn new() -> AudioPlayer { AudioPlayer { inner: imp::AudioPlayer::new() } }
 
     /// Starts playing the mix from timeline time `from`. Replaces whatever was playing.
-    pub fn play(&mut self, clips: Vec<SoundClip>, from: Time) { self.inner.play(clips, from) }
+    pub fn play(&mut self, mix: impl Into<SoundMix>, from: Time) { self.inner.play(mix.into(), from) }
 
     /// Changes the mix while playing (an edit was made), keeping the place.
-    pub fn update(&mut self, clips: Vec<SoundClip>) { self.inner.update(clips) }
+    pub fn update(&mut self, mix: impl Into<SoundMix>) { self.inner.update(mix.into()) }
 
     pub fn stop(&mut self) { self.inner.stop() }
 

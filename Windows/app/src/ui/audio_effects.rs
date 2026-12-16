@@ -10,22 +10,61 @@ use crate::media::audio_fx;
 use crate::media::audio_fx::moods::SoundMood;
 use crate::media::audio_fx::voice::VoiceMic;
 use editor_core::audio_effects::{AudioEffect, AUDIO_EFFECTS};
-use editor_core::{Clip, Id};
+use editor_core::routing::MixStrip;
+use editor_core::{Clip, EditError, Id, Project, Time};
 use egui::RichText;
 
 /// Whether the Windows player plays a kind (the iPad has a few more: they are kept and shown, but not heard here).
 fn plays_here(raw: &str) -> bool { audio_fx::AudioEffectKind::from_name(raw).is_some() }
 
+/// Where the effects are: on a clip (keyframes in its source time) or on a mixer strip (keyframes in timeline
+/// time). The same cards edit both.
+#[derive(Clone, Copy)]
+enum Host<'a> {
+    Clip(&'a Clip),
+    Strip(MixStrip),
+}
+
+impl Host<'_> {
+    /// The time the effects' keyframes are read at, at a timeline time.
+    fn key_time(&self, t: Time) -> Time { match self { Host::Clip(c) => c.source_time(t), Host::Strip(_) => t } }
+    fn is_clip(&self) -> bool { matches!(self, Host::Clip(_)) }
+    fn add(&self, p: &mut Project, raw: &str) -> Result<(), EditError> {
+        match *self { Host::Clip(c) => p.add_audio_effect(raw, c.id).map(|_| ()), Host::Strip(s) => p.add_mix_effect(raw, s).map(|_| ()) }
+    }
+    fn remove(&self, p: &mut Project, e: Id) -> Result<(), EditError> {
+        match *self { Host::Clip(c) => p.remove_audio_effect(e, c.id), Host::Strip(s) => p.remove_mix_effect(e, s) }
+    }
+    fn move_to(&self, p: &mut Project, e: Id, to: i64) -> Result<(), EditError> {
+        match *self { Host::Clip(c) => p.move_audio_effect(e, c.id, to), Host::Strip(s) => p.move_mix_effect(e, s, to) }
+    }
+    fn enable(&self, p: &mut Project, e: Id, on: bool) -> Result<(), EditError> {
+        match *self { Host::Clip(c) => p.set_audio_effect_enabled(e, c.id, on), Host::Strip(s) => p.set_mix_effect_enabled(e, s, on) }
+    }
+    fn voice_mic(&self, p: &mut Project, e: Id, mic: &str) -> Result<(), EditError> {
+        match *self { Host::Clip(c) => p.set_voice_mic(mic, e, c.id), Host::Strip(s) => p.set_mix_voice_mic(mic, e, s) }
+    }
+}
+
+/// The effects of a mixer strip (a track's, a submix's or the master's), for the mixer's effects window.
+pub fn strip_ui(ui: &mut egui::Ui, editor: &mut Editor, strip: MixStrip) {
+    let list: Vec<Option<AudioEffect>> = editor.project().mix_effects(strip).into_iter().map(Some).collect();
+    list_ui(ui, editor, Host::Strip(strip), list, false);
+}
+
 /// The section's body.
 pub fn ui(ui: &mut egui::Ui, editor: &mut Editor, clip: &Clip, locked: bool) {
-    let list = clip.audio_effect_list();
+    list_ui(ui, editor, Host::Clip(clip), clip.audio_effect_list(), locked);
+}
+
+fn list_ui(ui: &mut egui::Ui, editor: &mut Editor, host: Host, list: Vec<Option<AudioEffect>>, locked: bool) {
     let count = list.len();
     if list.is_empty() {
         ui.label(RichText::new("No audio effects yet.").color(theme::TEXT_DIM).size(theme::SMALL_SIZE));
     }
     for (index, effect) in list.into_iter().enumerate() {
         match effect {
-            Some(effect) if effect.info().is_some() => card(ui, editor, clip, index, count, &effect, locked),
+            Some(effect) if effect.info().is_some() => card(ui, editor, host, index, count, &effect, locked),
             _ => {
                 widgets::card().show(ui, |ui| {
                     ui.set_width(ui.available_width());
@@ -35,35 +74,37 @@ pub fn ui(ui: &mut egui::Ui, editor: &mut Editor, clip: &Clip, locked: bool) {
             }
         }
     }
-    add_menu(ui, editor, clip.id, !locked);
+    add_menu(ui, editor, host, !locked);
 }
 
-/// "Add audio effect": the kinds this app plays, in the iPad's order.
-fn add_menu(ui: &mut egui::Ui, editor: &mut Editor, clip_id: Id, enabled: bool) {
+/// "Add audio effect": the kinds this app plays, in the iPad's order. A strip has no sound moods (the mood of
+/// one can't be chosen there, as on the iPad).
+fn add_menu(ui: &mut egui::Ui, editor: &mut Editor, host: Host, enabled: bool) {
     let mut chosen: Option<&'static str> = None;
     let button = egui::Button::new(RichText::new(format!("{}  Add audio effect", icons::PLUS)).size(theme::TEXT_SIZE))
         .min_size(egui::vec2(0.0, theme::CONTROL));
     ui.add_enabled_ui(enabled, |ui| {
         let (r, _) = egui::containers::menu::MenuButton::from_button(button).ui(ui, |ui| {
             ui.set_min_width(180.0);
-            for kind in AUDIO_EFFECTS.iter().filter(|k| plays_here(k.raw)) {
+            for kind in AUDIO_EFFECTS.iter().filter(|k| plays_here(k.raw) && (host.is_clip() || k.raw != "mood")) {
                 if ui.button(kind.title).clicked() { chosen = Some(kind.raw); }
             }
         });
         r.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, enabled, "Add audio effect"));
-        r.on_hover_text("Put an effect on this clip's sound: EQ, compressor, de-esser, reverb…");
+        r.on_hover_text(if host.is_clip() { "Put an effect on this clip's sound: EQ, compressor, de-esser, reverb…" }
+            else { "Put an effect on everything that goes through this strip: EQ, compressor, limiter, reverb…" });
     });
     if let Some(raw) = chosen {
         let title = AUDIO_EFFECTS.iter().find(|k| k.raw == raw).map_or("audio effect", |k| k.title);
-        editor.edit(&format!("Add {title}"), |p| p.add_audio_effect(raw, clip_id).map(|_| ()));
+        editor.edit(&format!("Add {title}"), |p| host.add(p, raw));
     }
 }
 
 enum Action { Remove, Move(i64), Enable(bool) }
 
-fn card(ui: &mut egui::Ui, editor: &mut Editor, clip: &Clip, index: usize, count: usize, effect: &AudioEffect, locked: bool) {
+fn card(ui: &mut egui::Ui, editor: &mut Editor, host: Host, index: usize, count: usize, effect: &AudioEffect, locked: bool) {
     let Some(kind) = effect.info() else { return };
-    let (clip_id, effect_id) = (clip.id, effect.id);
+    let effect_id = effect.id;
     let saved = |key: &str| effect.extra.get(key).and_then(|v| v.as_str()).map(String::from);
     let mood = (kind.raw == "mood").then(|| saved("mood").as_deref().and_then(SoundMood::from_name).unwrap_or(SoundMood::ALL[0]));
     let mic = (kind.raw == "enhanceVoice").then(|| saved("voiceMic").as_deref().and_then(VoiceMic::from_name).unwrap_or(VoiceMic::General));
@@ -113,7 +154,7 @@ fn card(ui: &mut egui::Ui, editor: &mut Editor, clip: &Clip, index: usize, count
                     });
                 });
                 if chosen != current && can {
-                    editor.edit("Sound mood", |p| p.set_sound_mood(chosen.name(), effect_id, clip_id));
+                    if let Host::Clip(c) = host { editor.edit("Sound mood", |p| p.set_sound_mood(chosen.name(), effect_id, c.id)); }
                 }
             }
             if let Some(current) = mic {
@@ -125,11 +166,11 @@ fn card(ui: &mut egui::Ui, editor: &mut Editor, clip: &Clip, index: usize, count
                     });
                 });
                 if chosen != current && can {
-                    editor.edit("Microphone", |p| p.set_voice_mic(chosen.name(), effect_id, clip_id));
+                    editor.edit("Microphone", |p| host.voice_mic(p, effect_id, chosen.name()));
                 }
             }
             let playhead = editor.playhead();
-            let source = clip.source_time(playhead);
+            let source = host.key_time(playhead);
             for p in kind.params {
                 let key = p.key;
                 // Animated on the iPad: a change sets its keyframe at the playhead.
@@ -137,17 +178,20 @@ fn card(ui: &mut egui::Ui, editor: &mut Editor, clip: &Clip, index: usize, count
                 let unit = p.unit;
                 param(ui, editor, p.title, effect.value(key, source), p.min..=p.max, p.default,
                     move |v| number(v, unit),
-                    move |pr, v| pr.set_audio_effect_parameter(key, effect_id, clip_id, v, animated.then_some(playhead)),
+                    move |pr, v| match host {
+                        Host::Clip(c) => pr.set_audio_effect_parameter(key, effect_id, c.id, v, animated.then_some(playhead)),
+                        Host::Strip(s) => pr.set_mix_effect_parameter(key, effect_id, s, v, animated.then_some(playhead)),
+                    },
                     None);
             }
         }
     });
     ui.add_space(4.0);
     match action {
-        Some(Action::Remove) => { editor.edit(&format!("Remove {}", kind.title), |p| p.remove_audio_effect(effect_id, clip_id)); }
-        Some(Action::Move(to)) => { editor.edit("Move audio effect", |p| p.move_audio_effect(effect_id, clip_id, to)); }
+        Some(Action::Remove) => { editor.edit(&format!("Remove {}", kind.title), |p| host.remove(p, effect_id)); }
+        Some(Action::Move(to)) => { editor.edit("Move audio effect", |p| host.move_to(p, effect_id, to)); }
         Some(Action::Enable(on)) => {
-            editor.edit(if on { "Turn on audio effect" } else { "Turn off audio effect" }, |p| p.set_audio_effect_enabled(effect_id, clip_id, on));
+            editor.edit(if on { "Turn on audio effect" } else { "Turn off audio effect" }, |p| host.enable(p, effect_id, on));
         }
         None => {}
     }

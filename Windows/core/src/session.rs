@@ -7,6 +7,7 @@ use crate::keyframes::ClipProperty;
 use crate::masks::{BlendMode, Mask, MaskParameter, MaskShape};
 use crate::model::*;
 use crate::bins::{MediaFlag, MediaLabel};
+use crate::routing::MixStrip;
 use crate::graphics::{GraphicParameter, ShapeKind};
 use crate::time::{Time, TimeRange};
 use crate::title::TitleContent;
@@ -138,6 +139,34 @@ struct Request {
     width: Option<i64>,
     height: Option<i64>,
     frame_rate: Option<crate::time::FrameRate>,
+    // Mix routing (routing.rs): a submix, a track's send, a mixer strip, a send's level and side of the fader, and
+    // where a track or submix goes (missing or null: the master).
+    #[serde(rename = "submixID")]
+    submix_id: Option<Id>,
+    #[serde(rename = "sendID")]
+    send_id: Option<Id>,
+    strip: Option<StripRequest>,
+    level: Option<f64>,
+    pre_fader: Option<bool>,
+    output: Option<Id>,
+}
+
+/// A mixer strip as requests name it: "master", {"track": id} or {"submix": id}.
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum StripRequest {
+    Named(String),
+    Track { track: Id },
+    Submix { submix: Id },
+}
+
+fn strip(r: Option<StripRequest>) -> Result<MixStrip, String> {
+    match need(r)? {
+        StripRequest::Named(n) if n == "master" => Ok(MixStrip::Master),
+        StripRequest::Named(n) => Err(format!("Unknown request: strip {n}")),
+        StripRequest::Track { track } => Ok(MixStrip::Track(track)),
+        StripRequest::Submix { submix } => Ok(MixStrip::Submix(submix)),
+    }
 }
 
 pub struct Session {
@@ -658,6 +687,96 @@ impl Session {
             "changeClipGain" => {
                 let (c, db) = (need(r.clip_id)?, need(r.decibels)?);
                 edit(perform(h, open, "Clip gain", |p| p.change_clip_gain(c, db)))?;
+            }
+
+            // Mix routing: submixes, outputs, sends and strip effects (routing.rs). The undo names are the app's.
+            "addSubmix" => {
+                let name = r.name;
+                out["submixID"] = json!(edit(perform(h, open, "Add submix", |p| Ok(p.add_submix(name.as_deref()))))?.id);
+            }
+            "removeSubmix" => { let id = need(r.submix_id)?; edit(perform(h, open, "Remove submix", |p| p.remove_submix(id)))?; }
+            "renameSubmix" => {
+                let (id, name) = (need(r.submix_id)?, need(r.name)?);
+                edit(perform(h, open, "Rename submix", |p| p.rename_submix(id, &name)))?;
+            }
+            "moveSubmix" => {
+                let (id, index) = (need(r.submix_id)?, need(r.index)?);
+                edit(perform(h, open, "Move submix", |p| p.move_submix(id, index)))?;
+            }
+            "setSubmixVolume" => {
+                let (id, v) = (need(r.submix_id)?, need(r.volume)?);
+                edit(perform(h, open, "Submix volume", |p| p.set_submix_volume(id, v)))?;
+            }
+            "setSubmixPan" => { let (id, v) = (need(r.submix_id)?, need(r.pan)?); edit(perform(h, open, "Pan", |p| p.set_submix_pan(id, v)))?; }
+            "setSubmixMuted" => {
+                let (id, m) = (need(r.submix_id)?, need(r.muted)?);
+                edit(perform(h, open, if m { "Mute submix" } else { "Unmute submix" }, |p| p.set_submix_muted(id, m)))?;
+            }
+            "setSubmixSolo" => {
+                let (id, solo, exclusive) = (need(r.submix_id)?, need(r.solo)?, r.exclusive.unwrap_or(false));
+                edit(perform(h, open, if solo { "Solo submix" } else { "Unsolo submix" }, |p| p.set_submix_solo(id, solo, exclusive)))?;
+            }
+            "setSubmixOutput" => {
+                let id = need(r.submix_id)?;
+                edit(perform(h, open, "Submix output", |p| p.set_submix_output(id, r.output)))?;
+            }
+            "setTrackOutput" => {
+                let t = need(r.track_id)?;
+                edit(perform(h, open, "Track output", |p| p.set_track_output(t, r.output)))?;
+            }
+            "addSend" => {
+                let (t, id) = (need(r.track_id)?, need(r.submix_id)?);
+                let (level, pre) = (r.level.unwrap_or(1.0), r.pre_fader.unwrap_or(false));
+                out["sendID"] = json!(edit(perform(h, open, "Add send", |p| p.add_send(t, id, level, pre)))?.id);
+            }
+            "removeSend" => {
+                let (t, send) = (need(r.track_id)?, need(r.send_id)?);
+                edit(perform(h, open, "Remove send", |p| p.remove_send(send, t)))?;
+            }
+            "setSendLevel" => {
+                let (t, send, level) = (need(r.track_id)?, need(r.send_id)?, need(r.level)?);
+                edit(perform(h, open, "Send level", |p| p.set_send_level(send, t, level)))?;
+            }
+            "setSendPreFader" => {
+                let (t, send, pre) = (need(r.track_id)?, need(r.send_id)?, need(r.pre_fader)?);
+                edit(perform(h, open, if pre { "Pre-fader send" } else { "Post-fader send" }, |p| p.set_send_pre_fader(send, t, pre)))?;
+            }
+            "addMixEffect" => {
+                let s = strip(r.strip)?;
+                let kind = crate::audio_effects::audio_effect_kind(&need(r.effect_kind)?).ok_or(EditError::OutOfRange.to_string())?;
+                out["effectID"] = json!(edit(perform(h, open, &format!("Add {}", kind.title), |p| p.add_mix_effect(kind.raw, s)))?.id);
+            }
+            "removeMixEffect" => {
+                let (s, e) = (strip(r.strip)?, need(r.effect_id)?);
+                edit(perform(h, open, "Remove effect", |p| p.remove_mix_effect(e, s)))?;
+            }
+            "moveMixEffect" => {
+                let (s, e, index) = (strip(r.strip)?, need(r.effect_id)?, need(r.index)?);
+                edit(perform(h, open, "Move effect", |p| p.move_mix_effect(e, s, index)))?;
+            }
+            "setMixEffectEnabled" => {
+                let (s, e, on) = (strip(r.strip)?, need(r.effect_id)?, need(r.enabled)?);
+                edit(perform(h, open, if on { "Turn on effect" } else { "Bypass effect" }, |p| p.set_mix_effect_enabled(e, s, on)))?;
+            }
+            "setMixEffectParameter" => {
+                let (s, e, key, value) = (strip(r.strip)?, need(r.effect_id)?, need(r.key)?, need(r.value)?);
+                edit(perform(h, open, "Effect setting", |p| p.set_mix_effect_parameter(&key, e, s, value, r.time)))?;
+            }
+            "setMixEffectKeyframing" => {
+                let (s, e, key, on, time) = (strip(r.strip)?, need(r.effect_id)?, need(r.key)?, need(r.on)?, need(r.time)?);
+                edit(perform(h, open, if on { "Animate setting" } else { "Stop animating" }, |p| p.set_mix_effect_keyframing(on, &key, e, s, time)))?;
+            }
+            "setMixEffectKeyframeEasing" => {
+                let (s, e, key, easing, time) = (strip(r.strip)?, need(r.effect_id)?, need(r.key)?, need(r.easing)?, need(r.time)?);
+                edit(perform(h, open, "Keyframe easing", |p| p.set_mix_effect_keyframe_easing(easing, &key, e, s, time)))?;
+            }
+            "removeMixEffectKeyframe" => {
+                let (s, e, key, time) = (strip(r.strip)?, need(r.effect_id)?, need(r.key)?, need(r.time)?);
+                edit(perform(h, open, "Remove keyframe", |p| p.remove_mix_effect_keyframe(&key, e, s, time)))?;
+            }
+            "setMixVoiceMic" => {
+                let (s, e, mic) = (strip(r.strip)?, need(r.effect_id)?, need(r.voice_mic)?);
+                edit(perform(h, open, "Microphone", |p| p.set_mix_voice_mic(&mic, e, s)))?;
             }
 
             // Groups and several clips at once (groups.rs).

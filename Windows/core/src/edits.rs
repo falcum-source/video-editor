@@ -883,6 +883,7 @@ impl Project {
         }
         if self.markers.windows(2).any(|w| w[0].time > w[1].time) { out.push("markers out of order".into()) }
         out.extend(self.mixer_problems());
+        out.extend(self.mix_routing_problems());
         if let (Some(i), Some(o)) = (self.in_point, self.out_point) { if o <= i { out.push("out mark at or before the in mark".into()) } }
         out.extend(self.nested_problems());
         out.extend(self.graphic_problems());

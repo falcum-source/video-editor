@@ -2,7 +2,7 @@
 //! the selection, the playhead, playing, importing and saving. The screens read it and call its methods; they never
 //! change the project themselves, so every change is one undo step with a plain name.
 
-use crate::media::{self, AudioPlayer, SoundClip};
+use crate::media::{self, AudioPlayer};
 use crate::store;
 use crossbeam_channel::{Receiver, Sender};
 use editor_core::{EditError, History, Id, MarkerColor, MediaItem, MediaKind, PlaceMode, Project, Time, TrackKind, Transition};
@@ -45,7 +45,7 @@ pub struct Editor {
     playing: bool,
     audio: AudioPlayer,
     /// The mix the player was given last, so it's only told again when the sound really changed.
-    sound_given: Vec<SoundClip>,
+    sound_given: media::SoundMix,
     message: Option<Message>,
     /// When the oldest change not yet written happened.
     unsaved_since: Option<Instant>,
@@ -78,7 +78,7 @@ impl Editor {
         crate::autosave::mark_open(&folder);
         Editor {
             history: History::new(project), folder, selection: None, extra_selection: vec![], extra_for: None, playhead: Time::ZERO, playing: false, audio,
-            sound_given: vec![], message: None, unsaved_since: None, saver, imports_tx, imports_rx, importing: 0,
+            sound_given: Default::default(), message: None, unsaved_since: None, saver, imports_tx, imports_rx, importing: 0,
             waiting_media: vec![], drag_origin: None, waker, sequence_path: vec![], sequence_times: vec![], view: None,
             backups: Default::default(),
         }
@@ -435,7 +435,7 @@ impl Editor {
         let end = self.project().duration();
         if end <= Time::ZERO { return; }
         if self.playhead >= end - self.project().frame() { self.playhead = Time::ZERO; }
-        self.sound_given = sound_clips(self.project(), &store::media_folder(&self.folder));
+        self.sound_given = media::sound_mix(self.project(), &store::media_folder(&self.folder));
         self.audio.play(self.sound_given.clone(), self.playhead);
         self.playing = true;
     }
@@ -593,7 +593,7 @@ impl Editor {
         if self.unsaved_since.is_none() { self.unsaved_since = Some(Instant::now()); }
         self.backups.changed(crate::prefs::get().autosave_minutes);
         if self.playing {
-            let mix = sound_clips(self.project(), &store::media_folder(&self.folder));
+            let mix = media::sound_mix(self.project(), &store::media_folder(&self.folder));
             if mix != self.sound_given {
                 self.sound_given = mix.clone();
                 self.audio.update(mix);
@@ -824,8 +824,6 @@ fn import_one(file: &Path, media: &Path) -> Result<MediaItem, String> {
     Ok(probe.media_item(name, file_name))
 }
 
-/// What the sound player plays: every heard clip with its loudness, track mix and effects (see
-/// `media::sound_clips`).
 /// Gives pictures, titles and adjustment layers just placed the length the Preferences ask for (the core places
 /// them at `Project::STILL_DURATION`), as far as there is room: a longer one stops at the next clip.
 pub fn fit_stills(p: &mut Project, ids: &[Id]) {
@@ -852,7 +850,9 @@ fn perform<T>(history: &mut History, open: Option<Id>, name: &str, change: impl 
     })
 }
 
-pub fn sound_clips(project: &Project, media_folder: &Path) -> Vec<SoundClip> { media::sound_clips(project, media_folder) }
+/// Every heard clip with its loudness, track mix and effects (`media::sound_clips`), for the tests.
+#[cfg(test)]
+pub fn sound_clips(project: &Project, media_folder: &Path) -> Vec<crate::media::SoundClip> { media::sound_clips(project, media_folder) }
 
 // MARK: Saving in the background
 
