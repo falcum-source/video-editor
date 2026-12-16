@@ -34,16 +34,36 @@ struct FrameLayer {
     /// behind, so the movement is measured between two frames of the same request (CompositionBuilder).
     var previous: ShiftedLane? = nil
 
-    // A photo or slowed source can supply the same decoded picture to several
-    // composition times while a grade or effect (such as a crop wipe) changes.
-    var animatesColorOrEffects: Bool {
+    /// AVFoundation may reuse the last render for repeated input buffers unless we
+    /// ask it to draw again. Even a single still photo can change between frames.
+    var containsTweening: Bool {
+        if transition != nil || blend != nil || clip.stabilization != nil
+            || clip.fadeIn > .zero || clip.fadeOut > .zero { return true }
+        if ClipProperty.allCases.contains(where: { $0 != .volume && clip.keyframes[$0].count > 1 }) { return true }
         if clip.color.keyframes.values.contains(where: { $0.count > 1 })
             || (clip.color.lut?.intensityKeyframes.count ?? 0) > 1 { return true }
         for effect in clip.effects where effect.enabled {
+            // These use the source clock even when every slider stays fixed.
+            switch effect.kind {
+            case .filmGrain, .cameraShake, .glitch, .zoomPunch, .flash, .vhs: return true
+            default: break
+            }
             if effect.parameters.values.contains(where: { $0.keyframes.count > 1 }) { return true }
         }
-        if case .nested(let layers) = source { return layers.contains(where: \.animatesColorOrEffects) }
-        return false
+        for mask in clip.masks {
+            if MaskParameter.allCases.contains(where: { mask[$0].keyframes.count > 1 }) { return true }
+        }
+        switch source {
+        case .track, .still, .adjustment: return false
+        case .animated(_, let animation): return animation.frameDurations.count > 1
+        case .title(let title): return title.isAnimated
+        case .graphic(let graphic, let title):
+            if title?.isAnimated == true || (title != nil && graphic.counter != nil) { return true }
+            return graphic.shapes.contains { shape in
+                shape.revealFollowsClip || shape.parameters.values.contains(where: { $0.keyframes.count > 1 })
+            }
+        case .nested(let layers): return layers.contains(where: \.containsTweening)
+        }
     }
 
     /// How much of the layer shows at a time: its (animated) opacity, faded in and out.
@@ -77,7 +97,7 @@ final class FrameInstruction: NSObject, AVVideoCompositionInstructionProtocol, @
     init(timeRange: CMTimeRange, layers: [FrameLayer], frame: Time, filler: CMPersistentTrackID, finalQuality: Bool = false) {
         self.timeRange = timeRange
         self.layers = layers
-        containsTweening = layers.contains(where: \.animatesColorOrEffects)
+        containsTweening = layers.contains(where: \.containsTweening)
         self.frame = frame
         self.finalQuality = finalQuality
         // Nested layers' tracks too.

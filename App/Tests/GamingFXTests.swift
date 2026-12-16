@@ -183,7 +183,7 @@ extension GamingFXTests {
         ]
         let layer = FrameLayer(source: .still(URL(fileURLWithPath: "/photo.png")),
                                clip: Clip(mediaID: UUID(), start: .zero, duration: Time(seconds: 2), effects: [crop]))
-        XCTAssertTrue(layer.animatesColorOrEffects)
+        XCTAssertTrue(layer.containsTweening)
         for (time, expected) in [(0.0, 0.5), (0.5, 0.25), (1.0, 0.0)] {
             for finalQuality in [false, true] {
                 let c = EffectRenderer.Context(pixelScale: finalQuality ? 1 : 0.5, sourceTime: Time(seconds: time),
