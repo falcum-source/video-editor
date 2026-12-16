@@ -703,7 +703,9 @@ pub struct HighlightSettings {
     pub max_length: Time,
     /// Moments closer than this become one highlight (as long as it stays within `max_length`).
     pub merge_gap: Time,
-    /// At most this many (the best ones); None: every one above the threshold.
+    /// At most this many (the best ones); None: every one above the threshold. Left out of the JSON it is None,
+    /// as Swift reads it, not the 10 a new value starts with.
+    #[serde(default)]
     pub max_count: Option<i64>,
     /// The score a moment needs, 0…1; None: worked out from the recording.
     pub threshold: Option<f64>,

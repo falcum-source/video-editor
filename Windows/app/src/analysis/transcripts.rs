@@ -111,8 +111,8 @@ mod tests {
     struct Fake;
     impl Recognizer for Fake {
         fn recognize(&mut self, _: &[i16], _: u32, _: &Cancel) -> AnalysisResult<Vec<TranscribedWord>> {
-            Ok(vec![TranscribedWord { text: "hello".into(), start: Time::seconds(1.0), duration: Time::seconds(0.4), confidence: 0.9 },
-                    TranscribedWord { text: "world".into(), start: Time::seconds(2.0), duration: Time::seconds(0.4), confidence: 0.9 }])
+            Ok(vec![TranscribedWord::new("hello", Time::seconds(1.0), Time::seconds(0.4), 0.9),
+                    TranscribedWord::new("world", Time::seconds(2.0), Time::seconds(0.4), 0.9)])
         }
     }
 

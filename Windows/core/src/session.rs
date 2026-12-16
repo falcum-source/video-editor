@@ -115,6 +115,8 @@ struct Request {
     audio_stream: Option<i64>,
     #[serde(rename = "clipEnabled")]
     clip_enabled: Option<bool>,
+    #[serde(rename = "atStart")]
+    at_start: Option<bool>,
     #[serde(rename = "clipLabel")]
     clip_label: Option<String>,
     // The mixer's routing (mix.rs): a submix, where something goes (None: the master), a send, its level and
@@ -181,6 +183,13 @@ struct Request {
     /// For `applyMusicRemix`: the plan worked out and how its joins are crossfaded.
     plan: Option<crate::music_remix::MusicRemixPlan>,
     crossfade: Option<crate::music_remix::MusicRemixCrossfade>,
+    /// Captions: words heard, how they are cut and look, keeping each caption's look, who speaks, and translations
+    /// (in the order of `clipIDs`) with their language (`name`).
+    caption_words: Option<Vec<crate::captions::TranscribedWord>>,
+    caption_style: Option<crate::captions::CaptionStyle>,
+    keep_looks: Option<bool>,
+    speaker: Option<i64>,
+    translations: Option<Vec<String>>,
     spatial: Option<crate::keyframe_graph::SpatialInterpolation>,
     // For `lumetri`: a colour and the frame's shape.
     rgb: Option<Vec<f64>>,
@@ -334,6 +343,11 @@ impl Session {
                 out["clipID"] = json!(edit(perform(h, open, "Move", |p| p.move_clip(c, t, s, mode)))?.id);
             }
             "trimStart" => { let (c, t) = (need(r.clip_id)?, need(r.time)?); edit(perform(h, open, "Trim", |p| p.trim_start(c, t)))?; }
+            "trimEdgeAlone" => {
+                let (c, t) = (need(r.clip_id)?, need(r.time)?);
+                let at_start = r.at_start.unwrap_or(true);
+                edit(perform(h, open, "Split edit", |p| p.trim_edge_alone(c, at_start, t)))?;
+            }
             "trimEnd" => {
                 let (c, t) = (need(r.clip_id)?, need(r.time)?);
                 let ripple = r.ripple.unwrap_or(false);
@@ -1013,6 +1027,9 @@ impl Session {
                 edit(perform(h, open, "Label clip", |p| p.set_clip_label(c, label.as_deref())))?;
             }
             // Sound tracks of a file (audio_streams.rs).
+            "addCaptions" | "restyleCaptions" | "resegmentCaptions" | "setCaptionSpeaker" | "addTranslatedCaptions" => {
+                caption_request(h, open, &r)?;
+            }
             "applyMusicRemix" => {
                 let (c, plan) = (need(r.clip_id)?, need(r.plan.clone())?);
                 let fade = r.crossfade.unwrap_or_default();
@@ -1127,6 +1144,18 @@ impl Session {
             "setMixVoiceMic" => {
                 let (strip, e, mic) = (mix_strip(&r)?, need(r.effect_id)?, need(r.voice_mic.clone())?);
                 edit(perform(h, open, "Microphone", |p| p.set_mix_voice_mic(&mic, e, strip)))?;
+            }
+            "closeGaps" => {
+                let id = need(r.track_id)?;
+                edit(perform(h, open, "Close gaps", |p| p.close_gaps(id)))?;
+            }
+            "newSequence" => {
+                let name = r.name.clone().unwrap_or_default();
+                out["sequenceID"] = json!(edit(perform(h, None, "New sequence", |p| p.new_sequence(&name)))?);
+            }
+            "duplicateSequence" => {
+                let id = need(r.sequence_id)?;
+                out["sequenceID"] = json!(edit(perform(h, None, "Duplicate sequence", |p| p.duplicate_sequence(id)))?);
             }
             "highlights" => {
                 use crate::highlights::*;
@@ -1250,3 +1279,41 @@ fn named<T: serde::de::DeserializeOwned>(name: &Option<String>) -> Result<T, Str
 }
 fn color_parameter(name: &Option<String>) -> Result<ColorParameter, String> { named(name) }
 fn mask_parameter(name: &Option<String>) -> Result<MaskParameter, String> { named(name) }
+/// The captions' requests (captions.rs).
+fn caption_request(h: &mut History, open: Option<Id>, r: &Request) -> Result<(), String> {
+    use crate::captions::{self, CaptionError, CaptionStyle};
+    let style = || r.caption_style.clone().unwrap_or_default();
+    match r.op.as_str() {
+        "addCaptions" => {
+            let words = need(r.caption_words.clone())?;
+            let style = style();
+            let name = r.name.clone().unwrap_or_else(|| "Captions".into());
+            perform_any(h, open, "Add captions", |p| -> Result<(), CaptionError> {
+                let lines = captions::timed_caption_lines(&words, &style, p.settings.frame_rate);
+                captions::add_captions_named(p, &lines, &style, &name).map(|_| ())
+            })?;
+        }
+        "restyleCaptions" => {
+            let (track, style) = (need(r.track_id)?, need(r.caption_style.clone())?);
+            perform_any(h, open, "Caption style", |p| captions::restyle_captions(p, track, &style))?;
+        }
+        "resegmentCaptions" => {
+            let (track, style) = (need(r.track_id)?, need(r.caption_style.clone())?);
+            let keep = r.keep_looks.unwrap_or(true);
+            perform_any(h, open, "Captions", |p| captions::resegment_captions(p, track, &style, keep))?;
+        }
+        "setCaptionSpeaker" => {
+            let id = need(r.clip_id)?;
+            let style: Option<CaptionStyle> = r.caption_style.clone();
+            perform_any(h, open, "Speaker", |p| captions::set_caption_speaker(p, id, r.speaker, style.as_ref()))?;
+        }
+        _ => {
+            let (track, ids, texts) = (need(r.track_id)?, need(r.clip_ids.clone())?, need(r.translations.clone())?);
+            let translations: std::collections::HashMap<Id, String> = ids.into_iter().zip(texts).collect();
+            let language = r.name.clone().unwrap_or_default();
+            let style = style();
+            perform_any(h, open, "Translated captions", |p| captions::add_translated_captions(p, track, &translations, &language, &style).map(|_| ()))?;
+        }
+    }
+    Ok(())
+}
