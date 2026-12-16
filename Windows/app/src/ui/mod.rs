@@ -31,7 +31,7 @@ mod monitor_view;
 mod audio_effects;
 mod preferences;
 mod preview;
-mod program;
+pub(crate) mod program;
 mod program_output;
 pub(crate) mod render_cache_ui;
 mod project_import;
