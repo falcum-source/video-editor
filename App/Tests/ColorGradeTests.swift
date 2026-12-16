@@ -243,6 +243,34 @@ extension ColorGradeTests {
         return CIImage(color: color).cropped(to: rect)
     }
 
+    func testColorCurvesMatchCoreAcrossRedAndPreserveCoverage() throws {
+        let turn = HueCurve(points: [CurvePoint(0, 1.18), CurvePoint(0.45, 0.86)])
+        let lift = HueCurve(points: [CurvePoint(0.2, 0.8), CurvePoint(0.76, 1.3)])
+        let byLuma = LevelCurve(points: [CurvePoint(0, 0.5), CurvePoint(1, 1.1)])
+        let bySat = LevelCurve(points: [CurvePoint(0, 1.6), CurvePoint(1, 0.65)])
+        let combined = ColorCurves(
+            red: ToneCurve(points: [CurvePoint(0, 0.1), CurvePoint(1, 0.85)]),
+            hueVsSaturation: HueCurve(points: [CurvePoint(0, 0.7), CurvePoint(0.5, 1.1)]),
+            hueVsHue: turn, hueVsLuma: lift, lumaVsSaturation: byLuma, saturationVsSaturation: bySat
+        )
+        let cases = [ColorCurves(hueVsHue: turn), ColorCurves(hueVsLuma: lift),
+                     ColorCurves(lumaVsSaturation: byLuma), ColorCurves(saturationVsSaturation: bySat), combined]
+        for rgb in [SIMD3(0.65, 0.25, 0.254), SIMD3(0.65, 0.254, 0.25), SIMD3(0.31, 0.52, 0.58),
+                    SIMD3(0.61, 0.61, 0.61)] {
+            let input = try patch(rgb, in: CGRect(x: -8, y: 20, width: 16, height: 8), alpha: 0.5)
+            for curves in cases {
+                let color = ColorAdjustment(grade: ColorGrade(curves: curves))
+                let drawn = ColorGradeRenderer.apply(input, color, sourceTime: .zero)
+                let actual = displayPixel(drawn, x: -2, y: 24)
+                let expected = curves.apply(rgb) * 0.5
+                for i in 0..<3 {
+                    XCTAssertEqual(Double(actual[i]), expected[i], accuracy: 0.006, "\(rgb), \(curves)")
+                }
+                XCTAssertEqual(actual.w, 0.5, accuracy: 0.001)
+            }
+        }
+    }
+
     func testToneAndCreativeAcrossLookMatchCore() throws {
         let tone = ColorTone(highlights: -0.6, shadows: 0.7, whites: -0.3, blacks: 0.4)
         let creative = CreativeLook(vibrance: 0.7, fadedFilm: 0.3, shadowTintHue: 32, shadowTintAmount: 0.8,

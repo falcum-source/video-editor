@@ -290,6 +290,10 @@ final class EditorModel: ObservableObject {
                 root.absorb(view)
             }
         } catch {
+            // Ripple delete and speed changes also use the plain edit path.
+            if !isDragging, error as? EditError == .syncLockedClipInTheWay {
+                message = EditorModel.describe(error)
+            }
             return false
         }
         // An edit that leaves everything as it was is no undo step, and nobody needs to hear of it.

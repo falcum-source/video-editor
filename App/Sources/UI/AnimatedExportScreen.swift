@@ -117,15 +117,17 @@ struct AnimatedExportScreen: View {
                     .accessibilityLabel("Estimated size")
                     .accessibilityValue(size)
                     .accessibilityIdentifier("Animation estimate")
+                let action = limited ? "Export first \(limit) frames" : "Export \(settings.format.title)"
                 Button {
                     guard job == nil else { return }
                     job = model.exportAnimated(settings: settings)
                 } label: {
-                    Label(limited ? "Export first \(limit) frames" : "Export \(settings.format.title)",
-                          systemImage: "photo.on.rectangle.angled")
+                    Label(action, systemImage: "photo.on.rectangle.angled")
                         .frame(maxWidth: .infinity, minHeight: 44)
                 }
                 .buttonStyle(.borderedProminent)
+                .accessibilityLabel(Text(verbatim: action))
+                .accessibilityIdentifier("animation.export")
                 .disabled(model.isImporting || !model.isOpen)
             } else {
                 Text(ExportSettingsError.emptyRange.localizedDescription).foregroundStyle(.orange)
