@@ -83,6 +83,10 @@ Done: 1 detection screens; 2, 9, 17 (win-screens); 3, 5, 12, 13, 16 (win-analysi
   matte check view; win-design the timeline's clip look; win-mixer-nesting-ui copy/paste strip effect chains, send
   meters; win-screens keyboard map with Premiere/FCP/Resolve sets; win-gpu-render Lumetri scopes on the card.
 
+- Dec 16 05:40 jobs: win-parity face model (YuNet/UltraFace only if code and weights are permissive; via the models
+  dialog, off until the owner agrees); win-core-analysis brush corrections and backward re-tracking; win-design the
+  Inspector/Effect Controls look; win-screens Start page, New Project presets, autosave recovery.
+
 Still unassigned (ask the lead first): ideas welcome.
 
 ## Rules that still hold

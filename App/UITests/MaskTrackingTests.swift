@@ -43,8 +43,14 @@ final class MaskTrackingTests: XCTestCase {
         XCTAssertTrue(treatment.waitForExistence(timeout: 5))
         treatment.tap()
         app.buttons["Blur"].tap()
-        XCTAssertTrue(app.sliders["Mask strength"].waitForExistence(timeout: 5))
-        app.buttons["Undo"].tap()
+        let strength = app.sliders["Mask strength"]
+        XCTAssertTrue(strength.waitForExistence(timeout: 5))
+        let originalStrength = strength.value as? String
+        XCTAssertNotNil(originalStrength)
+        dragInspectorSlider(strength, in: app, from: 0.2, to: 0.5)
+        undoInspectorEdit(app, expecting: "Mask strength")
+        XCTAssertEqual(strength.value as? String, originalStrength)
+        undoInspectorEdit(app, expecting: "Mask treatment")
         XCTAssertTrue(app.sliders["Mask strength"].waitForNonExistence(timeout: 5))
         let addKey = app.buttons["Add Mask Position X keyframe"]
         XCTAssertTrue(addKey.waitForExistence(timeout: 5))
