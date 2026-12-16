@@ -251,6 +251,7 @@ impl EditorScreen {
             "timeline-large" => self.timeline.look = super::TimelineLook { size: super::timeline::look::TrackSize::Large, pictures: super::timeline::look::ClipPictures::First,
                 wave: super::timeline::look::WaveStyle::Rectified, ..Default::default() },
             "timeline-small" => self.timeline.look = super::TimelineLook { size: super::timeline::look::TrackSize::Small, pictures: super::timeline::look::ClipPictures::None, ..Default::default() },
+            "captions" => self.maximized = Some(Panel::Captions),
             "project-list" => { self.maximized = Some(Panel::Project); self.bin.set_up_demo(true); }
             "project-icons" => { self.maximized = Some(Panel::Project); self.bin.set_up_demo(false); }
             "command-palette" => self.palette.set_up_demo("panel"),
