@@ -202,6 +202,8 @@ pub struct LutBrowser {
 }
 
 impl LutBrowser {
+    pub fn close(&mut self) { self.open = false; }
+
     /// The selected clip's look: its name (click to browse), remove, its intensity with keyframes.
     pub fn ui(&mut self, ui: &mut egui::Ui, editor: &mut Editor, clip: &Clip, color: &ColorAdjustment) {
         ui.horizontal(|ui| {
