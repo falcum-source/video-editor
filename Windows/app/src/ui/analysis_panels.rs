@@ -4,7 +4,7 @@
 //! finish while their panel is hidden.
 
 use super::shortcuts::Action;
-use super::{captions, proxies, reverse, stabilize, tracking, widgets};
+use super::{captions, proxies, reframe, reverse, stabilize, tracking, widgets};
 use crate::editor::Editor;
 use editor_core::{Id, MediaKind};
 use std::collections::HashMap;
@@ -20,6 +20,7 @@ pub struct AnalysisPanels {
     pub proxies: proxies::ProxiesPanel,
     pub stabilize: stabilize::StabilizePanel,
     pub tracking: tracking::TrackingPanel,
+    pub reframe: reframe::ReframePanel,
     pub reverse: reverse::ReversePanel,
     pub detect: super::detect::DetectPanels,
     pub transcript: super::transcript_panel::TranscriptPanel,
@@ -39,6 +40,7 @@ impl AnalysisPanels {
         self.captions.poll(editor);
         self.stabilize.poll(editor);
         self.tracking.poll();
+        self.reframe.poll(editor);
         self.reverse.poll(editor);
     }
 
@@ -48,6 +50,7 @@ impl AnalysisPanels {
         if self.captions.is_busy() { parts.push("captions".to_string()); }
         if self.stabilize.is_busy() { parts.push("stabilising".to_string()); }
         if self.tracking.is_busy() { parts.push("tracking".to_string()); }
+        if self.reframe.is_busy() { parts.push("reframing".to_string()); }
         if self.reverse.is_busy() { parts.push("reversing".to_string()); }
         parts.extend(self.detect.busy());
         if let Some(p) = self.transcript.progress() { parts.push(format!("listening for words {:.0}%", p * 100.0)); }
@@ -87,6 +90,8 @@ impl AnalysisPanels {
             widgets::card().show(ui, |ui| { ui.set_width(ui.available_width()); stabilize::ui(ui, editor, &mut self.stabilize) });
             ui.add_space(4.0);
             widgets::card().show(ui, |ui| { ui.set_width(ui.available_width()); tracking::ui(ui, editor, &mut self.tracking) });
+            ui.add_space(4.0);
+            widgets::card().show(ui, |ui| { ui.set_width(ui.available_width()); reframe::ui(ui, editor, &mut self.reframe) });
         }
         if timed {
             ui.add_space(4.0);

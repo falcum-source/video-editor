@@ -187,7 +187,10 @@ pub fn demo_project() -> Result<Project, String> {
 /// minutes, with gaps, cross dissolves, fades and markers. Always the same project. The files aren't there.
 pub fn create_large_demo() -> Result<(PathBuf, Project), String> { save_demo(large_demo_project()) }
 
-fn large_demo_project() -> Project {
+fn large_demo_project() -> Project { sized_demo_project(1) }
+
+/// The large demo with `times` as many clips on each track (1: 500 clips; 2: a thousand).
+pub(crate) fn sized_demo_project(times: usize) -> Project {
     use editor_core::{Clip, FrameRate, Id, MarkerColor, MediaItem, MediaKind, Time, TrackKind, Transition, TransitionKind};
     let secs = |s: f64| Time::seconds(s);
     let item = |name: String, kind: MediaKind, w: i64, h: i64| MediaItem {
@@ -208,7 +211,7 @@ fn large_demo_project() -> Project {
     let per_track = [42usize, 42, 42, 42, 42, 42, 42, 42, 41, 41, 41, 41];
     let tracks: Vec<usize> = (0..p.tracks.len()).collect();
     let mut cuts = vec![];
-    for (&ti, &count) in tracks.iter().zip(per_track.iter()) {
+    for (&ti, count) in tracks.iter().zip(per_track.iter().map(|c| c * times)) {
         let audio = p.tracks[ti].kind == TrackKind::Audio;
         let mut at = secs(next(3) as f64 * 0.5);
         for k in 0..count {

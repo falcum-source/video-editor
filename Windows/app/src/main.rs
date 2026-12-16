@@ -23,6 +23,7 @@ mod media;
 mod prefs;
 mod render;
 mod render_cache;
+mod sample;
 mod scopes;
 mod self_test;
 mod startup;
