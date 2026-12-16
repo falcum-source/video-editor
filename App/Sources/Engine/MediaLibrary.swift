@@ -82,7 +82,28 @@ final class MediaLibrary {
                 recent.append(previous)
                 if recent.count > 16 { recent.removeFirst() }
             }
+            if let copy = reversed.entry(id), !copy.sourceTrackIDs.isEmpty,
+               entry?.streams.map({ Int($0.trackID) }) != copy.sourceTrackIDs {
+                reversed.forget(id)
+            }
             loaded[id] = entry
+        }
+    }
+
+    /// Recheck after encoding. A fresh probe can replace the tracks during a
+    /// reverse job without changing either the media ID or the source URL.
+    func installReversed(_ copy: ReversedMedia.Copy, for item: MediaItem) -> Bool {
+        lock.withLock {
+            if !item.matchesAudioTrackIDs(copy.sourceTrackIDs) {
+                guard copy.video != nil, copy.audio == nil, copy.audioStreams.isEmpty else { return false }
+            }
+            if !copy.sourceTrackIDs.isEmpty {
+                guard let original = loaded[item.id],
+                      original.asset.url.standardizedFileURL == url(item).standardizedFileURL,
+                      original.streams.map({ Int($0.trackID) }) == copy.sourceTrackIDs else { return false }
+            }
+            reversed.set(copy, for: item.id)
+            return true
         }
     }
 

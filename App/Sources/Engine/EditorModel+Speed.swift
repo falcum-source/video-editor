@@ -96,9 +96,11 @@ extension EditorModel {
                             Task { @MainActor in progress.report(id, value) }
                         }
                     }.value
-                    guard let self, self.rootProject.mediaItem(id)?.fileName == item.fileName else { return }
-                    self.library.reversed.set(copy, for: id)
-                    self.rebuildPlayer()
+                    guard let self, let current = self.rootProject.mediaItem(id), current.fileName == item.fileName else { return }
+                    if !current.matchesAudioTrackIDs(copy.sourceTrackIDs), self.message == nil {
+                        self.message = "Reversed audio is muted for “\(item.name)” because its tracks changed. Restore the original recording."
+                    }
+                    if self.library.installReversed(copy, for: current) { self.rebuildPlayer() }
                 } catch is CancellationError {
                 } catch {
                     guard self?.rootProject.mediaItem(id)?.fileName == item.fileName else { return }
@@ -129,6 +131,13 @@ extension EditorModel {
         if item.hasAudio || item.kind == .audio { streams = try await asset.loadTracks(withMediaType: .audio) }
         // Legacy projects discover stream metadata after playback opens. Reverse the
         // actual tracks now so choosing a second microphone later has a ready copy.
+        let ids = streams.map { Int($0.trackID) }
+        // A changed microphone order invalidates audio only. A picture-only
+        // export must still have its reversed frames.
+        if !item.matchesAudioTrackIDs(ids) { streams.removeAll() }
+        let audioURLs = ids.enumerated().map { index, id in
+            ReversedMedia.audioURL(urls.audio, stream: index, sourceTrackID: id)
+        }
         audio = streams.first
         let share = video != nil && audio != nil ? 0.8 : 1.0   // the picture takes most of the time
         if let video {
@@ -142,7 +151,7 @@ extension EditorModel {
         for (n, track) in streams.enumerated() {
             let from = before + (1 - before) * Double(n) / Double(streams.count)
             let part = (1 - before) / Double(streams.count)
-            try await ReverseCacheWriter.shared.prepare(ReversedMedia.audioURL(urls.audio, stream: n)) { url in
+            try await ReverseCacheWriter.shared.prepare(audioURLs[n]) { url in
                 try await ReverseProxyMaker.reverseAudio(asset, track: track, length: item.duration, to: url) { done in
                     progress(from + part * done)
                 }
@@ -158,7 +167,7 @@ extension EditorModel {
         }
         var reversedStreams: [AVAssetTrack?] = []
         for n in streams.indices {
-            let copy = AVURLAsset(url: ReversedMedia.audioURL(urls.audio, stream: n), options: options)
+            let copy = AVURLAsset(url: audioURLs[n], options: options)
             let track = try await copy.loadTracks(withMediaType: .audio).first
             if n == 0 { reversedAudio = track }
             reversedStreams.append(track)
@@ -166,6 +175,7 @@ extension EditorModel {
         }
         var made = ReversedMedia.Copy(video: reversedVideo, audio: reversedAudio, assets: assets)
         made.audioStreams = reversedStreams
+        made.sourceTrackIDs = ids
         return made
     }
 }

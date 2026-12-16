@@ -13,6 +13,40 @@ final class TrimmedArchiveTests: XCTestCase {
         MediaItem(name: name, kind: .audio, fileName: name + ".m4a", duration: Time(seconds: 4), hasAudio: true)
     }
 
+    func testProjectOnlyAndMissingFilesKeepCorrectionsAndConfirmedMicrophones() async throws {
+        let source = root.appendingPathComponent("Source")
+        let item = recording("Interview")
+        var project = Project(name: "Interview")
+        project.media = [item]
+        let store = TranscriptStore(folder: source.appendingPathComponent("Transcripts"), media: project.media)
+        let word = TranscriptWord(text: "Corrected", start: .zero, duration: Time(seconds: 1), speaker: 0)
+        let words = Transcript(mediaID: item.id, locale: "en", words: [word], speakers: ["Kai"])
+        try store.saveDetected([item.id: words], streams: [item.id: [0]], chosen: [item.id])
+        for mode in [ArchiveMediaMode.none, .all] {
+            let archive = try await ProjectArchiver.export(project, from: source,
+                to: root.appendingPathComponent(mode.rawValue + ".destinova"), options: ArchiveOptions(media: mode))
+            let result = try ProjectArchiver.unpack(archive.url, intoProjectsFolder: root)
+            let folder = root.appendingPathComponent(result.projectID.uuidString)
+            let restored = try ProjectFile.decode(Data(contentsOf: folder.appendingPathComponent(ProjectArchive.projectPath)))
+            XCTAssertEqual(restored.mediaItem(item.id)?.fileName, "")
+            let copy = TranscriptStore(folder: folder.appendingPathComponent("Transcripts"), media: restored.media)
+            XCTAssertEqual(copy.transcript(item.id), words)
+            XCTAssertEqual(copy.confirmedMicrophones[item.id], [0])
+            try copy.checkCurrent([item.id])
+        }
+        try store.checkCurrent([item.id])
+
+        // A relink changed the source after the export captured its project.
+        project.media[0].fileName = "replacement.m4a"
+        do {
+            _ = try await ProjectArchiver.export(project, from: source, to: root.appendingPathComponent("Stale.destinova"),
+                                                 options: ArchiveOptions(media: .none))
+            XCTFail("A stale transcript must never be attached to a different recording")
+        } catch let error as CocoaError {
+            XCTAssertEqual(error.code, .fileReadCorruptFile)
+        }
+    }
+
     func testTrimmedArchiveRestoresChosenMicrophoneAndOnlyRelevantSideFiles() async throws {
         let files = FileManager.default
         let source = root.appendingPathComponent("Source")
@@ -32,7 +66,7 @@ final class TrimmedArchiveTests: XCTestCase {
         let other = try project.insert(media: quiet.id, inTrack: track, at: Time(seconds: 4))
         _ = try project.insert(media: full.id, inTrack: track, at: Time(seconds: 8))
 
-        let store = TranscriptStore(folder: source.appendingPathComponent("Transcripts"))
+        let store = TranscriptStore(folder: source.appendingPathComponent("Transcripts"), media: project.media)
         let spoken = TranscriptWord(text: "secret", start: Time(seconds: 0.25), duration: Time(seconds: 1), speaker: 0)
         let words = Transcript(mediaID: voice.id, locale: "en", words: [spoken], speakers: ["Guest"])
         try store.saveDetected([voice.id: words], streams: [voice.id: [0]], chosen: [voice.id])
@@ -55,12 +89,17 @@ final class TrimmedArchiveTests: XCTestCase {
         XCTAssertTrue(archive.notes.contains { $0.contains("muted") })
         let result = try ProjectArchiver.unpack(archive.url, intoProjectsFolder: root)
         let folder = root.appendingPathComponent(result.projectID.uuidString)
-        let restored = TranscriptStore(folder: folder.appendingPathComponent("Transcripts"))
+        let reopened = try ProjectFile.decode(Data(contentsOf: folder.appendingPathComponent(ProjectArchive.projectPath)))
+        let transcripts = folder.appendingPathComponent("Transcripts")
+        let cutData = try Data(contentsOf: transcripts.appendingPathComponent(voice.id.uuidString + ".json"))
+        let cut = try JSONDecoder().decode(StoredTranscript.self, from: cutData)
+        XCTAssertEqual(cut.source, reopened.mediaItem(voice.id)?.fileName)
+        XCTAssertNotEqual(cut.source, voice.fileName)
+        let restored = TranscriptStore(folder: transcripts, media: reopened.media)
         XCTAssertEqual(restored.confirmedMicrophones, [voice.id: [0]])
         XCTAssertEqual(restored.sourceStreams(full.id), [0])
         XCTAssertNil(restored.transcript(unused.id))
         XCTAssertNil(restored.transcript(quiet.id))
-        let reopened = try ProjectFile.decode(Data(contentsOf: folder.appendingPathComponent(ProjectArchive.projectPath)))
         XCTAssertEqual(reopened.untranscribedMedia(restored.all), [quiet.id])
         let word = try XCTUnwrap(restored.transcript(voice.id)?.words.first)
         XCTAssertEqual(word.range, TimeRange(start: .zero, duration: Time(seconds: 0.75)))
