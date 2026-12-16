@@ -48,6 +48,7 @@ extension EditorModel {
             try? files.removeItem(at: destination)
             throw error
         }
+        voiceOverRecovery.committed(copy, copyOf: snapshot.id)
         return id
     }
 

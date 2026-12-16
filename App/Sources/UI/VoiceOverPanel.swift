@@ -5,6 +5,10 @@ struct VoiceOverPanel: View {
     @ObservedObject var model: EditorModel
     let close: () -> Void
     @State private var starting = false
+    @State private var takes: [PendingVoiceOver] = []
+    @State private var review: PendingVoiceOver?
+    @State private var working = false
+    @State private var issue: String?
 
     var body: some View {
         let recording = model.isRecordingVoiceOver
@@ -31,6 +35,23 @@ struct VoiceOverPanel: View {
                 Label("Use headphones to keep playback out of the recording.", systemImage: "headphones")
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
+                if !recording && !starting {
+                    ForEach(takes) { take in
+                        Button { review = take } label: {
+                            HStack {
+                                Label("Unfinished take", systemImage: "waveform")
+                                Spacer()
+                                Text(take.receipt.date.formatted(date: .abbreviated, time: .shortened))
+                                    .foregroundStyle(.secondary)
+                            }
+                            .font(.footnote)
+                            .frame(minHeight: 44)
+                        }
+                        .disabled(working)
+                        .accessibilityIdentifier("voiceOver.unfinished")
+                    }
+                    if let issue { Text(issue).font(.footnote).foregroundStyle(.orange) }
+                }
                 HStack(spacing: 12) {
                     Button {
                         if recording { model.cancelVoiceOver() }
@@ -57,7 +78,7 @@ struct VoiceOverPanel: View {
                     .accessibilityHint(recording ? "Adds this take to the timeline." : "Records from the playhead.")
                     .disabled(recording && elapsed < EditorModel.shortestVoiceOver)
                 }
-                .disabled(starting)
+                .disabled(starting || working)
             }
             .frame(maxWidth: 430)
             .padding()
@@ -65,6 +86,29 @@ struct VoiceOverPanel: View {
         }
         .defaultScrollAnchor(.center)
         .background(Studio.panel)
+        .task { takes = await model.unfinishedVoiceOvers() }
+        .confirmationDialog("Unfinished voice-over", isPresented: Binding(
+            get: { review != nil }, set: { if !$0 { review = nil } }
+        ), titleVisibility: .visible, presenting: review) { take in
+            Button("Recover to project bin") {
+                working = true
+                Task { @MainActor in
+                    defer { working = false }
+                    if await model.recoverVoiceOver(take) { close() }
+                    else {
+                        issue = "Couldn’t recover this take. It may be incomplete or already in the bin."
+                        takes = await model.unfinishedVoiceOvers()
+                    }
+                }
+            }
+            Button("Delete this recording", role: .destructive) {
+                if model.discardVoiceOver(take) { takes.removeAll { $0.id == take.id }; issue = nil }
+                else { issue = "The recording changed or is in use. Nothing was deleted." }
+            }
+            Button("Later", role: .cancel) {}
+        } message: { take in
+            Text("Recorded \(take.receipt.date.formatted(date: .abbreviated, time: .shortened)). Recovery keeps the audio in this project without changing the timeline. Deleting it is permanent.")
+        }
         .task(id: starting) { @MainActor in
             guard starting else { return }
             let started = await model.startVoiceOver()

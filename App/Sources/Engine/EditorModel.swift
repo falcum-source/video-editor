@@ -44,6 +44,7 @@ final class EditorModel: ObservableObject {
     @Published var pendingVoiceOvers = 0
     /// Records voice-overs; see EditorModel+VoiceOver.swift.
     let voiceOver = VoiceOverRecorder()
+    let voiceOverRecovery: VoiceOverRecovery
     /// An unanswered microphone prompt must not start a take after closing the editor.
     var voiceOverRequest: UUID?
     /// How far making captions has got; see EditorModel+Captions.swift.
@@ -189,6 +190,7 @@ final class EditorModel: ObservableObject {
         self.exportOnly = exportOnly
         let library = MediaLibrary(folder: store.mediaFolder(project.id))
         self.library = library
+        voiceOverRecovery = VoiceOverRecovery(project: project.id, media: library.folder)
         player = PlayerEngine()
         exporter = Exporter()
         thumbnails = ThumbnailCache(library: library)
@@ -422,6 +424,7 @@ final class EditorModel: ObservableObject {
                 return
             }
         }
+        voiceOverRecovery.undo(from: history.project, to: next.project)
         dragStart = nil
         history = next
         projectChanged()
@@ -834,6 +837,7 @@ final class EditorModel: ObservableObject {
         let snapshot = rootProject
         let disk = saved
         if snapshot == disk {
+            voiceOverRecovery.committed(snapshot)
             saveBase = snapshot
         } else if snapshot != saveBase {
             guard disk == saveBase else {
@@ -845,6 +849,7 @@ final class EditorModel: ObservableObject {
             }
             do {
                 try store.save(snapshot)
+                voiceOverRecovery.committed(snapshot)
                 saveBase = snapshot
                 versionKeeper.projectSaved(snapshot)
                 store.thumbnailer.schedule(self)
