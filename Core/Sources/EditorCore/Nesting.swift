@@ -249,13 +249,17 @@ extension Project {
         let allMuted = lanes.allSatisfy(\.muted)
         let sameLevel = lanes.allSatisfy { $0.volume == lanes.first?.volume }
         let samePan = lanes.allSatisfy { $0.pan == lanes.first?.pan }
+        let routed = lanes.contains { mixStore?.track($0.id)?.isDefault == false }
         var avoid = Set<UUID>()
         for t in tracks where t.kind == .audio {
             let original = originals.contains(t.id)
+            // A send or effect belongs only to its own microphone. A common
+            // fader would also attenuate a channel's pre-fader send.
+            let keepStrip = original && (!routed || lanes.count == 1)
             let canUse = t.solo == solo && (!t.muted || allMuted) &&
-                (t.volume == 1 || (original && sameLevel)) &&
-                (t.pan == 0 || (original && samePan)) &&
-                (original || mixStore?.track(t.id)?.isDefault != false)
+                (t.volume == 1 || (keepStrip && sameLevel)) &&
+                (t.pan == 0 || (keepStrip && samePan)) &&
+                (keepStrip || mixStore?.track(t.id)?.isDefault != false)
             if !canUse { avoid.insert(t.id) }
         }
         let oldCount = tracks.count
@@ -267,6 +271,9 @@ extension Project {
             nested[seq].tracks[entry.inner].volume = tracks[t].volume == 1 ? source.volume : 1
             nested[seq].tracks[entry.inner].pan = tracks[t].pan == 0 ? source.pan : 0
             nested[seq].tracks[entry.inner].solo = inputs.count > 1 && source.solo
+            if source.id != tracks[t].id {
+                copyStrip(from: source.id, to: nested[seq].tracks[entry.inner].id, origin: range.start)
+            }
         }
         return t
     }
@@ -437,7 +444,7 @@ extension Project {
             var copy = Track(id: newID(track.id), kind: track.kind, name: track.name, clips: clips,
                              muted: track.muted, hidden: track.hidden)
             copy.volume = track.volume; copy.pan = track.pan
-            if localSolo && !track.solo { copy.muted = true }
+            if localSolo && !track.solo && !hasSoloBus(on: track.id) { copy.muted = true }
             out.append((copy, kept))
         }
         return out
@@ -494,12 +501,22 @@ extension Project {
         guard tracks.contains(where: { $0.clips.contains(where: isCompoundClip) }) else { return self }
         var video: [Track] = [], audio: [Track] = []
         var hosts: [(child: UUID, host: UUID)] = []
+        var strips: [UUID: NestedMixStrip] = [:]
         func walk(_ timeline: [Track], depth: Int) {
             guard depth < 32 else { return }   // a cycle (never made by the edits) can't hang playing
             for track in timeline {
                 for clip in track.clips where isCompoundClip(clip) {
                     let inner = expandedTracks(of: clip, on: track, among: timeline)
                     for t in inner { if t.kind == .video { video.append(t) } else { audio.append(t) } }
+                    if !inner.isEmpty, let source = sequenceTracks(clip.mediaID) {
+                        let solo = source.contains(where: \.solo)
+                        for item in source {
+                            let id = UUID.derived(clip.id, item.id)
+                            if let strip = nestedStrip(item, placedBy: clip, requireSoloBus: solo && !item.solo) {
+                                strips[id] = strip
+                            }
+                        }
+                    }
                     hosts += inner.map { ($0.id, track.id) }   // routing and effects of the host (MixRouting.swift)
                     walk(inner, depth: depth + 1)
                 }
@@ -510,7 +527,7 @@ extension Project {
         let firstAudio = out.tracks.firstIndex { $0.kind == .audio } ?? out.tracks.count
         out.tracks.insert(contentsOf: video, at: firstAudio)
         out.tracks.append(contentsOf: audio)
-        out.inheritMix(hosts)
+        out.inheritMix(hosts, strips: strips)
         return out
     }
 
@@ -613,6 +630,7 @@ extension Project {
         for t in original.tracks {
             var copy = Track(kind: t.kind, name: t.name, muted: t.muted, hidden: t.hidden, locked: t.locked)
             copy.volume = t.volume; copy.pan = t.pan; copy.solo = t.solo
+            copyStrip(from: t.id, to: copy.id, origin: .zero)
             for var clip in t.clips {
                 clip.id = UUID()
                 clip.linkID = fresh(clip.linkID, &links)

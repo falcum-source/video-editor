@@ -4,7 +4,7 @@ import XCTest
 
 /// A middle clip with unrelated material either side. Each source stream
 /// contributes on every live mixer path, including pre-fader sends.
-private struct NestedMixFixture {
+struct NestedMixFixture {
     struct Voice: Hashable {
         let stream: Int
         let gain: Double
