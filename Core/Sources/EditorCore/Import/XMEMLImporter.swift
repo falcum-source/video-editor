@@ -183,8 +183,9 @@ enum XMEMLImporter {
             let key = "file:" + id
             if builder.hasMedia(key) { return key }
             let path = file.value("pathurl") ?? ""
-            let fileName = file.value("name") ?? (path as NSString).lastPathComponent
-            let ext = ((path.isEmpty ? fileName : path) as NSString).pathExtension.lowercased()
+            let original = ImportedMedia.fileName(in: path)
+            let fileName = file.value("name") ?? original ?? ""
+            let ext = ((original ?? fileName) as NSString).pathExtension.lowercased()
             if ["prtl", "aegraphic", "mogrt", "prgraphic"].contains(ext) {
                 builder.warn("The Premiere title or graphic \(label) can't be read; it was left out.")
                 return nil
@@ -192,7 +193,7 @@ enum XMEMLImporter {
             var d = ImportBuilder.MediaDraft(key: key, name: fileName.isEmpty ? (item.value("name") ?? "Media") : fileName, path: path)
             let fileRate = XMEMLImporter.rate(file)
             let hasVideo = file.path(["media", "video"]) != nil, hasAudio = file.path(["media", "audio"]) != nil
-            d.kind = ImportBuilder.looksLikeImage(path.isEmpty ? fileName : path) ? .image
+            d.kind = ImportBuilder.looksLikeImage(original ?? fileName) ? .image
                 : hasVideo ? .video : hasAudio ? .audio : nil
             if d.kind != .image, let n = XMEMLImporter.int(file, "duration"), n > 0 {
                 d.duration = ImportTime.frames(n, fileRate ?? rate)

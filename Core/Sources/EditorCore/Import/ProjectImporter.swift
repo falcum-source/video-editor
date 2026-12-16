@@ -70,10 +70,36 @@ public struct ImportedMedia: Identifiable, Hashable, Sendable {
 
     /// The file's own name, from `originalPath` (or `name` when there is no path).
     public var originalFileName: String {
-        guard !originalPath.isEmpty else { return name }
-        let path = URL(string: originalPath)?.path ?? originalPath
-        let last = (path.removingPercentEncoding ?? path).split(separator: "/").last.map(String.init)
-        return last ?? name
+        Self.fileName(in: originalPath) ?? name
+    }
+
+    /// Separate the final path component *before* unescaping. An exported
+    /// "Take %20.mov" ends in "Take%20%2520.mov", not two spaces. An escaped
+    /// slash must not silently redirect relinking to a different basename.
+    static func fileName(in path: String) -> String? {
+        guard !path.isEmpty else { return nil }
+        let normalized = path.replacingOccurrences(of: "\\", with: "/")
+        let isURL = normalized.lowercased().hasPrefix("file:") ||
+            (normalized.contains("://") && normalized.firstIndex(of: ":") != normalized.index(after: normalized.startIndex))
+        let encoded: Bool
+        let raw: String
+        if isURL {
+            guard let components = URLComponents(string: normalized), components.scheme != nil else { return nil }
+            raw = components.percentEncodedPath
+            encoded = true
+        } else {
+            // Absolute POSIX, Windows drive and UNC paths are literal. Relative
+            // XML references (Media/A%20B.mov) are URLs without a scheme.
+            raw = normalized
+            encoded = !path.hasPrefix("/") && !path.contains("\\") &&
+                path.firstIndex(of: ":") != path.index(after: path.startIndex)
+        }
+        guard let part = raw.split(separator: "/").last else { return nil }
+        let leaf = String(part)
+        let result = encoded ? (leaf.removingPercentEncoding ?? leaf) : leaf
+        guard result != ".", result != "..", !result.unicodeScalars.contains("\0") else { return nil }
+        if result.unicodeScalars.contains("/") || result.unicodeScalars.contains("\\") { return leaf }
+        return result
     }
 }
 

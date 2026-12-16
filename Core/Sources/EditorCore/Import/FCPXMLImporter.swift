@@ -227,9 +227,10 @@ enum FCPXMLImporter {
             let path = rep?["src"] ?? asset["src"] ?? ""
             let duration = ImportTime.rational(asset["duration"])
             let hasVideo = asset["hasVideo"] == "1", hasAudio = asset["hasAudio"] == "1"
-            let image = ImportBuilder.looksLikeImage(path) || (hasVideo && (duration ?? .zero) == .zero)
+            let fileName = ImportedMedia.fileName(in: path) ?? ""
+            let image = ImportBuilder.looksLikeImage(fileName) || (hasVideo && (duration ?? .zero) == .zero)
             if !builder.hasMedia(key) {
-                var d = ImportBuilder.MediaDraft(key: key, name: asset["name"] ?? (path as NSString).lastPathComponent, path: path)
+                var d = ImportBuilder.MediaDraft(key: key, name: asset["name"] ?? fileName, path: path)
                 d.kind = image ? .image : hasVideo ? .video : hasAudio ? .audio : nil
                 d.duration = image ? nil : duration.flatMap { $0 > .zero ? $0 : nil }
                 d.hasAudio = hasAudio
