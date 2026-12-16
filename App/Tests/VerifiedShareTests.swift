@@ -93,6 +93,28 @@ final class VerifiedShareTests: XCTestCase {
         } catch VerifiedShare.Failure.needsFiles {}
     }
 
+    func testSameNamedDirectExportsKeepSeparateBytesThroughRelease() async throws {
+        let first = try TemporaryExport(in: root)
+        defer { withExtendedLifetime(first) {} }
+        let shared = first.folder.appendingPathComponent("Interview.mp4")
+        let approved = Data("approved".utf8)
+        try approved.write(to: shared)
+        var second: TemporaryExport? = try TemporaryExport(in: root)
+        let privateFolder = try XCTUnwrap(second?.folder)
+        let interrupted = privateFolder.appendingPathComponent("Interview.mp4")
+        XCTAssertNotEqual(shared, interrupted)
+        XCTAssertEqual(try Data(contentsOf: shared), approved)
+        try Data("unreviewed".utf8).write(to: interrupted)
+        XCTAssertEqual(try Data(contentsOf: shared), approved)
+        second = nil
+        let deadline = ContinuousClock.now + .seconds(5)
+        while FileManager.default.fileExists(atPath: privateFolder.path), ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertFalse(FileManager.default.fileExists(atPath: privateFolder.path))
+        XCTAssertEqual(try Data(contentsOf: shared), approved)
+    }
+
     func testRestartCleansOnlyExpiredFlatShareFoldersAndKeepsNearbyPrefixes() throws {
         let manager = FileManager.default
         let now = Date().addingTimeInterval(48 * 60 * 60)
@@ -106,6 +128,11 @@ final class VerifiedShareTests: XCTestCase {
             try Data([1, 2, 3]).write(to: file)
             return file
         }
+        let interrupted = try makeFolder(TemporaryExport.prefix + UUID().uuidString)
+        for number in 1...65 {
+            try Data([1]).write(to: interrupted.appendingPathComponent("frame-\(number).png"))
+        }
+        let recentExport = try staged(makeFolder(TemporaryExport.prefix + UUID().uuidString))
         let abandoned = try makeFolder()
         _ = try staged(abandoned)
         try Data([4]).write(to: abandoned.appendingPathComponent("Take.wav"))
@@ -114,7 +141,7 @@ final class VerifiedShareTests: XCTestCase {
         let current = try staged(recent)
         let updating = try staged(makeFolder())
         let recentDate = now.addingTimeInterval(-23 * 60 * 60)
-        for url in [recent, updating] {
+        for url in [recent, updating, recentExport] {
             try manager.setAttributes([.modificationDate: recentDate], ofItemAtPath: url.path)
         }
         let partial = try staged(makeFolder("Nearby-" + String(repeating: "a", count: 64)))
@@ -130,10 +157,11 @@ final class VerifiedShareTests: XCTestCase {
         try manager.createSymbolicLink(at: linkedFolder, withDestinationURL: saved.deletingLastPathComponent())
 
         VerifiedShare.removeAbandonedCopies(in: root, now: now)
+        XCTAssertFalse(manager.fileExists(atPath: interrupted.path))
         XCTAssertFalse(manager.fileExists(atPath: abandoned.path))
         XCTAssertFalse(manager.fileExists(atPath: empty.path))
         XCTAssertTrue(manager.fileExists(atPath: linkedFolder.path))
-        for file in [current, updating, partial, saved, unknown, withSubfolder, withLink] {
+        for file in [current, updating, recentExport, partial, saved, unknown, withSubfolder, withLink] {
             XCTAssertEqual(try Data(contentsOf: file), Data([1, 2, 3]))
         }
     }

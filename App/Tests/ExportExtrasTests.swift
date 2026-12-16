@@ -64,6 +64,26 @@ final class ExportExtrasTests: XCTestCase {
         XCTAssertGreaterThan(sheet.height, 360)
     }
 
+    func testTwoEditorsCanShareSameNamedExportsIndependently() async throws {
+        let first = try await makeModel()
+        let second = EditorModel(project: first.project, store: first.store)
+        defer { first.close(); second.close() }
+        await second.open()
+        let settings = AnimatedExportSettings(format: .gif, width: 160, fps: 10, loopCount: 0, colorQuality: .low,
+                                              range: .range(TimeRange(start: .zero, end: Time(seconds: 1))))
+        let movie = first.exportAnimated(settings: settings)
+        let original = try await movie.finished()
+        let bytes = try Data(contentsOf: original)
+        let other = try await second.exportAnimated(settings: settings).finished()
+        XCTAssertEqual(original.lastPathComponent, other.lastPathComponent)
+        XCTAssertNotEqual(original, other)
+        XCTAssertEqual(try Data(contentsOf: XCTUnwrap(movie.shareURL)), bytes)
+        let still = try await first.exportStill(at: .zero)
+        let otherStill = try await second.exportStill(at: .zero)
+        XCTAssertNotEqual(still, otherStill)
+        XCTAssertEqual(try pixelSize(still).width, 1280)
+    }
+
     func testAnimatedGIF() async throws {
         let model = try await makeModel()
         defer { model.close() }
