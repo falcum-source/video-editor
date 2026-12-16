@@ -1,6 +1,7 @@
 //! Help → Keyboard Shortcuts: every command with its keys, which can be changed. Click a key to give that command
 //! another one (the next key pressed), "+" to add one, "×" to take one away. A key another command has asks first.
-//! "Reset to Premiere defaults" puts Premiere Pro's keys back. Changes are used at once and saved.
+//! A key set puts Premiere Pro's (or Final Cut Pro's) keys back for every command; Export and Import write and read a
+//! key map file to take to another PC. Changes are used at once and saved.
 
 use super::shortcuts::{self, Action, Binding, Keys, Mods};
 use super::{theme, widgets};
@@ -16,6 +17,8 @@ pub struct KeysWindow {
     filter: String,
     /// Saving failed.
     error: Option<String>,
+    /// A key map file being chosen in Windows' Open or Save window (on a thread of its own).
+    picking: Option<(crossbeam_channel::Receiver<Option<std::path::PathBuf>>, bool)>,
 }
 
 #[derive(Clone, Copy)]
@@ -40,7 +43,8 @@ impl KeysWindow {
     fn listen(&mut self, ctx: &egui::Context) {
         let Some((action, replacing)) = self.listening else { return };
         let pressed = ctx.input(|i| i.events.iter().find_map(|e| match e {
-            Event::Key { key, pressed: true, modifiers, .. } => Some(Keys { mods: Mods::of(modifiers), key: *key }),
+            // Shift+1 is "Shift+1", whatever sign the key types.
+            Event::Key { key, physical_key, pressed: true, modifiers, .. } => Some(Keys { mods: Mods::of(modifiers), key: shortcuts::digit_key(*key, *physical_key) }),
             _ => None,
         }));
         let Some(keys) = pressed else { return };
@@ -71,13 +75,27 @@ impl KeysWindow {
             let search = ui.add(egui::TextEdit::singleline(&mut self.filter).hint_text("Search commands or keys").desired_width(220.0));
             search.widget_info(|| egui::WidgetInfo::text_edit(true, self.filter.clone(), "", "Search shortcuts"));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if widgets::plain_button(ui, "Reset to Premiere defaults", "Put back Premiere Pro's keys for every command", true).clicked() {
-                    self.listening = None;
-                    self.clash = None;
-                    self.change(|m| *m = shortcuts::PREMIERE.to_vec());
+                let free = self.picking.is_none();
+                if widgets::plain_button(ui, "Import…", "Use the keys of a key map file (exported here, on this PC or another)", free).clicked() {
+                    self.picking = Some((pick_file(ui.ctx(), false), false));
                 }
+                if widgets::plain_button(ui, "Export…", "Save these keys as a key map file, to use on another PC", free).clicked() {
+                    self.picking = Some((pick_file(ui.ctx(), true), true));
+                }
+                ui.menu_button("Key set", |ui| {
+                    for (name, set) in shortcuts::key_sets() {
+                        let tip = format!("Put back {name}'s keys for every command (your changes are replaced)");
+                        if ui.button(name).on_hover_text(tip).clicked() {
+                            self.listening = None;
+                            self.clash = None;
+                            self.change(|m| *m = set);
+                            ui.close();
+                        }
+                    }
+                }).response.on_hover_text("Premiere Pro's or Final Cut Pro's keys for every command");
             });
         });
+        self.picked();
         if let Some(c) = self.clash {
             ui.add_space(4.0);
             widgets::card().show(ui, |ui| {
@@ -131,6 +149,23 @@ impl KeysWindow {
             .size(theme::SMALL_SIZE).color(theme::TEXT_DIM));
     }
 
+    /// A key map file chosen to import or export.
+    fn picked(&mut self) {
+        let Some((rx, saving)) = &self.picking else { return };
+        let Ok(answer) = rx.try_recv() else { return };
+        let saving = *saving;
+        self.picking = None;
+        let Some(path) = answer else { return };
+        if saving {
+            self.error = std::fs::write(&path, shortcuts::to_json(&shortcuts::current())).err().map(|e| format!("Couldn't save the key map: {e}"));
+        } else {
+            match std::fs::read_to_string(&path).ok().and_then(|t| shortcuts::from_json(&t)) {
+                Some(map) => self.change(|m| *m = map),
+                None => self.error = Some("That file isn't a key map from Destinova Studio.".into()),
+            }
+        }
+    }
+
     /// A key of a command (click: change it; ×: remove it), or with `keys` None the "+" that adds one.
     fn chip(&mut self, ui: &mut egui::Ui, action: Action, keys: Option<Keys>) {
         let waiting = self.listening == Some((action, keys));
@@ -160,4 +195,18 @@ impl KeysWindow {
             ui.add_space(4.0);
         }
     }
+}
+
+/// Windows' Open (or Save) window for a key map file, on a thread of its own so the app keeps drawing.
+fn pick_file(ctx: &egui::Context, saving: bool) -> crossbeam_channel::Receiver<Option<std::path::PathBuf>> {
+    let (tx, rx) = crossbeam_channel::bounded(1);
+    let ctx = ctx.clone();
+    std::thread::spawn(move || {
+        let dialog = rfd::FileDialog::new().add_filter("Destinova Studio key map", &["json"]);
+        let file = if saving { dialog.set_title("Export keys").set_file_name("Destinova Studio keys.json").save_file() }
+            else { dialog.set_title("Import keys").pick_file() };
+        let _ = tx.send(file);
+        ctx.request_repaint();
+    });
+    rx
 }

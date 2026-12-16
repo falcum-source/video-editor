@@ -408,12 +408,20 @@ impl EditorScreen {
     /// screen; where a system can't open more windows, egui shows them inside the main one). Closing one puts its
     /// panel back in the dock.
     fn panel_windows(&mut self, ctx: &egui::Context, frames: &FrameServer, waveforms: &Waveforms, out: &mut Requests) {
+        let keys_blocked = self.export.is_open() || self.speed.is_some() || self.multicam_dialog.open || self.preferences.is_open() || self.palette.is_open();
         for panel in self.workspaces.windows().to_vec() {
             let id = egui::ViewportId::from_hash_of(("panel-window", panel));
             let builder = egui::ViewportBuilder::default().with_title(format!("{} – Destinova Studio", panel.title()))
                 .with_inner_size([900.0, 560.0]).with_min_inner_size([320.0, 200.0]);
-            ctx.show_viewport_immediate(id, builder, |vctx, _class| {
+            ctx.show_viewport_immediate(id, builder, |vctx, class| {
                 if vctx.input(|i| i.viewport().close_requested()) { out.dock_back.push(panel); }
+                // The keys pressed while this window has the keyboard: the same commands as in the main window (not
+                // while typing in a field, nor while a dialog of the main window has the keys).
+                // Shown inside the main window (a system without more windows), its keys are the main window's.
+                let typing = vctx.wants_keyboard_input() || keys_blocked || class == egui::ViewportClass::Embedded;
+                let used = shortcuts::pressed(&shortcuts::current(), &vctx.input(|i| i.events.clone()), typing);
+                shortcuts::consume(vctx, &used);
+                out.actions.extend(used.iter().map(|b| b.action).filter(|a| *a != Action::MaximizePanel));
                 egui::CentralPanel::default().frame(widgets::panel_frame(Margin::ZERO)
                     .inner_margin(egui::Margin { left: theme::PANEL_PAD, right: theme::PANEL_PAD, top: 4, bottom: 2 }))
                     .show(vctx, |ui| {
