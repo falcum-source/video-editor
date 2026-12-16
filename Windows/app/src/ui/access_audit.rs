@@ -177,3 +177,50 @@ fn tab_moves_through_the_controls_of_the_editor() {
     assert!(seen.len() >= 30, "Tab reached {} different controls", seen.len());
     assert!(stuck <= 3, "Tab stood still {stuck} times");
 }
+
+/// The owner's crash: deleting a caption track. The editor screen is run with each panel in front, the Captions track
+/// is deleted (as the track header's menu does), the screen runs on, the delete is undone and redone, with the playhead
+/// on a caption and while playing: nothing may panic, and the project stays whole.
+#[test]
+fn deleting_a_caption_track_crashes_nothing() {
+    use crate::analysis::captions::{add_captions, caption_tracks, CaptionStyle, TimedCaption};
+    use editor_core::{Time, TimeRange};
+    let s = Time::seconds;
+    for step in 0..super::editor_screen::AUDIT_STEPS.0 {
+        for playing in [false, true] {
+            let mut project = crate::store::demo_project().unwrap();
+            let lines = vec![TimedCaption::new("Hello there", TimeRange::new(s(0.5), s(1.0))), TimedCaption::new("Second line", TimeRange::new(s(2.0), s(1.0)))];
+            add_captions(&mut project, &lines, &CaptionStyle::default()).unwrap();
+            let editor = Editor::new(std::env::temp_dir().join("destinova-caption-delete"), project, AudioPlayer::new(), std::sync::Arc::new(|| {}));
+            let mut screen = EditorScreen::new(editor);
+            let (frames, waveforms) = (FrameServer::new(), Waveforms::new());
+            let ctx = egui::Context::default();
+            theme::apply(&ctx);
+            let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1920.0, 1080.0));
+            let mut frame = |screen: &mut EditorScreen, open: bool| {
+                let _ = ctx.run(egui::RawInput { screen_rect: Some(rect), ..Default::default() }, |ctx| {
+                    if open { screen.audit_open(step, ctx); }
+                    let _ = screen.ui(ctx, &frames, &waveforms, false);
+                });
+            };
+            frame(&mut screen, true);
+            for _ in 0..3 { frame(&mut screen, false); }
+            // On a caption, a caption selected, perhaps playing.
+            let first = caption_tracks(screen.editor.project()).first().copied().expect("a captions track");
+            let clip = screen.editor.project().track(first).unwrap().clips[0].id;
+            screen.editor.set_selection(Some(clip), vec![]);
+            screen.editor.seek(s(0.7));
+            if playing { screen.editor.play(); }
+            for _ in 0..3 { frame(&mut screen, false); }
+            screen.editor.remove_track(first);
+            assert!(screen.editor.project().track(first).is_none(), "the captions track is gone");
+            for _ in 0..4 { frame(&mut screen, false); }
+            screen.editor.undo();
+            assert!(screen.editor.project().track(first).is_some(), "undo brings it back");
+            for _ in 0..4 { frame(&mut screen, false); }
+            screen.editor.redo();
+            for _ in 0..4 { frame(&mut screen, false); }
+            assert!(screen.editor.project().problems().is_empty(), "{:?}", screen.editor.project().problems());
+        }
+    }
+}
