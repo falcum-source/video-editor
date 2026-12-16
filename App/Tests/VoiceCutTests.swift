@@ -70,6 +70,48 @@ final class VoiceCutTests: XCTestCase {
         }
     }
 
+    func testOneFrameVoiceAndMoodMovesInsideOneBufferMatchSeparateBuffers() {
+        let rate = 48_000
+        let format = AudioFormat(sampleRate: Double(rate), channels: 1, maxFrames: 4096)
+        let input = Array(phrase(rate).prefix(format.maxFrames))
+        let frame = rate / 60
+        func at(_ sample: Int) -> Time { Time(flicks: Int64(sample) * (Time.perSecond / Int64(rate))) }
+        for path in ["mixer", "clip", "reverse ramp"] {
+            var clip = Clip(mediaID: UUID(), start: .zero, duration: cut, sourceStart: Time(seconds: 2))
+            if path == "reverse ramp" {
+                clip.reversed = true
+                clip.speedRamp = [SpeedKey(time: .zero, speed: 0.5), SpeedKey(time: cut, speed: 2)]
+            }
+            let a = path == "mixer" ? at(frame) : clip.sourceTime(at: at(frame))
+            let b = path == "mixer" ? at(frame * 2) : clip.sourceTime(at: at(frame * 2))
+            // In reverse, the old value holds up to and including the sample on the key.
+            let start = frame + (clip.reversed ? 1 : 0), end = start + frame
+            for var effect in [AudioEffect(voiceMic: .headset, strength: 0), AudioEffect(mood: .robot)] {
+                let voice = effect.kind == .enhanceVoice
+                effect.parameters[voice ? "strength" : "amount"] = Animatable(value: 0, keyframes: [
+                    Keyframe(time: .zero, value: 0, easing: .hold),
+                    Keyframe(time: min(a, b), value: 1, easing: .hold),
+                    Keyframe(time: max(a, b), value: 0)
+                ])
+                var lane = AudioLaneProgram()
+                if path == "mixer" {
+                    lane.stages = [.init(effects: [effect], gain: 1, pan: 0)]
+                } else {
+                    clip.audioEffects = [effect]
+                    lane.add(clip)
+                }
+                let split = AudioLaneRenderer(lane, format: format)
+                var expected = render(split, Array(input[..<start]))
+                expected += render(split, Array(input[start..<end]), from: at(start))
+                expected += render(split, Array(input[end...]), from: at(end))
+                let delay = voice ? SpectralFrames.size(sampleRate: format.sampleRate) : 0
+                XCTAssertFalse(expected.dropFirst(delay).elementsEqual(input.dropLast(delay)), path)
+                let actual = render(AudioLaneRenderer(lane, format: format), input)
+                XCTAssertTrue(actual.elementsEqual(expected), "\(path), \(effect.kind)")
+            }
+        }
+    }
+
     func testChangedRecordingStreamProfileOrFadeCannotCarrySpeechAcrossTheCut() {
         let format = AudioFormat(sampleRate: 48_000, channels: 1, maxFrames: 127)
         var first = Clip(mediaID: UUID(), start: .zero, duration: cut)

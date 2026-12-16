@@ -231,6 +231,7 @@ final class AudioLaneRenderer {
     private let stagePans: [(left: Float, right: Float)?]
     /// Pointers into the caller's channels, moved along for each stretch.
     private let stretch: UnsafeMutablePointer<UnsafeMutablePointer<Float>>
+    private let keyed: UnsafeMutablePointer<UnsafeMutablePointer<Float>>
 
     init(_ program: AudioLaneProgram, format: AudioFormat) {
         self.program = program
@@ -255,9 +256,10 @@ final class AudioLaneRenderer {
             return (Float(g.left), Float(g.right))
         }
         stretch = .allocate(capacity: AudioFormat.maxChannels)
+        keyed = .allocate(capacity: AudioFormat.maxChannels)
     }
 
-    deinit { stretch.deallocate() }
+    deinit { stretch.deallocate(); keyed.deallocate() }
 
     /// Forgets all sound held in the effects (echoes, reverb tails, compressor levels): after a seek.
     func reset() {
@@ -279,15 +281,47 @@ final class AudioLaneRenderer {
         renderStages(channels, count: count, frames: frames, start: start, flicksPerSample: flicksPerSample)
     }
 
-    /// The mixer stages, in order: effects (settings at the block's start: a block is a few milliseconds), gain,
-    /// pan, then the strip's meter (as `MixPath.render`).
+    /// A short move can begin and end in the same tap buffer. Split just
+    /// that effect at the first sample across each key, without resetting
+    /// its filters or changing the buffer boundaries of neighbouring effects.
+    private func renderEffect(_ unit: AudioEffectUnit, _ channels: UnsafePointer<UnsafeMutablePointer<Float>>,
+                              count: Int, frames: Int, first: Time, clock: (Int) -> Time) {
+        guard unit.hasAutomation, frames > 1 else {
+            unit.run(at: first, channels, count: count, frames: frames)
+            return
+        }
+        let last = clock(frames - 1)
+        var offset = 0, time = first
+        while offset < frames {
+            var stop = frames
+            if let key = unit.nextKey(from: time, through: last) {
+                // Use the same rounded clock as the tap, including speed ramps.
+                var low = offset + 1, high = frames - 1
+                while low < high {
+                    let mid = (low + high) / 2
+                    if time < last ? clock(mid) < key : clock(mid) >= key { low = mid + 1 } else { high = mid }
+                }
+                stop = low
+            }
+            for c in 0..<count { keyed[c] = channels[c] + offset }
+            unit.run(at: time, keyed, count: count, frames: stop - offset)
+            offset = stop
+            if offset < frames { time = clock(offset) }
+        }
+    }
+
+    /// The mixer stages, in order: effects, gain, pan, then the strip's meter (as `MixPath.render`).
     private func renderStages(_ channels: UnsafePointer<UnsafeMutablePointer<Float>>, count: Int, frames: Int,
                               start: Time, flicksPerSample: Double) {
         let stages = program.stages
         let current = program.meters?.monitor.read(previous: previousTouch)
         defer { previousTouch = current }
         for s in stages.indices {
-            for unit in stageChains[s] { unit.run(at: start, channels, count: count, frames: frames) }
+            for unit in stageChains[s] {
+                renderEffect(unit, channels, count: count, frames: frames, first: start) { sample in
+                    start + Time(flicks: Int64((Double(sample) * flicksPerSample).rounded()))
+                }
+            }
             let stage = stages[s]
             if let strip = stage.liveStrip, current?.strip == strip || previousTouch?.strip == strip {
                 renderTouch(stage, from: previousTouch?.strip == strip ? previousTouch : nil,
@@ -476,7 +510,12 @@ final class AudioLaneRenderer {
             }
             if !chains[p].isEmpty {
                 let sourceTime = pieces[p].sourceTime(at: t)
-                for unit in chains[p] { unit.run(at: sourceTime, stretch, count: count, frames: n) }
+                for unit in chains[p] {
+                    renderEffect(unit, stretch, count: count, frames: n, first: sourceTime) { sample in
+                        let time = start + Time(flicks: Int64((Double(i + sample) * flicksPerSample).rounded()))
+                        return pieces[p].sourceTime(at: time)
+                    }
+                }
             }
             i += n
         }
