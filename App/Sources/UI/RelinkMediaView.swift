@@ -109,8 +109,8 @@ struct RelinkMediaView: View {
             linking?.cancel()
             answer(false)
         }
-        .alert("Change clips to fit this file?", isPresented: $reviewing) {
-            Button("Link and change clips", role: .destructive) { answer(true) }
+        .alert("Relink this file?", isPresented: $reviewing) {
+            Button("Relink file", role: .destructive) { answer(true) }
             Button("Cancel", role: .cancel) { answer(false) }
         } message: {
             Text(pendingChanges.joined(separator: "\n"))

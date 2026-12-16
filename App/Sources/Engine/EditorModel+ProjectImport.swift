@@ -45,6 +45,16 @@ extension EditorModel {
         guard rootProject == request, ownsSavedSource() else { throw AppSession.SessionError.unsaved }
         let knownNames = names.merging(originals) { requested, _ in requested }
         let matches = found.matches(missing: missing, names: knownNames, allMedia: request.media)
+        // Don't stage a large file or snapshot the project when a name match
+        // alone can never approve retaining old censor times or face positions.
+        var review = Set<UUID>()
+        for tracks in [request.tracks] + request.nested.map(\.tracks) {
+            for track in tracks {
+                for clip in track.clips where clip.censors?.isEmpty == false || clip.masks.contains(where: \.hasTrackedRedaction) {
+                    review.insert(clip.mediaID)
+                }
+            }
+        }
         var needsSnapshot = true
         // In name order, so the notes come in an order the user can follow.
         for (id, name) in names.sorted(by: { $0.value.localizedStandardCompare($1.value) == .orderedAscending }) {
@@ -52,6 +62,10 @@ extension EditorModel {
             guard let match = matches[id], rootProject.mediaItem(id) == request.mediaItem(id) else { continue }
             guard case .unique(let file) = match else {
                 notes.append("Ambiguous match for \(name). Use Locate to choose the right file.")
+                continue
+            }
+            if review.contains(id) {
+                notes.append("Use Locate for \(name) to review its redactions.")
                 continue
             }
             if needsSnapshot {
