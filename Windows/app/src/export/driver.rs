@@ -8,6 +8,8 @@ use super::sound::{self, ClipSound, SoundSource};
 use super::title::TitleLook;
 use super::{ExportSettings, Shared};
 use crossbeam_channel::bounded;
+use parking_lot::Mutex;
+use std::any::Any;
 use crate::render::{self, blend, place, place::Placed, title_motion, transitions, ClipLook, Image, LutLibrary};
 use crate::render::gpu::{Encoding, GpuRenderer, LayerInput, LayerSource};
 use editor_core::{Clip, ContentIds, Id, MediaItem, MediaKind, Project, Time, TimeRange};
@@ -65,11 +67,33 @@ pub trait Encoder {
         picture::p010_to_nv12(p010, &mut nv12);
         self.video(&nv12, time, duration)
     }
+    /// A frame left on the graphics card (`CardOutput::frame`): only an encoder whose writer took the card output
+    /// is given these.
+    fn video_card(&mut self, _frame: &(dyn Any + Send), _time: i64, _duration: i64) -> Result<(), String> {
+        Err("This encoder takes no frames on the graphics card.".into())
+    }
     /// 48 kHz stereo, 16-bit.
     fn audio(&mut self, pcm: &[i16], time: i64, duration: i64) -> Result<(), String>;
     /// Finishes the file.
     fn finish(self: Box<Self>) -> Result<(), String>;
 }
+
+/// Frames handed from the card renderer to the encoder without leaving the card (export/windows_card_out.rs).
+pub(crate) trait CardOutput: Send + Sync {
+    /// Whether the encoder takes them; None until its writer has started.
+    fn taken(&self) -> Option<bool>;
+    /// Has the renderer write `frame` (its 8-bit output) where `frame` below copies it from.
+    fn draw_into(&self, gpu: &mut GpuRenderer, frame: &wgpu::Texture);
+    /// The frame `draw_into` wrote, copied into a texture of the encoder's, for the frame at `time` (100 ns).
+    /// None when it can't be (then the frame is read back as before).
+    fn frame(&self, time: i64) -> Option<Box<dyn Any + Send>>;
+    /// A frame's NV12, read back (for checking the first one).
+    fn read_back(&self, frame: &(dyn Any + Send)) -> Option<Vec<u8>>;
+    fn as_any(&self) -> &dyn Any;
+}
+
+/// Where an export's card output waits for the encoder's writer (Shared::card_out_slot).
+pub(crate) type CardOutSlot = Arc<Mutex<Option<Arc<dyn CardOutput>>>>;
 
 /// Makes the encoder on the encoder's own thread (Windows' media objects belong to the thread that made them).
 pub type MakeEncoder = Box<dyn FnOnce() -> Result<Box<dyn Encoder>, String> + Send>;
@@ -113,6 +137,8 @@ struct Drawer<'a> {
     titles: HashMap<u64, Arc<Image>>,
     /// Slow motion's optical flow on the export's card, once it draws there.
     flow_gpu: Option<Arc<crate::render::gpu::flow::FlowGpu>>,
+    /// Slowed clips asking for optical flow are blended instead (the preview, when flow can't keep up).
+    quick: bool,
 }
 
 /// What the preview keeps from one frame to the next (`draw_frame`, `draw_frame_gpu`): picture files and still
@@ -122,6 +148,16 @@ pub(crate) struct Kept {
     stills: HashMap<PathBuf, Arc<Image>>,
     titles: HashMap<u64, Arc<Image>>,
     gpu_stills: HashMap<usize, KeptStill>,
+    /// Slow motion's optical flow on the card, made once.
+    flow_gpu: Option<Arc<crate::render::gpu::flow::FlowGpu>>,
+    /// Optical flow blended instead (`set_quick`).
+    quick: bool,
+}
+
+impl Kept {
+    /// While on, slowed clips asking for optical flow are blended instead: the preview's fall-back while playing
+    /// when flow can't keep up.
+    pub(crate) fn set_quick(&mut self, on: bool) { self.quick = on; }
 }
 
 impl<'a> Drawer<'a> {
@@ -132,7 +168,8 @@ impl<'a> Drawer<'a> {
     fn with_luts(project: &'a Project, folder: &'a Path, width: u32, height: u32, frame: Time, luts: Arc<LutLibrary>) -> Drawer<'a> {
         Drawer { project, folder, size: (width as usize, height as usize), output: crate::render::hdr::screen_range(project), frame, luts,
                  visuals: HashMap::new(), stills: HashMap::new(), nested: HashMap::new(), used: HashSet::new(),
-                 missing: HashSet::new(), gpu_stills: HashMap::new(), used_stills: HashSet::new(), titles: HashMap::new(), flow_gpu: None }
+                 missing: HashSet::new(), gpu_stills: HashMap::new(), used_stills: HashSet::new(), titles: HashMap::new(), flow_gpu: None,
+                 quick: false }
     }
 
     /// Takes over what an earlier frame kept; `give_back` returns it (with what this frame added).
@@ -140,12 +177,15 @@ impl<'a> Drawer<'a> {
         self.stills = std::mem::take(&mut kept.stills);
         self.titles = std::mem::take(&mut kept.titles);
         self.gpu_stills = std::mem::take(&mut kept.gpu_stills);
+        if self.flow_gpu.is_none() { self.flow_gpu = kept.flow_gpu.clone(); }
+        self.quick = kept.quick;
     }
 
     fn give_back(&mut self, kept: &mut Kept) {
         kept.stills = std::mem::take(&mut self.stills);
         kept.titles = std::mem::take(&mut self.titles);
         kept.gpu_stills = std::mem::take(&mut self.gpu_stills);
+        if kept.flow_gpu.is_none() { kept.flow_gpu = self.flow_gpu.clone(); }
     }
 
     /// The whole frame at `t` into `canvas` (opaque).
@@ -259,7 +299,8 @@ impl<'a> Drawer<'a> {
                     let from = clip.source_time(t).max(Time::ZERO);
                     let media_frame = item.frame_rate.map_or(self.project.frame(), |r| r.frame());
                     // A slowed clip mixing its frames reads them into memory, from the frame before.
-                    let tweened = super::tween::wanted(clip).and_then(|flow| {
+                    let quick = self.quick;
+                    let tweened = super::tween::wanted(clip).map(|flow| flow && !quick).and_then(|flow| {
                         let opened = media.video_in_memory(&path, Time(from.0 - from.0.rem_euclid(media_frame.0.max(1))))?;
                         let gpu = self.flow_gpu.clone();
                         Some(opened.map(|v| Box::new(super::tween::Tweened::new(v, media_frame, flow, gpu)) as Box<dyn VideoSource>))
@@ -564,6 +605,61 @@ impl Media for PatternMedia {
     fn sound(&mut self, _: &Path, _: Time) -> Result<Box<dyn SoundSource>, String> { Err("no sound".into()) }
 }
 
+/// Export speed on the card, for the self-test and `export_frame_times`: `frames` frames of a `size` project with
+/// one full-frame moving pattern carrying `effects` effects (blur, vignette, film grain) and, with `grade`, a
+/// Lumetri grade. Milliseconds a frame: drawing (waited for), reading the frame back as NV12 for the encoder, and
+/// both; the encoder itself isn't timed.
+pub(crate) fn measure_export(gpu: &mut GpuRenderer, size: (u32, u32), effects: usize, grade: bool, frames: usize) -> (f64, f64, f64) {
+    struct Sized((u32, u32));
+    impl Media for Sized {
+        fn video(&mut self, _: &Path, _: Time) -> Result<Box<dyn VideoSource>, String> {
+            Ok(Box::new(Pattern { picture: Picture::new(self.0 .0, self.0 .1), frame: None }))
+        }
+        fn still(&mut self, _: &Path, _: u32) -> Result<Picture, String> { Err("no pictures".into()) }
+        fn title(&mut self, _: &TitleLook, w: u32, h: u32) -> Result<Picture, String> { Ok(Picture::new(w, h)) }
+        fn sound(&mut self, _: &Path, _: Time) -> Result<Box<dyn SoundSource>, String> { Err("no sound".into()) }
+    }
+    let mut p = Project::new("Export speed");
+    (p.settings.width, p.settings.height) = (size.0 as i64, size.1 as i64);
+    let mut item = MediaItem::new("pattern", MediaKind::Video, "pattern.mp4", Time::seconds(60.0));
+    (item.width, item.height) = (size.0 as i64, size.1 as i64);
+    let mut clip = Clip::new(item.id, Time::ZERO, Time::seconds(60.0));
+    let key = |v: f64| serde_json::json!({"value": v, "keyframes": []});
+    let all = [
+        serde_json::json!({"kind": "gaussianBlur", "enabled": true, "parameters": {"radius": key(8.0)}}),
+        serde_json::json!({"kind": "vignette", "enabled": true, "parameters": {"intensity": key(0.8), "radius": key(1.0)}}),
+        serde_json::json!({"kind": "filmGrain", "enabled": true, "parameters": {"amount": key(0.4), "size": key(1.5)}}),
+    ];
+    clip.effects = all.iter().take(effects).cloned().collect();
+    if grade {
+        clip.color = serde_json::json!({"exposure": 0.2, "lut": {"id": "builtin.tealOrange", "name": "Teal", "intensity": 0.6},
+            "grade": {"tone": {"shadows": 0.3}, "creative": {"vibrance": 0.4, "sharpen": 0.3},
+                      "gain": {"red": 0.05, "green": 0, "blue": -0.03, "luma": 0}, "vignette": {"amount": -0.4}}});
+    }
+    p.tracks[0].clips.push(clip);
+    p.media.push(item);
+    let timeline = Timeline::new(&p);
+    let mut media = Sized(size);
+    let mut drawer = Drawer::new(&p, Path::new("media"), size.0, size.1, p.frame());
+    let (mut draw, mut read) = (0.0, 0.0);
+    let mut nv12 = vec![];
+    for n in 0..=frames {
+        let t = plan::frame_time(n as i64, p.settings.frame_rate);
+        let start = std::time::Instant::now();
+        let frame = drawer.gpu_frame(gpu, &timeline, t, &mut media);
+        gpu.wait();
+        let drawn = start.elapsed().as_secs_f64();
+        gpu.read_nv12(&frame, &mut nv12);
+        // The first frame makes the pipelines: not counted.
+        if n > 0 {
+            draw += drawn * 1000.0;
+            read += (start.elapsed().as_secs_f64() - drawn) * 1000.0;
+        }
+    }
+    let f = frames.max(1) as f64;
+    (draw / f, read / f, (draw + read) / f)
+}
+
 /// The export's card renderer, as an export would get it (None without a hardware graphics card).
 pub(crate) fn card_renderer() -> Option<GpuRenderer> { export_gpu() }
 
@@ -638,6 +734,8 @@ fn wipe(placed: &mut Placed, from: f64, to: f64) {
 struct Packet {
     frame: i64,
     nv12: Vec<u8>,
+    /// Instead of `nv12`: the frame on the card, for the encoder (`CardOutput`).
+    card: Option<Box<dyn Any + Send>>,
     /// Instead of `nv12` in a 10-bit export.
     p010: Vec<u16>,
     pcm: Vec<i16>,
@@ -719,15 +817,29 @@ fn run_with(project: &Project, folder: &Path, settings: &ExportSettings, media: 
         OfflineMix::new(project, folder, open)
     });
 
+    // On the card all the way to the encoder where it can be: 8-bit frames, no timecode drawn on the processor.
+    // The writer (on the encoder's thread) says whether it takes them; until then, and if anything fails, frames
+    // are read back as before.
+    let card_out: Option<Arc<dyn CardOutput>> = match (&gpu, deep) {
+        #[cfg(windows)]
+        (Some(g), false) if std::env::var("DESTINOVA_EXPORT_CARD_OUT").map_or(true, |v| v != "off") =>
+            super::windows_card_out::CardOut::new(g, (width, height)).map(|c| c as Arc<dyn CardOutput>),
+        _ => None,
+    };
+    *shared.card_out.lock() = card_out.clone();
     let (to_encoder, packets) = bounded::<Packet>(3);
     let (recycle, recycled) = bounded::<Packet>(4);
     std::thread::scope(|scope| {
         let encoder = std::thread::Builder::new().name("export encoder".into()).spawn_scoped(scope, move || {
             let mut encoder = make_encoder()?;
-            for p in packets.iter() {
+            for mut p in packets.iter() {
                 if shared.is_cancelled() { return Err(CANCELLED.to_string()); }
                 let (t0, t1) = (plan::to_100ns(plan::frame_time(p.frame, rate)), plan::to_100ns(plan::frame_time(p.frame + 1, rate)));
-                if deep { encoder.video_p010(&p.p010, t0, t1 - t0)?; } else { encoder.video(&p.nv12, t0, t1 - t0)?; }
+                match p.card.take() {
+                    Some(card) => encoder.video_card(card.as_ref(), t0, t1 - t0)?,
+                    None if deep => encoder.video_p010(&p.p010, t0, t1 - t0)?,
+                    None => encoder.video(&p.nv12, t0, t1 - t0)?,
+                }
                 if !p.pcm.is_empty() {
                     let a0 = plan::sample_to_100ns(p.first_sample);
                     let a1 = plan::sample_to_100ns(p.first_sample + (p.pcm.len() / 2) as i64);
@@ -753,6 +865,8 @@ fn run_with(project: &Project, folder: &Path, settings: &ExportSettings, media: 
         // A card frame on its way back, with the rest of its packet: sent once the next frame is drawn, so the
         // card draws one frame while the last one is read back.
         let mut waiting: Option<(crate::render::gpu::PendingRead, Packet)> = None;
+        // The card output, once its first frame matched the frame read back.
+        let mut card_checked: Option<bool> = None;
 
         for n in 0..total {
             if shared.is_cancelled() { break; }
@@ -805,12 +919,41 @@ fn run_with(project: &Project, folder: &Path, settings: &ExportSettings, media: 
                 playing.retain(|p| !p.finished_by(s1));
             }
 
-            let mut packet = recycled.try_recv().unwrap_or(Packet { frame: 0, nv12: vec![], p010: vec![], pcm: vec![], first_sample: 0 });
+            let mut packet = recycled.try_recv().unwrap_or(Packet { frame: 0, nv12: vec![], card: None, p010: vec![], pcm: vec![], first_sample: 0 });
             packet.frame = n;
             packet.first_sample = s0 - first_sample;
             let mut started = None;
             match (&on_card, gpu.as_deref_mut()) {
                 (Some(_), Some(g)) if deep => g.read_p010(output, &mut packet.p010),
+                (Some(frame), Some(g)) if card_checked != Some(false) && card_out.is_some() => {
+                    let out = card_out.as_deref().expect("checked above");
+                    // The writer says whether it takes these before the first frame goes (it starts at once).
+                    let mut taken = out.taken();
+                    let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
+                    while taken.is_none() && std::time::Instant::now() < until && !shared.is_cancelled() {
+                        std::thread::sleep(std::time::Duration::from_millis(2));
+                        taken = out.taken();
+                    }
+                    let time = plan::to_100ns(plan::frame_time(n, rate));
+                    let card = if taken == Some(true) {
+                        out.draw_into(g, frame);
+                        out.frame(time)
+                    } else { None };
+                    match (card, card_checked) {
+                        (Some(card), Some(true)) => packet.card = Some(card),
+                        (Some(card), _) => {
+                            // The first: only used if it is the very frame read back as before.
+                            g.read_nv12(frame, &mut packet.nv12);
+                            let same = out.read_back(card.as_ref()).is_some_and(|b| b == packet.nv12);
+                            card_checked = Some(same);
+                            if same { packet.card = Some(card); }
+                        }
+                        (None, _) => {
+                            card_checked = Some(false);
+                            g.read_nv12(frame, &mut packet.nv12);
+                        }
+                    }
+                }
                 (Some(frame), Some(g)) => started = Some(g.start_nv12(frame)),
                 _ if deep && output.is_hdr() => picture::to_p010_hdr(&canvas, &mut packet.p010, output),
                 _ if deep => picture::to_p010(&canvas, &mut packet.p010),
@@ -1107,6 +1250,20 @@ pub(crate) mod tests {
         p.tracks[ti].clips[ci].transform.scale = 0.5;
         let f = drawn(&p, t);
         assert!(close(f.at(7, 3), [0.0, 0.0, blue(), 1.0]) && close(f.at(1, 1), [0.0, 0.0, 0.0, 1.0]));
+    }
+
+    /// `cargo test -p destinova-studio --release export_frame_times -- --ignored --nocapture`.
+    #[test]
+    #[ignore]
+    fn export_frame_times() {
+        let Ok(mut g) = crate::render::gpu::headless(true) else { return };
+        for size in [(1920u32, 1080u32), (3840, 2160)] {
+            for (effects, grade) in [(0, false), (3, false), (3, true)] {
+                let (draw, read, all) = measure_export(&mut g, size, effects, grade, if size.0 > 2000 { 3 } else { 6 });
+                eprintln!("export {}×{}, {effects} effects{}: draw {draw:.1} ms, read back {read:.1} ms, {:.1} frames a second",
+                          size.0, size.1, if grade { " + grade" } else { "" }, 1000.0 / all);
+            }
+        }
     }
 
     #[test]

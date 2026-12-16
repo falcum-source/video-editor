@@ -25,9 +25,10 @@ mod tests;
 
 #[allow(unused_imports)] // for the hooks' callers
 pub use engine::PendingRead;
-pub use layer::needs_cpu;
-/// Waits for a wgpu future (device requests) without an async runtime.
+/// Used by the Windows decoders' own device (media/windows/card.rs); nothing else outside needs it.
+#[cfg(windows)]
 pub(crate) use engine::pollster_free_wait;
+pub use layer::needs_cpu;
 
 use super::look::{BlendMode, ClipLook};
 use super::lut::LutLibrary;
@@ -229,13 +230,14 @@ impl GpuRenderer {
     }
 
     pub fn device(&self) -> &wgpu::Device { &self.engine.device }
+    /// The renderer's queue (for work of the caller's own that must follow the renderer's on the card).
+    pub fn queue(&self) -> &wgpu::Queue { &self.engine.queue }
 
     /// Waits until the card has finished everything sent to it (for timing).
     pub fn wait(&mut self) {
         self.engine.flush();
         let _ = self.engine.device.poll(wgpu::PollType::wait_indefinitely());
     }
-    pub fn queue(&self) -> &wgpu::Queue { &self.engine.queue }
 
     /// A picture file's or a title's picture on the card, to keep and pass each frame as
     /// `LayerSource::Texture { encoding: Encoding::Linear }` instead of sending it again.
@@ -271,6 +273,22 @@ impl GpuRenderer {
         if let Some(old) = self.canvas.replace(finished) { self.engine.release(old); }
         self.engine.end_frame();
         output
+    }
+
+    /// A picture on the card as NV12 (a decoded frame, `media::CardFrame`) as straight 8-bit RGBA bytes, for work
+    /// done on bytes (the preview's slow-motion in-between frames).
+    pub fn nv12_to_rgba(&mut self, texture: &wgpu::Texture, out: &mut Vec<u8>) {
+        let size = (texture.width(), texture.height());
+        let plane = |aspect, format| texture.create_view(&wgpu::TextureViewDescriptor { format: Some(format), aspect, ..Default::default() });
+        let e = &mut self.engine;
+        let y = e.borrow(texture, &plane(wgpu::TextureAspect::Plane0, wgpu::TextureFormat::R8Unorm));
+        let uv = e.borrow(texture, &plane(wgpu::TextureAspect::Plane1, wgpu::TextureFormat::Rg8Unorm));
+        let yuv = Yuv::default();
+        let linear = e.run("in_nv12", Some(y), Some(uv), size, Params::new().b(0, yuv.bt601).b(1, yuv.full_range));
+        let output = self.output_texture(size);
+        self.engine.encode(linear, &output.create_view(&Default::default()), size, true);
+        self.engine.release(linear);
+        self.read_rgba(&output, out);
     }
 
     /// Lets go of the working pictures kept between frames. For when frames stop for a while: the preview paused, or
@@ -332,6 +350,13 @@ impl GpuRenderer {
     }
 
     pub fn finish_read(&mut self, pending: PendingRead, out: &mut Vec<u8>) { self.engine.finish_read(pending, out); }
+
+    /// The frame as NV12 into a buffer of the caller's with rows `pitch` bytes apart and the colour plane from byte
+    /// `chroma` (for a copy into an encoder's texture on the card, `export::windows_card_out`). Sent, not waited for.
+    pub fn nv12_into(&mut self, frame: &wgpu::Texture, buffer: &wgpu::Buffer, pitch: u32, chroma: u32) {
+        self.engine.flush();
+        self.engine.nv12_into(frame, buffer, pitch, chroma);
+    }
 
     // MARK: Drawing
 

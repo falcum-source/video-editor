@@ -122,8 +122,12 @@ final class TranscriptPanelTests: XCTestCase {
         capture(app, "Review unlabelled speaker passage")
         XCTAssertFalse(clear.isEnabled)
         app.buttons["Assign speaker"].tap()
-        let second = app.buttons["Speaker 2"]
-        XCTAssertTrue(second.waitForHittable())
+        // UIKit can publish the menu buttons before it has activation points.
+        // Wait for the menu contents, then let tap resolve the final hit point.
+        let second = app.buttons["Speaker 2"].firstMatch
+        XCTAssertTrue(second.waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["New speaker"].firstMatch.waitForExistence(timeout: 5))
+        XCTAssertTrue(second.isEnabled)
         second.tap()
         let confirmAssign = app.alerts["Assign Speaker 2?"].buttons["Assign"]
         XCTAssertTrue(confirmAssign.waitForHittable())

@@ -58,10 +58,13 @@ final class GraphicTemplateTests: XCTestCase {
         if !score.isHittable { app.swipeUp() }
         XCTAssertTrue(score.waitForHittable())
         XCTAssertEqual(score.value as? String, "3")
-        // Select the entire line. A tap near the right edge of a trailing-aligned
-        // field can still put the caret before its only digit.
         score.tap()
-        score.tap(withNumberOfTaps: 3, numberOfTouches: 1)
+        let clear = app.buttons["template.clear.score1"]
+        XCTAssertTrue(clear.waitForHittable())
+        clear.tap()
+        XCTAssertTrue(clear.waitForNonExistence(timeout: 5))
+        XCTAssertTrue(score.waitForHittable())
+        score.tap()
         score.typeText("8")
         let updated = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == '8'"), object: score)
         XCTAssertEqual(XCTWaiter.wait(for: [updated], timeout: 5), .completed)

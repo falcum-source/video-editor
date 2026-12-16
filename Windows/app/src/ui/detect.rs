@@ -39,6 +39,7 @@ pub struct DetectPanels {
     silence: Option<SilenceDialog>,
     /// Find highlights (highlights.rs).
     highlights: super::highlights::HighlightsPanel,
+    shots: super::shot_review::ShotReview,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -66,6 +67,7 @@ impl DetectPanels {
         self.beats_window = None;
         self.scenes_window = None;
         self.silence = None;
+        self.shots.close();
     }
 
     pub fn can(&self, a: Action, editor: &Editor) -> bool {
@@ -78,6 +80,7 @@ impl DetectPanels {
             Action::SplitAtScenes => unlocked && kind == Some(MediaKind::Video) && !self.scenes.is_running(),
             Action::RemoveSilences => !p.is_empty(),
             Action::FindHighlights => self.highlights.can_open(editor),
+            Action::SourceShots => self.shots.can(editor),
             _ => true,
         }
     }
@@ -95,6 +98,7 @@ impl DetectPanels {
             }
             Action::RemoveSilences => self.silence = Some(SilenceDialog::new()),
             Action::FindHighlights => self.highlights.open(editor),
+            Action::SourceShots => self.shots.open(editor),
             _ => {}
         }
     }
@@ -124,6 +128,7 @@ impl DetectPanels {
         add("detecting beats", self.beats.progress());
         add("looking for scene cuts", self.scenes.progress());
         add("reading for highlights", self.highlights.busy());
+        add("finding shots", self.shots.busy());
         add("finding silences", self.silence.as_ref().and_then(|s| s.job.progress()));
         parts
     }
@@ -141,6 +146,7 @@ impl DetectPanels {
         self.scenes_ui(ctx, editor);
         self.silence_ui(ctx, editor, waveforms);
         self.highlights.tick(ctx, editor);
+        self.shots.tick(ctx, editor);
     }
 
     // MARK: Beats

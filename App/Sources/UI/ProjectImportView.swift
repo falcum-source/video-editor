@@ -107,7 +107,10 @@ struct ProjectImportView: View {
             Section("Import notes") {
                 ForEach(result.warnings.indices, id: \.self) { index in
                     Label(result.warnings[index], systemImage: "exclamationmark.triangle")
+                        .fixedSize(horizontal: false, vertical: true)
+                        .accessibilityElement(children: .ignore)
                         .accessibilityLabel(result.warnings[index])
+                        .accessibilityIdentifier("import.note.\(index)")
                 }
             }
         }

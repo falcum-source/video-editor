@@ -1676,6 +1676,17 @@ Auto measures the clip's own picture before its colour: exposure from the median
 white), white balance from the brightest 2 % (gain), black balance from the darkest 2 % (lift). Core:
 `ColorAnalysis.auto(_:)`, `ColorAnalysis.match(source:reference:)`, `Project.applyAutoColor`, `setColorMatch`.
 
+Auto Tone in Basic Correction uses the ungraded clip frame and applies six values together.
+```swift
+model.autoTone() async -> Bool           // selected clip, measured before colour correction
+FrameColorStats.measure(_ colors: [SIMD3<Double>]) -> FrameColorStats   // 256-bin luma histogram; average shadows/midtones/highlights
+AutoTone.suggest(_ stats: FrameColorStats, midtone: Double = 0.42) -> AutoTone   // exposure, contrast, whites, blacks, temperature, tint
+Project.applyAutoTone(_ tone: AutoTone, to clipID: UUID, at time: Time?)   // keyframe-aware, one undo step
+```
+Exposure brings the median to 0.42 (never pushing the brightest 0.5 % past 0.98, ±2 stops); whites and blacks put
+the brightest and darkest 0.5 % at 0.95 and 0.03; contrast moves the middle 80 % of tones towards a spread of 0.6;
+temperature and tint make the midtones and highlights grey on average, unless the frame is strongly coloured.
+
 ### Scopes
 ```swift
 model.showScopes(_ kinds: Set<ScopeKind>)   // .waveform, .parade, .vectorscope, .histogram; [] when the panel closes

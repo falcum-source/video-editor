@@ -116,6 +116,21 @@ fn curve_points(rng: &mut Rng, y_high: f64) -> Value {
     json!({"points": points})
 }
 
+/// A frame's colours for Auto: a cast and a brightness, with tones spread round them and noise; now and then
+/// nothing, all black or values past 0…1.
+fn frame_colors(rng: &mut Rng) -> Value {
+    if rng.chance(5) { return json!([]); }
+    let cast = [0.8 + rng.unit() * 0.4, 0.8 + rng.unit() * 0.4, 0.8 + rng.unit() * 0.4];
+    let (level, spread) = (rng.unit() * 1.4, rng.unit());
+    let n = 10 + rng.below(150);
+    let colors: Vec<Value> = (0..n).map(|_| {
+        if rng.chance(3) { return json!([rng.unit() * 1.4 - 0.2, rng.unit(), rng.unit() * 1.3]); }
+        let t = level * (1.0 - spread / 2.0 + spread * rng.unit());
+        json!(cast.map(|c| c * t + (rng.unit() - 0.5) * 0.04))
+    }).collect();
+    json!(colors)
+}
+
 fn wheel(rng: &mut Rng) -> Value {
     json!({"red": around(rng, -1.0, 1.0), "green": around(rng, -1.0, 1.0), "blue": around(rng, -1.0, 1.0), "luma": around(rng, -1.0, 1.0)})
 }
@@ -398,7 +413,8 @@ fn comparable(project: &Project) -> Value {
     v
 }
 
-fn media(rate: Option<(i64, i64)>, streams: bool) -> Value {
+/// `colors`: a.mp4's and b.mov's recorded colour (0: none saved, 1: SDR, 2: HLG, 3: PQ with Dolby Vision).
+fn media(rate: Option<(i64, i64)>, streams: bool, colors: (usize, usize)) -> Value {
     let s = Time::PER_SECOND;
     let fr = |r: Option<(i64, i64)>| r.map(|(n, d)| json!({"numerator": n, "denominator": d}));
     let mut list = json!([
@@ -411,6 +427,13 @@ fn media(rate: Option<(i64, i64)>, streams: bool) -> Value {
         {"id": Id::new(), "name": "d.png", "kind": "image", "fileName": "d.png", "duration": 0,
          "width": 800, "height": 600, "hasAudio": false},
     ]);
+    let color = |c: usize| match c {
+        1 => json!({"transfer": "sdr", "primaries": "rec709", "dolbyVision": false, "bitDepth": 8}),
+        2 => json!({"transfer": "hlg", "primaries": "rec2020", "dolbyVision": false, "bitDepth": 10}),
+        _ => json!({"transfer": "pq", "primaries": "rec2020", "dolbyVision": true, "bitDepth": 10}),
+    };
+    if colors.0 > 0 { list[0]["color"] = color(colors.0); }
+    if colors.1 > 0 { list[1]["color"] = color(colors.1); }
     if streams {
         // A game recording's three sound tracks, and a two-track sound file.
         let stream = |i: i64, name: &str, channels: i64| json!({"index": i, "trackID": i + 2, "channels": channels, "name": name,
@@ -737,6 +760,16 @@ fn random_request(rng: &mut Rng, dragging: bool) -> (Value, Vec<(&'static str, T
                 if ["tone", "creative", "vignette", "curves", "secondary"].iter().any(|k| g.get(k).is_some()) { break g }
             };
             if rng.chance(30) {
+                // Auto: a frame measured on each side, or statistics given straight (odd ones too).
+                let mut request = json!({"op": "autoTone", "colors": frame_colors(rng)});
+                if rng.chance(25) {
+                    let histogram: Vec<f64> = (0..rng.below(300)).map(|_| if rng.chance(70) { 0.0 } else { (rng.unit() * 50.0).floor() - 2.0 }).collect();
+                    let grey = |rng: &mut Rng| json!([rng.unit(), rng.unit(), rng.unit()]);
+                    request["colorStats"] = json!({"lumaHistogram": histogram, "shadows": grey(rng), "midtones": grey(rng), "highlights": grey(rng)});
+                }
+                return (request, vec![]);
+            }
+            if rng.chance(30) {
                 // The eyedropper: a few colours sampled from the picture, some grey, now and then none.
                 let colors: Vec<Value> = (0..rng.below(6)).map(|_| if rng.chance(20) {
                     let v = rng.unit(); json!([v, v, v])
@@ -790,6 +823,15 @@ fn random_request(rng: &mut Rng, dragging: bool) -> (Value, Vec<(&'static str, T
         99..=110 => random_graph_request(rng),
         // Remix: a plan of a few pieces of the clip's file (shares of its length, made into times on each side).
         123..=127 => random_caption_request(rng),
+        // HDR: the project's dynamic range, then what is suggested and drawn; a clip's tone mapping.
+        121 => {
+            if rng.chance(50) { return (json!({"op": "hdrState"}), vec![]); }
+            (json!({"op": "setDynamicRange", "dynamicRange": rng.pick(&["sdr", "hlg", "pq"])}), vec![])
+        }
+        122 => {
+            let method = if rng.chance(20) { Value::Null } else { json!(rng.pick(&["automatic", "natural", "highlights", "clip"])) };
+            (json!({"op": "setToneMapping", "toneMapping": method}), vec![("clipID", clip)])
+        }
         // Sync lock: on and off, so ripples meet sync-locked tracks.
         119 | 120 => (json!({"op": "setTrack", "syncLocked": rng.chance(70)}), vec![("trackID", Target::Track(rng.below(8)))]),
         111..=114 => {
@@ -801,6 +843,11 @@ fn random_request(rng: &mut Rng, dragging: bool) -> (Value, Vec<(&'static str, T
         }
         // Colour keyframes, and what the colour is at a time.
         115..=118 => {
+            if rng.chance(15) {
+                let mut request = json!({"op": "applyAutoTone", "colors": frame_colors(rng)});
+                if rng.chance(70) { at(rng, &mut request); }
+                return (request, vec![("clipID", if rng.chance(30) { Target::Clip(rng.below(6)) } else { clip })]);
+            }
             let mut request = match rng.below(9) {
                 0..=2 => json!({"op": "setColorValue", "value": around(rng, -3.0, 3.0)}),
                 3 | 4 => json!({"op": "setColorKeyframing", "on": rng.chance(70)}),
@@ -1633,7 +1680,7 @@ fn random_edits_give_the_same_project_in_rust_and_swift() {
         let mut rng = Rng(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1);
         let mut rust = Session::default();
         let rate = [None, Some((25, 1)), Some((30000, 1001)), Some((60, 1))][rng.below(4)];
-        let start = [json!({"op": "new", "name": "Agree"}), json!({"op": "addMedia", "media": media(rate, rng.chance(50)), "time": rng.time(5)})];
+        let start = [json!({"op": "new", "name": "Agree"}), json!({"op": "addMedia", "media": media(rate, rng.chance(50), (rng.below(4), rng.below(4))), "time": rng.time(5)})];
         let mut swift_project = Project::new("x");
         for request in &start {
             rust.handle(&request.to_string());
@@ -1728,7 +1775,7 @@ fn a_project_file_reads_and_writes_back_the_same() {
     let Some(mut swift) = Swift::start() else { return };
     let mut rust = Session::default();
     swift.send(&json!({"op": "new", "name": "File"}));
-    swift.send(&json!({"op": "addMedia", "media": media(Some((24000, 1001)), true), "time": 0}));
+    swift.send(&json!({"op": "addMedia", "media": media(Some((24000, 1001)), true, (0, 0)), "time": 0}));
     swift.send(&json!({"op": "addMarker", "time": 3 * Time::PER_SECOND, "name": "Here", "color": "green"}));
     // The newer fields too: marks, a speed ramp with a custom curve, a reversed clip, a freeze frame.
     let s = Time::PER_SECOND;
@@ -1828,7 +1875,7 @@ fn pasting_a_compound_clip_brings_its_sequence_back_as_swift_does() {
     for (name, steps) in scripts {
         let mut rust = Session::default();
         let mut swift_project = Project::new("x");
-        for request in [json!({"op": "new", "name": "Paste"}), json!({"op": "addMedia", "media": media(None, false), "time": 0})] {
+        for request in [json!({"op": "new", "name": "Paste"}), json!({"op": "addMedia", "media": media(None, false, (0, 0)), "time": 0})] {
             rust.handle(&request.to_string());
             swift_project = serde_json::from_value(swift.send(&request)["state"]["project"].clone()).unwrap();
         }

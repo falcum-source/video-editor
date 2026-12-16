@@ -74,7 +74,6 @@ private struct LookIntensity: View {
     let player: PlayerEngine
     let clip: Clip
     let look: LUTReference
-    @State private var dragging = false
     @State private var displayedFrame: Time?
 
     var body: some View {
@@ -94,22 +93,12 @@ private struct LookIntensity: View {
         let outside = !(clip.start...clip.end).contains(time)
         VStack(spacing: 0) {
             LabeledContent("Intensity", value: reading).font(.footnote.monospacedDigit())
-            Slider(value: Binding(get: { amount }, set: { value in
-                guard model.selection == clip.id else { return }
-                model.setLUTIntensity(value)
-            }), in: 0...1, step: 0.01) { editing in
-                if editing {
-                    player.pause()
-                    dragging = true
-                    model.beginDrag()
-                } else {
-                    finish()
-                }
-            }
-            .frame(minHeight: 44)
-            .disabled(outside && animated)
-            .accessibilityLabel("Look intensity")
-            .accessibilityValue(reading)
+            InspectorSlider(model: model, label: "Look intensity", reading: reading, value: Binding(
+                get: { amount }, set: { value in
+                    guard model.selection == clip.id else { return }
+                    model.setLUTIntensity(value)
+                }), limits: 0...1, step: 0.01)
+                .disabled(outside && animated)
             KeyframeControls(model: model, player: player, clip: clip, track: .lookIntensity, name: "Look intensity")
             if outside {
                 Button("Go to clip") {
@@ -123,12 +112,5 @@ private struct LookIntensity: View {
         .onReceive(frames) { frame in
             if displayedFrame != frame { displayedFrame = frame }
         }
-        .onDisappear { finish() }
-    }
-
-    private func finish() {
-        guard dragging else { return }
-        dragging = false
-        model.endDrag("Look intensity")
     }
 }

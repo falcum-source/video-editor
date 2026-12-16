@@ -84,6 +84,45 @@ fn nv12(@builtin(global_invocation_id) id: vec3<u32>) {
     words[i] = word;
 }
 
+// NV12 as `nv12` makes it, laid out for a copy into a texture's two planes: rows `pitch` bytes apart, the colour
+// plane from byte `chroma` on, padding left at 0. 0: width, 1: height, 2: pitch, 3: all words, 4: chroma.
+@compute @workgroup_size(64)
+fn nv12_pitched(@builtin(global_invocation_id) id: vec3<u32>) {
+    let i = id.x + id.y * 65535u * 64u;
+    let w = pu(0u);
+    let h = pu(1u);
+    let pitch = pu(2u);
+    let chroma = pu(4u);
+    if (i >= pu(3u)) { return; }
+    var word = 0u;
+    let b0 = i * 4u;
+    for (var k = 0u; k < 4u; k++) {
+        let b = b0 + k;
+        if (b < chroma) {
+            let row = b / pitch;
+            let col = b % pitch;
+            if (row < h && col < w) { word |= luma8(rgb8(i32(col), i32(row))) << (8u * k); }
+        } else {
+            let row = (b - chroma) / pitch;
+            let col = (b - chroma) % pitch;
+            if (row < h / 2u && col < w) {
+                let x = i32(col & ~1u);
+                let y = i32(row * 2u);
+                let s = rgb8(x, y) + rgb8(x + 1, y) + rgb8(x, y + 1) + rgb8(x + 1, y + 1);
+                let c = (s + vec3<i32>(2)) / 4;
+                var v: i32;
+                if ((col & 1u) == 0u) {
+                    v = (-26 * c.r - 86 * c.g + 112 * c.b + 128 * 256 + 128) / 256;
+                } else {
+                    v = (112 * c.r - 102 * c.g - 10 * c.b + 128 * 256 + 128) / 256;
+                }
+                word |= u32(clamp(v, 0, 255)) << (8u * k);
+            }
+        }
+    }
+    words[i] = word;
+}
+
 // MARK: 10 bits (export/picture.rs `to_p010`, `to_p010_hdr`)
 
 fn ten_bit(v: f32) -> u32 { return u32(clamp(round(v), 0.0, 1023.0)) << 6u; }

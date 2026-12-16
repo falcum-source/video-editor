@@ -59,6 +59,8 @@ struct Request {
     preset: Option<SpeedRampPreset>,
     reversed: Option<bool>,
     quality: Option<SlowMotionQuality>,
+    dynamic_range: Option<crate::hdr::ProjectDynamicRange>,
+    tone_mapping: Option<crate::hdr::HdrToneMapping>,
     duration: Option<Time>,
     offset: Option<Time>,
     source_start: Option<Time>,
@@ -201,6 +203,8 @@ struct Request {
     rgb: Option<Vec<f64>>,
     /// Colours sampled in the picture (pickSecondary), each red, green, blue.
     colors: Option<Vec<Vec<f64>>>,
+    /// A frame's statistics for Auto (autoTone), in place of measuring `colors`.
+    color_stats: Option<crate::auto_tone::FrameColorStats>,
     aspect: Option<f64>,
     // Project settings (settings_change.rs).
     width: Option<i64>,
@@ -465,6 +469,28 @@ impl Session {
             "setReversed" => {
                 let (c, on) = (need(r.clip_id)?, need(r.reversed)?);
                 edit(perform(h, open, if on { "Reverse" } else { "Play forwards" }, |p| p.set_reversed(c, on)))?;
+            }
+            // HDR: the project's dynamic range, a clip's tone mapping, and what would be suggested and drawn.
+            "setDynamicRange" => {
+                let range = need(r.dynamic_range)?;
+                edit(perform(h, open, if range.is_hdr() { "Make project HDR" } else { "Make project SDR" }, |p| { p.set_dynamic_range(range); Ok(()) }))?;
+            }
+            "setToneMapping" => {
+                let c = need(r.clip_id)?;
+                edit(perform(h, open, "Tone mapping", |p| p.set_tone_mapping(r.tone_mapping, c)))?;
+            }
+            "hdrState" => {
+                use crate::hdr::{ColorPipeline, ProjectDynamicRange as R, TransferFunction as T};
+                let p = view(h, open);
+                let suggested = match p.suggested_dynamic_range(p.settings.dynamic_range, p.settings.dynamic_range_chosen) {
+                    None => 0.0, Some(R::Sdr) => 1.0, Some(R::Hlg) => 2.0, Some(R::Pq) => 3.0,
+                };
+                let pipeline = match p.color_pipeline(p.settings.dynamic_range) {
+                    ColorPipeline::Sdr => 0.0, ColorPipeline::SdrToneMapped => 1.0, ColorPipeline::Hdr(T::Hlg) => 2.0,
+                    ColorPipeline::Hdr(T::Pq) => 3.0, ColorPipeline::Hdr(T::Sdr) => 4.0,
+                };
+                out["values"] = json!([suggested, pipeline, p.has_hdr_clips() as i64 as f64]);
+                changes = false;
             }
             "setSlowMotionQuality" => {
                 let (c, q) = (need(r.clip_id)?, need(r.quality)?);
@@ -851,9 +877,25 @@ impl Session {
                 out["values"] = json!(values);
                 changes = false;
             }
+            // Auto in the Basic correction (auto_tone.rs).
+            "autoTone" => {
+                use crate::auto_tone::{AutoTone, FrameColorStats};
+                let stats = match r.color_stats.clone() { Some(s) => s, None => FrameColorStats::measure(&sampled(&need(r.colors.clone())?)) };
+                let t = AutoTone::suggest(&stats, 0.42);
+                let mut values = vec![t.exposure, t.contrast, t.whites, t.blacks, t.temperature, t.tint];
+                for c in [stats.shadows, stats.midtones, stats.highlights] { values.extend(c); }
+                values.extend([0.005, 0.1, 0.5, 0.9, 0.995].map(|s| stats.luma_at_share(s).unwrap_or(-1.0)));
+                out["values"] = json!(values);
+                changes = false;
+            }
+            "applyAutoTone" => {
+                use crate::auto_tone::{AutoTone, FrameColorStats};
+                let c = need(r.clip_id)?;
+                let t = AutoTone::suggest(&FrameColorStats::measure(&sampled(&need(r.colors.clone())?)), 0.42);
+                edit(perform(h, open, "Auto colour", |p| p.apply_auto_tone(&t, c, r.time)))?;
+            }
             "pickSecondary" => {
-                let samples: Vec<[f64; 3]> = need(r.colors.clone())?.iter()
-                    .map(|c| [0, 1, 2].map(|i| c.get(i).copied().unwrap_or(0.0))).collect();
+                let samples = sampled(&need(r.colors.clone())?);
                 let base = r.grade.as_ref().and_then(|g| g.secondary).unwrap_or_default();
                 out["values"] = match base.picked(&samples) {
                     Some(s) => json!([s.hue, s.hue_range, s.saturation_low, s.saturation_high, s.luma_low, s.luma_high]),
@@ -1373,3 +1415,6 @@ fn caption_request(h: &mut History, open: Option<Id>, r: &Request) -> Result<(),
     }
     Ok(())
 }
+
+/// Colours given as lists of red, green, blue (missing channels 0).
+fn sampled(colors: &[Vec<f64>]) -> Vec<[f64; 3]> { colors.iter().map(|c| [0, 1, 2].map(|i| c.get(i).copied().unwrap_or(0.0))).collect() }

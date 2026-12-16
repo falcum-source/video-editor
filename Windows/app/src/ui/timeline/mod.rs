@@ -9,6 +9,7 @@
 
 mod draw;
 mod key_lines;
+mod track_keys;
 pub use draw::marker_colour;
 pub mod geometry;
 mod profile;
@@ -101,6 +102,8 @@ enum Drag {
     Fade { clip: Id, out: bool },
     /// One of a clip's keyframes on its keyframe line, dragged up or down.
     Key { clip: Id, property: ClipProperty, at: Time, easing: editor_core::Easing },
+    /// A point of a track's automation line (a keyframe, or where the line was grabbed), dragged up or down.
+    TrackKey { track: Id, param: editor_core::mix::MixAutomation, at: Time },
     /// A track's bottom edge: its height when the drag began, and where.
     Resize { track: Id, from: f32, y: f32 },
     /// A box drawn over empty space to select the clips it touches (multi_select.rs).
@@ -111,7 +114,7 @@ enum Drag {
 
 /// What a right-click opened a menu for.
 #[derive(Clone, Copy, Debug)]
-enum MenuFor { Clip(Id, Time), Marker(Id), Track(Id), Empty }
+enum MenuFor { Clip(Id, Time), Marker(Id), Track(Id), TrackKey(Id, editor_core::mix::MixAutomation, Time), Empty }
 
 /// What is under the pointer.
 #[derive(Clone, Copy, Debug)]
@@ -142,6 +145,13 @@ pub struct Timeline {
     pub trim_mode: bool,
     /// Snap to the beats of music too (Sequence → Snap to beats).
     pub snap_beats: bool,
+    /// "Remix when trimming music": dragging a music clip's end remixes it to end there instead of trimming
+    /// (the Remix music window does the work, remix.rs).
+    pub remix_trim: bool,
+    /// Where such a drag would end the music, while it goes on.
+    remix_end: Option<Time>,
+    /// A remix asked for by such a drag: the clip and where it should end (the editor screen takes it).
+    pub remix_request: Option<(Id, Time)>,
     /// The edit picked in trim mode.
     pub trim_edit: Option<TrimEdit>,
     menu: Option<MenuFor>,
@@ -176,6 +186,8 @@ pub struct Timeline {
     pub wants_controls: bool,
     /// "Show clip keyframes": a line over each clip for one value (key_lines.rs).
     pub key_lines: bool,
+    /// "Show track keyframes": each sound track's volume or pan automation across its lane (track_keys.rs).
+    pub track_keys: Option<editor_core::mix::MixAutomation>,
     /// Silences about to be cut (Remove silences), shaded over the tracks.
     pub cut_preview: Vec<editor_core::TimeRange>,
     key_property: ClipProperty,
@@ -188,10 +200,10 @@ pub struct Timeline {
 impl Default for Timeline {
     fn default() -> Self {
         Timeline {
-            view: View::default(), scroll_y: 0.0, drag: None, tool: Tool::Select, follow: geometry::Follow::Page, heights: HashMap::new(), snap_line: None, readout: None, trim_base: Time::ZERO, trim_mode: false, snap_beats: false, trim_edit: None,
+            view: View::default(), scroll_y: 0.0, drag: None, tool: Tool::Select, follow: geometry::Follow::Page, heights: HashMap::new(), snap_line: None, readout: None, trim_base: Time::ZERO, trim_mode: false, snap_beats: false, remix_trim: false, remix_end: None, remix_request: None, trim_edit: None,
             menu: None, marker_name: String::new(), thumbs: Default::default(), look: crate::prefs::get().timeline_look, files: Default::default(),
             last_view: (0.0, 0.0, 0.0), last_playhead: Time::ZERO, fitted: false, tab_views: HashMap::new(), fit_zoom: 60.0, markers: Default::default(), last_areas: None,
-            last_rows: vec![], asks: vec![], targets: Default::default(), header_state: Default::default(), header_meters: Default::default(), meters_demo: false, wants_controls: false, key_lines: false, cut_preview: vec![], key_property: ClipProperty::Opacity,
+            last_rows: vec![], asks: vec![], targets: Default::default(), header_state: Default::default(), header_meters: Default::default(), meters_demo: false, wants_controls: false, key_lines: false, track_keys: None, cut_preview: vec![], key_property: ClipProperty::Opacity,
             profile: profile::Profile::from_env(), render_bar: vec![],
         }
     }
@@ -305,7 +317,11 @@ impl Timeline {
         self.drop_target(ui, &response, editor, &rows, areas);
         if response.secondary_clicked() {
             let pos = response.interact_pointer_pos().unwrap_or_default();
-            self.menu = Some(match self.hit(editor.project(), &rows, areas, pos) {
+            let on_key = match self.track_key_pick(editor.project(), &rows, areas, pos) {
+                Some((track, param, track_keys::Pick::Key(at))) => Some(MenuFor::TrackKey(track, param, at)),
+                _ => None,
+            };
+            self.menu = Some(if let Some(m) = on_key { m } else { match self.hit(editor.project(), &rows, areas, pos) {
                 Hit::Clip { id, .. } => { multi_select::keep_or_select(editor, id); MenuFor::Clip(id, self.view.time(pos.x)) }
                 Hit::Ruler { marker: Some(id) } => {
                     self.marker_name = editor.project().markers.iter().find(|m| m.id == id).map(|m| m.name.clone()).unwrap_or_default();
@@ -313,7 +329,7 @@ impl Timeline {
                 }
                 Hit::Header { track } | Hit::Lane { track } => MenuFor::Track(track),
                 _ => MenuFor::Empty,
-            });
+            } });
         }
         response.context_menu(|ui| self.menu_ui(ui, editor));
 
@@ -323,7 +339,7 @@ impl Timeline {
         let painter = ui.painter_at(whole);
         draw::paint(&painter, ui.ctx(), &draw::Scene {
             editor, view: self.view, scroll_y: self.scroll_y, rows: &rows, areas,
-            snap_line: self.snap_line, frames, waveforms, look: self.look, key_lines: self.key_lines.then_some(self.key_property), cut_preview: &self.cut_preview,
+            snap_line: self.snap_line, frames, waveforms, look: self.look, key_lines: self.key_lines.then_some(self.key_property), track_keys: self.track_keys, cut_preview: &self.cut_preview,
         }, &mut self.thumbs, &mut self.files);
         self.in_out(&painter, editor.project(), areas);
         draw::render_bar(&painter, &self.view, areas.ruler, &self.render_bar);
@@ -493,7 +509,7 @@ impl Timeline {
             self.drag = Some(self.start_drag(editor, rows, areas, origin, alt, keys));
         }
         // A move or trim given up meanwhile (Escape, or Undo) stays given up until the button is let go.
-        let edits = matches!(self.drag, Some(Drag::Move { .. } | Drag::Trim { .. } | Drag::SplitEdit { .. } | Drag::Fade { .. } | Drag::Key { .. } | Drag::Roll { .. } | Drag::Slip { .. } | Drag::Slide { .. }));
+        let edits = matches!(self.drag, Some(Drag::Move { .. } | Drag::Trim { .. } | Drag::SplitEdit { .. } | Drag::Fade { .. } | Drag::Key { .. } | Drag::TrackKey { .. } | Drag::Roll { .. } | Drag::Slip { .. } | Drag::Slide { .. }));
         if edits && !editor.is_dragging() {
             self.drag = Some(Drag::Nothing);
             self.snap_line = None;
@@ -508,6 +524,10 @@ impl Timeline {
         if response.drag_stopped_by(egui::PointerButton::Primary) {
             match self.drag.take() {
                 Some(Drag::Move { copy, .. }) => editor.end_drag(if copy.is_some() { "Copy" } else { "Move" }),
+                Some(Drag::Trim { clip, .. }) if self.remix_end.is_some() => {
+                    editor.cancel_drag();
+                    self.remix_request = self.remix_end.take().map(|end| (clip, end));
+                }
                 Some(Drag::Trim { ripple, .. }) => editor.end_drag(if ripple { "Ripple trim" } else { "Trim" }),
                 Some(Drag::SplitEdit { .. }) => editor.end_drag("Split edit"),
                 Some(Drag::Roll { .. }) => editor.end_drag("Roll"),
@@ -515,6 +535,7 @@ impl Timeline {
                 Some(Drag::Slide { .. }) => editor.end_drag("Slide"),
                 Some(Drag::Fade { .. }) => editor.end_drag("Fade"),
                 Some(Drag::Key { .. }) => editor.end_drag("Keyframe"),
+                Some(Drag::TrackKey { .. }) => editor.end_drag("Track keyframe"),
                 _ => {}
             }
             self.snap_line = None;
@@ -523,6 +544,7 @@ impl Timeline {
     }
 
     fn start_drag(&mut self, editor: &mut Editor, rows: &[Row], areas: Areas, origin: Pos2, alt: bool, keys: multi_select::Keys) -> Drag {
+        self.remix_end = None;
         if let Some(row) = self.row_edge(rows, areas, origin) {
             let track = editor.project().tracks[row.track].id;
             return Drag::Resize { track, from: row.height, y: origin.y };
@@ -535,6 +557,16 @@ impl Timeline {
                 editor.begin_drag();
                 return Drag::Fade { clip, out };
             }
+        }
+        if let Some((track, param, pick)) = self.track_key_pick(project, rows, areas, origin) {
+            if project.track(track).is_some_and(|t| t.locked) {
+                editor.show_message("The track is locked: unlock it to change its keyframes.");
+                return Drag::Nothing;
+            }
+            let at = match pick { track_keys::Pick::Key(at) | track_keys::Pick::Line(at) => at };
+            editor.pause();
+            editor.begin_drag();
+            return Drag::TrackKey { track, param, at };
         }
         if let Some((clip, Some(key_lines::Pick::Key { property, at, easing }))) = self.key_pick(project, rows, areas, origin) {
             if !key_lines::editable(project, clip) {
@@ -663,6 +695,18 @@ impl Timeline {
                 let s = snapped(points);
                 self.snap_line = s;
                 let t = s.unwrap_or(at).max(Time::ZERO);
+                // Remixing instead of trimming: nothing changes while dragging (the song can be made longer than
+                // its file), only where it would end is shown.
+                if self.remix_trim && *part == Part::End && !*ripple && editor.project().music_remix_source(*clip).is_ok() {
+                    let end = rate.snap(t);
+                    let start = editor.project().clip(*clip).map_or(Time::ZERO, |c| c.start);
+                    if end > start {
+                        self.remix_end = Some(end);
+                        self.snap_line = Some(end);
+                        self.readout = Some(format!("Remix to {}  ({:.1} s)", crate::ui::widgets::time_text(rate, end), (end - start).as_seconds()));
+                    }
+                    return;
+                }
                 let (clip, ripple) = (*clip, *ripple);
                 let _ = match (*part, ripple) {
                     (Part::Start, true) => editor.drag_update(|p| p.ripple_trim_start(clip, t).map(|_| ())),
@@ -723,6 +767,16 @@ impl Timeline {
                     key_lines::set_value(editor, *clip, *property, *at, *easing, key_lines::value_at_y(*property, rect, pos.y));
                 }
             }
+            Drag::TrackKey { track, param, at } => {
+                if let Some(lane) = self.lane_rect(editor.project(), rows, areas, *track) {
+                    let value = track_keys::value_at_y(*param, lane, pos.y);
+                    track_keys::set_value(editor, *track, *param, *at, value);
+                    self.readout = Some(match param {
+                        editor_core::mix::MixAutomation::Volume => format!("{} dB", crate::ui::mixer::db_text(value)),
+                        editor_core::mix::MixAutomation::Pan => crate::ui::mixer::pan_text(value),
+                    });
+                }
+            }
             Drag::Box(b) => b.update(editor, rows, at, pos.y - areas.tracks.min.y + self.scroll_y),
             Drag::Resize { track, from, y } => {
                 self.heights.insert(*track, geometry::clamp_row(from + pos.y - y));
@@ -730,6 +784,24 @@ impl Timeline {
             }
             Drag::Nothing => {}
         }
+    }
+
+    /// A sound track's lane on screen.
+    fn lane_rect(&self, project: &Project, rows: &[Row], areas: Areas, track: Id) -> Option<Rect> {
+        let index = project.tracks.iter().position(|t| t.id == track)?;
+        let row = rows.iter().find(|r| r.track == index)?;
+        let top = areas.tracks.min.y + row.top - self.scroll_y;
+        Some(Rect::from_min_max(egui::pos2(areas.lanes.min.x, top), egui::pos2(areas.lanes.max.x, top + row.height)))
+    }
+
+    /// With track keyframes shown: the sound track under `pos` and what is on its line there.
+    fn track_key_pick(&self, project: &Project, rows: &[Row], areas: Areas, pos: Pos2) -> Option<(Id, editor_core::mix::MixAutomation, track_keys::Pick)> {
+        let param = self.track_keys?;
+        if self.tool != Tool::Select || !areas.lanes.contains(pos) { return None; }
+        let row = geometry::row_at(rows, pos.y - areas.tracks.min.y + self.scroll_y)?;
+        let track = project.tracks.get(row.track).filter(|t| t.kind == TrackKind::Audio)?;
+        let lane = self.lane_rect(project, rows, areas, track.id)?;
+        track_keys::pick(&self.view, project, track.id, param, lane, pos).map(|p| (track.id, param, p))
     }
 
     /// With keyframe lines shown: the clip under `pos` and what is on its line there.
@@ -785,12 +857,14 @@ impl Timeline {
             Some(Drag::Trim { .. } | Drag::SplitEdit { .. } | Drag::Roll { .. } | Drag::Slip { .. } | Drag::Slide { .. }) => Some(CursorIcon::ResizeHorizontal),
             Some(Drag::Resize { .. }) => Some(CursorIcon::ResizeVertical),
             Some(Drag::Fade { .. }) => Some(CursorIcon::Grabbing),
-            Some(Drag::Key { .. }) => Some(CursorIcon::ResizeVertical),
+            Some(Drag::Key { .. } | Drag::TrackKey { .. }) => Some(CursorIcon::ResizeVertical),
             Some(_) => None,
             None => {
                 let Some(pos) = response.hover_pos() else { return };
                 if self.row_edge(rows, areas, pos).is_some() {
                     Some(CursorIcon::ResizeVertical)
+                } else if let Some((_, _, pick)) = self.track_key_pick(editor.project(), rows, areas, pos) {
+                    Some(match pick { track_keys::Pick::Key(_) => CursorIcon::ResizeVertical, track_keys::Pick::Line(_) => CursorIcon::Crosshair })
                 } else if let Some((_, Some(pick))) = self.key_pick(editor.project(), rows, areas, pos) {
                     Some(match pick { key_lines::Pick::Key { .. } => CursorIcon::ResizeVertical, key_lines::Pick::Line { .. } => CursorIcon::Crosshair })
                 } else {
@@ -964,6 +1038,11 @@ impl Timeline {
                 if item(ui, Action::RippleDelete, !locked) { self.asks.push(Action::RippleDelete); }
                 ui.separator();
                 key_lines::menu(ui, &mut self.key_lines, &mut self.key_property);
+                track_keys::menu(ui, &mut self.track_keys);
+            }
+            MenuFor::TrackKey(track, param, at) => {
+                ui.label(egui::RichText::new(track_keys::name(param)).strong());
+                if widgets::menu_item(ui, "Delete keyframe", "", true) { track_keys::delete(editor, track, param, at); }
             }
             MenuFor::Marker(id) => {
                 let Some(marker) = editor.project().markers.iter().find(|m| m.id == id).cloned() else { ui.close(); return };
@@ -1015,6 +1094,7 @@ impl Timeline {
                 let text = if all { format!("Unfold all {what} tracks") } else { format!("Fold all {what} tracks") };
                 if widgets::menu_item(ui, &text, "Alt+click ▾", true) { self.header_state.fold_all(&mut self.heights, &same, geometry::MIN_ROW); }
                 super::track_headers::label_menu(ui, editor, &track);
+                if !video { ui.separator(); track_keys::menu(ui, &mut self.track_keys); }
                 ui.separator();
                 let last = editor.project().tracks.iter().filter(|t| t.kind == track.kind).count() <= 1;
                 if widgets::menu_item(ui, "Delete track", "", !last) { editor.remove_track(id); }
@@ -1029,6 +1109,7 @@ impl Timeline {
                 if item(ui, Action::ZoomFit, true) { self.asks.push(Action::ZoomFit); }
                 ui.separator();
                 key_lines::menu(ui, &mut self.key_lines, &mut self.key_property);
+                track_keys::menu(ui, &mut self.track_keys);
             }
         }
     }
@@ -1043,6 +1124,14 @@ impl Timeline {
             if !rect.intersects(clip) { continue; }
             let track = editor.project().tracks[row.track].clone();
             let audio = draw::audio_index(editor.project(), row.track);
+            // With track keyframes shown, a tall enough sound track's header reads the value at the playhead.
+            if let (Some(param), TrackKind::Audio) = (self.track_keys, track.kind) {
+                if row.height >= theme::ROW + 20.0 {
+                    let (text, automated) = track_keys::readout(editor.project(), track.id, param, editor.playhead());
+                    ui.painter().with_clip_rect(clip).text(egui::pos2(rect.min.x + 18.0, top + theme::ROW + 2.0), egui::Align2::LEFT_TOP, text,
+                        egui::FontId::monospace(theme::SMALL_SIZE - 1.0), if automated { track_keys::LINE } else { theme::TEXT_DIM });
+                }
+            }
             // The buttons sit in the header's top part on tall tracks, centred on short ones.
             let band = Rect::from_min_size(rect.min, egui::vec2(rect.width(), rect.height().min(theme::ROW + 4.0)));
             let inside = Rect::from_min_max(band.min + egui::vec2(12.0, 3.0), band.max - egui::vec2(8.0, 1.0));

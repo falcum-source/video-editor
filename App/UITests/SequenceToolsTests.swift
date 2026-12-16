@@ -40,6 +40,7 @@ final class SequenceToolsTests: XCTestCase {
         duplicate.tap()
         let copy = app.buttons["Open Interview copy"]
         XCTAssertTrue(copy.waitForHittable())
+        assertMinimumTouchTarget(copy)
         capture("Independent sequence copy", app)
         copy.tap()
         XCTAssertTrue(path.waitForHittable())

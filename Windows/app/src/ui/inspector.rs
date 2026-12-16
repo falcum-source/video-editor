@@ -215,6 +215,9 @@ fn clip_ui(ui: &mut egui::Ui, editor: &mut Editor, clip: &Clip, title: &mut Titl
             if track.kind == TrackKind::Video { retime_ui(ui, editor, clip, item.kind == MediaKind::Video, track.locked); }
         });
     }
+    if let Some(color) = editor_core::hdr::media_color(&item).filter(|c| c.is_hdr()) {
+        fold(ui, "HDR", true, |ui| hdr_ui(ui, editor, clip, color.title(), track.locked));
+    }
     if can_transition {
         fold(ui, "Transition", true, |ui| transition_ui(ui, editor, clip));
     }
@@ -486,6 +489,28 @@ pub(super) fn switch(ui: &mut egui::Ui, on: bool, enabled: bool, label: &str) ->
     p.circle_filled(egui::pos2(x, track.center().y), size.y / 2.0 - 2.0, if on { egui::Color32::WHITE } else { theme::TEXT_DIM });
     r.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::Checkbox, enabled, on, label));
     r.on_hover_text(if on { "On: click to turn it off" } else { "Off: click to turn it on" })
+}
+
+/// An HDR clip: what it was recorded in, and how it is brought down to SDR (in an SDR project or export).
+fn hdr_ui(ui: &mut egui::Ui, editor: &mut Editor, clip: &Clip, recorded: &str, locked: bool) {
+    use editor_core::hdr::{clip_tone_mapping, HdrToneMapping};
+    let id = clip.id;
+    ui.label(RichText::new(format!("Recorded in {recorded}")).color(theme::TEXT_DIM));
+    ui.horizontal(|ui| {
+        ui.label(RichText::new("Tone mapping").color(theme::TEXT_DIM));
+        let current = clip_tone_mapping(clip).unwrap_or(HdrToneMapping::Automatic);
+        let mut method = current;
+        ui.add_enabled_ui(!locked, |ui| {
+            let combo = egui::ComboBox::from_id_salt(("tonemap", id)).selected_text(method.title()).width(160.0).show_ui(ui, |ui| {
+                for m in HdrToneMapping::ALL { ui.selectable_value(&mut method, m, m.title()); }
+            });
+            combo.response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::ComboBox, !locked, "How this HDR clip is brought down to SDR"));
+        });
+        if method != current { editor.edit("Tone mapping", |p| p.set_tone_mapping(Some(method), id)); }
+    });
+    if editor.project().settings.dynamic_range.is_hdr() {
+        ui.label(RichText::new("Used when exporting in SDR; the project itself is HDR.").size(theme::SMALL_SIZE).color(theme::TEXT_DIM));
+    }
 }
 
 /// ¼× to 4×, as buttons sharing the row's width equally.
