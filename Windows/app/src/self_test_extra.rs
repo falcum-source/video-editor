@@ -1597,6 +1597,7 @@ fn caption_styles_check(r: &mut Report, folder: &Path, made: &Made) -> Result<()
     let words: Vec<TranscribedWord> = [("Hello", 1.0), ("brave", 1.3), ("new", 1.6), ("world", 1.9)].iter().map(|(w, t)| TranscribedWord::new(w, secs(*t), secs(0.28), 0.9)).collect();
     let server = FrameServer::new();
     let mut weak = vec![];
+    let mut shown: Vec<(String, Vec<u8>)> = vec![];
     for preset in presets() {
         let lines = timed_caption_lines(&words, &preset.style, rate);
         let mut p = Project::new("Caption styles");
@@ -1617,7 +1618,14 @@ fn caption_styles_check(r: &mut Report, folder: &Path, made: &Made) -> Result<()
         let (before, during, after) = (changed(0.5)?, changed(1.7)?, changed(2.8)?);
         let ok = during > 300 && before < 100 && after < 100;
         if !ok { weak.push(format!("{}: {before}/{during}/{after}", preset.name)); }
+        shown.push((preset.name.to_string(), exact_frame(&server, &out, 1.7, SRC_W, SRC_FPS)?.rgba.clone()));
         log(&format!("note: caption style {}: pixels changed {before} before, {during} during, {after} after", preset.name));
+    }
+    // Different looks must look different: each preset's frame against the plain one (Clean).
+    let clean = shown.iter().find(|(n, _)| n == "Clean").map(|x| x.1.clone());
+    if let Some(clean) = clean {
+        let same: Vec<&str> = shown.iter().filter(|(n, f)| n != "Clean" && difference(&clean, f).0 < 0.02).map(|(n, _)| n.as_str()).collect();
+        r.check("caption styles: the presets look different from the plain one", same.is_empty(), format!("drawn exactly like Clean: {same:?}"));
     }
     r.check("caption styles: every preset shows in the export, only while spoken", weak.is_empty(), format!("{} presets; {weak:?}", presets().len()));
     Ok(())
