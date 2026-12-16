@@ -496,7 +496,8 @@ final class TimelineSurface: UIView, UIScrollViewDelegate {
             visible[id]?.isHidden = hidden
         }
         clipWindow = nil
-        cutWindow = nil
+        // Hidden cuts stay hidden through a pinch, even when the mounted set changes.
+        if cutWindow?.enabled != false { cutWindow = nil }
         for id in ids {
             guard let view = visible.removeValue(forKey: id) else { continue }
             cuts.removeValue(forKey: id)?.removeFromSuperview()
@@ -570,6 +571,7 @@ final class TimelineSurface: UIView, UIScrollViewDelegate {
 
     private func cutButton(_ clip: Clip, name: String, audio: Bool) -> UIButton {
         let button = UIButton(type: .system)
+        button.isHidden = true
         let id = clip.id
         let current = clip.transitionIn
         button.setImage(UIImage(systemName: current == nil ? "plus.circle.fill" : "arrow.left.arrow.right.circle.fill"), for: .normal)
@@ -597,6 +599,11 @@ final class TimelineSurface: UIView, UIScrollViewDelegate {
         let outgoing = fadeOut.isHidden ? nil : scroll.convert(fadeOut.frame, from: self)
         if cutWindow?.covers(bounds, fadeIn: incoming, fadeOut: outgoing, enabled: enabled) == true { return }
         var window = TimelineCutWindow(bounds: bounds, fadeIn: incoming, fadeOut: outgoing, enabled: enabled)
+        guard enabled else {
+            for button in cuts.values where !button.isHidden { button.isHidden = true }
+            cutWindow = window
+            return
+        }
         for (id, button) in cuts {
             guard let view = visible[id] else { continue }
             // A long clip's cached view may start many screens after its actual cut.
@@ -605,9 +612,9 @@ final class TimelineSurface: UIView, UIScrollViewDelegate {
             if let incoming, rect.intersects(incoming) { rect.origin.x = incoming.minX - 44 }
             if let outgoing, rect.intersects(outgoing) { rect.origin.x = outgoing.maxX }
             if button.frame != rect { button.frame = rect }
-            let hidden = !enabled || !bounds.intersects(rect)
+            let hidden = !bounds.intersects(rect)
             if button.isHidden != hidden { button.isHidden = hidden }
-            if enabled { window.include(rect) }
+            window.include(rect)
         }
         cutWindow = window
     }

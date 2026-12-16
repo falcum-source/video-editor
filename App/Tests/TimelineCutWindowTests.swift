@@ -194,4 +194,41 @@ final class TimelineCutWindowTests: XCTestCase {
         XCTAssertFalse(window.covers(bounds, fadeIn: grip, fadeOut: nil, enabled: false))
         XCTAssertFalse(window.covers(bounds.insetBy(dx: 1, dy: 0), fadeIn: grip, fadeOut: nil, enabled: true))
     }
+
+    func testVerticalAndDiagonalScrollKeepCutVisibilityInSyncBetweenRowChanges() {
+        // Scroll in both directions over the exact top/bottom edge contacts.
+        let buttons = (0..<280).map { i in
+            CGRect(x: CGFloat(i % 20) * 72 - 22, y: CGFloat(i / 20) * 70 + 2, width: 44, height: 44)
+        }
+        var clipWindow: TimelineClipWindow?
+        var cutWindow: TimelineCutWindow?
+        var shown: [Bool] = []
+        var passes = 0
+        for tick in 0..<1200 {
+            let y = CGFloat(min(tick, 1200 - tick)) * 0.5
+            let bounds = CGRect(x: tick < 600 ? 0 : y, y: y, width: 1186, height: 350)
+            let clips = TimelineClipWindow(bounds: bounds, rowHeight: 70, rowCount: 14,
+                                           pointsPerSecond: 72, previous: clipWindow)
+            if clips != clipWindow { cutWindow = nil; clipWindow = clips }
+            if cutWindow?.covers(bounds, fadeIn: nil, fadeOut: nil, enabled: true) != true {
+                var next = TimelineCutWindow(bounds: bounds, fadeIn: nil, fadeOut: nil, enabled: true)
+                for button in buttons { next.include(button) }
+                shown = buttons.map { bounds.intersects($0) }
+                cutWindow = next
+                passes += 1
+            }
+            XCTAssertEqual(shown, buttons.map { bounds.intersects($0) }, "Tick \(tick)")
+        }
+        XCTAssertLessThan(passes, 120)
+    }
+
+    func testHiddenCutWindowSurvivesPinchButInvalidatesOnRelease() {
+        let bounds = CGRect(x: 180, y: 0, width: 1186, height: 350)
+        let hidden = TimelineCutWindow(bounds: bounds, fadeIn: nil, fadeOut: nil, enabled: false)
+        for step in 0..<240 {
+            let viewport = bounds.offsetBy(dx: CGFloat(step * 15), dy: 75)
+            XCTAssertTrue(hidden.covers(viewport, fadeIn: nil, fadeOut: nil, enabled: false))
+            XCTAssertFalse(hidden.covers(viewport, fadeIn: nil, fadeOut: nil, enabled: true))
+        }
+    }
 }
