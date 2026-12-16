@@ -12,7 +12,8 @@ struct SpeechPass {
     /// Even a successful task can omit whole phrases. Check the spaces between
     /// words too, so a word carried over from the previous overlap cannot hide
     /// the remaining audio. The caller checks for speech before any local retry.
-    static func recoveryChunks(duration: Time, words: [TranscribedWord]) -> [TranscriptionChunk] {
+    static func recoveryChunks(duration: Time, words: [TranscribedWord],
+                               allowQuietBoost: Bool = false) -> [TranscriptionChunk] {
         var result: [TranscriptionChunk] = []
         var cursor = Time.zero
         func consider(until end: Time) {
@@ -20,7 +21,9 @@ struct SpeechPass {
             guard length >= Time(seconds: 4) else { return }
             for var chunk in Project.transcriptionChunks(duration: length, maxLength: Time(seconds: 6),
                                                           overlap: Time(seconds: 1)) {
-                guard chunk.range.duration < duration else { continue }
+                // A final 4–6 s piece cannot be shortened. The local gate can
+                // still retry it if it is going to change the audio level.
+                guard chunk.range.duration < duration || (allowQuietBoost && words.isEmpty) else { continue }
                 chunk.range.start += cursor
                 chunk.owned.start += cursor
                 result.append(chunk)
