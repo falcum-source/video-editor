@@ -124,6 +124,7 @@ fn every_effect_is_drawn_alike() {
         effect("posterize", json!({"levels": 4})),
         effect("invert", json!({"amount": 0.7})),
         effect("letterbox", json!({"ratio": 2.4, "opacity": 0.9})),
+        effect("crop", json!({"left": 0.2, "top": 0.1, "right": 0.15, "bottom": 0.3, "feather": 0.1})),
     ];
     for e in cases {
         let name = e["kind"].as_str().unwrap().to_string();

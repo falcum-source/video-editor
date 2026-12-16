@@ -150,7 +150,7 @@ impl ExportResolution {
         (Self::even(w), Self::even(h))
     }
 
-    fn even(value: f64) -> i64 {
+    pub(crate) fn even(value: f64) -> i64 {
         let v = (value / 2.0).round() as i64 * 2;
         v.clamp(Self::MIN_SIDE, Self::MAX_SIDE)
     }
@@ -506,6 +506,8 @@ pub enum ExportSettingsError {
     TooLarge { codec: ExportCodec, width: i64, height: i64 },
     /// HDR asked for with a codec that is 8-bit only (H.264).
     HdrNeedsCodec(ExportCodec),
+    /// A target file size (`ExportSettings::size_target`) too small for this length: `minimum` bytes would do.
+    TargetSizeTooSmall { target: i64, minimum: i64 },
 }
 
 impl ExportSettingsError {
@@ -519,6 +521,11 @@ impl ExportSettingsError {
             }
             ExportSettingsError::HdrNeedsCodec(codec) =>
                 format!("{} can't carry HDR. Choose HEVC or ProRes, or export in SDR.", codec.title()),
+            ExportSettingsError::TargetSizeTooSmall { target, minimum } => {
+                use crate::export_size::megabytes_text;
+                format!("{} is too small for this length: it needs at least {}. Export a shorter part, or choose a larger size.",
+                        megabytes_text(target), megabytes_text(minimum))
+            }
         }
     }
 }
@@ -577,6 +584,10 @@ pub struct ExportSettings {
     /// SDR or HDR in the file (`Project`: as the project, SDR with H.264).
     #[serde(default)]
     pub dynamic_range: ExportDynamicRange,
+    /// At most this many bytes (Discord's 10 MB…): the bitrate comes from the length, the size may step down
+    /// (export_size.rs). Ignored for ProRes, whose data rate is fixed. None: the bitrate as set.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub size_target: Option<crate::export_size::ExportSizeTarget>,
 }
 
 impl Default for ExportSettings {
@@ -585,7 +596,7 @@ impl Default for ExportSettings {
             codec: ExportCodec::H264, resolution: ExportResolution::Project, frame_rate: ExportFrameRate::Project,
             bitrate: default_bitrate(), keyframe_interval: 2.0, audio: default_audio(), range: ExportRange::Whole,
             file_type: ExportFileType::Mp4, loudness_target: None, include_captions: true, embed_subtitles: false,
-            subtitle_track_id: None, embed_chapters: false, dynamic_range: ExportDynamicRange::Project,
+            subtitle_track_id: None, embed_chapters: false, dynamic_range: ExportDynamicRange::Project, size_target: None,
         }
     }
 }
@@ -611,13 +622,18 @@ impl ExportSettings {
         let picture = self.dynamic_range.resolve(project_range, self.codec)?;
         let rate = self.frame_rate.rate(project.settings.frame_rate);
         let fps = rate.per_second();
-        let video_bits = Self::video_bits_per_second(self.codec, self.bitrate, width, height, fps, picture.is_hdr());
+        let mut video_bits = Self::video_bits_per_second(self.codec, self.bitrate, width, height, fps, picture.is_hdr());
+        let (mut width, mut height, mut sound) = (width, height, self.audio);
+        if let Some(target) = self.size_target.filter(|_| self.codec.has_bitrate()) {
+            let plan = target.plan(self.codec, width, height, fps, self.audio, range.duration, video_bits)?;
+            (width, height, video_bits, sound) = (plan.width, plan.height, plan.video_bits_per_second, plan.audio);
+        }
         let key_frames = (self.codec.has_bitrate() && self.keyframe_interval > 0.0)
             .then(|| ((self.keyframe_interval * fps).round() as i64).max(1));
         Ok(ResolvedExport {
             codec: self.codec, width, height, frame_rate: rate, video_bits_per_second: video_bits,
             keyframe_interval_frames: key_frames, keyframe_interval_seconds: key_frames.map(|_| self.keyframe_interval),
-            audio: self.audio, range, file_type: self.effective_file_type(), dynamic_range: picture,
+            audio: sound, range, file_type: self.effective_file_type(), dynamic_range: picture,
         })
     }
 
@@ -646,13 +662,20 @@ impl ExportSettings {
         let (w, h) = self.resolution.size(project.width, project.height);
         let fps = self.frame_rate.rate(project.frame_rate).per_second();
         let hdr = self.dynamic_range.resolve(project_range, self.codec).map(|r| r.is_hdr()).unwrap_or(false);
-        let bits = Self::video_bits_per_second(self.codec, self.bitrate, w, h, fps, hdr) + self.audio.bits_per_second();
-        bytes(bits, duration)
+        let video = Self::video_bits_per_second(self.codec, self.bitrate, w, h, fps, hdr);
+        if let Some(target) = self.size_target.filter(|_| self.codec.has_bitrate()) {
+            // Too small a target: the file can't be made, but the estimate is what it would at least take.
+            return match target.plan(self.codec, w, h, fps, self.audio, duration, video) {
+                Ok(plan) => plan.estimated_bytes,
+                Err(_) => target.minimum_bytes(self.audio, duration),
+            };
+        }
+        bytes(video + self.audio.bits_per_second(), duration)
     }
 }
 
 /// Bits per second over a duration, plus about 1% for the container.
-fn bytes(bits_per_second: i64, duration: Time) -> i64 {
+pub(crate) fn bytes(bits_per_second: i64, duration: Time) -> i64 {
     (bits_per_second as f64 * duration.as_seconds().max(0.0) / 8.0 * 1.01).round() as i64
 }
 

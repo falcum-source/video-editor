@@ -25,7 +25,7 @@ mod markers;
 pub mod layout;
 mod look_worker;
 mod media_bin;
-pub(crate) mod export_presets; mod project_settings; mod detect; mod export_queue; mod key_overlay; mod welcome; mod title_edit; pub(crate) mod library; mod effect_presets; mod graphics_inspector; mod markers_panel; mod templates_panel; mod transcript_panel; mod mixer; pub(crate) mod multi_select; pub(crate) mod recent; mod multicam; mod nesting;
+pub(crate) mod export_presets; mod project_settings; mod detect; mod export_queue; mod key_overlay; mod welcome; mod title_edit; pub(crate) mod library; mod effect_presets; mod graphics_inspector; mod markers_panel; mod templates_panel; mod transcript_panel; mod mixer; pub(crate) mod multi_select; pub(crate) mod recent; mod multicam; mod nesting; mod gaps;
 mod menu;
 mod monitor_view;
 mod audio_effects;

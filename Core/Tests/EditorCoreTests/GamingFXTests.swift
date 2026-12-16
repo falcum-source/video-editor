@@ -19,6 +19,13 @@ final class GamingEffectTests: XCTestCase {
             }
         }
         XCTAssertEqual(EffectKind.letterbox.parameter("ratio")?.defaultValue, 2.39)
+        // Crop: four sides and a feather, none cutting anything by default, and offered between letterbox and
+        // remove background.
+        let crop = EffectKind.crop.parameters
+        XCTAssertEqual(crop.map(\.key), ["left", "top", "right", "bottom", "feather"])
+        XCTAssertTrue(crop.allSatisfy { $0.defaultValue == 0 })
+        XCTAssertEqual(EffectKind.crop.title, "Crop")
+        XCTAssertEqual(EffectKind.allCases.firstIndex(of: .crop), EffectKind.allCases.firstIndex(of: .letterbox)! + 1)
         XCTAssertEqual(EffectKind.unsupported.parameters, [])
     }
 
