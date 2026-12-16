@@ -40,6 +40,7 @@ pub struct DetectPanels {
     /// Find highlights (highlights.rs).
     highlights: super::highlights::HighlightsPanel,
     shots: super::shot_review::ShotReview,
+    facecam: super::facecam::FacecamPanel,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -68,6 +69,7 @@ impl DetectPanels {
         self.scenes_window = None;
         self.silence = None;
         self.shots.close();
+        self.facecam.close();
     }
 
     pub fn can(&self, a: Action, editor: &Editor) -> bool {
@@ -81,6 +83,7 @@ impl DetectPanels {
             Action::RemoveSilences => !p.is_empty(),
             Action::FindHighlights => self.highlights.can_open(editor),
             Action::SourceShots => self.shots.can(editor),
+            Action::Facecam => self.facecam.can(editor),
             _ => true,
         }
     }
@@ -99,6 +102,7 @@ impl DetectPanels {
             Action::RemoveSilences => self.silence = Some(SilenceDialog::new()),
             Action::FindHighlights => self.highlights.open(editor),
             Action::SourceShots => self.shots.open(editor),
+            Action::Facecam => self.facecam.open(editor),
             _ => {}
         }
     }
@@ -129,6 +133,7 @@ impl DetectPanels {
         add("looking for scene cuts", self.scenes.progress());
         add("reading for highlights", self.highlights.busy());
         add("finding shots", self.shots.busy());
+        add("looking for the face", self.facecam.busy());
         add("finding silences", self.silence.as_ref().and_then(|s| s.job.progress()));
         parts
     }
@@ -147,6 +152,7 @@ impl DetectPanels {
         self.silence_ui(ctx, editor, waveforms);
         self.highlights.tick(ctx, editor);
         self.shots.tick(ctx, editor);
+        self.facecam.tick(ctx, editor);
     }
 
     // MARK: Beats
