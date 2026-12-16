@@ -92,6 +92,18 @@ impl MarkersPanel {
                                 }
                             }
                         });
+                        // Its kind: comment, chapter or flash cue.
+                        let kind = super::marker_extras::kind_of(&m);
+                        let k = ui.add(egui::Button::new(RichText::new(match kind { super::marker_extras::MarkerKind::Comment => "C", super::marker_extras::MarkerKind::Chapter => "Ch", super::marker_extras::MarkerKind::FlashCue => "FC" }).size(theme::SMALL_SIZE)).min_size(egui::vec2(24.0, 18.0)));
+                        k.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, format!("Kind of {}: {}", m.name, kind.title())));
+                        egui::Popup::menu(&k).show(|ui| {
+                            for choice in super::marker_extras::MarkerKind::ALL {
+                                if ui.selectable_label(choice == kind, choice.title()).clicked() {
+                                    editor.update_marker("Marker kind", m.id, |x| super::marker_extras::set_kind(x, choice));
+                                    ui.close();
+                                }
+                            }
+                        });
                         ui.label(RichText::new(crate::ui::widgets::time_text(rate, m.time)).monospace().size(theme::SMALL_SIZE).color(theme::TEXT_DIM));
                         // Its length (0: a marker at one moment), in seconds, on frames.
                         let mut secs = super::marker_extras::duration_of(&m).as_seconds();

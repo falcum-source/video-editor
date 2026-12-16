@@ -28,6 +28,8 @@ impl Open for MediaFoundation {
     type Decoder = VideoDecoder;
     fn thread_start(&self) { com::ensure(); }
     fn video(&self, path: &Path, max_width: u32, gpu: bool) -> Option<VideoDecoder> {
+        // DESTINOVA_DECODE=cpu: the processor decodes (to compare, and a way out of a bad graphics driver).
+        let gpu = gpu && !std::env::var("DESTINOVA_DECODE").is_ok_and(|v| v == "cpu");
         let card = self.card.lock().clone();
         if let (true, Some(share)) = (gpu, card) {
             // Files the chip can't hand over as NV12 decode into memory as before.
@@ -58,8 +60,19 @@ impl FrameServer {
         let t = thumbs.clone();
         // If the thread can't start there are simply no thumbnails.
         let _ = std::thread::Builder::new().name("thumbnails".into()).spawn(move || t.run());
-        FrameServer { previews, thumbs, card }
+        let server = FrameServer { previews, thumbs, card };
+        server.size_budget(false);
+        server
     }
+
+    /// Sizes the picture memory from the computer's free memory and, when pictures stay on the card, the card's.
+    fn size_budget(&self, on_card: bool) {
+        let card = if on_card { super::card::video_memory() } else { None };
+        if let Some(free) = free_memory() { self.previews.shared.set_budget(scheduler::budget_for(free, card)); }
+    }
+
+    /// The memory preview pictures may take now, in bytes.
+    pub fn budget(&self) -> usize { scheduler::budget() }
 
     pub fn frame(&self, path: &Path, t: Time, playing: bool, max_width: u32) -> Option<Arc<Frame>> {
         let found = self.previews.frame(path, t, playing, max_width);
@@ -73,11 +86,21 @@ impl FrameServer {
 
     pub fn cached(&self, path: &Path, t: Time, max_width: u32) -> Option<Arc<Frame>> { self.previews.cached(path, t, max_width) }
 
+    /// As `send_to_card` with a device, with why not when the pictures can't stay on it.
+    pub fn send_to_card_or_why(&self, device: &wgpu::Device) -> Result<(), String> {
+        com::ensure();
+        let share = CardShare::try_new(device).map(Arc::new)?;
+        *self.card.lock() = Some(share);
+        self.size_budget(true);
+        Ok(())
+    }
+
     pub fn send_to_card(&self, device: Option<&wgpu::Device>) -> bool {
         com::ensure();
         let share = device.and_then(CardShare::new).map(Arc::new);
         let on = share.is_some();
         *self.card.lock() = share;
+        self.size_budget(on);
         on || device.is_none()
     }
 
@@ -245,4 +268,13 @@ impl Thumbs {
         if result.is_none() { decoders.pop(); }
         result
     }
+}
+
+/// The computer's free memory, in bytes.
+fn free_memory() -> Option<u64> {
+    use windows::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
+    let mut m = MEMORYSTATUSEX { dwLength: std::mem::size_of::<MEMORYSTATUSEX>() as u32, ..Default::default() };
+    // SAFETY: a sized struct for Windows to fill.
+    unsafe { GlobalMemoryStatusEx(&mut m) }.ok()?;
+    Some(m.ullAvailPhys)
 }

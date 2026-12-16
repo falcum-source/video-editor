@@ -113,6 +113,10 @@ struct Request {
     attributes: Option<crate::ClipAttributes>,
     streams: Option<crate::audio_streams::AudioStreamLayout>,
     audio_stream: Option<i64>,
+    #[serde(rename = "clipEnabled")]
+    clip_enabled: Option<bool>,
+    #[serde(rename = "clipLabel")]
+    clip_label: Option<String>,
     // The mixer's routing (mix.rs): a submix, where something goes (None: the master), a send, its level and
     // pre-fader switch, a strip ("master", "track" with `trackID`, "submix" with `submixID`).
     #[serde(rename = "submixID")]
@@ -123,6 +127,8 @@ struct Request {
     level: Option<f64>,
     pre_fader: Option<bool>,
     strip: Option<String>,
+    /// A pass of a strip's fader or pan automation, for `setMixAutomation`.
+    points: Option<Vec<AutomationPoint>>,
     // `autoCensor` (censor.rs): a transcript used for every media file, the clean-up rules, the sound for every
     // swear word found, the bleep's pitch, the replacement's samples, and whether censors whose word is gone go too.
     transcript: Option<crate::transcript::Transcript>,
@@ -194,6 +200,12 @@ struct Request {
     frame_rate: Option<crate::time::FrameRate>,
 }
 
+#[derive(Deserialize)]
+struct AutomationPoint {
+    time: Time,
+    value: f64,
+}
+
 pub struct Session {
     history: History,
     /// The nested sequence being edited (`openSequence`): edits work on its tracks, as in the iPad app.
@@ -228,6 +240,11 @@ fn mix_strip(r: &Request) -> Result<crate::mix::MixStrip, String> {
         Some("submix") => Ok(MixStrip::Submix(need(r.submix_id)?)),
         _ => Err(MISSING.to_string()),
     }
+}
+
+fn mix_automation_parameter(r: &Request) -> Result<crate::mix::MixAutomation, String> {
+    let name = need(r.parameter.clone())?;
+    crate::mix::MixAutomation::from_raw(&name).ok_or_else(|| format!("Unknown request: parameter {name}"))
 }
 
 /// What edits work on: the open nested sequence's tracks in place of the timeline's, or the project.
@@ -1000,6 +1017,21 @@ impl Session {
             }
 
             // Graphics (graphics.rs).
+            // Enable, name and label (clip_appearance.rs).
+            "setClipEnabled" => {
+                let (c, on) = (need(r.clip_id)?, need(r.clip_enabled)?);
+                edit(perform(h, open, if on { "Enable clip" } else { "Disable clip" }, |p| p.set_clip_enabled(c, on)))?;
+            }
+            "renameClip" => {
+                let c = need(r.clip_id)?;
+                let name = r.name.clone();
+                edit(perform(h, open, "Rename clip", |p| p.rename_clip(c, name.as_deref())))?;
+            }
+            "setClipLabel" => {
+                let c = need(r.clip_id)?;
+                let label = r.clip_label.clone();
+                edit(perform(h, open, "Label clip", |p| p.set_clip_label(c, label.as_deref())))?;
+            }
             // Sound tracks of a file (audio_streams.rs).
             "addCaptions" | "restyleCaptions" | "resegmentCaptions" | "setCaptionSpeaker" | "addTranslatedCaptions" => {
                 caption_request(h, open, &r)?;
@@ -1114,6 +1146,15 @@ impl Session {
             "removeMixEffectKeyframe" => {
                 let (strip, e, key, time) = (mix_strip(&r)?, need(r.effect_id)?, need(r.key.clone())?, need(r.time)?);
                 edit(perform(h, open, "Remove mix keyframe", |p| p.remove_mix_effect_keyframe(&key, e, strip, time)))?;
+            }
+            "setMixAutomation" => {
+                let (strip, param, points) = (mix_strip(&r)?, mix_automation_parameter(&r)?, need(r.points.as_ref())?);
+                let points: Vec<(Time, f64)> = points.iter().map(|p| (p.time, p.value)).collect();
+                edit(perform(h, open, "Mix automation", |p| p.set_mix_automation(&points, param, strip)))?;
+            }
+            "clearMixAutomation" => {
+                let (strip, param) = (mix_strip(&r)?, mix_automation_parameter(&r)?);
+                edit(perform(h, open, "Clear mix automation", |p| p.clear_mix_automation(param, strip)))?;
             }
             "setMixVoiceMic" => {
                 let (strip, e, mic) = (mix_strip(&r)?, need(r.effect_id)?, need(r.voice_mic.clone())?);
