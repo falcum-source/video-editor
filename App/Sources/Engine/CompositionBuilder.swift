@@ -159,6 +159,8 @@ enum CompositionBuilder {
                     // The clip and its transition handles are the same for every
                     // microphone and send. Only the mixer's gain varies by path.
                     lazy var volume = Volume(clip, in: into?.window, out: outOf?.window)
+                    let ramp = AudioRampMap(clip, before: before, after: after, mediaLength: media.length,
+                                            hold: hold, step: Time(flicks: frame.flicks * TimeRemapRenderer.stepFrames))
                     for k in paths.indices {
                         for (n, source) in tracks.enumerated() {
                             let l = lane + 2 * n
@@ -173,14 +175,14 @@ enum CompositionBuilder {
                             let reversedFrom = reversedCopy?.audio(stream: source.stream)
                             if let to = audioLanes[k][l],
                                piece.insert(source.track, reversed: reversedFrom, into: to, freezeEdges: false,
-                                            requiredRange: required == nil ? nil : exportAudio?.range),
+                                            requiredRange: required == nil ? nil : exportAudio?.range, audioRamp: ramp),
                                let mix = mixes2[k][l] {
                                 if required != nil { requiredLanes.insert(to.trackID) }
                                 measuredSources?.include(item, source: media,
                                                          reverse: reversedFrom == nil ? nil : reversedCopy?.loadID)
                                 let boost = volume.shape(mix, gain: paths[k].rampGain)
                                 programs[k][l]?.add(clip, boost: boost, stream: source.stream, into: into, outOf: outOf,
-                                                    envelope: volume.points)
+                                                    envelope: volume.points, ramp: ramp)
                             } else if required != nil {
                                 // Preview can play a gap. A finished mix needs every
                                 // selected microphone on every audible mixer path.
@@ -381,7 +383,12 @@ private struct Handles {
     /// Puts it on a composition track (`reversed`: the same kind of track of the file's reversed copy, if made).
     /// False if nothing could be put there.
     func insert(_ from: AVAssetTrack, reversed: AVAssetTrack?, into to: AVMutableCompositionTrack,
-                freezeEdges: Bool, requiredRange: TimeRange? = nil) -> Bool {
+                freezeEdges: Bool, requiredRange: TimeRange? = nil, audioRamp: AudioRampMap? = nil) -> Bool {
+        if let audioRamp {
+            guard !clip.reversed || reversed != nil else { return false }
+            return TimeRemapRenderer.insert(audioRamp.pieces, from: from, reversedFrom: reversed, into: to,
+                                            video: false, requiredRange: requiredRange)
+        }
         // Ramps, reverse and freeze frames: many pieces (TimeRemapRenderer.swift).
         if clip.isRemapped {
             return TimeRemapRenderer.insert(clip, before: before, after: after, mediaLength: mediaLength, from: from,
