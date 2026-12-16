@@ -80,7 +80,7 @@ final class DialogueDrawingTests: XCTestCase {
             return try XCTUnwrap(renderer.image(title, size: size, state: state))
         }
         let hidden = try frame(TitleWordState(opacity: 0))
-        let opening = try frame(TitleWordState(scale: 1.05))
+        let opening = try frame(TitleWordState(scale: 1.05, blur: 1))
         let settled = try frame(TitleWordState())
         func interior(_ word: CGRect) -> CGRect {
             CGRect(x: word.minX + word.width * 0.2, y: size.height - word.maxY,
@@ -124,7 +124,7 @@ final class DialogueDrawingTests: XCTestCase {
                 let layout = TitleLayout(title, size: canvas)
                 XCTAssertEqual(layout.lines.count, 1)
                 XCTAssertEqual(layout.pieces.map(\.text).joined(), title.displayText)
-                let state = TitleFrameState(words: [TitleWordState(scale: 1.05)])
+                let state = TitleFrameState(words: [TitleWordState(scale: 1.05, blur: 1)])
                 let image = try XCTUnwrap(TitleRenderer().image(title, size: canvas, state: state))
                 XCTAssertEqual(image.extent, CGRect(origin: .zero, size: canvas))
                 // One float scanline checks the outermost visible glyphs without
@@ -145,5 +145,83 @@ final class DialogueDrawingTests: XCTestCase {
                 XCTAssertTrue(pixels.suffix(margin).allSatisfy { $0.w < 0.01 })
             }
         }
+    }
+
+    func testSnapClockControlsBlurEvenAtTheSameScale() throws {
+        let renderer = TitleRenderer()
+        let frame = CGRect(x: 300, y: 220, width: 680, height: 280)
+        var ordinary = TitleContent(text: "READY", size: 0.12)
+        ordinary.animation = TitleAnimation(inStyle: .snap, inDuration: GameDialogue.pop)
+        var dialogue = GameDialogue.title(for: 0)
+        dialogue.text = ordinary.text
+        for title in [ordinary, dialogue] {
+            var state = title.layout(at: .zero, clipDuration: Time(seconds: 1))
+            XCTAssertTrue(state.blur == 1 || state.words.first?.blur == 1)
+            func pixels(_ current: TitleFrameState) throws -> [SIMD4<UInt8>] {
+                samples(try XCTUnwrap(renderer.image(title, size: size, state: current)), within: frame)
+            }
+            let opening = try pixels(state)
+            state.blur = 0
+            for i in state.words.indices { state.words[i].blur = 0 }
+            let sharp = try pixels(state)
+            XCTAssertFalse(sharp == opening)
+            XCTAssertTrue(sharp == (try pixels(state)))
+        }
+    }
+
+    func testEditedDepthShadowGlowAndPartialLettersInWarmCache() throws {
+        let renderer = TitleRenderer()
+        var title = TitleContent(text: "MMMMMM", size: 0.12, shadow: RGBA(0, 1, 0),
+                                 shadowRadius: 0, shadowOffsetX: -0.55, shadowOffsetY: 0,
+                                 extrude: RGBA(1, 0, 0), extrudeOffsetX: 0.55, extrudeOffsetY: 0)
+        let word = try XCTUnwrap(TitleLayout(title, size: size).wordRects.first)
+        let frame = CGRect(x: word.minX - 100, y: size.height / 2 - 120, width: word.width + 200, height: 240).integral
+        let state = TitleFrameState(words: [TitleWordState(visibleCharacters: 1)])
+        func pixels() throws -> [SIMD4<UInt8>] {
+            samples(try XCTUnwrap(renderer.image(title, size: size, state: state)), within: frame)
+        }
+        let first = try pixels()
+        XCTAssertTrue(first.contains { $0.x > 240 && $0.y < 5 && $0.z < 5 })
+        XCTAssertTrue(first.contains { $0.y > 240 && $0.x < 5 && $0.z < 5 })
+        title.glow = RGBA(0, 0, 1)
+        title.glowRadius = 0.35
+        let glow = try pixels()
+        XCTAssertTrue(glow.contains { $0.z > 10 && $0.x < 5 && $0.y < 5 })
+        for i in glow.indices where i % Int(frame.width) > Int(frame.width * 0.6) {
+            if glow[i].w != 0 { return XCTFail("An unrevealed letter cast a shadow") }
+        }
+        title.extrudeOffsetX = -0.5
+        XCTAssertFalse(glow == (try pixels()))
+        title.extrudeOffsetX = 0.55
+        title.glowRadius = 0.1
+        XCTAssertFalse(glow == (try pixels()))
+        title.glow = nil
+        XCTAssertTrue(first == (try pixels()))
+    }
+
+    func testLegacyDepthAndEditedDialogueLayersStayIndependent() throws {
+        let renderer = TitleRenderer()
+        var title = GameDialogue.title(for: 1)
+        title.text = "ÉCOUTE!"
+        let frame = CGRect(x: 300, y: 230, width: 680, height: 260)
+        func draw() throws -> [SIMD4<UInt8>] {
+            samples(try XCTUnwrap(renderer.image(title, size: size, state: TitleFrameState())), within: frame)
+        }
+        let original = try draw()
+        title.shadow = nil
+        let noShadow = try draw()
+        XCTAssertFalse(original == noShadow)
+        title.glow = nil
+        XCTAssertFalse(noShadow == (try draw()))
+        title.animation.inStyle = .wordPop
+        title.shadow = title.extrude
+        title.extrude = nil
+        title.shadowRadius = 0
+        title.shadowOffsetX = 0.05
+        title.shadowOffsetY = 0.05
+        XCTAssertTrue(GameDialogue.matches(title))
+        let legacy = try draw()
+        XCTAssertTrue(legacy.contains { $0.w > 245 && $0.x < 70 && $0.y > 60 && $0.y < 155 && $0.z > $0.y })
+        XCTAssertTrue(legacy.contains { (10...140).contains($0.w) && Int($0.z) > Int($0.x) + 5 })
     }
 }

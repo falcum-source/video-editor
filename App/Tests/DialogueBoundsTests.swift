@@ -43,4 +43,25 @@ final class DialogueBoundsTests: XCTestCase {
         XCTAssertTrue(all.contains(ink[2]))
         XCTAssertLessThan(first.width * first.height, 0.35 * all.width * all.height)
     }
+
+    func testSharedShutterUsesBlurIndependentOfWordEmphasisOrLength() {
+        for width: CGFloat in [110, 500, 3_200] {
+            let word = CGRect(x: 120, y: 100, width: width, height: 100)
+            let height: CGFloat = 80
+            XCTAssertEqual(DialogueBounds.shutter(blur: 0, extent: word, height: height), 0)
+            for amount in [0.25, 0.5, 1.0] {
+                let d = DialogueBounds.shutter(blur: amount, extent: word, height: height)
+                XCTAssertEqual(d * width, CGFloat(amount) * 0.04 * height, accuracy: 0.001)
+                for scale in [1.0, 1.05, 1.25] {
+                    let ink = word.insetBy(dx: -4, dy: -18)
+                    let raster = DialogueBounds.raster(ink: [ink], words: [word],
+                        states: [TitleWordState(scale: scale, blur: amount)], height: height, legacy: false)
+                    let spread = CGFloat(scale) * (1 + d)
+                    let x = word.midX + (ink.maxX + height * 0.61 - word.midX) * spread
+                    let y = word.midY + (ink.minY - height * 0.61 - word.midY) * spread
+                    XCTAssertTrue(raster.contains(CGPoint(x: x, y: y)))
+                }
+            }
+        }
+    }
 }
