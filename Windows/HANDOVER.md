@@ -41,7 +41,7 @@ Done: 1 detection screens; 2, 9, 17 (win-screens); 3, 5, 12, 13, 16 (win-analysi
 - win-screens: titles: edit the words on the Program monitor, stroke, shadow and gradient fill.
 - win-analysis-ui: 16 done; a titler with motion presets, then background rendering of in-to-out while idle.
 - win-docking: several sequences as tabs in the Timeline panel; Source can open a sequence.
-- win-core-analysis: 19 loudness, ducking, noise reduction.
+- win-core-analysis: Remove background on Windows (segmentation model; model choice approved first), mask cache and renderer hook.
 - win-design: a consistency pass over every window (no new features).
 - win-gpu-decode: GpuRenderer::trim() when paused or closing, pool size in the stats; scrub numbers.
 - win-gpu-render: draw the Lumetri fields when win-looks-core lands them; GPU memory and first-frame time on open.
