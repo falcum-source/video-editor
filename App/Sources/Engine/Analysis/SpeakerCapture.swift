@@ -9,6 +9,20 @@ struct SpeakerCapture {
         let power: Double
         let reading: SpeakerReading?
         let complete: Bool
+        let envelope: [Double]
+
+        /// A quieter copy has roughly the same rise and fall even at a different gain.
+        /// Compare RMS per block, allowing for small changes from delay and room noise.
+        func matchesEnvelope(of other: Input) -> Bool {
+            guard !envelope.isEmpty, envelope.count == other.envelope.count else { return true }
+            var product = 0.0, a = 0.0, b = 0.0
+            for (x, y) in zip(envelope, other.envelope) {
+                product += sqrt(x * y)
+                a += x
+                b += y
+            }
+            return product >= 0.90 * sqrt(a * b)
+        }
     }
 
     private var inputs: [Input] = []
@@ -30,6 +44,9 @@ struct SpeakerCapture {
     mutating func add(_ pcm: ArraySlice<Float>, stream: Int, complete: Bool) {
         guard !pcm.isEmpty else { return }
         var energy = 0.0, peak = 0.0
+        // At most 100 energy values per word. Partial tracks only contribute a veto.
+        var envelope: [Double] = []
+        let compareShape = complete && pcm.count <= 96_000
         for start in stride(from: pcm.startIndex, to: pcm.endIndex, by: 960) {
             let end = min(start + 960, pcm.endIndex)
             var sum = 0.0, squares = 0.0
@@ -42,23 +59,29 @@ struct SpeakerCapture {
             let n = Double(end - start)
             let power = max(0, squares - sum * sum / n)
             energy += power
-            peak = max(peak, power / max(n, 240))
+            let block = power / max(n, 240)
+            peak = max(peak, block)
+            if compareShape { envelope.append(block) }
         }
         let reading = complete ? SpeakerReading.measure(pcm) : nil
         inputs.append(Input(stream: stream, peak: peak, power: energy / Double(pcm.count),
-                            reading: reading, complete: complete))
+                            reading: reading, complete: complete, envelope: envelope))
     }
 
     /// A lead of 18 dB in both measures is required for separate microphones. Even a quieter,
     /// clearly voiced second speaker invalidates the word when pitch or timbre disagree.
     func resolve(mediaID: UUID, microphoneCount: Int?) -> SpeakerReading? {
         guard !invalid, let best = inputs.max(by: { $0.peak < $1.peak }), var reading = best.reading else { return nil }
+        let separate = inputs.count > 1 && inputs.count == microphoneCount && inputs.allSatisfy(\.complete)
         for other in inputs where other.stream != best.stream {
             guard best.peak > 64 * other.peak, best.power > 64 * other.power else { return nil }
+            // A quiet, unrelated voice need not produce a pitch. Ignore the noise floor
+            // below -36 dB relative to the lead, but keep the pitch veto at any level.
+            if separate, other.power * 4000 > best.power, !best.matchesEnvelope(of: other) { return nil }
             if let second = other.reading, abs(second.pitch - reading.pitch) > 1
                 || abs(second.brightness - reading.brightness) > 3 { return nil }
         }
-        if let microphoneCount, microphoneCount > 1, inputs.count == microphoneCount, inputs.allSatisfy(\.complete) {
+        if separate {
             reading.microphone = SpeakerMicrophone(mediaID: mediaID, stream: best.stream)
         }
         return reading
