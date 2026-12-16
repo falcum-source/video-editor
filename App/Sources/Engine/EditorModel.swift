@@ -181,7 +181,8 @@ final class EditorModel: ObservableObject {
         let waveformFolder = store.folder(project.id).appendingPathComponent("Waveforms", isDirectory: true)
         waveforms = WaveformCache(library: library, folder: waveformFolder)
         mediaManager = MediaManager(library: library, projectFolder: store.folder(project.id))
-        transcripts = TranscriptStore(folder: store.folder(project.id).appendingPathComponent("Transcripts", isDirectory: true))
+        transcripts = TranscriptStore(folder: store.folder(project.id).appendingPathComponent("Transcripts", isDirectory: true),
+                                      media: exportOnly ? [] : project.media)
         history = History(project)
         versionKeeper = VersionKeeper(projectFolder: store.folder(project.id))
         // So the compositor finds the project's stabilisation analyses.
@@ -366,16 +367,27 @@ final class EditorModel: ObservableObject {
 
     func undo() {
         guard history.canUndo || dragStart != nil else { return }
-        // The history gives up a drag that is going on before it steps back.
-        dragStart = nil
-        history.undo()
-        projectChanged()
+        var next = history
+        next.undo()
+        restoreHistory(next)
     }
 
     func redo() {
         guard history.canRedo || dragStart != nil else { return }
+        var next = history
+        next.redo()
+        restoreHistory(next)
+    }
+
+    private func restoreHistory(_ next: History) {
+        do {
+            try transcripts.followRelinkHistory(from: history.project, to: next.project)
+        } catch {
+            message = "Couldn’t switch the saved transcript. The recording hasn’t changed."
+            return
+        }
         dragStart = nil
-        history.redo()
+        history = next
         projectChanged()
     }
 

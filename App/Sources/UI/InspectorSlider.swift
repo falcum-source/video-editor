@@ -15,6 +15,15 @@ struct InspectorSlider: UIViewRepresentable {
     var identifier: String?
     var pauseOnBegin = true
 
+    /// Touch automation collects local samples and writes one edit on release.
+    /// Its own session replaces the project drag and keeps playback running.
+    struct Recording {
+        let begin: () -> Void
+        let finish: () -> Void
+        let cancel: () -> Void
+    }
+    var recording: Recording?
+
     func makeCoordinator() -> Coordinator { Coordinator(self) }
 
     func makeUIView(context: Context) -> UISlider {
@@ -47,7 +56,8 @@ struct InspectorSlider: UIViewRepresentable {
     }
 
     static func dismantleUIView(_ uiView: UISlider, coordinator: Coordinator) {
-        coordinator.finish()
+        if coordinator.control.recording != nil { coordinator.cancel() }
+        else { coordinator.finish() }
     }
 
     private final class Track: UISlider {
@@ -76,6 +86,11 @@ struct InspectorSlider: UIViewRepresentable {
 
         @objc func begin() {
             guard !editing, !control.model.isDragging else { return }
+            if let recording = control.recording {
+                recording.begin()
+                editing = true
+                return
+            }
             if control.pauseOnBegin { control.model.player.pause() }
             selection = control.model.selection
             control.model.beginDrag()
@@ -87,7 +102,7 @@ struct InspectorSlider: UIViewRepresentable {
             let discrete = !editing && !slider.isTracking
             begin()
             guard editing else { return }
-            guard control.model.isDragging, control.model.selection == selection else {
+            if control.recording == nil && (!control.model.isDragging || control.model.selection != selection) {
                 finish()
                 return
             }
@@ -105,13 +120,15 @@ struct InspectorSlider: UIViewRepresentable {
         @objc func cancel() {
             guard editing else { return }
             editing = false
-            control.model.cancelDrag()
+            if let recording = control.recording { recording.cancel() }
+            else { control.model.cancelDrag() }
         }
 
         @objc func finish() {
             guard editing else { return }
             editing = false
-            control.model.endDrag(control.action ?? control.label)
+            if let recording = control.recording { recording.finish() }
+            else { control.model.endDrag(control.action ?? control.label) }
         }
     }
 }

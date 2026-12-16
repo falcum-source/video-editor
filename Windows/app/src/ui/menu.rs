@@ -82,7 +82,7 @@ pub fn bar(ui: &mut egui::Ui, s: &MenuState) -> Option<Chosen> {
             widgets::submenu(ui, "Timeline follows playhead", |ui| items(ui, s, &[Some(FollowPage), Some(FollowSmooth), Some(FollowNone)], o));
             widgets::submenu(ui, "Playback", |ui| items(ui, s, &[Some(PlayPause), Some(PlayAround), Some(Stop), Some(ShuttleBack), Some(ShuttleForward),
                 None, Some(FrameBack), Some(FrameForward), Some(FiveFramesBack), Some(FiveFramesForward), None, Some(GoToStart),
-                Some(GoToEnd)], o));
+                Some(GoToEnd), None, Some(AudioScrubbing)], o));
             widgets::submenu(ui, "Tools", |ui| items(ui, s, &[Some(ToolSelect), Some(ToolRazor), Some(ToolRipple), Some(ToolRoll),
                 Some(ToolSlip), Some(ToolSlide)], o));
             ui.separator();

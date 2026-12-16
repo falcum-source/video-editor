@@ -234,11 +234,17 @@ enum ProjectArchiver {
                 if let record = try? JSONDecoder().decode(StoredTranscript.self, from: data) {
                     let id = record.value.mediaID
                     guard kept.contains(id), !record.value.words.isEmpty else { continue }
+                    // A relink can complete while the archive is being prepared.
+                    // Never attach another recording's words to this snapshot.
+                    if let source = record.source, source != project.mediaItem(id)?.fileName {
+                        throw CocoaError(.fileReadCorruptFile)
+                    }
                     if let trim = trims[id] {
                         let transcript = record.value.trimmed(to: trim.range)
                         // An empty record prevents another transcription after import.
                         guard !transcript.words.isEmpty else { continue }
-                        let cut = try StoredTranscript(transcript, streams: record.streams, confirmed: record.confirmed)
+                        let cut = try StoredTranscript(transcript, streams: record.streams, confirmed: record.confirmed,
+                                                       source: trim.fileName)
                         out.append(SideFile(path: relative, data: try cut.encoded()))
                         continue
                     }
@@ -313,6 +319,7 @@ enum ProjectArchiver {
                 if parts.count == 2, parts[0] == ProjectArchive.mediaFolder { present.insert(parts[1]) }
             }
             let (prepared, unlinked) = ProjectArchive.prepareImport(project, newID: newID, present: present)
+            try bindOfflineTranscripts(unlinked, in: making)
             try ProjectStore.write(ProjectFile.encode(prepared),
                                    to: making.appendingPathComponent("project.json", isDirectory: false))
             try files.moveItem(at: making, to: root.appendingPathComponent(newID.uuidString, isDirectory: true))
@@ -330,6 +337,22 @@ enum ProjectArchiver {
     }
 
     // MARK: Helpers
+
+    /// Missing media and project-only archives keep their words. Only clear the
+    /// file binding when prepareImport unlinked that exact recording.
+    private static func bindOfflineTranscripts(_ unlinked: [MediaItem], in folder: URL) throws {
+        let transcripts = folder.appendingPathComponent("Transcripts", isDirectory: true)
+        for item in unlinked {
+            let url = transcripts.appendingPathComponent(item.id.uuidString + ".json")
+            guard FileManager.default.fileExists(atPath: url.path) else { continue }
+            let data = try Data(contentsOf: url)
+            guard let record = try? JSONDecoder().decode(StoredTranscript.self, from: data),
+                  record.value.mediaID == item.id, record.source == item.fileName else { continue }
+            let offline = try StoredTranscript(record.value, streams: record.streams, confirmed: record.confirmed,
+                                               source: "")
+            try offline.encoded().write(to: url, options: .atomic)
+        }
+    }
 
     /// Errors as the user can read them; cancellation and disk errors as they are.
     static func failure(_ error: Error) -> Error {

@@ -254,6 +254,15 @@ impl PreferencesWindow {
         row(ui, "Sample rate", |ui| {
             ui.label(RichText::new("The device's own; exports are 48 kHz").color(theme::TEXT));
         });
+        row(ui, "Scrubbing", |ui| {
+            ui.checkbox(&mut d.audio_scrubbing, "Play the sound while dragging the playhead");
+        });
+        row(ui, "Shuttle (J, L)", |ui| {
+            egui::ComboBox::from_id_salt("prefs shuttle sound").selected_text(d.shuttle_sound.title()).width(220.0).show_ui(ui, |ui| {
+                for s in crate::media::scrub_sound::ShuttleSound::ALL { ui.selectable_value(&mut d.shuttle_sound, s, s.title()); }
+            });
+        });
+        hint(ui, "Shuttling at 2×, 4× and 8× (and backwards) plays the sound too: with its pitch kept (short pieces of it at normal speed), or simply sped up like a tape.");
         hint(ui, "The sound plays on these speakers or headphones from the next time playback starts. When they are unplugged, Windows' default takes over.");
         hint(ui, "The sample rate of playback is the one the device is set to in Windows (Settings > System > Sound > the device > Properties); Destinova Studio follows it.");
     }
