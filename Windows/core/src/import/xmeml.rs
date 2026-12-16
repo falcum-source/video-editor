@@ -7,6 +7,8 @@ use super::fcpxml::transition_kind_named;
 use super::xml_tree::XmlNode;
 use super::ImportError;
 use crate::model::*;
+use crate::easing::Easing;
+use crate::keyframes::Keyframe;
 use crate::time::FrameRate;
 use std::collections::HashMap;
 
@@ -163,8 +165,11 @@ impl<'a> Reader<'a> {
                 }
                 raw.source_start = source;
                 raw.speed = speed;
-                if let Some(level) = self.filter_value(item, "audiolevels", "level", &label) { raw.volume = level; }
-                if let Some(opacity) = self.filter_value(item, "opacity", "opacity", &label) { raw.opacity = opacity / 100.0; }
+                if let Some(level) = self.filter_value_animated(item, "audiolevels", "level", &label, true) { raw.volume = level; }
+                if let Some(opacity) = self.filter_value_animated(item, "opacity", "opacity", &label, true) { raw.opacity = opacity / 100.0; }
+                raw.volume_keyframes = self.filter_keyframes(item, "audiolevels", "level", |v| v);
+                raw.opacity_keyframes = self.filter_keyframes(item, "opacity", "opacity", |v| v / 100.0);
+                if let Some(motion) = self.basic_motion(item, &label) { raw.transform = motion; }
                 self.other_filters(item, &label);
             }
             // Transitions on each side: between two clips, or from or to nothing (a fade).
@@ -234,13 +239,18 @@ impl<'a> Reader<'a> {
 
     /// A setting's value from a filter, e.g. the speed of `timeremap` (keyframed values: the first one).
     fn filter_value(&mut self, item: &XmlNode, effect: &str, parameter: &str, label: &str) -> Option<f64> {
+        self.filter_value_animated(item, effect, parameter, label, false)
+    }
+
+    /// The same, with no warning for keyframes when `animated` (`filter_keyframes` reads them).
+    fn filter_value_animated(&mut self, item: &XmlNode, effect: &str, parameter: &str, label: &str, animated: bool) -> Option<f64> {
         for filter in item.children_named("filter") {
             if upper(filter, "enabled").as_deref() == Some("FALSE") { continue; }
             let Some(fx) = filter.child("effect") else { continue };
             if fx.value("effectid").map(|v| v.to_lowercase()).as_deref() != Some(effect) { continue; }
             if let Some(p) = fx.children_named("parameter").find(|p| p.value("parameterid").map(|v| v.to_lowercase()).as_deref() == Some(parameter)) {
                 let keyframes: Vec<&XmlNode> = p.children_named("keyframe").collect();
-                if keyframes.len() > 1 {
+                if keyframes.len() > 1 && !animated {
                     let what = fx.value("name").unwrap_or_else(|| effect.to_string());
                     self.builder.warn(format!("Changes over time to {what} on {label} weren't brought in."));
                 }
@@ -253,24 +263,70 @@ impl<'a> Reader<'a> {
         None
     }
 
+    /// A filter setting's keyframes, at the clip's source times (`when` counts the sequence's frames from the start
+    /// of the file, as the exporter writes them), straight lines between them. None for one keyframe or none.
+    fn filter_keyframes(&self, item: &XmlNode, effect: &str, parameter: &str, value: impl Fn(f64) -> f64) -> Vec<Keyframe> {
+        for filter in item.children_named("filter") {
+            if upper(filter, "enabled").as_deref() == Some("FALSE") { continue; }
+            let Some(fx) = filter.child("effect") else { continue };
+            if fx.value("effectid").map(|v| v.to_lowercase()).as_deref() != Some(effect) { continue; }
+            if let Some(p) = fx.children_named("parameter").find(|p| p.value("parameterid").map(|v| v.to_lowercase()).as_deref() == Some(parameter)) {
+                let mut list: Vec<Keyframe> = vec![];
+                for k in p.children_named("keyframe") {
+                    let Some(when) = k.value("when").and_then(|w| w.parse::<i64>().ok()) else { continue };
+                    let Some(v) = k.value("value").and_then(|v| parse_double(&v)).filter(|v| v.is_finite()) else { continue };
+                    list.push(Keyframe::new(ImportTime::frames(when.max(0), self.rate), value(v), Easing::Linear));
+                }
+                list.sort_by_key(|k| k.time);
+                // Two at the same time: the later in the file.
+                let mut out: Vec<Keyframe> = vec![];
+                for k in list {
+                    match out.last_mut() { Some(last) if last.time == k.time => *last = k, _ => out.push(k) }
+                }
+                return if out.len() > 1 { out } else { vec![] };
+            }
+        }
+        vec![]
+    }
+
+    /// Basic Motion's place, size and turn, as the exporter writes them (centre in frame shares, scale in percent).
+    /// None when there is none; keyframed ones keep their first value, with a warning.
+    fn basic_motion(&mut self, item: &XmlNode, label: &str) -> Option<ClipTransform> {
+        for filter in item.children_named("filter") {
+            if upper(filter, "enabled").as_deref() == Some("FALSE") { continue; }
+            let Some(fx) = filter.child("effect") else { continue };
+            if fx.value("effectid").map(|v| v.to_lowercase()).as_deref() != Some("basic") { continue; }
+            let mut t = ClipTransform::default();
+            let mut animated = false;
+            let number = |n: Option<&XmlNode>| n.and_then(|n| n.value("value")).and_then(|v| parse_double(&v)).filter(|v| v.is_finite());
+            for p in fx.children_named("parameter") {
+                if p.children_named("keyframe").count() > 1 { animated = true; }
+                let first = p.children_named("keyframe").next();
+                match p.value("parameterid").map(|v| v.to_lowercase()).as_deref() {
+                    Some("scale") => if let Some(v) = number(Some(p)).or_else(|| number(first)) { t.scale = v / 100.0 },
+                    Some("rotation") => if let Some(v) = number(Some(p)).or_else(|| number(first)) { t.rotation = v },
+                    Some("center") => {
+                        let value = p.child("value").or_else(|| first.and_then(|f| f.child("value")));
+                        if let Some(h) = value.and_then(|v| v.value("horiz")).and_then(|h| parse_double(&h)).filter(|h| h.is_finite()) { t.x = h; }
+                        if let Some(v) = value.and_then(|v| v.value("vert")).and_then(|h| parse_double(&h)).filter(|h| h.is_finite()) { t.y = v; }
+                    }
+                    _ => {}
+                }
+            }
+            if animated { self.builder.warn(format!("Changes over time to the position, size and turn of {label} weren't brought in.")); }
+            return Some(t);
+        }
+        None
+    }
+
     fn other_filters(&mut self, item: &XmlNode, label: &str) {
         for filter in item.children_named("filter") {
             if upper(filter, "enabled").as_deref() == Some("FALSE") { continue; }
             let Some(fx) = filter.child("effect") else { continue };
             let id = fx.value("effectid").map(|v| v.to_lowercase()).unwrap_or_default();
             if ["timeremap", "audiolevels", "opacity", "audiopan"].contains(&id.as_str()) { continue; }
-            if id == "basic" {
-                // Basic Motion at its defaults changes nothing.
-                let number = |p: &XmlNode, path: &[&str]| p.path(path).and_then(|n| parse_double(&n.text));
-                let changed = fx.children_named("parameter").any(|p| match p.value("parameterid").as_deref() {
-                    Some("scale") => p.value("value").and_then(|v| parse_double(&v)).is_none_or(|v| v != 100.0),
-                    Some("rotation") => p.value("value").and_then(|v| parse_double(&v)).is_none_or(|v| v != 0.0),
-                    Some("center") => number(p, &["value", "horiz"]) != Some(0.0) || number(p, &["value", "vert"]) != Some(0.0),
-                    _ => false,
-                });
-                if changed { self.builder.warn(format!("The position, size and turn of {label} weren't brought in.")); }
-                continue;
-            }
+            // Basic Motion is read by `basic_motion`.
+            if id == "basic" { continue; }
             self.builder.warn(format!("The effect \u{201C}{}\u{201D} on {label} wasn't brought in.", fx.value("name").unwrap_or(id)));
         }
     }

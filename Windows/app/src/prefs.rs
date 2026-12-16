@@ -67,6 +67,8 @@ pub struct Prefs {
     pub cache_folder: Option<PathBuf>,
     /// How big the render cache may grow, in GB.
     pub cache_limit_gb: f64,
+    /// Heavy (red) stretches of the timeline are rendered in the background while the app is idle.
+    pub render_while_idle: bool,
     /// A new transition's length, seconds (on the project's frames when used).
     pub transition_seconds: f64,
     /// The video transition Ctrl+D puts on a cut (`TransitionKind::raw`); an unknown name means a cross dissolve.
@@ -108,7 +110,7 @@ impl Default for Prefs {
     fn default() -> Self {
         Prefs {
             autosave_minutes: 5, autosave_keep: 10, preview_quality: Default::default(), renderer: Renderer::Auto,
-            cache_folder: None, cache_limit_gb: crate::render_cache::store::DEFAULT_LIMIT as f64 / 1e9, transition_seconds: 1.0, default_transition: "crossDissolve".into(), audio_crossfade_seconds: 1.0,
+            cache_folder: None, cache_limit_gb: crate::render_cache::store::DEFAULT_LIMIT as f64 / 1e9, render_while_idle: true, transition_seconds: 1.0, default_transition: "crossDissolve".into(), audio_crossfade_seconds: 1.0,
             still_seconds: 5.0, snap: true, check_updates: true, ui_scale: 1.0, high_contrast: false, microphone: None, library_folder: None, timeline_look: Default::default(), project_columns_off: None, pre_roll_seconds: 2.0, post_roll_seconds: 2.0, time_display: TimeDisplay::Timecode, audio_output: None,
             audio_scrubbing: true, shuttle_sound: Default::default(),
         }
@@ -237,6 +239,7 @@ pub fn cache_folder() -> PathBuf { get().cache_folder.unwrap_or_else(crate::rend
 
 /// The render cache's size limit in bytes.
 pub fn cache_limit() -> u64 { (get().cache_limit_gb * 1e9) as u64 }
+pub fn render_while_idle() -> bool { get().render_while_idle }
 
 #[cfg(test)]
 mod tests {

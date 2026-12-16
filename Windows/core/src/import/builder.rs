@@ -4,6 +4,7 @@
 
 use super::{ImportFormat, ImportedMedia, ImportedProject};
 use crate::model::*;
+use crate::keyframes::Keyframe;
 use crate::time::{FrameRate, Time};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -101,6 +102,9 @@ pub struct RawClip {
     pub opacity: f64,
     pub muted: bool,
     pub transform: ClipTransform,
+    /// Opacity and volume over time, at source times (the others aren't read).
+    pub opacity_keyframes: Vec<Keyframe>,
+    pub volume_keyframes: Vec<Keyframe>,
     pub transition_in: Option<Transition>,
     pub fade_in: Time,
     pub fade_out: Time,
@@ -109,7 +113,7 @@ pub struct RawClip {
 impl RawClip {
     pub fn new(media: Option<String>, title: Option<TitleDraft>, name: String, start: Time, duration: Time) -> RawClip {
         RawClip { media, title, name, start, duration, source_start: Time::ZERO, speed: 1.0, volume: 1.0, opacity: 1.0,
-                  muted: false, transform: ClipTransform::default(), transition_in: None, fade_in: Time::ZERO,
+                  muted: false, transform: ClipTransform::default(), opacity_keyframes: vec![], volume_keyframes: vec![], transition_in: None, fade_in: Time::ZERO,
                   fade_out: Time::ZERO }
     }
 }
@@ -389,6 +393,19 @@ fn make_track(project: &Project, draft: &TrackDraft, kind: TrackKind, items: &Ha
         clip.fade_in = raw.fade_in;
         clip.fade_out = raw.fade_out;
         clip.title = if item.kind == MediaKind::Title { raw.title.as_ref().map(|t| t.to_value()) } else { None };
+        // Inside what each can be: opacity 0…1, volume 0…4.
+        let opacity: Vec<Keyframe> = if kind == TrackKind::Video {
+            raw.opacity_keyframes.iter().map(|k| Keyframe { value: k.value.clamp(0.0, 1.0), ..*k }).collect()
+        } else { vec![] };
+        let volume: Vec<Keyframe> = if matches!(item.kind, MediaKind::Video | MediaKind::Audio) {
+            raw.volume_keyframes.iter().map(|k| Keyframe { value: k.value.clamp(0.0, 4.0), ..*k }).collect()
+        } else { vec![] };
+        if !opacity.is_empty() || !volume.is_empty() {
+            let mut k = clip.clip_keyframes();
+            k.opacity = opacity;
+            k.volume = volume;
+            clip.set_clip_keyframes(&k);
+        }
         if kind == TrackKind::Audio { clip.opacity = 1.0; clip.transform = ClipTransform::default(); }
         if item.kind == MediaKind::Title { counts.title_items.push(item.clone()); }
         if let Some(t) = raw.transition_in { counts.pending_transitions.push((clip.id, t, raw.name.clone())); }

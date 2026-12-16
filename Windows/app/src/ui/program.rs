@@ -1153,7 +1153,7 @@ mod tests {
             format: if nv12 { wgpu::TextureFormat::NV12 } else { wgpu::TextureFormat::Rgba8Unorm },
             usage: wgpu::TextureUsages::TEXTURE_BINDING, view_formats: &[],
         });
-        let card = crate::media::CardFrame { texture, keep: Arc::new(()) };
+        let card = crate::media::CardFrame { texture, keep: Arc::new(()), yuv: Default::default() };
         let on_card = Arc::new(Frame { width: 16, height: 8, rgba: vec![], card: Some(card), deep: None, time: Time::ZERO });
         let p = project();
         let f = on_card.clone();
