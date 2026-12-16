@@ -3,6 +3,7 @@
 //! - each tall site's covered areas (TikTok, Shorts and Reels put buttons, the name, the caption and the sound over
 //!   the bottom and right of the video), approximate: the apps move things now and then;
 //! - title-safe (90%) and action-safe (93%) areas, as in broadcast.
+//!
 //! Everything is in fractions of the frame: 0…1 across and down from the top-left corner.
 
 use crate::export_settings::ExportSettings;
