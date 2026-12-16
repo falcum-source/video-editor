@@ -5,6 +5,7 @@ import Foundation
 /// Analyze only the audio already heard by the recognizer. No media is reopened,
 /// and this never stores a name or writes back to a recording's transcript.
 struct GameDialogueVoices {
+    private static let minimum = Time(seconds: 0.12)
     private var readings: [TimeRange: SpeakerReading] = [:]
 
     /// Each recognition chunk has its own clock and may overlap its neighbors.
@@ -15,7 +16,7 @@ struct GameDialogueVoices {
         guard sampleRate == 16_000 else { return }
         for word in words {
             try Task.checkCancellation()
-            guard word.start >= .zero, word.duration >= Time(seconds: 0.12),
+            guard word.start >= .zero, word.duration >= Self.minimum,
                   word.duration <= Time(seconds: 12) else { continue }
             let key = TimeRange(start: offset + word.start, duration: word.duration)
             guard readings[key] == nil else { continue }
@@ -39,11 +40,24 @@ struct GameDialogueVoices {
     func assigning(_ words: [TranscribedWord]) throws -> [TranscribedWord] {
         var indices: [Int] = []
         var observed: [(reading: SpeakerReading, speaker: Int?)] = []
-        var seen = Set<TimeRange>()
+        // After stitching, competing words can still cover the same samples.
+        // Never let the first token claim a voice when a full measurement
+        // window is shared. Track the furthest end in timeline order so a
+        // shorter nested word cannot hide a later conflict.
+        var shared = [Bool](repeating: false, count: words.count)
+        var longest: Int?
+        for (i, word) in words.enumerated() where word.duration >= Self.minimum {
+            try Task.checkCancellation()
+            if let j = longest, words[j].end - word.start >= Self.minimum {
+                shared[j] = true
+                shared[i] = true
+            }
+            if longest.map({ words[$0].end < word.end }) ?? true { longest = i }
+        }
         for (i, word) in words.enumerated() {
             try Task.checkCancellation()
             let key = TimeRange(start: word.start, duration: word.duration)
-            guard word.speaker == nil, let reading = readings[key], seen.insert(key).inserted else { continue }
+            guard word.speaker == nil, !shared[i], let reading = readings[key] else { continue }
             observed.append((reading, nil))
             indices.append(i)
         }

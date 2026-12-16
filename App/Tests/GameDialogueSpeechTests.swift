@@ -66,6 +66,27 @@ final class GameDialogueSpeechTests: XCTestCase {
         XCTAssertEqual(labeled.map(\.start), joined.map(\.start))
     }
 
+    func testAmbiguousMixedWordsDoNotBorrowTheSameVoice() throws {
+        var voices = GameDialogueVoices()
+        let pcm = voice(0..<16_000, hz: 125)
+        let local = TranscribedWord(text: "Here", start: .zero, duration: Time(seconds: 0.45))
+        var words: [TranscribedWord] = []
+        for i in 0..<8 {
+            let time = Time(seconds: Double(i))
+            try voices.observe([local], samples: pcm, sampleRate: rate, offset: time)
+            var timed = local
+            timed.start = time
+            words.append(timed)
+        }
+        // Two hypotheses share one time range. A second overlap with a
+        // preassigned word must preserve that speaker without extending it.
+        words.insert(TranscribedWord(text: "There", start: .zero, duration: local.duration), at: 1)
+        words.insert(word(1.05, 0.25, 0.9), at: 3)
+        let result = try voices.assigning(words)
+        XCTAssertEqual(result.prefix(4).map(\.speaker), [nil, nil, nil, 4])
+        XCTAssertTrue(result.dropFirst(4).allSatisfy { $0.speaker == 0 })
+    }
+
     func testRepeatedChunkDoesNotInventIndependentSpeakerEvidence() throws {
         var voices = GameDialogueVoices()
         let word = TranscribedWord(text: "Hi", start: .zero, duration: Time(seconds: 0.5))
