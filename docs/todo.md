@@ -31,6 +31,8 @@ forwards. Choose Mute or Bleep for privacy.
 
 - [ ] On iPhone and iPad, compare playback and exported audio for all four treatments. Listen for clicks,
   missed syllables and uncensored speech after trimming, reversing, swapping, merging or separating tracks.
+  Split a marked 400 ms word at 100 ms and again at 250 ms. Review all three pieces and compare with
+  treating only the middle clip. Reopen a project that was reviewed before split fragments were included.
   Check that game audio stays unchanged. Reverse is recoverable, so use Mute or Bleep for privacy.
 - [ ] Check caption timing and mouth coverage frame by frame on moving faces. Try a second face and
   missing landmarks. Verify that a failed or cancelled review leaves the timeline unchanged.

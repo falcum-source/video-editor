@@ -3215,6 +3215,11 @@ by commas. The pitch in Hz and linear level control bleeps. Level also controls 
 letter with a star. Only matching timed captions are updated.
 
 `Project.censorHits(_:cleanup:clipID:sourceStreams:)` uses the transcript mapping and caption dictionaries.
+When a cut splits a word, each clip containing any of its sound gets a separate hit. Review the whole
+sequence to catch both sides of the cut. A selected-clip review affects only that clip. Normal transcript
+editing still requires at least half the word. Reopen Auto censor on older projects to pick up short
+fragments that an earlier review may have missed. Existing edits remain in place.
+
 Pass the same confirmed stream map to `censorStreams`, `previousCensors` and `autoCensor`. A confirmed route
 limits edits to the chosen tracks that the clip plays. An empty, repeated or out-of-range index list skips
 the entire route. Without confirmation, multi-stream files use likely voice tracks and skip uncertain layouts.

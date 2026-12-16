@@ -107,7 +107,7 @@ extension Project {
                   !censorStreams(pair.clip, sourceStreams: sourceStreams).isEmpty else { return nil }
             return pair.clip.id
         })
-        return timelineWords(transcripts).filter {
+        return timelineWords(transcripts, audibleOnly: false, includeFragments: true).filter {
             eligible.contains($0.clipID) && !$0.range.isEmpty && cleanup.isProfane($0.text)
         }
     }

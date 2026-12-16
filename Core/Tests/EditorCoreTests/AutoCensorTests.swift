@@ -4,6 +4,75 @@ import XCTest
 final class AutoCensorTests: XCTestCase {
     let rules = CaptionCleanup(profanity: .mask, extraProfanity: ["secret", "pass"], allowedWords: ["pass"])
 
+    func testCensorAllFragmentsOfOneWordWithoutChangingTranscriptEdits() throws {
+        var (p, video, _, _, v1, _) = makeProject()
+        p.settings.frameRate = .fps30
+        p.media[0].audioStreams = [MediaAudioStream(index: 0, name: "Game"), MediaAudioStream(index: 1, name: "Mic")]
+        let routes = [video: [1]]
+        let picture = try p.insert(media: video, inTrack: v1, at: .zero, streams: .merged)
+        let word = TranscriptWord(text: "secret", start: s(1.8), duration: s(0.4))
+        var files = [video: Transcript(mediaID: video, locale: "en", words: [word])]
+        let cut = try p.split(picture.id, at: s(1.9))
+        XCTAssertEqual(p.timelineWords(files).count, 1)
+        XCTAssertEqual(p.censorHits(files, cleanup: rules, sourceStreams: routes).count, 2)
+        _ = try p.split(cut.right, at: FrameRate.fps30.time(ofFrame: 62))
+        XCTAssertTrue(p.timelineWords(files).isEmpty)
+        let hits = p.censorHits(files, cleanup: rules, sourceStreams: routes)
+        XCTAssertEqual(hits.map(\.clipID), p.audioTracks[0].clips.map(\.id))
+        XCTAssertEqual(hits.map(\.range.duration).reduce(.zero, +), word.duration)
+        guard hits.count == 3 else { return }
+        var selected = p
+        let middle = hits[1]
+        XCTAssertEqual(p.censorHits(files, cleanup: rules, clipID: middle.clipID, sourceStreams: routes), [middle])
+        try selected.autoCensor(files, choices: [middle.id: .mute], cleanup: rules, pitch: 880, level: 1,
+                                sourceStreams: routes)
+        XCTAssertEqual(selected.audioTracks[0].clips.filter { $0.censors != nil }.map(\.id), [middle.clipID])
+        let choices = Dictionary(uniqueKeysWithValues: hits.map { ($0.id, WordCensor.Sound.mute) })
+        try p.autoCensor(files, choices: choices, cleanup: rules, pitch: 880, level: 1, sourceStreams: routes)
+        XCTAssertTrue(p.videoTracks[0].clips.allSatisfy { $0.censors == nil })
+        for clip in p.audioTracks[0].clips {
+            XCTAssertEqual(clip.censors?.map(\.stream), [1])
+            XCTAssertEqual(clip.censors?.first?.source, word.range)
+        }
+
+        // A transcript correction still requires explicit removal on every affected strip.
+        files[video]?.words[0].start = s(1.81)
+        let previous = p.previousCensors(files, cleanup: rules, sourceStreams: routes)
+        XCTAssertEqual(previous.count, 3)
+        let before = p
+        XCTAssertThrowsError(try p.autoCensor(files, choices: choices, cleanup: rules, pitch: 880, level: 1,
+                                              sourceStreams: routes))
+        XCTAssertEqual(p, before)
+        try p.autoCensor(files, choices: choices, cleanup: rules, pitch: 880, level: 1, removing: Set(previous),
+                         sourceStreams: routes)
+        XCTAssertTrue(p.previousCensors(files, cleanup: rules, sourceStreams: routes).isEmpty)
+    }
+
+    func testCensorTrimmedSliverButNeverTouchAdjacentWords() throws {
+        for rate in [FrameRate.fps24, .ntsc30, .ntsc60] {
+            for speed in [0.5, 1.0, 2.0] {
+                for reverse in [false, true] {
+                    var (p, video, _, _, _, _) = makeProject()
+                    p.settings.frameRate = rate
+                    let frame = rate.frame
+                    var clip = Clip(mediaID: video, start: s(2), duration: rate.time(ofFrame: 12), sourceStart: s(1))
+                    clip.speed = speed
+                    clip.reversed = reverse
+                    p.tracks[0].clips = [clip]
+                    let edge = clip.sourceRange.end
+                    let words = [edge - frame, edge].map {
+                        TranscriptWord(text: "secret", start: $0, duration: rate.time(ofFrame: 4))
+                    }
+                    let files = [video: Transcript(mediaID: video, locale: "en", words: words)]
+                    let hits = p.censorHits(files, cleanup: rules, clipID: clip.id)
+                    XCTAssertEqual(hits.map(\.index), [0])
+                    XCTAssertEqual(hits.first?.range.duration, frame.scaled(by: 1 / speed))
+                    XCTAssertEqual(reverse ? hits.first?.start : hits.first?.end, reverse ? clip.start : clip.end)
+                }
+            }
+        }
+    }
+
     func testReviewAndVoiceRouting() throws {
         var (p, video, _, _, _, _) = makeProject()
         p.settings.frameRate = .ntsc30
