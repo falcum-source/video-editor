@@ -23,6 +23,7 @@ pub mod captions;
 pub mod flow;
 pub mod frames;
 pub mod job;
+pub mod noise;
 pub mod proxies;
 pub mod reframe;
 pub mod reverse;
