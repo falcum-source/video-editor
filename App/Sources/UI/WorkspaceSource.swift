@@ -79,13 +79,25 @@ struct SourceOpenButton: View {
 struct WorkspaceSource: View {
     @ObservedObject var model: EditorModel
     @ObservedObject var session: WorkspaceSourceSession
+    @ObservedObject private var playback: WorkspaceSourcePlayback
+    @Environment(\.scenePhase) private var phase
     @State private var choosing = false
+
+    init(model: EditorModel, session: WorkspaceSourceSession) {
+        self.model = model
+        self.session = session
+        self.playback = session.playback
+    }
 
     var body: some View {
         let current = session.current(model)
+        let available = current != nil && phase == .active && ProjectItemTransfer.ready(model)
         ScrollView {
             VStack(spacing: 0) {
-                Button { choosing = true } label: {
+                Button {
+                    playback.stop()
+                    choosing = true
+                } label: {
                     HStack(spacing: 4) {
                         Text(current.map(title) ?? "Choose source").lineLimit(2).truncationMode(.middle)
                         Spacer(minLength: 0)
@@ -103,8 +115,16 @@ struct WorkspaceSource: View {
                         Text(media.name).foregroundStyle(.secondary).lineLimit(2).truncationMode(.middle)
                     }
                     if media.kind == .video {
-                        SourcePicture(model: model, draft: draft).id(draft.asset)
+                        if let preview = playback.preview {
+                            Color.black.aspectRatio(16.0 / 9, contentMode: .fit)
+                                .overlay { preview.allowsHitTesting(false) }
+                        } else if playback.active {
+                            Color.black.aspectRatio(16.0 / 9, contentMode: .fit).overlay { ProgressView() }
+                        } else {
+                            SourcePicture(model: model, draft: draft).id(draft.asset)
+                        }
                     }
+                    transport(draft, media: media)
                     scrub(draft)
                     marks(draft)
                     Divider()
@@ -121,6 +141,8 @@ struct WorkspaceSource: View {
             .disabled(!ProjectItemTransfer.ready(model))
         }
         .accessibilityIdentifier("workspace.source")
+        .onChange(of: available) { _, ready in if !ready { playback.stop() } }
+        .onDisappear { playback.stop() }
         .sheet(isPresented: $choosing) {
             SourceChooser(model: model) { id in
                 choosing = false
@@ -133,18 +155,55 @@ struct WorkspaceSource: View {
         model.panel.subclip(draft.item)?.name ?? model.rootProject.mediaItem(draft.media)?.name ?? "Choose source"
     }
 
-    private func scrub(_ draft: WorkspaceSourceRange) -> some View {
-        let range = draft.frames
-        let timecode = draft.rate.timecode(draft.rate.time(ofFrame: draft.cursor))
+    private func transport(_ draft: WorkspaceSourceRange, media: MediaItem) -> some View {
+        let streams = model.audioStreams(of: media.id)
+        let label = streams.first { $0.index == session.listen }?.label ?? "Off"
         return VStack(spacing: 0) {
-            Text(timecode).monospacedDigit().foregroundStyle(Studio.sky)
-            if range.lowerBound < range.upperBound {
-                Slider(value: Binding(get: { Double(draft.cursor) },
-                                      set: { session.draft?.seek(Int64($0.rounded())) }),
-                       in: Double(range.lowerBound)...Double(range.upperBound), step: 1)
-                    .frame(minHeight: 44)
-                    .accessibilityLabel("Source frame")
-                    .accessibilityValue(timecode)
+            HStack(spacing: 0) {
+                control(playback.active ? "Pause source" : "Play source", playback.active ? "pause.fill" : "play.fill") {
+                    if playback.active { playback.stop(); return }
+                    guard phase == .active, ProjectItemTransfer.ready(model), let current = session.current(model) else { return }
+                    playback.start(model: model, media: current.media, marks: current.span,
+                                   cursor: current.cursor, stream: session.listen) { [weak session] frame in
+                        session?.draft?.seek(frame)
+                    }
+                }
+                if !streams.isEmpty {
+                    Menu {
+                        Section("Preview only · Edits use project audio settings") {
+                            Button("Off") { listen(nil) }
+                            ForEach(streams, id: \.index) { stream in
+                                Button(stream.label) { listen(stream.index) }
+                            }
+                        }
+                    } label: {
+                        VStack(spacing: 1) {
+                            Text("Listen ▾")
+                            Text(label).lineLimit(2).truncationMode(.tail)
+                        }.frame(minWidth: 44, maxWidth: .infinity, minHeight: 44).contentShape(Rectangle())
+                    }
+                    .accessibilityLabel("Listen to source").accessibilityValue(label)
+                    .help("Choose a preview track. Edits use project audio settings.")
+                }
+            }
+            if case .failed(let reason) = playback.state {
+                Text(reason).foregroundStyle(.orange)
+            } else if media.kind == .audio && session.listen == nil {
+                Text("Choose a track to listen.").foregroundStyle(.secondary)
+            }
+        }
+    }
+
+    private func listen(_ index: Int?) {
+        playback.stop()
+        session.listen = index
+    }
+
+    private func scrub(_ draft: WorkspaceSourceRange) -> some View {
+        VStack(spacing: 0) {
+            SourceScrubber(clock: playback.clock, draft: draft, active: playback.active) { index in
+                playback.stop()
+                session.draft?.seek(index)
             }
             ViewThatFits(in: .horizontal) {
                 HStack(spacing: 0) {
@@ -160,17 +219,22 @@ struct WorkspaceSource: View {
     }
 
     @ViewBuilder private func steps(_ draft: WorkspaceSourceRange) -> some View {
-        control("Previous source frame", "chevron.left") { session.draft?.seek(draft.cursor - 1) }
-            .disabled(draft.cursor == draft.frames.lowerBound)
-        control("Next source frame", "chevron.right") { session.draft?.seek(draft.cursor + 1) }
-            .disabled(draft.cursor == draft.frames.upperBound)
+        control("Previous source frame", "chevron.left") { step(-1) }
+            .disabled(!playback.active && draft.cursor == draft.frames.lowerBound)
+        control("Next source frame", "chevron.right") { step(1) }
+            .disabled(!playback.active && draft.cursor == draft.frames.upperBound)
+    }
+
+    private func step(_ delta: Int64) {
+        playback.stop()
+        if let cursor = session.draft?.cursor { session.draft?.seek(cursor + delta) }
     }
 
     @ViewBuilder private var markers: some View {
-        Button { session.draft?.markIn() } label: {
+        Button { playback.stop(); session.draft?.markIn() } label: {
             Text("In").frame(minWidth: 44, maxWidth: .infinity, minHeight: 44).contentShape(Rectangle())
         }.accessibilityLabel("Mark source In")
-        Button { session.draft?.markOut() } label: {
+        Button { playback.stop(); session.draft?.markOut() } label: {
             Text("Out").frame(minWidth: 44, maxWidth: .infinity, minHeight: 44).contentShape(Rectangle())
         }.accessibilityLabel("Mark source Out")
     }
@@ -212,6 +276,7 @@ struct WorkspaceSource: View {
     }
 
     private func save(clear: Bool) {
+        playback.stop()
         guard ProjectItemTransfer.ready(model), let draft = session.current(model), draft.item == draft.media else { return }
         let saved = model.editProject(clear ? "Clear source marks" : "Save source marks") { p in
             if clear { p.clearSourceMarks(draft.media) }
@@ -288,6 +353,7 @@ struct WorkspaceSource: View {
     }
 
     private func place(_ mode: SourceEditMode, fit: Bool = false) {
+        playback.stop()
         guard ProjectItemTransfer.ready(model), let draft = session.current(model),
               draft.targets.warning(in: model.project, mediaID: draft.media) == nil,
               SourceEditTargets.contains(draft.span, item: draft.item, in: model.rootProject) else { return }
@@ -298,6 +364,27 @@ struct WorkspaceSource: View {
         model.player.pause()
         _ = model.sourceEditItem(draft.item, marks: draft.span, mode: mode, videoTrack: draft.targets.video,
                                  audioTrack: draft.targets.audio, fitToFill: fit)
+    }
+}
+
+private struct SourceScrubber: View {
+    @ObservedObject var clock: WorkspaceSourceClock
+    let draft: WorkspaceSourceRange
+    let active: Bool
+    let seek: (Int64) -> Void
+
+    var body: some View {
+        let index = active ? clock.frame : draft.cursor
+        let range = draft.frames
+        let timecode = draft.rate.timecode(draft.rate.time(ofFrame: index))
+        Text(timecode).monospacedDigit().foregroundStyle(Studio.sky)
+        if range.lowerBound < range.upperBound {
+            Slider(value: Binding(get: { Double(index) }, set: { seek(Int64($0.rounded())) }),
+                   in: Double(range.lowerBound)...Double(range.upperBound), step: 1)
+                .frame(minHeight: 44)
+                .accessibilityLabel("Source frame")
+                .accessibilityValue(timecode)
+        }
     }
 }
 

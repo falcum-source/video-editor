@@ -13,6 +13,7 @@ final class EditorModel: ObservableObject {
     let library: MediaLibrary
     let player: PlayerEngine
     let speakerAudition = SpeakerAudition()
+    weak var sourcePlayback: WorkspaceSourcePlayback?
     let exporter: Exporter
     let thumbnails: ThumbnailCache
     /// The shapes of the project's sounds, for the timeline. Made in the background and kept in the project's folder.
@@ -295,6 +296,7 @@ final class EditorModel: ObservableObject {
 
     /// Pauses and saves now.
     func close() {
+        sourcePlayback?.stop()
         speakerAudition.stop()
         if audioAnalysis.job == .remix { audioAnalysis.cancel() }
         cancelHighlights()
@@ -895,6 +897,7 @@ final class EditorModel: ObservableObject {
         showScopes([])
         cancelSave()
         player.pause()
+        sourcePlayback?.stop()
         speakerAudition.stop()
         if audioAnalysis.job == .remix { audioAnalysis.cancel() }
         cancelHighlights()

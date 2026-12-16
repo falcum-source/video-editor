@@ -70,4 +70,60 @@ final class WorkspaceSourceTests: XCTestCase {
         p.media = []
         XCTAssertFalse(draft.matches(p, path: [], asset: current))
     }
+
+    func testPlaybackClampsToInclusiveOutAndRestartsAtIn() throws {
+        let media = fixture().media[0]
+        let marks = TimeRange(start: rate.time(ofFrame: 10), end: rate.time(ofFrame: 20))
+        for cursor in [-1, 9, 10, 14, 18, 19, 20, 100] as [Int64] {
+            let plan = try WorkspaceSourcePlan(media: media, rate: rate, marks: marks, cursor: cursor,
+                                               stream: nil, trackIDs: [], censored: false)
+            let start = (10..<19).contains(cursor) ? cursor : 10
+            XCTAssertEqual(plan.range.start, rate.time(ofFrame: start))
+            XCTAssertEqual(plan.range.end, marks.end)
+            XCTAssertEqual(plan.frame(elapsed: .zero), start)
+            XCTAssertEqual(plan.frame(elapsed: rate.frame), start + 1)
+            XCTAssertEqual(plan.frame(elapsed: plan.range.duration), 19)
+            XCTAssertEqual(plan.frame(elapsed: media.duration), 19)
+        }
+        let single = try WorkspaceSourcePlan(media: media, rate: rate,
+            marks: TimeRange(start: marks.start, duration: rate.frame), cursor: 10,
+            stream: nil, trackIDs: [], censored: false)
+        XCTAssertEqual(single.frame(elapsed: rate.frame), 10)
+        XCTAssertThrowsError(try WorkspaceSourcePlan(media: media, rate: rate,
+            marks: TimeRange(start: media.duration, duration: rate.frame), cursor: 0,
+            stream: nil, trackIDs: [], censored: false))
+    }
+
+    func testListenNeverSubstitutesAnotherMicOrPlaysCensoredRecordingAudio() throws {
+        var p = fixture()
+        p.media[0].audioStreams = [MediaAudioStream(index: 0, trackID: 5), MediaAudioStream(index: 1, trackID: 8)]
+        let draft = try open(p)
+        func play(_ stream: Int?, actual: [Int] = [5, 8], censored: Bool = false) throws -> WorkspaceSourcePlan {
+            try WorkspaceSourcePlan(media: p.media[0], rate: rate, marks: draft.span, cursor: 0,
+                                    stream: stream, trackIDs: actual, censored: censored)
+        }
+        XCTAssertEqual(try play(1).stream, 1)
+        XCTAssertEqual(try play(1).trackID, 8)
+        XCTAssertNil(try play(nil, censored: true).stream)
+        XCTAssertThrowsError(try play(1, censored: true))
+        XCTAssertThrowsError(try play(1, actual: [8, 5]))
+        XCTAssertThrowsError(try play(1, actual: [5]))
+        XCTAssertThrowsError(try play(1, actual: [8, 8]))
+        XCTAssertThrowsError(try play(2))
+        p.media[0].audioStreams?[1].trackID = 0
+        XCTAssertThrowsError(try play(1))
+        XCTAssertFalse(draft.matches(p, path: [], asset: ObjectIdentifier(asset)))
+    }
+
+    func testLegacySongRequiresExactlyOneKnownPhysicalTrack() throws {
+        let song = MediaItem(name: "Song", kind: .audio, fileName: "song.m4a", duration: rate.time(ofFrame: 90))
+        func play(_ stream: Int?, _ ids: [Int]) throws -> WorkspaceSourcePlan {
+            try WorkspaceSourcePlan(media: song, rate: rate, marks: TimeRange(start: .zero, duration: song.duration),
+                                    cursor: 0, stream: stream, trackIDs: ids, censored: false)
+        }
+        XCTAssertEqual(try play(0, [17]).stream, 0)
+        XCTAssertThrowsError(try play(nil, [17]))
+        XCTAssertThrowsError(try play(0, [0]))
+        XCTAssertThrowsError(try play(0, [17, 19]))
+    }
 }

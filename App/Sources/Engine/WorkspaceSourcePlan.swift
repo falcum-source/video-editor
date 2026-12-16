@@ -7,6 +7,7 @@ struct WorkspaceSourcePlan {
     let range: TimeRange
     let rate: FrameRate
     let stream: Int?
+    let trackID: Int?
 
     enum Failure: LocalizedError {
         case changed, audio, censored, unavailable
@@ -44,6 +45,7 @@ struct WorkspaceSourcePlan {
         self.range = TimeRange(start: start, end: marks.end)
         self.rate = rate
         self.stream = stream
+        trackID = stream.map { trackIDs[$0] }
     }
 
     func frame(elapsed: EditorCore.Time) -> Int64 {

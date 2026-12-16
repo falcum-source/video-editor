@@ -12,6 +12,7 @@ struct WorkspaceSourceRange {
     let frames: ClosedRange<Int64>
     private let file: String
     private let duration: EditorCore.Time
+    private let audio: [MediaAudioStream]?
     private let bounds: TimeRange
     private let marks: SourceMarks?
     private(set) var first: Int64
@@ -39,6 +40,7 @@ struct WorkspaceSourceRange {
         self.rate = rate
         file = source.fileName
         duration = source.duration
+        audio = source.audioStreams
         marks = item == id ? project.sourceMarks(of: id) : nil
         frames = low...high
         first = start
@@ -53,7 +55,7 @@ struct WorkspaceSourceRange {
     func matches(_ project: Project, path: [UUID], asset: ObjectIdentifier) -> Bool {
         guard self.path == path, self.asset == asset, project.settings.frameRate == rate,
               let source = project.mediaItem(media), source.fileName == file, source.duration == duration,
-              project.sourceRange(ofItem: item) == bounds else { return false }
+              source.audioStreams == audio, project.sourceRange(ofItem: item) == bounds else { return false }
         if item != media { return project.panel.subclip(item)?.mediaID == media }
         return project.sourceMarks(of: media) == marks
     }

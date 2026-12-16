@@ -13,18 +13,18 @@ extension EditorModel {
     }
 }
 
-@MainActor final class WorkspaceSourceClock: ObservableObject {
+final class WorkspaceSourceClock: ObservableObject {
     @Published var frame: Int64 = 0
 }
 
 /// Installed only for an explicit Source play. Program, recording and speech
 /// review always reclaim transport, even while AVFoundation is preparing.
-@MainActor final class WorkspaceSourcePlayback: ObservableObject {
+final class WorkspaceSourcePlayback: ObservableObject {
     typealias Failure = WorkspaceSourcePlan.Failure
     enum State: Equatable { case idle, preparing, playing, failed(String) }
     @Published private(set) var state = State.idle
     var active: Bool { state == .preparing || state == .playing }
-    var preview: PreviewSurface? { player.map { PreviewSurface(player: $0) } }
+    @MainActor var preview: PreviewSurface? { player.map { PreviewSurface(player: $0) } }
     let clock = WorkspaceSourceClock()
     private var player: AVPlayer?
     private var timeObserver: Any?
@@ -35,6 +35,13 @@ extension EditorModel {
     private var generation = UUID()
     private var plan: WorkspaceSourcePlan?
     private var land: ((Int64) -> Void)?
+
+    deinit {
+        preparation?.cancel()
+        status?.invalidate()
+        if let timeObserver { player?.removeTimeObserver(timeObserver) }
+        player?.pause()
+    }
 
     func stop() { finish(.idle) }
 
@@ -60,6 +67,7 @@ extension EditorModel {
         if state != result { state = result }
     }
 
+    @MainActor
     func start(model: EditorModel, media: UUID, marks: TimeRange, cursor: Int64, stream: Int?,
                onStop: @escaping (Int64) -> Void) {
         stop()
@@ -72,6 +80,8 @@ extension EditorModel {
                                                    marks: marks, cursor: cursor, stream: stream,
                                                    trackIDs: entry.streams.map { Int($0.trackID) },
                                                    censored: stream != nil && model.rootProject.censoredMediaIDs.contains(media))
+            if model.sourcePlayback !== self { model.sourcePlayback?.stop() }
+            model.sourcePlayback = self
             model.speakerAudition.stop()
             model.player.pause()
             state = .preparing
@@ -103,7 +113,7 @@ extension EditorModel {
         } catch { finish(.failed(error.localizedDescription)) }
     }
 
-    private func eligible(_ model: EditorModel) -> Bool {
+    @MainActor private func eligible(_ model: EditorModel) -> Bool {
         model.isOpen && !model.isGone && !model.isDragging && !model.isImporting &&
         !model.isRecordingVoiceOver && !model.voiceOver.isRecording && !model.exporter.isExporting &&
         UIApplication.shared.applicationState == .active
@@ -165,18 +175,19 @@ extension EditorModel {
 
     /// Never attach the raw recording. The player can only select the
     /// requested track, with no material before In or beyond Out.
-    nonisolated static func composition(_ plan: WorkspaceSourcePlan, from entry: MediaLibrary.Loaded,
-                                        video: Bool) async throws -> AVComposition {
+    static func composition(_ plan: WorkspaceSourcePlan, from entry: MediaLibrary.Loaded,
+                            video: Bool) async throws -> AVComposition {
         guard let identity = entry.fileIdentity, await MediaFileIdentity.read(entry.asset.url) == identity
         else { throw Failure.changed }
         let cut = AVMutableComposition()
         var tracks: [AVAssetTrack] = []
         if video {
-            guard let picture = entry.video else { throw Failure.changed }
+            guard let picture = entry.video, picture.asset === entry.asset else { throw Failure.changed }
             tracks.append(picture)
         }
         if let index = plan.stream {
-            guard let audio = entry.audio(stream: index) else { throw Failure.changed }
+            guard let audio = entry.audio(stream: index), Int(audio.trackID) == plan.trackID,
+                  audio.asset === entry.asset else { throw Failure.changed }
             tracks.append(audio)
         }
         for source in tracks {
@@ -198,7 +209,8 @@ extension EditorModel {
             else { throw Failure.unavailable }
             if sound { track.naturalTimeScale = scale }
             else { track.preferredTransform = entry.preferredTransform }
-            let offset = CMTimeSubtract(start, base)
+            let offset = sound ? CMTimeSubtract(start, base).convertScale(scale, method: .roundTowardZero)
+                               : CMTimeSubtract(start, base)
             try track.insertTimeRange(CMTimeRange(start: start, end: end), of: source, at: offset)
             let pieces = track.segments.filter { !$0.isEmpty }
             guard !pieces.isEmpty, pieces.allSatisfy({ $0.sourceTrackID == source.trackID }) else { throw Failure.changed }

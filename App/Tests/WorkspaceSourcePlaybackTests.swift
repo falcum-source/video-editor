@@ -1,0 +1,85 @@
+import AVFoundation
+import EditorCore
+import XCTest
+@testable import Editor
+
+final class WorkspaceSourcePlaybackTests: XCTestCase {
+    @MainActor
+    func testNativeCutContainsOnlyMarkedPicturesOrSelectedSoundAndRejectsReplacement() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let tone = root.appendingPathComponent("Song.m4a")
+        try SampleMedia.makeTone(at: tone, seconds: 2)
+        let movie = root.appendingPathComponent("Movie.mov")
+        try await SampleMedia.makeVideo(at: movie, width: 128, height: 96, seconds: 2, color: SampleMedia.demoRed)
+        let library = MediaLibrary(folder: root.appendingPathComponent("Media"))
+        let rate = FrameRate.ntsc30
+        let marks = TimeRange(start: rate.time(ofFrame: 5), end: rate.time(ofFrame: 27))
+        for file in [movie, tone] {
+            let media = try await library.importFile(at: file)
+            let entry = try XCTUnwrap(library.entry(media.id))
+            let video = media.kind == .video
+            let plan = try WorkspaceSourcePlan(media: media, rate: rate, marks: marks, cursor: 9,
+                                               stream: video ? nil : 0, trackIDs: entry.streams.map { Int($0.trackID) },
+                                               censored: false)
+            let cut = try await WorkspaceSourcePlayback.composition(plan, from: entry, video: video)
+            let tracks = try await cut.load(.tracks)
+            XCTAssertEqual(tracks.count, 1)
+            let track = try XCTUnwrap(tracks.first as? AVCompositionTrack)
+            XCTAssertEqual(track.mediaType, video ? .video : .audio)
+            let segment = try XCTUnwrap(track.segments.first { !$0.isEmpty })
+            let original = try XCTUnwrap(video ? entry.video : entry.audio(stream: 0))
+            XCTAssertEqual(segment.sourceTrackID, original.trackID)
+            XCTAssertEqual(segment.timeMapping.source.duration.seconds, plan.range.duration.cm.seconds, accuracy: 0.001)
+            if !video {
+                XCTAssertGreaterThanOrEqual(segment.timeMapping.source.start, plan.range.start.cm)
+                XCTAssertLessThanOrEqual(segment.timeMapping.source.end, plan.range.end.cm)
+            }
+            try Data(contentsOf: file).write(to: library.url(media), options: .atomic)
+            do {
+                _ = try await WorkspaceSourcePlayback.composition(plan, from: entry, video: video)
+                XCTFail("Accepted replaced recording")
+            } catch WorkspaceSourcePlan.Failure.changed {}
+        }
+    }
+
+    @MainActor
+    func testSourcePreparationYieldsToProgramHistoryAndClose() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = ProjectStore(root: root.appendingPathComponent("Projects"))
+        var project = try store.create(name: "Audition")
+        let tone = root.appendingPathComponent("Source.m4a")
+        try SampleMedia.makeTone(at: tone, seconds: 2)
+        let library = MediaLibrary(folder: store.mediaFolder(project.id))
+        let song = try await library.importFile(at: tone)
+        project.media = [song]
+        _ = try project.insert(media: song.id, inTrack: project.audioTracks[0].id, at: .zero)
+        try store.save(project)
+        let model = EditorModel(project: project, store: store)
+        defer { model.close() }
+        await model.open()
+        let playback = WorkspaceSourcePlayback()
+        let timeline = try XCTUnwrap(model.player.player.currentItem)
+        func begin() {
+            playback.start(model: model, media: song.id, marks: TimeRange(start: .zero, duration: Time(seconds: 1)),
+                           cursor: 0, stream: 0) { _ in XCTFail("A cancelled preparation must not move the cursor") }
+            XCTAssertEqual(playback.state, .preparing)
+        }
+        begin()
+        model.player.play()
+        XCTAssertEqual(playback.state, .idle)
+        model.player.pause()
+        begin()
+        model.player.seek(to: Time(seconds: 0.5))
+        XCTAssertEqual(playback.state, .idle)
+        XCTAssertTrue(model.player.player.currentItem === timeline)
+        begin()
+        XCTAssertTrue(model.edit("Rename") { $0.name = "Second take" })
+        XCTAssertEqual(playback.state, .idle)
+        begin()
+        model.close()
+        XCTAssertEqual(playback.state, .idle)
+    }
+}
