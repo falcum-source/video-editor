@@ -72,6 +72,7 @@ final class TimelineSurface: UIView, UIScrollViewDelegate {
     private var position = Time.zero
     private var updating = false
     private var zoomStart: CGFloat?
+    private var pinchVisibility = TimelinePinchVisibility()
     private var pinchRows: [Int: Range<Int>] = [:]
     private weak var zoom: TimelineZoom?
     private var scrubbing = false
@@ -437,7 +438,10 @@ final class TimelineSurface: UIView, UIScrollViewDelegate {
         }
     }
 
-    private func recycle(_ ids: Set<UUID>) {
+    private func recycle(_ stale: Set<UUID>, pinching: Bool = false) {
+        let ids = pinchVisibility.recyclable(stale, pinching: pinching) { [visible] id, hidden in
+            visible[id]?.isHidden = hidden
+        }
         clipWindow = nil
         cutWindow = nil
         for id in ids {
@@ -500,7 +504,7 @@ final class TimelineSurface: UIView, UIScrollViewDelegate {
                 }
             }
         }
-        recycle(stale)
+        recycle(stale, pinching: zoomStart != nil)
         // The end of a pinch invalidates this cache before filling new slots.
         clipWindow = window
     }

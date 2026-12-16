@@ -69,6 +69,21 @@ struct TimelineClipWindow: Equatable {
     }
 }
 
+/// A pinch only stretches views mounted at its start. Hide the ones outside
+/// the new span so they can return if the user reverses before lifting.
+struct TimelinePinchVisibility {
+    private var hidden: Set<UUID> = []
+
+    mutating func recyclable(_ stale: Set<UUID>, pinching: Bool,
+                             setHidden: (UUID, Bool) -> Void) -> Set<UUID> {
+        let next: Set<UUID> = pinching ? stale : []
+        for id in hidden where !next.contains(id) { setHidden(id, false) }
+        for id in next where !hidden.contains(id) { setHidden(id, true) }
+        hidden = next
+        return pinching ? [] : stale
+    }
+}
+
 /// Extra ticks on either side let playback translate one strip without rasterising
 /// the labels on every frame. Recenter after a seek or before reaching the edge.
 struct TimelineTickWindow: Equatable {
