@@ -77,6 +77,57 @@ final class TranscriptPanelTests: XCTestCase {
 
     #if DEBUG
     @MainActor
+    func testCensorKeepAndSkipNeverScheduleAReplacement() {
+        continueAfterFailure = false
+        let app = openTranscript(["-demo", "-demoSpeakers"])
+        let open = app.buttons["Auto censor"]
+        let apply = app.buttons["Apply"]
+        let menu = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Treatment for hear,'")).firstMatch
+        func review() {
+            XCTAssertTrue(open.waitForHittable())
+            open.tap()
+            let words = app.textFields["censor.include"]
+            XCTAssertTrue(words.waitForHittable())
+            words.tap()
+            words.typeText("hear")
+            let hide = app.buttons["censor.hideKeyboard"]
+            XCTAssertTrue(hide.waitForHittable())
+            hide.tap()
+            XCTAssertTrue(hide.waitForNonExistence(timeout: 3))
+            let list = app.scrollViews["censor.review"]
+            XCTAssertTrue(list.appears(within: 5))
+            for _ in 0..<4 {
+                if menu.waitForHittable(timeout: 1, within: list.frame) { break }
+                list.swipeUp()
+            }
+            XCTAssertTrue(menu.waitForHittable(within: list.frame))
+            XCTAssertTrue(menu.label.contains("Stream 1"))
+            assertMinimumTouchTarget(menu)
+        }
+        review()
+        menu.tap()
+        XCTAssertTrue(app.buttons["Skip"].waitForHittable())
+        app.buttons["Skip"].tap()
+        XCTAssertTrue(menu.waitForHittable())
+        XCTAssertFalse(apply.isEnabled)
+        menu.tap()
+        XCTAssertTrue(app.buttons["Mute"].waitForHittable())
+        app.buttons["Mute"].tap()
+        XCTAssertTrue(apply.waitForHittable())
+        apply.tap()
+        XCTAssertTrue(app.buttons["censor.close"].waitForNonExistence(timeout: 10))
+        review()
+        XCTAssertFalse(apply.isEnabled)
+        XCTAssertTrue(app.staticTexts["Current · Mute"].appears(within: 5))
+        capture(app, "Keep existing mute")
+        menu.tap()
+        XCTAssertTrue(app.buttons["Keep existing edits"].waitForHittable())
+        app.buttons["Keep existing edits"].tap()
+        XCTAssertTrue(menu.waitForHittable())
+        XCTAssertFalse(apply.isEnabled)
+    }
+
+    @MainActor
     func testSearchSurvivesKeyboardDismissalAndCloseReturnsToHomeBar() {
         continueAfterFailure = false
         let device = XCUIDevice.shared
@@ -218,6 +269,16 @@ final class TranscriptPanelTests: XCTestCase {
         let compare = app.buttons["Choose voice example"]
         XCTAssertTrue(compare.waitForHittable())
         XCTAssertFalse(example.exists)
+        compare.tap()
+        let explain = app.buttons["Why can’t I pin this?"].firstMatch
+        XCTAssertTrue(explain.waitForHittable())
+        explain.tap()
+        let reason = app.alerts["Can’t pin voice example"]
+        XCTAssertTrue(reason.appears(within: 5))
+        XCTAssertTrue(reason.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'Word times overlap.'")).firstMatch.exists)
+        reason.buttons["OK"].tap()
+        XCTAssertTrue(compare.waitForHittable())
+        XCTAssertTrue((next.value as? String)?.contains("Speaker 2") == true)
         compare.tap()
         let second = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Speaker 2 ·'")).firstMatch
         XCTAssertTrue(second.waitForHittable())

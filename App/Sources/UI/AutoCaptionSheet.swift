@@ -160,6 +160,21 @@ struct AutoCaptionSheet: View {
         .interactiveDismissDisabled(busy)
         .task {
             guard !loadedLanguages else { return }
+            #if DEBUG
+            // Exercise both local and server-only rows without depending on
+            // which speech packs the simulator happens to have installed.
+            let arguments = ProcessInfo.processInfo.arguments
+            if arguments.contains("-demo") && arguments.contains("-demoCaptionLanguages") {
+                languages = [
+                    RecognitionLanguage(id: "en-US", name: "English", onDevice: true),
+                    RecognitionLanguage(id: "fr-FR", name: "French (France)", onDevice: true),
+                    RecognitionLanguage(id: "fr-CA", name: "French (Canada)", onDevice: false)
+                ]
+                language = "en-US"
+                loadedLanguages = true
+                return
+            }
+            #endif
             let available = await Task.detached(priority: .userInitiated) {
                 EditorModel.captionLanguages()
             }.value

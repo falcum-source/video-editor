@@ -98,6 +98,7 @@ struct CaptionLanguagePicker: View {
             .contentShape(Rectangle())
         }
         .disabled(locked)
+        .accessibilityIdentifier("captions.language.\(option.id)")
         .accessibilityAddTraits(current ? .isSelected : [])
     }
 }
