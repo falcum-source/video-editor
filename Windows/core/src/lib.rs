@@ -24,6 +24,7 @@ pub mod fft;
 pub mod graphics;
 pub mod groups;
 pub mod hdr;
+pub mod highlights;
 pub mod history;
 pub mod import;
 pub mod key_shortcuts;

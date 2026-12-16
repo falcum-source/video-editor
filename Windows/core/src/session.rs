@@ -133,6 +133,12 @@ struct Request {
     /// `autoReframe` (reframe.rs): the subject's boxes in the clip's media time, and how calm the moves are.
     subject: Option<Vec<SubjectSample>>,
     smoothness: Option<f64>,
+    /// `highlights` (highlights.rs): a recording's signals (for `mediaID`), how cues count and highlights are
+    /// picked, and what to make of them ("markers", "subclips" or "assemble"; `name` and a crossfade of `duration`).
+    highlight_signals: Option<crate::highlights::HighlightSignals>,
+    highlight_weights: Option<crate::highlights::HighlightWeights>,
+    highlight_settings: Option<crate::highlights::HighlightSettings>,
+    highlight_action: Option<String>,
     template: Option<crate::templates::GraphicTemplate>,
     options: Option<crate::templates::TemplateOptions>,
     nest: Option<bool>,
@@ -1067,6 +1073,31 @@ impl Session {
             "setMixVoiceMic" => {
                 let (strip, e, mic) = (mix_strip(&r)?, need(r.effect_id)?, need(r.voice_mic.clone())?);
                 edit(perform(h, open, "Microphone", |p| p.set_mix_voice_mic(&mic, e, strip)))?;
+            }
+            "highlights" => {
+                use crate::highlights::*;
+                let (media, action) = (need(r.media_id)?, need(r.highlight_action.clone())?);
+                let mut signals = need(r.highlight_signals.clone())?;
+                signals.media_id = media;
+                let hits = r.transcript.as_ref().map(|t| HighlightKeywords::standard().hits(&t.words)).unwrap_or_default();
+                let scores = HighlightScorer::score(&signals, &hits, &r.highlight_weights.unwrap_or_default());
+                let settings = r.highlight_settings.unwrap_or_default();
+                let found = |p: &Project| HighlightFinder::find(&scores, signals.duration, &settings, None, Some(p.settings.frame_rate));
+                match action.as_str() {
+                    "markers" => {
+                        perform_any(h, open, "Add highlight markers", |p| { let f = found(p); p.add_highlight_markers(&f, media, None, MarkerColor::Red) })?;
+                    }
+                    "subclips" => {
+                        let made = perform_any(h, None, "Make highlight subclips", |p| { let f = found(p); p.make_highlight_subclips(&f, media, HIGHLIGHT_BIN_NAME, None) })?;
+                        out["itemIDs"] = json!(made.1);
+                    }
+                    "assemble" => {
+                        let (name, crossfade) = (r.name.clone(), r.duration.unwrap_or(Time::ZERO));
+                        let id = perform_any(h, None, "Assemble highlights", |p| { let f = found(p); p.assemble_highlights(&f, media, name.as_deref(), crossfade) })?;
+                        out["itemID"] = json!(id);
+                    }
+                    _ => return Err(MISSING.to_string()),
+                }
             }
             "autoReframe" => {
                 use crate::tracking::{TrackSample, TrackedPath};
