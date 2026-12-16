@@ -42,8 +42,13 @@ pub struct CardShare {
 unsafe impl Send for CardShare {}
 unsafe impl Sync for CardShare {}
 
-/// Pictures kept on the card at most (each a decoded picture held by the cache or being drawn).
-const MOST: usize = 48;
+/// Card memory the shared pictures may take at most: as much as the decoded-picture cache holds (each picture it
+/// keeps is one of these) and some more for those being drawn. Counted in bytes like the cache, so the pool never
+/// runs out before the cache is full: a picture that can't be shared fails, and its file then decodes on the
+/// processor.
+const MOST_BYTES: usize = crate::media::scheduler::CACHE_BYTES + (96 << 20);
+
+fn bytes(size: (u32, u32)) -> usize { size.0 as usize * size.1 as usize * 3 / 2 }
 
 impl CardShare {
     /// For `device` when it is Direct3D 12 on the same graphics chip as the decoders and takes NV12 textures.
@@ -130,9 +135,10 @@ impl CardShare {
         if let Some(s) = pool.iter().find(|s| s.size == size && Arc::strong_count(&s.keep) == 1) {
             return Some((s.d11.clone(), s.texture.clone(), s.keep.clone()));
         }
-        // Too many held: let go of free ones of other sizes first.
-        if pool.len() >= MOST { pool.retain(|s| Arc::strong_count(&s.keep) > 1); }
-        if pool.len() >= MOST { return None; }
+        // Too much held: let go of free ones (of other sizes) first.
+        let held = |pool: &Vec<Shared>| pool.iter().map(|s| bytes(s.size)).sum::<usize>() + bytes(size);
+        if held(&pool) > MOST_BYTES { pool.retain(|s| Arc::strong_count(&s.keep) > 1); }
+        if held(&pool) > MOST_BYTES { return None; }
         let made = self.make(size)?;
         let out = (made.d11.clone(), made.texture.clone(), made.keep.clone());
         pool.push(made);

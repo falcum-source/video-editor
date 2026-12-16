@@ -45,8 +45,12 @@ pub fn run_checks(folder: &Path, report: &mut Report) {
         if !made { continue; }
         report.step("scrub", |r| { scrub_check(r, &path, false); Ok(()) });
         report.step("scrub, warmed", |r| { scrub_check(r, &path, true); Ok(()) });
-        report.step("play", |r| { play_check(r, &path, 1.0, FRAMES); Ok(()) });
-        report.step("play backwards", |r| { play_check(r, &path, -1.0, FRAMES); Ok(()) });
+        // As the preview plays (decoded on the graphics chip, kept there), then with the pictures copied to memory,
+        // then decoded on the processor (no hardware decoder).
+        for how in [Decoding::Card, Decoding::Memory, Decoding::Processor] {
+            report.step(&format!("play, {}", how.name()), |r| { play_check(r, &path, 1.0, FRAMES, how); Ok(()) });
+            report.step(&format!("play backwards, {}", how.name()), |r| { play_check(r, &path, -1.0, FRAMES, how); Ok(()) });
+        }
     }
     // Speeds (ramps reach these) and backwards on a 1080p file long enough to measure at 8×.
     report.group("playback: speeds (1080p H.264)");
@@ -60,7 +64,7 @@ pub fn run_checks(folder: &Path, report: &mut Report) {
     }).is_some();
     if made {
         for speed in [1.0, -1.0, 2.0, 4.0, 8.0, -4.0] {
-            report.step(&format!("play at {speed}×"), |r| { play_check(r, &path, speed, long); Ok(()) });
+            report.step(&format!("play at {speed}×"), |r| { play_check(r, &path, speed, long, Decoding::Memory); Ok(()) });
         }
     }
     report.group("export: smart rendering");
@@ -175,43 +179,109 @@ fn scrub_check(r: &mut Report, path: &Path, warm: bool) {
                     m.gpu_decoders, m.cpu_decoders));
 }
 
+/// Where the preview's pictures are decoded and kept, in a playback check.
+#[derive(Clone, Copy, PartialEq)]
+enum Decoding {
+    /// On the graphics chip, the pictures left there for the card renderer (what the app does when it can).
+    Card,
+    /// On the graphics chip, each picture copied into memory (the processor renderer's way).
+    Memory,
+    /// On the processor (`DESTINOVA_DECODE=cpu`): a computer without a hardware decoder.
+    Processor,
+}
+
+impl Decoding {
+    fn name(self) -> &'static str {
+        match self { Decoding::Card => "kept on the card", Decoding::Memory => "copied to memory", Decoding::Processor => "decoded on the processor" }
+    }
+}
+
+/// A Direct3D 12 device for pictures kept on the card, made once (as the window's would be).
+fn card_device() -> Option<&'static wgpu::Device> {
+    static DEVICE: std::sync::OnceLock<Option<wgpu::Device>> = std::sync::OnceLock::new();
+    DEVICE.get_or_init(|| crate::render::gpu::headless(true).ok().map(|r| r.device().clone())).as_ref()
+}
+
+/// Processor time this process has used, in seconds (all its threads).
+fn cpu_seconds() -> f64 {
+    use windows::Win32::Foundation::FILETIME;
+    use windows::Win32::System::Threading::{GetCurrentProcess, GetProcessTimes};
+    let (mut created, mut ended, mut kernel, mut user) = (FILETIME::default(), FILETIME::default(), FILETIME::default(), FILETIME::default());
+    // SAFETY: out-pointers to locals, for this process.
+    let _ = unsafe { GetProcessTimes(GetCurrentProcess(), &mut created, &mut ended, &mut kernel, &mut user) };
+    let s = |t: FILETIME| ((t.dwHighDateTime as u64) << 32 | t.dwLowDateTime as u64) as f64 / 1e7;
+    s(kernel) + s(user)
+}
+
 /// Plays the file for its length as the preview does (asking each screen refresh for the frame the clock is in):
-/// how many frames' own pictures never came while the clock was in them.
-fn play_check(r: &mut Report, path: &Path, speed: f64, frames_in_file: u32) {
+/// how many frames' own pictures never came while the clock was in them, and how much processor time it took.
+fn play_check(r: &mut Report, path: &Path, speed: f64, frames_in_file: u32, how: Decoding) {
+    let name = if how == Decoding::Memory { format!("play at {speed}× (30 fps out)") } else { format!("play at {speed}× (30 fps out, {})", how.name()) };
     let server = FrameServer::new();
+    if how == Decoding::Card {
+        let Some(device) = card_device() else {
+            r.skip(&name, "no graphics device for the pictures here");
+            return;
+        };
+        if !server.send_to_card(Some(device)) {
+            r.skip(&name, "pictures can't stay on this graphics card (not Direct3D 12 with NV12 textures, or another chip than the decoder's)");
+            return;
+        }
+    }
+    if how == Decoding::Processor { std::env::set_var("DESTINOVA_DECODE", "cpu"); }
+    let result = play(&server, path, speed, frames_in_file);
+    std::env::remove_var("DESTINOVA_DECODE");
+    let Some(p) = result else {
+        r.check(&name, false, "the first frame never came");
+        return;
+    };
+    let share = if p.frames > 0 { p.late as f64 * 100.0 / p.frames as f64 } else { 100.0 };
+    let on_card = if how == Decoding::Card { format!("; {} of {} pictures shown from the card", p.on_card, p.shown) } else { String::new() };
+    r.check(&name, p.frames > 0 && (how != Decoding::Card || p.on_card > 0),
+            format!("{} of {} frames late ({share:.1}%); processor {:.0}% of one core; {} pictures decoded ({:.0} a second); {} jumps; {} on the graphics chip, {} on the processor{on_card}",
+                    p.late, p.frames, p.cpu * 100.0 / p.seconds, p.decoded, p.decoded as f64 / p.seconds, p.seeks, p.gpu_decoders, p.cpu_decoders));
+}
+
+/// What playing a file measured.
+struct Played { late: u32, frames: u32, decoded: u64, seeks: u64, seconds: f64, cpu: f64, shown: u32, on_card: u32, gpu_decoders: usize, cpu_decoders: usize }
+
+fn play(server: &FrameServer, path: &Path, speed: f64, frames_in_file: u32) -> Option<Played> {
     let length = frames_in_file as f64 / FPS as f64;
     // Forwards from the start, backwards from the last frame.
     let first = if speed < 0.0 { frames_in_file - 1 } else { 0 };
-    if wait_for(Duration::from_secs(30), || server.frame(path, frame_time(first), true, PREVIEW_WIDTH).filter(|f| f.time == frame_time(first))).is_none() {
-        r.check(&format!("play at {speed}×"), false, "the first frame never came");
-        return;
-    }
+    wait_for(Duration::from_secs(30), || server.frame(path, frame_time(first), true, PREVIEW_WIDTH).filter(|f| f.time == frame_time(first)))?;
     let before = media::stats();
+    let cpu_before = cpu_seconds();
     let start = Instant::now();
     let (mut late, mut frames, mut current, mut got) = (0u32, 0u32, u64::MAX, false);
+    let (mut shown, mut on_card) = (0u32, 0u32);
     // The output plays at FPS; each output frame shows the file's picture `speed` frames on.
     let playing_for = (length / speed.abs() - 0.1).max(0.2);
     while start.elapsed().as_secs_f64() < playing_for {
         let out = (start.elapsed().as_secs_f64() * FPS as f64) as u64;
         let source = (first as f64 + out as f64 * speed).clamp(0.0, frames_in_file as f64 - 1.0) as u32;
         let want = frame_time(source);
-        let on_time = server.frame(path, want, true, PREVIEW_WIDTH).is_some_and(|f| f.time == want);
+        let picture = server.frame(path, want, true, PREVIEW_WIDTH).filter(|f| f.time == want);
+        let on_time = picture.is_some();
         if out != current {
             if current != u64::MAX { frames += 1; if !got { late += 1; } }
             current = out;
             got = on_time;
+            if let Some(f) = &picture {
+                shown += 1;
+                if f.card.is_some() { on_card += 1; }
+            }
         } else {
             got |= on_time;
         }
         // About a 240 Hz screen: frequent enough not to miss a frame's window.
         std::thread::sleep(Duration::from_millis(4));
     }
+    let seconds = start.elapsed().as_secs_f64();
+    let cpu = cpu_seconds() - cpu_before;
     let m = media::stats();
-    let decoded = m.frames_decoded.saturating_sub(before.frames_decoded);
-    let share = if frames > 0 { late as f64 * 100.0 / frames as f64 } else { 100.0 };
-    r.check(&format!("play at {speed}× (30 fps out)"), frames > 0,
-            format!("{late} of {frames} frames late ({share:.1}%); {decoded} pictures decoded ({:.0} a second); {} jumps; {} on the graphics chip, {} on the processor",
-                    decoded as f64 / start.elapsed().as_secs_f64(), m.seeks.saturating_sub(before.seeks), m.gpu_decoders, m.cpu_decoders));
+    Some(Played { late, frames, decoded: m.frames_decoded.saturating_sub(before.frames_decoded), seeks: m.seeks.saturating_sub(before.seeks),
+                  seconds, cpu, shown, on_card, gpu_decoders: m.gpu_decoders, cpu_decoders: m.cpu_decoders })
 }
 
 /// Playback follows the sound card's clock (the picture is the frame the sound is in), so picture and sound can't

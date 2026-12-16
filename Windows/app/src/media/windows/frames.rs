@@ -28,6 +28,8 @@ impl Open for MediaFoundation {
     type Decoder = VideoDecoder;
     fn thread_start(&self) { com::ensure(); }
     fn video(&self, path: &Path, max_width: u32, gpu: bool) -> Option<VideoDecoder> {
+        // DESTINOVA_DECODE=cpu: the processor decodes (to compare, and a way out of a bad graphics driver).
+        let gpu = gpu && !std::env::var("DESTINOVA_DECODE").is_ok_and(|v| v == "cpu");
         let card = self.card.lock().clone();
         if let (true, Some(share)) = (gpu, card) {
             // Files the chip can't hand over as NV12 decode into memory as before.
