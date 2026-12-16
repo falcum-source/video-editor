@@ -34,14 +34,38 @@ extension XCTestCase {
     }
 
     @MainActor
-    func undoInspectorEdit(_ app: XCUIApplication, file: StaticString = #filePath, line: UInt = #line) {
-        let undo = app.buttons["Undo"]
-        guard undo.waitForHittable() else {
-            return XCTFail("Undo unavailable after inspector change", file: file, line: line)
+    func undoInspectorEdit(_ app: XCUIApplication, expecting action: String? = nil,
+                           file: StaticString = #filePath, line: UInt = #line) {
+        let undo = app.buttons["editor.undo"].firstMatch
+        let enabled = NSPredicate(format: "exists == true AND enabled == true")
+        let ready = XCTNSPredicateExpectation(predicate: enabled, object: undo)
+        guard XCTWaiter.wait(for: [ready], timeout: 5) == .completed else {
+            return XCTFail("Transport Undo missing or disabled after editing. \(undo.debugDescription)",
+                           file: file, line: line)
         }
+        // The narrow Program panel scrolls horizontally. Only scroll when a
+        // control is enabled but clipped, never to bypass a live edit.
+        let strip = app.scrollViews["editor.transportScroll"].firstMatch
+        for _ in 0..<3 where !undo.isHittable && strip.exists {
+            if undo.frame.midX < strip.frame.midX { strip.swipeRight() }
+            else { strip.swipeLeft() }
+        }
+        guard undo.waitForHittable() else {
+            return XCTFail("Transport Undo enabled but obscured. \(undo.debugDescription)", file: file, line: line)
+        }
+        if let action {
+            let committed = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", action), object: undo)
+            guard XCTWaiter.wait(for: [committed], timeout: 4) == .completed else {
+                return XCTFail("Expected Undo \(action). \(undo.debugDescription)", file: file, line: line)
+            }
+        }
+        let name = undo.value as? String
         undo.tap()
-        let complete = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == true AND enabled == true"),
-                                                object: app.buttons["Redo"])
-        XCTAssertEqual(XCTWaiter.wait(for: [complete], timeout: 4), .completed, file: file, line: line)
+        let redo = app.buttons["editor.redo"].firstMatch
+        let completed = name.map { NSPredicate(format: "exists == true AND enabled == true AND value == %@", $0) }
+            ?? enabled
+        let complete = XCTNSPredicateExpectation(predicate: completed, object: redo)
+        XCTAssertEqual(XCTWaiter.wait(for: [complete], timeout: 5), .completed,
+                       "Redo should contain the action just undone", file: file, line: line)
     }
 }
