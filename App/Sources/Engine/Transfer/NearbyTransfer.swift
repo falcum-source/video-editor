@@ -244,6 +244,8 @@ final class NearbyTransfer: ObservableObject {
             } catch let error where (error as? CocoaError)?.code == .fileWriteOutOfSpace
                 || (error as? POSIXError)?.code == .ENOSPC {
                 if !Task.isCancelled { stop("Not enough storage. Free space, then retry the same files in the same order.") }
+            } catch NearbyError.sourceChanged {
+                if !Task.isCancelled { stop("A file changed or is unavailable. Check the files and select them again.") }
             } catch NearbyError.singleOnly {
                 if !Task.isCancelled { stop("This device only accepts one file per transfer.") }
             } catch {

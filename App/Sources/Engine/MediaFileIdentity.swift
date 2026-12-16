@@ -47,6 +47,13 @@ struct MediaFileIdentity: Hashable, Sendable {
         return Self(info)
     }
 
+    /// Verify the open file itself, even if the pathname is changed mid-read.
+    static func readOnWorker(_ handle: FileHandle) -> Self? {
+        var info = stat()
+        guard fstat(handle.fileDescriptor, &info) == 0 else { return nil }
+        return Self(info)
+    }
+
     #if canImport(Darwin)
     final class Watch: @unchecked Sendable {
         private let source: DispatchSourceFileSystemObject

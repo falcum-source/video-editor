@@ -268,6 +268,82 @@ final class NearbyTransferTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: receipt.files[0]), source)
     }
 
+    func testReplacementDuringApprovalIsNeverSentEvenWithTheSameSizeAndDate() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let cache = root.appendingPathComponent("Cache")
+        let documents = root.appendingPathComponent("Documents")
+        try FileManager.default.createDirectory(at: documents, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let urls = ["first.mov", "second.destinova"].map { root.appendingPathComponent($0) }
+        try Data([1]).write(to: urls[0])
+        let date = Date(timeIntervalSince1970: 1_700_000_000)
+        func replace(_ byte: UInt8) throws {
+            try Data(repeating: byte, count: 20).write(to: urls[1], options: .atomic)
+            try FileManager.default.setAttributes([.modificationDate: date], ofItemAtPath: urls[1].path)
+        }
+        try replace(2)
+        let (sender, receiver) = Pipe.pair()
+        let codes = Comparison()
+        async let upload: Void = send(sender, codes, urls)
+        let link = NearbyLink(receiver)
+        try await link.pair(sending: false) { await codes.check($0) }
+        var written = Data()
+        do {
+            defer { receiver.close() }
+            _ = try await link.download(accept: { _ in try replace(3) }, progress: { _, _ in },
+                                        writeChunk: { output, data in
+                written.append(data)
+                try output.write(contentsOf: data)
+            }, folders: (cache, documents))
+            XCTFail("Published a recording that was never offered")
+        } catch TransferPlan.Failure.invalid {}
+        do {
+            try await upload
+            XCTFail("Sent changed media")
+        } catch NearbyError.sourceChanged {}
+        XCTAssertEqual(written, Data([1]))
+        XCTAssertTrue(try FileManager.default.contentsOfDirectory(atPath: documents.path).isEmpty)
+    }
+
+    func testInPlaceWriteAfterFirstChunkCannotSendTheNextChunk() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let cache = root.appendingPathComponent("Cache")
+        let documents = root.appendingPathComponent("Documents")
+        try FileManager.default.createDirectory(at: documents, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let url = root.appendingPathComponent("video.mov")
+        let size = TransferPlan.defaultChunkSize
+        try Data(repeating: 5, count: size + 1).write(to: url)
+        let (sender, receiver) = Pipe.pair()
+        let codes = Comparison()
+        async let upload: Void = send(sender, codes, [url])
+        let link = NearbyLink(receiver)
+        try await link.pair(sending: false) { await codes.check($0) }
+        var written = 0
+        do {
+            defer { receiver.close() }
+            _ = try await link.download(accept: { _ in }, progress: { _, _ in }, writeChunk: { output, data in
+                written += data.count
+                try output.write(contentsOf: data)
+                if written == size {
+                    let source = try FileHandle(forWritingTo: url)
+                    defer { try? source.close() }
+                    try source.seek(toOffset: UInt64(size))
+                    try source.write(contentsOf: Data([6]))
+                    try FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSince1970: 1)],
+                                                          ofItemAtPath: url.path)
+                }
+            }, folders: (cache, documents))
+            XCTFail("Published mixed revisions")
+        } catch TransferPlan.Failure.invalid {}
+        do {
+            try await upload
+            XCTFail("Sent changed media")
+        } catch NearbyError.sourceChanged {}
+        XCTAssertEqual(written, size)
+        XCTAssertTrue(try FileManager.default.contentsOfDirectory(atPath: documents.path).isEmpty)
+    }
+
     func testReplacingStagedFileAfterHashingCannotPublishDifferentBytes() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         let cache = root.appendingPathComponent("Cache")
