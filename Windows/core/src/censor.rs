@@ -72,6 +72,36 @@ impl CaptionCleanup {
     /// Nothing is changed.
     pub fn is_off(&self) -> bool { !self.remove_fillers && self.profanity == ProfanityFilter::Off }
 
+    /// Filler sounds of each language, as said ("um", "euh").
+    pub fn default_fillers(language: &str) -> Option<&'static [&'static str]> {
+        Some(match language {
+            "en" => &["um", "umm", "uh", "uhh", "uhm", "er", "erm", "hmm", "mm", "mhm"],
+            "nl" => &["eh", "euh", "uh", "uhm", "ehm", "hm", "hmm"],
+            "fr" => &["euh", "heu", "hum", "hmm"],
+            "de" => &["äh", "ähm", "öh", "öhm", "hm", "hmm"],
+            "es" => &["eh", "em", "ehm", "mmm"],
+            "it" => &["ehm", "eh", "mmm"],
+            "pt" => &["ãh", "hum", "hmm"],
+            _ => return None,
+        })
+    }
+
+    /// The filler sounds to leave out of captions, as tokens, longest phrase first: the user's own list, else the
+    /// language's (or its base language's).
+    pub fn filler_phrases(&self) -> Vec<Vec<String>> {
+        let list: Vec<String> = match &self.fillers {
+            Some(f) => f.clone(),
+            None => {
+                let code = if self.language.is_empty() { "en".to_string() } else { self.language.to_lowercase() };
+                let base = code.split(['-', '_']).next().unwrap_or("").to_string();
+                Self::default_fillers(&code).or_else(|| Self::default_fillers(&base)).unwrap_or(&[]).iter().map(|s| s.to_string()).collect()
+            }
+        };
+        let mut out: Vec<Vec<String>> = list.iter().map(|f| crate::transcript::search::tokens(f)).filter(|t| !t.is_empty()).collect();
+        out.sort_by_key(|p| std::cmp::Reverse(p.len()));
+        out
+    }
+
     /// Whether a word, as said, is a swear word by the lists.
     pub fn is_profane(&self, word: &str) -> bool {
         let t = token(word);

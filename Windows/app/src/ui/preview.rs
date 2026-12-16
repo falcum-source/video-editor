@@ -570,7 +570,8 @@ impl Preview {
         let original = if settings.width > 0 && item.width > 0 { item.width as f64 / settings.width as f64 } else { 0.0 };
         let size = (settings.width.max(1) as u32, settings.height.max(1) as u32);
         let hdr = crate::render::hdr::HdrSource::for_clip(project, clip, crate::render::hdr::screen_range(project));
-        let show = match looks.look_of_hdr(clip, hdr, &frame, t, size, original, &editor.media_folder()) {
+        let subject = crate::render::look::SubjectRef::for_clip(project, clip);
+        let show = match looks.look_of_hdr(clip, hdr, subject, &frame, t, size, original, &editor.media_folder()) {
             super::look_worker::Looked::Plain => Some(frame.clone()),
             super::look_worker::Looked::Ready(done) => Some(done),
             super::look_worker::Looked::Drawing => if self.texture.is_none() { Some(frame.clone()) } else { None },

@@ -61,6 +61,13 @@ struct SilenceDialog {
 }
 
 impl DetectPanels {
+    /// Esc on one of the three windows: it closes, as by its Cancel (a job already running goes on).
+    pub fn close_windows(&mut self) {
+        self.beats_window = None;
+        self.scenes_window = None;
+        self.silence = None;
+    }
+
     pub fn can(&self, a: Action, editor: &Editor) -> bool {
         let p = editor.project();
         let clip = editor.selected_clip();

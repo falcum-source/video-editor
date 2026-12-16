@@ -98,6 +98,9 @@ fn replacements(p: &Project, clip: Id) -> Vec<(Id, String)> {
 }
 
 impl ClipTools {
+    /// Esc on the Picture in picture window.
+    pub fn close_pip(&mut self) { self.pip = false; }
+
     pub fn open_pip(&mut self) { self.pip = true; }
 
     pub fn open_paste_attributes(&mut self, p: &Project, clipboard: &Clipboard, ids: &[Id]) {

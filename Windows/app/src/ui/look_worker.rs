@@ -30,6 +30,7 @@ struct Job {
     frame: Arc<Frame>,
     clip: Clip,
     hdr: Option<crate::render::hdr::HdrSource>,
+    subject: Option<crate::render::look::SubjectRef>,
     time: Time,
     size: (u32, u32),
     original: f64,
@@ -72,22 +73,23 @@ impl LookWorker {
     #[cfg(test)]
     pub fn look_of(&mut self, clip: &Clip, frame: &Arc<Frame>, time: Time, size: (u32, u32), original: f64,
                    media_folder: &std::path::Path) -> Looked {
-        self.look_of_hdr(clip, None, frame, time, size, original, media_folder)
+        self.look_of_hdr(clip, None, None, frame, time, size, original, media_folder)
     }
 
     /// `look_of` for a clip of an HDR file, its picture read as `hdr` says (render/hdr.rs).
     #[allow(clippy::too_many_arguments)]
-    pub fn look_of_hdr(&mut self, clip: &Clip, hdr: Option<crate::render::hdr::HdrSource>, frame: &Arc<Frame>, time: Time,
+    pub fn look_of_hdr(&mut self, clip: &Clip, hdr: Option<crate::render::hdr::HdrSource>,
+                       subject: Option<crate::render::look::SubjectRef>, frame: &Arc<Frame>, time: Time,
                        size: (u32, u32), original: f64, media_folder: &std::path::Path) -> Looked {
         // A picture left on the graphics card has no bytes to draw on here (the card renderer draws those).
         if (hdr.is_none() && render::changes_nothing(&ClipLook::read(clip))) || frame.card.is_some() { return Looked::Plain; }
-        // Masks made for Remove background since the picture was drawn draw it again.
-        let masks = crate::render::look::SubjectRef::for_clip(clip).map_or(0, |m| Arc::as_ptr(&m.0) as u64);
+        // A cutout saved for Remove background since the picture was drawn draws it again.
+        let masks = subject.as_ref().and_then(|m| m.0.at(clip.source_time(time))).map_or(0, |m| Arc::as_ptr(&m) as u64);
         let key = Key { picture: Arc::as_ptr(frame) as usize, look: look_hash(clip) ^ hdr.is_some() as u64 ^ masks.rotate_left(17), source: clip.source_time(time) };
         if let Some(found) = self.done.lock().pictures.get(&key) { return Looked::Ready(found.clone()); }
         if self.asked != Some(key) {
             self.asked = Some(key);
-            let _ = self.tx.send(Job { key, frame: frame.clone(), clip: clip.clone(), hdr, time, size, original,
+            let _ = self.tx.send(Job { key, frame: frame.clone(), clip: clip.clone(), hdr, subject, time, size, original,
                 media_folder: media_folder.to_path_buf() });
         }
         Looked::Drawing
@@ -122,7 +124,7 @@ fn work(rx: Receiver<Job>, done: Arc<Mutex<Done>>, wake: Arc<dyn Fn() + Send + S
         let Some((_, library)) = &luts else { continue };
         let mut rgba = job.frame.rgba.clone();
         let (w, h) = (job.frame.width, job.frame.height);
-        let drawn = render::process_rgba_hdr(&mut rgba, w, h, &job.clip, job.hdr, job.time, job.size, job.original, library);
+        let drawn = render::process_rgba_hdr(&mut rgba, w, h, &job.clip, job.hdr, job.subject, job.time, job.size, job.original, library);
         let picture = if drawn { Arc::new(Frame { width: w, height: h, rgba, card: None, deep: None, time: job.frame.time }) } else { job.frame.clone() };
         {
             let mut d = done.lock();
