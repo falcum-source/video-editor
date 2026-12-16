@@ -184,10 +184,16 @@ final class ProxyEngineTests: XCTestCase {
             model.redo()
             model.close()
         }
-        // Opening the project again removes the file it no longer uses.
+        // Backgrounding closes the edit but retains its undo history. Another
+        // window opening the saved project must keep that source available.
         let saved = try XCTUnwrap(store.savedProject(project.id))
         let again = await MainActor.run { EditorModel(project: saved, store: store) }
         await again.open()
+        XCTAssertTrue(FileManager.default.fileExists(atPath: library.url(item).path))
+        await MainActor.run {
+            model.release()
+            again.release()
+        }
         XCTAssertFalse(FileManager.default.fileExists(atPath: library.url(item).path))
         XCTAssertTrue(FileManager.default.fileExists(atPath: library.url(saved.media[0]).path))
     }
