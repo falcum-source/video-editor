@@ -7,14 +7,12 @@
 
 use super::frames::{self, FrameRequest, Gray};
 use super::job::{AnalysisError, AnalysisResult, Job};
-use super::tracking::{self, KeyframeReducer, PictureBox, TrackedPath, READING_SIZE};
-use editor_core::{Clip, Easing, FitMode, Id, MediaKind, Project, Time};
+use super::tracking::{self, PictureBox, TrackedPath, READING_SIZE};
+use editor_core::{Clip, FitMode, Id, MediaKind, Project};
 
 /// The marker a reframed clip carries in its extra fields, so the toggle knows it is on.
 pub const MARK: &str = "autoReframe";
 
-/// Position changes smaller than this (a fraction of the frame) aren't worth a keyframe.
-const TOLERANCE: f64 = 0.004;
 
 /// A guess at what the eye goes to: the cells of the picture with the most detail (edges), weighted towards the
 /// middle, as a box from the picture's centre in picture widths and heights (y down). A flat picture gives its
@@ -130,42 +128,12 @@ pub fn reframe_copy_job(source_folder: std::path::PathBuf, project: Project, sha
     })
 }
 
-/// Where the clip's Position should be at each tracked time so the thing is in the middle of the frame, as
-/// (timeline time, x, y) in frame widths and heights, the picture filling the frame (`picture`: the media's size,
-/// `frame`: the project's) and never uncovering an edge. Smoothed over `smooth` seconds so the pan doesn't jitter.
-pub fn pan_points(path: &TrackedPath, clip: &Clip, picture: (f64, f64), frame: (f64, f64), smooth: f64) -> Vec<(Time, f64, f64)> {
-    let (pw, ph) = picture;
-    let (fw, fh) = frame;
-    let fill = (fw / pw).max(fh / ph) * clip.transform.scale;
-    // The picture's size in frame widths and heights.
-    let (sw, sh) = (pw * fill / fw, ph * fill / fh);
-    let (room_x, room_y) = (((sw - 1.0) / 2.0).max(0.0), ((sh - 1.0) / 2.0).max(0.0));
-    path.smoothed(smooth).samples().iter().filter_map(|s| {
-        let t = clip.timeline_time_at_source(s.time);
-        (t >= clip.start && t <= clip.end()).then(|| {
-            (t, (-s.b.center_x * sw).clamp(-room_x, room_x), (-s.b.center_y * sh).clamp(-room_y, room_y))
-        })
-    }).collect()
-}
-
-/// Makes the clip fill the frame and pan along the path: Position X and Y keyframes over the clip (replacing its
-/// own), marked as an auto reframe.
+/// Makes the clip fill the frame and pan along the path (the core's auto reframe, as on the iPad, at its default
+/// smoothness): Position X and Y keyframes over the clip (replacing its own), marked as an auto reframe.
 pub fn apply(p: &mut Project, path: &TrackedPath, clip_id: Id) -> Result<(), String> {
-    use crate::editor::looks::{self, ClipProperty};
-    let clip = p.clip(clip_id).cloned().ok_or("The clip is no longer there.")?;
-    let item = p.media_item(clip.media_id).cloned().ok_or("The clip's media is no longer there.")?;
-    let points = pan_points(path, &clip, (item.width.max(1) as f64, item.height.max(1) as f64),
-        (p.settings.width.max(1) as f64, p.settings.height.max(1) as f64), 0.8);
-    if points.is_empty() { return Err("The clip has nothing tracked to pan along.".into()); }
-    clear_keys(p, clip_id)?;
-    p.adjust(clip_id, |c| { c.transform.fit = FitMode::Fill; c.extra.insert(MARK.into(), true.into()); }).map_err(|e| e.to_string())?;
-    for (property, pick) in [(ClipProperty::X, 0usize), (ClipProperty::Y, 1usize)] {
-        let values: Vec<(Time, f64)> = points.iter().map(|pt| (pt.0, if pick == 0 { pt.1 } else { pt.2 })).collect();
-        for key in KeyframeReducer::reduce(&values, TOLERANCE) {
-            looks::set_keyframe(p, property, clip_id, key.time, key.value, Easing::EaseInOut).map_err(|e| e.to_string())?;
-        }
-    }
-    Ok(())
+    if path.is_empty() { return Err("The clip has nothing tracked to pan along.".into()); }
+    p.auto_reframe(clip_id, path, 50.0).map_err(|e| e.to_string())?;
+    p.adjust(clip_id, |c| { c.extra.insert(MARK.into(), true.into()); }).map_err(|e| e.to_string())
 }
 
 /// Takes the pan away again: the position keyframes go, the clip is centred and fits the frame as before.
@@ -193,7 +161,7 @@ pub fn is_on(clip: &Clip) -> bool { clip.extra.get(MARK).and_then(|v| v.as_bool(
 mod tests {
     use super::*;
     use crate::analysis::tracking::TrackSample;
-    use editor_core::{MediaItem, PlaceMode};
+    use editor_core::{MediaItem, PlaceMode, Time};
 
     fn s(x: f64) -> Time { Time::seconds(x) }
 
@@ -235,15 +203,13 @@ mod tests {
         // A thing drifting from left of centre to right of centre.
         let samples = (0..=20).map(|i| TrackSample::new(s(i as f64 * 0.5), PictureBox::new(-0.2 + 0.4 * i as f64 / 20.0, 0.0, 0.1, 0.2))).collect();
         let path = TrackedPath::new(samples);
-        let clip = p.clip(id).unwrap().clone();
-        let pts = pan_points(&path, &clip, (1920.0, 1080.0), (1080.0, 1920.0), 0.0);
-        // The picture filled to the frame's height is 1920/1080*1920 = 3413 px wide: 3.16 frames; room 1.08 each side.
-        let (first, last) = (pts.first().unwrap(), pts.last().unwrap());
-        assert!(first.1 > 0.0 && last.1 < 0.0, "thing on the left: the picture moves right");
-        assert!(pts.iter().all(|p| p.1.abs() <= 1.0786 && p.2 == 0.0));
         apply(&mut p, &path, id).unwrap();
         let c = p.clip(id).unwrap();
         assert!(is_on(c) && c.transform.fit == FitMode::Fill);
+        // The picture filled to the frame's height is 1920/1080*1920 = 3413 px wide: 3.16 frames; room 1.08 each side.
+        let xs = c.keys_of(editor_core::ClipProperty::X);
+        assert!(xs.first().unwrap().value > 0.0 && xs.last().unwrap().value < 0.0, "thing on the left: the picture moves right");
+        assert!(xs.iter().all(|k| k.value.abs() <= 1.0786) && c.keys_of(editor_core::ClipProperty::Y).is_empty());
         assert!(!crate::editor::looks::clip_keys(c, crate::editor::looks::ClipProperty::X).is_empty());
         assert!(p.problems().is_empty(), "{:?}", p.problems());
         remove(&mut p, id).unwrap();

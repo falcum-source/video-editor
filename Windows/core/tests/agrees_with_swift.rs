@@ -915,7 +915,20 @@ fn random_newer_request(rng: &mut Rng) -> (Value, Vec<(&'static str, Target)>) {
     let modes = ["nearestFree", "ripple", "overwrite"];
     let bits = |rng: &mut Rng| if rng.chance(10) { 0 } else { (rng.next() as u32) & (rng.next() as u32) };
     let tracks = |rng: &mut Rng| rng.below(3) as i64 - 1;
-    match rng.below(46) {
+    match rng.below(48) {
+        // Auto reframe: a subject wandering (or standing still) through the clip's media time.
+        46 | 47 => {
+            let s = Time::PER_SECOND;
+            let still = rng.chance(20);
+            let (mut x, mut y) = (rng.unit() - 0.5, rng.unit() - 0.5);
+            let subject: Vec<Value> = (0..rng.below(40)).map(|i| {
+                if !still { x += (rng.unit() - 0.5) * 0.1; y += (rng.unit() - 0.5) * 0.05; }
+                json!({"time": i as i64 * s / 10 + rng.below(2) as i64 * 1000, "box": {"centerX": x, "centerY": y, "width": 0.2, "height": 0.3}})
+            }).collect();
+            let mut request = json!({"op": "autoReframe", "subject": subject});
+            if rng.chance(70) { request["smoothness"] = json!(rng.unit() * 140.0 - 20.0); }
+            (request, vec![("clipID", Target::Clip(rng.below(50)))])
+        }
         // Censoring swear words: a transcript said in every file, the clean-up rules and one sound for every hit.
         43 | 44 => {
             let said = ["Well", "fuck", "this", "shit!", "is", "WTF", "nice", "Scheiße", "assess"];

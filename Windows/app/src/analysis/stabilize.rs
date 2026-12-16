@@ -309,12 +309,12 @@ impl StabilizationSolution {
 
     /// A box of the unstabilised picture where it is in the stabilised one (the zoom included).
     pub fn stabilized(&self, b: PictureBox, source_time: Time, zoom: f64) -> PictureBox {
-        b.mapped(&self.warp(source_time, zoom), self.aspect)
+        super::tracking::map_box(&b, &self.warp(source_time, zoom), self.aspect)
     }
 
     /// A box of the stabilised picture where it is in the unstabilised one.
     pub fn unstabilized(&self, b: PictureBox, source_time: Time, zoom: f64) -> PictureBox {
-        b.mapped(&self.warp(source_time, zoom).inverse(), self.aspect)
+        super::tracking::map_box(&b, &self.warp(source_time, zoom).inverse(), self.aspect)
     }
 }
 
@@ -332,28 +332,7 @@ impl Stabilizer {
 
     /// Values smoothed with a Gaussian of `sigma` samples. The ends are mirrored through the end value, so a steady
     /// pan stays exactly as it is up to the last frame.
-    pub fn smooth(values: &[f64], sigma: f64) -> Vec<f64> {
-        let n = values.len();
-        if sigma <= 0.01 || n <= 2 { return values.to_vec(); }
-        let reach = ((3.0 * sigma).ceil() as usize).max(1);
-        let weights: Vec<f64> = (0..=reach).map(|k| (-((k * k) as f64) / (2.0 * sigma * sigma)).exp()).collect();
-        let at = |j: i64| -> f64 {
-            let last = n as i64 - 1;
-            if j < 0 { return 2.0 * values[0] - values[(-j).min(last) as usize]; }
-            if j > last { return 2.0 * values[n - 1] - values[(2 * last - j).max(0) as usize]; }
-            values[j as usize]
-        };
-        (0..n)
-            .map(|i| {
-                let (mut sum, mut total) = (values[i] * weights[0], weights[0]);
-                for (k, w) in weights.iter().enumerate().skip(1) {
-                    sum += (at(i as i64 - k as i64) + at(i as i64 + k as i64)) * w;
-                    total += 2.0 * w;
-                }
-                sum / total
-            })
-            .collect()
-    }
+    pub fn smooth(values: &[f64], sigma: f64) -> Vec<f64> { editor_core::tracking::smooth(values, sigma) }
 
     /// A camera path smoothed number by number.
     pub fn smooth_path(path: &[CameraPose], sigma: f64) -> Vec<CameraPose> {
@@ -433,12 +412,7 @@ impl Stabilizer {
     }
 
     /// The usual length of a frame in seconds (the median gap), 1/30 when unknown.
-    pub fn frame_seconds(times: &[Time]) -> f64 {
-        let mut gaps: Vec<f64> = times.windows(2).map(|w| (w[1] - w[0]).as_seconds()).filter(|g| *g > 0.0).collect();
-        if gaps.is_empty() { return 1.0 / 30.0; }
-        gaps.sort_by(|a, b| a.total_cmp(b));
-        gaps[gaps.len() / 2]
-    }
+    pub fn frame_seconds(times: &[Time]) -> f64 { editor_core::tracking::frame_seconds(times) }
 }
 
 // MARK: - Measuring the motion
@@ -866,7 +840,7 @@ mod tests {
         let back = sol.unstabilized(there, a.times[2], 1.2);
         assert!((back.center_x - b.center_x).abs() < 1e-12 && (back.center_y - b.center_y).abs() < 1e-12);
         assert!((there.width - 0.24).abs() < 1e-12);
-        let moved = b.mapped(&CameraPose::shift(0.16, 0.0), 1.6);
+        let moved = super::super::tracking::map_box(&b, &CameraPose::shift(0.16, 0.0), 1.6);
         assert!((moved.center_x - 0.2).abs() < 1e-12);
     }
 

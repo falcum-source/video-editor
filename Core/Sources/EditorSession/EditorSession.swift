@@ -185,6 +185,9 @@ public final class EditorSession {
         var pitch: Double?
         var samples: [Double]?
         var removePrevious: Bool?
+        /// `autoReframe` (Reframe.swift): the subject's boxes in the clip's media time, and how calm the moves are.
+        var subject: [SubjectSample]?
+        var smoothness: Double?
         /// For `addTemplate`.
         var template: GraphicTemplate?
         var options: TemplateOptions?
@@ -1037,6 +1040,9 @@ public final class EditorSession {
             guard let mic = VoiceMic(rawValue: try need(r.voiceMic)) else { throw EditError.outOfRange }
             try perform("Microphone") { try $0.setMixVoiceMic(mic, of: effect, in: strip) }
 
+        case "autoReframe":
+            let id = try need(r.clipID), subject = TrackedPath(try need(r.subject).map { TrackSample(time: $0.time, box: $0.box) })
+            try perform("Auto reframe") { try $0.autoReframe(id, subject: subject, smoothness: r.smoothness ?? 50) }
         case "autoCensor":
             let template = try need(r.transcript), sound = try need(r.censorSound), cleanup = r.cleanup ?? CaptionCleanup()
             try perform("Censor words") { p in
@@ -1160,6 +1166,12 @@ public final class EditorSession {
             case .missing: return "A value the request needs is missing."
             }
         }
+    }
+
+    /// One box of a followed subject, as `autoReframe` takes it.
+    struct SubjectSample: Decodable {
+        var time: Time
+        var box: PictureBox
     }
 
     private func need<T>(_ value: T?) throws -> T {

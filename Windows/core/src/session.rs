@@ -130,6 +130,9 @@ struct Request {
     pitch: Option<f64>,
     samples: Option<Vec<f64>>,
     remove_previous: Option<bool>,
+    /// `autoReframe` (reframe.rs): the subject's boxes in the clip's media time, and how calm the moves are.
+    subject: Option<Vec<SubjectSample>>,
+    smoothness: Option<f64>,
     template: Option<crate::templates::GraphicTemplate>,
     options: Option<crate::templates::TemplateOptions>,
     nest: Option<bool>,
@@ -186,6 +189,14 @@ impl Default for Session {
 }
 
 const MISSING: &str = "A value the request needs is missing.";
+
+/// One box of a followed subject, as `autoReframe` takes it.
+#[derive(Clone, Deserialize)]
+struct SubjectSample {
+    time: Time,
+    #[serde(rename = "box")]
+    b: crate::tracking::PictureBox,
+}
 
 fn need<T>(v: Option<T>) -> Result<T, String> { v.ok_or_else(|| MISSING.to_string()) }
 fn edit<T>(r: Result<T, EditError>) -> Result<T, String> { r.map_err(|e| e.to_string()) }
@@ -1056,6 +1067,13 @@ impl Session {
             "setMixVoiceMic" => {
                 let (strip, e, mic) = (mix_strip(&r)?, need(r.effect_id)?, need(r.voice_mic.clone())?);
                 edit(perform(h, open, "Microphone", |p| p.set_mix_voice_mic(&mic, e, strip)))?;
+            }
+            "autoReframe" => {
+                use crate::tracking::{TrackSample, TrackedPath};
+                let id = need(r.clip_id)?;
+                let subject = TrackedPath::new(need(r.subject.clone())?.into_iter().map(|s| TrackSample::new(s.time, s.b)).collect());
+                let smoothness = r.smoothness.unwrap_or(50.0);
+                edit(perform(h, open, "Auto reframe", |p| p.auto_reframe(id, &subject, smoothness)))?;
             }
             "autoCensor" => {
                 use crate::censor::{word_id, CensorSound, WordCensor};
