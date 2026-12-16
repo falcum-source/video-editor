@@ -1609,7 +1609,8 @@ fn caption_styles_check(r: &mut Report, folder: &Path, made: &Made) -> Result<()
         let c = p.insert(vid, v1, Time::ZERO, PlaceMode::NearestFree, false).map_err(|e| format!("place: {e:?}"))?.id;
         p.trim_end(c, secs(3.0), false).map_err(|e| format!("trim: {e:?}"))?;
         add_captions(&mut p, &lines, &preset.style).map_err(|e| format!("{}: {e:?}", preset.name))?;
-        let out = folder.join("export-caption-style.mp4");
+        // One file each: the frame server remembers pictures by file name.
+        let out = folder.join(format!("export-caption-style-{}.mp4", preset.id));
         run_export(r, &format!("caption style {}", preset.name), ExportJob::start(p.clone(), made.media.clone(), out.clone(), ExportSettings::for_project(&p)))?;
         let changed = |t: f64| -> Result<usize, String> {
             let (got, src) = (exact_frame(&server, &out, t, SRC_W, SRC_FPS)?, exact_frame(&server, &made.files.video, t, SRC_W, SRC_FPS)?);
