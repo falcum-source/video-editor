@@ -10,6 +10,7 @@ struct ExportTextTrack {
 
     let role: Role
     let format: CMFormatDescription
+    let mediaTimeScale: CMTimeScale
     /// Every sample, end to end over the exported range (timeline time, as the writer's session is).
     let samples: [CMSampleBuffer]
     /// ISO 639-2 code for the subtitle track ("und": not said).
@@ -81,12 +82,39 @@ enum ExportTextTracks {
     private static func track(_ role: ExportTextTrack.Role, _ samples: [TimedText.Sample], width: Int,
                               height: Int) -> ExportTextTrack? {
         guard let format = formatDescription(role, width: width, height: height) else { return nil }
-        let buffers = samples.compactMap { sampleBuffer($0, format: format) }
-        guard buffers.count == samples.count else { return nil }
-        return ExportTextTrack(role: role, format: format, samples: buffers)
+        // MP4 and MOV store each sample delta in 32 bits. A seven-second blank
+        // already overflows at the editor's 705,600,000 ticks per second.
+        let scale = timeScale(for: samples)
+        var buffers: [CMSampleBuffer] = []
+        for sample in samples {
+            let info = timing(for: sample, scale: scale)
+            guard info.duration > .zero else { continue }
+            guard let buffer = sampleBuffer(sample, format: format, timing: info) else { return nil }
+            buffers.append(buffer)
+        }
+        guard !buffers.isEmpty else { return nil }
+        return ExportTextTrack(role: role, format: format, mediaTimeScale: scale, samples: buffers)
     }
 
-    static func sampleBuffer(_ sample: TimedText.Sample, format: CMFormatDescription) -> CMSampleBuffer? {
+    static func timeScale(for samples: [TimedText.Sample]) -> CMTimeScale {
+        // All supported frame rates, including NTSC, land on whole ticks at 120 kHz.
+        var scale: CMTimeScale = 120_000
+        let longest = samples.map { $0.range.duration }.max() ?? .zero
+        while scale > 1 && longest.cm.convertScale(scale, method: .roundAwayFromZero).value > Int64(UInt32.max) {
+            scale = max(1, scale / 10)
+        }
+        return scale
+    }
+
+    static func timing(for sample: TimedText.Sample, scale: CMTimeScale) -> CMSampleTimingInfo {
+        // Round shared boundaries in the same clock to avoid drift between cues.
+        let start = sample.range.start.cm.convertScale(scale, method: .roundHalfAwayFromZero)
+        let end = sample.range.end.cm.convertScale(scale, method: .roundHalfAwayFromZero)
+        return CMSampleTimingInfo(duration: end - start, presentationTimeStamp: start, decodeTimeStamp: .invalid)
+    }
+
+    private static func sampleBuffer(_ sample: TimedText.Sample, format: CMFormatDescription,
+                                     timing: CMSampleTimingInfo) -> CMSampleBuffer? {
         let bytes = TimedText.sampleData(sample.text)
         var block: CMBlockBuffer?
         guard CMBlockBufferCreateWithMemoryBlock(allocator: kCFAllocatorDefault, memoryBlock: nil,
@@ -99,8 +127,7 @@ enum ExportTextTracks {
                                           dataLength: bytes.count)
         }
         guard copied == noErr else { return nil }
-        var timing = CMSampleTimingInfo(duration: sample.range.duration.cm, presentationTimeStamp: sample.range.start.cm,
-                                        decodeTimeStamp: .invalid)
+        var timing = timing
         var size = bytes.count
         var buffer: CMSampleBuffer?
         let status = CMSampleBufferCreateReady(allocator: kCFAllocatorDefault, dataBuffer: block,

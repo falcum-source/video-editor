@@ -4,6 +4,7 @@ final class ColourGradingTests: XCTestCase {
     @MainActor
     func testGradeAndUndo() {
         XCUIDevice.shared.orientation = .portrait
+        continueAfterFailure = false
         let app = XCUIApplication()
         app.launchArguments = ["-demo"]
         app.launch()
@@ -19,13 +20,13 @@ final class ColourGradingTests: XCTestCase {
         let grading = app.buttons["Colour grading"].firstMatch
         XCTAssertTrue(grading.waitForExistence(timeout: 5))
         grading.tap()
-        let tool = app.buttons["Grading tool"].firstMatch
+        let tool = app.descendants(matching: .any)["grade.tool"].firstMatch
         let luma = app.sliders["Luma"].firstMatch
         XCTAssertTrue(luma.waitForExistence(timeout: 5))
-        luma.adjust(toNormalizedSliderPosition: 0.65)
+        dragInspectorSlider(luma, in: app, from: 0.5, to: 0.65)
         XCTAssertTrue(app.buttons["Reset Lift"].isEnabled)
         capture("Colour wheels", app)
-        app.buttons["Undo"].tap()
+        undoInspectorEdit(app)
         XCTAssertFalse(app.buttons["Reset Lift"].isEnabled)
 
         tool.tap()
@@ -54,19 +55,19 @@ final class ColourGradingTests: XCTestCase {
         XCTAssertTrue(app.buttons["Remove match"].waitForExistence(timeout: 12))
         let strength = app.sliders["Match strength"]
         let original = strength.value as? String
-        strength.adjust(toNormalizedSliderPosition: 0.4)
+        dragInspectorSlider(strength, in: app, from: 1, to: 0.4)
         XCTAssertNotEqual(strength.value as? String, original)
         let lightness = app.switches["Match lightness"]
         lightness.tap()
         XCTAssertEqual(lightness.value as? String, "0")
         capture("Colour matching", app)
-        app.buttons["Undo"].tap()
+        undoInspectorEdit(app)
         XCTAssertEqual(lightness.value as? String, "1")
-        app.buttons["Undo"].tap()
+        undoInspectorEdit(app)
         XCTAssertEqual(strength.value as? String, original)
 
         app.buttons["Scopes"].tap()
-        let scope = app.buttons["Scope type"].firstMatch
+        let scope = app.descendants(matching: .any)["grade.scopeType"].firstMatch
         XCTAssertTrue(scope.waitForExistence(timeout: 5))
         scope.tap()
         app.buttons["Vectorscope"].tap()

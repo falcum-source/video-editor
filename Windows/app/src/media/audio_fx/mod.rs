@@ -10,7 +10,9 @@ mod dsp;
 pub mod keyframes;
 mod loudness;
 pub mod meter;
+pub mod moods;
 pub mod repair;
+pub mod voice;
 
 pub use keyframes::Animatable;
 pub use loudness::{Loudness, VolumeCurve};
@@ -28,19 +30,28 @@ pub enum AudioEffectKind {
     Equalizer, HighPass, LowPass, Compressor, NoiseGate, Reverb, Delay, Pitch, VoiceEnhance,
     /// Noise reduction, de-esser and hum removal (repair.rs).
     Denoise, DeEss, DeHum,
+    /// A peak limiter with no look-ahead (`PeakLimiter`).
+    Limiter,
+    /// A sound mood ("Behind a wall", "Underwater"…, moods.rs) and Enhance voice (voice.rs).
+    Mood, EnhanceVoice,
 }
 
 /// One setting of an effect: its key as saved, its range and its default.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Parameter { pub key: &'static str, pub min: f64, pub max: f64, pub default: f64 }
 
+/// A filter's resonance when flat, as Swift saves it (not exactly 1/√2).
+#[allow(clippy::approx_constant)]
+const Q_FLAT: f64 = 0.7071;
+
 const fn p(key: &'static str, min: f64, max: f64, default: f64) -> Parameter { Parameter { key, min, max, default } }
 
 impl AudioEffectKind {
-    pub const ALL: [AudioEffectKind; 12] = [
+    pub const ALL: [AudioEffectKind; 15] = [
         AudioEffectKind::Equalizer, AudioEffectKind::HighPass, AudioEffectKind::LowPass, AudioEffectKind::Compressor,
         AudioEffectKind::NoiseGate, AudioEffectKind::Reverb, AudioEffectKind::Delay, AudioEffectKind::Pitch,
         AudioEffectKind::VoiceEnhance, AudioEffectKind::Denoise, AudioEffectKind::DeEss, AudioEffectKind::DeHum,
+        AudioEffectKind::Limiter, AudioEffectKind::Mood, AudioEffectKind::EnhanceVoice,
     ];
 
     /// The name it is saved under.
@@ -58,6 +69,9 @@ impl AudioEffectKind {
             AudioEffectKind::Denoise => "denoise",
             AudioEffectKind::DeEss => "deEss",
             AudioEffectKind::DeHum => "deHum",
+            AudioEffectKind::Limiter => "limiter",
+            AudioEffectKind::Mood => "mood",
+            AudioEffectKind::EnhanceVoice => "enhanceVoice",
         }
     }
 
@@ -71,8 +85,9 @@ impl AudioEffectKind {
             // Low shelf at 120 Hz, a bell at `midFrequency`, high shelf at 8 kHz.
             AudioEffectKind::Equalizer => { const P: &[Parameter] = &[p("low", -24.0, 24.0, 0.0), p("mid", -24.0, 24.0, 0.0),
                                             p("midFrequency", 200.0, 5000.0, 1000.0), p("high", -24.0, 24.0, 0.0)]; P }
-            AudioEffectKind::HighPass => { const P: &[Parameter] = &[p("frequency", 20.0, 2000.0, 80.0)]; P }
-            AudioEffectKind::LowPass => { const P: &[Parameter] = &[p("frequency", 500.0, 20000.0, 8000.0)]; P }
+            // Resonance is the filter's Q: 0.7071 flat (Swift's exact number), higher rings at the cutoff.
+            AudioEffectKind::HighPass => { const P: &[Parameter] = &[p("frequency", 20.0, 2000.0, 80.0), p("resonance", 0.5, 10.0, Q_FLAT)]; P }
+            AudioEffectKind::LowPass => { const P: &[Parameter] = &[p("frequency", 50.0, 20000.0, 8000.0), p("resonance", 0.5, 10.0, Q_FLAT)]; P }
             AudioEffectKind::Compressor => { const P: &[Parameter] = &[p("threshold", -60.0, 0.0, -18.0), p("ratio", 1.0, 20.0, 4.0),
                                              p("attack", 0.1, 200.0, 10.0), p("release", 10.0, 2000.0, 150.0),
                                              p("makeup", 0.0, 24.0, 0.0)]; P }
@@ -88,6 +103,12 @@ impl AudioEffectKind {
                                         p("range", 0.0, 24.0, 8.0)]; P }
             AudioEffectKind::DeHum => { const P: &[Parameter] = &[p("frequency", 45.0, 65.0, 50.0), p("harmonics", 1.0, 8.0, 4.0),
                                         p("amount", 0.0, 1.0, 1.0)]; P }
+            AudioEffectKind::Limiter => { const P: &[Parameter] = &[p("gain", 0.0, 24.0, 0.0), p("ceiling", -24.0, 0.0, -1.0),
+                                          p("release", 10.0, 1000.0, 100.0)]; P }
+            // One amount for the whole mood, then the advanced three.
+            AudioEffectKind::Mood => { const P: &[Parameter] = &[p("amount", 0.0, 1.0, 1.0), p("tone", -1.0, 1.0, 0.0),
+                                       p("space", 0.0, 2.0, 1.0), p("character", 0.0, 2.0, 1.0)]; P }
+            AudioEffectKind::EnhanceVoice => { const P: &[Parameter] = &[p("strength", 0.0, 1.0, voice::DEFAULT_STRENGTH)]; P }
         }
     }
 }
@@ -99,15 +120,19 @@ pub struct AudioEffect {
     pub kind: AudioEffectKind,
     pub enabled: bool,
     pub settings: Vec<Animatable>,
-    /// For noise reduction: the noise learned from the clip; None: followed as it plays.
+    /// For noise reduction and Enhance voice: the noise learned from the clip; None: followed as it plays.
     pub noise_profile: Option<NoiseProfile>,
+    /// For a sound mood: which (a mood this version doesn't know plays as the first, as on the iPad).
+    pub mood: moods::SoundMood,
+    /// For Enhance voice: the microphone it is tuned for (unknown: general, as on the iPad).
+    pub voice_mic: voice::VoiceMic,
 }
 
 impl AudioEffect {
     /// All settings at their defaults.
     pub fn new(kind: AudioEffectKind) -> AudioEffect {
         let settings = kind.parameters().iter().map(|p| Animatable::fixed(p.default)).collect();
-        AudioEffect { kind, enabled: true, settings, noise_profile: None }
+        AudioEffect { kind, enabled: true, settings, noise_profile: None, mood: moods::SoundMood::ALL[0], voice_mic: voice::VoiceMic::General }
     }
 
     /// As saved (`{"id", "kind", "enabled", "parameters": {key: {"value", "keyframes"}}}`). None for a kind this
@@ -125,6 +150,8 @@ impl AudioEffect {
             enabled: v.get("enabled").and_then(Value::as_bool).unwrap_or(true),
             settings,
             noise_profile: NoiseProfile::from_json(v.get("noiseProfile")),
+            mood: v.get("mood").and_then(Value::as_str).and_then(moods::SoundMood::from_name).unwrap_or(moods::SoundMood::ALL[0]),
+            voice_mic: v.get("voiceMic").and_then(Value::as_str).and_then(voice::VoiceMic::from_name).unwrap_or(voice::VoiceMic::General),
         })
     }
 
@@ -149,7 +176,7 @@ impl AudioEffect {
 /// parameters and only recalculates filters when they changed.
 enum Processor {
     Equalizer { low: Biquad, mid: Biquad, high: Biquad, last: [f64; 4] },
-    Filter { filter: Biquad, shape: Shape, last: f64 },
+    Filter { filter: Biquad, shape: Shape, last: (f64, f64) },
     Compressor(Compressor),
     Gate(NoiseGate),
     Reverb { reverb: Reverb, mix: f64 },
@@ -159,6 +186,9 @@ enum Processor {
     Denoise(Box<SpectralDenoiser>),
     DeEss(DeEsser),
     DeHum(DeHummer),
+    Limiter(PeakLimiter),
+    Mood(Box<moods::SoundMoodProcessor>),
+    EnhanceVoice(Box<voice::VoiceEnhancer>),
 }
 
 impl Processor {
@@ -167,8 +197,8 @@ impl Processor {
             AudioEffectKind::Equalizer => Processor::Equalizer {
                 low: Biquad::new(ch), mid: Biquad::new(ch), high: Biquad::new(ch), last: [f64::NAN; 4],
             },
-            AudioEffectKind::HighPass => Processor::Filter { filter: Biquad::new(ch), shape: Shape::HighPass, last: f64::NAN },
-            AudioEffectKind::LowPass => Processor::Filter { filter: Biquad::new(ch), shape: Shape::LowPass, last: f64::NAN },
+            AudioEffectKind::HighPass => Processor::Filter { filter: Biquad::new(ch), shape: Shape::HighPass, last: (f64::NAN, f64::NAN) },
+            AudioEffectKind::LowPass => Processor::Filter { filter: Biquad::new(ch), shape: Shape::LowPass, last: (f64::NAN, f64::NAN) },
             AudioEffectKind::Compressor => Processor::Compressor(Compressor::new(rate)),
             AudioEffectKind::NoiseGate => Processor::Gate(NoiseGate::new(rate)),
             AudioEffectKind::Reverb => Processor::Reverb { reverb: Reverb::new(rate, ch), mix: 0.0 },
@@ -185,6 +215,13 @@ impl Processor {
             }
             AudioEffectKind::DeEss => Processor::DeEss(DeEsser::new(rate, ch)),
             AudioEffectKind::DeHum => Processor::DeHum(DeHummer::new(rate, ch)),
+            AudioEffectKind::Limiter => Processor::Limiter(PeakLimiter::new(rate)),
+            AudioEffectKind::Mood => Processor::Mood(Box::new(moods::SoundMoodProcessor::new(effect.mood, rate, ch))),
+            AudioEffectKind::EnhanceVoice => {
+                let mut e = voice::VoiceEnhancer::new(effect.voice_mic, rate, ch);
+                e.set_profile(effect.noise_profile.as_ref());
+                Processor::EnhanceVoice(Box::new(e))
+            }
         }
     }
 
@@ -199,9 +236,9 @@ impl Processor {
                 high.coefficients = Coefficients::new(Shape::HighShelf, 8000.0, dsp::Q, v[3], rate);
             }
             Processor::Filter { filter, shape, last } => {
-                if v[0] == *last { return; }
-                *last = v[0];
-                filter.coefficients = Coefficients::new(*shape, v[0], dsp::Q, 0.0, rate);
+                if (v[0], v[1]) == *last { return; }
+                *last = (v[0], v[1]);
+                filter.coefficients = Coefficients::new(*shape, v[0], v[1], 0.0, rate);
             }
             Processor::Compressor(c) => c.set(v[0], v[1], v[2], v[3], v[4]),
             Processor::Gate(g) => g.set(v[0]),
@@ -232,6 +269,9 @@ impl Processor {
             Processor::Denoise(d) => d.amount = v[0],
             Processor::DeEss(d) => d.set(v[0], v[1], v[2]),
             Processor::DeHum(d) => d.set(v[0], v[1], v[2]),
+            Processor::Limiter(l) => l.set(v[1], v[2], v[0]),
+            Processor::Mood(m) => m.set(v[0], v[1], v[2], v[3]),
+            Processor::EnhanceVoice(e) => e.set_strength(v[0]),
         }
     }
 
@@ -259,6 +299,9 @@ impl Processor {
             Processor::Denoise(d) => d.process(x, ch),
             Processor::DeEss(d) => d.process(x, ch),
             Processor::DeHum(d) => d.process(x, ch),
+            Processor::Limiter(l) => l.process(x, ch),
+            Processor::Mood(m) => m.process(x, ch),
+            Processor::EnhanceVoice(e) => e.process(x, ch),
         }
     }
 
@@ -277,7 +320,58 @@ impl Processor {
             Processor::Denoise(d) => d.reset(),
             Processor::DeEss(d) => d.reset(),
             Processor::DeHum(d) => d.reset(),
+            Processor::Limiter(l) => l.reset(),
+            Processor::Mood(m) => m.reset(),
+            Processor::EnhanceVoice(e) => e.reset(),
         }
+    }
+}
+
+/// A peak limiter with no look-ahead, so it adds no delay, as Swift's `PeakLimiter` (MixRouting.swift): the gain
+/// drops at once to keep every sample at or under the ceiling and comes back over `release`; all channels share
+/// one gain, so the stereo picture doesn't move.
+pub struct PeakLimiter {
+    rate: f64,
+    ceiling: f32,
+    input_gain: f32,
+    recovery: f32,
+    /// The gain now (1: nothing taken off).
+    pub gain: f32,
+}
+
+impl PeakLimiter {
+    pub fn new(rate: f64) -> PeakLimiter {
+        let mut l = PeakLimiter { rate: if rate > 0.0 { rate } else { 48_000.0 }, ceiling: 1.0, input_gain: 1.0, recovery: 0.0, gain: 1.0 };
+        l.set(-1.0, 100.0, 0.0);
+        l
+    }
+
+    /// `ceiling` and `input_gain` in dB, `release_ms` the time to come back most of the way (about 63 %).
+    pub fn set(&mut self, ceiling: f64, release_ms: f64, input_gain: f64) {
+        let gain = |db: f64| if db.is_finite() { 10f64.powf(db / 20.0) } else { 0.0 };
+        self.ceiling = gain(ceiling.min(0.0)) as f32;
+        self.input_gain = gain(input_gain) as f32;
+        let samples = (if release_ms.is_finite() { release_ms } else { 100.0 }).max(1.0) * self.rate / 1000.0;
+        self.recovery = (1.0 - (-1.0 / samples).exp()) as f32;
+    }
+
+    pub fn reset(&mut self) { self.gain = 1.0; }
+
+    /// In place, `ch` channels interleaved.
+    pub fn process(&mut self, x: &mut [f32], ch: usize) {
+        if ch == 0 { return; }
+        let mut g = self.gain;
+        for frame in x.chunks_exact_mut(ch) {
+            let mut peak: f32 = 0.0;
+            for s in frame.iter_mut() {
+                *s *= self.input_gain;
+                peak = peak.max(s.abs());
+            }
+            g += (1.0 - g) * self.recovery;
+            if peak * g > self.ceiling { g = self.ceiling / peak; }
+            for s in frame.iter_mut() { *s *= g; }
+        }
+        self.gain = g;
     }
 }
 
@@ -351,6 +445,32 @@ impl EffectChain {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_limiter_keeps_peaks_under_its_ceiling_and_lets_go() {
+        let mut l = PeakLimiter::new(48_000.0);
+        l.set(-6.0, 50.0, 6.0);
+        let ceiling = 10f32.powf(-6.0 / 20.0);
+        // A loud stereo tone, made louder by the input gain: never over the ceiling.
+        let mut x: Vec<f32> = (0..9600).flat_map(|i| { let v = (i as f32 * 0.05).sin() * 0.9; [v, -v] }).collect();
+        l.process(&mut x, 2);
+        assert!(x.iter().all(|s| s.abs() <= ceiling + 1e-6));
+        // Then quiet sound: the gain comes back up.
+        let mut quiet = vec![0.01f32; 2 * 48_000];
+        l.process(&mut quiet, 2);
+        assert!(l.gain > 0.99, "{}", l.gain);
+    }
+
+    #[test]
+    fn filters_and_limiter_read_swift_settings() {
+        let saved = serde_json::json!({"kind": "lowPass", "parameters": {"frequency": {"value": 120.0}, "resonance": {"value": 4.0}}});
+        let e = AudioEffect::from_json(&saved).unwrap();
+        assert_eq!(e.value(0, Time::ZERO), 120.0);
+        assert_eq!(e.value(1, Time::ZERO), 4.0);
+        assert!(AudioEffectKind::from_name("limiter").is_some());
+        let chain = EffectChain::new(&[e, AudioEffect::new(AudioEffectKind::Limiter)], 48_000, 2);
+        assert!(!chain.is_empty());
+    }
     use serde_json::json;
     use std::f64::consts::PI;
 
@@ -481,5 +601,18 @@ mod tests {
         assert!(!chain.retune(&[effect("reverb", json!({}))]));
         assert!(!chain.retune(&[]));
         chain.reset();
+    }
+
+    /// The settings the app plays must have the ranges and defaults the core (and so the iPad) saves: a range
+    /// narrower than the core's would silently change what a saved value sounds like.
+    #[test]
+    fn settings_agree_with_the_core() {
+        for kind in AudioEffectKind::ALL {
+            let core = editor_core::audio_effects::audio_effect_kind(kind.name()).unwrap_or_else(|| panic!("{} isn't in the core", kind.name()));
+            for p in kind.parameters() {
+                let c = core.param(p.key).unwrap_or_else(|| panic!("{}.{} isn't in the core", kind.name(), p.key));
+                assert_eq!((p.min, p.max, p.default), (c.min, c.max, c.default), "{}.{}", kind.name(), p.key);
+            }
+        }
     }
 }

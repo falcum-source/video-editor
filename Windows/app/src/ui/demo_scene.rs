@@ -4,7 +4,7 @@
 //! "title" (the title selected), "marker" (a marker's window open), "mixer" (the Audio Track Mixer with levels),
 //! "multicam" (a multicam clip in the multi-camera view), "workspace-color" and "workspace-audio" (those
 //! workspaces), "floating" (the Scopes panel in a window of its own), "maximised" (the timeline maximised with `), "command-palette" (Find a command, "panel" typed), "history"
-//! (the History panel with done and undone steps), "multi-select" (every other clip selected) and "nested" (a compound clip opened), "audio-effects"
+//! (the History panel with done and undone steps), "sequences" (two sequence tabs, one in the Source monitor), "multi-select" (every other clip selected) and "nested" (a compound clip opened), "audio-effects"
 //! (the music with three audio effects). "value-graph" is
 //! "keyframes" with every value's graph open and a custom curve on scale; "curve-editor" also opens scale's curve
 //! editor.
@@ -153,6 +153,8 @@ pub fn apply(editor: &mut Editor) -> Scene {
             let Some(clip) = music else { return scene };
             editor.selection = Some(clip);
             editor.edit("Demo", |p| {
+                let mood = p.add_audio_effect("mood", clip)?;
+                p.set_sound_mood("underwater", mood.id, clip)?;
                 let eq = p.add_audio_effect("equalizer", clip)?;
                 p.set_audio_effect_parameter("low", eq.id, clip, 3.0, None)?;
                 p.set_audio_effect_parameter("high", eq.id, clip, -2.5, None)?;

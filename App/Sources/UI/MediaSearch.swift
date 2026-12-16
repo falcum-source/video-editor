@@ -75,6 +75,8 @@ struct MediaSearch: View {
             .navigationBarTitleDisplayMode(.inline)
             .searchable(text: $filter.text, placement: .navigationBarDrawer(displayMode: .always),
                         prompt: "Name, notes or codec")
+            // Keep Save search available while the search field is active on compact screens.
+            .searchPresentationToolbarBehavior(.avoidHidingContent)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("Close") { dismiss() } }
                 ToolbarItem(placement: .primaryAction) {

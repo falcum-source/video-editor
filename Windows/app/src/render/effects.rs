@@ -11,15 +11,18 @@ use super::blur;
 use super::color::to_linear;
 use super::image::Image;
 use super::look::{Effect, EffectKind};
+use crate::analysis::subject_masks::SubjectMasks;
 use editor_core::Time;
 
 /// What effects need besides the picture.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub struct EffectContext {
+pub struct EffectContext<'a> {
     /// The picture's pixels per pixel of a 1080-high frame: sizes in effects are given at 1080.
     pub pixel_scale: f32,
     /// Where in the clip's media the frame is: effect values are keyframed in source time.
     pub source_time: Time,
+    /// Remove background's masks for the clip's media, when made (analysis/subject_masks.rs).
+    pub subject: Option<&'a SubjectMasks>,
 }
 
 /// Every switched-on effect, in order.
@@ -267,12 +270,42 @@ pub fn apply(effect: &Effect, img: &mut Image, c: &EffectContext) {
 
         // NOT DRAWN ON WINDOWS: the iPad finds the subject with Apple's Vision (person segmentation). Windows has
         // no built-in segmentation model this app can call simply, so the picture is left as it is.
-        EffectKind::RemoveBackground => {}
+        EffectKind::RemoveBackground => {
+            // Without masks (none made yet, or no model) the picture is left as it is, as the iPad does when
+            // Vision finds nothing.
+            let Some((masks, mask)) = c.subject.and_then(|m| m.at(c.source_time).map(|k| (m, k))) else { return };
+            remove_background(img, masks, mask, px("feather"), v("background").round() as i32, px("blur"),
+                              hsb(v("hue"), v("saturation"), v("brightness")));
+        }
     }
 }
 
 /// Core Image's coordinates (y up) of the centre of pixel (x, y) of a picture `h` high.
 #[inline]
+/// Remove background with a made mask (`BackgroundRemoval.apply`): the mask stretched over the picture, softened by
+/// `feather`, and what it leaves out see-through (`background` 0), the picture blurred by `blur_px` (1) or `colour`
+/// (2), mixed as CIBlendWithMask does.
+pub fn remove_background(img: &mut Image, masks: &SubjectMasks, mask: &[u8], feather: f32, background: i32, blur_px: f32, colour: [f32; 3]) {
+    let (w, h) = (img.width as f32, img.height as f32);
+    let mut m = Image::generate(img.width, img.height, |x, y| {
+        let k = SubjectMasks::sample(mask, masks.width, masks.height, x as f32 + 0.5, y as f32 + 0.5, w, h);
+        [k, k, k, k]
+    });
+    if feather >= 0.3 { m = blur::gaussian(&m, feather / 2.0); }
+    let back: Option<Image> = match background {
+        1 if blur_px >= 0.3 => Some(blur::gaussian(img, blur_px)),
+        1 => Some(img.clone()),
+        _ => None,
+    };
+    // See-through: clear; else the colour, covering.
+    let fill = if background == 2 { [colour[0], colour[1], colour[2], 1.0] } else { [0.0; 4] };
+    img.map(|x, y, p| {
+        let k = m.at(x, y)[3].clamp(0.0, 1.0);
+        let b = back.as_ref().map_or(fill, |b| b.at(x, y));
+        std::array::from_fn(|i| p[i] * k + b[i] * (1.0 - k))
+    });
+}
+
 fn ci(x: usize, y: usize, h: f32) -> (f32, f32) { (x as f32 + 0.5, h - (y as f32 + 0.5)) }
 
 // MARK: Kernels
@@ -597,7 +630,7 @@ mod tests {
         Effect::read(&json!({"kind": kind, "parameters": parameters})).unwrap()
     }
 
-    fn ctx() -> EffectContext { EffectContext { pixel_scale: 1.0, source_time: Time::seconds(1.25) } }
+    fn ctx() -> EffectContext<'static> { EffectContext { pixel_scale: 1.0, source_time: Time::seconds(1.25), subject: None } }
 
     fn gradient(w: usize, h: usize) -> Image {
         Image::generate(w, h, |x, y| { let v = (x + y) as f32 / (w + h) as f32; [v, v * 0.5, 1.0 - v, 1.0] })
@@ -663,6 +696,38 @@ mod tests {
         assert!((mean - 0.5).abs() < 0.05, "{mean}");
         assert!(a.px.iter().all(|p| p[3] == 1.0 && p[0] >= 0.25 && p[0] <= 0.75));
         assert_ne!(a, b);
+    }
+
+    #[test]
+    fn remove_background_uses_the_made_masks() {
+        use crate::analysis::subject_masks::SubjectMasks;
+        // A 4 × 2 mask: the left half is the subject, shown from 1 s for a frame.
+        let masks = SubjectMasks { media_id: editor_core::Id::new(), any_subject: false, width: 4, height: 2, frame_len: Time::seconds(1.0 / 30.0),
+            frames: vec![(Time::seconds(1.25), vec![255, 255, 0, 0, 255, 255, 0, 0])] };
+        let picture = Image::generate(8, 4, |_, _| [0.5, 0.25, 0.125, 1.0]);
+        let with = |values: serde_json::Value, subject: Option<&SubjectMasks>| {
+            let mut img = picture.clone();
+            apply(&effect("removeBackground", values), &mut img, &EffectContext { subject, ..ctx() });
+            img
+        };
+        // No masks: nothing changes, as on the iPad when Vision finds nothing.
+        assert_eq!(with(json!({}), None).px, picture.px);
+        // See-through: the subject kept, the rest clear.
+        let out = with(json!({"feather": 0}), Some(&masks));
+        assert_eq!(out.at(0, 0), picture.at(0, 0));
+        assert_eq!(out.at(7, 3), [0.0; 4]);
+        // A colour behind.
+        let out = with(json!({"feather": 0, "background": 2, "hue": 0, "saturation": 1, "brightness": 1}), Some(&masks));
+        assert_eq!(out.at(7, 0), [1.0, 0.0, 0.0, 1.0]);
+        assert_eq!(out.at(1, 0), picture.at(1, 0));
+        // Feathered: the edge goes over gradually.
+        let out = with(json!({"feather": 6}), Some(&masks));
+        let a: Vec<f32> = (0..8).map(|x| out.at(x, 1)[3]).collect();
+        assert!(a.windows(2).all(|w| w[0] >= w[1] - 1e-6) && a[3] < 1.0 && a[4] > 0.0, "{a:?}");
+        // Another moment than the masks': nothing changes.
+        let mut img = picture.clone();
+        apply(&effect("removeBackground", json!({})), &mut img, &EffectContext { subject: Some(&masks), source_time: Time::seconds(3.0), ..ctx() });
+        assert_eq!(img.px, picture.px);
     }
 
     #[test]

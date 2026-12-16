@@ -87,6 +87,17 @@ pub const AUDIO_EFFECTS: &[AudioEffectKind] = &[
         ap("strength", "Strength", 0.0, 1.0, VOICE_STRENGTH, "")] },
 ];
 
+/// The sound moods, by the names they are saved under (SoundMoods.swift's `SoundMood`, in its order).
+pub const SOUND_MOODS: [&str; 22] = [
+    "behindWall", "nextRoom", "underwater", "muffled", "earRinging",
+    "phoneCall", "walkieTalkie", "megaphone", "carRadio", "smallSpeaker",
+    "farAway", "helmet", "smallRoom", "bigHall", "cave", "stadium",
+    "slowed", "chipmunk", "deepVoice", "robot", "alien", "monster",
+];
+
+/// The microphones Enhance voice is tuned for (VoiceEnhance.swift's `VoiceMic`).
+pub const VOICE_MICS: [&str; 5] = ["general", "headset", "deskMic", "laptop", "phone"];
+
 pub fn audio_effect_kind(raw: &str) -> Option<&'static AudioEffectKind> { AUDIO_EFFECTS.iter().find(|k| k.raw == raw) }
 
 /// An audio effect as saved. `extra` keeps `mood`, `voiceMic`, `noiseProfile` and anything a newer version adds.
@@ -248,6 +259,24 @@ impl Project {
             a.keyframes.clear();
         }
         effect.parameters.insert(key.into(), a);
+        self.put_audio_effect((t, c, i), &effect);
+        Ok(())
+    }
+
+    /// Changes which mood a sound mood effect is (its settings stay). Only for effects of kind `mood`.
+    pub fn set_sound_mood(&mut self, mood: &str, effect_id: Id, clip_id: Id) -> EditResult<()> {
+        let (t, c, i, mut effect) = self.located_audio_effect(effect_id, clip_id)?;
+        if effect.kind != "mood" || !SOUND_MOODS.contains(&mood) { return Err(EditError::OutOfRange); }
+        effect.extra.insert("mood".into(), Value::from(mood));
+        self.put_audio_effect((t, c, i), &effect);
+        Ok(())
+    }
+
+    /// Changes which microphone an Enhance voice effect is tuned for (its strength and keyframes stay).
+    pub fn set_voice_mic(&mut self, mic: &str, effect_id: Id, clip_id: Id) -> EditResult<()> {
+        let (t, c, i, mut effect) = self.located_audio_effect(effect_id, clip_id)?;
+        if effect.kind != "enhanceVoice" || !VOICE_MICS.contains(&mic) { return Err(EditError::OutOfRange); }
+        effect.extra.insert("voiceMic".into(), Value::from(mic));
         self.put_audio_effect((t, c, i), &effect);
         Ok(())
     }

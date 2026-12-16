@@ -131,7 +131,9 @@ final class MediaLibrary {
     /// Copies a file into the project and reads what it is. The original is left alone, unless `moving`: a
     /// temporary file of the app's own is moved in instead, which is quicker for a large video.
     func importFile(at source: URL, name: String? = nil, moving: Bool = false) async throws -> MediaItem {
-        try await stageImport(at: source, name: name, moving: moving).item
+        let staged = try await stageImport(at: source, name: name, moving: moving)
+        if let playback = staged.playback { install(playback, for: staged.item.id) }
+        return staged.item
     }
 
     struct Staged {
@@ -190,7 +192,8 @@ final class MediaLibrary {
         var item = MediaItem(id: id, name: name, kind: video != nil ? .video : .audio, fileName: url.lastPathComponent,
                              duration: Time(duration), hasAudio: audio != nil)
         // Every sound track (game, microphone, voice chat…), each can be placed on its own (AudioStreams.swift).
-        if !audioTracks.isEmpty { item.audioStreams = await MediaLibrary.audioStreams(of: audioTracks) }
+        // An empty list records a verified silent video. Only legacy files still need discovery.
+        item.audioStreams = await MediaLibrary.audioStreams(of: audioTracks)
         var naturalSize = CGSize.zero
         var preferredTransform = CGAffineTransform.identity
         if let video {

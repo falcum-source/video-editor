@@ -21,6 +21,10 @@ struct Request {
     id: Option<i64>,
     op: String,
     name: Option<String>,
+    /// A sound mood's name, for setSoundMood; a microphone's, for setVoiceMic.
+    mood: Option<String>,
+    #[serde(rename = "voiceMic")]
+    voice_mic: Option<String>,
     file: Option<String>,
     media: Option<Vec<MediaItem>>,
     #[serde(rename = "mediaID")]
@@ -106,6 +110,26 @@ struct Request {
     alignment: Option<String>,
     linked_sound: Option<bool>,
     attributes: Option<crate::ClipAttributes>,
+    streams: Option<crate::audio_streams::AudioStreamLayout>,
+    audio_stream: Option<i64>,
+    // The mixer's routing (mix.rs): a submix, where something goes (None: the master), a send, its level and
+    // pre-fader switch, a strip ("master", "track" with `trackID`, "submix" with `submixID`).
+    #[serde(rename = "submixID")]
+    submix_id: Option<Id>,
+    output: Option<Id>,
+    #[serde(rename = "sendID")]
+    send_id: Option<Id>,
+    level: Option<f64>,
+    pre_fader: Option<bool>,
+    strip: Option<String>,
+    // `autoCensor` (censor.rs): a transcript used for every media file, the clean-up rules, the sound for every
+    // swear word found, the bleep's pitch, the replacement's samples, and whether censors whose word is gone go too.
+    transcript: Option<crate::transcript::Transcript>,
+    cleanup: Option<crate::censor::CaptionCleanup>,
+    censor_sound: Option<crate::censor::CensorSound>,
+    pitch: Option<f64>,
+    samples: Option<Vec<f64>>,
+    remove_previous: Option<bool>,
     template: Option<crate::templates::GraphicTemplate>,
     options: Option<crate::templates::TemplateOptions>,
     nest: Option<bool>,
@@ -130,6 +154,19 @@ struct Request {
     lut: Option<LutReference>,
     grade: Option<ColorGrade>,
     color_match: Option<ColorMatch>,
+    // The keyframe graph (keyframe_graph_edits.rs).
+    keyframed: Option<crate::keyframe_graph_edits::KeyframedProperty>,
+    target: Option<crate::keyframe_graph_edits::KeyframedProperty>,
+    interpolation: Option<crate::keyframe_graph::KeyframeInterpolation>,
+    side: Option<crate::keyframe_graph::KeyframeHandleSide>,
+    handle_time: Option<Time>,
+    influence: Option<f64>,
+    break_handles: Option<bool>,
+    point: Option<crate::keyframe_graph::PathPoint>,
+    spatial: Option<crate::keyframe_graph::SpatialInterpolation>,
+    // For `lumetri`: a colour and the frame's shape.
+    rgb: Option<Vec<f64>>,
+    aspect: Option<f64>,
     // Project settings (settings_change.rs).
     width: Option<i64>,
     height: Option<i64>,
@@ -152,6 +189,17 @@ const MISSING: &str = "A value the request needs is missing.";
 
 fn need<T>(v: Option<T>) -> Result<T, String> { v.ok_or_else(|| MISSING.to_string()) }
 fn edit<T>(r: Result<T, EditError>) -> Result<T, String> { r.map_err(|e| e.to_string()) }
+
+/// The mixer strip a request names.
+fn mix_strip(r: &Request) -> Result<crate::mix::MixStrip, String> {
+    use crate::mix::MixStrip;
+    match r.strip.as_deref() {
+        Some("master") => Ok(MixStrip::Master),
+        Some("track") => Ok(MixStrip::Track(need(r.track_id)?)),
+        Some("submix") => Ok(MixStrip::Submix(need(r.submix_id)?)),
+        _ => Err(MISSING.to_string()),
+    }
+}
 
 /// What edits work on: the open nested sequence's tracks in place of the timeline's, or the project.
 fn view(h: &History, open: Option<Id>) -> Project {
@@ -245,11 +293,12 @@ impl Session {
             }
             "place" => {
                 let (id, time) = (need(r.media_id)?, need(r.time)?);
+                let streams = r.streams;
                 let clip = perform(h, open, "Add clip", |p| {
                     let item = p.media_item(id).cloned().ok_or(EditError::NoSuchMedia)?;
                     let track = p.track_for(item.kind).ok_or(EditError::TrackLocked)?;
                     p.match_first_video(&item);
-                    p.insert(id, track, time, PlaceMode::NearestFree, true)
+                    p.insert_streams(id, track, time, PlaceMode::NearestFree, true, streams)
                 });
                 out["clipID"] = json!(edit(clip)?.id);
             }
@@ -511,6 +560,14 @@ impl Session {
                 let (c, e, key, v) = (need(r.clip_id)?, need(r.effect_id)?, need(r.key)?, need(r.value)?);
                 edit(perform(h, open, "Audio effect setting", |p| p.set_audio_effect_parameter(&key, e, c, v, r.time)))?;
             }
+            "setSoundMood" => {
+                let (c, e, mood) = (need(r.clip_id)?, need(r.effect_id)?, need(r.mood)?);
+                edit(perform(h, open, "Sound mood", |p| p.set_sound_mood(&mood, e, c)))?;
+            }
+            "setVoiceMic" => {
+                let (c, e, mic) = (need(r.clip_id)?, need(r.effect_id)?, need(r.voice_mic)?);
+                edit(perform(h, open, "Microphone", |p| p.set_voice_mic(&mic, e, c)))?;
+            }
             "setAudioEffectKeyframing" => {
                 let (c, e, key, on, t) = (need(r.clip_id)?, need(r.effect_id)?, need(r.key)?, need(r.on)?, need(r.time)?);
                 edit(perform(h, open, "Keyframes", |p| p.set_audio_effect_keyframing(on, &key, e, c, t)))?;
@@ -626,6 +683,72 @@ impl Session {
                 edit(h.perform("Project settings", |p| p.change_settings(size, r.frame_rate)))?;
             }
             "link" => { let ids = need(r.clip_ids)?; edit(perform(h, open, "Link", |p| p.link(&ids)))?; }
+
+            // The keyframe graph and the motion path (keyframe_graph_edits.rs).
+            "moveKeyframes" => {
+                let (c, k, times) = (need(r.clip_id)?, need(r.keyframed)?, need(r.times)?);
+                let (offset, delta) = (r.offset.unwrap_or(Time::ZERO), r.value.unwrap_or(0.0));
+                edit(perform(h, open, "Move keyframes", |p| p.move_keyframes(&k, c, &times, offset, delta)))?;
+            }
+            "setKeyframeInterpolation" => {
+                let (c, k, times, kind) = (need(r.clip_id)?, need(r.keyframed)?, need(r.times)?, need(r.interpolation)?);
+                edit(perform(h, open, "Keyframe interpolation", |p| p.set_keyframe_interpolation(kind, &k, c, &times)))?;
+            }
+            "setKeyframeHandle" => {
+                let (c, k, time, side) = (need(r.clip_id)?, need(r.keyframed)?, need(r.time)?, need(r.side)?);
+                let breaking = r.break_handles.unwrap_or(false);
+                if let Some(handle_time) = r.handle_time {
+                    let value = need(r.value)?;
+                    edit(perform(h, open, "Keyframe handle", |p| p.set_keyframe_handle_to(&k, c, time, side, handle_time, value, breaking)))?;
+                } else {
+                    let (speed, influence) = (need(r.speed)?, need(r.influence)?);
+                    edit(perform(h, open, "Keyframe handle", |p| p.set_keyframe_handle(&k, c, time, side, speed, influence, breaking)))?;
+                }
+            }
+            "copyPasteKeyframes" => {
+                let (c, k, times, time) = (need(r.clip_id)?, need(r.keyframed)?, need(r.times)?, need(r.time)?);
+                let target = r.target.unwrap_or_else(|| k.clone());
+                edit(perform(h, open, "Paste keyframes", |p| {
+                    let board = p.copy_keyframes(&k, c, &times)?;
+                    p.paste_keyframes(&board, &target, c, time)
+                }))?;
+            }
+            "setMotionPath" => {
+                let (c, on) = (need(r.clip_id)?, need(r.on)?);
+                edit(perform(h, open, if on { "Motion path" } else { "Remove motion path" }, |p| p.set_motion_path(on, c)))?;
+            }
+            "setSpatialInterpolation" => {
+                let (c, kind, times) = (need(r.clip_id)?, need(r.spatial)?, need(r.times)?);
+                edit(perform(h, open, "Spatial interpolation", |p| p.set_spatial_interpolation(kind, c, &times)))?;
+            }
+            "setMotionPathTangent" => {
+                let (c, time, side, point) = (need(r.clip_id)?, need(r.time)?, need(r.side)?, need(r.point)?);
+                let breaking = r.break_handles.unwrap_or(false);
+                edit(perform(h, open, "Motion path tangent", |p| p.set_motion_path_tangent(c, time, side, point, breaking)))?;
+            }
+            "moveMotionPathPoint" => {
+                let (c, time, point) = (need(r.clip_id)?, need(r.time)?, need(r.point)?);
+                edit(perform(h, open, "Move path point", |p| p.move_motion_path_point(c, time, point)))?;
+            }
+            "setMotionPathRoving" => {
+                let (c, on) = (need(r.clip_id)?, need(r.on)?);
+                let times = r.times.clone();
+                edit(perform(h, open, "Roving", |p| p.set_motion_path_roving(on, c, times.as_deref())))?;
+            }
+
+            // The Lumetri tone, creative section and vignette on one colour (color.rs), for checks.
+            "lumetri" => {
+                let (grade, rgb, point) = (need(r.grade)?.active(), need(r.rgb)?, need(r.point)?);
+                if rgb.len() != 3 { return Err(EditError::OutOfRange.to_string()); }
+                let c = [rgb[0], rgb[1], rgb[2]];
+                let toned = grade.tone.apply(c);
+                let creative = grade.creative.apply(toned);
+                let aspect = r.aspect.unwrap_or(16.0 / 9.0);
+                let strength = grade.vignette.strength(point.x, point.y, aspect);
+                let v = grade.vignette.apply(creative, point.x, point.y, aspect);
+                out["values"] = json!([toned[0], toned[1], toned[2], creative[0], creative[1], creative[2], strength, v[0], v[1], v[2]]);
+                changes = false;
+            }
 
             // The mixer (mixer.rs).
             "setTrackVolume" => {
@@ -823,6 +946,141 @@ impl Session {
             }
 
             // Graphics (graphics.rs).
+            // Sound tracks of a file (audio_streams.rs).
+            "setAudioStream" => {
+                let c = need(r.clip_id)?;
+                edit(perform(h, open, "Audio track", |p| p.set_audio_stream(c, r.audio_stream)))?;
+            }
+            "mergeAudioStreams" => {
+                let c = need(r.clip_id)?;
+                out["clipID"] = json!(edit(perform(h, open, "Merge audio tracks", |p| p.merge_audio_streams(c)))?.id);
+            }
+            "separateAudioStreams" => {
+                let c = need(r.clip_id)?;
+                let clips = edit(perform(h, open, "Separate audio tracks", |p| p.separate_audio_streams(c)))?;
+                out["clipIDs"] = json!(clips.iter().map(|c| c.id).collect::<Vec<_>>());
+            }
+            // Submixes, sends and strip effects (mix.rs).
+            "addSubmix" => {
+                let name = r.name.clone();
+                out["itemID"] = json!(edit(perform(h, open, "Add submix", |p| Ok(p.add_submix(name.as_deref()).id)))?);
+            }
+            "removeSubmix" => { let id = need(r.submix_id)?; edit(perform(h, open, "Remove submix", |p| p.remove_submix(id)))?; }
+            "renameSubmix" => {
+                let (id, name) = (need(r.submix_id)?, need(r.name.clone())?);
+                edit(perform(h, open, "Rename submix", |p| p.rename_submix(id, &name)))?;
+            }
+            "moveSubmix" => {
+                let (id, index) = (need(r.submix_id)?, need(r.index)?);
+                edit(perform(h, open, "Move submix", |p| p.move_submix(id, index)))?;
+            }
+            "setSubmixVolume" => {
+                let (id, v) = (need(r.submix_id)?, need(r.volume)?);
+                edit(perform(h, open, "Submix volume", |p| p.set_submix_volume(id, v)))?;
+            }
+            "setSubmixPan" => {
+                let (id, v) = (need(r.submix_id)?, need(r.pan)?);
+                edit(perform(h, open, "Submix pan", |p| p.set_submix_pan(id, v)))?;
+            }
+            "setSubmixMuted" => {
+                let (id, m) = (need(r.submix_id)?, need(r.muted)?);
+                edit(perform(h, open, if m { "Mute submix" } else { "Unmute submix" }, |p| p.set_submix_muted(id, m)))?;
+            }
+            "setSubmixSolo" => {
+                let (id, solo, exclusive) = (need(r.submix_id)?, need(r.solo)?, r.exclusive.unwrap_or(false));
+                edit(perform(h, open, if solo { "Solo submix" } else { "Unsolo submix" }, |p| p.set_submix_solo(id, solo, exclusive)))?;
+            }
+            "setSubmixOutput" => {
+                let (id, o) = (need(r.submix_id)?, r.output);
+                edit(perform(h, open, "Submix output", |p| p.set_submix_output(id, o)))?;
+            }
+            "setTrackOutput" => {
+                let (id, o) = (need(r.track_id)?, r.output);
+                edit(perform(h, open, "Track output", |p| p.set_track_output(id, o)))?;
+            }
+            "addSend" => {
+                let (t, s) = (need(r.track_id)?, need(r.submix_id)?);
+                let (level, pre) = (r.level.unwrap_or(1.0), r.pre_fader.unwrap_or(false));
+                out["itemID"] = json!(edit(perform(h, open, "Add send", |p| p.add_send(t, s, level, pre)))?.id);
+            }
+            "removeSend" => {
+                let (s, t) = (need(r.send_id)?, need(r.track_id)?);
+                edit(perform(h, open, "Remove send", |p| p.remove_send(s, t)))?;
+            }
+            "setSendLevel" => {
+                let (s, t, l) = (need(r.send_id)?, need(r.track_id)?, need(r.level)?);
+                edit(perform(h, open, "Send level", |p| p.set_send_level(s, t, l)))?;
+            }
+            "setSendPreFader" => {
+                let (s, t, pre) = (need(r.send_id)?, need(r.track_id)?, need(r.pre_fader)?);
+                edit(perform(h, open, "Send pre-fader", |p| p.set_send_pre_fader(s, t, pre)))?;
+            }
+            "addMixEffect" => {
+                let (strip, kind) = (mix_strip(&r)?, need(r.effect_kind.clone())?);
+                if crate::audio_effects::audio_effect_kind(&kind).is_none() { return Err(EditError::OutOfRange.to_string()); }
+                out["effectID"] = json!(edit(perform(h, open, "Add mix effect", |p| p.add_mix_effect(&kind, strip)))?.id);
+            }
+            "removeMixEffect" => {
+                let (strip, e) = (mix_strip(&r)?, need(r.effect_id)?);
+                edit(perform(h, open, "Remove mix effect", |p| p.remove_mix_effect(e, strip)))?;
+            }
+            "moveMixEffect" => {
+                let (strip, e, index) = (mix_strip(&r)?, need(r.effect_id)?, need(r.index)?);
+                edit(perform(h, open, "Move mix effect", |p| p.move_mix_effect(e, strip, index)))?;
+            }
+            "setMixEffectEnabled" => {
+                let (strip, e, on) = (mix_strip(&r)?, need(r.effect_id)?, need(r.enabled)?);
+                let name = if on { "Turn on mix effect" } else { "Turn off mix effect" };
+                edit(perform(h, open, name, |p| p.set_mix_effect_enabled(e, strip, on)))?;
+            }
+            "setMixEffectParameter" => {
+                let (strip, e, key, v) = (mix_strip(&r)?, need(r.effect_id)?, need(r.key.clone())?, need(r.value)?);
+                let time = r.time;
+                edit(perform(h, open, "Mix effect setting", |p| p.set_mix_effect_parameter(&key, e, strip, v, time)))?;
+            }
+            "setMixEffectKeyframing" => {
+                let (strip, e, key) = (mix_strip(&r)?, need(r.effect_id)?, need(r.key.clone())?);
+                let (on, time) = (need(r.on)?, need(r.time)?);
+                let name = if on { "Animate mix effect" } else { "Stop animating mix effect" };
+                edit(perform(h, open, name, |p| p.set_mix_effect_keyframing(on, &key, e, strip, time)))?;
+            }
+            "setMixEffectKeyframeEasing" => {
+                let (strip, e, key) = (mix_strip(&r)?, need(r.effect_id)?, need(r.key.clone())?);
+                let (easing, time) = (need(r.easing)?, need(r.time)?);
+                edit(perform(h, open, "Mix keyframe easing", |p| p.set_mix_effect_keyframe_easing(easing, &key, e, strip, time)))?;
+            }
+            "removeMixEffectKeyframe" => {
+                let (strip, e, key, time) = (mix_strip(&r)?, need(r.effect_id)?, need(r.key.clone())?, need(r.time)?);
+                edit(perform(h, open, "Remove mix keyframe", |p| p.remove_mix_effect_keyframe(&key, e, strip, time)))?;
+            }
+            "setMixVoiceMic" => {
+                let (strip, e, mic) = (mix_strip(&r)?, need(r.effect_id)?, need(r.voice_mic.clone())?);
+                edit(perform(h, open, "Microphone", |p| p.set_mix_voice_mic(&mic, e, strip)))?;
+            }
+            "autoCensor" => {
+                use crate::censor::{word_id, CensorSound, WordCensor};
+                use std::collections::HashMap;
+                let (template, sound) = (need(r.transcript.clone())?, need(r.censor_sound)?);
+                let cleanup = r.cleanup.clone().unwrap_or_default();
+                let (pitch, level, samples, remove) = (r.pitch.unwrap_or(1000.0), r.level.unwrap_or(1.0), r.samples.clone(), r.remove_previous == Some(true));
+                edit(perform(h, open, "Censor words", |p| {
+                    let transcripts: HashMap<Id, crate::transcript::Transcript> = p.media.iter()
+                        .map(|m| { let mut t = template.clone(); t.media_id = m.id; (m.id, t) }).collect();
+                    let none = HashMap::new();
+                    let (mut choices, mut replacements) = (HashMap::new(), HashMap::new());
+                    for hit in p.censor_hits(&transcripts, &cleanup, None, &none) {
+                        let id = word_id(hit.clip_id, hit.index);
+                        choices.insert(id.clone(), sound);
+                        if let Some(samples) = &samples {
+                            let floats: Vec<f32> = samples.iter().map(|&v| v as f32).collect();
+                            let data = WordCensor::encode(&floats, sound == CensorSound::Reverse);
+                            replacements.insert(id, (0..8).map(|s| (s, data.clone())).collect::<HashMap<i64, Vec<u8>>>());
+                        }
+                    }
+                    let removing = if remove { p.previous_censors(&transcripts, &cleanup, None, &none) } else { vec![] };
+                    p.auto_censor(&transcripts, &choices, &cleanup, pitch, level, &replacements, &removing, &none)
+                }))?;
+            }
             "addTemplate" => {
                 let (template, time) = (need(r.template)?, need(r.time)?);
                 let (options, duration, nest) = (r.options, r.duration, r.nest.unwrap_or(false));

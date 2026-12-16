@@ -8,14 +8,8 @@ final class StillExportTests: XCTestCase {
         XCUIDevice.shared.orientation = .portrait
         app.launchArguments = ["-demo"]
         app.launch()
-        let export = app.buttons["Export video"]
-        let ready = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == true AND enabled == true"),
-                                              object: export)
-        XCTAssertEqual(XCTWaiter.wait(for: [ready], timeout: 30), .completed)
-        export.tap()
-        let stills = app.buttons["Still images"]
-        XCTAssertTrue(stills.waitForExistence(timeout: 5))
-        stills.tap()
+        openExportSheet(in: app)
+        openExportDestination("Still images", in: app)
         let frame = app.buttons["Export frame"]
         XCTAssertTrue(frame.waitForExistence(timeout: 5))
         capture("One frame at the playhead", app)

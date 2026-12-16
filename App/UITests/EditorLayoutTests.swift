@@ -19,8 +19,7 @@ final class EditorLayoutTests: XCTestCase {
         }
 
         // Layout preferences survive relaunches. Capture the same starting layout on both devices.
-        app.buttons["Layout"].tap()
-        app.buttons["Restore layout"].tap()
+        restoreEditorLayout(app)
 
         for orientation in [UIDeviceOrientation.portrait, .landscapeLeft] {
             XCUIDevice.shared.orientation = orientation
@@ -38,8 +37,18 @@ final class EditorLayoutTests: XCTestCase {
                 let button = app.buttons[name].firstMatch
                 XCTAssertTrue(button.exists, name)
                 guard button.exists else { continue }
-                XCTAssertGreaterThanOrEqual(button.frame.width, 44, name)
-                XCTAssertGreaterThanOrEqual(button.frame.height, 44, name)
+                assertMinimumTouchTarget(button, name: name)
+                if name == "Export video" { XCTAssertTrue(button.waitForHittable()) }
+            }
+            let strip = app.scrollViews["editor.tools"]
+            let export = app.buttons["Export video"]
+            let position = export.frame
+            if !app.buttons["Voice-over"].isHittable {
+                strip.swipeLeft()
+                XCTAssertTrue(app.buttons["Voice-over"].waitForHittable())
+                XCTAssertTrue(export.isHittable)
+                XCTAssertEqual(export.frame, position)
+                strip.swipeRight()
             }
             let docked = landscape && UIDevice.current.userInterfaceIdiom == .pad
             XCTAssertEqual(app.buttons["Project media"].exists, docked)

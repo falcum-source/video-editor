@@ -33,14 +33,16 @@ struct TimelineScale {
     }
 
     // Clips on each track are sorted and never overlap.
-    func visible(_ clips: [Clip], in window: Range<CGFloat>) -> ArraySlice<Clip> {
-        var low = 0, high = clips.count
+    func visible(_ clips: [Clip], in window: Range<CGFloat>,
+                 limitingTo mounted: Range<Int>? = nil) -> ArraySlice<Clip> {
+        let candidates = mounted?.clamped(to: clips.indices) ?? clips.indices
+        var low = candidates.lowerBound, high = candidates.upperBound
         while low < high {
             let mid = low + (high - low) / 2
             if x(clips[mid].end) <= window.lowerBound { low = mid + 1 } else { high = mid }
         }
         var end = low
-        while end < clips.count && x(clips[end].start) < window.upperBound { end += 1 }
+        while end < candidates.upperBound && x(clips[end].start) < window.upperBound { end += 1 }
         return clips[low..<end]
     }
 }
@@ -64,6 +66,21 @@ struct TimelineClipWindow: Equatable {
         let first = Int(floor(bounds.minY / rowHeight))
         let end = Int(ceil(bounds.maxY / rowHeight))
         rows = (first..<end).clamped(to: 0..<rowCount)
+    }
+}
+
+/// A pinch only stretches views mounted at its start. Hide the ones outside
+/// the new span so they can return if the user reverses before lifting.
+struct TimelinePinchVisibility {
+    private var hidden: Set<UUID> = []
+
+    mutating func recyclable(_ stale: Set<UUID>, pinching: Bool,
+                             setHidden: (UUID, Bool) -> Void) -> Set<UUID> {
+        let next: Set<UUID> = pinching ? stale : []
+        for id in hidden where !next.contains(id) { setHidden(id, false) }
+        for id in next where !hidden.contains(id) { setHidden(id, true) }
+        hidden = next
+        return pinching ? [] : stale
     }
 }
 

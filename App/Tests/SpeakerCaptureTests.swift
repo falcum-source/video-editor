@@ -65,6 +65,49 @@ final class SpeakerCaptureTests: XCTestCase {
         XCTAssertNil(first.resolve(mediaID: source, microphoneCount: nil)?.microphone)
     }
 
+    func testQuietUnpitchedInterjectionIsNotMicrophoneBleed() {
+        let voice = tone(120)
+        var burst = [Float](repeating: 0, count: voice.count)
+        // 40 ms, 24 dB below the lead. Too short to produce its own pitch estimate.
+        burst.replaceSubrange(4800..<6720, with: tone(210, gain: 0.06).prefix(1920))
+        XCTAssertNil(SpeakerReading.measure(burst[...]))
+        for capture in [captured(voice, burst), captured(burst, voice)] {
+            XCTAssertNil(capture.resolve(mediaID: UUID(), microphoneCount: 2))
+            XCTAssertNotNil(capture.resolve(mediaID: UUID(), microphoneCount: nil))
+        }
+        let noise = burst.map { $0 * 0.1 }
+        XCTAssertNotNil(captured(voice, noise).resolve(mediaID: UUID(), microphoneCount: 2))
+    }
+
+    func testLongWordRejectsQuietUnpitchedInterjectionButAllowsSilenceAndBleed() {
+        let voice = Array(repeating: tone(120), count: 10).flatMap { $0 } // 2.5 seconds
+        let silent = [Float](repeating: 0, count: voice.count)
+        var burst = silent
+        var seed: UInt32 = 42
+        // A quarter second at about 6% of the lead RMS. Above the relative
+        // noise floor across this word, but too quiet for the peak veto.
+        for i in 48_000..<60_000 {
+            seed = seed &* 1_664_525 &+ 1_013_904_223
+            burst[i] = (Float(seed) / Float(UInt32.max) - 0.5) * 0.033
+        }
+        XCTAssertNil(SpeakerReading.measure(burst[...]))
+        let id = UUID()
+        for capture in [captured(voice, burst), captured(burst, voice)] {
+            XCTAssertNotNil(capture.resolve(mediaID: id, microphoneCount: nil))
+            XCTAssertNil(capture.resolve(mediaID: id, microphoneCount: 2))
+        }
+        XCTAssertEqual(captured(voice, silent).resolve(mediaID: id, microphoneCount: 2)?.microphone?.stream, 2)
+        let bleed = voice.map { $0 * 0.06 }
+        XCTAssertEqual(captured(bleed, voice).resolve(mediaID: id, microphoneCount: 2)?.microphone?.stream, 5)
+    }
+
+    func testDelayedBleedWithQuietEdgesKeepsTheLeadingMic() {
+        let voice = [Float](repeating: 0, count: 1440) + tone(120) + [Float](repeating: 0, count: 1920)
+        let bleed = [Float](repeating: 0, count: 240) + voice.dropLast(240).map { $0 * 0.06 }
+        let result = captured(bleed, voice).resolve(mediaID: UUID(), microphoneCount: 2)
+        XCTAssertEqual(result?.microphone?.stream, 5)
+    }
+
     func testCorruptedSecondTrackIsNotSilence() {
         var other = [Float](repeating: 0, count: 12000)
         other[4800] = .nan

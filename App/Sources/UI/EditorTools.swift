@@ -26,14 +26,32 @@ struct EditorTools: View {
                 if nested {
                     SequencePath(model: model, width: pathWidth)
                 }
-                ScrollView(.horizontal, showsIndicators: false) {
-                    tools(wide: width >= 740, inline: width >= 980)
-                        .frame(minWidth: width, minHeight: area.size.height)
+                GeometryReader { strip in
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        tools(wide: width >= 740, inline: width >= 980)
+                            .frame(minWidth: strip.size.width, minHeight: strip.size.height)
+                    }
+                    .accessibilityIdentifier("editor.tools")
                 }
+                Divider().frame(height: 28)
+                Button {
+                    model.player.pause()
+                    showExport = true
+                } label: {
+                    tool("Export", "square.and.arrow.up", wide: width >= 740)
+                }
+                .buttonStyle(.plain)
+                .fixedSize(horizontal: true, vertical: false)
+                .foregroundStyle(Studio.sky)
+                .accessibilityLabel("Export video")
+                .disabled(!model.isOpen || model.project.isEmpty || model.isImporting)
             }
         }
         .background(Studio.card)
         .overlay(alignment: .top) { Divider() }
+        .sheet(isPresented: $showExport) {
+            ExportSheet(model: model, exporter: model.exporter)
+        }
         .sheet(isPresented: $showTitle) {
             TitleInspector(model: model)
         }
@@ -131,15 +149,6 @@ struct EditorTools: View {
             }
 
             if wide { Spacer(minLength: 0) }
-            Button {
-                model.player.pause()
-                showExport = true
-            } label: {
-                tool("Export", "square.and.arrow.up", wide: wide)
-            }
-            .foregroundStyle(Studio.sky)
-            .accessibilityLabel("Export video")
-            .disabled(model.project.isEmpty || model.isImporting)
         }
         .buttonStyle(.plain)
         .tint(.primary)
@@ -164,9 +173,6 @@ struct EditorTools: View {
             case .failure(let error):
                 model.message = error.localizedDescription
             }
-        }
-        .sheet(isPresented: $showExport) {
-            ExportSheet(model: model, exporter: model.exporter)
         }
     }
 

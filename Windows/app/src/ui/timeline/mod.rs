@@ -15,6 +15,7 @@ mod profile;
 pub mod readouts;
 pub use profile::note_whole_frame;
 pub(super) mod thumbs;
+pub mod look;
 
 use super::media_bin::MediaDrag;
 use super::templates_panel::TemplateDrag;
@@ -135,16 +136,22 @@ pub struct Timeline {
     trim_base: Time,
     /// Trim mode (T): a click on an edge picks the edit to nudge with the keys (see `trim_edit`).
     pub trim_mode: bool,
+    /// Snap to the beats of music too (Sequence → Snap to beats).
+    pub snap_beats: bool,
     /// The edit picked in trim mode.
     pub trim_edit: Option<TrimEdit>,
     menu: Option<MenuFor>,
     marker_name: String,
     thumbs: thumbs::Thumbs,
+    /// View > Timeline: the pictures on clips, the waveform style and the track size (kept in the preferences).
+    pub look: look::TimelineLook,
     files: widgets::FileCheck,
     last_view: (f64, f64, f32),
     last_playhead: Time,
     /// The zoom is fitted to the project the first time it's shown.
     fitted: bool,
+    /// Each sequence's tab keeps where it was scrolled and zoomed (None: the main sequence's), while another shows.
+    tab_views: HashMap<Option<Id>, (View, f32, bool)>,
     /// The zoom that shows the whole project: 100%.
     fit_zoom: f64,
     /// The window a click on a marker's pin opens (markers.rs).
@@ -174,9 +181,9 @@ pub struct Timeline {
 impl Default for Timeline {
     fn default() -> Self {
         Timeline {
-            view: View::default(), scroll_y: 0.0, drag: None, tool: Tool::Select, heights: HashMap::new(), snap_line: None, readout: None, trim_base: Time::ZERO, trim_mode: false, trim_edit: None,
-            menu: None, marker_name: String::new(), thumbs: Default::default(), files: Default::default(),
-            last_view: (0.0, 0.0, 0.0), last_playhead: Time::ZERO, fitted: false, fit_zoom: 60.0, markers: Default::default(), last_areas: None,
+            view: View::default(), scroll_y: 0.0, drag: None, tool: Tool::Select, heights: HashMap::new(), snap_line: None, readout: None, trim_base: Time::ZERO, trim_mode: false, snap_beats: false, trim_edit: None,
+            menu: None, marker_name: String::new(), thumbs: Default::default(), look: crate::prefs::get().timeline_look, files: Default::default(),
+            last_view: (0.0, 0.0, 0.0), last_playhead: Time::ZERO, fitted: false, tab_views: HashMap::new(), fit_zoom: 60.0, markers: Default::default(), last_areas: None,
             last_rows: vec![], asks: vec![], targets: Default::default(), header_state: Default::default(), wants_controls: false, key_lines: false, cut_preview: vec![], key_property: ClipProperty::Opacity,
             profile: profile::Profile::from_env(), render_bar: vec![],
         }
@@ -221,12 +228,35 @@ impl Timeline {
     pub fn zoom_to_fit(&mut self, length: Time) { self.view.fit(length); }
 
     /// How far in the timeline is zoomed, 100 showing the whole project.
+    /// Another sequence's tab is shown: this one's scroll and zoom are kept, the other's come back (a tab shown for
+    /// the first time is fitted to its sequence).
+    pub fn switch_tab(&mut self, from: Option<Id>, to: Option<Id>) {
+        if from == to { return; }
+        self.tab_views.insert(from, (self.view, self.scroll_y, self.fitted));
+        let (view, scroll, fitted) = self.tab_views.remove(&to).unwrap_or((View { x0: self.view.x0, width: self.view.width, ..View::default() }, 0.0, false));
+        (self.view, self.scroll_y, self.fitted) = (view, scroll, fitted);
+        self.drag = None;
+    }
+
     pub fn zoom_percent(&self) -> f64 { self.view.zoom / self.fit_zoom.max(1e-9) * 100.0 }
 
     /// Where on the timeline files dropped at `pos` go: the time there (on a frame), if `pos` is over the tracks.
     pub fn drop_time(&self, pos: Pos2, project: &Project) -> Option<Time> {
         let areas = self.last_areas?;
         areas.lanes.contains(pos).then(|| project.settings.frame_rate.snap(self.view.time(pos.x)).max(Time::ZERO))
+    }
+
+    /// A choice from View > Timeline. A new track size starts every track from the usual height again (a height dragged
+    /// by hand, or a fold, is given up); the choice is kept in the preferences.
+    pub fn choose_look(&mut self, change: look::LookChange) {
+        let before = self.look;
+        self.look = before.with(change);
+        if self.look.size != before.size { self.heights.clear(); self.header_state.unfold_all(); }
+        if self.look != before {
+            let mut prefs = crate::prefs::get();
+            prefs.timeline_look = self.look;
+            let _ = crate::prefs::set(prefs);
+        }
     }
 
     pub fn ui(&mut self, ui: &mut egui::Ui, editor: &mut Editor, frames: &FrameServer, waveforms: &crate::media::waveform::Waveforms) {
@@ -243,7 +273,7 @@ impl Timeline {
             self.fitted = true;
         }
         let heights = &self.heights;
-        let (rows, total) = geometry::sized_rows(editor.project(), |id| heights.get(&id).copied());
+        let (rows, total) = geometry::sized_rows(editor.project(), self.look.size.scale(), |id| heights.get(&id).copied());
         let max_scroll = (total + 24.0 - areas.tracks.height()).max(0.0);
 
         self.wheel(ui, &response, max_scroll);
@@ -276,7 +306,7 @@ impl Timeline {
         let painter = ui.painter_at(whole);
         draw::paint(&painter, ui.ctx(), &draw::Scene {
             editor, view: self.view, scroll_y: self.scroll_y, rows: &rows, areas,
-            snap_line: self.snap_line, frames, waveforms, key_lines: self.key_lines.then_some(self.key_property), cut_preview: &self.cut_preview,
+            snap_line: self.snap_line, frames, waveforms, look: self.look, key_lines: self.key_lines.then_some(self.key_property), cut_preview: &self.cut_preview,
         }, &mut self.thumbs, &mut self.files);
         self.in_out(&painter, editor.project(), areas);
         draw::render_bar(&painter, &self.view, areas.ruler, &self.render_bar);
@@ -502,10 +532,10 @@ impl Timeline {
                 let track = project.tracks[t].clone();
                 // Snapping off (Preferences, or Sequence → Snap): nothing to snap to.
                 let snap = crate::prefs::get().snap;
-                let points = if snap { project.snap_points(Some(id), &extra) } else { vec![] };
+                let points = if snap { project.snap_points_with_beats(Some(id), &extra, self.snap_beats) } else { vec![] };
                 // The cut before this clip, for the Roll tool: rolled from the clip that ends where this one starts.
                 let before = track.clips.iter().find(|c| c.end() == clip.start)
-                    .map(|c| (c.id, if snap { project.snap_points(Some(c.id), &extra) } else { vec![] }));
+                    .map(|c| (c.id, if snap { project.snap_points_with_beats(Some(c.id), &extra, self.snap_beats) } else { vec![] }));
                 // Ctrl or Shift on a clip only changes the selection (the click does it); nothing is dragged.
                 if keys.extends() && self.tool == Tool::Select { return Drag::Nothing; }
                 multi_select::keep_or_select(editor, id);

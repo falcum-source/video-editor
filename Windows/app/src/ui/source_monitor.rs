@@ -108,6 +108,18 @@ pub fn source_drop(p: &mut Project, drag: SourceDrag, track: Option<Id>, time: T
 
 // MARK: The monitor
 
+/// A drawn frame: its width, height and RGBA bytes (None: it couldn't be drawn).
+type DrawnFrame = Option<(u32, u32, Vec<u8>)>;
+
+/// What the Source monitor asked of the sequence drawer, and the answer coming.
+#[derive(Default)]
+struct SequencePicture {
+    /// Which sequence, at which time and width, for which version of the project.
+    asked: Option<(Id, Time, u32, (usize, usize))>,
+    coming: Option<crossbeam_channel::Receiver<DrawnFrame>>,
+    has_picture: bool,
+}
+
 #[derive(Default)]
 pub struct SourceMonitor {
     media: Option<Id>,
@@ -117,6 +129,8 @@ pub struct SourceMonitor {
     playing: Option<(Instant, Time)>,
     texture: Option<TextureHandle>,
     shown: Option<Arc<Frame>>,
+    /// A sequence's picture, drawn by the export's renderer on a thread of its own (latest asked only).
+    sequence: SequencePicture,
     /// The keyboard's I, O, Space and arrows go to the Source monitor (it was clicked last).
     pub focused: bool,
     /// Insert / Overwrite (with fit to fill: true) chosen by its buttons, for the editor screen to carry out.
@@ -124,6 +138,10 @@ pub struct SourceMonitor {
     /// Its own sound player (made on first play), and the file it plays: the program's player stays the timeline's.
     sound: Option<AudioPlayer>,
     sound_file: Option<PathBuf>,
+    /// A multicam source: the angle that Insert and Overwrite put on the timeline (clicked, or keys 1–9), and the
+    /// grid's pictures.
+    pub angle: usize,
+    angles: super::multicam::MulticamViewer,
 }
 
 impl SourceMonitor {
@@ -138,7 +156,74 @@ impl SourceMonitor {
         self.time = p.source_marks_of(media).and_then(|m| m.in_point).unwrap_or(Time::ZERO);
         self.playing = None;
         self.shown = None;
+        self.sequence = SequencePicture::default();
         self.focused = true;
+        self.angle = 0;
+    }
+
+    /// Match frame: the file open with its playhead on the frame given (the clip's media time under the timeline's
+    /// playhead), keeping its marks.
+    pub fn open_at(&mut self, editor: &Editor, media: Id, at: Time) {
+        self.open(editor, media);
+        self.seek(editor.project(), at);
+    }
+
+    /// Whether the open source is a multicam sequence (shown as a grid of angles).
+    pub fn is_multicam(&self, p: &Project) -> bool {
+        self.media.is_some_and(|m| p.nested_sequence(m).is_some_and(|s| s.multicam.is_some()))
+    }
+
+    /// The keys 1–9 pick the angle Insert and Overwrite use, while the multicam source has the keyboard.
+    pub fn angle_keys(&mut self, ctx: &egui::Context, p: &Project) -> bool {
+        if !self.focused || !self.is_multicam(p) || ctx.wants_keyboard_input() { return false; }
+        let count = self.media.and_then(|m| p.nested_sequence(m)).and_then(|s| s.multicam.as_ref()).map_or(0, |m| m.angles.len());
+        use egui::Key::*;
+        for (i, key) in [Num1, Num2, Num3, Num4, Num5, Num6, Num7, Num8, Num9].into_iter().enumerate() {
+            if i < count && ctx.input_mut(|input| input.consume_key(egui::Modifiers::NONE, key)) { self.angle = i; return true; }
+        }
+        false
+    }
+
+    /// A sequence's frame at `t`, asked of the drawer when it isn't the one shown (one at a time; while playing it
+    /// draws as fast as it can, skipping frames). The answer becomes the monitor's picture.
+    fn sequence_frame(&mut self, ctx: &egui::Context, editor: &Editor, media: Id, t: Time, width: u32) {
+        if let Some(rx) = &self.sequence.coming {
+            match rx.try_recv() {
+                Ok(answer) => {
+                    self.sequence.coming = None;
+                    if let Some((w, h, rgba)) = answer {
+                        let image = egui::ColorImage::from_rgba_unmultiplied([w as usize, h as usize], &rgba);
+                        match &mut self.texture {
+                            Some(tex) => tex.set(image, TextureOptions::LINEAR),
+                            None => self.texture = Some(ctx.load_texture("source-monitor", image, TextureOptions::LINEAR)),
+                        }
+                        self.shown = None;
+                        self.sequence.has_picture = true;
+                    }
+                }
+                Err(crossbeam_channel::TryRecvError::Empty) => { ctx.request_repaint_after(std::time::Duration::from_millis(30)); return; }
+                Err(_) => self.sequence.coming = None,
+            }
+        }
+        let version = (editor.undo_names().len(), editor.redo_names().len());
+        let key = (media, t, width, version);
+        if self.sequence.asked == Some(key) { return; }
+        let root = editor.root_project();
+        let Some(project) = root.focused(media) else { return };
+        self.sequence.asked = Some(key);
+        let (pw, ph) = (root.settings.width.max(1) as f64, root.settings.height.max(1) as f64);
+        let height = ((width as f64 * ph / pw).round() as u32).max(1);
+        let folder = editor.media_folder();
+        let (tx, rx) = crossbeam_channel::bounded(1);
+        let ctx = ctx.clone();
+        std::thread::spawn(move || {
+            let answer = crate::export::system_media()
+                .and_then(|mut m| crate::export::stills::frame_rgba(&project, &folder, t, width, height, m.as_mut()))
+                .ok().map(|rgba| (width, height, rgba));
+            let _ = tx.send(answer);
+            ctx.request_repaint();
+        });
+        self.sequence.coming = Some(rx);
     }
 
     pub fn close(&mut self) {
@@ -197,7 +282,8 @@ impl SourceMonitor {
         if length <= p.frame() { return; }
         editor.pause();
         if self.time >= length - p.frame() { self.time = Time::ZERO; }
-        self.sound_file = self.media.and_then(|m| p.media_item(m)).filter(|i| i.kind == MediaKind::Audio || i.has_audio)
+        // A sequence has no file of its own to play the sound of: it plays silent here.
+        self.sound_file = self.media.and_then(|m| p.media_item(m)).filter(|i| i.kind != MediaKind::Sequence && (i.kind == MediaKind::Audio || i.has_audio))
             .map(|i| editor.media_path(i));
         self.playing = Some((Instant::now(), self.time));
         self.start_sound(self.time, length);
@@ -297,6 +383,32 @@ impl SourceMonitor {
                     _ => { painter.text(area.center(), egui::Align2::CENTER_CENTER, &item.file_name, egui::FontId::proportional(13.0), theme::TEXT_DIM); }
                 }
             }
+            MediaKind::Sequence if self.is_multicam(editor.project()) => {
+                // A multicam source: every angle at the playhead, the one to use framed; click one to pick it.
+                let view = editor.project().clone();
+                if let Some(info) = view.nested_sequence(media).and_then(|s| s.multicam.clone()) {
+                    let angle = self.angle.min(info.angles.len().saturating_sub(1));
+                    let mut clip = editor_core::Clip::new(media, Time::ZERO, item.duration);
+                    clip.multicam_angle = Some(angle as i64);
+                    let heard = if info.audio_follows_video { angle } else { info.audio_angle.max(0) as usize };
+                    painter.text(screen.min + egui::vec2(10.0, 8.0), egui::Align2::LEFT_TOP, "Click an angle, or press 1–9, to choose the one Insert and Overwrite use",
+                        egui::FontId::proportional(theme::SMALL_SIZE), theme::TEXT_DIM);
+                    let grid = Rect::from_min_max(screen.min + egui::vec2(0.0, 24.0), screen.max);
+                    if let Some(i) = super::multicam::angle_grid(ui, grid, &mut self.angles, editor, frames, None, &view, &clip, &info, now, angle, heard) {
+                        self.angle = i;
+                        self.focused = true;
+                    }
+                }
+            }
+            MediaKind::Sequence => {
+                let width = (area.width() * ui.ctx().pixels_per_point()).clamp(64.0, 1280.0) as u32;
+                self.sequence_frame(ui.ctx(), editor, media, now, width);
+                painter.rect_filled(area, 0, Color32::BLACK);
+                match (&self.texture, self.sequence.has_picture) {
+                    (Some(tex), true) => { painter.image(tex.id(), area, Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)), Color32::WHITE); }
+                    _ => { painter.text(area.center(), egui::Align2::CENTER_CENTER, format!("{} {}", icons::LAYERS, item.name), egui::FontId::proportional(13.0), theme::TEXT_DIM); }
+                }
+            }
             _ => {
                 // Sound only: its icon in a soft circle, and its name.
                 let c = screen.center() - egui::vec2(0.0, 12.0);
@@ -307,7 +419,7 @@ impl SourceMonitor {
             }
         }
         // Dragging the picture takes the picture and the sound.
-        let has_video = matches!(item.kind, MediaKind::Video | MediaKind::Image | MediaKind::Title);
+        let has_video = matches!(item.kind, MediaKind::Video | MediaKind::Image | MediaKind::Title | MediaKind::Sequence);
         let has_audio = item.kind == MediaKind::Audio || (item.kind == MediaKind::Video && item.has_audio);
         let drag = ui.interact(screen, ui.id().with("source-picture"), Sense::click_and_drag());
         drag.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Other, true, "Source picture: drag onto the timeline"));
@@ -520,5 +632,20 @@ mod tests {
         assert!(p.problems().is_empty());
         t.toggle_target(a1);
         assert!(t.is_targeted(a1));
+    }
+
+    #[test]
+    fn a_multicam_source_can_be_inserted_and_keeps_the_angle_picked() {
+        let mut p = Project::new("Cams");
+        let video = |name: &str| MediaItem { id: Id::new(), name: name.into(), kind: MediaKind::Video, file_name: format!("{name}.mp4"), duration: s(10.0),
+            width: 1920, height: 1080, frame_rate: None, has_audio: true, extra: Default::default() };
+        let (a, b) = (video("A"), video("B"));
+        p.media.extend([a.clone(), b.clone()]);
+        let seq = p.create_multicam(&[a.id, b.id], &editor_core::MulticamSync::Start, None).unwrap();
+        let placed = source_edit(&mut p, seq, SourceEditMode::Insert, Time::ZERO, &Targets::default(), false).unwrap();
+        let clip = placed.iter().find(|c| c.media_id == seq).expect("the compound clip is placed");
+        p.adjust(clip.id, |c| c.multicam_angle = Some(1)).unwrap();
+        assert_eq!(p.clip(clip.id).unwrap().multicam_angle, Some(1));
+        assert!(p.problems().is_empty(), "{:?}", p.problems());
     }
 }

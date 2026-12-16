@@ -23,7 +23,9 @@ final class MarkerTests: XCTestCase {
         XCTAssertTrue(field.waitForExistence(timeout: 5))
         field.tap()
         field.typeText("Beat")
-        app.descendants(matching: .any)["Colour"].firstMatch.tap()
+        let picker = app.descendants(matching: .any)["marker.colour"].firstMatch
+        XCTAssertTrue(picker.waitForHittable())
+        picker.tap()
         app.descendants(matching: .any)["Orange"].firstMatch.tap()
         let sheet = XCTAttachment(screenshot: app.screenshot())
         sheet.name = "Marker name and colour"

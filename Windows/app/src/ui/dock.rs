@@ -16,7 +16,7 @@ use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
 /// Every panel the editor has.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 pub enum Panel {
     Project,
     Effects,
@@ -76,12 +76,15 @@ impl BuiltIn {
         let mut d = DockState::new(vec![Program]);
         let s = d.main_surface_mut();
         match self {
-            // The editor as it always was: Project and Effects at the left, the program monitor in the middle, Effect
-            // Controls and its neighbours at the right, the timeline the whole width along the bottom.
+            // The editor as it always was: the media at the left (Project and Library above, Effects, Templates and
+            // History below), the monitors in the middle, Effect Controls and its neighbours at the right (the
+            // sound and words ones below), the timeline the whole width along the bottom.
             BuiltIn::Editing => {
                 let [top, _] = s.split_below(NodeIndex::root(), 0.6, vec![Timeline]);
-                let [monitors, _] = s.split_left(top, 0.17, vec![Project, Effects, Markers, Templates, Library, History]);
-                let [program, _] = s.split_right(monitors, 0.75, vec![EffectControls, Color, Mixer, Captions, Proxies, Transcript]);
+                let [monitors, left] = s.split_left(top, 0.17, vec![Project, Library, Markers]);
+                s.split_below(left, 0.55, vec![Effects, Templates, History]);
+                let [program, right] = s.split_right(monitors, 0.75, vec![EffectControls, Color, Mixer]);
+                s.split_below(right, 0.62, vec![Captions, Transcript, Proxies]);
                 // As Premiere: the Source monitor left of the Program monitor.
                 s.split_left(program, 0.5, vec![Source]);
             }
@@ -118,11 +121,14 @@ pub struct Workspace {
     /// Panels in windows of their own (real Windows windows, which can go on another screen).
     #[serde(default)]
     pub windows: Vec<Panel>,
+    /// Where each panel's own window was last (left, top, width, height, in points), to open it there again.
+    #[serde(default)]
+    pub window_rects: std::collections::BTreeMap<Panel, [f32; 4]>,
 }
 
 impl Workspace {
     fn new(name: &str, layout: DockState<Panel>) -> Workspace {
-        Workspace { name: name.to_string(), saved: layout.clone(), live: layout, windows: vec![] }
+        Workspace { name: name.to_string(), saved: layout.clone(), live: layout, windows: vec![], window_rects: Default::default() }
     }
 }
 
@@ -131,11 +137,17 @@ impl Workspace {
 pub struct Workspaces {
     pub list: Vec<Workspace>,
     pub current: usize,
+    /// Which version of the built-in arrangements the file has: older ones are brought up to date when read.
+    #[serde(default)]
+    pub layouts: u32,
 }
+
+/// The built-in arrangements' version, raised whenever one of them changes (2: the left and right stacks split).
+const LAYOUTS: u32 = 2;
 
 impl Default for Workspaces {
     fn default() -> Self {
-        Workspaces { list: BuiltIn::ALL.iter().map(|b| Workspace::new(b.name(), b.layout())).collect(), current: 0 }
+        Workspaces { list: BuiltIn::ALL.iter().map(|b| Workspace::new(b.name(), b.layout())).collect(), current: 0, layouts: LAYOUTS }
     }
 }
 
@@ -184,6 +196,43 @@ impl Workspaces {
     pub fn pop_out(&mut self, p: Panel) {
         self.hide(p);
         self.list[self.current].windows.push(p);
+    }
+
+    /// Where a panel's own window was last, if it had one.
+    pub fn window_rect(&self, p: Panel) -> Option<egui::Rect> {
+        self.list[self.current].window_rects.get(&p).map(|r| egui::Rect::from_min_size(egui::pos2(r[0], r[1]), egui::vec2(r[2], r[3])))
+    }
+
+    pub fn set_window_rect(&mut self, p: Panel, r: egui::Rect) {
+        self.list[self.current].window_rects.insert(p, [r.min.x.round(), r.min.y.round(), r.width().round(), r.height().round()]);
+    }
+
+    /// The dock's own floating windows (inside the main window) left against the main window's edge (`area`, the
+    /// dock's room): their panels go into windows of their own, where they were. Gives how many moved out.
+    pub fn float_out_at_edges(&mut self, ctx: &egui::Context, area: egui::Rect, origin: egui::Pos2) -> usize {
+        let edge = 6.0;
+        let live = self.live_mut();
+        let mut out: Vec<(Vec<Panel>, egui::Rect)> = vec![];
+        let windows: Vec<egui_dock::SurfaceIndex> = live.iter_surfaces().enumerate()
+            .filter(|(_, s)| matches!(s, egui_dock::Surface::Window(..))).map(|(i, _)| egui_dock::SurfaceIndex(i)).collect();
+        for s in windows {
+            // egui_dock draws each floating window as the egui window "window <surface>" (its own WindowState
+            // doesn't keep where).
+            let Some(rect) = ctx.memory(|m| m.area_rect(egui::Id::new(format!("window {s:?}")))) else { continue };
+            if !rect.is_finite() || rect.width() < 1.0 { continue; }
+            if !touches_edge(rect, area, edge) { continue; }
+            let tabs: Vec<Panel> = live[s].tabs().copied().collect();
+            if let Some(egui_dock::Surface::Window(..)) = live.remove_surface(s) { out.push((tabs, rect)); }
+        }
+        let n = out.len();
+        for (tabs, rect) in out {
+            for (k, p) in tabs.into_iter().enumerate() {
+                let r = rect.translate(origin.to_vec2() + egui::vec2(24.0, 24.0) * k as f32);
+                self.set_window_rect(p, r);
+                self.list[self.current].windows.push(p);
+            }
+        }
+        n
     }
 
     /// Its window was closed: the panel goes back into the dock where it belongs.
@@ -249,6 +298,14 @@ impl Workspaces {
         let mut w: Workspaces = serde_json::from_str(text).ok()?;
         if w.list.is_empty() { return None; }
         w.current = w.current.min(w.list.len() - 1);
+        // The built-in workspaces' arrangements changed since the file was written: theirs replace the old ones (the
+        // workspaces saved under new names are kept as they are).
+        if w.layouts < LAYOUTS {
+            for b in BuiltIn::ALL {
+                if let Some(x) = w.list.iter_mut().find(|x| x.name == b.name()) { *x = Workspace::new(b.name(), b.layout()); }
+            }
+            w.layouts = LAYOUTS;
+        }
         // Workspaces added to the app since the file was written.
         for b in BuiltIn::ALL {
             if !w.list.iter().any(|x| x.name == b.name()) { w.list.push(Workspace::new(b.name(), b.layout())); }
@@ -275,6 +332,11 @@ impl Workspaces {
         if let Some(dir) = file.parent() { let _ = std::fs::create_dir_all(dir); }
         let _ = std::fs::write(file, self.to_json());
     }
+}
+
+/// Whether a floating window is (within `edge` points) against the side of the room it floats in.
+fn touches_edge(rect: egui::Rect, area: egui::Rect, edge: f32) -> bool {
+    rect.min.x <= area.min.x + edge || rect.min.y <= area.min.y + edge || rect.max.x >= area.max.x - edge || rect.max.y >= area.max.y - edge
 }
 
 /// egui_dock's look, from the theme's colours and sizes (so a restyle of theme.rs reaches the tabs and splitters).
@@ -405,8 +467,77 @@ mod tests {
         assert_eq!(back.names(), w.names());
         // A damaged file, or one without the built-ins, still gives every workspace.
         assert!(Workspaces::from_json("{oops").is_none());
-        let only_mine = serde_json::to_string(&Workspaces { list: vec![back.list[4].clone()], current: 3 }).unwrap();
+        let only_mine = serde_json::to_string(&Workspaces { list: vec![back.list[4].clone()], current: 3, layouts: LAYOUTS }).unwrap();
         let w = Workspaces::from_json(&only_mine).unwrap();
         assert_eq!((w.current, w.list.len()), (0, 5));
+    }
+
+    #[test]
+    fn editing_keeps_its_stacks_short_and_old_files_get_the_new_arrangement() {
+        let d = BuiltIn::Editing.layout();
+        let leaf_of = |p: Panel| d.find_tab(&p).map(|(s, n, _)| (s, n)).unwrap();
+        // Project and Effects, Effect Controls and Captions are in different places now.
+        assert_ne!(leaf_of(Panel::Project), leaf_of(Panel::Effects));
+        assert_ne!(leaf_of(Panel::EffectControls), leaf_of(Panel::Captions));
+        for (_, leaf) in d.iter_leaves() { assert!(leaf.tabs.len() <= 3, "{:?}", leaf.tabs); }
+        // A file from before (no version): the built-ins are brought up to date, a saved one of the person's kept.
+        let mut old = Workspaces::default();
+        old.list[0].saved = DockState::new(vec![Panel::Program, Panel::Project, Panel::Effects]);
+        old.list[0].live = old.list[0].saved.clone();
+        old.save_as("Mine");
+        let mut json: serde_json::Value = serde_json::from_str(&old.to_json()).unwrap();
+        json.as_object_mut().unwrap().remove("layouts");
+        let back = Workspaces::from_json(&json.to_string()).unwrap();
+        assert_eq!(back.layouts, LAYOUTS);
+        assert_ne!(back.list[0].live.find_tab(&Panel::Project).map(|x| x.1), back.list[0].live.find_tab(&Panel::Effects).map(|x| x.1));
+        let mine = back.list.iter().find(|w| w.name == "Mine").unwrap();
+        assert_eq!(mine.live.find_tab(&Panel::Project).map(|x| x.1), mine.live.find_tab(&Panel::Effects).map(|x| x.1));
+    }
+
+    struct Blank;
+    impl egui_dock::TabViewer for Blank {
+        type Tab = Panel;
+        fn title(&mut self, t: &mut Panel) -> egui::WidgetText { t.title().into() }
+        fn ui(&mut self, _: &mut egui::Ui, _: &mut Panel) {}
+    }
+
+    /// Draws the live arrangement for a few frames in a 1000×700 window; gives the dock's room.
+    fn draw(w: &mut Workspaces, ctx: &egui::Context) -> egui::Rect {
+        let mut room = egui::Rect::NOTHING;
+        for _ in 0..3 {
+            let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1000.0, 700.0))), ..Default::default() };
+            let _ = ctx.run(input, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    room = ui.max_rect();
+                    egui_dock::DockArea::new(w.live_mut()).show_inside(ui, &mut Blank);
+                });
+            });
+        }
+        room
+    }
+
+    #[test]
+    fn a_floating_panel_left_at_the_edge_gets_a_window_of_its_own() {
+        let room = egui::Rect::from_min_max(egui::pos2(8.0, 8.0), egui::pos2(992.0, 692.0));
+        let at = |x: f32, y: f32| egui::Rect::from_min_size(egui::pos2(x, y), egui::vec2(300.0, 150.0));
+        assert!(!touches_edge(at(300.0, 200.0), room, 6.0));
+        assert!(touches_edge(at(692.0, 200.0), room, 6.0));
+        assert!(touches_edge(at(10.0, 200.0), room, 6.0));
+        assert!(touches_edge(at(300.0, 540.0), room, 6.0));
+        // A floating panel in the middle stays where it is (inside the dock).
+        let mut w = Workspaces::default();
+        w.hide(Panel::Mixer);
+        let middle = w.live_mut().add_window(vec![Panel::Mixer]);
+        w.live_mut().get_window_state_mut(middle).unwrap().set_position(egui::pos2(300.0, 200.0)).set_size(egui::vec2(200.0, 150.0));
+        let ctx = egui::Context::default();
+        let drawn = draw(&mut w, &ctx);
+        assert_eq!(w.float_out_at_edges(&ctx, drawn, egui::pos2(100.0, 50.0)), 0);
+        assert!(w.live().find_tab(&Panel::Mixer).is_some() && w.windows().is_empty());
+        // One in a window of its own is remembered with where it was.
+        w.pop_out(Panel::Scopes);
+        w.set_window_rect(Panel::Scopes, egui::Rect::from_min_size(egui::pos2(1950.0, 120.0), egui::vec2(800.0, 450.0)));
+        let back = Workspaces::from_json(&w.to_json()).unwrap();
+        assert_eq!(back.window_rect(Panel::Scopes), w.window_rect(Panel::Scopes));
+        assert_eq!(back.windows(), &[Panel::Scopes]);
     }
 }

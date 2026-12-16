@@ -123,9 +123,24 @@ fn set_colour(t: &IMFMediaType, c: &ColourTags) -> windows::core::Result<()> {
             Matrix::Bt709 => MFVideoTransferMatrix_BT709.0, Matrix::Bt601 => MFVideoTransferMatrix_BT601.0,
             Matrix::Bt2020 => MFVideoTransferMatrix_BT2020_10.0,
         } as u32)?;
-        t.SetUINT32(&MF_MT_VIDEO_NOMINAL_RANGE, if c.full_range { MFNominalRange_0_255.0 } else { MFNominalRange_16_235.0 } as u32)
+        t.SetUINT32(&MF_MT_VIDEO_NOMINAL_RANGE, if c.full_range { MFNominalRange_0_255.0 } else { MFNominalRange_16_235.0 } as u32)?;
+        if c.transfer == Transfer::Pq {
+            // HDR10's static metadata, so TVs and players map the picture to their screens: mastered on a
+            // 1000-nit display (0.005 nits black), as the iPad's PQ exports say, with content up to 1000 nits and
+            // 400 on average. An encoder that ignores these still writes a valid PQ file.
+            let (max_master, min_master, max_cll, max_fall) = HDR10_LEVELS;
+            let _ = t.SetUINT32(&MF_MT_MAX_MASTERING_LUMINANCE, max_master);
+            let _ = t.SetUINT32(&MF_MT_MIN_MASTERING_LUMINANCE, min_master);
+            let _ = t.SetUINT32(&MF_MT_MAX_LUMINANCE_LEVEL, max_cll);
+            let _ = t.SetUINT32(&MF_MT_MAX_FRAME_AVERAGE_LUMINANCE_LEVEL, max_fall);
+        }
+        Ok(())
     }
 }
+
+/// HDR10 levels: mastering display peak (nits), its black (in 1/10 000 nit, Media Foundation's unit), MaxCLL and
+/// MaxFALL (nits).
+pub const HDR10_LEVELS: (u32, u32, u32, u32) = (1000, 50, 1000, 400);
 
 fn audio_type(subtype: &GUID) -> windows::core::Result<IMFMediaType> {
     unsafe {

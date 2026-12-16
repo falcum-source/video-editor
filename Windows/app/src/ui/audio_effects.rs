@@ -7,6 +7,8 @@ use super::inspector::{param, switch};
 use super::{icons, theme, widgets};
 use crate::editor::Editor;
 use crate::media::audio_fx;
+use crate::media::audio_fx::moods::SoundMood;
+use crate::media::audio_fx::voice::VoiceMic;
 use editor_core::audio_effects::{AudioEffect, AUDIO_EFFECTS};
 use editor_core::{Clip, Id};
 use egui::RichText;
@@ -62,6 +64,11 @@ enum Action { Remove, Move(i64), Enable(bool) }
 fn card(ui: &mut egui::Ui, editor: &mut Editor, clip: &Clip, index: usize, count: usize, effect: &AudioEffect, locked: bool) {
     let Some(kind) = effect.info() else { return };
     let (clip_id, effect_id) = (clip.id, effect.id);
+    let saved = |key: &str| effect.extra.get(key).and_then(|v| v.as_str()).map(String::from);
+    let mood = (kind.raw == "mood").then(|| saved("mood").as_deref().and_then(SoundMood::from_name).unwrap_or(SoundMood::ALL[0]));
+    let mic = (kind.raw == "enhanceVoice").then(|| saved("voiceMic").as_deref().and_then(VoiceMic::from_name).unwrap_or(VoiceMic::General));
+    // A sound mood is called by its mood ("Underwater"), as on the iPad.
+    let title = mood.map_or(kind.title, |m| m.title());
     let open_id = ui.make_persistent_id(("audio-effect-open", effect_id));
     let open = ui.data(|d| d.get_temp::<bool>(open_id)).unwrap_or(true);
     let can = !locked;
@@ -71,7 +78,7 @@ fn card(ui: &mut egui::Ui, editor: &mut Editor, clip: &Clip, index: usize, count
         ui.set_width(ui.available_width());
         let head = ui.horizontal(|ui| {
             ui.set_min_height(theme::ROW);
-            let caption = format!("{}  {}. {}", if open { icons::DOWN } else { icons::RIGHT }, index + 1, kind.title);
+            let caption = format!("{}  {}. {}", if open { icons::DOWN } else { icons::RIGHT }, index + 1, title);
             let colour = if effect.enabled { egui::Color32::WHITE } else { theme::TEXT_DIM };
             let r = ui.add(egui::Button::new(RichText::new(caption).font(theme::bold(theme::TEXT_SIZE)).color(colour)).frame_when_inactive(false));
             r.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::CollapsingHeader, true, open, format!("{}, audio effect {}", kind.title, index + 1)));
@@ -96,6 +103,30 @@ fn card(ui: &mut egui::Ui, editor: &mut Editor, clip: &Clip, index: usize, count
             if !plays_here(kind.raw) {
                 ui.label(RichText::new("Made on the iPad: kept and played there; this version doesn't play it yet.")
                     .color(theme::AMBER).size(theme::SMALL_SIZE));
+            }
+            if let Some(current) = mood {
+                let mut chosen = current;
+                ui.horizontal(|ui| {
+                    ui.label("Mood");
+                    egui::ComboBox::from_id_salt(("mood", effect_id)).selected_text(current.title()).width(170.0).show_ui(ui, |ui| {
+                        for m in SoundMood::ALL { ui.selectable_value(&mut chosen, m, m.title()).on_hover_text(m.summary()); }
+                    });
+                });
+                if chosen != current && can {
+                    editor.edit("Sound mood", |p| p.set_sound_mood(chosen.name(), effect_id, clip_id));
+                }
+            }
+            if let Some(current) = mic {
+                let mut chosen = current;
+                ui.horizontal(|ui| {
+                    ui.label("Microphone");
+                    egui::ComboBox::from_id_salt(("mic", effect_id)).selected_text(current.title()).width(150.0).show_ui(ui, |ui| {
+                        for m in VoiceMic::ALL { ui.selectable_value(&mut chosen, m, m.title()).on_hover_text(m.summary()); }
+                    });
+                });
+                if chosen != current && can {
+                    editor.edit("Microphone", |p| p.set_voice_mic(chosen.name(), effect_id, clip_id));
+                }
             }
             let playhead = editor.playhead();
             let source = clip.source_time(playhead);

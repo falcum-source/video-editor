@@ -25,6 +25,24 @@ struct TranscriptRequest {
 
     var replacesWords: Bool { source.flatMap { originals[$0] } != nil }
 
+    /// Only block replacement where the recognizer flagged missing speech AND the
+    /// saved transcript has words there. Music in an existing pause is harmless.
+    /// Both the unresolved ranges and transcript words are in recording order.
+    func missedSavedWord(_ id: UUID, gaps: [TimeRange]) -> Time? {
+        guard !gaps.isEmpty, let saved = originals[id] else { return nil }
+        var index = 0
+        for gap in gaps {
+            while index < saved.words.count {
+                let word = saved.words[index]
+                let middle = word.start + word.duration.scaled(by: 0.5)
+                if middle >= gap.end { break }
+                if gap.contains(middle) { return word.start }
+                index += 1
+            }
+        }
+        return nil
+    }
+
     func savedStreams(_ id: UUID) -> [Int] { routes[id] ?? [] }
 
     func requiresDevice(_ id: UUID, currentPreference: Bool) -> Bool {
