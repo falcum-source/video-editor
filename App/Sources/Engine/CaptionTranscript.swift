@@ -82,16 +82,31 @@ enum CaptionTranscript {
     }
 
     static func words(_ project: Project, files: [UUID: Transcript]) -> [TimelineWord] {
-        let order = Dictionary(uniqueKeysWithValues: project.tracks.enumerated().map { ($1.id, $0) })
+        let spans = passages(in: project)
+        let joined = spans.filter { $0.clips.count > 1 && files[$0.first.mediaID] != nil }
+        // Project.timelineWords indexes earlier word ends once per recording.
+        // Mapping each disjoint cut individually rescans the entire prefix.
         var words: [TimelineWord] = []
-        for passage in passages(in: project) {
-            guard let file = files[passage.first.mediaID] else { continue }
-            words += passage.words(file)
+        if spans.contains(where: { $0.clips.count == 1 && files[$0.first.mediaID] != nil }) {
+            words = project.timelineWords(files)
         }
-        words.sort { a, b in
-            if a.start != b.start { return a.start < b.start }
-            if a.trackID != b.trackID { return (order[a.trackID] ?? 0) < (order[b.trackID] ?? 0) }
-            return a.index < b.index
+        if !joined.isEmpty {
+            // A word crossing a continuous cut must be counted across the
+            // whole span, even when neither individual piece contains half.
+            if !words.isEmpty {
+                let ids = Set(joined.flatMap { $0.clips.map { $0.clip.id } })
+                words.removeAll { ids.contains($0.clipID) }
+            }
+            for passage in joined {
+                guard let file = files[passage.first.mediaID] else { continue }
+                words += passage.words(file)
+            }
+            let order = Dictionary(uniqueKeysWithValues: project.tracks.enumerated().map { ($1.id, $0) })
+            words.sort { a, b in
+                if a.start != b.start { return a.start < b.start }
+                if a.trackID != b.trackID { return (order[a.trackID] ?? 0) < (order[b.trackID] ?? 0) }
+                return a.index < b.index
+            }
         }
         // A muted or trimmed microphone can supply a fragment of the same
         // word already covered by another stream. In start order we need only
