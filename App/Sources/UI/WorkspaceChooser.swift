@@ -37,7 +37,7 @@ struct WorkspaceChooser: View {
                     .padding(.leading, 14)
                 Spacer(minLength: 4)
                 Button(action: close) {
-                    Image(systemName: "xmark").frame(width: 44, height: 44)
+                    WorkspaceIcon(symbol: "xmark")
                 }
                 .accessibilityLabel("Close workspaces")
                 .keyboardShortcut(naming ? nil : .cancelAction)
@@ -68,6 +68,7 @@ struct WorkspaceChooser: View {
                                 Label("Save current workspace", systemImage: "plus")
                                     .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
                                     .padding(.horizontal, 12)
+                                    .contentShape(Rectangle())
                             }
                             .foregroundStyle(Studio.sky)
                             .accessibilityIdentifier("workspace.save")
@@ -84,7 +85,7 @@ struct WorkspaceChooser: View {
                                             request = .delete(entry)
                                         }
                                     } label: {
-                                        Image(systemName: "ellipsis").frame(width: 44, height: 44)
+                                        WorkspaceIcon(symbol: "ellipsis")
                                     }
                                     .accessibilityLabel("Manage " + entry.name)
                                 }
@@ -92,8 +93,9 @@ struct WorkspaceChooser: View {
                         } else {
                             Text("Saved workspaces couldn’t be read. Your current layout is unchanged.")
                                 .foregroundStyle(Studio.muted).padding(10)
-                            Button("Clear unreadable workspaces", role: .destructive) { request = .reset }
-                                .frame(minHeight: 44)
+                            Button(role: .destructive) { request = .reset } label: {
+                                Text("Clear unreadable workspaces").frame(minHeight: 44).contentShape(Rectangle())
+                            }
                         }
                     }
                 }
@@ -152,13 +154,17 @@ struct WorkspaceChooser: View {
                 .onSubmit(save)
                 .accessibilityIdentifier("workspace.name")
             HStack {
-                Button("Cancel", action: cancelNaming)
-                    .frame(minWidth: 60, minHeight: 44)
-                    .keyboardShortcut(.cancelAction)
+                Button(action: cancelNaming) {
+                    Text("Cancel").frame(minWidth: 60, minHeight: 44).contentShape(Rectangle())
+                }
+                .keyboardShortcut(.cancelAction)
                 Spacer()
-                Button("Save", action: save).fontWeight(.semibold).foregroundStyle(Studio.sky)
-                    .frame(minWidth: 60, minHeight: 44)
-                    .accessibilityIdentifier("workspace.confirm")
+                Button(action: save) {
+                    Text("Save").fontWeight(.semibold).foregroundStyle(Studio.sky)
+                        .frame(minWidth: 60, minHeight: 44)
+                        .contentShape(Rectangle())
+                }
+                .accessibilityIdentifier("workspace.confirm")
             }
         }
         .padding(12)

@@ -34,6 +34,37 @@ struct EffectPreviewGrid: Equatable, Sendable {
     func caption(_ kind: EffectKind) -> String {
         if shortGaussian && kind == .gaussianBlur { return "Gaussian" }
         if shortDirectional && kind == .directionalBlur { return "Dir. blur" }
+        if shortDirectional && kind == .removeBackground { return "Remove BG" }
+        if shortGaussian && kind == .kaleidoscope { return "Kaleido." }
+        if shortGaussian && kind == .lensDistortion { return "Lens dist." }
         return Self.title(kind)
+    }
+}
+
+/// The first page retains the familiar shortcut order. Every effect, including
+/// the Gaming menu's effects, can also be browsed as a full thumbnail.
+enum EffectPreviewCategory: String, CaseIterable {
+    case video = "Video effects"
+    case blur = "Blur"
+    case colour = "Colour"
+    case stylize = "Stylize"
+    case transform = "Transform"
+    case keying = "Keying"
+    case all = "All effects"
+
+    var kinds: [EffectKind] {
+        switch self {
+        case .video: return EffectPreviewGrid.kinds
+        case .blur: return [.motionBlur, .gaussianBlur, .directionalBlur, .radialBlur]
+        case .colour: return [.glow, .flash, .vignette, .posterize, .invert]
+        case .stylize: return [.glitch, .vhs, .rgbSplit, .filmGrain, .pixelate, .outlineGlow, .sharpen]
+        case .transform: return [.crop, .mirror, .kaleidoscope, .lensDistortion, .cameraShake, .zoomPunch, .letterbox]
+        case .keying: return [.chromaKey, .removeBackground]
+        case .all: return Self.alphabetical
+        }
+    }
+
+    private static let alphabetical = EffectKind.allCases.sorted {
+        EffectPreviewGrid.title($0).localizedStandardCompare(EffectPreviewGrid.title($1)) == .orderedAscending
     }
 }

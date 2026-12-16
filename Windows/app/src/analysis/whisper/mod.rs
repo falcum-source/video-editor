@@ -37,7 +37,7 @@ const ALL_LANGUAGES: [(&str, &str); 99] = [
 ];
 pub mod mel;
 pub mod tokens;
-#[cfg(windows)]
+#[cfg(any(windows, feature = "onnx"))]
 pub mod onnx;
 
 use std::path::{Path, PathBuf};

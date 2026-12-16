@@ -209,4 +209,46 @@ final class CensorTransitionTests: XCTestCase {
             }
         }
     }
+
+    func testShortFragmentCannotPassOriginalSpeechAcrossACutOrIntoAnEcho() throws {
+        for start in [1.999, 1.601] { // One millisecond of the word on the left or the right.
+            var p = Project(name: "Short fragment")
+            let mic = MediaItem(name: "Mic", kind: .audio, fileName: "mic.wav", duration: seconds(4), hasAudio: true)
+            p.media = [mic]
+            let clip = try p.insert(media: mic.id, inTrack: p.audioTracks[0].id, at: .zero)
+            let word = TranscriptWord(text: "secret", start: seconds(start), duration: seconds(0.4))
+            let files = [mic.id: Transcript(mediaID: mic.id, locale: "en", words: [word])]
+            let rules = CaptionCleanup(profanity: .mask, extraProfanity: ["secret"])
+            let hits = p.censorHits(files, cleanup: rules)
+            XCTAssertEqual(hits.count, 1)
+            let choices = Dictionary(uniqueKeysWithValues: hits.map { ($0.id, WordCensor.Sound.mute) })
+            try p.autoCensor(files, choices: choices, cleanup: rules, pitch: 880, level: 1)
+            _ = try p.split(clip.id, at: seconds(2))
+            var lane = AudioLaneProgram()
+            for clip in p.audioTracks[0].clips { lane.add(clip) }
+            var delay = AudioEffect(kind: .delay)
+            delay.parameters["time"] = Animatable(value: 10)
+            delay.parameters["feedback"] = Animatable(value: 0)
+            delay.parameters["mix"] = Animatable(value: 1)
+            for effects in [[], [delay]] {
+                lane.stages = [.init(effects: effects, gain: 1, pan: 0)]
+                for rate in [44_100, 48_000] {
+                    let frames = rate / 20
+                    let format = AudioFormat(sampleRate: Double(rate), channels: 1, maxFrames: frames)
+                    let renderer = AudioLaneRenderer(lane, format: format)
+                    var samples = [Float](repeating: 0, count: frames)
+                    let cut = rate / 50
+                    for i in (cut - 20)..<(cut + 20) { samples[i] = 1 }
+                    // A separate click outside the word must still pass through the mixer.
+                    samples[cut + (start < 1.9 ? 300 : -300)] = 0.5
+                    samples.withUnsafeMutableBufferPointer {
+                        renderer.render([$0.baseAddress!], count: 1, frames: frames, start: seconds(1.98),
+                                        flicksPerSample: Double(Time.perSecond) / Double(rate))
+                    }
+                    XCTAssertEqual(samples.reduce(0) { $0 + abs($1) }, 0.5, accuracy: 0.001,
+                                   "Cut at \(start), \(rate) Hz, delay \(effects.count)")
+                }
+            }
+        }
+    }
 }

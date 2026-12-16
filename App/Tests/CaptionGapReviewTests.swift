@@ -5,6 +5,46 @@ import XCTest
 
 final class CaptionGapReviewTests: XCTestCase {
     @MainActor
+    func testEmptyListenKeepsActionableTimesWithoutCreatingCaptionsOrPublishingStaleResults() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = ProjectStore(root: root)
+        var project = try store.create(name: "Two passes")
+        let media = MediaItem(name: "Video", kind: .video, fileName: "mic.mov", duration: Time(seconds: 56),
+                              width: 640, height: 360, frameRate: .fps30, hasAudio: true)
+        project.media = [media]
+        try project.insert(media: media.id, inTrack: project.videoTracks[0].id, at: .zero)
+        try store.save(project)
+        let model = EditorModel(project: project, store: store)
+        defer { model.close() }
+        let progress = model.captionProgress
+        let first = TimeRange(start: Time(seconds: 1), duration: Time(seconds: 3))
+        let last = TimeRange(start: Time(seconds: 53), duration: Time(seconds: 3))
+        XCTAssertTrue(progress.begin())
+        model.message = "No words recognised."
+        model.retainRetryGaps([first], for: project, path: [])
+        XCTAssertEqual(progress.reviewGaps, [first])
+        XCTAssertTrue(model.message?.contains("No words recognised.") == true)
+        XCTAssertTrue(model.message?.contains(project.settings.frameRate.timecode(first.start)) == true)
+        progress.end()
+        XCTAssertTrue(progress.begin())
+        var changed = project
+        changed.tracks[0].muted = true
+        model.retainRetryGaps([last], for: changed, path: [])
+        model.retainRetryGaps([last], for: project, path: [UUID()])
+        progress.cancel()
+        model.retainRetryGaps([last], for: project, path: [])
+        progress.end()
+        XCTAssertEqual(progress.reviewGaps, [first])
+        XCTAssertTrue(progress.begin())
+        model.retainRetryGaps([first, last], for: project, path: [])
+        progress.end()
+        XCTAssertEqual(progress.reviewGaps, [first, last])
+        XCTAssertEqual(model.project, project)
+        XCTAssertFalse(model.canUndo)
+    }
+
+    @MainActor
     func testCancelPlacementThenRetryAndUndoSavedSpeech() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }

@@ -45,7 +45,14 @@ enum LoudnessAnalyzer {
                 reader.cancelReading()
                 throw CancellationError()
             }
-            guard SampleBufferPCM.floats(buffer, into: &samples), samples.count >= 2 else { continue }
+            let frames = CMSampleBufferGetNumSamples(buffer)
+            if frames == 0 { continue }
+            // A missing packet would base the gain on only part of the mix.
+            guard SampleBufferPCM.floats(buffer, into: &samples), samples.count.isMultiple(of: 2),
+                  samples.count / 2 == frames else {
+                reader.cancelReading()
+                throw Failure.reading(CocoaError(.fileReadCorruptFile))
+            }
             samples.withUnsafeBufferPointer { meter.process(interleaved: $0.baseAddress!, frames: $0.count / 2) }
             let done = Double(meter.frames) / sampleRate / max(total, 0.001)
             if done - lastReport >= 0.01 {
@@ -53,8 +60,8 @@ enum LoudnessAnalyzer {
                 progress(min(done, 1))
             }
         }
-        if reader.status == .failed { throw Failure.reading(reader.error) }
         if isCancelled() { throw CancellationError() }
+        guard reader.status == .completed else { throw Failure.reading(reader.error) }
         progress(1)
         return meter.report
     }

@@ -17,12 +17,14 @@ final class NearbyTransfer: ObservableObject {
     }
     @Published private(set) var question: Prompt?
     @Published var progress: NearbyProgress?
-    @Published var received: [URL] = []
+    @Published private(set) var receipt: NearbyLink.Receipt?
+    var received: [URL] { receipt?.files ?? [] }
     @Published var busy = false
     private var browser: NWBrowser?
     private var listener: NWListener?
     private var link: NWConnection?
     private var files: [URL]?
+    var isSending: Bool { files != nil }
     private var count = 0
     private var task: Task<Void, Never>?
     private var answer: CheckedContinuation<Void, Error>?
@@ -96,6 +98,7 @@ final class NearbyTransfer: ObservableObject {
 
     func ask(_ prompt: String, kind: Prompt.Kind = .offer, timeout: Duration = .seconds(240)) async throws {
         try Task.checkCancellation()
+        guard busy, !finalizing else { throw CancellationError() }
         try await withCheckedThrowingContinuation { reply in
             question = Prompt(text: prompt, kind: kind)
             answer = reply
@@ -131,7 +134,7 @@ final class NearbyTransfer: ObservableObject {
     func browse(_ urls: [URL]) {
         guard !busy, applicationState() != .background else { return }
         guard !urls.isEmpty, urls.count <= TransferBatch.limit else { stop("Choose 1 to 64 files."); return }
-        received = []
+        receipt = nil
         files = urls
         count = urls.count
         let title = count == 1 ? urls[0].lastPathComponent : "\(count) files"
@@ -161,7 +164,7 @@ final class NearbyTransfer: ObservableObject {
 
     func receive() {
         guard !busy, applicationState() != .background else { return }
-        received = []
+        receipt = nil
         do {
             let server = try NWListener(using: .tcp)
             listener = server
@@ -187,7 +190,7 @@ final class NearbyTransfer: ObservableObject {
                 }
             }
             server.start(queue: queue)
-        } catch { stop(error.localizedDescription) }
+        } catch { stop("Couldn’t start receiving. Check Wi-Fi and Local Network access, then try again.") }
     }
 
     func select(_ endpoint: NWEndpoint) {
@@ -199,10 +202,13 @@ final class NearbyTransfer: ObservableObject {
     /// to fail for minutes. Stop local reads on a confirmed connection failure.
     /// After finalization starts only the transfer task knows if a copy was saved.
     func disconnected() {
-        guard !finalizing else { return }
-        if question != nil {
+        guard busy, !finalizing else { return }
+        // A network change can end the connection after the offer arrives
+        // but before its review is presented. Never prompt for a dead link.
+        // Both peers report progress (even for empty files) before done.
+        if question != nil || progress == nil {
             stop("The other device disconnected. Connect again to continue.")
-        } else if progress?.checking == true {
+        } else if let progress, progress.checking, progress.bytes < progress.size {
             stop("Disconnected while checking saved data. Retry the same files in the same order to resume.")
         }
     }
@@ -278,7 +284,7 @@ final class NearbyTransfer: ObservableObject {
     }
 
     func finishReceiving(_ result: NearbyLink.Receipt) {
-        received = result.files
+        receipt = result
         let folder = result.files.first?.deletingLastPathComponent().lastPathComponent
         let location = folder.map { " in Destinova Studio/\($0)" } ?? " under Destinova Studio"
         let warning = result.confirmed ? "" : " The sender may not have received confirmation."

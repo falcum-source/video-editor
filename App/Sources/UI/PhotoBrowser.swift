@@ -4,9 +4,10 @@ struct PhotoBrowser: View {
     @ObservedObject var model: EditorModel
 
     let minimum: CGFloat
+    var leadingInset: CGFloat = 0
 
     var body: some View {
-        GalleryContent(model: model, minimum: minimum).equatable()
+        GalleryContent(model: model, minimum: minimum, leadingInset: leadingInset).equatable()
     }
 }
 
@@ -19,8 +20,10 @@ private struct GalleryContent: View, Equatable {
     private let isImporting: Bool
 
     private let minimum: CGFloat
+    private let leadingInset: CGFloat
 
-    init(model: EditorModel, minimum: CGFloat) {
+    init(model: EditorModel, minimum: CGFloat, leadingInset: CGFloat) {
+        self.leadingInset = leadingInset
         self.minimum = minimum
         self.model = model
         modelID = ObjectIdentifier(model)
@@ -29,7 +32,7 @@ private struct GalleryContent: View, Equatable {
     }
 
     nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
-        lhs.modelID == rhs.modelID && lhs.minimum == rhs.minimum
+        lhs.modelID == rhs.modelID && lhs.minimum == rhs.minimum && lhs.leadingInset == rhs.leadingInset
             && lhs.isOpen == rhs.isOpen && lhs.isImporting == rhs.isImporting
     }
 
@@ -46,7 +49,7 @@ private struct GalleryContent: View, Equatable {
             if requested && gallery.authorization.canRead {
                 library
             } else {
-                access
+                access.padding(.top, leadingInset > 0 ? 45 : 0)
             }
         }
         .task(id: requested) {
@@ -185,6 +188,7 @@ private struct GalleryContent: View, Equatable {
         VStack(spacing: 0) {
             GeometryReader { area in galleryTools(width: area.size.width) }
                 .frame(height: 44)
+                .padding(.leading, leadingInset)
             ScrollView {
                 if gallery.authorization == .limited {
                     Button {

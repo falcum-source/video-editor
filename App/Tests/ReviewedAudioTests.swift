@@ -6,7 +6,7 @@ import XCTest
 /// Use actual AVAssetTrack IDs without asking for speech access or decoding audio.
 enum ReviewedAudioFixture {
     @MainActor static func install(_ ids: [CMPersistentTrackID], for item: MediaItem,
-                                   in model: EditorModel) throws -> AVMutableComposition {
+                                   in model: EditorModel, speech: Bool = false) throws -> AVMutableComposition {
         let composition = AVMutableComposition()
         var tracks: [AVAssetTrack] = []
         for id in ids {
@@ -15,8 +15,17 @@ enum ReviewedAudioFixture {
             tracks.append(track)
         }
         let asset = AVURLAsset(url: model.library.url(item))
+        // Exercise the file-revision check independently of AVAssetTrack order.
+        var identity: MediaFileIdentity?
+        if speech {
+            if !FileManager.default.fileExists(atPath: asset.url.path) {
+                try FileManager.default.createDirectory(at: asset.url.deletingLastPathComponent(), withIntermediateDirectories: true)
+                try Data([1, 2, 3]).write(to: asset.url)
+            }
+            identity = try XCTUnwrap(MediaFileIdentity.readOnWorker(asset.url))
+        }
         let entry = MediaLibrary.Loaded(asset: asset, video: nil, audio: tracks.first, naturalSize: .zero,
-                                        preferredTransform: .identity, length: item.duration, audioTracks: tracks)
+                                        preferredTransform: .identity, length: item.duration, audioTracks: tracks, fileIdentity: identity)
         model.library.install(entry, for: item.id)
         return composition
     }
@@ -44,18 +53,18 @@ final class ReviewedAudioTests: XCTestCase {
         let files = [item.id: saved]
         let routes = [item.id: [1]]
         try model.transcripts.saveDetected(files, streams: routes, chosen: [item.id])
-        let original = try ReviewedAudioFixture.install([11, 22], for: item, in: model)
+        let original = try ReviewedAudioFixture.install([11, 22], for: item, in: model, speech: true)
         defer { withExtendedLifetime(original) {} }
         XCTAssertNotNil(model.library.reviewedAudio(item, streams: [1]))
         let request = model.transcriptRequest(source: item.id, locale: Locale(identifier: "en"))
         let replacement = TranscriptReplacement(request: request,
                                                  result: Transcript(mediaID: item.id, locale: "en", words: [first]),
                                                  streams: [1], missed: word.start, run: model.transcriptProgress.run)
-        let reordered = try ReviewedAudioFixture.install([22, 11], for: item, in: model)
+        let reordered = try ReviewedAudioFixture.install([22, 11], for: item, in: model, speech: true)
         defer { withExtendedLifetime(reordered) {} }
         XCTAssertNil(model.library.reviewedAudio(item, streams: request.savedStreams(item.id)))
         XCTAssertNil(model.library.reviewedAudio(item, streams: item.likelyVoiceStreams))
-        model.acceptTranscriptReplacement(replacement)
+        await model.acceptTranscriptReplacement(replacement)
         XCTAssertEqual(model.transcripts.transcript(item.id), saved)
         let rules = CaptionCleanup(profanity: .mask, extraProfanity: ["secret"])
         let hit = try XCTUnwrap(project.censorHits(files, cleanup: rules, sourceStreams: routes).first)

@@ -36,3 +36,12 @@ struct RenderCacheActivity {
         return true
     }
 }
+
+/// Opening cached movies loads AV tracks and transforms. A running item
+/// cannot use those files until playback stops, so let at most the in-flight
+/// reads finish during playback, a fast scrub, or a quick replay.
+extension RenderCacheActivity {
+    func canPrefetch(at now: TimeInterval, busy: Bool) -> Bool {
+        !busy && now - quietSince >= 0.25
+    }
+}

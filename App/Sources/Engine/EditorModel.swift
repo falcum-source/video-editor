@@ -13,6 +13,7 @@ final class EditorModel: ObservableObject {
     let library: MediaLibrary
     let player: PlayerEngine
     let speakerAudition = SpeakerAudition()
+    weak var sourcePlayback: WorkspaceSourcePlayback?
     let exporter: Exporter
     let thumbnails: ThumbnailCache
     /// The shapes of the project's sounds, for the timeline. Made in the background and kept in the project's folder.
@@ -78,6 +79,7 @@ final class EditorModel: ObservableObject {
 
     /// How far making reversed copies of files for reversed clips has got; see EditorModel+Speed.swift.
     let reverseProgress = ReverseProgress()
+    var mouthMasks = MouthMaskCache()
     /// How far a clip analysis (stabilisation, tracking, faces, reframing) has got; see EditorModel+Tracking.swift.
     let analysis = AnalysisProgress()
     /// The mix's levels while it plays, and how far a loudness measurement has got; see EditorModel+Audio.swift.
@@ -295,6 +297,7 @@ final class EditorModel: ObservableObject {
 
     /// Pauses and saves now.
     func close() {
+        sourcePlayback?.stop()
         speakerAudition.stop()
         if audioAnalysis.job == .remix { audioAnalysis.cancel() }
         cancelHighlights()
@@ -531,13 +534,13 @@ final class EditorModel: ObservableObject {
         // The media must be open, or the file would come out black and silent.
         await open()
         await waitForReversedMedia()
-        try validateExportSources(rootProject, range: TimeRange(start: .zero, duration: rootProject.duration),
-                                  video: true, audio: true)
+        let sources = try validateExportSources(rootProject, range: TimeRange(start: .zero, duration: rootProject.duration),
+                                                video: true, audio: true)
         // The whole project, also while a nested sequence is open.
         // HDR as the project only where the codec carries it (HEVC); H.264 is SDR, tone mapped.
         let color = rootProject.colorPipeline(output: quality == .hevc ? nil : .sdr)
         guard let built = CompositionBuilder.build(rootProject.withoutGradePreviews(), library: library,
-                                                   filler: filler, color: color) else {
+                                                   filler: filler, color: color, exportAudio: sources) else {
             throw Failure.nothingToExport
         }
         // The preview doesn't keep playing (and decoding the same files) under the export.
@@ -756,11 +759,11 @@ final class EditorModel: ObservableObject {
     }
 
     /// Gives the player its timeline again, built anew: the files the preview reads changed (a proxy is ready,
-    /// proxies were turned on or off, an optimised copy took a file's place). While playing, it waits until
-    /// playing stops.
-    func reloadPreview() {
+    /// proxies were turned on or off, an optimised copy took a file's place). Optional upgrades can wait
+    /// for a pause. A changed or missing source needs correcting even while playing.
+    func reloadPreview(immediately: Bool = false) {
         shown = nil
-        backgroundChange = true
+        backgroundChange = !immediately
         defer { backgroundChange = false }
         projectChanged()
     }
@@ -895,6 +898,7 @@ final class EditorModel: ObservableObject {
         showScopes([])
         cancelSave()
         player.pause()
+        sourcePlayback?.stop()
         speakerAudition.stop()
         if audioAnalysis.job == .remix { audioAnalysis.cancel() }
         cancelHighlights()

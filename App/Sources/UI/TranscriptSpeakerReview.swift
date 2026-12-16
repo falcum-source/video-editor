@@ -12,6 +12,7 @@ struct TranscriptSpeakerReview: View {
 
     var body: some View {
         let count = document.unlabelled.count
+        let options = document.filterOptions(active: filter)
         let summary = document.reviewSummary(selection, files: model.transcripts.all, rate: model.project.settings.frameRate)
         HStack(spacing: 2) {
             Button {
@@ -20,10 +21,9 @@ struct TranscriptSpeakerReview: View {
             } label: {
                 Image(systemName: "chevron.left").frame(width: 44, height: 44)
             }.accessibilityLabel("Close speaker review")
-            if document.detected.isEmpty && !document.separatesCleared {
+            if options.count == 2 {
                 Button {
-                    filter = filter == .unlabelled ? .all : .unlabelled
-                    navigate(forward: true, reset: true)
+                    navigate(forward: true, resetTo: filter == .unlabelled ? .all : .unlabelled)
                 } label: {
                     filterTitle("\(count) unlabelled")
                 }
@@ -31,30 +31,30 @@ struct TranscriptSpeakerReview: View {
                 .accessibilityValue("\(count) unlabelled")
                 .disabled(count == 0 && filter != .unlabelled)
             } else {
+                let total = document.runs(filter).count
+                let index = document.position(of: selection, in: filter)
+                let position = index.map { "\($0)/\(total)" } ?? "\(total)"
                 Menu {
-                    let options = TranscriptDocument.ReviewFilter.allCases.filter {
-                        ($0 != .unresolved || document.separatesCleared) && ($0 != .detected || !document.detected.isEmpty)
+                    let groups = options.filter { !$0.isVoice }
+                    ForEach(groups, id: \.self) { option in
+                        optionButton(option)
                     }
-                    ForEach(options, id: \.self) { option in
-                        let number = document.runs(option).count
-                        Button {
-                            filter = option
-                            navigate(forward: true, reset: true)
-                        } label: {
-                            let name = option == .detected ? "Detected this session"
-                                : option == .unresolved ? "Unresolved · skip cleared" : option.title
-                            Label("\(name) (\(number))", systemImage: option == filter ? "checkmark" : "circle")
-                        }.disabled(number == 0)
+                    if groups.count < options.count {
+                        Section("By speaker") {
+                            ForEach(options.filter(\.isVoice), id: \.self) { option in
+                                optionButton(option)
+                            }
+                        }
                     }
                 } label: {
-                    filterTitle("\(document.runs(filter).count) \(filter.title)")
+                    filterTitle("\(position) \(title(filter))")
                 }
                 .accessibilityLabel("Filter speaker passages")
-                .accessibilityValue(filter.title)
+                .accessibilityValue(title(filter, detailed: true) + (index.map { ", \($0) of \(total)" } ?? ""))
             }
             ForEach([false, true], id: \.self) { forward in
                 Button {
-                    navigate(forward: forward, reset: false)
+                    navigate(forward: forward)
                 } label: {
                     Image(systemName: forward ? "chevron.down" : "chevron.up").frame(width: 44, height: 44)
                 }
@@ -75,6 +75,33 @@ struct TranscriptSpeakerReview: View {
         .onDisappear { model.speakerAudition.stop() }
     }
 
+    private func title(_ option: TranscriptDocument.ReviewFilter, detailed: Bool = false) -> String {
+        switch option {
+        case .detected where detailed: return "Detected this session"
+        case .unresolved where detailed: return "Unresolved · skip cleared"
+        case .overlap where detailed: return "Overlapping word times"
+        case .voice(let voice):
+            guard let run = document.runs(option).first else { return option.title }
+            let name = document.words[run.lowerBound].speakerLabel(in: model.transcripts.all[voice.mediaID])
+            guard detailed else { return name }
+            let media = model.project.media
+            let number = "Speaker \(voice.speaker + 1)"
+            let label = name == number ? name : "\(name) · \(number)"
+            guard source == nil, let i = media.firstIndex(where: { $0.id == voice.mediaID }) else { return label }
+            return "\(label) · \(i + 1). \(media[i].name)"
+        default: return option.title
+        }
+    }
+
+    private func optionButton(_ option: TranscriptDocument.ReviewFilter) -> some View {
+        let number = document.runs(option).count
+        return Button {
+            navigate(forward: true, resetTo: option)
+        } label: {
+            Label("\(title(option, detailed: true)) (\(number))", systemImage: option == filter ? "checkmark" : "circle")
+        }.disabled(number == 0)
+    }
+
     private func filterTitle(_ title: String) -> some View {
         HStack(spacing: 4) {
             Image(systemName: filter == .all ? "line.3.horizontal.decrease.circle" : "line.3.horizontal.decrease.circle.fill")
@@ -84,10 +111,12 @@ struct TranscriptSpeakerReview: View {
         .background(Studio.sky.opacity(filter == .all ? 0.06 : 0.18), in: .rect(cornerRadius: 5))
     }
 
-    private func navigate(forward: Bool, reset: Bool) {
+    private func navigate(forward: Bool, resetTo option: TranscriptDocument.ReviewFilter? = nil) {
         model.speakerAudition.stop()
-        selection = document.speakerPassage(from: reset ? nil : selection, forward: forward, filter: filter)
-        if source == nil, let selection { model.editorSeek(document.words[selection.lowerBound].start) }
+        let next = document.speakerPassage(from: option == nil ? selection : nil, forward: forward, filter: option ?? filter)
+        if let option { filter = option }
+        selection = next
+        if source == nil, let next { model.editorSeek(document.words[next.lowerBound].start) }
     }
 
     private struct PassageButton: View {

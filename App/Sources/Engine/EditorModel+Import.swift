@@ -9,23 +9,24 @@ extension EditorModel {
     /// Attaches a file to an imported project's media item: copies it in, then points every clip that uses the item
     /// at it, as one undo step. Returns notes for the user (clips shortened or removed because the file is shorter
     /// or of another kind); nil, with `message` set, if the file couldn't be used. A security-scoped URL (Files app)
-    /// is handled here. Without a reviewer, files that would shorten or remove clips are skipped.
+    /// is handled here. Without a reviewer, skip changes to clip lengths or existing redactions.
     @MainActor
     func relink(mediaID: UUID, to url: URL,
                 confirmChanges: (@MainActor ([String]) async -> Bool)? = nil) async -> [String]? {
         guard let wanted = rootProject.mediaItem(mediaID), wanted.hasFile, !isGone, ownsSavedSource() else { return nil }
         let scoped = url.startAccessingSecurityScopedResource()
         defer { if scoped { url.stopAccessingSecurityScopedResource() } }
-        let copied: MediaItem
+        let staged: MediaLibrary.Staged
         do {
             // Publish only the accepted replacement under the original media ID.
-            copied = try await library.stageImport(at: url, name: wanted.name).item
+            staged = try await library.stageImport(at: url, name: wanted.name)
         } catch {
             message = "Couldn't use \(url.lastPathComponent): \(error.localizedDescription)"
             return nil
         }
+        let copied = staged.item
         var kept = false
-        defer { if !kept { try? FileManager.default.removeItem(at: library.url(copied)) } }
+        defer { if !kept { library.discard(staged) } }
         guard wanted.fileName.isEmpty || copied.kind == wanted.kind else {
             message = "Choose the same type of media as \(wanted.name)."
             return nil
@@ -57,20 +58,10 @@ extension EditorModel {
                 message = "Locate \(wanted.name) manually to review changes to its clips."
                 return nil
             }
-            guard await confirmChanges(notes), ownsSavedSource(), rootProject == before else { return nil }
-            snapshotBefore("Relink media")
+            guard await confirmChanges(notes), !Task.isCancelled else { return nil }
         }
-        let prepared: MediaLibrary.Loaded?
-        if copied.kind == .video || copied.kind == .audio {
-            let source = await library.prepare(copied)
-            guard source.canPlay(copied), source.streams.count == copied.audioStreamCount else {
-                message = "Couldn’t open the tracks in \(url.lastPathComponent)."
-                return nil
-            }
-            prepared = source
-        } else {
-            prepared = nil
-        }
+        // Use the exact tracks behind the warning, not a new probe after the user decides.
+        let prepared = staged.playback
         let reviewMotion = Self.checkMotionAfterRelink(mediaID, in: proposal)
         let chosenRevision = reviewMotion ? await MediaFileIdentity.read(url) : nil
         guard !isDragging, !isGone, !Task.isCancelled, rootProject == before,
@@ -78,6 +69,11 @@ extension EditorModel {
             message = "The project changed. Choose the file again."
             return nil
         }
+        guard MediaFileIdentity.readOnWorker(library.url(copied)) == staged.revision else {
+            message = "The file changed during review. Use Locate to choose it again."
+            return nil
+        }
+        if !notes.isEmpty { snapshotBefore("Relink media") }
         do {
             try invalidateRelinkAnalysis(mediaID, from: wanted.fileName, to: copied.fileName)
         } catch {
@@ -98,12 +94,12 @@ extension EditorModel {
         return notes
     }
 
-    /// Keep the user's existing settings for a missing recording. If this is
-    /// a different shot, its movement and faces may be in different places.
+    /// Tracked redactions were reviewed before linking. Other masks and
+    /// stabilisation can also need adjustments on a different shot.
     static func checkMotionAfterRelink(_ mediaID: UUID, in project: Project) -> Bool {
         func usesMotion(_ track: Track) -> Bool {
-            track.kind == .video && track.clips.contains {
-                $0.mediaID == mediaID && ($0.stabilization != nil || !$0.masks.isEmpty)
+            track.kind == .video && track.clips.contains { clip in
+                clip.mediaID == mediaID && (clip.stabilization != nil || clip.masks.contains { !$0.hasTrackedRedaction })
             }
         }
         return project.tracks.contains(where: usesMotion)
@@ -134,7 +130,7 @@ extension EditorModel {
     }
 
     @MainActor
-    private func removeRecordingAnalysis(_ id: UUID, in folder: URL) throws {
+    func removeRecordingAnalysis(_ id: UUID, in folder: URL) throws {
         for name in [HighlightLibrary.fileName(id), SceneLibrary.fileName(id)] {
             do {
                 let file = folder.appendingPathComponent(name)
@@ -164,9 +160,12 @@ extension EditorModel {
         // An imported source may have no stream metadata. A merged strip may also
         // carry a censor for a specific track even though it plays all tracks.
         let count = file.audioStreamCount
+        var censored = false, tracked = false
         for tracks in [proposal.tracks] + proposal.nested.map(\.tracks) {
             for track in tracks {
                 for clip in track.clips where clip.mediaID == mediaID {
+                    if clip.censors?.isEmpty == false { censored = true }
+                    if clip.masks.contains(where: \.hasTrackedRedaction) { tracked = true }
                     if let index = clip.audioStream, index > 0, index >= count {
                         throw RelinkError.missingTrack(index)
                     }
@@ -177,7 +176,19 @@ extension EditorModel {
             }
         }
         guard proposal.problems().isEmpty else { throw EditError.outOfRange }
-        return (proposal, notes)
+        // The new file becomes the saved track mapping on acceptance. Compare
+        // against the old mapping now, even for a same-count microphone swap.
+        var warnings: [String] = []
+        if censored, let original = before.mediaItem(mediaID) {
+            let ids = file.audioStreams?.map(\.trackID) ?? []
+            let changed = original.audioStreamCount != count || !original.matchesAudioTrackIDs(ids)
+            let reason = changed ? "Audio tracks differ. " : ""
+            warnings.append(reason + "Auto censor keeps the old track numbers and times. Check each mic for exposed speech before sharing.")
+        }
+        if tracked {
+            warnings.append("Tracked masks keep their old positions and may miss faces. Check them before sharing.")
+        }
+        return (proposal, warnings + notes)
     }
 
     /// Check the project's copies only when the user requests relinking. Keep the saved filenames

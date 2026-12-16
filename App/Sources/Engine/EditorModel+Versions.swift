@@ -68,26 +68,39 @@ extension EditorModel {
         let missing = EditorModel.unlinkMissingFiles(&restored, in: library.folder, current: before, transcripts: transcripts)
         // Probe the target without changing the live player. A stale or unreadable
         // transcript must leave every recording and its track selection in place.
-        var prepared: [(UUID, MediaLibrary.Loaded?)] = []
-        for item in restored.media where item.kind == .audio || item.kind == .video {
-            guard library.entry(item.id)?.asset.url.standardizedFileURL != library.url(item).standardizedFileURL else { continue }
-            let entry = await library.prepare(item)
-            prepared.append((item.id, entry.canPlay(item) ? entry : nil))
-        }
+        let checks = await library.checkSources(restored.media, restoring: true)
+        let prepared = checks.filter(\.changed)
+        let unavailable = checks.first { $0.next == nil && !$0.item.fileName.isEmpty }?.item
         try Task.checkCancellation()
-        guard !isGone, !isDragging, rootProject == before else { throw EditError.outOfRange }
+        guard !isGone, !isDragging, rootProject == before,
+              checks.allSatisfy({ library.entry($0.item.id)?.loadID == $0.previous }) else { throw EditError.outOfRange }
         guard versionKeeper.isCurrent(version) else { throw VersionKeeper.Changed() }
         guard ownsSavedSource() else { throw AppSession.SessionError.unsaved }
-        if restored == before { return before.id }
+        if restored == before {
+            for check in prepared { library.publish(check) }
+            mediaManager.sourcesChanged(prepared, restoring: true)
+            if let unavailable, message == nil { message = "Check the tracks in “\(unavailable.name)” or relink it in Project media." }
+            return before.id
+        }
+        try await versionKeeper.saveBeforeRestoring(before, target: version)
+        guard !isGone, !isDragging, rootProject == before, ownsSavedSource(),
+              checks.allSatisfy({ library.entry($0.item.id)?.loadID == $0.previous }) else {
+            throw AppSession.SessionError.unsaved
+        }
         try invalidateChangedAnalysis(from: before, to: restored, in: store.folder(before.id))
-        snapshotBefore("Restore version")
         try transcripts.followRelinkHistory(from: before, to: restored)
-        for (id, entry) in prepared { library.install(entry, for: id) }
+        var unchangedNames: [MediaLibrary.SourceCheck] = []
+        for check in prepared {
+            library.publish(check)
+            if before.mediaItem(check.item.id)?.fileName == check.item.fileName { unchangedNames.append(check) }
+        }
         // Back to the main timeline: the version may not have the nested sequence that is open.
         timelinePath = []
         timelineTimes = []
         selection = nil
         guard edit("Restore version", { $0 = restored }) else { throw EditError.outOfRange }
+        mediaManager.sourcesChanged(unchangedNames, restoring: true, needsReload: false)
+        if let unavailable, message == nil { message = "Check the tracks in “\(unavailable.name)” or relink it in Project media." }
         if missing > 0 { message = EditorModel.missingNote(missing) }
         return rootProject.id
     }

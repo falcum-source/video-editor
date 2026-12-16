@@ -4,6 +4,7 @@ import SwiftUI
 struct MediaSearch: View {
     @ObservedObject var model: EditorModel
     let folder: UUID?
+    var initialText: String?
     let open: (UUID) -> Void
     @Environment(\.dismiss) private var dismiss
     @State private var filter = MediaFilter()
@@ -131,6 +132,10 @@ struct MediaSearch: View {
         .onAppear {
             guard !initialized else { return }
             initialized = true
+            if let initialText {
+                filter.text = initialText
+                showFilters = true
+            }
             if let folder, let smart = model.panel.smartBin(folder) {
                 original = smart
                 filter = smart.filter

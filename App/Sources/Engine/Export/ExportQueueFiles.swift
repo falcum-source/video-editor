@@ -7,14 +7,35 @@ struct ExportQueueFiles: Codable {
     private var sources: [String: String] = [:]
     var published: String?
 
-    init(project: Project, settings: ExportSettings, folder: URL) throws {
+    /// Durable only between the final render and the queue's completion save.
+    /// Older rows have no such intent, even if they still carry an output name.
+    struct Publication: Codable {
+        let name: String
+        let token: String
+    }
+    var publishing: Publication?
+
+    /// When queued from the editor, bind the same recordings the user reviewed.
+    /// A background editor opens them again and cannot see an earlier replacement.
+    /// A different, unopened project has no live revisions to compare.
+    init(project: Project, settings: ExportSettings, folder: URL,
+         openedRevision: ((MediaItem) -> MediaFileIdentity?)? = nil) throws {
         let resolved = try settings.resolved(for: project)
         let drawn = settings.includeCaptions ? project : project.hidingCaptions()
-        ExportSources.visit(drawn, range: resolved.range, video: true, audio: resolved.audio != .none) { item, _, _, _ in
+        var checked = Set<UUID>()
+        try ExportSources.visit(drawn, range: resolved.range, video: true, audio: resolved.audio != .none) { item, _, _, _ in
+            guard checked.insert(item.id).inserted else { return }
             let name = item.fileName
-            guard sources[name] == nil else { return }
+            // Read once per file, but verify every alias against its own opened revision.
+            // Never re-read to bind a newer revision after checking the earlier one.
+            let token = sources[name] ?? Self.token(in: folder, name: name) ?? ""
+            if let openedRevision, item.kind == .video || item.kind == .audio {
+                guard let revision = openedRevision(item), revision.renderToken == token else {
+                    throw ExportError.failed("Couldn’t verify “\(name)” against the open project. Check the original media, reopen the project and review your edits before queuing again.")
+                }
+            }
             // A missing original is not permission to substitute whatever appears later.
-            sources[name] = Self.token(in: folder, name: name) ?? ""
+            sources[name] = token
         }
     }
 

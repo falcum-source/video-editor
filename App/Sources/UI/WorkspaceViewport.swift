@@ -5,7 +5,11 @@ import Foundation
 enum WorkspaceViewport {
     case rows, phoneColumns, desktop
 
-    init(size: CGSize, phone: Bool, pad: Bool) {
+    init(size: CGSize, phone: Bool, pad: Bool, compactSearchWidth: CGFloat? = nil) {
+        // The software keyboard can turn an upright iPad's usable area into a
+        // landscape rectangle. Keep its active field mounted until the user
+        // leaves search or changes the window width (resize or rotation).
+        if compactSearchWidth == size.width { self = .rows; return }
         guard size.width > size.height else { self = .rows; return }
         if phone && size.width >= 565 { self = .phoneColumns }
         else if pad && size.width >= 720 { self = .desktop }

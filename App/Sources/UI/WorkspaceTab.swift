@@ -13,20 +13,62 @@ struct WorkspaceStrip: View {
     }
 }
 
+private struct FocusedPanelKey: EnvironmentKey {
+    static let defaultValue: EditorPane? = nil
+}
+
+extension EnvironmentValues {
+    var focusedPanel: EditorPane? {
+        get { self[FocusedPanelKey.self] }
+        set { self[FocusedPanelKey.self] = newValue }
+    }
+}
+
+/// Header icons share the same hit area as the tabs. Keep the symbols
+/// inside the strip at accessibility sizes without reducing the target.
+struct WorkspaceIcon: View {
+    let symbol: String
+
+    var body: some View {
+        Image(systemName: symbol)
+            .font(.system(size: 16, weight: .medium))
+            .frame(width: 44, height: 44)
+            .contentShape(Rectangle())
+    }
+}
+
+struct PanelCloseButton: View {
+    let pane: EditorPane
+    let close: () -> Void
+
+    var body: some View {
+        Button(action: close) {
+            Image(systemName: "xmark").font(.system(size: 12, weight: .medium))
+                .foregroundStyle(Studio.muted)
+                .frame(width: 44, height: 44)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Close \(pane.rawValue) panel")
+        .accessibilityHint("Reopen from Layout, Show panel.")
+        .accessibilityIdentifier("panel.close." + pane.rawValue)
+        .help("Close " + pane.rawValue)
+        .transition(.identity)
+    }
+}
+
 struct WorkspaceTab: View {
+    @Environment(\.focusedPanel) private var focus
     let title: String
     let selected: Bool
-    var compactSymbol: String?
     var adaptivePane: EditorPane?
 
     var body: some View {
         Group {
-            if let compactSymbol {
-                Image(systemName: compactSymbol).font(.system(size: 16, weight: .medium))
-            } else if let adaptivePane {
+            if let adaptivePane {
                 ViewThatFits {
                     Text(title).fixedSize().padding(.horizontal, 9)
-                    Text(adaptivePane.shortTitle)
+                    Text(adaptivePane.shortTitle ?? title)
                         .fixedSize().padding(.horizontal, 3)
                     Image(systemName: adaptivePane.tabSymbol)
                         .font(.system(size: 16, weight: .medium))
@@ -41,11 +83,16 @@ struct WorkspaceTab: View {
         .foregroundStyle(selected ? Color.white : Color(red: 0.79, green: 0.82, blue: 0.88))
         .padding(.horizontal, adaptivePane == nil ? 9 : 0)
         .padding(.top, 6)
-        .frame(minWidth: 44, minHeight: 44)
+        .frame(minWidth: 44, minHeight: 44, maxHeight: adaptivePane == nil ? nil : 44)
         .background {
             if selected {
                 WorkspaceStrip.edge
                     .overlay { WorkspaceStrip.surface.padding([.top, .horizontal], 1) }
+                    .overlay(alignment: .top) {
+                        let focused = adaptivePane != nil && focus == adaptivePane
+                        Rectangle().fill(focused ? Studio.sky : Studio.muted.opacity(0.55))
+                            .frame(height: focused ? 2 : 1)
+                    }
                     .padding(.top, 7)
                     .padding(.horizontal, 2)
                     .allowsHitTesting(false)
@@ -58,11 +105,11 @@ struct WorkspaceTab: View {
 }
 
 private extension EditorPane {
-    var shortTitle: String {
+    var shortTitle: String? {
         switch self {
         case .controls: "Controls"
         case .mixer: "Mixer"
-        default: rawValue
+        default: nil
         }
     }
 

@@ -53,6 +53,7 @@ final class TimelineSurface: UIView, UIScrollViewDelegate {
     private var scale = TimelineScale(rate: .fps30, duration: .zero)
     private var rows: [Track] = []
     private var media: [UUID: MediaItem] = [:]
+    private var sound = ClipSoundIndex([])
     private var visible: [UUID: TimelineClip] = [:]
     private var clipWindow: TimelineClipWindow?
     private var selection: UUID?
@@ -62,6 +63,7 @@ final class TimelineSurface: UIView, UIScrollViewDelegate {
     private var activeGroups = Set<UUID>()
     private var marqueeStart: CGPoint?
     private let marquee = UIView()
+    private var orderedSelection: [UUID] = []
     private var selectedIDs = Set<UUID>()
     private var pool: [TimelineClip] = []
     private var subscription: AnyCancellable?
@@ -225,7 +227,8 @@ final class TimelineSurface: UIView, UIScrollViewDelegate {
             handleClip = model.selectedClip
             updateHandleLabels(rate: model.project.settings.frameRate)
             explicitSelection = model.selectedClipIDs
-            selectedIDs = selection == nil && explicitSelection.isEmpty ? [] : Set(model.selectedIDs)
+            orderedSelection = selection == nil && explicitSelection.isEmpty ? [] : model.selectedIDs
+            selectedIDs = Set(orderedSelection)
             if !refreshed {
                 for (id, clip) in visible { clip.isSelected = selectedIDs.contains(id) }
             }
@@ -237,6 +240,7 @@ final class TimelineSurface: UIView, UIScrollViewDelegate {
             addMarker.isEnabled = model.isOpen
             markers.model = model
             rows = Array(model.project.videoTracks.reversed()) + model.project.audioTracks
+            sound = ClipSoundIndex(rows)
             media = Dictionary(model.project.media.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
             scale.rate = model.project.settings.frameRate
             scale.duration = model.project.duration
@@ -564,7 +568,8 @@ final class TimelineSurface: UIView, UIScrollViewDelegate {
                 if zoomStart == nil {
                     let range = TimeRange(start: clip.sourceTime(at: max(clip.start, scale.time(start))),
                                           end: clip.sourceTime(at: min(clip.end, scale.time(end))))
-                    view.display(clip, item: item, track: row, model: model, range: range)
+                    view.display(clip, item: item, track: row, model: model, range: range,
+                                 hasSound: sound.playsOwnSound(clip, on: row.kind, item: item))
                 }
             }
         }
@@ -839,11 +844,15 @@ final class TimelineSurface: UIView, UIScrollViewDelegate {
             let origin = CGPoint(x: point.x - offset.x, y: point.y - offset.y)
             guard let drag = drag(mode, id: id, origin: origin) else { return }
             model.player.pause()
-            gesture = drag.snapping(using: model.snapPoints(ignoring:extra:))
+            gesture = drag
             activeRecognizer = sender
-            let selected = model.selectedIDs
+            // Reuse the ordered link/group expansion already calculated for
+            // selection highlights, unless a model change beat this UI update.
+            let current = selection == model.selection && explicitSelection == model.selectedClipIDs &&
+                project == model.project
+            let selected = current ? orderedSelection : model.selectedIDs
             if sender === optionPress || copyOnDrag {
-                let ids = selected.contains(id) ? selected : model.project.selectionClosure([id])
+                let ids = drag.members(in: model.project, selected: selected)
                 guard !model.isImporting, !model.isRecordingVoiceOver, !model.exporter.isExporting,
                       let copy = TimelinePlacement(drag: drag, ids: ids, rows: rows, copying: true) else {
                     gesture = nil

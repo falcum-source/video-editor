@@ -43,6 +43,20 @@ final class SpeakerCaptureTests: XCTestCase {
         XCTAssertNil(partial.resolve(mediaID: UUID(), microphoneCount: nil))
     }
 
+    func testSameVoiceMovingToAnotherMicNeedsConfirmationOnThatInput() throws {
+        let id = UUID()
+        let voice = tone(120)
+        let copy = tone(120, gain: 0.06)
+        let a = try XCTUnwrap(captured(voice, copy).resolve(mediaID: id, microphoneCount: 2))
+        let b = try XCTUnwrap(captured(copy, voice).resolve(mediaID: id, microphoneCount: 2))
+        // A mix without a clear lead provides no evidence about which mic won.
+        XCTAssertNil(captured(voice, tone(120, gain: 0.2)).resolve(mediaID: id, microphoneCount: 2))
+        var words: [(SpeakerReading, Int?)] = [(a, 3), (a, nil), (a, nil), (b, nil), (b, nil)]
+        XCTAssertEqual(SpeakerReading.labels(words, reserved: [], inferred: []), [3, 3, 3, nil, nil])
+        words[3].1 = 3
+        XCTAssertEqual(SpeakerReading.labels(words, reserved: [], inferred: []), [3, 3, 3, 3, 3])
+    }
+
     func testQuietBleedIsDifferentFromASecondClearVoice() {
         let voice = tone(120)
         let bleed = captured(voice, tone(120, gain: 0.06))

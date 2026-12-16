@@ -16,19 +16,41 @@ struct EffectBrowser: View {
         self.revealControls = revealControls
     }
 
+    @State private var page = EffectPreviewCategory.video
+    @State private var preview: EffectKind?
     @Environment(\.dynamicTypeSize) private var typeSize
     @ScaledMetric(relativeTo: .caption2) private var captionWidth = EffectPreviewGrid.minimum
     @State private var grid = EffectPreviewGrid(width: 121, scaledMinimum: EffectPreviewGrid.minimum, accessibility: false)
 
     var body: some View {
-        StudioHeading("Video effects")
+        Menu {
+            Picker("Effect category", selection: $page) {
+                ForEach(EffectPreviewCategory.allCases, id: \.self) { item in
+                    Text(item.rawValue).tag(item)
+                }
+            }
+            .pickerStyle(.inline)
+        } label: {
+            HStack(spacing: 4) {
+                Text(page.rawValue.uppercased()).font(.caption2.weight(.semibold))
+                    .fixedSize(horizontal: false, vertical: true)
+                Image(systemName: "chevron.down").font(.caption2)
+            }
+            .foregroundStyle(Studio.muted)
+            .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Effect category")
+        .accessibilityValue(page.rawValue)
+        .accessibilityIdentifier("effect.category")
         previews
         ViewThatFits(in: .horizontal) {
             HStack(spacing: 5) { menus }
             VStack(spacing: 5) { menus }
         }
         .buttonStyle(.plain)
-        .disabled(clipID == nil)
+        .disabled(clipID == nil || model.isDragging)
         Divider()
     }
 
@@ -37,7 +59,7 @@ struct EffectBrowser: View {
         let accessibility = typeSize.isAccessibilitySize
         let column = GridItem(.flexible(minimum: 44), spacing: EffectPreviewGrid.gap, alignment: .top)
         return LazyVGrid(columns: Array(repeating: column, count: grid.columns), spacing: 6) {
-            ForEach(EffectPreviewGrid.kinds, id: \.self) { kind in
+            ForEach(page.kinds, id: \.self) { kind in
                 tile(kind)
             }
         }
@@ -66,7 +88,7 @@ struct EffectBrowser: View {
         Menu {
             ForEach(EffectPreset.builtIn) { preset in
                 Button(preset.name) {
-                    guard let clipID, model.selection == clipID else { return }
+                    guard let clipID, model.selection == clipID, !model.isDragging else { return }
                     model.player.pause()
                     if model.applyEffectPreset(preset, to: clipID) { revealControls() }
                 }
@@ -93,16 +115,23 @@ struct EffectBrowser: View {
     }
 
     private func add(_ kind: EffectKind) {
-        guard let clipID, model.selection == clipID else { return }
+        guard let clipID, model.selection == clipID, !model.isDragging else { return }
         model.player.pause()
         let added = model.edit("Add effect") { _ = try $0.addEffect(kind, to: clipID) }
         if added { revealControls() }
     }
 
+    @ViewBuilder
     private func tile(_ kind: EffectKind) -> some View {
         let title = EffectPreviewGrid.title(kind)
-        return Button {
-            add(kind)
+        let browsing = clipID == nil
+        let button = Button {
+            if browsing {
+                guard model.selection == nil else { return }
+                preview = kind
+            } else {
+                add(kind)
+            }
         } label: {
             VStack(spacing: 3) {
                 Image(kind.previewAsset)
@@ -116,7 +145,7 @@ struct EffectBrowser: View {
                     .accessibilityHidden(true)
                 Text(grid.caption(kind))
                     .font(.caption2.weight(.medium))
-                    .lineLimit(typeSize.isAccessibilitySize ? nil : 1)
+                    .lineLimit(typeSize.isAccessibilitySize ? nil : 2)
                     .multilineTextAlignment(.center)
                     .minimumScaleFactor(0.9)
                     .fixedSize(horizontal: false, vertical: true)
@@ -125,10 +154,49 @@ struct EffectBrowser: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .disabled(clipID == nil)
-        .help(title)
-        .accessibilityLabel("Add \(title)")
-        .accessibilityIdentifier("effect.add.\(kind.rawValue)")
+        .help(browsing ? "Preview \(title)" : "Add \(title) · Hold for a larger preview")
+        .accessibilityLabel(browsing ? "Preview \(title)" : "Add \(title)")
+        .accessibilityHint(browsing ? "Shows a larger sample." : "Adds this effect and opens Effect Controls.")
+        .accessibilityIdentifier((browsing ? "effect.preview." : "effect.add.") + kind.rawValue)
+
+        if browsing {
+            button.popover(isPresented: Binding(
+                get: { preview == kind },
+                set: { if !$0 && preview == kind { preview = nil } }
+            )) {
+                sample(kind, title: title)
+            }
+        } else {
+            button.disabled(model.isDragging)
+                .contextMenu {
+                    Button("Add \(title)", systemImage: "plus") { add(kind) }
+                        .disabled(model.isDragging)
+                } preview: {
+                    Image(kind.previewAsset)
+                        .resizable()
+                        .aspectRatio(16.0 / 9, contentMode: .fit)
+                        .frame(width: 240)
+                }
+        }
+    }
+
+    private func sample(_ kind: EffectKind, title: String) -> some View {
+        ScrollView {
+            VStack(spacing: 8) {
+                Image(kind.previewAsset).resizable().aspectRatio(16.0 / 9, contentMode: .fit)
+                    .accessibilityHidden(true)
+                Text(title).font(.headline)
+                Text("Select a video clip to add this effect.").font(.footnote).foregroundStyle(.secondary)
+                Button { preview = nil } label: {
+                    Text("Done").frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
+                }
+                .accessibilityIdentifier("effect.preview.done")
+            }
+            .multilineTextAlignment(.center)
+            .padding(10)
+        }
+        .frame(width: 248, height: 270)
+        .presentationCompactAdaptation(.popover)
     }
 }
 
@@ -140,12 +208,22 @@ extension EffectKind {
 struct EffectStack: View {
     @ObservedObject var model: EditorModel
     let clip: Clip
+    let reader: ScrollViewProxy
+    let viewport: CGFloat
+    private struct Start: Hashable { let id: UUID }
     @State private var destination: UUID?
     @State private var expanded: UUID?
 
     var body: some View {
-        ForEach(Array(clip.effects.enumerated()), id: \.element.id) { index, effect in
-            card(effect, index: index)
+        VStack(spacing: 4) {
+            ForEach(Array(clip.effects.enumerated()), id: \.element.id) { index, effect in
+                card(effect, index: index)
+            }
+        }
+        .onChange(of: expanded) { _, id in
+            // With no anchor SwiftUI scrolls only the distance required, so
+            // adding a second effect needn't push the first one out of reach.
+            if let id { reader.scrollTo(Start(id: id)) }
         }
         .onChange(of: clip.effects.map(\.id), initial: true) { previous, current in
             if previous == current {
@@ -194,6 +272,7 @@ struct EffectStack: View {
             .accessibilityHint("Drag onto another effect or choose a direction.")
         }
         Button {
+            guard !model.isDragging, model.selection == clip.id else { return }
             model.edit("Toggle effect") { try $0.setEffectEnabled(effect.id, in: clip.id, !effect.enabled) }
         } label: {
             Text("ƒx").italic().font(.callout).minimumScaleFactor(0.7).lineLimit(1)
@@ -225,6 +304,7 @@ struct EffectStack: View {
 
     private func removeButton(_ effect: Effect) -> some View {
         Button(role: .destructive) {
+            guard !model.isDragging, model.selection == clip.id else { return }
             model.edit("Remove effect") { try $0.removeEffect(effect.id, from: clip.id) }
         } label: {
             Image(systemName: "xmark").frame(width: 44, height: 44)
@@ -237,6 +317,7 @@ struct EffectStack: View {
         let folded = expanded != effect.id
         return VStack(spacing: 0) {
             heading(effect, index: index, folded: folded)
+                .disabled(model.isDragging)
                 .buttonStyle(.plain)
                 .background { WorkspaceStrip() }
             if !folded {
@@ -247,6 +328,15 @@ struct EffectStack: View {
             }
         }
         .background(WorkspaceStrip.surface)
+        .background(alignment: .top) {
+            // Bound the target to the header and first parameter. A whole
+            // expanded card can be much taller than a landscape inspector.
+            if !folded {
+                Color.clear.frame(height: min(180, max(0, viewport - 2)))
+                    .id(Start(id: effect.id))
+                    .allowsHitTesting(false)
+            }
+        }
         .overlay {
             Rectangle()
                 .strokeBorder(destination == effect.id ? Studio.sky : Studio.line)
@@ -263,7 +353,8 @@ struct EffectStack: View {
 
     @discardableResult
     private func move(_ id: UUID, to index: Int) -> Bool {
-        guard clip.effects.indices.contains(index), clip.effects[index].id != id,
+        guard !model.isDragging, model.selection == clip.id,
+              clip.effects.indices.contains(index), clip.effects[index].id != id,
               clip.effects.contains(where: { $0.id == id }) else { return false }
         // Only the drop changes the project, so even a long drag creates one undo step.
         return model.edit("Move effect") { try $0.moveEffect(id, in: clip.id, to: index) }
@@ -298,11 +389,15 @@ private struct EffectParameterSlider: View {
         let binding = Binding<Double>(get: { value }, set: setValue)
         VStack(spacing: 0) {
             InspectorParameterHeading(title: parameter.title, reading: choices == nil ? label : nil) {
-                Button { setValue(parameter.defaultValue) } label: {
+                Button {
+                    guard !model.isDragging else { return }
+                    player.pause()
+                    setValue(parameter.defaultValue)
+                } label: {
                     Image(systemName: "arrow.counterclockwise").frame(width: 44, height: 44)
                 }
                 .accessibilityLabel("Reset \(parameter.title)")
-                .disabled(outside || value == parameter.defaultValue)
+                .disabled(outside || model.isDragging || value == parameter.defaultValue)
             }
             if isQuality {
                 Text(qualityHint(value)).font(.caption2).foregroundStyle(Studio.muted).padding(.horizontal, 6)
@@ -310,7 +405,11 @@ private struct EffectParameterSlider: View {
             if let choices {
                 Picker(parameter.title, selection: Binding(
                     get: { Int(value.rounded()) },
-                    set: { player.pause(); setValue(Double($0)) }
+                    set: {
+                        guard !model.isDragging else { return }
+                        player.pause()
+                        setValue(Double($0))
+                    }
                 )) {
                     ForEach(choices.indices, id: \.self) { index in
                         Text(choices[index]).tag(index)
@@ -320,7 +419,7 @@ private struct EffectParameterSlider: View {
                 .labelsHidden()
                 .frame(minWidth: 44, minHeight: 44)
                 .accessibilityLabel(parameter.title)
-                .disabled(outside)
+                .disabled(outside || model.isDragging)
             } else {
                 InspectorSlider(model: model, label: parameter.title, reading: label, value: binding,
                                 limits: parameter.range, step: isQuality ? 1 : nil, action: "Adjust effect",

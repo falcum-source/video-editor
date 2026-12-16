@@ -59,6 +59,7 @@ final class DeHumProcessor: AudioProcessor {
 /// Uses the same FFT as noise reduction. The original voiceEnhance preset stays separate for older projects.
 final class SpeechCleanupProcessor: AudioProcessor {
     private let enhancer: VoiceEnhancer
+    private var pendingReset = false
 
     init(_ format: AudioFormat, effect: AudioEffect) {
         let size = SpectralFrames.size(sampleRate: format.sampleRate)
@@ -67,11 +68,19 @@ final class SpeechCleanupProcessor: AudioProcessor {
         enhancer.setProfile(effect.noiseProfile)
     }
 
-    override func configure(_ v: UnsafePointer<Double>) { enhancer.set(strength: v[0]) }
+    override func configure(_ v: UnsafePointer<Double>) {
+        enhancer.set(strength: v[0])
+        // Reset jumps to the configured strength. On a seek this must be the
+        // new playhead's value, not the last setting before the jump.
+        if pendingReset {
+            enhancer.reset()
+            pendingReset = false
+        }
+    }
 
     override func process(_ channels: UnsafePointer<UnsafeMutablePointer<Float>>, count: Int, frames: Int) {
         enhancer.process(channels, count: count, frames: frames)
     }
 
-    override func reset() { enhancer.reset() }
+    override func reset() { pendingReset = true }
 }

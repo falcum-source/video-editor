@@ -349,9 +349,10 @@ enum TimelineTranscriber {
             // Recovery reuses the already mixed PCM. Never send extra requests to a server.
             if presence.mayHaveSpeech || (onDevice && !presence.isSilent), let first = pieces.last?.words {
                 if !first.isEmpty { emptyRetries = 0 }
+                let overlap = i > 0 ? chunks[i - 1].range.end - chunk.range.start : .zero
                 let attempts = SpeechPass.recoveryChunks(duration: chunk.range.duration, words: first,
                                                          onDevice: onDevice, firstPassMayHaveSpeech: presence.mayHaveSpeech,
-                                                         finalChunk: i == chunks.count - 1)
+                                                         finalChunk: i == chunks.count - 1, leadingOverlap: overlap)
                 if presence.mayHaveSpeech && first.isEmpty && attempts.isEmpty {
                     // A short final chunk cannot be shortened again. Still protect
                     // any existing transcript when speech here was not recognised.
