@@ -101,7 +101,7 @@ final class MotionTracker {
 
     /// Small copies, oldest first.
     private var shots: [(Shot, CVPixelBuffer)] = []
-    private var flows: [(FlowKey, CVPixelBuffer)] = []
+    private var flows: [(FlowKey, CIImage)] = []
     private static let keptShots = 8
     private static let keptFlows = 4
     private var pools: [String: CVPixelBufferPool] = [:]
@@ -145,43 +145,26 @@ final class MotionTracker {
         let to = Shot(clipID: clip.id, sourceTime: sourceTime.flicks, variant: variant, width: width, height: height)
         let key = FlowKey(from: from, to: to, quality: quality)
 
-        let flow: CVPixelBuffer
+        let raw: CIImage
         if let kept = flows.first(where: { $0.0 == key })?.1 {
-            flow = kept
+            raw = kept
         } else {
             guard let smallBefore = small(before, as: from, context: context),
                   let smallNow = small(now, as: to, context: context) else {
                 fail("couldn't make the small copies of the frames")
                 return nil
             }
-            // The motion from the frame before to this one (Vision measures from the handler's picture to the
-            // targeted one; the blur runs both ways along it, so only its size and line matter).
-            let flowRequest = VNGenerateOpticalFlowRequest(targetedCVPixelBuffer: smallBefore, options: [:])
-            flowRequest.computationAccuracy = quality >= 3 ? .medium : .low
-            flowRequest.outputPixelFormat = kCVPixelFormatType_TwoComponent16Half
-            do {
-                try VNImageRequestHandler(cvPixelBuffer: smallNow, options: [:]).perform([flowRequest])
-            } catch {
-                fail("optical flow failed: \(error.localizedDescription)")
+            guard let measured = measure(now: smallNow, before: smallBefore, quality: quality) else {
+                fail("couldn't measure motion between the frames")
                 return nil
             }
-            guard let measured = flowRequest.results?.first?.pixelBuffer else {
-                fail("optical flow gave no result")
-                return nil
-            }
-            flow = measured
+            raw = measured
             flows.append((key, measured))
             if flows.count > Self.keptFlows { flows.removeFirst() }
         }
 
-        let flowWidth = CGFloat(CVPixelBufferGetWidth(flow)), flowHeight = CGFloat(CVPixelBufferGetHeight(flow))
+        let flowWidth = raw.extent.width, flowHeight = raw.extent.height
         guard flowWidth > 0, flowHeight > 0 else { return nil }
-        // Raw numbers, not colours: no colour management.
-        let raw = CIImage(cvPixelBuffer: flow, options: [.colorSpace: NSNull()])
-        guard !raw.extent.isEmpty else {
-            fail("the optical flow can't be read as a picture")
-            return nil
-        }
         let image = raw
             .clampedToExtent()
             .transformed(by: CGAffineTransform(scaleX: extent.width / flowWidth, y: extent.height / flowHeight)
@@ -189,6 +172,26 @@ final class MotionTracker {
         // The flow's numbers are pixels of the small copy Vision was given; into the picture's pixels, and from one
         // media frame to one drawn frame.
         return MotionField(image: image, scale: extent.width / CGFloat(width) * CGFloat(perFrame))
+    }
+
+    private func measure(now: CVPixelBuffer, before: CVPixelBuffer, quality: Int) -> CIImage? {
+        // Vision's optical flow is unavailable on some simulator hosts. Use the same block
+        // matcher there and if a device can't supply a field, including during export.
+        #if !targetEnvironment(simulator)
+        let request = VNGenerateOpticalFlowRequest(targetedCVPixelBuffer: before, options: [:])
+        request.computationAccuracy = quality >= 3 ? .medium : .low
+        request.outputPixelFormat = kCVPixelFormatType_TwoComponent16Half
+        do {
+            try VNImageRequestHandler(cvPixelBuffer: now, options: [:]).perform([request])
+            if let flow = request.results?.first?.pixelBuffer {
+                let raw = CIImage(cvPixelBuffer: flow, options: [.colorSpace: NSNull()])
+                if !raw.extent.isEmpty { return raw }
+            }
+        } catch {
+            fail("optical flow failed, using block matching: \(error.localizedDescription)")
+        }
+        #endif
+        return BlockMotion.field(now: now, before: before)
     }
 
     private func fail(_ what: String) {
@@ -237,5 +240,78 @@ final class MotionTracker {
         let bounds = CGRect(x: 0, y: 0, width: width, height: height)
         context.render(fitted.cropped(to: bounds), to: buffer, bounds: bounds, colorSpace: colorSpace)
         return buffer
+    }
+}
+
+/// A small displacement map when Vision can't measure flow. Each tile compares a patch of
+/// the current picture to nearby patches in the previous one. Sample at most 256×256 luma
+/// values, even when rendering a large source. Vectors stay in the input buffer's pixels.
+enum BlockMotion {
+    static func field(now: CVPixelBuffer, before: CVPixelBuffer) -> CIImage? {
+        let w = CVPixelBufferGetWidth(now), h = CVPixelBufferGetHeight(now)
+        let step = max(1, (max(w, h) + 255) / 256)
+        let width = w / step, height = h / step
+        guard width > 0, height > 0 else { return nil }
+        func luma(_ buffer: CVPixelBuffer) -> [Int]? {
+            guard CVPixelBufferGetWidth(buffer) == w, CVPixelBufferGetHeight(buffer) == h,
+                  CVPixelBufferGetPixelFormatType(buffer) == kCVPixelFormatType_32BGRA,
+                  CVPixelBufferLockBaseAddress(buffer, .readOnly) == kCVReturnSuccess else { return nil }
+            defer { CVPixelBufferUnlockBaseAddress(buffer, .readOnly) }
+            guard let bytes = CVPixelBufferGetBaseAddress(buffer)?.assumingMemoryBound(to: UInt8.self) else { return nil }
+            let row = CVPixelBufferGetBytesPerRow(buffer)
+            var values = [Int]()
+            values.reserveCapacity(width * height)
+            for y in 0..<height {
+                for x in 0..<width {
+                    let p = bytes + (y * row + x * 4) * step
+                    values.append((Int(p[0]) + 2 * Int(p[1]) + Int(p[2])) / 4)
+                }
+            }
+            return values
+        }
+        guard let current = luma(now), let previous = luma(before) else { return nil }
+        let columns = (width + 7) / 8, rows = (height + 7) / 8
+        var pixels: [SIMD4<Float>] = []
+        for y in 0..<rows {
+            for x in 0..<columns {
+                let vector = displacement(current, previous, width: width, height: height,
+                                          x: (2 * x + 1) * width / (2 * columns),
+                                          y: (2 * y + 1) * height / (2 * rows))
+                pixels.append(SIMD4(Float(vector.x * step), Float(vector.y * step), 0, 1))
+            }
+        }
+        return CIImage(bitmapData: pixels.withUnsafeBufferPointer { Data(buffer: $0) },
+                       bytesPerRow: columns * MemoryLayout<SIMD4<Float>>.stride,
+                       size: CGSize(width: columns, height: rows), format: .RGBAf, colorSpace: nil)
+    }
+
+    static func displacement(_ now: [Int], _ before: [Int], width: Int, height: Int,
+                             x: Int, y: Int) -> (x: Int, y: Int) {
+        // Prefer stillness in flat regions and ignore minor codec noise.
+        var score = Int.max
+        var best = (x: 0, y: 0)
+        func consider(_ dx: Int, _ dy: Int) {
+            var cost = abs(dx) + abs(dy)
+            for i in stride(from: max(0, y - 6), through: min(height - 1, y + 6), by: 2) {
+                let shifted = min(height - 1, max(0, i + dy)) * width
+                for j in stride(from: max(0, x - 6), through: min(width - 1, x + 6), by: 2) {
+                    let other = shifted + min(width - 1, max(0, j + dx))
+                    cost += max(0, abs(now[i * width + j] - before[other]) - 4)
+                    if cost >= score { return }
+                }
+            }
+            score = cost
+            best = (dx, dy)
+        }
+        consider(0, 0)
+        if score == 0 { return best }
+        for dy in stride(from: -12, through: 12, by: 2) {
+            for dx in stride(from: -12, through: 12, by: 2) { consider(dx, dy) }
+        }
+        let center = best
+        for dy in (center.y - 1)...(center.y + 1) {
+            for dx in (center.x - 1)...(center.x + 1) { consider(dx, dy) }
+        }
+        return best
     }
 }

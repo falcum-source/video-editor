@@ -138,6 +138,14 @@ extension EditorModel {
     /// Stops the reading going on; it ends without changing anything.
     func cancelHighlights() { highlightProgress.cancel() }
 
+    /// Opening a project can fill missing colour and sound metadata during a scan.
+    /// These annotations don't change the source samples. A relink or a duration change does.
+    static func sameHighlightSource(_ item: MediaItem, _ current: MediaItem?) -> Bool {
+        guard let current else { return false }
+        return current.id == item.id && current.fileName == item.fileName && current.kind == item.kind
+            && current.duration == item.duration && current.hasAudio == item.hasAudio
+    }
+
     private func highlightsWork(on mediaID: UUID) -> Bool {
         guard let item = rootProject.mediaItem(mediaID) else { return false }
         return (item.kind == .video || item.kind == .audio) && item.duration > .zero
@@ -245,7 +253,8 @@ extension EditorModel {
         defer { progress.end() }
         await open()
         guard !progress.isCancelled else { return nil }
-        guard let entry = library.entry(mediaID) else {
+        guard let entry = library.entry(mediaID),
+              entry.asset.url.standardizedFileURL == library.url(item).standardizedFileURL else {
             message = "\(item.name) couldn't be opened."
             return nil
         }
@@ -345,14 +354,18 @@ extension EditorModel {
             signals.video = HighlightVideoFeatures(scenes: scenes, seconds: signals.seconds)
         }
 
-        guard !isGone, !flag.isCancelled, rootProject.mediaItem(mediaID) == item else { return nil }
+        guard !isGone, !flag.isCancelled, !Task.isCancelled,
+              Self.sameHighlightSource(item, rootProject.mediaItem(mediaID)),
+              library.entry(mediaID)?.asset === asset else { return nil }
         if signals != known {
             do { try HighlightLibrary.shared.save(signals, in: folder) } catch {
                 // Still usable now; it is read again next time.
             }
         }
         while isDragging && !flag.isCancelled && !Task.isCancelled { try? await Task.sleep(nanoseconds: 100_000_000) }
-        guard !isGone, !flag.isCancelled, !Task.isCancelled else { return nil }
+        guard !isGone, !flag.isCancelled, !Task.isCancelled,
+              Self.sameHighlightSource(item, rootProject.mediaItem(mediaID)),
+              library.entry(mediaID)?.asset === asset else { return nil }
         return signals
     }
 }

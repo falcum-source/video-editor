@@ -143,6 +143,17 @@ final class PanelWorkspaceTests: XCTestCase {
         XCTAssertGreaterThan(controls.frame.minX, program.frame.maxX)
         XCTAssertEqual(menu.frame.maxX, controls.frame.maxX, accuracy: 3)
         capture("Effects in a separate row above Sequence")
+
+        let rows = [controls, menu, sequence]
+        let positions = rows.map { $0.frame.minY }
+        XCUIDevice.shared.orientation = .portrait
+        XCTAssertTrue(sequence.waitForNonExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["Back to projects"].waitForHittable())
+        XCUIDevice.shared.orientation = .landscapeLeft
+        for (row, originalY) in zip(rows, positions) {
+            XCTAssertTrue(row.waitForHittable())
+            XCTAssertEqual(row.frame.minY, originalY, accuracy: 1)
+        }
         menu.tap()
         app.buttons["Restore layout"].tap()
     }

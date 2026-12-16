@@ -2,8 +2,8 @@ import CoreImage
 import EditorCore
 import Foundation
 
-/// Draws everything in a clip's colour after the basic correction: colour match, creative look (mixed by its
-/// intensity), curves, colour wheels and HSL secondary, in that order (ColorGrade.swift has the reference maths).
+/// After basic correction, follow ColorAdjustment.applyGrade in display space. Apply
+/// spatial detail with Creative and finish with the vignette.
 /// Safe from any thread.
 enum ColorGradeRenderer {
     /// The space the grade works in: display colours, as colourists' tools and `.cube` files expect.
@@ -12,19 +12,44 @@ enum ColorGradeRenderer {
     static func apply(_ image: CIImage, _ color: ColorAdjustment, sourceTime: Time) -> CIImage {
         guard !color.isBasicOnly else { return image }
         let extent = image.extent
-        guard extent.width > 0, extent.height > 0 else { return image }
+        guard extent.width > 0, extent.height > 0, !extent.isInfinite else { return image }
         let grade = color.grade
-        var out = image.applyingFilter("CIWorkingSpaceToColorSpace", parameters: ["inputColorSpace": gradeSpace])
+        var out = image.matchedFromWorkingSpace(to: gradeSpace) ?? image
 
+        let tone = grade.tone
+        if !tone.isIdentity, let kernel = toneKernel {
+            let weights = CIVector(x: tone.highlights * 0.25, y: tone.shadows * 0.25,
+                                   z: tone.whites * 0.15, w: tone.blacks * 0.15)
+            out = kernel.apply(extent: extent, arguments: [out, weights]) ?? out
+        }
         if let match = grade.match, let cube = CubeCache.shared.cube(for: match) {
             out = cube.apply(to: out)
         }
         if let lut = color.lut {
             let k = lut.intensity(at: sourceTime)
-            if k > 0.001, let cube = LUTLibrary.shared.cube(for: lut) {
+            if k > 0, let cube = LUTLibrary.shared.cube(for: lut) {
                 let looked = cube.apply(to: out)
-                out = k >= 0.999 ? looked : mix(out, looked, k)
+                out = k >= 1 ? looked : mix(out, looked, k)
             }
+        }
+        let look = grade.creative
+        if look.vibrance != 0 || look.fadedFilm != 0 || look.shadowTintAmount != 0 || look.highlightTintAmount != 0,
+           let kernel = creativeKernel {
+            func tint(_ hue: Double, _ amount: Double) -> CIVector {
+                // ColorWheel's chroma scale is 0.5, Creative's is 0.3.
+                let rgb = ColorWheel(hue: hue, strength: amount).offsets * 0.6
+                return CIVector(x: rgb.x, y: rgb.y, z: rgb.z)
+            }
+            let controls = CIVector(x: look.vibrance, y: look.fadedFilm, z: 1 + 0.5 * look.tintBalance)
+            out = kernel.apply(extent: extent, arguments: [
+                out, controls, tint(look.shadowTintHue, look.shadowTintAmount),
+                tint(look.highlightTintHue, look.highlightTintAmount),
+            ]) ?? out
+        }
+        if look.sharpen.isFinite, look.sharpen != 0, let kernel = detailKernel {
+            let amount = min(max(look.sharpen, -1), 1)
+            out = kernel.apply(extent: extent, roiCallback: { _, rect in rect.insetBy(dx: -1, dy: -1) },
+                               arguments: [out.clampedToExtent(), amount]) ?? out
         }
         if !grade.curves.isIdentity { out = curves(out, grade.curves) }
         if !grade.wheelsAreNeutral, let kernel = wheelsKernel {
@@ -45,12 +70,38 @@ enum ColorGradeRenderer {
                 CIVector(x: s.invert ? 1 : 0, y: s.showMask ? 1 : 0),
             ]) ?? out
         }
-        out = out.applyingFilter("CIColorSpaceToWorkingSpace", parameters: ["inputColorSpace": gradeSpace])
+        let vignette = grade.vignette
+        if !vignette.isIdentity, let kernel = vignetteKernel {
+            let roundness = min(max(vignette.roundness, -1), 1)
+            let aspect = Double(extent.width / extent.height)
+            let scale = 1 + (aspect - 1) * max(roundness, 0)
+            let geometry = CIVector(x: extent.midX, y: extent.midY, z: 2 * CGFloat(scale) / extent.width,
+                                    w: 2 / extent.height)
+            let radius = 0.3 + 0.7 * vignette.midpoint
+            let soft = max(0.01, vignette.feather) * 0.5
+            let shape = CIVector(x: 2 * pow(4.0, max(-roundness, 0)), y: radius - soft,
+                                 z: radius + soft, w: vignette.amount)
+            out = kernel.apply(extent: extent, roiCallback: { _, rect in rect },
+                               arguments: [out, geometry, shape]) ?? out
+        }
+        out = out.matchedToWorkingSpace(from: gradeSpace) ?? out
         return out.cropped(to: extent)
     }
 
     // MARK: Kernels
 
+    private static let toneKernel = EffectRenderer.kernel("gradeTone") {
+        try CIColorKernel(functionName: $0, fromMetalLibraryData: $1)
+    }
+    private static let creativeKernel = EffectRenderer.kernel("gradeCreative") {
+        try CIColorKernel(functionName: $0, fromMetalLibraryData: $1)
+    }
+    private static let detailKernel = EffectRenderer.kernel("gradeDetail") {
+        try CIKernel(functionName: $0, fromMetalLibraryData: $1)
+    }
+    private static let vignetteKernel = EffectRenderer.kernel("gradeVignette") {
+        try CIKernel(functionName: $0, fromMetalLibraryData: $1)
+    }
     private static let wheelsKernel: CIColorKernel? = EffectRenderer.library.flatMap {
         try? CIColorKernel(functionName: "gradeWheels", fromMetalLibraryData: $0)
     }

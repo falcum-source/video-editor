@@ -6,14 +6,7 @@ final class ExportScreenTests: XCTestCase {
         let app = XCUIApplication()
         app.launchArguments = ["-demo"]
         app.launch()
-        let export = app.buttons["Export video"]
-        let ready = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == true AND enabled == true"),
-                                              object: export)
-        guard XCTWaiter.wait(for: [ready], timeout: 30) == .completed else {
-            throw NSError(domain: "No exportable demo project", code: 1)
-        }
-        export.tap()
-        XCTAssertTrue(app.buttons["Start export"].waitForExistence(timeout: 5))
+        openExportSheet(in: app)
         return app
     }
 
@@ -80,5 +73,33 @@ final class ExportScreenTests: XCTestCase {
         image.name = name
         image.lifetime = .keepAlways
         add(image)
+    }
+}
+
+extension XCTestCase {
+    @MainActor
+    func openExportSheet(in app: XCUIApplication, file: StaticString = #filePath, line: UInt = #line) {
+        let export = app.buttons["Export video"]
+        guard export.waitForHittable(timeout: 30) else {
+            return XCTFail("Export is not reachable on the editor toolbar", file: file, line: line)
+        }
+        assertMinimumTouchTarget(export, name: "Export", file: file, line: line)
+        export.tap()
+        XCTAssertTrue(app.buttons["Start export"].waitForHittable(), file: file, line: line)
+    }
+
+    @MainActor
+    func openExportDestination(_ title: String, in app: XCUIApplication,
+                               file: StaticString = #filePath, line: UInt = #line) {
+        let link = app.buttons[title]
+        // The links below the settings can be outside the form's visible rows on iPhone.
+        for _ in 0..<3 {
+            if link.exists && link.isHittable { break }
+            app.swipeUp()
+        }
+        guard link.waitForHittable() else {
+            return XCTFail("Cannot reach \(title) in Export", file: file, line: line)
+        }
+        link.tap()
     }
 }
