@@ -538,6 +538,7 @@ mod win {
         report.group("playing sound (WASAPI)");
         report.step("playback", |r| { playback_check(r, &project, &media); Ok(()) });
 
+        super::playback::stacked_check(report, folder);
         super::playback::scrub_sound_check(report, &project, &media);
         super::playback::long_play_check(report, &project, &media);
         super::more::run_checks(folder, report, &super::more::Made { media, files, video: vp, still: sp, project });
