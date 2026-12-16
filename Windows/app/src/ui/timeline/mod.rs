@@ -975,7 +975,7 @@ impl Timeline {
             }
             ui.ctx().set_cursor_icon(CursorIcon::Copy);
         }
-        if let Some(drag) = response.dnd_release_payload::<super::effect_presets::PresetDrag>() {
+        if let Some(drag) = release_payload::<super::effect_presets::PresetDrag>(response) {
             if areas.lanes.contains(pos) {
                 if let Hit::Clip { id, .. } = self.hit(editor.project(), rows, areas, pos) {
                     multi_select::select_only(editor, id);
@@ -1005,14 +1005,15 @@ impl Timeline {
                 }
             }
         }
-        if let Some(drag) = response.dnd_release_payload::<super::effects::FxDrag>() {
+        if let Some(drag) = release_payload::<super::effects::FxDrag>(response) {
             if areas.lanes.contains(pos) {
                 let target = if let super::effects::FxDrag::Transition(_) = *drag {
                     self.cut_target(editor.project(), rows, areas, pos).map(|(id, _)| id)
                 } else if let Hit::Clip { id, .. } = self.hit(editor.project(), rows, areas, pos) { Some(id) } else { None };
                 if let Some(id) = target {
                     multi_select::select_only(editor, id);
-                    super::effects::apply_drag(editor, id, *drag);
+                    // The clip is selected and Effect Controls come forward, the new effect open in it.
+                    if super::effects::apply_drag(editor, id, *drag) { self.wants_controls = true; }
                 }
             }
         }
@@ -1021,27 +1022,27 @@ impl Timeline {
                 [egui::pos2(pos.x, areas.lanes.min.y), egui::pos2(pos.x, areas.lanes.max.y)], egui::Stroke::new(2.0_f32, theme::ACCENT));
             ui.ctx().set_cursor_icon(CursorIcon::Copy);
         }
-        if let Some(drag) = response.dnd_release_payload::<super::library::LibraryDrag>() {
+        if let Some(drag) = release_payload::<super::library::LibraryDrag>(response) {
             if areas.lanes.contains(pos) {
                 let track = geometry::row_at(rows, pos.y - areas.tracks.min.y + self.scroll_y).map(|r| editor.project().tracks[r.track].id);
                 let time = editor.project().settings.frame_rate.snap(self.view.time(pos.x)).max(Time::ZERO);
                 editor.import_at(vec![drag.0.clone()], Some((track, time)));
             }
         }
-        if let Some(drag) = response.dnd_release_payload::<TemplateDrag>() {
+        if let Some(drag) = release_payload::<TemplateDrag>(response) {
             if areas.lanes.contains(pos) {
                 let time = editor.project().settings.frame_rate.snap(self.view.time(pos.x)).max(Time::ZERO);
                 super::templates_panel::add(editor, drag.template, &drag.options, time, drag.nest);
             }
         }
-        if let Some(payload) = response.dnd_release_payload::<MediaDrag>() {
+        if let Some(payload) = release_payload::<MediaDrag>(response) {
             if !areas.lanes.contains(pos) { return; }
             let rate = editor.project().settings.frame_rate;
             let track = geometry::row_at(rows, pos.y - areas.tracks.min.y + self.scroll_y).map(|r| editor.project().tracks[r.track].id);
             let time = rate.snap(self.view.time(pos.x)).max(Time::ZERO);
             editor.place_media(payload.0, track, Some(time));
         }
-        if let Some(drag) = response.dnd_release_payload::<super::source_monitor::SourceDrag>() {
+        if let Some(drag) = release_payload::<super::source_monitor::SourceDrag>(response) {
             if !areas.lanes.contains(pos) { return; }
             let track = geometry::row_at(rows, pos.y - areas.tracks.min.y + self.scroll_y).map(|r| editor.project().tracks[r.track].id);
             let time = editor.project().settings.frame_rate.snap(self.view.time(pos.x)).max(Time::ZERO);
@@ -1592,6 +1593,99 @@ mod tests {
         let keys: Vec<String> = Tool::ALL.iter().map(|t| shortcuts::text(t.action())).collect();
         assert_eq!(keys, vec!["V", "C", "B", "N", "Y", "U"]);
     }
+    /// Drags from the Effects panel's rows over the timeline in a real egui context (several frames: press on the
+    /// row, move, release over the target): an effect, an audio effect and a transition.
+    fn drag_from_effects(label: &str, to: impl Fn(&Timeline, &Editor) -> Pos2, editor: &mut Editor, tl: &mut Timeline) {
+        use crate::media::waveform::Waveforms;
+        let (frames, waveforms) = (FrameServer::new(), Waveforms::new());
+        let ctx = egui::Context::default();
+        theme::apply(&ctx);
+        ctx.enable_accesskit();
+        let screen = egui::Rect::from_min_size(Pos2::ZERO, egui::vec2(1600.0, 900.0));
+        let search = egui::Id::new("effects-search");
+        let mut run = |tl: &mut Timeline, editor: &mut Editor, events: Vec<egui::Event>, query: &str| {
+            let input = egui::RawInput { screen_rect: Some(screen), events, ..Default::default() };
+            ctx.run(input, |ctx| {
+                // The panel beside the timeline, as docked panels are (each in its own region of the window).
+                ctx.data_mut(|d| d.insert_temp(search, query.to_string()));
+                egui::SidePanel::left("effects").exact_width(300.0).show(ctx, |ui| { super::super::effects::ui(ui, editor); });
+                egui::CentralPanel::default().show(ctx, |ui| tl.ui(ui, editor, &frames, &waveforms));
+            })
+        };
+        for _ in 0..3 { run(tl, editor, vec![], label); }
+        let mut from = None;
+        for _ in 0..3 {
+            let out = run(tl, editor, vec![], label);
+            if let Some(update) = &out.platform_output.accesskit_update {
+                for (_, node) in &update.nodes {
+                    if node.label() == Some(label) { if let Some(b) = node.bounds() { from = Some(Pos2::new(((b.x0 + b.x1) / 2.0) as f32, ((b.y0 + b.y1) / 2.0) as f32)); } }
+                }
+            }
+            if from.is_some() { break; }
+        }
+        let from = from.unwrap_or_else(|| panic!("a row named {label} in the Effects panel"));
+        let target = to(tl, editor);
+        let button = |pos, pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
+        run(tl, editor, vec![egui::Event::PointerMoved(from)], label);
+        run(tl, editor, vec![button(from, true)], label);
+        // Across the panels in steps, a frame each.
+        for n in 1..=8 {
+            let at = from + (target - from) * (n as f32 / 8.0);
+            run(tl, editor, vec![egui::Event::PointerMoved(at)], label);
+        }
+        run(tl, editor, vec![egui::Event::PointerMoved(target)], label);
+        run(tl, editor, vec![button(target, false)], label);
+        for _ in 0..3 { run(tl, editor, vec![], label); }
+    }
+
+    fn clip_centre(tl: &Timeline, editor: &Editor, id: Id) -> Pos2 {
+        let (areas, rows) = (tl.last_areas.expect("drawn"), tl.last_rows.clone());
+        tl.clip_rect(editor.project(), &rows, areas, id).expect("on screen").center()
+    }
+
+    #[test]
+    fn dragging_an_effect_from_the_effects_panel_onto_a_clip_adds_it_and_selects_the_clip() {
+        use crate::media::AudioPlayer;
+        let mut editor = Editor::new(std::env::temp_dir().join("destinova-drag-effect"), crate::store::demo_project().unwrap(), AudioPlayer::new(), std::sync::Arc::new(|| {}));
+        let mut tl = Timeline::default();
+        let clips: Vec<Id> = editor.project().tracks.iter().filter(|t| t.kind == TrackKind::Video).flat_map(|t| t.clips.iter().map(|c| c.id)).collect();
+        // The second clip, so that it isn't the one already selected.
+        let target = clips[1];
+        drag_from_effects("Blur", |tl, e| clip_centre(tl, e, target), &mut editor, &mut tl);
+        let clip = editor.project().clip(target).unwrap();
+        assert!(crate::editor::looks::effects(clip).into_iter().flatten().any(|f| f.kind == "gaussianBlur"), "the Blur effect is on the clip");
+        assert_eq!(editor.selection, Some(target), "the clip is selected");
+        assert!(tl.wants_controls, "Effect Controls are asked for");
+    }
+
+    #[test]
+    fn dragging_an_audio_effect_onto_an_audio_clip_adds_it() {
+        use crate::media::AudioPlayer;
+        let mut editor = Editor::new(std::env::temp_dir().join("destinova-drag-audio"), crate::store::demo_project().unwrap(), AudioPlayer::new(), std::sync::Arc::new(|| {}));
+        let mut tl = Timeline::default();
+        let target = editor.project().tracks.iter().filter(|t| t.kind == TrackKind::Audio).flat_map(|t| t.clips.iter().map(|c| c.id)).next().unwrap();
+        drag_from_effects("Reverb", |tl, e| clip_centre(tl, e, target), &mut editor, &mut tl);
+        assert!(editor.project().clip(target).is_some_and(|c| !c.audio_effects.is_empty()), "the audio effect is on the clip");
+        assert_eq!(editor.selection, Some(target));
+    }
+
+    #[test]
+    fn dragging_a_transition_onto_a_cut_adds_it() {
+        use crate::media::AudioPlayer;
+        let mut editor = Editor::new(std::env::temp_dir().join("destinova-drag-transition"), crate::store::demo_project().unwrap(), AudioPlayer::new(), std::sync::Arc::new(|| {}));
+        let mut tl = Timeline::default();
+        let later = editor.project().tracks.iter().flat_map(|t| &t.clips).map(|c| c.id).find(|&id| editor.project().can_have_transition(id)).expect("a cut");
+        drag_from_effects("Cross dissolve", |tl, e| {
+            let rect = {
+                let (areas, rows) = (tl.last_areas.expect("drawn"), tl.last_rows.clone());
+                tl.clip_rect(e.project(), &rows, areas, later).unwrap()
+            };
+            Pos2::new(rect.min.x + 4.0, rect.center().y)
+        }, &mut editor, &mut tl);
+        assert!(editor.project().clip(later).unwrap().transition_in.is_some(), "the transition is on the cut");
+        assert_eq!(editor.selection, Some(later));
+    }
+
     /// The owner's crash: Delete track in a track's menu. The menu removes the track in the middle of the frame, and
     /// the rows made before it must not be used again. Drives the real menu: a right click on the Captions track's
     /// header, then a click on "Delete track"; then undo and redo.
@@ -1649,6 +1743,16 @@ mod tests {
         for _ in 0..3 { run(&mut tl, &mut editor, vec![]); }
         assert!(editor.project().problems().is_empty());
     }
+}
+
+/// What was dropped on `response`, when the pointer was released over it and the payload is of type `T`. egui's own
+/// `dnd_release_payload` takes whatever payload there is and drops it when the type isn't the asked one, so the first
+/// check in a row of them would eat the others' drops.
+fn release_payload<T: std::any::Any + Send + Sync>(response: &egui::Response) -> Option<std::sync::Arc<T>> {
+    let ctx = &response.ctx;
+    if response.contains_pointer() && ctx.input(|i| i.pointer.any_released()) && egui::DragAndDrop::has_payload_of_type::<T>(ctx) {
+        egui::DragAndDrop::take_payload::<T>(ctx)
+    } else { None }
 }
 
 /// A timecode with its sign: "+00:00:00:05", "-00:00:01:00", or "00:00:00:00" when nothing moved.
