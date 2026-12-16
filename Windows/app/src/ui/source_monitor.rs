@@ -108,6 +108,18 @@ pub fn source_drop(p: &mut Project, drag: SourceDrag, track: Option<Id>, time: T
 
 // MARK: The monitor
 
+/// A drawn frame: its width, height and RGBA bytes (None: it couldn't be drawn).
+type DrawnFrame = Option<(u32, u32, Vec<u8>)>;
+
+/// What the Source monitor asked of the sequence drawer, and the answer coming.
+#[derive(Default)]
+struct SequencePicture {
+    /// Which sequence, at which time and width, for which version of the project.
+    asked: Option<(Id, Time, u32, (usize, usize))>,
+    coming: Option<crossbeam_channel::Receiver<DrawnFrame>>,
+    has_picture: bool,
+}
+
 #[derive(Default)]
 pub struct SourceMonitor {
     media: Option<Id>,
@@ -117,6 +129,8 @@ pub struct SourceMonitor {
     playing: Option<(Instant, Time)>,
     texture: Option<TextureHandle>,
     shown: Option<Arc<Frame>>,
+    /// A sequence's picture, drawn by the export's renderer on a thread of its own (latest asked only).
+    sequence: SequencePicture,
     /// The keyboard's I, O, Space and arrows go to the Source monitor (it was clicked last).
     pub focused: bool,
     /// Insert / Overwrite (with fit to fill: true) chosen by its buttons, for the editor screen to carry out.
@@ -138,7 +152,50 @@ impl SourceMonitor {
         self.time = p.source_marks_of(media).and_then(|m| m.in_point).unwrap_or(Time::ZERO);
         self.playing = None;
         self.shown = None;
+        self.sequence = SequencePicture::default();
         self.focused = true;
+    }
+
+    /// A sequence's frame at `t`, asked of the drawer when it isn't the one shown (one at a time; while playing it
+    /// draws as fast as it can, skipping frames). The answer becomes the monitor's picture.
+    fn sequence_frame(&mut self, ctx: &egui::Context, editor: &Editor, media: Id, t: Time, width: u32) {
+        if let Some(rx) = &self.sequence.coming {
+            match rx.try_recv() {
+                Ok(answer) => {
+                    self.sequence.coming = None;
+                    if let Some((w, h, rgba)) = answer {
+                        let image = egui::ColorImage::from_rgba_unmultiplied([w as usize, h as usize], &rgba);
+                        match &mut self.texture {
+                            Some(tex) => tex.set(image, TextureOptions::LINEAR),
+                            None => self.texture = Some(ctx.load_texture("source-monitor", image, TextureOptions::LINEAR)),
+                        }
+                        self.shown = None;
+                        self.sequence.has_picture = true;
+                    }
+                }
+                Err(crossbeam_channel::TryRecvError::Empty) => { ctx.request_repaint_after(std::time::Duration::from_millis(30)); return; }
+                Err(_) => self.sequence.coming = None,
+            }
+        }
+        let version = (editor.undo_names().len(), editor.redo_names().len());
+        let key = (media, t, width, version);
+        if self.sequence.asked == Some(key) { return; }
+        let root = editor.root_project();
+        let Some(project) = root.focused(media) else { return };
+        self.sequence.asked = Some(key);
+        let (pw, ph) = (root.settings.width.max(1) as f64, root.settings.height.max(1) as f64);
+        let height = ((width as f64 * ph / pw).round() as u32).max(1);
+        let folder = editor.media_folder();
+        let (tx, rx) = crossbeam_channel::bounded(1);
+        let ctx = ctx.clone();
+        std::thread::spawn(move || {
+            let answer = crate::export::system_media()
+                .and_then(|mut m| crate::export::stills::frame_rgba(&project, &folder, t, width, height, m.as_mut()))
+                .ok().map(|rgba| (width, height, rgba));
+            let _ = tx.send(answer);
+            ctx.request_repaint();
+        });
+        self.sequence.coming = Some(rx);
     }
 
     pub fn close(&mut self) {
@@ -197,7 +254,8 @@ impl SourceMonitor {
         if length <= p.frame() { return; }
         editor.pause();
         if self.time >= length - p.frame() { self.time = Time::ZERO; }
-        self.sound_file = self.media.and_then(|m| p.media_item(m)).filter(|i| i.kind == MediaKind::Audio || i.has_audio)
+        // A sequence has no file of its own to play the sound of: it plays silent here.
+        self.sound_file = self.media.and_then(|m| p.media_item(m)).filter(|i| i.kind != MediaKind::Sequence && (i.kind == MediaKind::Audio || i.has_audio))
             .map(|i| editor.media_path(i));
         self.playing = Some((Instant::now(), self.time));
         self.start_sound(self.time, length);
@@ -297,6 +355,15 @@ impl SourceMonitor {
                     _ => { painter.text(area.center(), egui::Align2::CENTER_CENTER, &item.file_name, egui::FontId::proportional(13.0), theme::TEXT_DIM); }
                 }
             }
+            MediaKind::Sequence => {
+                let width = (area.width() * ui.ctx().pixels_per_point()).clamp(64.0, 1280.0) as u32;
+                self.sequence_frame(ui.ctx(), editor, media, now, width);
+                painter.rect_filled(area, 0, Color32::BLACK);
+                match (&self.texture, self.sequence.has_picture) {
+                    (Some(tex), true) => { painter.image(tex.id(), area, Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)), Color32::WHITE); }
+                    _ => { painter.text(area.center(), egui::Align2::CENTER_CENTER, format!("{} {}", icons::LAYERS, item.name), egui::FontId::proportional(13.0), theme::TEXT_DIM); }
+                }
+            }
             _ => {
                 // Sound only: its icon in a soft circle, and its name.
                 let c = screen.center() - egui::vec2(0.0, 12.0);
@@ -307,7 +374,7 @@ impl SourceMonitor {
             }
         }
         // Dragging the picture takes the picture and the sound.
-        let has_video = matches!(item.kind, MediaKind::Video | MediaKind::Image | MediaKind::Title);
+        let has_video = matches!(item.kind, MediaKind::Video | MediaKind::Image | MediaKind::Title | MediaKind::Sequence);
         let has_audio = item.kind == MediaKind::Audio || (item.kind == MediaKind::Video && item.has_audio);
         let drag = ui.interact(screen, ui.id().with("source-picture"), Sense::click_and_drag());
         drag.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Other, true, "Source picture: drag onto the timeline"));

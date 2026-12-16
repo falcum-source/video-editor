@@ -60,7 +60,7 @@ pub fn bar(ui: &mut egui::Ui, s: &MenuState) -> Option<Chosen> {
     let mut out = None;
     let o = &mut out;
     egui::MenuBar::new().ui(ui, |ui| {
-        ui.menu_button("File", |ui| items(ui, s, &[Some(NewProject), Some(OpenProject), None, Some(Save), None, Some(Import),
+        ui.menu_button("File", |ui| items(ui, s, &[Some(NewProject), Some(NewSequence), Some(OpenProject), None, Some(Save), None, Some(Import),
             Some(ImportProject), Some(ImportSubtitles), Some(RelinkMedia), Some(Export), Some(ExportFrame), Some(ExportGif), Some(ExportForEditors), Some(ExportChapters), Some(ExportSubtitles), None, Some(ArchiveProject), Some(Versions), None,
             Some(CloseProject), None, Some(Exit)], o));
         ui.menu_button("Edit", |ui| items(ui, s, &[Some(Undo), Some(Redo), None, Some(Cut), Some(Copy), Some(Paste), Some(PasteAttributes), Some(RemoveAttributes), None,

@@ -555,6 +555,19 @@ impl Editor {
         true
     }
 
+    /// The sequence the open timeline belongs to, as a Timeline panel's tab: the outermost of the opened ones (a
+    /// compound clip opened inside it stays on its tab); None: the main sequence.
+    pub fn sequence_root(&self) -> Option<Id> { self.sequence_path.first().copied() }
+
+    /// Shows a sequence on its own (a Timeline tab chosen): the main one (None) or a nested sequence, opened straight
+    /// from the main timeline. False when there is no such sequence or a drag is going on.
+    pub fn show_sequence(&mut self, sequence: Option<Id>) -> bool {
+        if self.history.is_dragging() { return false; }
+        if self.sequence_path.len() == 1 && self.sequence_path.first().copied() == sequence { return true; }
+        if !self.sequence_path.is_empty() { self.close_sequence_to(0); }
+        match sequence { None => true, Some(id) => self.open_sequence_for_editing(id) }
+    }
+
     /// Back to the timeline at `depth` (0: the main one), the playhead where it was there.
     pub fn close_sequence_to(&mut self, depth: usize) -> bool {
         if depth >= self.sequence_path.len() || self.history.is_dragging() { return false; }
@@ -909,6 +922,36 @@ mod tests {
     fn temp_editor(project: Project) -> Editor {
         let folder = std::env::temp_dir().join(format!("destinova-editor-test-{}", Id::new()));
         Editor::new(folder, project, AudioPlayer::new(), Arc::new(|| {}))
+    }
+
+    #[test]
+    fn sequences_show_on_their_own_and_edit_into_each_other() {
+        let mut p = Project::new("t");
+        let video = item(MediaKind::Video, 6, false);
+        p.media.push(video.clone());
+        let mut e = temp_editor(p);
+        let mut seq = None;
+        assert!(e.edit("New sequence", |p: &mut Project| { seq = Some(p.new_sequence("B")?); Ok(()) }));
+        let seq = seq.unwrap();
+        // Shown on its own (a tab): edits go into it, the main timeline stays empty.
+        assert!(e.show_sequence(Some(seq)));
+        assert_eq!((e.open_sequence(), e.sequence_root()), (Some(seq), Some(seq)));
+        let v1 = e.project().tracks[0].id;
+        assert!(e.edit("Place", |p: &mut Project| p.insert(video.id, v1, Time::ZERO, PlaceMode::Overwrite, false).map(|_| ())));
+        // It can't be put inside itself.
+        assert!(!e.edit("Place", |p: &mut Project| p.insert(seq, v1, Time::seconds(10.0), PlaceMode::Overwrite, false).map(|_| ())));
+        assert!(e.show_sequence(None));
+        assert!(e.project().is_empty());
+        assert_eq!(e.root_project().nested_sequence(seq).unwrap().duration(), Time::seconds(6.0));
+        // Into the main sequence, as the Source monitor's Insert does; then nesting from a selection still works.
+        let main_v1 = e.project().tracks.iter().find(|t| t.kind == TrackKind::Video).unwrap().id;
+        assert!(e.edit("Insert", |p: &mut Project| p.insert(seq, main_v1, Time::ZERO, PlaceMode::Overwrite, false).map(|_| ())));
+        let compound = e.project().tracks.iter().flat_map(|t| &t.clips).find(|c| c.media_id == seq).unwrap().id;
+        assert!(e.edit("Nest", |p: &mut Project| p.nest(&[compound], Some("Outer")).map(|_| ())));
+        assert!(e.root_project().problems().is_empty());
+        // Showing a sequence again from inside another goes straight to it.
+        assert!(e.show_sequence(Some(seq)));
+        assert_eq!(e.timeline_names().len(), 2);
     }
 
     #[test]
