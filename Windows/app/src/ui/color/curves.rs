@@ -1,43 +1,52 @@
-//! The curves: luma, red, green and blue tone curves and hue vs saturation. Click the graph to add a point, drag a
+//! The curves: luma, red, green and blue tone curves, and Lumetri's hue and saturation curves (hue vs saturation,
+//! hue vs hue, hue vs luma, luma vs saturation, saturation vs saturation). Click the graph to add a point, drag a
 //! point to move it (it stays between its neighbours), double-click a point to remove it.
 
-use super::model::{ColorAdjustment, CurvePoint, HueCurve, ToneCurve, MAX_POINTS};
+use super::model::{ColorAdjustment, CurvePoint, HueCurve, LevelCurve, ToneCurve, MAX_POINTS};
 use super::{choices, commit, dragging, hint, icons, theme};
 use crate::editor::Editor;
 use editor_core::Id;
 use egui::{Color32, Pos2, Rect, Sense, Stroke};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub enum Channel { #[default] Luma, Red, Green, Blue, Hue }
+pub enum Channel { #[default] Luma, Red, Green, Blue, Hue, HueVsHue, HueVsLuma, LumaVsSat, SatVsSat }
 
 impl Channel {
-    const ALL: [(Channel, &'static str); 5] = [(Channel::Luma, "Luma"), (Channel::Red, "Red"), (Channel::Green, "Green"),
-                                               (Channel::Blue, "Blue"), (Channel::Hue, "Hue vs sat")];
+    const ALL: [(Channel, &'static str); 9] = [(Channel::Luma, "Luma"), (Channel::Red, "Red"), (Channel::Green, "Green"),
+        (Channel::Blue, "Blue"), (Channel::Hue, "Hue vs sat"), (Channel::HueVsHue, "Hue vs hue"),
+        (Channel::HueVsLuma, "Hue vs luma"), (Channel::LumaVsSat, "Luma vs sat"), (Channel::SatVsSat, "Sat vs sat")];
     fn tint(self) -> Color32 {
         match self {
-            Channel::Luma | Channel::Hue => Color32::WHITE,
             Channel::Red => Color32::from_rgb(255, 90, 90),
             Channel::Green => Color32::from_rgb(90, 220, 110),
             Channel::Blue => Color32::from_rgb(100, 150, 255),
+            _ => Color32::WHITE,
         }
     }
-    /// The top of the graph: the hue curve's multiplier goes to 2.
-    fn ceiling(self) -> f64 { if self == Channel::Hue { 2.0 } else { 1.0 } }
-    /// The highest x a point can have (the hue curve wraps, so 1 is 0).
-    fn last_x(self) -> f64 { if self == Channel::Hue { 0.9999 } else { 1.0 } }
+    /// Across the bottom is a hue, and the curve wraps round from the right edge to the left.
+    fn is_hue(self) -> bool { matches!(self, Channel::Hue | Channel::HueVsHue | Channel::HueVsLuma) }
+    /// A multiplier or shift with 1 (the middle) for no change, rather than a tone curve.
+    fn is_level(self) -> bool { matches!(self, Channel::LumaVsSat | Channel::SatVsSat) }
+    /// The top of the graph: the hue and saturation curves go to 2.
+    fn ceiling(self) -> f64 { if self.is_hue() || self.is_level() { 2.0 } else { 1.0 } }
+    /// The highest x a point can have (a hue curve wraps, so 1 is 0).
+    fn last_x(self) -> f64 { if self.is_hue() { 0.9999 } else { 1.0 } }
 
     fn saved(self, c: &ColorAdjustment) -> Vec<CurvePoint> {
         let k = &c.grade.curves;
         match self {
             Channel::Luma => k.luma.points.clone(), Channel::Red => k.red.points.clone(), Channel::Green => k.green.points.clone(),
             Channel::Blue => k.blue.points.clone(), Channel::Hue => k.hue_vs_saturation.points.clone(),
+            Channel::HueVsHue => k.hue_vs_hue.points.clone(), Channel::HueVsLuma => k.hue_vs_luma.points.clone(),
+            Channel::LumaVsSat => k.luma_vs_saturation.points.clone(), Channel::SatVsSat => k.saturation_vs_saturation.points.clone(),
         }
     }
     /// The points shown: the saved ones, or for an untouched curve the iPad's starting points.
     fn points(self, c: &ColorAdjustment) -> Vec<CurvePoint> {
         let saved = self.saved(c);
         if !saved.is_empty() { return saved; }
-        if self == Channel::Hue { return (0..6).map(|i| CurvePoint { x: i as f64 / 6.0, y: 1.0 }).collect(); }
+        if self.is_hue() { return (0..6).map(|i| CurvePoint { x: i as f64 / 6.0, y: 1.0 }).collect(); }
+        if self.is_level() { return [0.0, 0.5, 1.0].map(|x| CurvePoint { x, y: 1.0 }).to_vec(); }
         [(0.0, 0.0), (0.5, 0.5), (1.0, 1.0)].map(|(x, y)| CurvePoint { x, y }).to_vec()
     }
     fn with(self, c: &ColorAdjustment, points: Vec<CurvePoint>) -> ColorAdjustment {
@@ -46,11 +55,24 @@ impl Channel {
         match self {
             Channel::Luma => k.luma.points = points, Channel::Red => k.red.points = points, Channel::Green => k.green.points = points,
             Channel::Blue => k.blue.points = points, Channel::Hue => k.hue_vs_saturation.points = points,
+            Channel::HueVsHue => k.hue_vs_hue.points = points, Channel::HueVsLuma => k.hue_vs_luma.points = points,
+            Channel::LumaVsSat => k.luma_vs_saturation.points = points, Channel::SatVsSat => k.saturation_vs_saturation.points = points,
         }
         next
     }
     fn value(self, points: &[CurvePoint], x: f64) -> f64 {
-        if self == Channel::Hue { HueCurve { points: points.to_vec() }.value(x) } else { ToneCurve { points: points.to_vec() }.value(x) }
+        let points = points.to_vec();
+        if self.is_hue() { HueCurve { points }.value(x) } else if self.is_level() { LevelCurve { points }.value(x) } else { ToneCurve { points }.value(x) }
+    }
+    fn hint(self) -> Option<&'static str> {
+        match self {
+            Channel::Hue => Some("Up makes a hue more saturated, down less."),
+            Channel::HueVsHue => Some("Up or down turns a hue towards its neighbours (the top and bottom are half way round)."),
+            Channel::HueVsLuma => Some("Up brightens a hue, down darkens it. Greys don't change."),
+            Channel::LumaVsSat => Some("Across is brightness, from black to white: up gives those tones more colour, down less."),
+            Channel::SatVsSat => Some("Across is how colourful a pixel already is: up makes those more colourful, down less."),
+            _ => None,
+        }
     }
 }
 
@@ -72,7 +94,7 @@ impl CurvesState {
         let ch = self.channel;
         let points = ch.points(color);
         let side = ui.available_width().min(320.0);
-        let (outer, r) = ui.allocate_exact_size(egui::vec2(ui.available_width(), side * if ch == Channel::Hue { 0.6 } else { 0.8 }), Sense::click_and_drag());
+        let (outer, r) = ui.allocate_exact_size(egui::vec2(ui.available_width(), side * if ch.is_hue() || ch.is_level() { 0.6 } else { 0.8 }), Sense::click_and_drag());
         let rect = Rect::from_center_size(outer.center(), egui::vec2(side, outer.height())).shrink(PAD);
         let to_screen = |p: CurvePoint| Pos2::new(rect.left() + p.x as f32 * rect.width(), rect.bottom() - (p.y / ch.ceiling()) as f32 * rect.height());
         let from_screen = |p: Pos2| ((p.x - rect.left()) as f64 / rect.width() as f64, (rect.bottom() - p.y) as f64 / rect.height() as f64 * ch.ceiling());
@@ -127,12 +149,12 @@ impl CurvesState {
             }
             ui.label(egui::RichText::new(format!("{} / {MAX_POINTS} points", points.len())).size(11.5).color(theme::TEXT_DIM));
         });
-        if ch == Channel::Hue { hint(ui, "Up makes a hue more saturated, down less."); }
+        if let Some(text) = ch.hint() { hint(ui, text); }
     }
 
     fn draw(&self, painter: &egui::Painter, rect: Rect, points: &[CurvePoint], to_screen: &impl Fn(CurvePoint) -> Pos2) {
         let ch = self.channel;
-        if ch == Channel::Hue {
+        if ch.is_hue() {
             // The hues along the bottom, dimmed, so it is clear which colour each part of the curve changes.
             let mut mesh = egui::Mesh::default();
             for i in 0..=36 {
@@ -147,6 +169,21 @@ impl CurvesState {
                     mesh.add_triangle(n - 1, n, n + 1);
                 }
             }
+            painter.add(egui::Shape::mesh(mesh));
+        } else if ch.is_level() {
+            // What is across: black to white for luma, grey to a vivid colour for saturation, dimmed.
+            let (left, right) = if ch == Channel::LumaVsSat {
+                (Color32::from_gray(10), Color32::from_gray(110))
+            } else {
+                (Color32::from_gray(60), Color32::from_rgb(120, 40, 40))
+            };
+            let mut mesh = egui::Mesh::default();
+            mesh.colored_vertex(rect.left_top(), left);
+            mesh.colored_vertex(rect.left_bottom(), left);
+            mesh.colored_vertex(rect.right_top(), right);
+            mesh.colored_vertex(rect.right_bottom(), right);
+            mesh.add_triangle(0, 1, 2);
+            mesh.add_triangle(1, 2, 3);
             painter.add(egui::Shape::mesh(mesh));
         } else {
             painter.rect_filled(rect, 2, Color32::BLACK);
@@ -229,5 +266,22 @@ mod tests {
         let edited = Channel::Green.with(&c, pts(&[(0.0, 0.1), (1.0, 0.9)]));
         assert_eq!(Channel::Green.saved(&edited).len(), 2);
         assert!(Channel::Luma.saved(&edited).is_empty());
+    }
+
+    #[test]
+    fn the_hue_and_saturation_curves_start_flat_and_land_in_their_own_curve() {
+        let c = ColorAdjustment::default();
+        for ch in [Channel::HueVsHue, Channel::HueVsLuma, Channel::LumaVsSat, Channel::SatVsSat] {
+            let points = ch.points(&c);
+            assert!(points.iter().all(|p| p.y == 1.0), "{ch:?} starts with no change");
+            assert_eq!(ch.value(&points, 0.3), 1.0);
+            assert_eq!(ch.ceiling(), 2.0);
+        }
+        assert_eq!(Channel::HueVsHue.last_x(), 0.9999);
+        assert_eq!(Channel::LumaVsSat.last_x(), 1.0);
+        let edited = Channel::SatVsSat.with(&c, pts(&[(0.5, 1.0), (1.0, 0.4)]));
+        assert_eq!(edited.grade.curves.saturation_vs_saturation.points.len(), 2);
+        assert!(edited.grade.curves.hue_vs_saturation.points.is_empty());
+        assert!((Channel::SatVsSat.value(&Channel::SatVsSat.saved(&edited), 1.0) - 0.4).abs() < 1e-12);
     }
 }

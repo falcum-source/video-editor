@@ -33,6 +33,8 @@ pub const SLASH: &str = "\u{e51d}";
 pub const TRIANGLE: &str = "\u{e192}";
 pub const APERTURE: &str = "\u{e040}";
 pub const SPARKLES: &str = "\u{e412}";
+/// The eyedropper (pick a colour from the picture).
+pub const EYEDROPPER: &str = "\u{e13b}";
 pub const SQUARE_USER: &str = "\u{e465}";
 pub const DOTS: &str = "\u{e3b1}";
 pub const GRID: &str = "\u{e0ff}";
