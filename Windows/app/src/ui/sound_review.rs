@@ -207,14 +207,14 @@ impl SoundReview {
         widgets::dialog_hint(ui, if p.marked_range().is_some() { "Between the In and Out marks. Cuts affect all unlocked tracks." } else { "The whole timeline. Cuts affect all unlocked tracks." });
         let s = &mut self.settings;
         let (lo, hi) = SilenceSettings::THRESHOLD_RANGE;
-        widgets::dialog_row(ui, "Quieter than", |ui| { ui.add(egui::Slider::new(&mut s.threshold, lo..=hi).suffix(" dB")); });
+        widgets::dialog_row(ui, "Quieter than", |ui| { widgets::named(ui.add(egui::Slider::new(&mut s.threshold, lo..=hi).suffix(" dB")), "Quieter than"); });
         widgets::dialog_row(ui, "Longer than", |ui| {
             let mut min = s.min_length.as_seconds();
-            if ui.add(egui::Slider::new(&mut min, 0.1..=4.0).suffix(" s")).changed() { s.min_length = Time::seconds(min); }
+            if widgets::named(ui.add(egui::Slider::new(&mut min, 0.1..=4.0).suffix(" s")), "Longer than").changed() { s.min_length = Time::seconds(min); }
         });
         widgets::dialog_row(ui, "Keep around speech", |ui| {
             let mut pad = s.padding.as_seconds();
-            if ui.add(egui::Slider::new(&mut pad, 0.0..=1.0).suffix(" s")).changed() { s.padding = Time::seconds(pad); }
+            if widgets::named(ui.add(egui::Slider::new(&mut pad, 0.0..=1.0).suffix(" s")), "Keep around speech").changed() { s.padding = Time::seconds(pad); }
         });
         self.job.progress_ui(ui);
         if self.waiting_for_sound { widgets::dialog_hint(ui, "Reading the sound…"); }

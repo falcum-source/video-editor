@@ -344,10 +344,10 @@ impl MulticamDialog {
             .anchor(Align2::CENTER_CENTER, Vec2::ZERO).show(ctx, |ui| {
             let p = editor.project();
             let rate = p.settings.frame_rate;
-            ui.label(RichText::new("Tick the recordings of the same moment, angle 1 first.").color(theme::TEXT_DIM));
-            ui.add_space(4.0);
-            widgets::section(ui, "Line them up by");
-            ui.horizontal(|ui| {
+            ui.set_min_width(520.0);
+            widgets::dialog_intro(ui, "Tick the recordings of the same moment, angle 1 first.");
+            widgets::dialog_heading(ui, "Sync");
+            widgets::dialog_row(ui, "Line them up by", |ui| {
                 ui.radio_value(&mut self.sync, SyncChoice::Start, "Their starts");
                 ui.radio_value(&mut self.sync, SyncChoice::Sound, "Sync by sound");
                 ui.radio_value(&mut self.sync, SyncChoice::Timecode, "Timecode");
@@ -359,8 +359,8 @@ impl MulticamDialog {
                 SyncChoice::Timecode => "Type each file's start timecode (HH:MM:SS:FF).",
                 SyncChoice::SyncPoints => "Type when the same moment (a clap) happens in each file.",
             };
-            ui.label(RichText::new(hint).small().color(theme::TEXT_DIM));
-            widgets::section(ui, "Files");
+            widgets::dialog_hint(ui, hint);
+            widgets::dialog_heading(ui, "Files");
             let files: Vec<(Id, String, MediaKind, Time)> = p.media.iter().filter(|m| matches!(m.kind, MediaKind::Video | MediaKind::Audio))
                 .map(|m| (m.id, m.name.clone(), m.kind, m.duration)).collect();
             if files.is_empty() { ui.label(RichText::new("Import video or sound files first.").color(theme::TEXT_DIM)); }
@@ -389,21 +389,22 @@ impl MulticamDialog {
                     }
                 });
             });
-            widgets::section(ui, "Name");
+            widgets::dialog_heading(ui, "Result");
             let placeholder = format!("Multicam {}", p.nested.iter().filter(|s| s.multicam.is_some()).count() + 1);
-            ui.add(egui::TextEdit::singleline(&mut self.name).hint_text(placeholder).desired_width(f32::INFINITY));
-            let mut on_timeline = !self.leave_off_timeline;
-            ui.checkbox(&mut on_timeline, "Put it on the timeline at the playhead");
-            self.leave_off_timeline = !on_timeline;
+            widgets::dialog_row(ui, "Name", |ui| { ui.add(egui::TextEdit::singleline(&mut self.name).hint_text(placeholder).desired_width(f32::INFINITY)); });
+            widgets::dialog_row(ui, "Timeline", |ui| {
+                let mut on_timeline = !self.leave_off_timeline;
+                ui.checkbox(&mut on_timeline, "Put it on the timeline at the playhead");
+                self.leave_off_timeline = !on_timeline;
+            });
             if let Some(problem) = &self.problem { ui.label(RichText::new(problem).color(theme::DANGER)); }
             self.listening.progress_ui(ui);
-            ui.add_space(6.0);
-            ui.allocate_ui_with_layout(Vec2::new(ui.available_width(), theme::CONTROL), egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                let label = format!("Create multicam of {} angle{}", self.chosen.len(), if self.chosen.len() == 1 { "" } else { "s" });
-                let idle = !self.listening.is_running();
-                if widgets::accent_button(ui, "Create", &label, !self.chosen.is_empty() && idle).clicked() { create = true; }
-                if widgets::plain_button(ui, "Cancel", "Close without making anything", true).clicked() { cancel = true; }
-            });
+            let label = format!("Create multicam of {} angle{}", self.chosen.len(), if self.chosen.len() == 1 { "" } else { "s" });
+            let idle = !self.listening.is_running();
+            let buttons = widgets::dialog_buttons(ui, |_| {}, "Cancel", Some(("Create", !self.chosen.is_empty() && idle)));
+            let _ = label;
+            if buttons.primary { create = true; }
+            if buttons.cancel || ui.input(|i| i.key_pressed(egui::Key::Escape)) { cancel = true; }
         });
         if create { self.create(editor); }
         self.poll_listening(editor);

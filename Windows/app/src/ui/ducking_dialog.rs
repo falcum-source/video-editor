@@ -52,14 +52,14 @@ impl DuckingDialog {
                     });
                 }
                 widgets::dialog_heading(ui, "Levels");
-                widgets::dialog_row(ui, "Lower by", |ui| { ui.add(egui::Slider::new(&mut settings.amount, 3.0..=30.0).suffix(" dB")); });
-                widgets::dialog_row(ui, "Speech above", |ui| { ui.add(egui::Slider::new(&mut settings.threshold, -60.0..=-10.0).suffix(" dB")); });
+                widgets::dialog_row(ui, "Lower by", |ui| { widgets::named(ui.add(egui::Slider::new(&mut settings.amount, 3.0..=30.0).suffix(" dB")), "Lower by"); });
+                widgets::dialog_row(ui, "Speech above", |ui| { widgets::named(ui.add(egui::Slider::new(&mut settings.threshold, -60.0..=-10.0).suffix(" dB")), "Speech above"); });
                 widgets::dialog_hint(ui, "How loud the dialogue must be to count as speech.");
                 widgets::dialog_heading(ui, "Timing");
                 for (label, t, max) in [("Fade down", &mut settings.attack, 2.0), ("Fade up", &mut settings.release, 3.0), ("Hold", &mut settings.hold, 2.0)] {
                     widgets::dialog_row(ui, label, |ui| {
                         let mut v = t.as_seconds();
-                        if ui.add(egui::Slider::new(&mut v, 0.0..=max).suffix(" s")).changed() { *t = Time::seconds(v); }
+                        if widgets::named(ui.add(egui::Slider::new(&mut v, 0.0..=max).suffix(" s")), "Speech above").changed() { *t = Time::seconds(v); }
                     });
                 }
                 let ready = self.dialogue.is_some() && self.music.is_some() && self.dialogue != self.music;

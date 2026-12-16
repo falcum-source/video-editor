@@ -825,8 +825,6 @@ fn encoder_list_text(encoders: &[EncoderInfo]) -> String {
 /// A group's name in the settings grid, across both columns.
 fn heading(ui: &mut egui::Ui, name: &str) {
     ui.end_row();
-    ui.add_space(6.0);
-    ui.end_row();
     ui.label(super::widgets::spaced(&name.to_uppercase(), theme::bold(10.5), *theme::TEXT_DIM, 1.0));
     let (line, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 10.0), egui::Sense::hover());
     ui.painter().hline(line.x_range(), line.center().y, egui::Stroke::new(1.0_f32, theme::LINE));

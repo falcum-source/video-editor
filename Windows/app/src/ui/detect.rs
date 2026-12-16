@@ -243,11 +243,11 @@ impl DetectPanels {
             ui.set_width(480.0);
             widgets::dialog_intro(ui, "Cuts the selected clip (and its linked sound) wherever the picture changes.");
             widgets::dialog_heading(ui, "Detection");
-            widgets::dialog_row(ui, "Sensitivity", |ui| { ui.add(egui::Slider::new(&mut ask.settings.sensitivity, 0.0..=1.0)); });
+            widgets::dialog_row(ui, "Sensitivity", |ui| { widgets::named(ui.add(egui::Slider::new(&mut ask.settings.sensitivity, 0.0..=1.0)), "Sensitivity"); });
             widgets::dialog_row(ui, "Shortest shot", |ui| {
                 let mut shot = ask.settings.minimum_shot.as_seconds();
                 let (lo, hi) = SceneDetectionSettings::MINIMUM_SHOT_RANGE;
-                if ui.add(egui::Slider::new(&mut shot, lo..=hi).suffix(" s")).changed() { ask.settings.minimum_shot = Time::seconds(shot); }
+                if widgets::named(ui.add(egui::Slider::new(&mut shot, lo..=hi).suffix(" s")), "Shortest shot").changed() { ask.settings.minimum_shot = Time::seconds(shot); }
             });
             widgets::dialog_row(ui, "Flashes", |ui| { ui.checkbox(&mut ask.settings.suppress_flashes, "Ignore camera flashes"); });
             self.scenes.progress_ui(ui);
@@ -278,14 +278,14 @@ impl DetectPanels {
             widgets::dialog_heading(ui, "Silence");
             let s = &mut d.settings;
             let (lo, hi) = SilenceSettings::THRESHOLD_RANGE;
-            widgets::dialog_row(ui, "Quieter than", |ui| { ui.add(egui::Slider::new(&mut s.threshold, lo..=hi).suffix(" dB")); });
+            widgets::dialog_row(ui, "Quieter than", |ui| { widgets::named(ui.add(egui::Slider::new(&mut s.threshold, lo..=hi).suffix(" dB")), "Quieter than"); });
             widgets::dialog_row(ui, "Longer than", |ui| {
                 let mut min = s.min_length.as_seconds();
-                if ui.add(egui::Slider::new(&mut min, 0.1..=3.0).suffix(" s")).changed() { s.min_length = Time::seconds(min); }
+                if widgets::named(ui.add(egui::Slider::new(&mut min, 0.1..=3.0).suffix(" s")), "Longer than").changed() { s.min_length = Time::seconds(min); }
             });
             widgets::dialog_row(ui, "Keep around speech", |ui| {
                 let mut pad = s.padding.as_seconds();
-                if ui.add(egui::Slider::new(&mut pad, 0.0..=0.5).suffix(" s")).changed() { s.padding = Time::seconds(pad); }
+                if widgets::named(ui.add(egui::Slider::new(&mut pad, 0.0..=0.5).suffix(" s")), "Keep around speech").changed() { s.padding = Time::seconds(pad); }
             });
             d.job.progress_ui(ui);
             let total: Time = d.found.iter().fold(Time::ZERO, |a, r| a + r.duration);

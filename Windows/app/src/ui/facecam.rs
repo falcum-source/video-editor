@@ -96,16 +96,16 @@ impl FacecamPanel {
                 ui.selectable_value(&mut ask.split, true, "Split: face on top");
             });
             widgets::dialog_heading(ui, "The face in the picture");
-            widgets::dialog_row(ui, "Across", |ui| { ui.add(egui::Slider::new(&mut ask.x, -0.4..=0.4)); });
-            widgets::dialog_row(ui, "Down", |ui| { ui.add(egui::Slider::new(&mut ask.y, -0.4..=0.4)); });
-            widgets::dialog_row(ui, "Width", |ui| { ui.add(egui::Slider::new(&mut ask.width, 0.15..=1.0)); });
+            widgets::dialog_row(ui, "Across", |ui| { widgets::named(ui.add(egui::Slider::new(&mut ask.x, -0.4..=0.4)), "Across"); });
+            widgets::dialog_row(ui, "Down", |ui| { widgets::named(ui.add(egui::Slider::new(&mut ask.y, -0.4..=0.4)), "Down"); });
+            widgets::dialog_row(ui, "Width", |ui| { widgets::named(ui.add(egui::Slider::new(&mut ask.width, 0.15..=1.0)), "Width"); });
             widgets::dialog_row(ui, "", |ui| {
                 if widgets::plain_button(ui, "Guess the face", "Take the busiest part of the picture at the playhead as the face", !self.job.is_running()).clicked() { guess = true; }
             });
             self.job.progress_ui(ui);
             widgets::dialog_heading(ui, "Placing it");
             if ask.split {
-                widgets::dialog_row(ui, "Face share", |ui| { ui.add(egui::Slider::new(&mut ask.size, 0.15..=0.85)); });
+                widgets::dialog_row(ui, "Face share", |ui| { widgets::named(ui.add(egui::Slider::new(&mut ask.size, 0.15..=0.85)), "Face share"); });
                 widgets::dialog_hint(ui, "How much of the height the face takes.");
             } else {
                 widgets::dialog_row(ui, "Corner", |ui| {
@@ -118,7 +118,7 @@ impl FacecamPanel {
                         for s in LayoutShape::ALL { ui.selectable_value(&mut ask.shape, s, s.title()); }
                     });
                 });
-                widgets::dialog_row(ui, "Size", |ui| { ui.add(egui::Slider::new(&mut ask.size, 0.1..=0.6)); });
+                widgets::dialog_row(ui, "Size", |ui| { widgets::named(ui.add(egui::Slider::new(&mut ask.size, 0.1..=0.6)), "Size"); });
             }
             widgets::dialog_row(ui, "Slide", |ui| { ui.checkbox(&mut ask.slide, "Slide in from the edge"); });
             let buttons = widgets::dialog_buttons(ui, |_| {}, "Close", Some(("Apply", true)));

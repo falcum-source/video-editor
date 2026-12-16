@@ -178,7 +178,7 @@ fn settings_ui(ui: &mut egui::Ui, s: &mut HighlightSettings, w: &mut HighlightWe
         if ui.checkbox(&mut auto, "Automatic").on_hover_text("Worked out from the recording itself").changed() {
             s.threshold = if auto { None } else { Some(0.5) };
         }
-        if let Some(t) = &mut s.threshold { ui.add(egui::Slider::new(t, 0.05..=1.0).show_value(true)); }
+        if let Some(t) = &mut s.threshold { widgets::named(ui.add(egui::Slider::new(t, 0.05..=1.0).show_value(true)), "Threshold"); }
     });
     let mut seconds = |ui: &mut egui::Ui, label: &str, t: &mut Time, max: f64| {
         widgets::dialog_row(ui, label, |ui| {
@@ -195,7 +195,7 @@ fn settings_ui(ui: &mut egui::Ui, s: &mut HighlightSettings, w: &mut HighlightWe
         for cue in HighlightCue::ALL {
             widgets::dialog_row(ui, cue.title(), |ui| {
                 let mut v = w.get(cue);
-                if ui.add(egui::Slider::new(&mut v, 0.0..=3.0).max_decimals(1)).changed() { w.set(cue, v); }
+                if widgets::named(ui.add(egui::Slider::new(&mut v, 0.0..=3.0).max_decimals(1)), "Threshold").changed() { w.set(cue, v); }
             });
         }
     });

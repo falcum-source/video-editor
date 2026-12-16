@@ -507,9 +507,18 @@ pub fn dialog_buttons(ui: &mut Ui, left: impl FnOnce(&mut Ui), cancel: &str, pri
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             if let Some((text, enabled)) = primary {
                 if accent_button(ui, text, text, enabled).clicked() { out.primary = true; }
-            }
-            if plain_button(ui, cancel, cancel, true).clicked() { out.cancel = true; }
+                if plain_button(ui, cancel, cancel, true).clicked() { out.cancel = true; }
+            } else if cancel == "Close" {
+                // A dialog with nothing to apply: Close is its default button.
+                if accent_button(ui, cancel, cancel, true).clicked() { out.cancel = true; }
+            } else if plain_button(ui, cancel, cancel, true).clicked() { out.cancel = true; }
         });
     });
     out
+}
+
+/// Gives a control its name for screen readers (a slider in a dialog row has no words of its own).
+pub fn named(r: Response, label: &str) -> Response {
+    r.widget_info(|| WidgetInfo::labeled(WidgetType::Slider, true, label));
+    r
 }
