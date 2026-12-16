@@ -21,10 +21,60 @@ final class WorkspaceViewportTests: XCTestCase {
             for height in 0...360 {
                 let layout = PanelLayout(size: CGSize(width: 700, height: height),
                                          rowFraction: 0.5, sideFraction: 0.25, timelineFirst: first)
-                XCTAssertEqual(WorkspaceViewport.phoneColumns.scrollsSequence(in: layout),
+                let actual = layout.sequenceFrame(sideBySide: true).height
+                XCTAssertEqual(SequenceViewport(height: actual) != .full,
                                CGFloat(height) < PanelLayout.contentHeight(.sequence))
             }
         }
+    }
+
+    func testSearchKeepsTheActiveFieldInRowsAcrossKeyboardVisibilityUntilWidthChanges() {
+        let active: CGFloat = 744
+        for height: CGFloat in [1024, 740, 490, 360] {
+            let size = CGSize(width: active, height: height)
+            XCTAssertEqual(WorkspaceViewport(size: size, phone: false, pad: true,
+                                              compactSearchWidth: active), .rows)
+        }
+        let wider = CGSize(width: 1024, height: 490)
+        XCTAssertEqual(WorkspaceViewport(size: wider, phone: false, pad: true,
+                                          compactSearchWidth: active), .desktop)
+    }
+
+    func testShortStudioWindowsKeepTheMenuAboveExportAtEveryScrollPosition() throws {
+        for preset in [WorkspacePreset.studio, .wide] {
+            let workspace = preset.layout
+            let panels = try XCTUnwrap(workspace.panels)
+            let dock = try XCTUnwrap(panels.dock(of: .sequence))
+            XCTAssertTrue(panels.usesOriginalHeader(.sequence))
+            for (w, h) in [(720, 360), (768, 384), (744, 340), (1024, 420)] {
+                for first in [true, false] {
+                    let layout = PanelLayout(size: CGSize(width: w, height: h - 44),
+                                             rowFraction: CGFloat(workspace.monitorPercent) / 100,
+                                             sideFraction: CGFloat(workspace.browserPercent) / 168,
+                                             timelineFirst: first)
+                    let height = try XCTUnwrap(layout.frames(panels)[dock]).height
+                    XCTAssertEqual(SequenceViewport(height: height), .scrollBody)
+                    XCTAssertGreaterThanOrEqual(height - SequenceViewport.header, 56)
+                    XCTAssertLessThan(height, PanelLayout.contentHeight(.sequence))
+                }
+            }
+        }
+    }
+
+    func testSplitViewAvoidsNestedInspectorScrollingAndFloatsKeepRealTimelineHeight() {
+        let split = PanelLayout(size: CGSize(width: 640, height: 320 - 44),
+                                rowFraction: 0.5, sideFraction: 0.25, timelineFirst: false)
+        let height = split.sequenceFrame(sideBySide: false).height
+        XCTAssertEqual(SequenceViewport(height: height, inspector: true), .full)
+        XCTAssertEqual(SequenceViewport(height: height), .scrollBody)
+        XCTAssertEqual(SequenceViewport(height: 300 - 88), .scrollBody)
+        XCTAssertEqual(SequenceViewport(height: 320 - 88), .full)
+        XCTAssertEqual(SequenceViewport(height: 88, inspector: true), .full)
+        XCTAssertEqual(SequenceViewport(height: 87, inspector: true), .scrollAll)
+        XCTAssertEqual(SequenceViewport(height: 99), .scrollAll)
+        XCTAssertEqual(SequenceViewport(height: 100), .scrollBody)
+        XCTAssertEqual(SequenceViewport(height: 132, joined: true), .scrollAll)
+        XCTAssertEqual(SequenceViewport(height: 232, joined: true), .full)
     }
 
     func testReturningFromCompactEffectsRestoresSequenceInSavedReviewDock() throws {
