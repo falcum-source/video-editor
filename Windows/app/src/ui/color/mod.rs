@@ -24,6 +24,7 @@ use crate::media::{Frame, FrameServer};
 use crate::scopes::{analysis, FramePixels};
 use editor_core::{Clip, Id, MediaKind, Time, TrackKind};
 use egui::{Response, RichText};
+use editor_core::auto_tone::{AutoTone, FrameColorStats};
 use model::{set_color, ColorAdjustment, ColorMatch, GradeSection};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -52,6 +53,9 @@ pub struct ColorPanel {
 struct Measuring {
     clip: Id,
     reference: Option<Id>,
+    /// Lumetri's Auto in the Basic correction (exposure, contrast, whites, blacks, temperature, tint) rather than
+    /// the wheels' balance.
+    tone: bool,
     since: Instant,
     /// The clip's frame once it has come (kept, so a reference from the same file can be read next).
     source: Option<FramePixels>,
@@ -122,6 +126,13 @@ impl ColorPanel {
     fn clip_ui(&mut self, ui: &mut egui::Ui, editor: &mut Editor, clip: &Clip, title: bool) {
         let color = ColorAdjustment::of(clip);
         fold(ui, "Basic correction", true, |ui| {
+            if !title {
+                ui.horizontal(|ui| {
+                    let auto = widgets::flat_tool(ui, icons::SPARKLES, "Auto", "Exposure, contrast, whites, blacks and white balance from the frame at the playhead", true, true, Some(theme::ACCENT));
+                    if auto.clicked() { self.start_measuring(editor, clip.id, None, true); }
+                    if self.measuring.is_some() { ui.spinner(); }
+                });
+            }
             basic(ui, editor, clip, &color);
             lumetri::tone(ui, editor, clip, &color);
         });
@@ -136,8 +147,8 @@ impl ColorPanel {
         fold(ui, "Colour wheels & match", true, |ui| {
             lumetri::switch(ui, editor, clip.id, &color, GradeSection::Wheels, "colour wheels");
             if !title {
-                let auto = widgets::flat_tool(ui, icons::SPARKLES, "Auto colour", "Set exposure and balance from the frame at the playhead", true, true, Some(theme::ACCENT));
-                if auto.clicked() { self.start_measuring(editor, clip.id, None); }
+                let auto = widgets::flat_tool(ui, icons::SPARKLES, "Auto balance", "Set exposure and the wheels' balance from the frame at the playhead", true, true, Some(theme::ACCENT));
+                if auto.clicked() { self.start_measuring(editor, clip.id, None, false); }
             }
             if self.measuring.is_some() { ui.horizontal(|ui| { ui.spinner(); ui.label("Measuring colour…"); }); }
             wheels::ui(ui, editor, clip.id, &color);
@@ -204,7 +215,7 @@ impl ColorPanel {
             });
             let r = widgets::flat_tool(ui, icons::DROPLET, "Match colour", "Make this clip's colour like the chosen clip's", true, true, Some(theme::ACCENT));
             if r.clicked() {
-                if let Some(reference) = self.match_reference { self.start_measuring(editor, clip.id, Some(reference)); }
+                if let Some(reference) = self.match_reference { self.start_measuring(editor, clip.id, Some(reference), false); }
             }
             hint(ui, "Uses the frame at the playhead; for a clip away from the playhead, its middle frame.");
         }
@@ -222,13 +233,12 @@ impl ColorPanel {
 
     // MARK: Auto and Match
 
-    fn start_measuring(&mut self, editor: &mut Editor, clip: Id, reference: Option<Id>) {
+    fn start_measuring(&mut self, editor: &mut Editor, clip: Id, reference: Option<Id>, tone: bool) {
         if self.measuring.is_some() || editor.is_dragging() { return; }
         editor.pause();
-        self.measuring = Some(Measuring { clip, reference, since: Instant::now(), source: None });
+        self.measuring = Some(Measuring { clip, reference, tone, since: Instant::now(), source: None });
     }
 
-    /// Asks for the frames Auto or Match measure, and once they are there, measures them and makes the change.
     /// The eyedropper's picture: the selected clip at the playhead with its colour but not its secondary (what the
     /// key sees), read again when the clip, the playhead or the colour before the secondary changes.
     fn keep_picture_to_pick(&mut self, ctx: &egui::Context, editor: &Editor, frames: &FrameServer) {
@@ -245,10 +255,11 @@ impl ColorPanel {
         }
     }
 
+    /// Asks for the frames Auto or Match measure, and once they are there, measures them and makes the change.
     fn keep_measuring(&mut self, ctx: &egui::Context, editor: &mut Editor, frames: &FrameServer) {
         let Some(m) = &mut self.measuring else { return };
         if editor.selection != Some(m.clip) { self.measuring = None; return; }
-        let (clip_id, reference) = (m.clip, m.reference);
+        let (clip_id, reference, tone) = (m.clip, m.reference, m.tone);
         let timed_out = m.since.elapsed() > MEASURE_WAIT;
         let Some(clip) = editor.project().clip(clip_id).cloned() else { self.measuring = None; return };
         // One file at a time: the clip, then (for Match) the reference.
@@ -278,6 +289,14 @@ impl ColorPanel {
         let mut color = ColorAdjustment::of(&clip);
         let source = source.unwrap_or_else(|| FramePixels::rgba(0, 0, vec![]));
         match target {
+            None if tone => {
+                // The frame the clip's own picture showed, measured as Lumetri's Auto does; animated numbers get a
+                // keyframe where it was measured (the playhead, else the clip's middle).
+                let colors: Vec<[f64; 3]> = source.pixels().map(|(r, g, b)| [r, g, b].map(|v| v as f64 / 255.0)).collect();
+                let suggested = AutoTone::suggest(&FrameColorStats::measure(&colors), 0.42);
+                let at = if editor.playhead() >= clip.start && editor.playhead() < clip.end() { editor.playhead() } else { clip.start + Time(clip.duration.0 / 2) };
+                editor.edit("Auto colour", |p| p.apply_auto_tone(&suggested, clip_id, Some(at)));
+            }
             None => {
                 let auto = analysis::auto_color(&source, 0.02, 0.42);
                 // Exposure is set; the gain and lift wheels' colour (not their luma) is replaced.

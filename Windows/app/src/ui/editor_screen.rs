@@ -692,6 +692,9 @@ impl EditorScreen {
                 for c in super::monitor_view::Compare::ALL {
                     if widgets::menu_check(ui, c.title(), "", preview.compare == c) { preview.compare = c; ui.close(); }
                 }
+                for b in super::monitor_view::Before::ALL {
+                    if widgets::menu_check(ui, b.title(), "", preview.before_shows == b) { preview.before_shows = b; ui.close(); }
+                }
                 ui.separator();
                 if widgets::menu_check(ui, "Safe margins (title and action)", "", *safe) { *safe = !*safe; ui.close(); }
                 if widgets::menu_check(ui, "Guides (thirds)", "", *guides) { *guides = !*guides; ui.close(); }

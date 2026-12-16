@@ -116,6 +116,21 @@ fn curve_points(rng: &mut Rng, y_high: f64) -> Value {
     json!({"points": points})
 }
 
+/// A frame's colours for Auto: a cast and a brightness, with tones spread round them and noise; now and then
+/// nothing, all black or values past 0…1.
+fn frame_colors(rng: &mut Rng) -> Value {
+    if rng.chance(5) { return json!([]); }
+    let cast = [0.8 + rng.unit() * 0.4, 0.8 + rng.unit() * 0.4, 0.8 + rng.unit() * 0.4];
+    let (level, spread) = (rng.unit() * 1.4, rng.unit());
+    let n = 10 + rng.below(150);
+    let colors: Vec<Value> = (0..n).map(|_| {
+        if rng.chance(3) { return json!([rng.unit() * 1.4 - 0.2, rng.unit(), rng.unit() * 1.3]); }
+        let t = level * (1.0 - spread / 2.0 + spread * rng.unit());
+        json!(cast.map(|c| c * t + (rng.unit() - 0.5) * 0.04))
+    }).collect();
+    json!(colors)
+}
+
 fn wheel(rng: &mut Rng) -> Value {
     json!({"red": around(rng, -1.0, 1.0), "green": around(rng, -1.0, 1.0), "blue": around(rng, -1.0, 1.0), "luma": around(rng, -1.0, 1.0)})
 }
@@ -737,6 +752,16 @@ fn random_request(rng: &mut Rng, dragging: bool) -> (Value, Vec<(&'static str, T
                 if ["tone", "creative", "vignette", "curves", "secondary"].iter().any(|k| g.get(k).is_some()) { break g }
             };
             if rng.chance(30) {
+                // Auto: a frame measured on each side, or statistics given straight (odd ones too).
+                let mut request = json!({"op": "autoTone", "colors": frame_colors(rng)});
+                if rng.chance(25) {
+                    let histogram: Vec<f64> = (0..rng.below(300)).map(|_| if rng.chance(70) { 0.0 } else { (rng.unit() * 50.0).floor() - 2.0 }).collect();
+                    let grey = |rng: &mut Rng| json!([rng.unit(), rng.unit(), rng.unit()]);
+                    request["colorStats"] = json!({"lumaHistogram": histogram, "shadows": grey(rng), "midtones": grey(rng), "highlights": grey(rng)});
+                }
+                return (request, vec![]);
+            }
+            if rng.chance(30) {
                 // The eyedropper: a few colours sampled from the picture, some grey, now and then none.
                 let colors: Vec<Value> = (0..rng.below(6)).map(|_| if rng.chance(20) {
                     let v = rng.unit(); json!([v, v, v])
@@ -801,6 +826,11 @@ fn random_request(rng: &mut Rng, dragging: bool) -> (Value, Vec<(&'static str, T
         }
         // Colour keyframes, and what the colour is at a time.
         115..=118 => {
+            if rng.chance(15) {
+                let mut request = json!({"op": "applyAutoTone", "colors": frame_colors(rng)});
+                if rng.chance(70) { at(rng, &mut request); }
+                return (request, vec![("clipID", if rng.chance(30) { Target::Clip(rng.below(6)) } else { clip })]);
+            }
             let mut request = match rng.below(9) {
                 0..=2 => json!({"op": "setColorValue", "value": around(rng, -3.0, 3.0)}),
                 3 | 4 => json!({"op": "setColorKeyframing", "on": rng.chance(70)}),
