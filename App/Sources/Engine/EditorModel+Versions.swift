@@ -1,3 +1,4 @@
+import AVFoundation
 import EditorCore
 import Foundation
 
@@ -35,23 +36,39 @@ extension EditorModel {
         var restored = try versionKeeper.project(of: version)
         if asCopy {
             saveNow()
+            guard store.savedProject(rootProject.id) == rootProject else { throw EditError.outOfRange }
             let copy = try store.duplicate(rootProject.id)
+            var complete = false
+            defer { if !complete { store.delete(copy.id) } }
             let copyFolder = store.folder(copy.id)
             // The copy starts its own history.
             try? FileManager.default.removeItem(at: copyFolder.appendingPathComponent(VersionIndex.folderName))
             restored.id = copy.id
             restored.name = "\(restored.name) (\(version.name))"
             let missing = EditorModel.unlinkMissingFiles(&restored, in: store.mediaFolder(copy.id))
+            let copied = TranscriptStore(folder: copyFolder.appendingPathComponent("Transcripts"), media: rootProject.media)
+            try copied.followRelinkHistory(from: rootProject, to: restored)
             try store.save(restored)
+            complete = true
             if missing > 0 { message = EditorModel.missingNote(missing) }
             return copy.id
         }
         restored.id = rootProject.id
         let missing = EditorModel.unlinkMissingFiles(&restored, in: library.folder)
+        let before = rootProject
+        // Probe the target without changing the live player. A stale or unreadable
+        // transcript must leave every recording and its track selection in place.
+        var prepared: [(UUID, MediaLibrary.Loaded?)] = []
+        for item in restored.media where item.kind == .audio || item.kind == .video {
+            guard library.entry(item.id)?.asset.url.standardizedFileURL != library.url(item).standardizedFileURL else { continue }
+            let entry = await library.prepare(item)
+            prepared.append((item.id, entry.canPlay(item) ? entry : nil))
+        }
+        try Task.checkCancellation()
+        guard !isGone, !isDragging, rootProject == before else { throw EditError.outOfRange }
         snapshotBefore("Restore version")
-        // Opened before the step is made, as for new media: the player gets its timeline the moment it changes.
-        await library.open(restored.media)
-        cancelDrag()
+        try transcripts.followRelinkHistory(from: before, to: restored)
+        for (id, entry) in prepared { library.install(entry, for: id) }
         // Back to the main timeline: the version may not have the nested sequence that is open.
         timelinePath = []
         timelineTimes = []

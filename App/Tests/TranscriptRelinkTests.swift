@@ -71,6 +71,61 @@ final class TranscriptRelinkTests: XCTestCase {
         XCTAssertEqual(TranscriptStore(folder: folder).transcript(id), corrected)
     }
 
+    func testRestoreTwoSourcesPreflightsBothAndRecoversAnInterruptedSave() throws {
+        var a = Project(name: "First")
+        a.media = ["a", "b"].map {
+            MediaItem(name: $0, kind: .audio, fileName: $0 + ".wav", duration: Time(seconds: 2))
+        }
+        var b = a
+        for i in b.media.indices { b.media[i].fileName = "new-\(i).wav" }
+        let store = TranscriptStore(folder: folder, media: a.media)
+        let ids = a.media.map(\.id)
+        let first = ids.map { Transcript(mediaID: $0, locale: "en", words: [], speakers: ["First"]) }
+        let second = ids.map { Transcript(mediaID: $0, locale: "en", words: [], speakers: ["Second"]) }
+        for i in ids.indices {
+            try store.saveDetected([ids[i]: first[i]], streams: [ids[i]: [1]], chosen: [ids[i]])
+        }
+        try store.followRelinkHistory(from: a, to: b)
+        for i in ids.indices { try store.save(second[i], streams: [0]) }
+
+        let backups = root.appendingPathComponent("Previous Transcripts")
+        let files = try FileManager.default.contentsOfDirectory(at: backups, includingPropertiesForKeys: nil)
+        let damaged = try XCTUnwrap(files.first { $0.lastPathComponent.hasPrefix(ids[1].uuidString) })
+        let bytes = try Data(contentsOf: damaged)
+        try Data("broken".utf8).write(to: damaged)
+        XCTAssertThrowsError(try store.followRelinkHistory(from: b, to: a))
+        let onDisk = TranscriptStore(folder: folder)
+        for i in ids.indices {
+            XCTAssertEqual(store.transcript(ids[i]), second[i])
+            XCTAssertEqual(onDisk.transcript(ids[i]), second[i])
+        }
+        try bytes.write(to: damaged)
+        try store.followRelinkHistory(from: b, to: a)
+        // The app stopped before saving project A. The last saved project still points to B.
+        let reopened = TranscriptStore(folder: folder, media: b.media)
+        for i in ids.indices {
+            XCTAssertEqual(reopened.transcript(ids[i]), second[i])
+            XCTAssertEqual(reopened.sourceStreams(ids[i]), [0])
+            XCTAssertNil(reopened.confirmedMicrophones[ids[i]])
+        }
+        try reopened.followRelinkHistory(from: b, to: a)
+        for i in ids.indices {
+            XCTAssertEqual(reopened.transcript(ids[i]), first[i])
+            XCTAssertEqual(reopened.confirmedMicrophones[ids[i]], [1])
+        }
+    }
+
+    func testReopenFindsOriginalWhenReplacementHadNoTranscript() throws {
+        let item = MediaItem(name: "Audio", kind: .audio, fileName: "a.wav", duration: Time(seconds: 2))
+        let store = TranscriptStore(folder: folder, media: [item])
+        let first = Transcript(mediaID: item.id, locale: "en", words: [], speakers: ["First"])
+        try store.save(first)
+        try store.archiveForRelink(item.id, from: item.fileName, restoring: "b.wav")
+        XCTAssertNil(store.transcript(item.id))
+        let reopened = TranscriptStore(folder: folder, media: [item])
+        XCTAssertEqual(reopened.transcript(item.id), first)
+    }
+
     func testDamagedBackupCannotDisplaceActiveTranscript() throws {
         let store = TranscriptStore(folder: folder)
         let id = UUID()
