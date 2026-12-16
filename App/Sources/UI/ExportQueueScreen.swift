@@ -3,8 +3,8 @@ import SwiftUI
 
 struct ExportQueueScreen: View {
     @ObservedObject var runner: ExportQueueRunner
-    @State private var stopping: ExportQueueItem?
-    @State private var clearing = false
+    @State private var stopping: ExportQueueRunner.Action?
+    @State private var clearing: Set<ExportQueueRunner.Action>?
     @State private var reversedWords = Set<UUID>()
 
     var body: some View {
@@ -60,11 +60,14 @@ struct ExportQueueScreen: View {
             }
 
             if runner.queue.items.contains(where: { $0.status.isDone }) {
-                Button("Clear history") { clearing = true }
+                Button("Clear history") {
+                    clearing = Set(runner.queue.items.filter { $0.status.isDone }.map { runner.action(for: $0) })
+                }
                     .frame(minHeight: 44)
                     .confirmationDialog("Clear completed, failed and cancelled jobs? Files will stay in Exports.",
-                                        isPresented: $clearing, titleVisibility: .visible) {
-                        Button("Clear history", role: .destructive) { runner.removeDone() }
+                                        isPresented: Binding(get: { clearing != nil }, set: { if !$0 { clearing = nil } }),
+                                        titleVisibility: .visible, presenting: clearing) { reviewed in
+                        Button("Clear history", role: .destructive) { runner.removeDone(reviewed) }
                     }
             }
         }
@@ -74,13 +77,14 @@ struct ExportQueueScreen: View {
         .onAppear { runner.startIfNeeded() }
         .alert("Cancel this export?", isPresented: Binding(get: { stopping != nil },
             set: { if !$0 { stopping = nil } }), presenting: stopping) { item in
-            Button("Cancel export", role: .destructive) { runner.cancel(item.id) }
+            Button("Cancel export", role: .destructive) { runner.cancel(item) }
             Button("Keep export", role: .cancel) {}
-        } message: { item in Text(item.projectName + " · " + item.title) }
+        } message: { item in Text(item.label) }
     }
 
     private func row(_ item: ExportQueueItem) -> some View {
-        VStack(alignment: .leading, spacing: 5) {
+        let target = runner.action(for: item)
+        return VStack(alignment: .leading, spacing: 5) {
             HStack {
                 VStack(alignment: .leading, spacing: 3) {
                     Text(item.projectName).font(.headline).lineLimit(1)
@@ -88,13 +92,13 @@ struct ExportQueueScreen: View {
                 }
                 Spacer()
                 if item.status.isPending {
-                    Button { stopping = item } label: {
+                    Button { stopping = target } label: {
                         Image(systemName: "xmark.circle").frame(width: 44, height: 44)
                     }.accessibilityLabel("Cancel export of " + item.projectName)
                 } else {
                     Menu {
-                        Button("Queue again", systemImage: "arrow.clockwise") { runner.retry(item.id) }
-                        Button("Remove from list", systemImage: "minus.circle") { runner.remove(item.id) }
+                        Button("Queue again", systemImage: "arrow.clockwise") { runner.retry(target) }
+                        Button("Remove from list", systemImage: "minus.circle") { runner.remove(target) }
                     } label: {
                         Image(systemName: "ellipsis.circle").frame(width: 44, height: 44)
                     }.accessibilityLabel("Options for " + item.projectName)

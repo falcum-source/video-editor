@@ -19,6 +19,9 @@ final class ExportQueueRunner: ObservableObject {
                                           outputFolder: ProjectStore.documents.appendingPathComponent("Exports", isDirectory: true))
 
     @Published private(set) var queue = ExportQueue()
+    // A retry reuses the same queue ID and can even rejoin the same batch.
+    // A menu or confirmation in another window belongs to the original request.
+    private var retries: [UUID: UUID] = [:]
     private var bindings: [UUID: ExportQueueFiles] = [:]
     /// The export going on (progress, time left, paused in the background…); nil between exports.
     @Published private(set) var job: ExportJob?
@@ -173,6 +176,33 @@ final class ExportQueueRunner: ObservableObject {
         return item
     }
 
+    struct Action: Hashable {
+        fileprivate let id: UUID
+        fileprivate let retry: UUID?
+        fileprivate let pending: Bool
+        let label: String
+    }
+
+    func action(for item: ExportQueueItem) -> Action {
+        Action(id: item.id, retry: retries[item.id], pending: item.status.isPending,
+               label: item.projectName + " · " + item.title)
+    }
+
+    func cancel(_ target: Action) {
+        guard target.pending, let item = queue.item(target.id), action(for: item) == target else { return }
+        cancel(target.id)
+    }
+
+    func remove(_ target: Action) {
+        guard !target.pending, let item = queue.item(target.id), action(for: item) == target else { return }
+        remove(target.id)
+    }
+
+    func retry(_ target: Action) {
+        guard !target.pending, let item = queue.item(target.id), action(for: item) == target else { return }
+        retry(target.id)
+    }
+
     /// Stops a running export or takes a waiting one out of line (it stays in the list as cancelled).
     func cancel(_ id: UUID) {
         let wasRunning = runningID == id
@@ -191,13 +221,17 @@ final class ExportQueueRunner: ObservableObject {
         }
         if deleteFile, let file = fileURL(for: item) { _ = unlink(file.path) }
         queue.remove(id)
+        retries[id] = nil
         if !queue.hasPending { destinationWarning = nil }
         save()
     }
 
     /// Takes every finished, failed and cancelled export out of the list (their files stay).
-    func removeDone() {
-        queue.removeDone()
+    func removeDone(_ reviewed: Set<Action>? = nil) {
+        let done = queue.items.filter { $0.status.isDone && reviewed?.contains(action(for: $0)) != false }
+        let ids = Set(done.map(\.id))
+        queue.items.removeAll { ids.contains($0.id) }
+        for id in ids { retries[id] = nil }
         save()
     }
 
@@ -209,6 +243,8 @@ final class ExportQueueRunner: ObservableObject {
 
     /// Puts a failed, cancelled or finished export back in line.
     func retry(_ id: UUID) {
+        guard queue.item(id)?.status.isDone == true else { return }
+        retries[id] = UUID()
         queue.retry(id)
         if queue.item(id)?.status == .waiting { bindings[id]?.published = nil }
         save()
@@ -436,8 +472,7 @@ final class ExportQueueRunner: ObservableObject {
                     continue
                 }
                 runningWork = nil
-                guard let published = MediaFileIdentity.readOnWorker(handle),
-                      MediaFileIdentity.readOnWorker(destination) == published else {
+                guard let published = Self.publishedIdentity(identity, handle: handle, at: destination) else {
                     throw ExportError.failed("The saved movie moved or changed. Check Files › Exports before queuing again.")
                 }
                 bindings[id]?.published = published.renderToken
@@ -572,6 +607,14 @@ final class ExportQueueRunner: ObservableObject {
         let code = errno
         if code == ENOENT { return true }
         throw NSError(domain: NSPOSIXErrorDomain, code: Int(code))
+    }
+
+    /// The descriptor follows the inode. A writer in Files can edit that
+    /// same inode immediately after the move, before we read its new ctime.
+    static func publishedIdentity(_ before: MediaFileIdentity, handle: FileHandle, at destination: URL) -> MediaFileIdentity? {
+        guard let after = MediaFileIdentity.readOnWorker(handle), before.matchesAfterRename(after),
+              MediaFileIdentity.readOnWorker(destination) == after else { return nil }
+        return after
     }
 
     /// False if another file won the race. The caller still owns the render.

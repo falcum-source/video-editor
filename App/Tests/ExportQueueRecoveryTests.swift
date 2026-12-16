@@ -589,6 +589,54 @@ final class ExportQueueRecoveryTests: XCTestCase {
         XCTAssertEqual(f.launched.count, 1)
     }
 
+    func testOtherWindowCannotCancelOrRemoveRetriedExportWithStaleActions() async throws {
+        let f = try Fixture()
+        defer { f.cleanUp() }
+        let runner = f.runner(succeeding: true)
+        runner.pause()
+        let first = try runner.add(project: f.project, settings: .init(), title: "Master")
+        let next = try runner.add(project: f.project, settings: .init(), title: "Second")
+        let cancel = runner.action(for: first)
+        runner.cancel(cancel)
+        let done = runner.action(for: try XCTUnwrap(runner.queue.item(first.id)))
+        runner.retry(done)
+        runner.cancel(cancel)
+        runner.remove(done)
+        let retried = try XCTUnwrap(runner.queue.item(first.id))
+        XCTAssertEqual(retried.status, .waiting)
+        XCTAssertEqual(retried.batch, runner.queue.item(next.id)?.batch)
+        // A history confirmation already open must not remove later results.
+        runner.cancel(runner.action(for: next))
+        let cancelled = runner.action(for: try XCTUnwrap(runner.queue.item(next.id)))
+        runner.resume()
+        try await f.settle(runner)
+        runner.retry(done)
+        runner.removeDone([done, cancelled])
+        XCTAssertNil(runner.queue.item(next.id))
+        let result = try XCTUnwrap(runner.queue.item(first.id))
+        XCTAssertNotNil(runner.fileURL(for: result))
+        XCTAssertEqual(f.launched.count, 1)
+    }
+
+    func testInPlaceChangeAfterPublicationCannotAuthorizeSharing() async throws {
+        let f = try Fixture()
+        defer { f.cleanUp() }
+        let file = f.root.appendingPathComponent("stage.mov")
+        let destination = f.root.appendingPathComponent("export.mov")
+        try Data([1, 2, 3]).write(to: file)
+        let handle = try FileHandle(forReadingFrom: file)
+        defer { try? handle.close() }
+        let before = try XCTUnwrap(MediaFileIdentity.readOnWorker(handle))
+        XCTAssertTrue(try ExportQueueRunner.publish(file, to: destination))
+        XCTAssertNotNil(ExportQueueRunner.publishedIdentity(before, handle: handle, at: destination))
+        let other = try FileHandle(forWritingTo: destination)
+        try other.write(contentsOf: Data([4, 5, 6, 7]))
+        try other.close()
+        XCTAssertEqual(MediaFileIdentity.readOnWorker(handle), MediaFileIdentity.readOnWorker(destination))
+        XCTAssertNil(ExportQueueRunner.publishedIdentity(before, handle: handle, at: destination))
+        XCTAssertEqual(try Data(contentsOf: destination), Data([4, 5, 6, 7]))
+    }
+
     func testStorageErrorsAreDistinctFromRendererInterruptions() async {
         let disk = NSError(domain: AVFoundationErrorDomain, code: AVError.Code.diskFull.rawValue)
         let nested = NSError(domain: "Writer", code: 1, userInfo: [NSUnderlyingErrorKey: POSIXError(.ENOSPC)])
