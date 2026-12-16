@@ -57,6 +57,8 @@ struct Request {
     preset: Option<SpeedRampPreset>,
     reversed: Option<bool>,
     quality: Option<SlowMotionQuality>,
+    dynamic_range: Option<crate::hdr::ProjectDynamicRange>,
+    tone_mapping: Option<crate::hdr::HdrToneMapping>,
     duration: Option<Time>,
     offset: Option<Time>,
     source_start: Option<Time>,
@@ -457,6 +459,28 @@ impl Session {
             "setReversed" => {
                 let (c, on) = (need(r.clip_id)?, need(r.reversed)?);
                 edit(perform(h, open, if on { "Reverse" } else { "Play forwards" }, |p| p.set_reversed(c, on)))?;
+            }
+            // HDR: the project's dynamic range, a clip's tone mapping, and what would be suggested and drawn.
+            "setDynamicRange" => {
+                let range = need(r.dynamic_range)?;
+                edit(perform(h, open, if range.is_hdr() { "Make project HDR" } else { "Make project SDR" }, |p| { p.set_dynamic_range(range); Ok(()) }))?;
+            }
+            "setToneMapping" => {
+                let c = need(r.clip_id)?;
+                edit(perform(h, open, "Tone mapping", |p| p.set_tone_mapping(r.tone_mapping, c)))?;
+            }
+            "hdrState" => {
+                use crate::hdr::{ColorPipeline, ProjectDynamicRange as R, TransferFunction as T};
+                let p = view(h, open);
+                let suggested = match p.suggested_dynamic_range(p.settings.dynamic_range, p.settings.dynamic_range_chosen) {
+                    None => 0.0, Some(R::Sdr) => 1.0, Some(R::Hlg) => 2.0, Some(R::Pq) => 3.0,
+                };
+                let pipeline = match p.color_pipeline(p.settings.dynamic_range) {
+                    ColorPipeline::Sdr => 0.0, ColorPipeline::SdrToneMapped => 1.0, ColorPipeline::Hdr(T::Hlg) => 2.0,
+                    ColorPipeline::Hdr(T::Pq) => 3.0, ColorPipeline::Hdr(T::Sdr) => 4.0,
+                };
+                out["values"] = json!([suggested, pipeline, p.has_hdr_clips() as i64 as f64]);
+                changes = false;
             }
             "setSlowMotionQuality" => {
                 let (c, q) = (need(r.clip_id)?, need(r.quality)?);

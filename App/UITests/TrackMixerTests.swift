@@ -5,6 +5,11 @@ final class TrackMixerTests: XCTestCase {
     @MainActor
     func testRecordMasterVolumePointsAndClear() {
         continueAfterFailure = false
+        let device = XCUIDevice.shared
+        let previous = device.orientation
+        device.orientation = .portrait
+        defer { device.orientation = previous }
+
         let app = XCUIApplication()
         app.launchArguments = ["-demo"]
         app.launch()
@@ -30,6 +35,7 @@ final class TrackMixerTests: XCTestCase {
         XCTAssertEqual(key.label, "Add keyframe")
         app.buttons["mixer.fader.done"].tap()
         XCTAssertTrue(open.waitForHittable())
+        assertMinimumTouchTarget(open)
         XCTAssertEqual(open.value as? String, "0 keyframes")
     }
 
@@ -50,13 +56,30 @@ final class TrackMixerTests: XCTestCase {
         app.buttons["Layout"].tap()
         app.buttons["Audio mixer"].tap()
         let master = app.sliders.matching(identifier: "mixer.Volume").firstMatch
-        XCTAssertTrue(master.waitForExistence(timeout: 5))
-        master.adjust(toNormalizedSliderPosition: 0.6)
+        XCTAssertTrue(master.waitForHittable())
+        XCTAssertEqual(master.value as? String, "0.0 dB")
+        let transport = app.buttons["mixer.transport"]
+        transport.tap()
+        let playing = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label == 'Pause'"), object: transport)
+        XCTAssertEqual(XCTWaiter.wait(for: [playing], timeout: 5), .completed)
+        // Unity gain is five sixths of the way from −60 to +12 dB. Use the thumb
+        // itself so the gesture produces intermediate values before release.
+        let thumb = master.coordinate(withNormalizedOffset: CGVector(dx: 5.0 / 6, dy: 0.5))
+            .withOffset(CGVector(dx: -10, dy: 0))
+        let target = master.coordinate(withNormalizedOffset: CGVector(dx: 0.6, dy: 0.5))
+        thumb.press(forDuration: 0.1, thenDragTo: target, withVelocity: .slow, thenHoldForDuration: 0.1)
+        XCTAssertEqual(transport.label, "Pause", "Adjusting the live mix must leave playback running")
+        transport.tap()
         XCTAssertNotEqual(master.value as? String, "0.0 dB")
+        let undo = app.buttons["mixer.undo"]
+        XCTAssertTrue(undo.waitForHittable())
+        undo.tap()
+        XCTAssertEqual(master.value as? String, "0.0 dB")
+        XCTAssertFalse(undo.isEnabled, "One master fader drag should leave just one undo step")
         let solo = app.buttons.matching(identifier: "mixer.Solo").firstMatch
         solo.tap()
         XCTAssertEqual(solo.value as? String, "On")
-        capture("Track solo and master fader", app)
+        capture("Track solo and restored master fader", app)
         solo.tap()
         app.buttons["Add submix"].tap()
         XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'Submix'")).firstMatch

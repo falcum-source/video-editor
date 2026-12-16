@@ -38,8 +38,8 @@ const SLOW: f64 = 0.25;
 /// The Window menu's command for each panel (Shift+1 and its neighbours).
 /// The actions that open a dialog, for the accessibility audit (nothing here may start a file dialog of Windows').
 #[cfg(test)]
-const AUDIT_DIALOGS: [Action; 16] = [Action::Export, Action::ExportQueue, Action::ProjectSettings, Action::Preferences, Action::CommandPalette,
-    Action::ArchiveProject, Action::Versions, Action::Caches, Action::Speed, Action::PipLayout, Action::RelinkMedia, Action::GettingStarted, Action::DetectBeats, Action::SplitAtScenes, Action::RemoveSilences, Action::CreateMulticam];
+const AUDIT_DIALOGS: [Action; 17] = [Action::Export, Action::ExportQueue, Action::ProjectSettings, Action::Preferences, Action::CommandPalette,
+    Action::ArchiveProject, Action::Versions, Action::Caches, Action::Speed, Action::PipLayout, Action::RelinkMedia, Action::GettingStarted, Action::DetectBeats, Action::SplitAtScenes, Action::RemoveSilences, Action::CreateMulticam, Action::SoundReview];
 
 /// How many steps the audit has: every panel, then every dialog.
 #[cfg(test)]
@@ -76,6 +76,7 @@ pub struct EditorScreen {
     export: ExportDialog,
     export_queue: super::export_queue::ExportQueue,
     project_settings: super::project_settings::ProjectSettingsWindow,
+    sound_review: super::sound_review::SoundReview,
     archive: super::archive_dialog::ArchiveDialog,
     versions: super::archive_dialog::VersionsWindow,
     reframe_copy: super::reframe_copy::ReframeCopy,
@@ -148,6 +149,8 @@ pub struct EditorScreen {
     output: super::program_output::ProgramOutput,
     /// When K and J (or L) began to be held together, for slow motion.
     slow_since: Option<std::time::Instant>,
+    /// The sound of scrubbing and shuttling: where the playhead was last frame, and when the mouse was let go.
+    scrub_sound: ScrubSound,
     /// Find a command (Ctrl+Shift+P).
     palette: super::command_palette::CommandPalette,
     /// Edit → Preferences.
@@ -164,12 +167,12 @@ impl EditorScreen {
         let saved_workspaces = workspaces.to_json();
         EditorScreen {
             editor, timeline: Timeline::default(), preview: Preview::default(), bin: MediaBin::default(),
-            inspector: Inspector::default(), voice: Default::default(), color: Default::default(), name, picked: None, export: ExportDialog::default(), export_queue: Default::default(), project_settings: Default::default(), archive: Default::default(), versions: Default::default(), reframe_copy: Default::default(), caches: Default::default(), rename_clip: Default::default(), voice_toggle: false, stills: Default::default(), exchange: Default::default(), ducking: Default::default(), noise: Default::default(), remix: Default::default(), masker: Default::default(), models: Default::default(), markers_panel: Default::default(), templates: Default::default(), library: Default::default(), title_edit: Default::default(),
+            inspector: Inspector::default(), voice: Default::default(), color: Default::default(), name, picked: None, export: ExportDialog::default(), export_queue: Default::default(), project_settings: Default::default(), sound_review: Default::default(), archive: Default::default(), versions: Default::default(), reframe_copy: Default::default(), caches: Default::default(), rename_clip: Default::default(), voice_toggle: false, stills: Default::default(), exchange: Default::default(), ducking: Default::default(), noise: Default::default(), remix: Default::default(), masker: Default::default(), models: Default::default(), markers_panel: Default::default(), templates: Default::default(), library: Default::default(), title_edit: Default::default(),
             layout, saved_layout: layout, workspaces, saved_workspaces, remember: true, maximized: None, panel_rects: HashMap::new(),
             new_workspace: None, speed: None, show_about: false,
             clipboard: Default::default(), shuttle: 0.0, go: None, analysis: Default::default(), source: Default::default(), clip_tools: Default::default(), relink: Default::default(),
             mixer: Default::default(), angles: Default::default(), multicam_view: false, multicam_dialog: Default::default(),
-            preferences: Default::default(), palette: Default::default(), slow_since: None, window_motion: Default::default(), output: Default::default(), seq_tabs: vec![None], tab_shown: None, tab_playheads: HashMap::new(), renaming_tab: None, backup_seen: None,
+            preferences: Default::default(), palette: Default::default(), slow_since: None, scrub_sound: Default::default(), window_motion: Default::default(), output: Default::default(), seq_tabs: vec![None], tab_shown: None, tab_playheads: HashMap::new(), renaming_tab: None, backup_seen: None,
             render_cache: Default::default(),
         }
     }
@@ -204,6 +207,15 @@ impl EditorScreen {
         if scene.name == "templates" { self.workspaces.focus(Panel::Templates); }
         if scene.name == "transcript" { self.workspaces.focus(Panel::Transcript); }
         if scene.name == "remix" { self.remix.set_up_demo(&mut self.editor); }
+        if scene.name == "track-keys" {
+            // The music track's fader written down under the voice and back up, shown as track keyframes.
+            if let Some(track) = self.editor.project().tracks.iter().find(|t| t.kind == TrackKind::Audio && !t.clips.is_empty()).map(|t| t.id) {
+                let s = Time::seconds;
+                let strip = editor_core::mix::MixStrip::Track(track);
+                self.editor.edit("Demo", |p| p.set_mix_automation(&[(s(9.0), 1.0), (s(10.0), 0.3), (s(13.0), 0.3), (s(14.0), 1.0)], editor_core::mix::MixAutomation::Volume, strip));
+                self.timeline.track_keys = Some(editor_core::mix::MixAutomation::Volume);
+            }
+        }
         if let Some(marker) = scene.marker { self.timeline.open_marker(&self.editor, marker); }
         self.analysis.set_up_demo(&mut self.editor, &scene.name);
         self.focus_analysis_tab();
@@ -252,11 +264,16 @@ impl EditorScreen {
             // A panel floating in a window of its own over the Editing workspace.
             "floating" => self.workspaces.focus(Panel::Scopes),
             "maximised" => self.maximized = Some(Panel::Timeline),
+            // The Effects tab filling the window, for its previews.
+            "effects-browser" => self.maximized = Some(Panel::Effects),
             "timeline-large" => self.timeline.look = super::TimelineLook { size: super::timeline::look::TrackSize::Large, pictures: super::timeline::look::ClipPictures::First,
                 wave: super::timeline::look::WaveStyle::Rectified, ..Default::default() },
             "timeline-small" => self.timeline.look = super::TimelineLook { size: super::timeline::look::TrackSize::Small, pictures: super::timeline::look::ClipPictures::None, ..Default::default() },
             "captions" => self.maximized = Some(Panel::Captions),
-            "title-styles" => self.maximized = Some(Panel::EffectControls),
+            "sound-review" => self.sound_review.set_up_demo(&self.editor, false),
+            "sound-review-sync" => self.sound_review.set_up_demo(&self.editor, true),
+            // Effect Controls filling the window: the keyframes scene's clip, every card open.
+            "title-styles" | "graphic-styles" | "inspector" => self.maximized = Some(Panel::EffectControls),
             "project-list" => {
                 self.maximized = Some(Panel::Project);
                 self.bin.set_up_demo(true);
@@ -353,8 +370,10 @@ impl EditorScreen {
         self.analysis.tick(ctx, &mut self.editor);
         if self.analysis.essential.take_duck_request() { self.ducking.open(&self.editor); }
         self.analysis.detect.tick(ctx, &mut self.editor, waveforms);
+        self.sound_review.ui(ctx, &mut self.editor, waveforms);
         self.ducking.ui(ctx, &mut self.editor, waveforms);
         self.noise.ui(ctx, &mut self.editor);
+        if let Some((clip, end)) = self.timeline.remix_request.take() { self.remix.remix_to(&mut self.editor, clip, end); }
         self.remix.ui(ctx, &mut self.editor);
         self.masker.ui(ctx, &mut self.editor);
         self.models.ui(ctx, &mut self.editor);
@@ -381,6 +400,7 @@ impl EditorScreen {
         let busy = self.export.is_open() || self.archive.is_open() || self.versions.is_open() || self.reframe_copy.is_open() || self.caches.is_open() || self.rename_clip.is_open() || self.stills.is_open() || self.exchange.is_open() || self.ducking.is_open() || self.remix.is_open() || self.noise.is_running() || self.masker.is_working() || self.models.is_open() || self.masker.is_running() || self.speed.is_some() || self.multicam_dialog.open || self.preferences.is_open() || self.palette.is_open() || blocked;
         self.dropped_files(ctx, busy);
         self.shuttle_step(ctx);
+        self.scrub_sound_step(ctx);
         // 1–9 cut between angles while the multicam view shows.
         if self.multicam_view && !busy { super::multicam::multicam_keys(ctx, &mut self.editor); }
         if !busy { let p = self.editor.project().clone(); self.source.angle_keys(ctx, &p); }
@@ -708,12 +728,13 @@ impl EditorScreen {
             r.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, "Monitor view: zoom, compare, safe margins, guides"));
             r.on_hover_text("Zoom (middle-drag pans when zoomed in), before and after for the selected clip, safe margins and guides");
             if let Some(z) = preview.zoom { ui.label(RichText::new(format!("{:.0}%", z * 100.0)).size(theme::SMALL_SIZE).color(theme::ACCENT)); }
-            let combo = egui::ComboBox::from_id_salt("preview-quality").selected_text(format!("Resolution: {}", quality.title())).width(124.0)
+            let (quality_text, quality_why) = preview.quality_status(*quality);
+            let combo = egui::ComboBox::from_id_salt("preview-quality").selected_text(format!("Quality: {quality_text}")).width(190.0)
                 .show_ui(ui, |ui| {
                     for q in PreviewQuality::ALL { ui.selectable_value(quality, q, q.title()); }
                 });
             combo.response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::ComboBox, true, "Playback resolution"));
-            combo.response.on_hover_text("Playback resolution: Full, 1/2 or 1/4 of the project's size decode and draw fewer pixels, so heavy timelines play smoothly. Exports are always full quality.");
+            combo.response.on_hover_text(quality_why);
         });
         self.preview.quality = self.layout.preview_quality;
         self.preview.show_stats = self.layout.playback_stats;
@@ -858,6 +879,7 @@ impl EditorScreen {
                 ui.label(RichText::new(work).size(theme::SMALL_SIZE));
                 ui.ctx().request_repaint_after(std::time::Duration::from_millis(250));
             }
+            if let Some(range) = super::hdr_prompt::suggestion(ui, &self.editor) { super::hdr_prompt::answer(&mut self.editor, range); }
             let right = |ui: &mut egui::Ui, this: &Self| {
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     let s = &this.editor.project().settings;
@@ -1069,7 +1091,7 @@ impl EditorScreen {
             RemoveAttributes => unlocked,
             ReplaceClip => unlocked && clip.is_some_and(|c| p.media_item(c.media_id).is_some_and(|m| m.kind != editor_core::MediaKind::Title)),
             MarkClip => clip.is_some(),
-            PlayPause | ShuttleForward | PlayAround => p.duration() > Time::ZERO,
+            PlayPause | ShuttleForward | PlayAround | SoundReview => p.duration() > Time::ZERO,
             a if super::analysis_panels::ACTIONS.contains(&a) => self.analysis.can(a, &self.editor),
             Nest => super::nesting::can_nest(&self.editor),
             Unnest => super::nesting::can_unnest(&self.editor),
@@ -1103,7 +1125,9 @@ impl EditorScreen {
             }
         }
         s.checked.insert(Action::ToggleSnap, crate::prefs::get().snap);
+        s.checked.insert(Action::AudioScrubbing, crate::prefs::get().audio_scrubbing);
         s.checked.insert(Action::SnapToBeats, self.timeline.snap_beats);
+        s.checked.insert(Action::RemixTrim, self.timeline.remix_trim);
         s.checked.insert(Action::MaximizePanel, self.maximized.is_some());
         s.workspaces = self.workspaces.names();
         s.workspace = self.workspaces.current;
@@ -1144,6 +1168,7 @@ impl EditorScreen {
         else if is("About Destinova Studio") { self.show_about = false; }
         else if is("mixer effects") { self.mixer.close_effects(); }
         else if is("Create multicam") { self.multicam_dialog.open = false; }
+        else if is("Sound review") { self.sound_review.close(); }
         else if is("Picture in picture") { self.clip_tools.close_pip(); }
         else if is("Relink media") { self.relink.close_unless_busy(); }
         else { return; }
@@ -1171,6 +1196,7 @@ impl EditorScreen {
             Export => self.open_export(),
             ArchiveProject => self.archive.open(),
             ExportQueue => self.export_queue.open = !self.export_queue.open,
+            SoundReview => self.sound_review.open(&self.editor),
             ProjectSettings => { let p = self.editor.project().clone(); self.project_settings.open(&p); }
             PlayAround => {
                 if self.source.is_playing() { let p = self.editor.project().clone(); self.source.pause(&p); }
@@ -1423,6 +1449,7 @@ impl EditorScreen {
             FollowNone => self.layout.follow = super::timeline::geometry::Follow::None,
             Preferences => self.preferences.open(),
             SnapToBeats => self.timeline.snap_beats = !self.timeline.snap_beats,
+            RemixTrim => self.timeline.remix_trim = !self.timeline.remix_trim,
             ClearBeats => {
                 let media = e.selected_clip().map(|c| c.media_id);
                 if let Some(media) = media { e.edit("Clear beats", |p: &mut Project| p.set_beat_grid(None, media)); }
@@ -1430,6 +1457,12 @@ impl EditorScreen {
             ToggleSnap => {
                 let mut p = crate::prefs::get();
                 p.snap = !p.snap;
+                if let Err(err) = crate::prefs::set(p) { e.show_message(format!("Couldn't keep the preference: {err}")); }
+            }
+            AudioScrubbing => {
+                let mut p = crate::prefs::get();
+                p.audio_scrubbing = !p.audio_scrubbing;
+                if !p.audio_scrubbing { e.quiet(); }
                 if let Err(err) = crate::prefs::set(p) { e.show_message(format!("Couldn't keep the preference: {err}")); }
             }
             ResetLayout => { self.workspaces.reset(); self.maximized = None; }
@@ -1441,7 +1474,7 @@ impl EditorScreen {
             GettingStarted => self.go = Some(Go::ShowWelcome),
             CheckUpdates => crate::update::open_check_window(),
             About => self.show_about = true,
-            DetectBeats | SplitAtScenes | RemoveSilences | FindHighlights | AutoCaptions | Stabilize | TrackObject | ReverseClip | ImportSubtitles | ExportSubtitles => {
+            DetectBeats | SplitAtScenes | RemoveSilences | SourceShots | Facecam | FindHighlights | AutoCaptions | Stabilize | TrackObject | ReverseClip | ImportSubtitles | ExportSubtitles => {
                 if self.analysis.run(a, &mut self.editor, ctx) { self.focus_analysis_tab(); }
             }
             MakeSubclip => {
@@ -1624,8 +1657,8 @@ impl EditorScreen {
     }
 
     /// J, K and L as in Premiere: L plays, pressed again 2×, 4×, 8×; J the same backwards; K stops. With K held,
-    /// J and L step a frame. Normal speed forwards plays with sound; other speeds move the picture only (the sound
-    /// player plays forwards at normal speed only).
+    /// J and L step a frame. Normal speed forwards is plain playing; other speeds and backwards play their sound
+    /// from `scrub_sound_step` (pitch kept or sped up, Preferences > Audio).
     fn shuttle_key(&mut self, a: Action, ctx: &egui::Context) {
         let e = &mut self.editor;
         let k_held = ctx.input(|i| i.key_down(egui::Key::K));
@@ -1674,6 +1707,46 @@ impl EditorScreen {
         e.seek(next);
         if next <= Time::ZERO || next >= end { self.shuttle = 0.0; }
         ctx.request_repaint();
+    }
+
+    /// The sound while shuttling (at the shuttle's speed) and while the playhead is dragged (a grain wherever it
+    /// goes; Sequence > Playback > Audio scrubbing). It stops when they do.
+    fn scrub_sound_step(&mut self, ctx: &egui::Context) {
+        let e = &mut self.editor;
+        let s = &mut self.scrub_sound;
+        let playhead = e.playhead();
+        if e.is_playing() {
+            *s = ScrubSound::default();
+            return;
+        }
+        if self.shuttle != 0.0 {
+            e.shuttle_sound(self.shuttle, playhead);
+            s.shuttling = true;
+            s.last = Some(playhead);
+            return;
+        }
+        if s.shuttling {
+            s.shuttling = false;
+            e.quiet();
+        }
+        let down = ctx.input(|i| i.pointer.primary_down());
+        let moved = s.last.is_some_and(|l| l != playhead);
+        s.last = Some(playhead);
+        if down && moved {
+            e.scrub_sound(playhead);
+            s.released = None;
+            s.scrubbing = true;
+        } else if s.scrubbing && !down {
+            // Let the last grain play out, then the sound card goes quiet.
+            let at = *s.released.get_or_insert_with(std::time::Instant::now);
+            if at.elapsed() > std::time::Duration::from_millis(150) {
+                s.scrubbing = false;
+                s.released = None;
+                e.quiet();
+            } else {
+                ctx.request_repaint_after(std::time::Duration::from_millis(50));
+            }
+        }
     }
 
     /// Clip → Speed…: the speed as a percentage, a few common ones, OK and Cancel.
@@ -1971,4 +2044,13 @@ mod window_tests {
         std::thread::sleep(WindowMotion::SETTLE + std::time::Duration::from_millis(50));
         assert!(!m.settled_over(Panel::Scopes, away, main));
     }
+}
+
+/// The sound of scrubbing and shuttling, between frames (`EditorScreen::scrub_sound_step`).
+#[derive(Default)]
+struct ScrubSound {
+    last: Option<Time>,
+    shuttling: bool,
+    scrubbing: bool,
+    released: Option<std::time::Instant>,
 }

@@ -182,6 +182,8 @@ final class TimelineSurface: UIView, UIScrollViewDelegate {
                 self?.chooseTool(option)
             }
             action.subtitle = option.instruction
+            action.accessibilityLabel = option.rawValue
+            action.accessibilityHint = option.instruction
             return action
         } + [duplicate])
         updateHandleLabels(rate: scale.rate)
@@ -324,7 +326,11 @@ final class TimelineSurface: UIView, UIScrollViewDelegate {
             model.closeGaps(on: trackID)
         }
         close.subtitle = "Includes the leading gap. Linked and sync-locked tracks follow."
-        actions.append(close)
+        close.accessibilityLabel = close.title
+        close.accessibilityHint = close.subtitle
+        // Prioritise the available edit before the track toggles on a short screen.
+        if close.attributes.contains(.disabled) { actions.append(close) }
+        else { actions.insert(close, at: 0) }
         let sameKind = rows.filter { $0.kind == track.kind }
         if let index = sameKind.firstIndex(where: { $0.id == track.id }) {
             // Video tracks are displayed topmost first. Audio tracks use project order.

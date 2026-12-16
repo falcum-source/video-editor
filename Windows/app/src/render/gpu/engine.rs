@@ -73,6 +73,8 @@ pub struct Engine {
     layout: wgpu::BindGroupLayout,
     pipeline_layout: wgpu::PipelineLayout,
     out_module: wgpu::ShaderModule,
+    /// The scopes' counting (shaders/scopes.wgsl), made the first time scopes are asked for.
+    scope_module: Option<wgpu::ShaderModule>,
     out_layout: wgpu::BindGroupLayout,
     out_pipeline_layout: wgpu::PipelineLayout,
     pipelines: HashMap<&'static str, wgpu::ComputePipeline>,
@@ -112,11 +114,11 @@ fn slot_bytes(s: &Slot) -> u64 {
 }
 
 /// Every pass, for `warm_up` and the background compile.
-const ENTRIES: [&str; 54] = [
+const ENTRIES: [&str; 55] = [
     "in_rgba8", "in_rgba16", "in_nv12", "copy", "scale", "gauss", "box_blur", "comb_line", "comb_zoom", "spin", "grow", "bloom", "sharpen",
     "vignette", "chroma_key", "grain", "pixelate", "warp", "rgb_split", "glitch", "rgb_apart", "vhs", "flash", "whiten",
     "mirror", "kaleidoscope", "lens", "posterize", "invert", "letterbox", "crop", "pad", "colourise", "outline_under",
-    "outline_over", "hdr_in", "colour", "mask_cut", "mask_redact", "subject_stretch", "subject_mix", "grade_vignette", "grade_detail", "enlarge", "halve", "place", "light_leak", "luma_fade", "finish",
+    "outline_over", "hdr_in", "colour", "mask_cut", "mask_redact", "subject_stretch", "subject_mix", "grade_vignette", "grade_detail", "enlarge", "nv12_pitched", "halve", "place", "light_leak", "luma_fade", "finish",
     "blend", "fill", "encode", "nv12", "p010",
 ];
 
@@ -186,7 +188,7 @@ impl Engine {
             label: Some("render placeholder"), size: 16, usage: wgpu::BufferUsages::STORAGE, mapped_at_creation: false,
         });
         let mut engine = Engine {
-            device, queue, module, layout, pipeline_layout, out_module, out_layout, out_pipeline_layout,
+            device, queue, module, layout, pipeline_layout, out_module, scope_module: None, out_layout, out_pipeline_layout,
             pipelines: HashMap::new(), compiled: None, slots: vec![], luts: vec![], lut_ids: HashMap::new(), dummy2d, dummy3d, dummy8,
             dummy_words, nv12_words: None, fast: false, staging: vec![], ops: vec![], params: vec![], data: vec![], params_buf: None, data_buf: None,
         };
@@ -209,7 +211,7 @@ impl Engine {
         let (out_module, out_layout) = (self.out_module.clone(), self.out_pipeline_layout.clone());
         let started = std::thread::Builder::new().name("render pipelines".into()).spawn(move || {
             for entry in missing {
-                let output = matches!(entry, "encode" | "nv12" | "p010");
+                let output = matches!(entry, "encode" | "nv12" | "p010" | "nv12_pitched");
                 let (module, layout) = if output { (&out_module, &out_layout) } else { (&module, &layout) };
                 let p = make_pipeline(&device, module, layout, entry);
                 if send.send((entry, p)).is_err() { return; }
@@ -219,8 +221,17 @@ impl Engine {
     }
 
     fn pipeline(&mut self, entry: &'static str) -> &wgpu::ComputePipeline {
-        let output = matches!(entry, "encode" | "nv12" | "p010");
-        let (module, layout) = if output { (&self.out_module, &self.out_pipeline_layout) } else { (&self.module, &self.pipeline_layout) };
+        if entry == "scopes" && self.scope_module.is_none() {
+            self.scope_module = Some(self.device.create_shader_module(wgpu::ShaderModuleDescriptor {
+                label: Some("render scopes"), source: wgpu::ShaderSource::Wgsl(include_str!("shaders/scopes.wgsl").into()),
+            }));
+        }
+        let output = matches!(entry, "encode" | "nv12" | "p010" | "nv12_pitched");
+        let (module, layout) = match (entry, &self.scope_module) {
+            ("scopes", Some(m)) => (m, &self.out_pipeline_layout),
+            _ if output => (&self.out_module, &self.out_pipeline_layout),
+            _ => (&self.module, &self.pipeline_layout),
+        };
         if let Some(compiled) = &self.compiled {
             for (name, p) in compiled.try_iter() { self.pipelines.entry(name).or_insert(p); }
         }
@@ -593,6 +604,17 @@ impl Engine {
         PendingRead { staging, bytes: bytes as usize, submission }
     }
 
+    /// The frame as NV12 into `buffer`, rows `pitch` bytes apart and the colour plane from byte `chroma` (a layout a
+    /// texture copy takes: `export::windows_card_out`). Sent to the card, not waited for.
+    pub fn nv12_into(&mut self, frame8: &wgpu::Texture, buffer: &wgpu::Buffer, pitch: u32, chroma: u32) {
+        let (w, h) = (frame8.width(), frame8.height());
+        let words = (buffer.size() / 4) as u32;
+        let groups = words.div_ceil(64);
+        let (gx, gy) = (groups.min(65535), groups.div_ceil(65535));
+        let params = Params::new().u(0, w).u(1, h).u(2, pitch).u(3, words).u(4, chroma);
+        self.output_pass("nv12_pitched", frame8.create_view(&Default::default()), None, Some(buffer), params, (gx, gy));
+    }
+
     /// Waits for a read `nv12_start` began (only for its own submission, not frames sent since) and gives its bytes.
     pub fn finish_read(&mut self, p: PendingRead, out: &mut Vec<u8>) {
         trace(|| "waiting for the card".into());
@@ -628,6 +650,21 @@ impl Engine {
         out.clear();
         out.extend(read.as_chunks::<2>().0.iter().take(values).map(|b| u16::from_le_bytes(*b)));
     }
+
+    /// Counts in a buffer of their own by a pass over `frame` (`GpuRenderer::scopes`); the counts, read back.
+    pub fn count(&mut self, entry: &'static str, frame: &wgpu::Texture, words: u64, params: Params, groups: (u32, u32)) -> Vec<u32> {
+        let size = (words.max(1)) * 4;
+        // New buffers start at zero.
+        let buffer = self.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("render counts"), size, usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC, mapped_at_creation: false,
+        });
+        self.output_pass(entry, frame.create_view(&Default::default()), None, Some(&buffer), params, groups);
+        let bytes = self.read_buffer(&buffer, size);
+        bytes.as_chunks::<4>().0.iter().map(|b| u32::from_le_bytes(*b)).collect()
+    }
+
+    #[cfg(test)]
+    pub fn read_buffer_now(&self, src: &wgpu::Buffer, size: u64) -> Vec<u8> { self.read_buffer(src, size) }
 
     fn read_buffer(&self, src: &wgpu::Buffer, size: u64) -> Vec<u8> {
         let staging = self.device.create_buffer(&wgpu::BufferDescriptor {

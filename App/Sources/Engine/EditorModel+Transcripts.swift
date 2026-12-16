@@ -84,9 +84,13 @@ extension EditorModel {
             let recorded = request.savedStreams(id)
             let voice = recorded.isEmpty ? item.likelyVoiceStreams : recorded
             let indices = voice.isEmpty ? Array(entry.streams.indices) : voice
+            guard let verified = library.reviewedAudio(item, streams: indices) else {
+                message = SpeakerMicrophones.Failure.changed.errorDescription
+                return false
+            }
             let job = Task {
                 let local = request.requiresDevice(id, currentPreference: CaptionSpeechPrivacy.localOnly())
-                return try await MediaTranscriber.listen(entry, locale: request.locale, streams: indices,
+                return try await MediaTranscriber.listen(verified, locale: request.locale, streams: indices,
                                                          onDeviceOnly: local, watchPrivacy: true) {
                     report(done + share * $0)
                 }
@@ -97,7 +101,7 @@ extension EditorModel {
                     try await job.value
                 } onCancel: { job.cancel() }
                 guard !progress.isCancelled, !Task.isCancelled, !isGone else { return false }
-                guard current(id) else {
+                guard current(id), library.reviewedAudio(item, streams: indices) != nil else {
                     message = "The recording or transcript changed. Nothing was replaced for this file."
                     return false
                 }
@@ -110,7 +114,8 @@ extension EditorModel {
                 }
                 if let missed = request.quietLoss(in: result) {
                     if let review {
-                        review(TranscriptReplacement(request: request, result: result, streams: indices, missed: missed))
+                        review(TranscriptReplacement(request: request, result: result, streams: indices,
+                                                     missed: missed, run: progress.run))
                     } else {
                         let time = project.settings.frameRate.timecode(missed)
                         message = "Speech may be missing near \(time). Kept the saved transcript for \(item.name)."
@@ -138,8 +143,11 @@ extension EditorModel {
     /// Check both the editor and the on-disk version again after the prompt.
     @MainActor
     func acceptTranscriptReplacement(_ replacement: TranscriptReplacement) {
+        guard replacement.claim(currentRun: transcriptProgress.run),
+              !transcriptProgress.isCancelled else { return }
         let id = replacement.result.mediaID
         guard !isGone, !transcriptProgress.isRunning, replacement.request.source == id,
+              let item = rootProject.mediaItem(id), library.reviewedAudio(item, streams: replacement.streams) != nil,
               replacement.request.matches(id, in: project, transcript: transcripts.transcript(id),
                                           streams: transcripts.sourceStreams(id)) else {
             message = "The recording or transcript changed. Nothing was replaced."

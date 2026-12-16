@@ -1183,7 +1183,11 @@ pub fn write_srt(captions: &[TimedCaption]) -> String {
 
 /// Captions as a WebVTT file; with `word_times`, each word that has its own moment is marked with it (`<…>`), as
 /// karaoke-style players read them.
-pub fn write_vtt(captions: &[TimedCaption], word_times: bool) -> String {
+pub fn write_vtt(captions: &[TimedCaption], word_times: bool) -> String { write_vtt_named(captions, word_times, &Default::default()) }
+
+/// `write_vtt`, naming the speaker of each caption that has one (`<v Name>`, by the index on its words); a speaker
+/// without a name in `names` is written without a voice.
+pub fn write_vtt_named(captions: &[TimedCaption], word_times: bool, names: &std::collections::BTreeMap<i64, String>) -> String {
     let mut out = String::from("WEBVTT\n\n");
     for c in captions.iter().filter(|c| !c.text.trim().is_empty()) {
         out.push_str(&format!("{} --> {}\n", format_time(c.range.start, '.'), format_time(c.range.end(), '.')));
@@ -1191,7 +1195,9 @@ pub fn write_vtt(captions: &[TimedCaption], word_times: bool) -> String {
         let tokens: usize = lines.iter().map(|l| l.split_whitespace().count()).sum();
         let timed = word_times && c.words.len() == tokens && tokens > 0;
         let mut k = 0;
-        for line in lines {
+        let voice = main_speaker(&c.words).and_then(|s| names.get(&s)).map(|n| n.replace('\n', " ")).filter(|n| !n.trim().is_empty());
+        for (row, line) in lines.into_iter().enumerate() {
+            if row == 0 { if let Some(name) = &voice { out.push_str(&format!("<v {}>", encode_entities(name.trim()))); } }
             let words: Vec<String> = line.split_whitespace().map(|w| {
                 let w = encode_entities(w);
                 let marked = if timed && k > 0 && c.words[k].start > c.range.start { format!("<{}>{w}", format_time(c.words[k].start, '.')) } else { w };
@@ -1506,6 +1512,13 @@ mod tests {
         assert!(written.contains("A &lt;tag&gt; &amp; more"));
         assert_eq!(parse_subtitles(&written).unwrap(), c);
         assert!(!write_vtt(&c, false).contains("<00:"));
+        // A speaker with a name is written as a voice; one without isn't.
+        let mut named = c.clone();
+        named[0].words.iter_mut().for_each(|w| w.speaker = Some(1));
+        let names = std::collections::BTreeMap::from([(1, "Ann <B>".to_string())]);
+        assert!(write_vtt_named(&named, false, &names).contains("\n<v Ann &lt;B&gt;>"));
+        assert!(!write_vtt_named(&named, false, &Default::default()).contains("<v "));
+        assert!(!write_vtt_named(&c, false, &names).contains("<v "));
         // Imported onto the timeline, then exported again.
         let mut p = Project::new("Subtitles");
         let id = import_subtitles(&mut p, &written, &CaptionStyle::default()).unwrap();

@@ -2,12 +2,12 @@
 //!
 //! `DestinovaStudio.exe --self-test <folder>` tests the media side end to end without a window (src/self_test.rs).
 //! `DestinovaStudio.exe --benchmark [project folder]` times the graphics card against the processor (src/benchmark.rs).
-//! `DestinovaStudio.exe [--demo | --demo-large] [--export-dialog] [--screenshot <file.png>] [--size WIDTHxHEIGHT]`
+//! `DestinovaStudio.exe [--demo | --demo-large | --demo-huge] [--export-dialog] [--screenshot <file.png>] [--size WIDTHxHEIGHT]`
 //! `--demo` opens a sample project made in a temporary folder; `--screenshot` saves a picture of the window once it
 //! has drawn, then quits (exit code 0, or 1 if anything failed); `--size` sets the window's size (1600x900);
 //! `--export-dialog` opens the demo's Export window, for the build's screenshot of it; `--click X,Y` and
 //! `--right-click X,Y` press the mouse there (one press every few frames, in order) before the screenshot, to show
-//! a menu open. `--demo-large` opens a long demo (500 clips on 12 tracks); with DESTINOVA_PROFILE_TIMELINE=<frames>
+//! a menu open. `--demo-large` opens a long demo (500 clips on 12 tracks), `--demo-huge` 2,000 clips; with DESTINOVA_PROFILE_TIMELINE=<frames>
 //! set, the timeline scrolls and zooms by itself, prints how long its drawing took, and the app quits.
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
@@ -40,8 +40,9 @@ use std::sync::Arc;
 #[derive(Debug, PartialEq)]
 pub struct Args {
     pub demo: bool,
-    /// `--demo-large`: the demo is a long project (500 clips on 12 tracks), for measuring the timeline.
-    pub large: bool,
+    /// `--demo-large` (1: 500 clips on 12 tracks) or `--demo-huge` (4: 2,000 clips): a long demo, for measuring the
+    /// timeline; 0 for the usual demo.
+    pub large: usize,
     pub export_dialog: bool,
     pub screenshot: Option<PathBuf>,
     pub size: (f32, f32),
@@ -56,12 +57,13 @@ pub struct DemoClick { pub x: f32, pub y: f32, pub right: bool, pub frame: u32 }
 
 impl Args {
     fn parse(args: impl IntoIterator<Item = String>) -> Result<Args, String> {
-        let mut out = Args { demo: false, large: false, export_dialog: false, screenshot: None, size: (1600.0, 900.0), clicks: vec![], open: None };
+        let mut out = Args { demo: false, large: 0, export_dialog: false, screenshot: None, size: (1600.0, 900.0), clicks: vec![], open: None };
         let mut args = args.into_iter();
         while let Some(arg) = args.next() {
             match arg.as_str() {
                 "--demo" => out.demo = true,
-                "--demo-large" => { out.demo = true; out.large = true; }
+                "--demo-large" => { out.demo = true; out.large = 1; }
+                "--demo-huge" => { out.demo = true; out.large = 4; }
                 "--export-dialog" => out.export_dialog = true,
                 "--screenshot" => out.screenshot = Some(args.next().ok_or("--screenshot needs a file name")?.into()),
                 "--size" => {
@@ -220,7 +222,7 @@ mod tests {
     #[test]
     fn arguments() {
         let a = parse("").unwrap();
-        assert_eq!(a, Args { demo: false, large: false, export_dialog: false, screenshot: None, size: (1600.0, 900.0), clicks: vec![], open: None });
+        assert_eq!(a, Args { demo: false, large: 0, export_dialog: false, screenshot: None, size: (1600.0, 900.0), clicks: vec![], open: None });
         let a = parse("--demo --click 10,20 --right-click 30.5,40").unwrap();
         assert_eq!(a.clicks, vec![DemoClick { x: 10.0, y: 20.0, right: false, frame: 4 }, DemoClick { x: 30.5, y: 40.0, right: true, frame: 8 }]);
         assert!(parse("--click 10").is_err());

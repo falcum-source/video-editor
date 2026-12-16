@@ -68,6 +68,8 @@ final class CaptionEngineTests: XCTestCase {
         try store.save(project)
         let model = EditorModel(project: project, store: store)
         defer { model.close() }
+        let tracks = try ReviewedAudioFixture.install([1], for: file, in: model)
+        defer { withExtendedLifetime(tracks) {} }
         let hello = TranscriptWord(text: "Hello", start: .zero, duration: Time(seconds: 0.4))
         let later = TranscriptWord(text: "Kay", start: Time(seconds: 10), duration: Time(seconds: 0.3))
         let saved = Transcript(mediaID: file.id, locale: "en", words: [hello, later])
@@ -75,14 +77,14 @@ final class CaptionEngineTests: XCTestCase {
         try model.transcripts.save(saved, streams: [0])
         let locale = Locale(identifier: "en")
         var review = TranscriptReplacement(request: model.transcriptRequest(source: file.id, locale: locale),
-                                           result: result, streams: [0], missed: later.start)
+                                           result: result, streams: [0], missed: later.start, run: model.transcriptProgress.run)
         model.correctTranscriptWord(mediaID: file.id, index: 1, to: "Kai")
         model.acceptTranscriptReplacement(review)
         XCTAssertEqual(model.transcript(of: file.id)?.text, "Hello Kai")
         XCTAssertNotNil(model.message)
         model.message = nil
         review = TranscriptReplacement(request: model.transcriptRequest(source: file.id, locale: locale),
-                                       result: result, streams: [0], missed: later.start)
+                                       result: result, streams: [0], missed: later.start, run: model.transcriptProgress.run)
         model.acceptTranscriptReplacement(review)
         XCTAssertNil(model.message)
         XCTAssertEqual(model.transcript(of: file.id), result)

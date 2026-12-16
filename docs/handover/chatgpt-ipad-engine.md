@@ -59,23 +59,23 @@ Basic presets and resets preserve grading animation and the LUT. Auto keys an an
 the measured frame. Section resets clear only that section’s keys. Trimmed archives shift source-time
 animation and censor intervals with the media. Run the encoded frame comparison and UI tests on a Mac.
 
-## Waiting in `Core/` for the iPad engine: Lumetri's Auto
-`Core/Sources/EditorCore/AutoTone.swift`: an Auto button in the Basic correction measures the frame at the playhead
-(the clip's own picture, no colour) with `FrameColorStats.measure` (a few hundred pixels are enough, e.g. the
-256-wide scope frame), then applies `Project.applyAutoTone(AutoTone.suggest(stats), to:at:)` through the model, one undo
-step. The Windows app does exactly this (its Color panel's Auto button).
-
 ## Mixer automation
 Preview and export route automated paths through the audio tap. Track and submix gain and pan and
 master gain follow timeline keys with ramps between values. The mixer supports Touch recording.
 Listen back after releasing the control. There is no live monitoring of a new pass during the drag.
 Thirteen focused DSP tests passed locally. Verify the encoded audio test on a Mac.
 
+## Auto Tone
+Basic Correction uses the selected clip’s ungraded frame and applies the six shared Auto Tone values
+in one undo step. Animated parameters get a key at the measured frame. Auto Colour in the grading
+tools still uses exposure and colour wheels. Verify both actions with a trimmed clip on device.
+
 ## Colour curves and secondary
 The inspector and renderer now include Hue vs Hue, Hue vs Luma, Luma vs Saturation and Saturation
 vs Saturation. The eyedropper samples a Rec. 709 thumbnail before secondary correction. The secondary
-supports mask modes, spatial blur, temperature, tint and contrast. Check preview and exported pixels
-on Apple hardware, including HDR highlights with a mask visible.
+supports mask modes, spatial blur, temperature, tint and contrast. The inspection mask stays in editable projects.
+Rendered copies omit the mask and keep the correction, including queued snapshots. Verify HDR output
+on Apple hardware.
 
 ## Waiting in `Core/` for the iPad engine: several secondaries, and Export .cube
 - `ColorGrade.secondaries` is a list (at most 8), applied in order, each keyed on the colour the ones before it

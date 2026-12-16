@@ -169,6 +169,14 @@ impl DmatFile {
         Ok(DmatFile { width, height, precision, entries, spans, data: std::sync::Arc::new(data) })
     }
 
+    /// Frame `index` as it is stored (its checksum checked), to write again unchanged.
+    pub fn encoded(&self, index: usize) -> Result<EncodedFrame, DmatError> {
+        let (offset, length, crc) = self.spans[index];
+        let payload = &self.data[offset..offset + length];
+        if crc32::checksum(payload) != crc { return Err(DmatError::Damaged(format!("frame {index} checksum"))); }
+        Ok(EncodedFrame { entry: self.entries[index], payload: payload.to_vec() })
+    }
+
     /// Frame `index`'s matte, its checksum checked.
     pub fn frame(&self, index: usize) -> Result<Matte, DmatError> {
         let (offset, length, crc) = self.spans[index];

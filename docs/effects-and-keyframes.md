@@ -1684,8 +1684,9 @@ Auto measures the clip's own picture before its colour: exposure from the median
 white), white balance from the brightest 2 % (gain), black balance from the darkest 2 % (lift). Core:
 `ColorAnalysis.auto(_:)`, `ColorAnalysis.match(source:reference:)`, `Project.applyAutoColor`, `setColorMatch`.
 
-Lumetri's Auto in the Basic correction is a separate rule, plain numbers in and out (Core: AutoTone.swift):
+Auto Tone in Basic Correction uses the ungraded clip frame and applies six values together.
 ```swift
+model.autoTone() async -> Bool           // selected clip, measured before colour correction
 FrameColorStats.measure(_ colors: [SIMD3<Double>]) -> FrameColorStats   // 256-bin luma histogram; average shadows/midtones/highlights
 AutoTone.suggest(_ stats: FrameColorStats, midtone: Double = 0.42) -> AutoTone   // exposure, contrast, whites, blacks, temperature, tint
 Project.applyAutoTone(_ tone: AutoTone, to clipID: UUID, at time: Time?)   // keyframe-aware, one undo step

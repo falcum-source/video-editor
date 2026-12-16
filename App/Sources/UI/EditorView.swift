@@ -38,13 +38,16 @@ struct EditorView: View {
     // Older versions saved the compact split separately. A pre-existing phone or portrait
     // setting must never opt an iPad into a third column on upgrade.
     @AppStorage("workspace.splitEffects") private var splitEffects = false
-    @AppStorage("workspace.explicitLandscapeSplit") private var landscapeSplit = false
+    @AppStorage("workspace.explicitLandscapeSplit") private var requestedLandscapeSplit = false
     @AppStorage("workspace.timelineFirst") private var timelineFirst = false
     @AppStorage("workspace.browserRight") private var browserRight = false
     @AppStorage("workspace.monitorPercent") private var monitorPercent = 50
     @AppStorage("workspace.browserPercent") private var browserPercent = 42
 
     @AppStorage("workspace.panelArrangement") private var dockData = Data()
+    @State private var panelReader = SavedPanelReader()
+    private var savedPanels: SavedPanelReader.Snapshot { panelReader.read(dockData) }
+    private var landscapeSplit: Bool { savedPanels.landscapeSplit(requested: requestedLandscapeSplit) }
     @State private var browsePhotos = true
     @State private var commandSheet: EditorCommandSheet?
     @State private var compactBrowser: Bool?
@@ -128,7 +131,7 @@ struct EditorView: View {
                 }
             }
 
-            let arranged = docked && !dockData.isEmpty
+            let arranged = docked && savedPanels.custom != nil
             Group {
                 if arranged {
                     workspace(canvas)
@@ -141,7 +144,7 @@ struct EditorView: View {
             .accessibilityHidden(showVoiceOver)
             .modifier(PanelDragSurface(enabled: docked && !showVoiceOver && !model.isDragging, layout: canvas,
                                        initial: startingPanels(separate: separate),
-                                       standardWidth: dockData.isEmpty ? (separate ? sideWidth : browserWidth) : nil,
+                                       standardWidth: savedPanels.custom == nil ? (separate ? sideWidth : browserWidth) : nil,
                                        commit: { arrangement = $0 }))
             .overlay {
                 // Leave the preview playing and keep the timeline's scroll and zoom underneath.
@@ -172,7 +175,7 @@ struct EditorView: View {
             }
         }
         .onChange(of: browserRight) { _, right in
-            guard !dockData.isEmpty else { return }
+            guard savedPanels.custom != nil else { return }
             arrangement.move(.project, to: right ? .right : .left, swap: true)
         }
         .onReceive(model.player.$isPlaying) { playing in
@@ -236,12 +239,12 @@ struct EditorView: View {
     }
 
     private var arrangement: PanelArrangement {
-        get { (try? JSONDecoder().decode(PanelArrangement.self, from: dockData)) ?? PanelArrangement() }
+        get { savedPanels.custom ?? startingPanels(separate: landscapeSplit) }
         nonmutating set { dockData = (try? JSONEncoder().encode(newValue)) ?? Data() }
     }
 
     private func startingPanels(separate: Bool) -> PanelArrangement {
-        guard dockData.isEmpty else { return arrangement }
+        if let panels = savedPanels.custom { return panels }
         var panels = PanelArrangement()
         let browser: PanelDock = browserRight ? .right : .left
         if browserRight {
@@ -290,7 +293,9 @@ struct EditorView: View {
 
     private func setSplit(_ enabled: Bool) {
         splitEffects = enabled
-        landscapeSplit = enabled
+        // Leave unreadable data alone until the user explicitly chooses a layout.
+        if savedPanels.corrupt { dockData = Data() }
+        requestedLandscapeSplit = enabled
     }
 
     private func restorePanels() {
@@ -351,6 +356,13 @@ struct EditorView: View {
                 .padding(.leading, 5)
                 .accessibilityAddTraits(.isHeader)
             Spacer(minLength: 0)
+            // Side-by-side phones omit the Program header. Keep its quality control
+            // directly reachable during playback instead of burying it in Layout.
+            if compact {
+                PreviewQualityMenu(model: model, showStats: $showPlaybackStats, resolution: resolution)
+                    .lineLimit(1)
+                Divider().frame(height: 18)
+            }
             AutoCaptionButton(model: model, showsLabel: docked)
                 .disabled(showVoiceOver)
             Divider().frame(height: 18)
@@ -366,7 +378,7 @@ struct EditorView: View {
     private func panelHeader(_ title: String, note: String, panel: Panel, arranged: Bool = false) -> some View {
         let pane: EditorPane = panel == .monitor ? .program : .sequence
         // Sequence only uses this header in the docked layout. Program also appears on phones.
-        let movable = dockData.isEmpty || (panel == .monitor && !arranged) || arrangement.usesOriginalHeader(pane)
+        let movable = savedPanels.custom == nil || (panel == .monitor && !arranged) || arrangement.usesOriginalHeader(pane)
         return HStack(spacing: 4) {
             if movable {
                 WorkspaceTab(title: title, selected: true)
@@ -520,8 +532,8 @@ struct EditorView: View {
                 }
             }
             .disabled(model.isDragging)
-            .modifier(PanelToolbar(scroll: docked && !dockData.isEmpty))
-            .padding(.trailing, docked && !dockData.isEmpty && arrangement.usesOriginalHeader(.sequence) ? 44 : 0)
+            .modifier(PanelToolbar(scroll: docked && savedPanels.custom != nil))
+            .padding(.trailing, docked && savedPanels.custom != nil && arrangement.usesOriginalHeader(.sequence) ? 44 : 0)
             if !docked && (tab == .effects || tab == .controls) {
                 if splitEffects {
                     mobileEffects
@@ -582,7 +594,7 @@ struct EditorView: View {
     private func layoutMenu(docked: Bool, horizontal: Bool, compact: Bool) -> some View {
         Menu {
             if docked {
-                if dockData.isEmpty {
+                if savedPanels.custom == nil {
                     Button("Arrange panels", systemImage: "square.grid.2x2") { startDocking(floating: false) }
                 } else {
                     Button("Use standard panels") { restorePanels() }
@@ -594,7 +606,7 @@ struct EditorView: View {
                         }
                     }
                 }
-                if !dockData.isEmpty && arrangement.floating {
+                if savedPanels.custom != nil && arrangement.floating {
                     Button("Dock Effect Controls") { arrangement.dock(.controls) }
                 } else {
                     Button("Float Effect Controls", systemImage: "rectangle.on.rectangle") { startDocking(floating: true) }
@@ -629,7 +641,7 @@ struct EditorView: View {
                     if enabled { tab = .effects }
                 }
             ))
-            .disabled(docked && !dockData.isEmpty)
+            .disabled(docked && savedPanels.custom != nil)
             Toggle(horizontal && !docked ? "Timeline on left" : "Timeline on top", isOn: $timelineFirst)
             if UIDevice.current.userInterfaceIdiom == .pad && supportsMultipleWindows {
                 Button("Open Effect Controls Window", systemImage: "macwindow.badge.plus") {
@@ -640,7 +652,7 @@ struct EditorView: View {
             }
             PictureFitMenu(title: "Fit for new clips", fit: model.project.settings.defaultFit,
                            select: model.setDefaultFit)
-            if !docked && (compact || showBrowser) {
+            if !docked && !compact && showBrowser {
                 PreviewQualityMenu(model: model, showStats: $showPlaybackStats, resolution: nil)
             }
             Picker("Preview size", selection: $monitorPercent) {
@@ -656,7 +668,7 @@ struct EditorView: View {
             .disabled(cannotLeaveProject)
             if docked {
                 Toggle("Browser on right", isOn: $browserRight)
-                let separate = landscapeSplit || !dockData.isEmpty
+                let separate = landscapeSplit || savedPanels.custom != nil
                 Picker(separate ? "Side panel size" : "Browser width", selection: $browserPercent) {
                     if ![36, 42, 48].contains(browserPercent) {
                         Text(separate ? "Custom" : "\(browserPercent)%").tag(browserPercent)
