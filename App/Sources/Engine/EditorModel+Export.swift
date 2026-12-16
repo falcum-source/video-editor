@@ -43,6 +43,7 @@ extension EditorModel {
             await self.waitForReversedMedia()
             let project = self.rootProject.withoutGradePreviews()   // the whole project, also while a nested sequence is open
             let resolved = try settings.resolved(for: project)
+            let textTracks = try ExportTextTracks.make(settings, project: project, export: resolved)
             // Without burned-in captions: their tracks hidden in what is drawn (ExportSettings.includeCaptions).
             let drawn = settings.includeCaptions ? project : project.hidingCaptions()
             try self.validateExportSources(drawn, range: resolved.range, video: true, audio: resolved.audio != .none)
@@ -55,8 +56,7 @@ extension EditorModel {
             self.player.pause()
             let url = try destination ?? EditorModel.exportFileURL(for: project.name, fileExtension: resolved.fileExtension)
             var request = ExportFormats.request(built, resolved, to: url)
-            // Soft subtitles and chapters, when asked for and the writer takes them (ExportTextTracks.swift).
-            request.textTracks = ExportTextTracks.make(settings, project: project, export: resolved)
+            request.textTracks = textTracks
             // A loudness target: measured first, then gain and a true-peak limiter (EditorModel+Audio.swift).
             if resolved.audio != .none { request.audioFinish = try await self.exportFinish(settings.loudnessTarget, project: project, range: resolved.range) }
             return ExportJob.Prepared(request: request, estimatedBytes: resolved.estimatedFileSize)
