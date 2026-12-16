@@ -273,6 +273,18 @@ final class PanelWorkspaceTests: XCTestCase {
         drag("Move floating Effect Controls", dx: -44, dy: 66)
         XCTAssertLessThan(controls.frame.midX, before.midX - 20)
         XCTAssertEqual(project.frame, stationary)
+        let moved = controls.frame
+        let home = app.buttons["Back to projects"]
+        XCTAssertTrue(home.isHittable)
+        XCUIDevice.shared.orientation = .portrait
+        XCTAssertTrue(app.buttons["Timeline"].waitForHittable())
+        XCTAssertTrue(home.isHittable)
+        XCUIDevice.shared.orientation = .landscapeLeft
+        XCTAssertTrue(controls.waitForHittable())
+        XCTAssertTrue(project.waitForHittable())
+        XCTAssertEqual(controls.frame, moved)
+        XCTAssertEqual(project.frame, stationary)
+        XCTAssertTrue(home.isHittable)
         let shot = XCTAttachment(screenshot: app.screenshot())
         shot.name = "Project and Effect Controls floating independently"
         shot.lifetime = .keepAlways

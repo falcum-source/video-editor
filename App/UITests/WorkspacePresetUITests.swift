@@ -185,6 +185,24 @@ final class WorkspacePresetUITests: XCTestCase {
         app.alerts.buttons["Delete"].tap()
         XCTAssertFalse(app.buttons[name].exists)
         app.buttons["Close workspaces"].tap()
+
+        // This part of the lower tab used to insert an entire column.
+        let from = app.buttons["Effect Controls"]
+        let to = app.buttons["Effects"]
+        XCTAssertTrue(from.waitForHittable())
+        XCTAssertTrue(to.waitForHittable())
+        let start = from.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+        let edge = to.coordinate(withNormalizedOffset: CGVector(dx: 0, dy: 0.5))
+        start.press(forDuration: 0.1, thenDragTo: edge.withOffset(CGVector(dx: 12, dy: 0)),
+                    withVelocity: .slow, thenHoldForDuration: 0.3)
+        XCTAssertTrue(from.waitForHittable())
+        XCTAssertEqual(from.frame.midY, to.frame.midY, accuracy: 1)
+        XCTAssertGreaterThan(from.frame.midY, project.frame.maxY)
+        let grouped = program.frame
+        to.tap()
+        XCTAssertTrue(effects.waitForHittable())
+        XCTAssertEqual(program.frame, grouped)
+        XCTAssertTrue(home.isHittable)
         restoreEditorLayout(app)
     }
 }

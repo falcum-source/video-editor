@@ -12,6 +12,10 @@ struct PanelLayout: Equatable {
         CGRect(x: (size.width - 156) / 2, y: size.height - 66, width: 156, height: 54)
     }
 
+    // The only size condition that changes insertion menu choices. Divider
+    // hit areas and previews still use the precise size at gesture start.
+    var allowsMiddleRow: Bool { size.height >= 540 }
+
     // The editing strip must still fit a 44-point tool after pinning Export and its divider.
     static func pinsExport(available: CGFloat) -> Bool { available >= 89 }
 
@@ -195,6 +199,16 @@ struct PanelLayout: Equatable {
         for window in initial.windows {
             map.regions.append((initial.frame(for: window, in: size), nil))
         }
+        // Vertical divider targets span the whole column, including the
+        // second tab strip in a stack. Give that strip the same full 44 pt
+        // grouping area as the first, behind only Float and existing windows.
+        let headerPriority = map.regions.count
+        let columns = initial.columns
+        let lower = Set(columns.flatMap { initial.column($0).dropFirst() })
+        if lower.contains(source), let rect = rects[source] {
+            let header = rect.divided(atDistance: 44, from: .minYEdge).slice
+            map.regions.append((header, nil))
+        }
         for candidate in map.insertions {
             guard let line = candidate.divider else { continue }
             if line.width == 4 {
@@ -206,7 +220,6 @@ struct PanelLayout: Equatable {
                 map.regions.append((CGRect(x: 0, y: end - 44, width: size.width, height: 44), candidate))
             }
         }
-        let columns = initial.columns
         for (dock, rect) in rects where dock != source {
             guard let other = initial.active(dock) else { continue }
             let (header, body) = rect.divided(atDistance: 44, from: .minYEdge)
@@ -223,7 +236,9 @@ struct PanelLayout: Equatable {
                 next.move(pane, to: dock, swap: swap)
                 guard let target = next.dock(of: pane), let frame = frames(next)[target] else { continue }
                 let label = (swap ? "Swap with " : "Group with ") + other.rawValue
-                map.regions.append((area, Landing(label: label, frame: frame, result: next)))
+                let region = (area, Landing(label: label, frame: frame, result: next))
+                if !swap && lower.contains(dock) { map.regions.insert(region, at: headerPriority) }
+                else { map.regions.append(region) }
             }
         }
         return map
@@ -237,7 +252,7 @@ struct PanelLayout: Equatable {
         var plans: [Landing] = []
         let hasBottom = rects[.bottom] != nil
         let onlyMiddle = initial.groups[.middle] == [pane]
-        if (!hasBottom && !onlyMiddle) || (hasBottom && rects[.middle] == nil && size.height >= 540) {
+        if (!hasBottom && !onlyMiddle) || (hasBottom && rects[.middle] == nil && allowsMiddleRow) {
             let target: PanelDock = hasBottom ? .middle : .bottom
             var next = initial
             next.move(pane, to: target)
@@ -324,14 +339,16 @@ final class PanelMenuCache {
         }
     }
 
-    private var layout: PanelLayout?
+    private var allowsMiddleRow = false
     private var source: PanelArrangement?
     private var menus: [EditorPane: Plans] = [:]
 
     func plans(for pane: EditorPane, layout: PanelLayout, panels: PanelArrangement) -> Plans {
-        if self.layout != layout || source != panels {
+        // Plans store only labels and resulting docks, never pixel coordinates.
+        // A Stage Manager resize can reuse them until an option appears or disappears.
+        if allowsMiddleRow != layout.allowsMiddleRow || source != panels {
             menus.removeAll(keepingCapacity: true)
-            self.layout = layout
+            allowsMiddleRow = layout.allowsMiddleRow
             source = panels
         }
         if let ready = menus[pane] { return ready }

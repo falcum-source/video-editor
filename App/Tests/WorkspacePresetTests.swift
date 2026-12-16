@@ -366,4 +366,56 @@ final class WorkspacePresetTests: XCTestCase {
             }
         }
     }
+
+    func testStageManagerResizeReusesOnlyGeometryIndependentMenuPlans() throws {
+        for preset in WorkspacePreset.allCases {
+            let panels = preset.layout.arrangement(separate: preset.layout.separate)
+            let cache = PanelMenuCache()
+            let panes = PanelDock.allCases.compactMap { panels.active($0) }
+            for tall in [true, false] {
+                var plans: [EditorPane: PanelMenuCache.Plans] = [:]
+                for (width, fraction) in [(720, 0.40), (1024, 0.50), (1280, 0.60)] {
+                    for first in [true, false] {
+                        let size = CGSize(width: width, height: (tall ? 540 : 330) + (width - 720) / 3)
+                        let layout = PanelLayout(size: size, rowFraction: fraction, sideFraction: 0.23, timelineFirst: first)
+                        for pane in panes {
+                            let options = cache.plans(for: pane, layout: layout, panels: panels)
+                            if let previous = plans[pane] { XCTAssertTrue(previous === options) }
+                            plans[pane] = options
+                            let fresh = layout.insertions(pane, in: panels)
+                            XCTAssertEqual(fresh.map(\.label), options.insertions.map(\.label))
+                            XCTAssertEqual(fresh.map(\.result), options.insertions.map(\.result))
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    func testStackedHeaderEdgesAlwaysGroupEvenOverColumnInsertionStrips() throws {
+        for preset in [WorkspacePreset.studio, .wide] {
+            let original = try XCTUnwrap(preset.layout.panels)
+            let data = try JSONEncoder().encode(original)
+            let panels = try XCTUnwrap(SavedPanelReader().read(data).custom)
+            for first in [false, true] {
+                for size in sizes {
+                    let layout = PanelLayout(size: size, rowFraction: 0.6, sideFraction: 0.24, timelineFirst: first)
+                    let dock = try XCTUnwrap(panels.dock(of: .effects))
+                    let effects = try XCTUnwrap(layout.frames(panels)[dock])
+                    let pane: EditorPane = preset == .wide ? .source : .controls
+                    let map = layout.dropMap(pane, in: panels, standardWidth: nil)
+                    let own = layout.dropMap(.effects, in: panels, standardWidth: nil)
+                    for x in [effects.minX + 1, effects.minX + 22, effects.midX, effects.maxX - 1] {
+                        for y in [effects.minY, effects.minY + 22, effects.minY + 43] {
+                            let point = CGPoint(x: x, y: y)
+                            let drop = try XCTUnwrap(map.landing(at: point))
+                            XCTAssertEqual(drop.label, "Group with Effects")
+                            XCTAssertEqual(drop.result.dock(of: pane), drop.result.dock(of: .effects))
+                            XCTAssertNil(own.landing(at: point))
+                        }
+                    }
+                }
+            }
+        }
+    }
 }
