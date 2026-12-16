@@ -45,7 +45,7 @@ Done: 1 detection screens; 2, 9, 17 (win-screens); 3, 5, 12, 13, 16 (win-analysi
 - win-design: a consistency pass over every window (no new features).
 - win-gpu-decode: smooth reverse and speed-ramp playback; smart rendering (copy untouched segments on export).
 - win-gpu-render: Remove background on the GPU (mask as an R8 texture), then a 10-bit preview path for HDR clips; Lumetri fields when win-looks-core lands them.
-- win-e2e: self-test checks for audio effects, effect presets, Library placement, auto reframe, keyframe graph, exchange export.
+- win-e2e: self-test checks for what landed since: auto reframe sequence, Library import, saved export presets and the export queue, moods/voice enhancer/limiter, HDR10 export tags, sequence tabs and multicam source, trim mode; then a check that a big project (500 clips) opens, scrolls and exports in a set time.
 - win-mixer-nesting-ui: iPad vs Windows audio engine gaps (track and master effects from MixRouting.swift, buses, sends); list the gaps first, then build them.
 - win-looks-core: keyframe graph port, then Lumetri fields in both cores (highlights, shadows, whites, blacks, vibrance, faded film, sharpen, tints, vignette roundness/feather); win-core-edits: Swift ports (graphic templates done, censors, chapters, ActionList).
 - win-curves: transform handles and mask editing on the Program monitor; the keyframe graph editor and motion path.
