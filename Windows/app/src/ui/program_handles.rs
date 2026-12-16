@@ -11,6 +11,7 @@ use super::theme;
 use crate::editor::looks::ClipProperty;
 use crate::editor::Editor;
 use crate::export::plan::{placement, Affine};
+use editor_core::keyframe_graph::{KeyframeHandleSide, PathPoint, SpatialInterpolation};
 use editor_core::masks::{Mask, MaskParameter, MaskShape};
 use editor_core::{Clip, ClipTransform, EditError, Id, MediaKind, Project, Time, TrackKind};
 use egui::{pos2, vec2, Color32, Pos2, Rect, Sense, Shape, Stroke};
@@ -84,6 +85,8 @@ enum Drag {
     MaskSize { corner: (i8, i8), hx: f64, hy: f64 },
     MaskRotate { rotation: f64, last: f32, turned: f32 },
     MaskFeather,
+    PathPoint { from: PathPoint, grabbed: Pos2 },
+    Tangent,
 }
 
 /// The handles over the monitor. `area`: where the frame is drawn.
@@ -107,6 +110,7 @@ pub fn overlay(ui: &mut egui::Ui, editor: &mut Editor, area: Rect) {
         None => {
             if editing_mask(ui.ctx()).is_some() { set_editing_mask(ui.ctx(), None); }
             transform_handles(ui, editor, &painter, &g, &clip, now);
+            motion_path(ui, editor, &painter, &g, &clip, now);
         }
     }
 }
@@ -270,6 +274,69 @@ fn transform_handles(ui: &mut egui::Ui, editor: &mut Editor, painter: &egui::Pai
     round(painter, knob, rotating, LINE);
     painter.line_segment([centre - vec2(6.0, 0.0), centre + vec2(6.0, 0.0)], Stroke::new(1.0_f32, LINE));
     painter.line_segment([centre - vec2(0.0, 6.0), centre + vec2(0.0, 6.0)], Stroke::new(1.0_f32, LINE));
+}
+
+// MARK: The motion path
+
+/// The clip's motion path, when its position follows one (Effect Controls' Motion section turns it on): the curve,
+/// a dot for every frame, its points (filled at the playhead) and their tangent handles. Drag a point to move it, a
+/// handle to curve the path (Ctrl or Alt breaks it from the other side).
+fn motion_path(ui: &mut egui::Ui, editor: &mut Editor, painter: &egui::Painter, g: &Geometry, clip: &Clip, now: Time) {
+    let Some(path) = editor.project().motion_path_graph(clip.id, 160) else { return };
+    let area = g.area;
+    let screen = |p: PathPoint| pos2(area.center().x + p.x as f32 * area.width(), area.center().y + p.y as f32 * area.height());
+    let id = clip.id;
+    let base = egui::Id::new(("motion-path", id));
+    let break_tangents = ui.input(|i| i.modifiers.command || i.modifiers.alt);
+    let colour = Color32::from_rgb(250, 250, 250);
+
+    let curve: Vec<Pos2> = path.curve.iter().map(|p| screen(*p)).collect();
+    outline(painter, curve, false, colour.gamma_multiply(0.85));
+    for dot in &path.frame_dots { painter.circle_filled(screen(*dot), 1.6, colour.gamma_multiply(0.7)); }
+
+    for (n, point) in path.points.iter().enumerate() {
+        let at = screen(point.position);
+        let time = point.time;
+        if point.interpolation != SpatialInterpolation::Linear {
+            for (side, end) in [(KeyframeHandleSide::Incoming, point.in_handle), (KeyframeHandleSide::Outgoing, point.out_handle)] {
+                let e = screen(end);
+                if e.distance(at) < 1.0 { continue; }
+                let r = ui.interact(Rect::from_center_size(e, vec2(12.0, 12.0)), base.with(("tangent", n, side == KeyframeHandleSide::Incoming)), Sense::drag())
+                    .on_hover_cursor(egui::CursorIcon::Grab);
+                r.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Slider, true, "Motion path tangent"));
+                let hot = r.hovered() || r.dragged();
+                painter.line_segment([at, e], Stroke::new(1.0_f32, colour.gamma_multiply(0.7)));
+                round(painter, e, hot, colour);
+                if r.drag_started() { start(ui, editor, Drag::Tangent); }
+                if let (true, Some(Drag::Tangent)) = (r.dragged(), current(ui)) {
+                    if let Some(p) = r.interact_pointer_pos() {
+                        let handle = PathPoint { x: ((p.x - area.center().x) / area.width()) as f64, y: ((p.y - area.center().y) / area.height()) as f64 };
+                        let _ = editor.drag_update(move |pr| pr.set_motion_path_tangent(id, time, side, handle, break_tangents));
+                    }
+                }
+                if r.drag_stopped() { finish(ui, editor, "Motion path tangent"); }
+            }
+        }
+        let r = ui.interact(Rect::from_center_size(at, vec2(14.0, 14.0)), base.with(("point", n)), Sense::click_and_drag())
+            .on_hover_cursor(egui::CursorIcon::Move);
+        r.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Slider, true, format!("Motion path point {}", n + 1)));
+        let hot = r.hovered() || r.dragged();
+        let here = editor.project().settings.frame_rate.snap(time) == now;
+        let fill = if hot { theme::ACCENT_FILL } else if here { colour } else { Color32::from_black_alpha(160) };
+        painter.rect(Rect::from_center_size(at, vec2(HANDLE, HANDLE)), 0, fill, Stroke::new(1.2_f32, colour), egui::StrokeKind::Middle);
+        if r.clicked() { editor.pause(); editor.seek(time); }
+        if r.drag_started() {
+            if let Some(p) = r.interact_pointer_pos() { start(ui, editor, Drag::PathPoint { from: point.position, grabbed: p }); }
+        }
+        if let (true, Some(Drag::PathPoint { from, grabbed })) = (r.dragged(), current(ui)) {
+            if let Some(p) = r.interact_pointer_pos() {
+                let d = p - grabbed;
+                let to = PathPoint { x: from.x + (d.x / area.width()) as f64, y: from.y + (d.y / area.height()) as f64 };
+                let _ = editor.drag_update(move |pr| pr.move_motion_path_point(id, time, to));
+            }
+        }
+        if r.drag_stopped() { finish(ui, editor, "Move path point"); }
+    }
 }
 
 // MARK: A mask
