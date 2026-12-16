@@ -150,7 +150,8 @@ pub fn find_models() -> Option<ModelFiles> {
 pub fn missing_models_message() -> String {
     let folder = model_folders().last().map(|p| p.display().to_string()).unwrap_or_else(|| "Models".into());
     format!("Remove background needs its models (SAM 2.1 and BEN2, about 480 MB) and ONNX Runtime in {folder}. \
-             Put the sam2 folder, BEN2_Base.onnx and {} there, then try again.", runtime_name())
+             Put the sam2 folder, BEN2_Base.onnx and {} there (Clip > Get the cutout models… downloads all but SAM 2.1), \
+             then try again.", runtime_name())
 }
 
 /// The stacked SAM 2.1 + BEN2 backend, loaded once.

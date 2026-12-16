@@ -40,6 +40,9 @@ pub struct SubjectMasker {
     running: Option<Running>,
 }
 
+/// The frame's size, the picture's size, the clip's placement now and its "original size" share.
+type Geometry = ((f64, f64), (f64, f64), editor_core::ClipTransform, f64);
+
 /// A click this close to a dot (in points) takes the dot away.
 const DOT_HIT: f32 = 10.0;
 
@@ -69,7 +72,7 @@ impl SubjectMasker {
     pub fn is_working(&self) -> bool { self.running.is_some() }
 
     /// The frame and picture sizes and the clip's placement now, for turning monitor points into picture points.
-    fn geometry(editor: &Editor, clip: Id) -> Option<((f64, f64), (f64, f64), editor_core::ClipTransform, f64)> {
+    fn geometry(editor: &Editor, clip: Id) -> Option<Geometry> {
         let p = editor.project();
         let c = p.clip(clip)?;
         let t = editor.playhead();
