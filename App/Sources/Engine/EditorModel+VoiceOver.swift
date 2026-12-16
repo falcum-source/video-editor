@@ -23,6 +23,7 @@ extension EditorModel {
         guard !isGone, !Task.isCancelled else { return false }
         // Asked meanwhile (a second tap while the permission question was up).
         guard !voiceOver.isRecording else { return true }
+        speakerAudition.stop()
         player.pause()
         let start = project.settings.frameRate.snap(player.time)
         let url = library.folder.appendingPathComponent(UUID().uuidString + ".m4a")

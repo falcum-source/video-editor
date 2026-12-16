@@ -1,0 +1,150 @@
+import AVFoundation
+import Combine
+import EditorCore
+import UIKit
+
+/// Main-thread transport for a single review. It never configures the audio
+/// session, replaces the editor's player item, or writes project history.
+final class SpeakerAudition: ObservableObject {
+    enum State: Equatable {
+        case idle, preparing, playing, finished, failed(String)
+    }
+
+    @Published private(set) var state: State = .idle
+    var active: Bool { state == .preparing || state == .playing }
+
+    private var transport: AVPlayer?
+    private var preparation: Task<Void, Never>?
+    private var status: NSKeyValueObservation?
+    private var watching = Set<AnyCancellable>()
+    private var generation = UUID()
+
+    func stop() { finish(.idle) }
+
+    private func finish(_ result: State) {
+        generation = UUID()
+        preparation?.cancel()
+        preparation = nil
+        watching.removeAll()
+        status?.invalidate()
+        status = nil
+        transport?.pause()
+        transport = nil
+        if state != result { state = result }
+    }
+
+    @MainActor
+    func start(model: EditorModel, source: UUID?, timeline: [TimelineWord], selection: ClosedRange<Int>) {
+        stop()
+        let token = generation
+        do {
+            guard model.isOpen, !model.isGone, !model.isRecordingVoiceOver, !model.voiceOver.isRecording,
+                  UIApplication.shared.applicationState == .active else { throw SpeakerPassage.Failure.unavailable }
+            let id: UUID
+            if let source { id = source }
+            else if timeline.indices.contains(selection.lowerBound) { id = timeline[selection.lowerBound].mediaID }
+            else { throw SpeakerPassage.Failure.selection }
+            guard let file = model.transcripts.transcript(id), let item = model.rootProject.mediaItem(id),
+                  let entry = model.library.entry(id) else { throw SpeakerPassage.Failure.unavailable }
+            let saved = model.transcripts.sourceStreams(id)
+            let passage = try SpeakerPassage(root: model.rootProject, project: model.project, transcript: file,
+                                              source: source, timeline: timeline, selection: selection,
+                                              saved: saved, trackIDs: entry.streams.map { Int($0.trackID) })
+            guard model.library.reviewedAudio(item, streams: passage.streams)?.asset === entry.asset else {
+                throw SpeakerPassage.Failure.changed
+            }
+            model.player.pause()
+            state = .preparing
+            watch(model, token: token)
+            preparation = Task { @MainActor [weak self, weak model] in
+                do {
+                    let audio = try await Self.audio(passage, from: entry)
+                    guard let self, self.generation == token, !Task.isCancelled else { return }
+                    guard let model, !model.isGone, model.isOpen, !model.isRecordingVoiceOver,
+                          !model.player.isPlaying, UIApplication.shared.applicationState == .active,
+                          model.rootProject.mediaItem(id) == item, model.transcripts.transcript(id) == file,
+                          model.transcripts.sourceStreams(id) == saved,
+                          model.library.reviewedAudio(item, streams: passage.streams)?.asset === entry.asset
+                    else { throw SpeakerPassage.Failure.changed }
+                    try model.transcripts.checkCurrent([id])
+                    self.play(audio, token: token)
+                } catch {
+                    guard let self, self.generation == token else { return }
+                    self.finish(.failed(error.localizedDescription))
+                }
+            }
+        } catch {
+            finish(.failed(error.localizedDescription))
+        }
+    }
+
+    private func watch(_ model: EditorModel, token: UUID) {
+        let cancel: () -> Void = { [weak self] in
+            guard let self, self.generation == token else { return }
+            self.stop()
+        }
+        // The editor publishes these synchronously on main, before another
+        // player can start, a source can change or an undo can install a new edit.
+        model.player.$isPlaying.filter { $0 }.sink { _ in cancel() }.store(in: &watching)
+        model.$isRecordingVoiceOver.filter { $0 }.sink { _ in cancel() }.store(in: &watching)
+        model.$history.dropFirst().sink { _ in cancel() }.store(in: &watching)
+        model.$timelinePath.dropFirst().sink { _ in cancel() }.store(in: &watching)
+        model.transcripts.$all.dropFirst().sink { _ in cancel() }.store(in: &watching)
+        for name in [UIApplication.willResignActiveNotification, UIApplication.didEnterBackgroundNotification,
+                     AVAudioSession.interruptionNotification, AVAudioSession.routeChangeNotification,
+                     AVAudioSession.mediaServicesWereResetNotification] {
+            NotificationCenter.default.publisher(for: name)
+                .receive(on: DispatchQueue.main)
+                .sink { _ in cancel() }.store(in: &watching)
+        }
+    }
+
+    private func play(_ audio: AVComposition, token: UUID) {
+        preparation = nil
+        let item = AVPlayerItem(asset: audio)
+        item.forwardPlaybackEndTime = audio.duration
+        let player = AVPlayer(playerItem: item)
+        player.actionAtItemEnd = .pause
+        transport = player
+        let finish: (Bool) -> Void = { [weak self] played in
+            guard let self, self.generation == token else { return }
+            self.finish(played ? .finished : .failed(SpeakerPassage.Failure.unavailable.localizedDescription))
+        }
+        let center = NotificationCenter.default
+        center.publisher(for: .AVPlayerItemDidPlayToEndTime, object: item)
+            .receive(on: DispatchQueue.main).sink { _ in finish(true) }.store(in: &watching)
+        center.publisher(for: .AVPlayerItemFailedToPlayToEndTime, object: item)
+            .receive(on: DispatchQueue.main).sink { _ in finish(false) }.store(in: &watching)
+        status = item.observe(\.status, options: [.initial, .new]) { item, _ in
+            if item.status == .failed { DispatchQueue.main.async { finish(false) } }
+        }
+        state = .playing
+        player.play()
+    }
+
+    /// No preroll or timer-based stop. Only selected audio exists in this
+    /// composition. Round inward on each track's grid and preserve late starts.
+    static func audio(_ passage: SpeakerPassage, from entry: MediaLibrary.Loaded) async throws -> AVComposition {
+        let mix = AVMutableComposition()
+        for index in passage.streams {
+            try Task.checkCancellation()
+            guard let source = entry.audio(stream: index) else { throw SpeakerPassage.Failure.changed }
+            let (own, scale) = try await source.load(.timeRange, .naturalTimeScale)
+            try Task.checkCancellation()
+            guard scale > 0, own.start.isNumeric, own.duration.isNumeric else { throw SpeakerPassage.Failure.unavailable }
+            let start = max(own.start, passage.range.start.cm).convertScale(scale, method: .roundTowardPositiveInfinity)
+            let end = min(own.end, passage.range.end.cm).convertScale(scale, method: .roundTowardNegativeInfinity)
+            guard end > start else { continue }
+            guard let track = mix.addMutableTrack(withMediaType: .audio, preferredTrackID: kCMPersistentTrackID_Invalid)
+            else { throw SpeakerPassage.Failure.unavailable }
+            track.naturalTimeScale = scale
+            let offset = CMTimeSubtract(start, passage.range.start.cm).convertScale(scale, method: .roundTowardZero)
+            try track.insertTimeRange(CMTimeRange(start: start, end: end), of: source, at: offset)
+            guard track.segments.filter({ !$0.isEmpty }).allSatisfy({
+                $0.sourceTrackID == source.trackID && $0.timeMapping.source.start >= start && $0.timeMapping.source.end <= end
+            }) else { throw SpeakerPassage.Failure.changed }
+        }
+        guard mix.duration.isNumeric, mix.duration > .zero else { throw SpeakerPassage.Failure.unavailable }
+        return mix
+    }
+}

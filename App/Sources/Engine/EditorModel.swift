@@ -12,6 +12,7 @@ final class EditorModel: ObservableObject {
     let store: ProjectStore
     let library: MediaLibrary
     let player: PlayerEngine
+    let speakerAudition = SpeakerAudition()
     let exporter: Exporter
     let thumbnails: ThumbnailCache
     /// The shapes of the project's sounds, for the timeline. Made in the background and kept in the project's folder.
@@ -252,6 +253,7 @@ final class EditorModel: ObservableObject {
 
     /// Pauses and saves now.
     func close() {
+        speakerAudition.stop()
         // A drag that never ended (its screen went away under the finger) didn't happen.
         cancelDrag()
         // A voice-over going on is kept, as if stopped.
