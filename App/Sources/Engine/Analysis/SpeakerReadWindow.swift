@@ -37,6 +37,25 @@ struct SpeakerReadWindow {
         return windows
     }
 
+    /// The fixed-size reader rounds capacity up in floating point. For
+    /// example 1.1 s can allocate 52,801 slots for 52,800 actual frames.
+    static func exactFrames(duration: Time, capacity: Int) -> Int? {
+        let step = Time.perSecond / 48_000
+        guard duration.flicks > 0, duration.flicks.isMultiple(of: step),
+              let frames = Int(exactly: duration.flicks / step),
+              capacity == frames || capacity == frames + 1 else { return nil }
+        return frames
+    }
+
+    /// Quantised timestamps may land a fraction of a sample off grid.
+    /// Half a sample is ambiguous. A whole sample is a real gap or overlap.
+    static func packetStarts(at offset: Time, frame: Int, rate: Int) -> Bool {
+        guard (8_000...48_000).contains(rate), (0...rate / 4).contains(frame),
+              offset.flicks >= 0, offset.flicks <= Time.perSecond / 4 else { return false }
+        let error = offset.flicks * Int64(rate) - Int64(frame) * Time.perSecond
+        return abs(error) < Time.perSecond / 2
+    }
+
     /// A converter can withhold its last output frames. Retry only a short
     /// suffix at native rate. Never infer silence from the preallocated zeros.
     static func missingTail(frames: Int, decoded: IndexSet) -> Range<Int>? {
@@ -49,12 +68,13 @@ struct SpeakerReadWindow {
     /// the missing end of the 48 kHz window. Require continuous native samples
     /// through its last instant, even on the *other* microphone.
     static func recoverTail(_ native: [Float], rate: Int, into pcm: inout [Float],
-                            decoded: inout IndexSet) {
-        guard let missing = missingTail(frames: pcm.count, decoded: decoded),
+                            decoded: inout IndexSet, frames: Int? = nil) {
+        let count = frames ?? pcm.count
+        guard count <= pcm.count, let missing = missingTail(frames: count, decoded: decoded),
               (8_000...48_000).contains(rate), native.count <= rate / 4,
-              native.count * 48_000 == min(pcm.count, 12_000) * rate,
+              native.count * 48_000 == min(count, 12_000) * rate,
               native.allSatisfy(\.isFinite) else { return }
-        let start = max(0, pcm.count - 12_000)
+        let start = max(0, count - 12_000)
         for frame in missing {
             let position = (frame - start) * rate
             let i = position / 48_000

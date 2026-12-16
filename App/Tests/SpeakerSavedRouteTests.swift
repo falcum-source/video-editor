@@ -125,6 +125,27 @@ final class SpeakerSavedRouteTests: XCTestCase {
         XCTAssertEqual(model.transcripts.confirmedMicrophones[item.id], [0, 1])
     }
 
+    func testCancelledTailReadCannotUseEvenTheLastSample() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let file = try await interview(in: root)
+        let asset = AVURLAsset(url: file)
+        let tracks = try await asset.loadTracks(withMediaType: .audio)
+        let track = try XCTUnwrap(tracks.last)
+        let job = Task {
+            var decoded = IndexSet(integersIn: 0..<191_999)
+            var pcm = [Float](repeating: 0, count: 192_000)
+            withUnsafeCurrentTask { $0?.cancel() }
+            XCTAssertThrowsError(try EditorModel.recoverSpeakerTail(asset: asset, track: track,
+                range: TimeRange(start: .zero, end: Time(seconds: 4)), pcm: &pcm, decoded: &decoded)) {
+                XCTAssertTrue($0 is CancellationError)
+            }
+            XCTAssertFalse(decoded.contains(191_999))
+        }
+        await job.value
+    }
+
     func testNativeTrackEndReadRecoversOnlyTheMissingFramesOnBothTracks() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
