@@ -17,15 +17,15 @@ final class CreativeLookTests: XCTestCase {
             return XCTFail("No playable demo project")
         }
         let red = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Red,'")).firstMatch
-        XCTAssertTrue(red.waitForExistence(timeout: 5))
+        XCTAssertTrue(red.appears(within: 5))
         if !red.isSelected { red.tap() }
 
         app.buttons["Effects"].tap()
         let browse = app.scrollViews["editor.effectBrowser"].buttons["Browse looks"].firstMatch
-        XCTAssertTrue(browse.waitForExistence(timeout: 3))
+        XCTAssertTrue(browse.appears(within: 3))
         browse.tap()
         let film = app.buttons["Warm film"]
-        XCTAssertTrue(film.waitForExistence(timeout: 5))
+        XCTAssertTrue(film.appears(within: 5))
         XCTAssertTrue(app.buttons["Import .cube"].exists)
         capture("Built-in and project looks", in: app)
         film.tap()
@@ -35,14 +35,14 @@ final class CreativeLookTests: XCTestCase {
         let currentLook = inspector.buttons["Browse looks"].firstMatch
         assertLook("Warm film", on: currentLook)
         let slider = inspector.sliders["Look intensity"].firstMatch
-        XCTAssertTrue(slider.waitForExistence(timeout: 5))
+        XCTAssertTrue(slider.appears(within: 5))
         let initialValue = slider.value as? String
         dragInspectorSlider(slider, in: app, from: 1, to: 0.4)
         let reduced = slider.value as? String
         XCTAssertNotEqual(initialValue, reduced)
         inspector.buttons["Add Look intensity keyframe"].firstMatch.tap()
         let removeKey = inspector.buttons["Remove Look intensity keyframe"].firstMatch
-        XCTAssertTrue(removeKey.waitForExistence(timeout: 3))
+        XCTAssertTrue(removeKey.appears(within: 3))
         inspector.buttons["Look intensity keyframe options"].firstMatch.tap()
         app.descendants(matching: .any)["Ease out"].firstMatch.tap()
         capture("Look intensity keyframe", in: app)
@@ -53,15 +53,15 @@ final class CreativeLookTests: XCTestCase {
         night.tap()
         // The old and new looks share the same intensity and diamond.
         assertLook("Cool night", on: currentLook)
-        XCTAssertTrue(removeKey.waitForExistence(timeout: 5))
+        XCTAssertTrue(removeKey.appears(within: 5))
         XCTAssertEqual(slider.value as? String, reduced)
         inspector.buttons["Remove look"].firstMatch.tap()
         assertLook("None", on: currentLook)
         XCTAssertTrue(slider.waitForNonExistence(timeout: 4))
         undoInspectorEdit(app)
         assertLook("Cool night", on: currentLook)
-        XCTAssertTrue(slider.waitForExistence(timeout: 4))
-        XCTAssertTrue(removeKey.waitForExistence(timeout: 3))
+        XCTAssertTrue(slider.appears(within: 4))
+        XCTAssertTrue(removeKey.appears(within: 3))
         XCTAssertEqual(slider.value as? String, reduced)
     }
 

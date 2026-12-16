@@ -25,6 +25,29 @@ final class PanelSplitTests: XCTestCase {
         }
     }
 
+    func testGroupedTabsAndMenuFitWithoutScrollingOrShiftingTheProgram() throws {
+        for width: CGFloat in [720, 744, 834, 1024, 1194, 1280, 1366] {
+            for side in [PanelDock.left, .right] {
+                for percent in [36, 42, 48] {
+                    let canvas = PanelLayout(size: CGSize(width: width, height: 450), rowFraction: 0.5,
+                                             sideFraction: CGFloat(percent) / 168, timelineFirst: false)
+                    var panels = PanelArrangement()
+                    for pane in [EditorPane.project, .effects, .controls, .sequence] {
+                        panels.move(pane, to: side)
+                    }
+                    let frames = canvas.frames(panels)
+                    let group = try XCTUnwrap(panels.groups[side])
+                    let strip = try XCTUnwrap(frames[side])
+                    XCTAssertGreaterThanOrEqual(strip.width, CGFloat(group.count + 1) * 44)
+                    for tab in group {
+                        panels.reveal(tab)
+                        XCTAssertEqual(canvas.frames(panels), frames)
+                    }
+                }
+            }
+        }
+    }
+
     func testFiveColumnToolsAndPlaybackRemainReachable() throws {
         var panels = PanelArrangement()
         _ = try XCTUnwrap(panels.insertColumn(.effects, at: 1))

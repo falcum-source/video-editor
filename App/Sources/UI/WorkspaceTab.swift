@@ -17,11 +17,21 @@ struct WorkspaceTab: View {
     let title: String
     let selected: Bool
     var compactSymbol: String?
+    var adaptivePane: EditorPane?
 
     var body: some View {
         Group {
             if let compactSymbol {
                 Image(systemName: compactSymbol).font(.system(size: 16, weight: .medium))
+            } else if let adaptivePane {
+                ViewThatFits {
+                    Text(title).fixedSize().padding(.horizontal, 9)
+                    Text(adaptivePane == .controls ? "Controls" : title)
+                        .fixedSize().padding(.horizontal, 3)
+                    Image(systemName: adaptivePane.tabSymbol)
+                        .font(.system(size: 16, weight: .medium))
+                        .frame(width: 20, height: 20)
+                }
             } else {
                 Text(title).lineLimit(1).minimumScaleFactor(0.8)
             }
@@ -29,7 +39,7 @@ struct WorkspaceTab: View {
         // A fixed weight and identical insets keep adjacent drag targets still.
         .font(.caption.weight(.medium))
         .foregroundStyle(selected ? Color.white : Color(red: 0.79, green: 0.82, blue: 0.88))
-        .padding(.horizontal, 9)
+        .padding(.horizontal, adaptivePane == nil ? 9 : 0)
         .padding(.top, 6)
         .frame(minWidth: 44, minHeight: 44)
         .background {
@@ -44,5 +54,17 @@ struct WorkspaceTab: View {
         .contentShape(Rectangle())
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(title)
+    }
+}
+
+private extension EditorPane {
+    var tabSymbol: String {
+        switch self {
+        case .project: "rectangle.stack"
+        case .effects: "sparkles"
+        case .controls: "slider.horizontal.3"
+        case .program: "play.rectangle"
+        case .sequence: "rectangle.split.3x1"
+        }
     }
 }

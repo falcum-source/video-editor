@@ -63,7 +63,35 @@ final class TranscriptStore: ObservableObject {
 
     // Session only. Older files contain no evidence of how a number was assigned.
     // Keep source-word indices for the live scan, never voice features or audio.
-    private(set) var inferredSpeakerWords: [UUID: Set<Int>] = [:]
+    @Published private(set) var inferredSpeakerWords: [UUID: Set<Int>] = [:] {
+        didSet { reviewRevision = UUID() }
+    }
+    private var reviewRevision = UUID()
+
+    /// Confirmation changes only this session's evidence for future scans. Never
+    /// rewrite the transcript or its microphone choices to toggle this flag.
+    struct Confirmation {
+        fileprivate let revision: UUID
+        fileprivate let mediaID: UUID
+        fileprivate let words: Set<Int>
+    }
+
+    func confirmSpeaker(_ speaker: Int, in id: UUID, words: Set<Int>) -> Confirmation? {
+        guard (0..<64).contains(speaker), !words.isEmpty, let file = all[id],
+              var pending = inferredSpeakerWords[id], words.isSubset(of: pending),
+              words.allSatisfy({ Guess(file, at: $0)?.speaker == speaker }) else { return nil }
+        pending.subtract(words)
+        inferredSpeakerWords[id] = pending.isEmpty ? nil : pending
+        return Confirmation(revision: reviewRevision, mediaID: id, words: words)
+    }
+
+    /// Any newer review, transcript save or recording swap invalidates this token.
+    func undoConfirmation(_ confirmation: Confirmation) -> Bool {
+        guard reviewRevision == confirmation.revision else { return false }
+        inferredSpeakerWords[confirmation.mediaID, default: []].formUnion(confirmation.words)
+        return true
+    }
+
     private struct Guess: Equatable {
         let range: TimeRange
         let speaker: Int
@@ -172,15 +200,33 @@ final class TranscriptStore: ObservableObject {
 
     // Each editor window has its own store. Only back up and replace the version this window analysed.
     private func checkedOriginal(_ id: UUID) throws -> Data? {
+        try Self.checkedOriginal(at: file(id), expected: all[id], source: sources[id],
+                                 streams: routes[id], confirmed: confirmed.contains(id))
+    }
+
+    /// Audition does not write to disk. Snapshot the expected record on main
+    /// and check its potentially large saved words away from the transport.
+    @MainActor
+    func checkForAudition(_ id: UUID) async throws {
+        let url = file(id), source = sources[id], streams = routes[id], chosen = confirmed.contains(id)
+        guard let expected = all[id] else { throw StaleTranscript() }
+        try await Task.detached(priority: .userInitiated) {
+            _ = try Self.checkedOriginal(at: url, expected: expected, source: source,
+                                         streams: streams, confirmed: chosen)
+        }.value
+    }
+
+    private static func checkedOriginal(at url: URL, expected: Transcript?, source: String?,
+                                        streams: [Int]?, confirmed: Bool) throws -> Data? {
         let data: Data
         do {
-            data = try Data(contentsOf: file(id))
-        } catch let error as CocoaError where error.code == .fileReadNoSuchFile && all[id] == nil {
+            data = try Data(contentsOf: url)
+        } catch let error as CocoaError where error.code == .fileReadNoSuchFile && expected == nil {
             return nil
         } catch { throw StaleTranscript() }
-        guard let expected = all[id], let record = try? JSONDecoder().decode(StoredTranscript.self, from: data),
-              record.source == nil || record.source == sources[id],
-              record.value == expected, record.streams == routes[id], record.confirmed == confirmed.contains(id) else { throw StaleTranscript() }
+        guard let expected, let record = try? JSONDecoder().decode(StoredTranscript.self, from: data),
+              record.source == nil || record.source == source,
+              record.value == expected, record.streams == streams, record.confirmed == confirmed else { throw StaleTranscript() }
         return data
     }
 

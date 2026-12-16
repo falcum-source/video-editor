@@ -12,7 +12,7 @@ extension EditorModel {
     /// Named versions are never pruned.
     @discardableResult
     func saveVersion(name: String) -> ProjectVersion? {
-        saveNow()
+        guard ownsSavedSource(), saveNow() else { return nil }
         let version = versionKeeper.take(rootProject, kind: .manual, name: versionKeeper.manualName(name))
         if version == nil { message = "Couldn't save a version of the project." }
         return version
@@ -21,7 +21,7 @@ extension EditorModel {
     /// Keeps the project as it is right before an operation that changes much at once ("Before Nest"). Called by
     /// the engine itself (nest, remove unused media, normalise, relink, project settings, restoring a version).
     func snapshotBefore(_ operation: String) {
-        guard !isDragging else { return }
+        guard !isDragging, ownsSavedSource() else { return }
         versionKeeper.take(rootProject, kind: .beforeOperation, name: VersionIndex.beforeName(operation))
     }
 
@@ -33,6 +33,7 @@ extension EditorModel {
     @MainActor
     @discardableResult
     func restoreVersion(_ version: ProjectVersion, asCopy: Bool) async throws -> UUID {
+        guard !retired, asCopy || ownsSavedSource() else { throw AppSession.SessionError.unsaved }
         var restored = try versionKeeper.project(of: version)
         if asCopy {
             // The version supplies the timeline. Copy only the saved project folder
@@ -74,7 +75,9 @@ extension EditorModel {
             prepared.append((item.id, entry.canPlay(item) ? entry : nil))
         }
         try Task.checkCancellation()
-        guard !isGone, !isDragging, rootProject == before else { throw EditError.outOfRange }
+        guard !isGone, !isDragging, rootProject == before,
+              versions.contains(where: { $0.id == version.id }) else { throw EditError.outOfRange }
+        guard ownsSavedSource() else { throw AppSession.SessionError.unsaved }
         if restored == before { return before.id }
         try invalidateChangedAnalysis(from: before, to: restored, in: store.folder(before.id))
         snapshotBefore("Restore version")
@@ -90,11 +93,15 @@ extension EditorModel {
     }
 
     /// Removes a saved version for good.
-    func deleteVersion(_ id: UUID) { versionKeeper.remove(id) }
+    func deleteVersion(_ id: UUID) {
+        if ownsSavedSource() { versionKeeper.remove(id) }
+    }
 
     /// Renames a saved version (it then counts as the user's own and is kept). False for a blank name.
     @discardableResult
-    func renameVersion(_ id: UUID, to name: String) -> Bool { versionKeeper.rename(id, to: name) }
+    func renameVersion(_ id: UUID, to name: String) -> Bool {
+        ownsSavedSource() && versionKeeper.rename(id, to: name)
+    }
 
     /// Media items whose file isn't in `folder` are unlinked (`fileName` empty), so relinking can find them.
     private static func unlinkMissingFiles(_ project: inout Project, in folder: URL,

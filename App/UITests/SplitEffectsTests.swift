@@ -17,18 +17,18 @@ final class SplitEffectsTests: XCTestCase {
         }
         restoreEditorLayout(app)
         let red = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Red,'")).firstMatch
-        XCTAssertTrue(red.waitForExistence(timeout: 5))
+        XCTAssertTrue(red.appears(within: 5))
         if !red.isSelected { red.tap() }
         app.buttons["Layout"].tap()
         app.descendants(matching: .any)["Show both effects panels"].firstMatch.tap()
         let preset = app.buttons["Monochrome"]
-        XCTAssertTrue(preset.waitForExistence(timeout: 4))
+        XCTAssertTrue(preset.appears(within: 4))
         preset.tap()
-        XCTAssertTrue(app.buttons["Reset Saturation"].waitForExistence(timeout: 4))
+        XCTAssertTrue(app.buttons["Reset Saturation"].appears(within: 4))
         for orientation in [UIDeviceOrientation.portrait, .landscapeLeft] {
             XCUIDevice.shared.orientation = orientation
             let reset = app.buttons["Reset Saturation"]
-            XCTAssertTrue(reset.waitForExistence(timeout: 4))
+            XCTAssertTrue(reset.appears(within: 4))
             XCTAssertTrue(reset.isEnabled)
             XCTAssertTrue(preset.exists)
             XCTAssertFalse(preset.frame.intersects(reset.frame))
@@ -39,7 +39,7 @@ final class SplitEffectsTests: XCTestCase {
         }
         restoreEditorLayout(app)
         XCTAssertFalse(app.buttons["Combine effects tabs"].exists)
-        XCTAssertTrue(app.buttons["Effect Controls"].waitForExistence(timeout: 4))
+        XCTAssertTrue(app.buttons["Effect Controls"].appears(within: 4))
         XCTAssertFalse(app.buttons["Reset Saturation"].exists)
         restoreEditorLayout(app)
     }

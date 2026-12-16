@@ -15,23 +15,23 @@ final class LinkedClipTests: XCTestCase {
 
         // Splitting both tracks near the start gives Red and Tone the same duration.
         let timeline = app.scrollViews["editor.timeline"]
-        XCTAssertTrue(timeline.waitForExistence(timeout: 5))
+        XCTAssertTrue(timeline.appears(within: 5))
         let from = timeline.coordinate(withNormalizedOffset: CGVector(dx: 0.75, dy: 0.1))
         from.press(forDuration: 0.1, thenDragTo: from.withOffset(CGVector(dx: -72, dy: 0)),
                    withVelocity: .slow, thenHoldForDuration: 0.3)
         app.buttons["Split at playhead"].tap()
         let reds = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'editor.clip.' AND label BEGINSWITH 'Red,'"))
-        XCTAssertTrue(reds.element(boundBy: 1).waitForExistence(timeout: 3))
+        XCTAssertTrue(reds.element(boundBy: 1).appears(within: 3))
         guard let first = reds.allElementsBoundByIndex.min(by: { $0.frame.minX < $1.frame.minX }) else {
             XCTFail("Missing split video")
             return
         }
         first.tap()
         let link = app.buttons["timeline.link"]
-        XCTAssertTrue(link.waitForExistence(timeout: 3))
+        XCTAssertTrue(link.appears(within: 3))
         link.tap()
         let tone = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'link.choice.' AND label CONTAINS 'Tone'")).firstMatch
-        XCTAssertTrue(tone.waitForExistence(timeout: 3))
+        XCTAssertTrue(tone.appears(within: 3))
         let confirm = app.buttons["Link"]
         XCTAssertFalse(confirm.isEnabled)
         tone.tap()

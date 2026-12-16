@@ -51,6 +51,43 @@ final class ProxyEngineTests: XCTestCase {
         manager.deleteProxies()
     }
 
+    @MainActor
+    func testLongRecordingProgressIsThrottledBeforeReachingMainActor() async {
+        var samples: [Double] = []
+        let report = MediaReadProgress.reporter { samples.append($0) }
+        await Task.detached {
+            let count = 60 * 60 * 120
+            for frame in 1...count { report(Double(frame) / Double(count)) }
+            report(1)
+        }.value
+        await withCheckedContinuation { done in DispatchQueue.main.async { done.resume() } }
+        XCTAssertLessThanOrEqual(samples.count, 100)
+        XCTAssertGreaterThan(samples.count, 90)
+        XCTAssertEqual(samples.last, 1)
+        XCTAssertEqual(samples, samples.sorted())
+    }
+
+    func testCancelledOptimizerStopsAfterFirstFrameAndRemovesPartialMovie() async throws {
+        let source = root.appendingPathComponent("video.mov")
+        let output = root.appendingPathComponent("constant.mov")
+        try await SampleMedia.makeVideo(at: source, width: 320, height: 180, seconds: 2, color: SampleMedia.demoRed)
+        let asset = AVURLAsset(url: source)
+        let tracks = try await asset.loadTracks(withMediaType: .video)
+        let track = try XCTUnwrap(tracks.first)
+        let found = await ProxyMaker.traits(of: track)
+        let traits = try XCTUnwrap(found)
+        let flag = JobFlag()
+        do {
+            try await MediaReadWorker().optimize(asset, id: track.trackID, audioIDs: [], names: [],
+                                                 traits: traits, audioEnd: .zero, rate: .fps30, to: output,
+                                                 flag: flag) { _ in flag.cancel() }
+            XCTFail("Cancelled writer returned a finished movie")
+        } catch ProxyFailure.cancelled {
+            XCTAssertTrue(flag.isCancelled)
+        }
+        XCTAssertFalse(FileManager.default.fileExists(atPath: output.path))
+    }
+
     func testProxyKeepsTimingAndIsSmaller() async throws {
         let source = root.appendingPathComponent("big.mov")
         try await SampleMedia.makeVideo(at: source, width: 2560, height: 1440, seconds: 2, fps: 30, color: SampleMedia.demoRed)
@@ -184,10 +221,16 @@ final class ProxyEngineTests: XCTestCase {
             model.redo()
             model.close()
         }
-        // Opening the project again removes the file it no longer uses.
+        // Backgrounding closes the edit but retains its undo history. Another
+        // window opening the saved project must keep that source available.
         let saved = try XCTUnwrap(store.savedProject(project.id))
         let again = await MainActor.run { EditorModel(project: saved, store: store) }
         await again.open()
+        XCTAssertTrue(FileManager.default.fileExists(atPath: library.url(item).path))
+        await MainActor.run {
+            model.release()
+            again.release()
+        }
         XCTAssertFalse(FileManager.default.fileExists(atPath: library.url(item).path))
         XCTAssertTrue(FileManager.default.fileExists(atPath: library.url(saved.media[0]).path))
     }

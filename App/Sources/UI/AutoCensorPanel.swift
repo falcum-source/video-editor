@@ -5,6 +5,9 @@ struct AutoCensorPanel: View {
     @ObservedObject var model: EditorModel
     @ObservedObject var store: TranscriptStore
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.dynamicTypeSize) private var typeSize
+    private enum Words { case extra, allowed }
+    @FocusState private var editing: Words?
     @State private var extra = ""
     @State private var allowed = ""
     @State private var selectedOnly = false
@@ -47,16 +50,29 @@ struct AutoCensorPanel: View {
         let request = input
         VStack(spacing: 0) {
             HStack {
-                Button(applying == nil ? "Close" : "Cancel") {
+                Button {
                     if applying != nil {
                         applying?.cancel()
                         model.cancelAnalysis()
                     } else { dismiss() }
-                }.accessibilityIdentifier("censor.close")
-                Spacer()
-                Text("Auto censor").font(.headline)
-                Spacer()
-                Button("Apply") {
+                } label: {
+                    Text(applying == nil ? "Close" : "Cancel").frame(minWidth: 46, minHeight: 46)
+                }
+                .accessibilityIdentifier("censor.close")
+                Spacer(minLength: 0)
+                if editing != nil {
+                    Button { editing = nil } label: {
+                        Image(systemName: "keyboard.chevron.compact.down").frame(width: 46, height: 46)
+                            .contentShape(Rectangle())
+                    }
+                    .accessibilityLabel("Hide keyboard")
+                    .accessibilityIdentifier("censor.hideKeyboard")
+                } else {
+                    Text("Auto censor").font(.headline).lineLimit(1).minimumScaleFactor(0.65)
+                }
+                Spacer(minLength: 0)
+                Button {
+                    editing = nil
                     model.player.pause()
                     let changes = choices, removals = removing
                     applying = Task { @MainActor in
@@ -71,6 +87,8 @@ struct AutoCensorPanel: View {
                             model.message = nil
                         }
                     }
+                } label: {
+                    Text("Apply").frame(minWidth: 46, minHeight: 46)
                 }
                 .disabled(applying != nil || review != request || (choices.isEmpty && removing.isEmpty) || (selectedOnly && selected == nil))
             }.frame(minHeight: 44)
@@ -84,8 +102,13 @@ struct AutoCensorPanel: View {
                             Text("Selected clip").tag(true)
                         }.pickerStyle(.segmented).frame(minHeight: 44)
                     }
-                    TextField("Also censor, comma separated", text: $extra).frame(minHeight: 44)
-                    TextField("Allow, comma separated", text: $allowed).frame(minHeight: 44)
+                    TextField("Also censor, comma separated", text: $extra)
+                        .focused($editing, equals: .extra)
+                        .accessibilityIdentifier("censor.include")
+                        .frame(minHeight: 46)
+                    TextField("Allow, comma separated", text: $allowed)
+                        .focused($editing, equals: .allowed)
+                        .frame(minHeight: 46)
                     Picker("Timed captions", selection: $filter) {
                         ForEach(ProfanityFilter.allCases) { mode in Text(mode.title).tag(mode) }
                     }.frame(minHeight: 44)
@@ -123,12 +146,19 @@ struct AutoCensorPanel: View {
                         ForEach(hits) { hit in row(hit) }
                     }
                 }
-            }.disabled(applying != nil)
+            }
+            .autocorrectionDisabled()
+            .submitLabel(.done)
+            .onSubmit { editing = nil }
+            .scrollDismissesKeyboard(.interactively)
+            .disabled(applying != nil)
         }
         .interactiveDismissDisabled(applying != nil)
         .font(.subheadline)
         .padding(.horizontal, 14)
-        .frame(width: 312, height: 440)
+        .frame(idealWidth: 328, maxWidth: 480, idealHeight: 440)
+        .presentationCompactAdaptation(.sheet)
+        .presentationDetents(typeSize.isAccessibilitySize ? [.large] : [.height(440), .large])
         .task(id: request) {
             error = nil
             try? await Task.sleep(for: .milliseconds(180))

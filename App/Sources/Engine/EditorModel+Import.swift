@@ -13,7 +13,7 @@ extension EditorModel {
     @MainActor
     func relink(mediaID: UUID, to url: URL,
                 confirmChanges: (@MainActor ([String]) async -> Bool)? = nil) async -> [String]? {
-        guard let wanted = rootProject.mediaItem(mediaID), wanted.hasFile, !isGone else { return nil }
+        guard let wanted = rootProject.mediaItem(mediaID), wanted.hasFile, !isGone, ownsSavedSource() else { return nil }
         let scoped = url.startAccessingSecurityScopedResource()
         defer { if scoped { url.stopAccessingSecurityScopedResource() } }
         let copied: MediaItem
@@ -57,7 +57,7 @@ extension EditorModel {
                 message = "Locate \(wanted.name) manually to review changes to its clips."
                 return nil
             }
-            guard await confirmChanges(notes) else { return nil }
+            guard await confirmChanges(notes), ownsSavedSource(), rootProject == before else { return nil }
             snapshotBefore("Relink media")
         }
         let prepared: MediaLibrary.Loaded?
@@ -71,7 +71,8 @@ extension EditorModel {
         } else {
             prepared = nil
         }
-        guard !isDragging, !isGone, !Task.isCancelled, rootProject == before, transcripts.transcript(mediaID) == transcript else {
+        guard !isDragging, !isGone, !Task.isCancelled, rootProject == before,
+              ownsSavedSource(), transcripts.transcript(mediaID) == transcript else {
             message = "The project changed. Choose the file again."
             return nil
         }

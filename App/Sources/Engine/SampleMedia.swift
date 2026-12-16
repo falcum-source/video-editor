@@ -298,6 +298,38 @@ enum SampleMedia {
     }
     #endif
 
+    private static func demoClip(at file: URL, name: String, color: RGB, library: MediaLibrary) async throws -> MediaItem {
+        #if DEBUG
+        // Reuse only the synthetic input bytes between UI test launches. Import a
+        // private copy each time so edits, media IDs and sidecars stay isolated.
+        // Bump v1 if the fixture dimensions, timing or marker change.
+        let cache = ProcessInfo.processInfo.arguments.contains("-demo")
+            ? FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first?
+                .appendingPathComponent("demo-v1-\(color.r)-\(color.g)-\(color.b).mp4")
+            : nil
+        if let cache, let data = try? Data(contentsOf: cache), !data.isEmpty {
+            try data.write(to: file)
+            do {
+                return try await library.importFile(at: file, name: name)
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch {
+                // Regenerate an unreadable fixture once. makeVideo replaces the scratch file.
+                try Task.checkCancellation()
+            }
+        }
+        #endif
+
+        try await makeVideo(at: file, width: 640, height: 360, seconds: 3, fps: 30, color: color)
+        let item = try await library.importFile(at: file, name: name)
+        #if DEBUG
+        if let cache, let data = try? Data(contentsOf: file) {
+            try? data.write(to: cache, options: .atomic)
+        }
+        #endif
+        return item
+    }
+
     /// A small project for screenshots and tests, saved in `store`: on V1 a red, a green and a blue clip of
     /// 3 s each (640×360, 30 fps) back to back from 0; a second video track with a yellow 400×400 picture from
     /// 2 s to 5 s at scale 0.5; a 9 s tone on A1. Project 1280×720 at 30 fps, named "Demo".
@@ -317,8 +349,7 @@ enum SampleMedia {
         let clips: [(name: String, color: RGB)] = [("Red", demoRed), ("Green", demoGreen), ("Blue", demoBlue)]
         for (index, clip) in clips.enumerated() {
             let file = scratch.appendingPathComponent(clip.name + ".mp4")
-            try await makeVideo(at: file, width: 640, height: 360, seconds: 3, fps: 30, color: clip.color)
-            let item = try await library.importFile(at: file, name: clip.name)
+            let item = try await demoClip(at: file, name: clip.name, color: clip.color, library: library)
             project.media.append(item)
             let start = Time(seconds: Double(index) * 3)
             let placed = try project.insert(media: item.id, inTrack: v1, at: start)

@@ -13,7 +13,8 @@ struct FloatingPanel<Content: View>: View {
                         place: place, content: content()) {
             menu
             Button { arrangement.dock(pane) } label: {
-                Text("Dock").font(.caption.bold()).frame(width: 50, height: 44)
+                Text("Dock").font(.caption.bold()).lineLimit(1).minimumScaleFactor(0.4)
+                    .frame(width: 50, height: 44)
             }
             .accessibilityLabel("Dock \(pane.rawValue)")
         }
@@ -122,10 +123,11 @@ private struct FloatingSurface<Content: View, Controls: View>: View {
     }
 
     private var title: some View {
-        WorkspaceTab(title: pane.rawValue, selected: true)
+        WorkspaceTab(title: pane.rawValue, selected: true, adaptivePane: pane)
             .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
             .contentShape(Rectangle())
             .gesture(drag(resizing: false))
+            .help(pane.rawValue)
             .accessibilityLabel("Move floating \(pane.rawValue)")
             .accessibilityAction(named: "Move left") { adjust(move: CGSize(width: -64, height: 0)) }
             .accessibilityAction(named: "Move right") { adjust(move: CGSize(width: 64, height: 0)) }

@@ -4,6 +4,8 @@ import SwiftUI
 struct EditorView: View {
     @ObservedObject var model: EditorModel
     let showProjects: () -> Void
+    let saveCopy: @MainActor () async throws -> Void
+    @State private var homeRequest = false
     @EnvironmentObject private var controlWindows: EffectWindowStore
     @Environment(\.supportsMultipleWindows) private var supportsMultipleWindows
     @Environment(\.openWindow) private var openWindow
@@ -213,7 +215,6 @@ struct EditorView: View {
         }
         .popover(isPresented: $showCensor) {
             AutoCensorPanel(model: model, store: model.transcripts)
-                .presentationCompactAdaptation(.popover)
         }
         .sheet(isPresented: $reviewCuts) {
             TranscriptCleanup(model: model, language: Locale.current.language.languageCode?.identifier ?? "en")
@@ -240,6 +241,8 @@ struct EditorView: View {
         }
         .modifier(EditorCommands(model: model, sheet: $commandSheet, voiceOver: $showVoiceOver,
                                  blocked: cut != nil || activeMask != nil || cannotLeaveProject))
+        .modifier(ProjectExit(model: model, request: homeRequest, showProjects: showProjects))
+        .modifier(ProjectSaveConflict(model: model, saveCopy: saveCopy))
     }
 
     private var arrangement: PanelArrangement {
@@ -351,8 +354,7 @@ struct EditorView: View {
     private func projectBar(docked: Bool, horizontal: Bool, compact: Bool) -> some View {
         HStack(spacing: 6) {
             Button {
-                guard !model.isDragging, !cannotLeaveProject else { return }
-                showProjects()
+                homeRequest.toggle()
             } label: {
                 HStack(spacing: 5) {
                     Image(systemName: "house.fill")
@@ -364,7 +366,7 @@ struct EditorView: View {
                     .contentShape(Rectangle())
             }
             .accessibilityLabel("Back to projects")
-            .disabled(cannotLeaveProject)
+            .accessibilityHint(model.isImporting ? "Return when importing finishes." : "Save and return to Home.")
             Divider().frame(height: 18)
             Text(model.project.name)
                 .font(.subheadline.weight(.semibold))
@@ -657,8 +659,7 @@ struct EditorView: View {
             }
             Button("Restore layout", systemImage: "arrow.counterclockwise", action: restoreLayout)
             Divider()
-            Button("Projects", systemImage: "folder", action: showProjects)
-                .disabled(cannotLeaveProject)
+            Button("Projects", systemImage: "folder") { homeRequest.toggle() }
             Button("Versions", systemImage: "clock.arrow.circlepath") {
                 model.player.pause()
                 showVersions = true
