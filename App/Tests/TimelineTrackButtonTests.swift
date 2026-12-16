@@ -30,8 +30,8 @@ final class TimelineTrackButtonTests: XCTestCase {
     func testLongNamesAndConcurrentStatesKeepIndependentTouchAndVoiceOverLabels() {
         var track = Track(kind: .video, name: "Upper camera wide shot", muted: true, hidden: true, locked: true)
         track.syncLocked = true
-        let controls = TimelineTrackButton(track: track, sync: false)
-        let sync = TimelineTrackButton(track: track, sync: true)
+        let controls = TimelineTrackButton(track: track, role: .menu)
+        let sync = TimelineTrackButton(track: track, role: .sync)
         XCTAssertEqual(controls.accessibilityLabel, "Upper camera wide shot track controls")
         XCTAssertEqual(controls.accessibilityValue, "Muted, Hidden, Locked")
         XCTAssertEqual(sync.accessibilityLabel, "Upper camera wide shot sync lock")
@@ -47,6 +47,28 @@ final class TimelineTrackButtonTests: XCTestCase {
             for point in [CGPoint(x: 1, y: 1), CGPoint(x: 22, y: 34), CGPoint(x: 43, y: 67)] {
                 XCTAssertTrue(button.hitTest(point, with: nil) === button)
             }
+        }
+    }
+
+    @MainActor
+    func testWideRowKeepsFourIndependentControlsAndDescribesTheOutput() {
+        for kind in [TrackKind.video, .audio] {
+            let track = Track(kind: kind, name: "Dialogue", muted: true, hidden: kind == .video, locked: true)
+            let buttons = [TimelineTrackButton.Role.menu, .sync, .output, .lock].map {
+                TimelineTrackButton(track: track, role: $0)
+            }
+            let row = TimelineTrackRow(buttons)
+            row.traitOverrides.preferredContentSizeCategory = .accessibilityExtraExtraExtraLarge
+            row.frame = CGRect(x: 0, y: 0, width: 176, height: 68)
+            row.layoutIfNeeded()
+            for (index, button) in buttons.enumerated() {
+                XCTAssertTrue(button.isAccessibilityElement)
+                XCTAssertEqual(button.frame.width, 44)
+                XCTAssertTrue(row.hitTest(CGPoint(x: index * 44 + 1, y: 34), with: nil) === button)
+                XCTAssertTrue(row.hitTest(CGPoint(x: index * 44 + 43, y: 34), with: nil) === button)
+            }
+            XCTAssertEqual(buttons[2].accessibilityValue, kind == .video ? "Hidden" : "Muted")
+            XCTAssertEqual(buttons[3].accessibilityValue, "Locked")
         }
     }
 }
