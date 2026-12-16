@@ -327,6 +327,18 @@ final class AudioLaneRenderer {
             }
             return
         }
+        // A held Touch value has already finished its ramp. Leave the other
+        // axis on the normal automation path, including any in-block moves.
+        if let old, let new, old.parameter == new.parameter, old.amount == new.amount {
+            let held = AudioLaneProgram.Stage(effects: [], gain: Float(new.gain ?? Double(stage.gain)),
+                                              pan: new.pan ?? stage.pan,
+                                              gainAutomation: new.gain == nil ? stage.gainAutomation : nil,
+                                              panAutomation: new.pan == nil ? stage.panAutomation : nil)
+            let balance = Mixer.panGains(held.pan)
+            renderFader(held, pan: (Float(balance.left), Float(balance.right)), channels: channels,
+                        count: count, frames: frames, start: start, flicksPerSample: flicksPerSample)
+            return
+        }
         var gainCurve = stage.gainAutomation.map(MixCursor.init)
         var panCurve = stage.panAutomation.map(MixCursor.init)
         for i in 0..<frames {
