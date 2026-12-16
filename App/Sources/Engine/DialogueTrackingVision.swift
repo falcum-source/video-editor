@@ -27,7 +27,7 @@ extension DialogueTracking {
         let revision: MediaFileIdentity
     }
 
-    private static func validate(_ sources: [Source], in library: MediaLibrary) async throws {
+    static func validate(_ sources: [Source], in library: MediaLibrary) async throws {
         try Task.checkCancellation()
         for source in sources {
             guard let current = library.entry(source.id), current.loadID == source.loadID else { throw Failure.changed }

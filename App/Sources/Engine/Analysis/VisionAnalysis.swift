@@ -78,30 +78,45 @@ enum VisionAnalysis {
 
     // MARK: Tracking a box
 
+    /// Optional tighter bounds and loss checks for following a chosen speaker.
+    /// A rejected step ends only that sweep. Throwing discards both sweeps.
+    struct TrackingPolicy {
+        let range: TimeRange
+        let reversePiece: Time
+        let accept: (TrackSample?, TrackSample, CVPixelBuffer) throws -> Bool
+    }
+
     /// Both directions start on the exact upright frame used by the inspector.
     static func track(_ reader: FrameReader, box: PictureBox, window: TrackingWindow, backwards: Bool,
-                      progress: (Double) -> Void) throws -> TrackedPath {
+                      policy: TrackingPolicy? = nil, progress: (Double) -> Void) throws -> TrackedPath {
         let anchor = try reader.trackingAnchor(window)
+        let seed = TrackSample(time: window.source, box: box)
+        if let policy, try !policy.accept(nil, seed, anchor.buffer) { return TrackedPath([]) }
         let directions = backwards ? [false, true] : [false]
-        let ranges = directions.map { window.sweep(from: anchor.time, backwards: $0) }
+        let ranges = directions.map { backwards -> TimeRange in
+            let sweep = window.sweep(from: anchor.time, backwards: backwards)
+            guard let policy else { return sweep }
+            let start = max(sweep.start, policy.range.start)
+            return TimeRange(start: start, end: max(start, min(sweep.end, policy.range.end)))
+        }
         let total = max(1, ranges.reduce(0.0) { $0 + Double($1.duration.flicks) })
         var done = 0.0
         var samples: [TrackSample] = []
         for (reversed, range) in zip(directions, ranges) where !range.isEmpty {
             try Task.checkCancellation()
             let weight = Double(range.duration.flicks) / total
-            let found = try follow(reader, box: box, anchor: anchor, window: window, range: range, reversed: reversed) {
+            let found = try follow(reader, box: box, anchor: anchor, window: window, range: range, reversed: reversed, policy: policy) {
                 progress(done + $0 * weight)
             }
             samples.append(contentsOf: found)
             done += weight
         }
-        samples.append(TrackSample(time: window.source, box: box))
+        samples.append(seed)
         return TrackedPath(samples)
     }
 
     private static func follow(_ reader: FrameReader, box: PictureBox, anchor: FrameReader.Frame,
-                               window: TrackingWindow, range: TimeRange, reversed: Bool,
+                               window: TrackingWindow, range: TimeRange, reversed: Bool, policy: TrackingPolicy?,
                                progress: (Double) -> Void) throws -> [TrackSample] {
         let r = box.lowerLeft
         let rect = CGRect(x: r.x, y: r.y, width: r.width, height: r.height)
@@ -123,13 +138,19 @@ enum VisionAnalysis {
                   let seen = request.results?.first as? VNDetectedObjectObservation, seen.confidence >= 0.3 else { return false }
             request.inputObservation = seen
             let b = seen.boundingBox
-            samples.append(TrackSample(time: time,
-                                       box: PictureBox(lowerLeftX: Double(b.minX), y: Double(b.minY), width: Double(b.width), height: Double(b.height)),
-                                       confidence: Double(seen.confidence)))
+            let sample = TrackSample(time: time,
+                                     box: PictureBox(lowerLeftX: Double(b.minX), y: Double(b.minY),
+                                                     width: Double(b.width), height: Double(b.height)),
+                                     confidence: Double(seen.confidence))
+            if let policy {
+                let previous = samples.last ?? TrackSample(time: window.source, box: box)
+                guard try policy.accept(previous, sample, frame.buffer) else { return false }
+            }
+            samples.append(sample)
             return true
         }
         if reversed {
-            try reader.forEachFrameBackwards(in: range) { try each($0) }
+            try reader.forEachFrameBackwards(in: range, piece: policy?.reversePiece ?? Time(seconds: 1)) { try each($0) }
         } else {
             try reader.forEachFrame(in: range) { try each($0) }
         }
