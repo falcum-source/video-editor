@@ -30,7 +30,7 @@ struct PanelWorkspace<Content: View>: View {
             // Keep the content keyed by pane so moving the player preserves its surface.
             ForEach(PanelDock.allCases, id: \.self) { dock in
                 if let pane = arrangement.active(dock), !arrangement.usesOriginalHeader(pane), let rect = frames[dock] {
-                    toolbar(dock, pane: pane)
+                    toolbar(dock, pane: pane, width: rect.width)
                         .frame(width: rect.width)
                         .position(x: rect.midX, y: rect.minY + 22)
                 }
@@ -81,8 +81,8 @@ struct PanelWorkspace<Content: View>: View {
         .clipped()
     }
 
-    private func toolbar(_ dock: PanelDock, pane: EditorPane) -> some View {
-        let tabs = arrangement.groups[dock] ?? []
+    private func toolbar(_ dock: PanelDock, pane: EditorPane, width: CGFloat) -> some View {
+        let tabs = arrangement.visibleTabs(dock, width: width)
         return HStack(spacing: 0) {
             // A horizontal scroll gesture here competes with PanelTabDrag and
             // can commit a drop when the user is only trying to reveal a tab.
@@ -100,7 +100,7 @@ struct PanelWorkspace<Content: View>: View {
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
-            menu(pane, dock: dock)
+            menu(pane, dock: dock, overflow: tabs.count < (arrangement.groups[dock]?.count ?? 0))
         }
         .frame(height: 44)
         .background { WorkspaceStrip() }
@@ -111,7 +111,7 @@ struct PanelWorkspace<Content: View>: View {
         let result: PanelArrangement
     }
 
-    private func menu(_ pane: EditorPane, dock: PanelDock) -> some View {
+    private func menu(_ pane: EditorPane, dock: PanelDock, overflow: Bool = false) -> some View {
         let options = layout.insertions(pane, in: arrangement)
         let stackPlans = arrangement.columns.compactMap { top -> StackOption? in
             var next = arrangement
@@ -119,6 +119,14 @@ struct PanelWorkspace<Content: View>: View {
             return StackOption(label: upper.rawValue, result: next)
         }
         return Menu {
+            if overflow {
+                Section("Tabs") {
+                    ForEach(arrangement.groups[dock] ?? [], id: \.self) { item in
+                        Button(item.rawValue) { select(item) }
+                            .disabled(item == pane)
+                    }
+                }
+            }
             if !options.isEmpty {
                 Menu("Insert") {
                     ForEach(options, id: \.label) { plan in
@@ -133,11 +141,11 @@ struct PanelWorkspace<Content: View>: View {
                     }
                 }
             }
-            ForEach(PanelDock.allCases.filter { $0 != dock }, id: \.self) { target in
+            ForEach(arrangement.destinations.filter { $0 != dock }, id: \.self) { target in
                 Button("Move to \(target.rawValue)") { arrangement.move(pane, to: target) }
             }
             Menu("Swap with") {
-                ForEach(PanelDock.allCases.filter { $0 != dock }, id: \.self) { target in
+                ForEach(arrangement.destinations.filter { $0 != dock }, id: \.self) { target in
                     if let other = arrangement.active(target) {
                         Button(other.rawValue) { arrangement.move(pane, to: target, swap: true) }
                     }
@@ -147,6 +155,9 @@ struct PanelWorkspace<Content: View>: View {
             Divider()
             Button("Float \(pane.rawValue)", systemImage: "rectangle.on.rectangle") {
                 arrangement.float(pane)
+            }
+            if EditorPane.tools.contains(pane) {
+                Button("Close \(pane.rawValue)", systemImage: "xmark") { arrangement.closeTool(pane) }
             }
             if !arrangement.windows.isEmpty {
                 Menu("Bring to front") {

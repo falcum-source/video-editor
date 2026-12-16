@@ -317,6 +317,7 @@ struct EditorView: View {
         case .controls: tab = .controls
         case .project: tab = .project
         case .sequence, .program: tab = .timeline
+        case .colour, .mixer, .captions, .transcript: break
         }
         if savedPanels.custom != nil { arrangement.reveal(pane) }
     }
@@ -346,6 +347,10 @@ struct EditorView: View {
                 }
             case .sequence:
                 sequence(docked: true, compact: false)
+            case .colour: WorkspaceColour(model: model)
+            case .mixer: WorkspaceMixer(model: model)
+            case .captions: WorkspaceCaptions(model: model)
+            case .transcript: WorkspaceTranscript(model: model)
             case .effects, .controls:
                 let separate = arrangement.floating || arrangement.dock(of: .controls) != arrangement.dock(of: .effects)
                 EditorEffects(model: model, controls: pane == .controls, paired: separate) {
@@ -353,6 +358,8 @@ struct EditorView: View {
                 }
             }
         }
+        .environment(\.workspaceColourVisible, arrangement.isVisible(.colour))
+        .environment(\.workspaceMixerPresented, $showMixer)
     }
 
     private func setSplit(_ enabled: Bool) {
@@ -737,6 +744,12 @@ struct EditorView: View {
             if docked {
                 Button("Workspaces", systemImage: "rectangle.3.group") { showWorkspaces = true }
                     .disabled(showVoiceOver || model.isDragging)
+                Menu("Show panel", systemImage: "rectangle.split.3x1") {
+                    ForEach(EditorPane.tools, id: \.self) { tool in
+                        Button(tool.rawValue) { arrangement.showTool(tool) }
+                    }
+                }
+                .disabled(showVoiceOver || model.isDragging)
                 if savedPanels.custom == nil {
                     Button("Arrange panels", systemImage: "square.grid.2x2") { startDocking(floating: false) }
                 } else {

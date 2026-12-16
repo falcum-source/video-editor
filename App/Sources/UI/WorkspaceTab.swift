@@ -26,7 +26,7 @@ struct WorkspaceTab: View {
             } else if let adaptivePane {
                 ViewThatFits {
                     Text(title).fixedSize().padding(.horizontal, 9)
-                    Text(adaptivePane == .controls ? "Controls" : title)
+                    Text(adaptivePane.shortTitle)
                         .fixedSize().padding(.horizontal, 3)
                     Image(systemName: adaptivePane.tabSymbol)
                         .font(.system(size: 16, weight: .medium))
@@ -58,6 +58,14 @@ struct WorkspaceTab: View {
 }
 
 private extension EditorPane {
+    var shortTitle: String {
+        switch self {
+        case .controls: "Controls"
+        case .mixer: "Mixer"
+        default: rawValue
+        }
+    }
+
     var tabSymbol: String {
         switch self {
         case .project: "rectangle.stack"
@@ -65,6 +73,10 @@ private extension EditorPane {
         case .controls: "slider.horizontal.3"
         case .program: "play.rectangle"
         case .sequence: "rectangle.split.3x1"
+        case .colour: "paintpalette"
+        case .mixer: "slider.vertical.3"
+        case .captions: "captions.bubble"
+        case .transcript: "text.quote"
         }
     }
 }

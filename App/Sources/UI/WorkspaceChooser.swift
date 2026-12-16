@@ -103,7 +103,7 @@ struct WorkspaceChooser: View {
         .font(.footnote)
         .buttonStyle(.plain)
         .tint(Studio.sky)
-        .frame(maxWidth: 384, maxHeight: naming ? 220 : (previous == nil && saved?.entries.isEmpty == true ? 332 : 466))
+        .frame(maxWidth: 384, maxHeight: naming ? 220 : (previous == nil && saved?.entries.isEmpty == true ? 402 : 526))
         .background(WorkspaceStrip.surface)
         .overlay { Rectangle().strokeBorder(WorkspaceStrip.edge).allowsHitTesting(false) }
         .accessibilityElement(children: .contain)

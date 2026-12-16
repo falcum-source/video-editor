@@ -3,6 +3,66 @@ import XCTest
 
 final class WorkspacePresetUITests: XCTestCase {
     @MainActor
+    func testWideToolTabsKeepTheProgramAndTimelineInPlace() throws {
+        try XCTSkipUnless(UIDevice.current.userInterfaceIdiom == .pad)
+        continueAfterFailure = false
+        let device = XCUIDevice.shared
+        let previous = device.orientation
+        device.orientation = .landscapeLeft
+        defer { device.orientation = previous }
+        let app = XCUIApplication()
+        app.launchArguments = ["-demo"]
+        app.launch()
+        XCTAssertTrue(app.buttons["editor.play"].waitForHittable(timeout: 30))
+        restoreEditorLayout(app)
+        XCTAssertTrue(app.buttons["Layout"].waitForHittable())
+        app.buttons["Layout"].tap()
+        app.buttons["Workspaces"].tap()
+        let preset = app.buttons["workspace.Studio Wide"]
+        XCTAssertTrue(preset.waitForHittable())
+        preset.tap()
+        let colour = app.buttons["Colour panel menu"]
+        let captions = app.buttons["Captions panel menu"]
+        let program = app.buttons["Program panel menu"]
+        let sequence = app.buttons["Sequence panel menu"]
+        XCTAssertTrue(colour.waitForHittable())
+        XCTAssertTrue(captions.waitForHittable())
+        XCTAssertTrue(app.buttons["workspace.captions.open"].waitForHittable())
+        XCTAssertGreaterThan(colour.frame.minX, program.frame.maxX)
+        XCTAssertEqual(colour.frame.midX, captions.frame.midX, accuracy: 1)
+        XCTAssertGreaterThan(captions.frame.minY, colour.frame.maxY)
+        let before = program.frame
+        let timeline = sequence.frame
+        let shot = XCTAttachment(screenshot: app.screenshot())
+        shot.name = "Studio Wide with Colour and Captions"
+        shot.lifetime = .keepAlways
+        add(shot)
+
+        for (tab, selected) in [("Audio Track Mixer", "Audio Track Mixer panel menu"),
+                                ("Transcript", "Transcript panel menu"),
+                                ("Colour", "Colour panel menu"),
+                                ("Captions", "Captions panel menu")] {
+            let button = app.buttons[tab].firstMatch
+            XCTAssertTrue(button.waitForHittable())
+            assertMinimumTouchTarget(button, name: tab)
+            button.tap()
+            XCTAssertTrue(app.buttons[selected].waitForHittable())
+            XCTAssertEqual(program.frame, before)
+            XCTAssertEqual(sequence.frame, timeline)
+            XCTAssertTrue(app.buttons["Back to projects"].isHittable)
+            if tab == "Transcript" {
+                XCTAssertTrue(app.buttons["workspace.transcript.open"].waitForHittable())
+                XCTAssertFalse(app.buttons["workspace.captions.open"].exists)
+                let pair = XCTAttachment(screenshot: app.screenshot())
+                pair.name = "Studio Wide with Mixer and Transcript"
+                pair.lifetime = .keepAlways
+                add(pair)
+            }
+        }
+        restoreEditorLayout(app)
+    }
+
+    @MainActor
     func testStudioStackAndRestoreAStoredWorkspace() throws {
         try XCTSkipUnless(UIDevice.current.userInterfaceIdiom == .pad)
         continueAfterFailure = false

@@ -37,10 +37,13 @@ struct FloatingPanel<Content: View>: View {
                     Button(window.rawValue) { arrangement.reveal(window) }
                 }
             }
-            ForEach(PanelDock.allCases, id: \.self) { target in
+            ForEach(arrangement.destinations, id: \.self) { target in
                 Button("Move to \(target.rawValue)") { arrangement.move(pane, to: target) }
             }
             Divider()
+            if EditorPane.tools.contains(pane) {
+                Button("Close \(pane.rawValue)", systemImage: "xmark") { arrangement.closeTool(pane) }
+            }
             Button("Restore layout", action: restore)
         } label: {
             Image(systemName: "ellipsis").frame(width: 44, height: 44)
@@ -140,7 +143,7 @@ private struct FloatingSurface<Content: View, Controls: View>: View {
             .font(.footnote.bold())
             .foregroundStyle(sky)
             .frame(width: 44, height: 44)
-            .background(slate, in: .rect(cornerRadius: 6))
+            .background(slate)
             .contentShape(Rectangle())
             .gesture(drag(resizing: true))
             .accessibilityLabel("Resize floating \(pane.rawValue)")

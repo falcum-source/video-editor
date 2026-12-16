@@ -105,7 +105,16 @@ struct PanelLayout: Equatable {
         // Use the whole group so a selection change never moves the divider.
         let sideMinimum: CGFloat = top.count == 2 && top.contains { $0 != .centre && panels.groups[$0]?.count == 4 }
             ? 220 : 208
-        let side = standardWidth ?? min(max(sideMinimum, width * sideFraction), width / 3)
+        let wide = top.count == 4 && top.contains(.centre) && panels.hasTools
+        let side: CGFloat
+        if wide {
+            // Reserve a usable monitor on a small iPad. As space increases
+            // the two side stacks and inspector grow at a shared rate.
+            let maximum = min(width / 4, max(132, (width - 286) / 3))
+            side = min(maximum, max(208, width * sideFraction * 0.8))
+        } else {
+            side = standardWidth ?? min(max(sideMinimum, width * sideFraction), width / 3)
+        }
         let count = [!top.isEmpty, middle, bottom].filter { $0 }.count
         let rowGap = min(3, size.height / CGFloat(max(1, 2 * count - 1)))
         let available = max(0, size.height - rowGap * CGFloat(max(0, count - 1)))
@@ -135,7 +144,7 @@ struct PanelLayout: Equatable {
         var x: CGFloat = 0
         for dock in top {
             let w: CGFloat
-            if top.count > 3 || !top.contains(.centre) { w = width / CGFloat(top.count) }
+            if (top.count > 3 && !wide) || !top.contains(.centre) { w = width / CGFloat(top.count) }
             else if dock == .centre { w = width - side * CGFloat(top.count - 1) }
             else { w = side }
             let y = timelineFirst ? size.height - height : 0
