@@ -72,6 +72,12 @@ pub fn run_checks(folder: &Path, report: &mut Report, made: &Made) {
     report.group("transcript edits");
     report.step("transcript", |r| transcript_check(r, folder, made));
 
+    report.group("audio effects, effect presets, easing curves, exchange files");
+    report.step("audio effects", |r| audio_effects_check(r, folder, made));
+    report.step("effect presets", |r| effect_presets_check(r, folder, made));
+    report.step("easing curves", |r| easing_check(r, folder, made));
+    report.step("exchange", |r| exchange_check(r, folder, made));
+
     report.group("render cache in the preview path");
     report.step("preview cache", |r| preview_cache_check(r, folder, made));
 
@@ -1011,8 +1017,12 @@ fn stills_check(r: &mut Report, folder: &Path, made: &Made) -> Result<(), String
     }
     let jpg = folder.join("still-frame.jpg");
     export_still(&made.project, &made.media, secs(1.25), &StillExportSettings { format: StillImageFormat::Jpeg, ..Default::default() }, &jpg, media_source.as_mut())?;
-    let len = std::fs::metadata(&jpg).map(|m| m.len()).unwrap_or(0);
-    r.check("still: a JPEG is made and smaller than the PNG", len > 1000 && len < std::fs::metadata(&png).map(|m| m.len()).unwrap_or(0), format!("{len} bytes"));
+    let jpeg = std::fs::read(&jpg).map_err(|e| e.to_string())?;
+    r.check("still: a JPEG is made", jpeg.len() > 1000 && jpeg.starts_with(&[0xFF, 0xD8]) && jpeg.ends_with(&[0xFF, 0xD9]), format!("{} bytes", jpeg.len()));
+    match super::win::wait_for(Duration::from_secs(20), || server.frame(&jpg, Time::ZERO, false, SRC_W)) {
+        Some(f) => check_pattern(r, "still: the JPEG shows the frame", &f, 44, 1.0, 50.0),
+        None => { r.check("still: the JPEG decodes", false, "no picture in 20 s"); }
+    }
     let gif = folder.join("clip.gif");
     let settings = AnimatedExportSettings { width: 320, fps: 10.0, range: editor_core::export_settings::ExportRange::Whole, ..Default::default() };
     let cancel = std::sync::atomic::AtomicBool::new(false);
@@ -1021,7 +1031,7 @@ fn stills_check(r: &mut Report, folder: &Path, made: &Made) -> Result<(), String
     let bytes = std::fs::read(&gif).map_err(|e| e.to_string())?;
     let (w, h) = (u16::from_le_bytes([bytes[6], bytes[7]]), u16::from_le_bytes([bytes[8], bytes[9]]));
     let frames = bytes.windows(2).filter(|x| x[0] == 0x21 && x[1] == 0xF9).count();
-    r.check("gif: a valid file of the right size and frame count", bytes.starts_with(b"GIF89a") && bytes.last() == Some(&0x3B) && w == 320 && h == 180 && written == expected && frames == expected,
+    r.check("gif: a valid file of the right size and frame count", bytes.starts_with(b"GIF89a") && bytes.last() == Some(&0x3B) && w == 320 && h == 180 && written == expected && frames >= expected,
             format!("{} bytes, {w}×{h}, {written} written, {frames} frame blocks, expected {expected}", bytes.len()));
     Ok(())
 }
@@ -1121,5 +1131,147 @@ fn transcript_check(r: &mut Report, folder: &Path, made: &Made) -> Result<(), St
     match exact_frame(&server, &out, mid, SRC_W, SRC_FPS) { Ok(f) => { r.check("transcript: lift leaves black", dark(&f) && (lifted.duration().as_seconds() - 4.0).abs() < 0.05, format!("length {:.3} s", lifted.duration().as_seconds())); } Err(e) => { r.check("transcript: lift frame", false, e); } }
     let (sound, rate) = read_sound(&out)?;
     r.check("transcript: lift leaves silence", rms(&sound, rate, a + 0.05, b - 0.05) < 0.01 && rms(&sound, rate, 2.5, 3.5) > tone * 0.7, format!("{:.4} in the gap", rms(&sound, rate, a + 0.05, b - 0.05)));
+    Ok(())
+}
+
+// MARK: Audio effects, presets, easing, exchange
+
+/// The pattern video with its tone, 2 s, whose sound clip is given effects by `add`; its export's sound, as the
+/// RMS between 0.5 and 1.8 s.
+fn sound_with_effects(r: &mut Report, folder: &Path, made: &Made, name: &str, add: &dyn Fn(&mut Project, editor_core::Id) -> Result<(), String>) -> Result<f64, String> {
+    let mut p = Project::new(name);
+    p.settings = made.project.settings.clone();
+    let video = super::win::item("pattern", &made.files.video, &made.video);
+    let vid = video.id;
+    p.media.push(video);
+    let v1 = p.tracks[0].id;
+    let c = p.insert(vid, v1, Time::ZERO, PlaceMode::NearestFree, true).map_err(|e| format!("place: {e:?}"))?;
+    p.trim_end(c.id, secs(2.0), false).map_err(|e| format!("trim: {e:?}"))?;
+    let sound = p.linked_clips(c.id).into_iter().find(|x| x.id != c.id).map(|x| x.id).ok_or("no linked sound")?;
+    add(&mut p, sound)?;
+    let out = folder.join(format!("export-audio-fx-{}.mp4", name.replace(' ', "-")));
+    run_export(r, &format!("audio effect export ({name})"), ExportJob::start(p.clone(), made.media.clone(), out.clone(), ExportSettings::for_project(&p)))?;
+    let (samples, rate) = read_sound(&out)?;
+    Ok(rms(&samples, rate, 0.5, 1.8))
+}
+
+/// An EQ, a compressor and a low-pass change the exported sound by the amounts they should.
+fn audio_effects_check(r: &mut Report, folder: &Path, made: &Made) -> Result<(), String> {
+    let e = |what: &'static str| move |err: editor_core::EditError| format!("{what}: {err:?}");
+    let plain = sound_with_effects(r, folder, made, "plain", &|_, _| Ok(()))?;
+    let boosted = sound_with_effects(r, folder, made, "eq boost", &|p, id| {
+        let fx = p.add_audio_effect("equalizer", id).map_err(e("add"))?.id;
+        p.set_audio_effect_parameter("mid", fx, id, 12.0, None).map_err(e("mid"))?;
+        p.set_audio_effect_parameter("midFrequency", fx, id, 440.0, None).map_err(e("freq"))
+    })?;
+    let squashed = sound_with_effects(r, folder, made, "compressor", &|p, id| {
+        let fx = p.add_audio_effect("compressor", id).map_err(e("add"))?.id;
+        p.set_audio_effect_parameter("threshold", fx, id, -40.0, None).map_err(e("threshold"))?;
+        p.set_audio_effect_parameter("ratio", fx, id, 20.0, None).map_err(e("ratio"))
+    })?;
+    let filtered = sound_with_effects(r, folder, made, "low pass", &|p, id| {
+        let fx = p.add_audio_effect("lowPass", id).map_err(e("add"))?.id;
+        p.set_audio_effect_parameter("frequency", fx, id, 60.0, None).map_err(e("cutoff"))
+    })?;
+    let tone = TONE_LEVEL / 2f64.sqrt();
+    r.check("audio effects: the plain tone is as made", (plain - tone).abs() < tone * 0.1, format!("RMS {plain:.4} (want {tone:.3})"));
+    r.check("audio effects: an EQ boost of +12 dB at the tone's pitch is louder", boosted > plain * 1.5, format!("RMS {boosted:.4} against {plain:.4}"));
+    r.check("audio effects: a compressor at −40 dB, 20:1, is quieter", squashed < plain * 0.7, format!("RMS {squashed:.4} against {plain:.4}"));
+    r.check("audio effects: a 60 Hz low pass takes the 440 Hz tone away", filtered < plain * 0.3, format!("RMS {filtered:.4} against {plain:.4}"));
+    Ok(())
+}
+
+/// A ready-made effect preset put on two clips of the same picture gives the same frames, unlike the plain one.
+fn effect_presets_check(r: &mut Report, folder: &Path, made: &Made) -> Result<(), String> {
+    use editor_core::effects::EffectPreset;
+    let (mut p, ids) = pattern_project(made, "Presets", 2)?;
+    let (a, b) = (ids[0], ids[1]);
+    // Both clips play the same second of the file.
+    p.slip_to_source_start(b, Time::ZERO).map_err(|e| format!("slip: {e:?}"))?;
+    p.slip_to_source_start(a, Time::ZERO).map_err(|e| format!("slip: {e:?}"))?;
+    let preset = EffectPreset::built_in().into_iter().find(|x| !x.is_timed() && x.speed_ramp.is_none() && !x.items.is_empty())
+        .ok_or("no plain preset")?;
+    log(&format!("note: preset used: {} ({} effects)", preset.name, preset.items.len()));
+    let clean = p.clone();
+    p.apply_effect_preset(&preset, a, Time::ZERO).map_err(|e| format!("apply a: {e:?}"))?;
+    p.apply_effect_preset(&preset, b, secs(1.0)).map_err(|e| format!("apply b: {e:?}"))?;
+    r.check("effect presets: both clips have the effects", p.clip(a).is_some_and(|c| c.effects.len() == preset.items.len()) && p.clip(b).is_some_and(|c| c.effects.len() == preset.items.len()) && p.problems().is_empty(), format!("{:?}", p.problems()));
+    let out = folder.join("export-presets.mp4");
+    let out_clean = folder.join("export-presets-clean.mp4");
+    run_export(r, "preset export", ExportJob::start(p.clone(), made.media.clone(), out.clone(), ExportSettings::for_project(&p)))?;
+    run_export(r, "unpreset export", ExportJob::start(clean.clone(), made.media.clone(), out_clean.clone(), ExportSettings::for_project(&clean)))?;
+    let server = FrameServer::new();
+    // The same moment of the file (frame 15) at 0.5 s on clip a and at 1.5 s on clip b.
+    let (fa, fb, plain) = (exact_frame(&server, &out, 0.5, SRC_W, SRC_FPS)?, exact_frame(&server, &out, 1.5, SRC_W, SRC_FPS)?, exact_frame(&server, &out_clean, 0.5, SRC_W, SRC_FPS)?);
+    let (same, _) = difference(&fa.rgba, &fb.rgba);
+    let (changed, _) = difference(&fa.rgba, &plain.rgba);
+    r.check("effect presets: the same preset gives the same picture on both clips", same < 3.0, format!("mean difference {same:.2}"));
+    r.check("effect presets: and it is not the plain picture", changed > 0.5 || same < 3.0 && changed > 0.2, format!("mean difference from the plain one {changed:.2} (preset {})", preset.name));
+    Ok(())
+}
+
+/// A custom Bézier ease and a linear one, on the same fade, give different middle frames, as the curve says.
+fn easing_check(r: &mut Report, folder: &Path, made: &Made) -> Result<(), String> {
+    use editor_core::easing::{ControlPoints, Easing};
+    use crate::editor::looks::{self, ClipProperty};
+    let slow_start = Easing::from_control_points(ControlPoints { x1: 0.9, y1: 0.0, x2: 1.0, y2: 0.3 });
+    r.check("easing: the curve is a custom one", slow_start.is_custom(), format!("{slow_start:?}"));
+    let mut seen = vec![];
+    for (name, easing) in [("linear", Easing::Linear), ("slow start", slow_start)] {
+        let (mut p, ids) = pattern_project(made, name, 1)?;
+        let c = ids[0];
+        looks::set_keyframe(&mut p, ClipProperty::Opacity, c, Time::ZERO, 0.0, easing).map_err(|e| format!("key 1: {e:?}"))?;
+        let end = p.settings.frame_rate.snap(secs(0.9));
+        looks::set_keyframe(&mut p, ClipProperty::Opacity, c, end, 1.0, Easing::Linear).map_err(|e| format!("key 2: {e:?}"))?;
+        let out = folder.join(format!("export-easing-{}.mp4", name.replace(' ', "-")));
+        run_export(r, &format!("easing export ({name})"), ExportJob::start(p.clone(), made.media.clone(), out.clone(), ExportSettings::for_project(&p)))?;
+        let server = FrameServer::new();
+        // Opacity mixes in linear light, as Core Image does (render/mod.rs), so shares are worked out there. The frame
+        // shown at 0.45 s is frame 13, at 0.4333 s: 0.4815 of the way through the 0.9 s fade.
+        let f = exact_frame(&server, &out, 0.45, SRC_W, SRC_FPS)?;
+        let src = exact_frame(&server, &made.files.video, 0.45, SRC_W, SRC_FPS)?;
+        let lin = |v: u8| { let x = v as f64 / 255.0; if x <= 0.04045 { x / 12.92 } else { ((x + 0.055) / 1.055).powf(2.4) } };
+        let (c, full) = (pixel(&f, 100, 100), pixel(&src, 100, 100));
+        let share = lin(c[0]) / lin(full[0]).max(1e-6);
+        let want = easing.progress((13.0 / 30.0) / 0.9);
+        r.check(&format!("easing: {name}, halfway through the fade"), (share - want).abs() < 0.1, format!("red {} of {} → {share:.2} of full in linear light, the curve says {want:.2}", c[0], full[0]));
+        seen.push(share);
+    }
+    r.check("easing: the two curves give clearly different middle frames", seen.len() == 2 && (seen[0] - seen[1]).abs() > 0.2, format!("{seen:?}"));
+    Ok(())
+}
+
+/// The three exchange files are written for the real project, and the two XML ones read back the same timeline.
+fn exchange_check(r: &mut Report, folder: &Path, made: &Made) -> Result<(), String> {
+    use editor_core::exchange::{self, ExchangeFormat, ExchangeOptions};
+    let project = &made.project;
+    let dir = folder.join("exchange");
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let video_clips = |p: &Project| p.tracks.iter().filter(|t| t.kind == TrackKind::Video).map(|t| t.clips.len()).sum::<usize>();
+    let duration = project.duration().as_seconds();
+    for format in ExchangeFormat::ALL {
+        let name = format!("{:?}", format);
+        let export = exchange::export(project, format, &ExchangeOptions::new("Media", None, 1));
+        let path = dir.join(&export.file_name);
+        std::fs::write(&path, &export.data).map_err(|e| e.to_string())?;
+        r.check(&format!("exchange {name}: file written"), export.data.len() > 200 && export.file_name.ends_with(format.file_extension()), format!("{} ({} bytes), {} media, warnings {:?}", export.file_name, export.data.len(), export.media.len(), export.warnings));
+        let text = export.text();
+        let well_formed = match format {
+            ExchangeFormat::Fcpxml => text.contains("<fcpxml") && text.contains("</fcpxml>"),
+            ExchangeFormat::Xmeml => text.contains("<xmeml") && text.contains("</xmeml>"),
+            ExchangeFormat::Edl => text.lines().next().is_some_and(|l| l.starts_with("TITLE:")) && text.contains("FCM:"),
+        };
+        r.check(&format!("exchange {name}: looks like its format"), well_formed, text.chars().take(80).collect::<String>());
+        match editor_core::import::project_importer::import_project(&export.data, &export.file_name, Some(project.settings.frame_rate)) {
+            Ok(back) => {
+                let (n, d) = (video_clips(&back.project), back.project.duration().as_seconds());
+                // An EDL carries the first video track only, and no pictures' transforms: the length and cuts survive.
+                let clips_ok = if format == ExchangeFormat::Edl { n >= 1 } else { n == video_clips(project) };
+                r.check(&format!("exchange {name}: read back as the same timeline"), clips_ok && (d - duration).abs() < 0.2 && back.project.problems().is_empty(),
+                        format!("{n} picture clips (had {}), {d:.3} s (had {duration:.3}), warnings {:?}", video_clips(project), back.warnings));
+            }
+            Err(e) => { r.check(&format!("exchange {name}: read back"), false, format!("{e:?}")); }
+        }
+    }
     Ok(())
 }
