@@ -430,7 +430,7 @@ impl GpuRenderer {
         // An HDR file's picture is read as what it is first (render/hdr.rs).
         let t = match &look.hdr { Some(h) => layer::hdr(e, t, h), None => t };
         let t = layer::effects(e, t, &look.effects, l.pixel_scale, l.source_time);
-        let t = layer::colour(e, t, &look.color, l.source_time, l.luts);
+        let t = layer::colour(e, t, &look.color.at(l.source_time), l.source_time, l.luts);
         layer::masks(e, t, &look.masks, l.pixel_scale, l.source_time)
     }
 

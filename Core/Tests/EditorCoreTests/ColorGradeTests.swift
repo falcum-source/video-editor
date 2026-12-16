@@ -450,3 +450,58 @@ final class ScopeTests: XCTestCase {
         close(out, SIMD3(90, 110, 160) / 255, 0.01)
     }
 }
+
+final class ColorKeyframeTests: XCTestCase {
+    func testAnimatedColourAndItsValueAtAFrame() throws {
+        var (p, video, _, _, v1, _) = makeProject()
+        let clip = try p.append(media: video, toTrack: v1)
+        // Old files have none and keep writing none.
+        let plain = try JSONSerialization.jsonObject(with: try JSONEncoder().encode(p.clip(clip.id)!.color)) as! [String: Any]
+        XCTAssertNil(plain["keyframes"])
+        try p.setColorValue(.exposure, 1, of: clip.id, at: nil)
+        XCTAssertEqual(p.clip(clip.id)!.color.exposure, 1)
+        try p.setColorKeyframing(.exposure, true, of: clip.id, at: s(1))
+        try p.setColorValue(.exposure, 9, of: clip.id, at: s(3))   // kept in range
+        try p.setColorKeyframing(.vignetteAmount, true, of: clip.id, at: s(0))
+        try p.setColorValue(.vignetteAmount, -1, of: clip.id, at: s(2))
+        var color = p.clip(clip.id)!.color
+        XCTAssertEqual(color.keyframes[.exposure]?.map(\.value), [1, 3])
+        XCTAssertEqual(color.value(of: .exposure, at: s(2)), 2, accuracy: 1e-9)
+        let frame = color.at(s(1))
+        XCTAssertEqual(frame.keyframes, [:])
+        XCTAssertEqual(frame.exposure, 1, accuracy: 1e-9)
+        XCTAssertEqual(frame.grade.vignette.amount, -0.5, accuracy: 1e-9)
+        XCTAssertThrowsError(try p.setColorValue(.exposure, 1, of: clip.id, at: nil))   // which keyframe?
+        XCTAssertThrowsError(try p.setColorValue(.exposure, 1, of: clip.id, at: s(30)))   // outside the clip
+        // Written by name, read back the same.
+        let back = try JSONDecoder().decode(ColorAdjustment.self, from: try JSONEncoder().encode(color))
+        XCTAssertEqual(back, color)
+        // Through the keyframe graph like any other number.
+        XCTAssertEqual(try p.keyframeTimes(.color(.exposure), of: clip.id), [s(1), s(3)])
+        _ = try p.moveKeyframes(.color(.exposure), of: clip.id, at: [s(3)], by: s(1))
+        XCTAssertEqual(try p.keyframeTimes(.color(.exposure), of: clip.id), [s(1), s(4)])
+        // Off keeps the value it has there; removing the last keyframe keeps its value.
+        try p.setColorKeyframing(.exposure, false, of: clip.id, at: s(4))
+        color = p.clip(clip.id)!.color
+        XCTAssertNil(color.keyframes[.exposure])
+        XCTAssertEqual(color.exposure, 3, accuracy: 1e-9)
+        try p.removeColorKeyframe(.vignetteAmount, of: clip.id, at: s(0))
+        try p.removeColorKeyframe(.vignetteAmount, of: clip.id, at: s(2))
+        color = p.clip(clip.id)!.color
+        XCTAssertEqual(color.keyframes, [:])
+        XCTAssertEqual(color.grade.vignette.amount, -1)
+        XCTAssertEqual(p.problems(), [])
+        p.tracks[0].locked = true
+        XCTAssertThrowsError(try p.setColorKeyframing(.tint, true, of: clip.id, at: s(1)))
+    }
+
+    func testKeyframesAreTidiedAndUnknownNumbersDropped() throws {
+        let json = #"{"exposure":0,"keyframes":{"contrast":[{"time":705600000,"value":5,"easing":"linear"},{"time":0,"value":-1,"easing":"linear"},{"time":705600000,"value":1.5,"easing":"hold"}],"future":[],"tint":[]}}"#
+        let color = try JSONDecoder().decode(ColorAdjustment.self, from: Data(json.utf8))
+        XCTAssertEqual(color.keyframes.count, 2)   // contrast and tint; the unknown one is dropped
+        let tidy = color.clamped()
+        XCTAssertEqual(tidy.keyframes[.contrast]?.map(\.value), [0, 1.5])
+        XCTAssertNil(tidy.keyframes[.tint])
+        XCTAssertEqual(ColorParameter.allCases.count, 16)
+    }
+}

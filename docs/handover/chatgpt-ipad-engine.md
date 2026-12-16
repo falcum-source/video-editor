@@ -33,6 +33,14 @@ Tone, creative adjustments, vignette and the six section switches are implemente
 renderer. Preview and export use `grade.active` and follow the [drawing order](../effects-and-keyframes.md#looks-luts)
 described above the LUT reference. The simulator pixel tests and device HDR comparison still need verification.
 
+## Waiting in `Core/` for the iPad engine: animated colour
+`Core/Sources/EditorCore/ColorKeyframes.swift`: exposure, contrast, saturation, temperature, tint, highlights,
+shadows, whites, blacks, vibrance, faded film, sharpen and the vignette's amount, midpoint, roundness and feather can
+have keyframes (`clip.color.keyframes`, by `ColorParameter`, in source time). The compositor must draw
+`clip.color.at(clip.sourceTime(at: frameTime))`, the colour at that frame, then `grade.active` of that. Edits:
+`setColorValue(_:_:of:at:)` (keyframe-aware), `setColorKeyframing`, `setColorKeyframeEasing`, `removeColorKeyframe`;
+the keyframe graph takes them as `KeyframedProperty.color(_:)`. Projects without colour keyframes are unchanged.
+
 ## When the owner says "stop" (or "Claude is back")
 1. Commit and push what you have, even if it's unfinished (say so in the commit message).
 2. Update each pull request's description: what is done, what is half done, and what you would do next.
