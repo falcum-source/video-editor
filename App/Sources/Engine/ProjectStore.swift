@@ -346,14 +346,24 @@ final class ProjectStore: ObservableObject {
 
 /// Files can replace the project while a large folder is being duplicated.
 /// Include media unique to a restored snapshot, even when it is offline now.
-struct ProjectCopySources {
+struct ProjectCopySources: Sendable {
+    static let sideNames = ProjectArchive.sideFolders + ["Previous Transcripts", ".optimized-audio-sources.json"]
     private let files: [(URL, MediaFileIdentity?)]
+    private let folder: URL
+    private let sidecars: [URL: MediaFileIdentity]
 
-    init(folder: URL, project: Project, revision: MediaFileIdentity, restoring: Project? = nil) throws {
+    init(folder: URL, project: Project, revision: MediaFileIdentity?, restoring: Project? = nil,
+         opened: [String: MediaFileIdentity] = [:]) throws {
+        self.folder = folder
+        sidecars = try Self.sideFiles(in: folder)
         let media = folder.appendingPathComponent("Media", isDirectory: true)
         let index = folder.appendingPathComponent(VersionIndex.folderName, isDirectory: true)
             .appendingPathComponent(VersionIndex.indexFileName)
         var urls: Set<URL> = [index]
+        if FileManager.default.fileExists(atPath: media.path) {
+            guard try FileManager.default.attributesOfItem(atPath: media.path)[.type] as? FileAttributeType == .typeDirectory
+            else { throw ProjectStore.Failure.changed }
+        }
         for item in project.media + (restoring?.media ?? []) where item.hasFile && !item.fileName.isEmpty {
             let name = item.fileName
             guard name != ".", name != "..", !name.unicodeScalars.contains("/"), !name.unicodeScalars.contains("\0")
@@ -366,13 +376,42 @@ struct ProjectCopySources {
             guard identity != nil || !FileManager.default.fileExists(atPath: url.path) else {
                 throw ProjectStore.Failure.changed
             }
+            if let identity, let known = opened[url.lastPathComponent], known != identity {
+                throw ProjectStore.Failure.changed
+            }
             tracked.append((url, identity))
         }
         tracked.append((folder.appendingPathComponent("project.json"), revision))
         files = tracked
     }
 
+    /// Project JSON does not change when someone edits words, picks a mic
+    /// or saves a LUT. Track additions and removals as well as replacements.
+    private static func sideFiles(in folder: URL) throws -> [URL: MediaFileIdentity] {
+        let manager = FileManager.default
+        var result: [URL: MediaFileIdentity] = [:]
+        var work = sideNames.map { folder.appendingPathComponent($0, isDirectory: false) }
+        while let url = work.popLast() {
+            try Task.checkCancellation()
+            if let revision = MediaFileIdentity.readOnWorker(url) {
+                result[url] = revision
+                continue
+            }
+            let attributes: [FileAttributeKey: Any]
+            do { attributes = try manager.attributesOfItem(atPath: url.path) }
+            catch let error as CocoaError where error.code == .fileNoSuchFile || error.code == .fileReadNoSuchFile {
+                continue
+            }
+            guard attributes[.type] as? FileAttributeType == .typeDirectory else { throw ProjectStore.Failure.changed }
+            work += try manager.contentsOfDirectory(at: url, includingPropertiesForKeys: nil)
+        }
+        return result
+    }
+
     var unchanged: Bool {
-        files.allSatisfy { MediaFileIdentity.readOnWorker($0.0) == $0.1 }
+        files.allSatisfy { url, original in
+            let current = MediaFileIdentity.readOnWorker(url)
+            return current == original && (current != nil || !FileManager.default.fileExists(atPath: url.path))
+        } && (try? Self.sideFiles(in: folder)) == sidecars
     }
 }

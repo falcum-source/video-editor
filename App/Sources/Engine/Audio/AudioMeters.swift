@@ -60,8 +60,8 @@ final class AudioMeterBus: @unchecked Sendable {
         guard count > 0, frames > 0 else { return }
         var peak: (Float, Float) = (0, 0)
         var squares: (Double, Double) = (0, 0)
-        for side in 0..<2 {
-            let x = channels[min(side, count - 1)]
+        for side in 0..<min(2, count) {
+            let x = channels[side]
             var p: Float = 0, s = 0.0
             for i in 0..<frames {
                 let v = x[i]
@@ -70,6 +70,8 @@ final class AudioMeterBus: @unchecked Sendable {
             }
             if side == 0 { peak.0 = p; squares.0 = s } else { peak.1 = p; squares.1 = s }
         }
+        // A mono mic feeds both sides. Measure the samples once.
+        if count == 1 { peak.1 = peak.0; squares.1 = squares.0 }
         guard os_unfair_lock_trylock(slot.lock) else { return }
         slot.reading.peak = (max(slot.reading.peak.0, peak.0), max(slot.reading.peak.1, peak.1))
         slot.reading.squares = (slot.reading.squares.0 + squares.0, slot.reading.squares.1 + squares.1)

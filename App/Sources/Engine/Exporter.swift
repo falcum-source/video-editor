@@ -29,6 +29,9 @@ final class Exporter: ObservableObject {
     /// The job going on, or the last one.
     @Published private(set) var job: ExportJob?
 
+    @MainActor var lastStill: TemporaryExport?
+    @MainActor var lastFrames: TemporaryExport?
+
     private var watching: Set<AnyCancellable> = []
 
     /// Takes a new job as the current one; false while another is running.
@@ -51,7 +54,8 @@ final class Exporter: ObservableObject {
 
     /// The first export screen's entry: the timeline at the project's size and frame rate to an .mp4 (replacing a
     /// file that is there). Throws `CancellationError` when cancelled.
-    func export(_ built: BuiltTimeline, to url: URL, quality: Quality = .h264) async throws {
+    func export(_ built: BuiltTimeline, to url: URL, quality: Quality = .h264,
+                temporary: TemporaryExport? = nil) async throws {
         let size = built.videoComposition.renderSize
         let frame = built.videoComposition.frameDuration
         let rate = frame.value > 0 && frame.timescale > 0
@@ -70,6 +74,7 @@ final class Exporter: ObservableObject {
         let job = try await MainActor.run { () throws -> ExportJob in
             let job = ExportJob(kind: .video)
             guard self.begin(job) else { throw Failure.busy }
+            job.temporaryExport = temporary
             job.start {
                 ExportJob.Prepared(request: ExportFormats.request(built, resolved, to: url),
                                    estimatedBytes: resolved.estimatedFileSize)

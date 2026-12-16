@@ -28,12 +28,19 @@ extension EnvironmentValues {
 /// inside the strip at accessibility sizes without reducing the target.
 struct WorkspaceIcon: View {
     let symbol: String
+    var pointSize: CGFloat = 16
 
     var body: some View {
-        Image(systemName: symbol)
-            .font(.system(size: 16, weight: .medium))
+        // VoiceOver can measure a plain button by the glyph alone. Make
+        // the whole cell the label, with the symbol as decoration.
+        Color.clear
             .frame(width: 44, height: 44)
+            .overlay {
+                Image(systemName: symbol)
+                    .font(.system(size: pointSize, weight: .medium))
+            }
             .contentShape(Rectangle())
+            .accessibilityElement(children: .ignore)
     }
 }
 
@@ -43,10 +50,8 @@ struct PanelCloseButton: View {
 
     var body: some View {
         Button(action: close) {
-            Image(systemName: "xmark").font(.system(size: 12, weight: .medium))
+            WorkspaceIcon(symbol: "xmark", pointSize: 12)
                 .foregroundStyle(Studio.muted)
-                .frame(width: 44, height: 44)
-                .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .accessibilityLabel("Close \(pane.rawValue) panel")

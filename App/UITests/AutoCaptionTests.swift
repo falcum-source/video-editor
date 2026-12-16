@@ -155,6 +155,59 @@ final class AutoCaptionTests: XCTestCase {
 
     #if DEBUG
     @MainActor
+    func testLargeTextLanguageChangePreservesPrivateDetectionAndDismisses() {
+        let device = XCUIDevice.shared
+        let original = device.orientation
+        device.orientation = .portrait
+        defer { device.orientation = original }
+
+        let app = openDemoCaptions(["-demoCaptionLanguages", "-UIPreferredContentSizeCategoryName",
+                                    "UICTContentSizeCategoryAccessibilityXXL"])
+        let source = app.buttons["captions.source"]
+        XCTAssertTrue(source.waitForHittable())
+        source.tap()
+        app.buttons["Detect speakers"].tap()
+        let generate = app.buttons["Detect & generate captions"]
+        XCTAssertTrue(generate.waitForHittable())
+        assertMinimumTouchTarget(generate)
+        let language = app.buttons["Spoken language"]
+        XCTAssertTrue(language.waitForHittable())
+        XCTAssertEqual(language.value as? String, "English")
+        language.tap()
+
+        let search = app.textFields["captions.languageSearch"]
+        XCTAssertTrue(search.waitForHittable())
+        search.tap()
+        search.typeText("fr_ca\n")
+        let server = app.buttons["captions.language.fr-CA"]
+        let local = app.buttons["captions.language.fr-FR"]
+        XCTAssertTrue(server.appears(within: 5))
+        XCTAssertFalse(server.isEnabled)
+        XCTAssertFalse(local.exists)
+        let clear = app.buttons["Clear language search"]
+        XCTAssertTrue(clear.waitForHittable())
+        assertMinimumTouchTarget(clear)
+        clear.tap()
+        search.tap()
+        search.typeText("fr_fr\n")
+        XCTAssertTrue(server.waitForNonExistence(timeout: 5))
+        XCTAssertTrue(local.waitForHittable())
+        assertMinimumTouchTarget(local)
+        local.tap()
+        XCTAssertTrue(search.waitForNonExistence(timeout: 5))
+        XCTAssertEqual(language.value as? String, "French (France)")
+        XCTAssertEqual(source.value as? String, "Detect speakers")
+        XCTAssertFalse(app.switches["captions.onDeviceOnly"].exists)
+        XCTAssertTrue(generate.waitForHittable())
+        capture("Changed on-device language at large text", in: app)
+        let close = app.buttons["Close"].firstMatch
+        XCTAssertTrue(close.waitForHittable())
+        close.tap()
+        XCTAssertTrue(generate.waitForNonExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["Back to projects"].waitForHittable())
+    }
+
+    @MainActor
     func testSeparateStereoMicrophonesAreOptInAndOnlyForSpeakerLabels() {
         let app = openDemoCaptions(["-demoStereoMics"])
         let source = app.buttons["captions.source"]
@@ -323,7 +376,7 @@ final class AutoCaptionTests: XCTestCase {
 
     @MainActor
     private func capture(_ name: String, in app: XCUIApplication) {
-        let shot = XCTAttachment(screenshot: app.screenshot())
+        let shot = XCTAttachment(screenshot: app.editorScreenshot())
         shot.name = name
         shot.lifetime = .keepAlways
         add(shot)

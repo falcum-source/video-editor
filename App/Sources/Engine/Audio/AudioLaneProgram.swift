@@ -49,6 +49,30 @@ struct AudioLaneProgram: Sendable {
         /// split or trim inside it cannot fade the original speech back in or
         /// restart the replacement from its first sample.
         var censors: [(range: TimeRange, word: TimeRange, edit: WordCensor, samples: [Float])] = []
+        let censorEndsOrdered: Bool
+
+        /// Jump past completed words, including on the first block after a seek.
+        /// An old file with one edit inside another still needs the full scan.
+        func firstCensor(at time: Time) -> Int {
+            guard censorEndsOrdered else { return 0 }
+            var low = 0, high = censors.count
+            while low < high {
+                let mid = (low + high) / 2
+                if censors[mid].range.end <= time { low = mid + 1 } else { high = mid }
+            }
+            return low
+        }
+
+        /// Begin on the ramp containing the first sample. The rest of the
+        /// block can still cross several points in a fade or transition.
+        func envelopePoint(at time: Time) -> Int {
+            var low = 0, high = envelope.count
+            while low + 1 < high {
+                let mid = (low + high) / 2
+                if envelope[mid].time <= time { low = mid } else { high = mid }
+            }
+            return low
+        }
 
         private func sameRecording(as next: Piece) -> Bool {
             let b = next.clip
@@ -128,16 +152,19 @@ struct AudioLaneProgram: Sendable {
     /// Both sides of a crossfade can play the same recording. After a split
     /// a newly reviewed word belongs to just one side, but the opposite
     /// lane can also play it in the handle outside its visible cut.
-    mutating func add(_ clip: Clip, boost: Double, stream: Int, into: PlayedTransition?, outOf: PlayedTransition?) {
+    mutating func add(_ clip: Clip, boost: Double, stream: Int, into: PlayedTransition?, outOf: PlayedTransition?,
+                      envelope: [LoudnessPoint]? = nil) {
         add(clip, before: into.map { clip.start - $0.window.start } ?? .zero,
             after: outOf.map { $0.window.end - clip.end } ?? .zero, boost: boost, stream: stream,
-            rise: into?.window, fall: outOf?.window, previous: into?.outgoing, next: outOf?.incoming)
+            rise: into?.window, fall: outOf?.window, previous: into?.outgoing, next: outOf?.incoming,
+            envelope: envelope)
     }
 
     /// Adds a clip placed on the lane, if it has audio effects that are on. `before` and `after` are how far it
     /// sounds past its start and end for transitions.
     mutating func add(_ clip: Clip, before: Time = .zero, after: Time = .zero, boost: Double = 1, stream: Int = 0,
-                      rise: TimeRange? = nil, fall: TimeRange? = nil, previous: Clip? = nil, next: Clip? = nil) {
+                      rise: TimeRange? = nil, fall: TimeRange? = nil, previous: Clip? = nil, next: Clip? = nil,
+                      envelope: [LoudnessPoint]? = nil) {
         let effects = clip.audioEffects.filter(\.needsProcessing)
         let boost = boost.isFinite ? Float(max(boost, 0)) : 1
         let range = TimeRange(start: clip.start - before, end: clip.end + after)
@@ -172,8 +199,10 @@ struct AudioLaneProgram: Sendable {
         protect(previous, over: TimeRange(start: range.start, end: clip.start))
         protect(next, over: TimeRange(start: clip.end, end: range.end))
         guard !effects.isEmpty || boost != 1 || !censors.isEmpty else { return }
+        let ordered = censors.indices.dropFirst().allSatisfy { censors[$0 - 1].range.end <= censors[$0].range.end }
         let piece = Piece(range: range, stream: stream, clip: clip, effects: effects, boost: boost,
-                          envelope: censors.isEmpty ? [] : clip.loudness(rise: rise, fall: fall), censors: censors)
+                          envelope: censors.isEmpty ? [] : (envelope ?? clip.loudness(rise: rise, fall: fall)),
+                          censors: censors, censorEndsOrdered: ordered)
         if let last = pieces.indices.last, pieces[last].continues(with: piece) {
             pieces[last].range.duration += clip.duration
             pieces[last].clip.duration += clip.duration
@@ -298,6 +327,18 @@ final class AudioLaneRenderer {
             }
             return
         }
+        // A held Touch value has already finished its ramp. Leave the other
+        // axis on the normal automation path, including any in-block moves.
+        if let old, let new, old.parameter == new.parameter, old.amount == new.amount {
+            let held = AudioLaneProgram.Stage(effects: [], gain: Float(new.gain ?? Double(stage.gain)),
+                                              pan: new.pan ?? stage.pan,
+                                              gainAutomation: new.gain == nil ? stage.gainAutomation : nil,
+                                              panAutomation: new.pan == nil ? stage.panAutomation : nil)
+            let balance = Mixer.panGains(held.pan)
+            renderFader(held, pan: (Float(balance.left), Float(balance.right)), channels: channels,
+                        count: count, frames: frames, start: start, flicksPerSample: flicksPerSample)
+            return
+        }
         var gainCurve = stage.gainAutomation.map(MixCursor.init)
         var panCurve = stage.panAutomation.map(MixCursor.init)
         for i in 0..<frames {
@@ -324,12 +365,16 @@ final class AudioLaneRenderer {
                              start: Time, flicksPerSample: Double) {
         if let automation = stage.gainAutomation {
             var curve = MixCursor(automation)
-            // The tap clock also accounts for playback rate and seeks. Evaluate
-            // each sample so a fade never steps at audio buffer boundaries.
-            for i in 0..<frames {
-                let flicks = start.flicks + Int64((Double(i) * flicksPerSample).rounded())
-                let gain = Float(curve.value(at: flicks))
-                for c in 0..<count { channels[c][i] *= gain }
+            if let value = curve.constant(from: start, frames: frames, step: flicksPerSample) {
+                if value != 1 { for c in 0..<count { VectorOps.scale(channels[c], Float(value), frames) } }
+            } else {
+                // The tap clock also accounts for playback rate and seeks. Evaluate
+                // each sample so a fade never steps at audio buffer boundaries.
+                for i in 0..<frames {
+                    let flicks = start.flicks + Int64((Double(i) * flicksPerSample).rounded())
+                    let gain = Float(curve.value(at: flicks))
+                    for c in 0..<count { channels[c][i] *= gain }
+                }
             }
         } else if stage.gain != 1 {
             for c in 0..<count { VectorOps.scale(channels[c], stage.gain, frames) }
@@ -337,11 +382,17 @@ final class AudioLaneRenderer {
         if count >= 2 {
             if let automation = stage.panAutomation {
                 var curve = MixCursor(automation)
-                for i in 0..<frames {
-                    let flicks = start.flicks + Int64((Double(i) * flicksPerSample).rounded())
-                    let pan = Mixer.panGains(curve.value(at: flicks))
-                    channels[0][i] *= Float(pan.left)
-                    channels[1][i] *= Float(pan.right)
+                if let value = curve.constant(from: start, frames: frames, step: flicksPerSample) {
+                    let pan = Mixer.panGains(value)
+                    if pan.left != 1 { VectorOps.scale(channels[0], Float(pan.left), frames) }
+                    if pan.right != 1 { VectorOps.scale(channels[1], Float(pan.right), frames) }
+                } else {
+                    for i in 0..<frames {
+                        let flicks = start.flicks + Int64((Double(i) * flicksPerSample).rounded())
+                        let pan = Mixer.panGains(curve.value(at: flicks))
+                        channels[0][i] *= Float(pan.left)
+                        channels[1][i] *= Float(pan.right)
+                    }
                 }
             } else if let pan {
                 VectorOps.scale(channels[0], pan.left, frames)
@@ -372,11 +423,11 @@ final class AudioLaneRenderer {
             }
             let n = min(frames - i, max(1, samples(from: t, to: pieces[p].range.end, flicksPerSample)))
             for c in 0..<count { stretch[c] = channels[c] + i }
-            let sourceTime = pieces[p].sourceTime(at: t)
             // Replace samples before delay and reverb can echo the original word.
             let step = flicksPerSample / Double(Time.perSecond)
             let edits = pieces[p].censors
-            for index in edits.indices {
+            let first = edits.isEmpty ? 0 : pieces[p].firstCensor(at: t)
+            for index in first..<edits.count {
                 let (range, word, edit, replacement) = edits[index]
                 if range.end <= t { continue }
                 if (range.start - t).seconds >= Double(n) * step { break }
@@ -397,7 +448,7 @@ final class AudioLaneRenderer {
                 let duration = word.duration.seconds
                 // The tap receives post-fader samples. Give the replacement tone the same envelope.
                 let envelope = pieces[p].envelope
-                var point = 0
+                var point = edit.sound == .mute ? 0 : pieces[p].envelopePoint(at: t)
                 for j in lo..<hi {
                     let elapsed = (t - word.start).seconds + Double(j) * step
                     let gains = edit.gains(elapsed: elapsed, duration: duration, samples: replacement)
@@ -423,7 +474,10 @@ final class AudioLaneRenderer {
                 for index in kept..<chains[p].count { chains[p][index].reset() }
                 activePiece = p
             }
-            for unit in chains[p] { unit.run(at: sourceTime, stretch, count: count, frames: n) }
+            if !chains[p].isEmpty {
+                let sourceTime = pieces[p].sourceTime(at: t)
+                for unit in chains[p] { unit.run(at: sourceTime, stretch, count: count, frames: n) }
+            }
             i += n
         }
     }
@@ -446,6 +500,15 @@ private struct MixCursor {
     private var custom = false
 
     init(_ curve: Animatable) { self.curve = curve }
+
+    /// Before or after a recorded move, or on a hold, apply one gain for
+    /// the block. The last sample must be strictly before any next key.
+    mutating func constant(from start: Time, frames: Int, step: Double) -> Double? {
+        locate(start)
+        guard !custom, width == 0,
+              start.flicks + Int64((Double(frames - 1) * step).rounded()) < end else { return nil }
+        return base
+    }
 
     mutating func value(at flicks: Int64) -> Double {
         if flicks >= end { locate(Time(flicks: flicks)) }
@@ -475,12 +538,15 @@ private struct MixCursor {
             return
         }
         let a = keys[low - 1]
-        // Recorded moves are linear. Leave other easing and graph handles to Core.
-        guard a.easing == .linear, a.temporal == nil || b.temporal == nil else {
-            custom = true
+        base = a.value
+        // Handles can curve away from equal endpoint values. Keep their
+        // interpolation in Core, except for an explicit outgoing hold.
+        if let temporal = a.temporal, b.temporal != nil {
+            custom = temporal.outgoing != .hold
             return
         }
-        base = a.value
+        if a.easing == .hold || a.value == b.value { return }
+        guard a.easing == .linear else { custom = true; return }
         change = b.value - a.value
         origin = a.time.flicks
         width = Double((b.time - a.time).flicks)

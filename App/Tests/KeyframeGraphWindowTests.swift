@@ -162,4 +162,31 @@ final class KeyframeGraphWindowTests: XCTestCase {
         let zoom = KeyframeGraphWindow.bounds(local, range: narrow, selection: b, property: .clip(.volume), limits: 0...4)
         XCTAssertLessThanOrEqual(zoom.upperBound, 4)
     }
+
+    func testSubframeWindowTapStaysVisibleAfterCorePasteSnapsAgain() throws {
+        var (p, id) = try project()
+        let clip = try XCTUnwrap(p.clip(id))
+        let rate = p.settings.frameRate
+        let center = clip.start + rate.time(ofFrame: 80)
+        let board = KeyframeClipboard(keyframes: [Keyframe(time: .zero, value: 0.71)])
+        for fraction in [0.08, 0.44, 0.61, 0.93] {
+            let key = center + rate.frame.scaled(by: fraction)
+            let range = KeyframeGraphWindow.focus(key, duration: .zero, in: clip.range, rate: rate)
+            let axes = GraphAxes(size: CGSize(width: 220, height: 100), range: range, bounds: 0...1)
+            for x: CGFloat in [-100, 24, 110, 196, 300] {
+                let destination = KeyframeGraphWindow.frame(at: axes.time(x), in: range, rate: rate)
+                let pasted = try p.pasteKeyframes(board, into: .clip(.opacity), of: id, at: destination)
+                XCTAssertEqual(pasted, [destination])
+                XCTAssertTrue((range.start...range.end).contains(destination))
+            }
+        }
+    }
+
+    func testTinyValueChangesRemainReadableAtFrameDetail() {
+        let range = TimeRange(start: .zero, duration: FrameRate.ntsc60.time(ofFrame: 2))
+        let axes = GraphAxes(size: CGSize(width: 220, height: 130), range: range, bounds: 0.9999991...0.9999992)
+        XCTAssertNotEqual(axes.tick(axes.low), axes.tick(axes.high))
+        XCTAssertNotEqual(GraphAxes.format(axes.low), GraphAxes.format(axes.low + axes.span / 100))
+        XCTAssertNotEqual(axes.tick(axes.low), axes.tick(axes.low + axes.span / 100))
+    }
 }

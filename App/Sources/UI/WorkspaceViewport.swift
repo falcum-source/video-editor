@@ -17,10 +17,6 @@ enum WorkspaceViewport {
     }
 
     var orderTitle: String { self == .phoneColumns ? "Timeline on left" : "Timeline on top" }
-
-    func scrollsSequence(in layout: PanelLayout) -> Bool {
-        layout.sequenceFrame(sideBySide: self == .phoneColumns).height < PanelLayout.contentHeight(.sequence)
-    }
 }
 
 extension PanelArrangement {
@@ -31,5 +27,21 @@ extension PanelArrangement {
         var next = self
         next.reveal(.sequence)
         return next
+    }
+}
+
+/// Keep tabs and panel actions above the scrollable tools. When there
+/// isn't room for even one button below them, scroll the whole unit.
+enum SequenceViewport: Equatable {
+    case full, scrollBody, scrollAll
+
+    static let header: CGFloat = 44
+    static let minimumPinned: CGFloat = header + 56 // Full-height toolbar, including its vertical insets.
+
+    init(height: CGFloat, joined: Bool = false, inspector: Bool = false) {
+        let minimum = inspector ? Self.header + 44 : Self.minimumPinned
+        if !joined && height < minimum { self = .scrollAll }
+        else if inspector || height >= PanelLayout.contentHeight(.sequence) { self = .full }
+        else { self = joined ? .scrollAll : .scrollBody }
     }
 }

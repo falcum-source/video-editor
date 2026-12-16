@@ -10,6 +10,7 @@ struct EditorView: View {
     @Environment(\.supportsMultipleWindows) private var supportsMultipleWindows
     @Environment(\.openWindow) private var openWindow
     @State private var controlWindowID = UUID()
+    @State private var controlAnchor = EffectWindowAnchor()
     @Environment(\.dynamicTypeSize) private var typeSize
     @Environment(\.scenePhase) private var phase
 
@@ -71,14 +72,16 @@ struct EditorView: View {
     private var savedPanels: SavedPanelReader.Snapshot { panelReader.read(dockData) }
     private var landscapeSplit: Bool { savedPanels.landscapeSplit(requested: requestedLandscapeSplit) }
     @State private var browsePhotos = true
+    @State private var findingMedia = false
     @State private var commandSheet: EditorCommandSheet?
+    @State private var showCaptions = false
     @State private var compactBrowser: Bool?
     @State private var compactSearchWidth: CGFloat?
     @State private var showPlaybackStats = false
     @State private var programGuides: Set<ProgramGuide> = []
 
     private var coversSource: Bool {
-        showWorkspaces || showVoiceOver || showRenderSettings || showVersions || showTranscript || showMixer ||
+        showWorkspaces || showVoiceOver || showRenderSettings || showVersions || showTranscript || showMixer || showCaptions ||
             showProjectSettings || showCensor || reviewCuts || cut != nil || duckingTrack != nil || commandSheet != nil
     }
 
@@ -100,7 +103,6 @@ struct EditorView: View {
                                      sideFraction: CGFloat(browserPercent) / 168, timelineFirst: timelineFirst)
             let width = PanelSplit.phoneWidth(size, fraction: canvas.rowFraction)
             let height = PanelSplit.programHeight(size, fraction: canvas.rowFraction)
-            let short = viewport.scrollsSequence(in: canvas)
             // The browser and Program keep their columns when a different tab is selected.
             // Only a deliberate split or dock change adds a column.
             let separate = docked && landscapeSplit
@@ -113,7 +115,7 @@ struct EditorView: View {
             let standard = layout {
                 ForEach(timelineFirst ? [true, false] : [false, true], id: \.self) { timeline in
                     if timeline {
-                        standardSequence(docked: docked, compact: sideBySide, short: short, joined: joined)
+                        sequence(docked: docked, compact: sideBySide, joined: joined)
                             .frame(maxWidth: .infinity, maxHeight: .infinity)
                             .background(WorkspaceStrip.surface)
                             .dropDestination(for: String.self) { items, _ in move(items, to: .sequence) }
@@ -217,7 +219,7 @@ struct EditorView: View {
             .onChange(of: docked) { _, available in if !available { showWorkspaces = false } }
             .padding(.top, 44)
             .overlay(alignment: .top) {
-                projectBar(viewport)
+                projectBar(viewport, width: geometry.size.width)
                     .disabled(model.isDragging)
             }
         }
@@ -242,6 +244,7 @@ struct EditorView: View {
             if playing { compactBrowser = false }
         }
         .onAppear { if sessionTab == nil { sessionTab = tab } }
+        .background(controlAnchor.frame(width: 0, height: 0))
         .onDisappear { controlWindows.disconnect(controlWindowID) }
         .onChange(of: ObjectIdentifier(model)) { _, _ in
             controlWindows.disconnect(controlWindowID)
@@ -297,6 +300,7 @@ struct EditorView: View {
             Text(model.message ?? "")
         }
         .modifier(EditorCommands(model: model, sheet: $commandSheet, voiceOver: $showVoiceOver,
+                                 captions: $showCaptions,
                                  blocked: showWorkspaces || cut != nil || activeMask != nil || cannotLeaveProject))
         .modifier(ProjectExit(model: model, request: homeRequest, showProjects: showProjects))
         .modifier(ProjectSaveConflict(model: model, saveCopy: saveCopy))
@@ -467,7 +471,7 @@ struct EditorView: View {
         return true
     }
 
-    private func projectBar(_ viewport: WorkspaceViewport) -> some View {
+    private func projectBar(_ viewport: WorkspaceViewport, width: CGFloat) -> some View {
         let docked = viewport == .desktop
         let showLabels = docked && !typeSize.isAccessibilitySize
         return HStack(spacing: 6) {
@@ -503,7 +507,9 @@ struct EditorView: View {
                     .lineLimit(1)
                 Divider().frame(height: 18)
             }
-            AutoCaptionButton(model: model, showsLabel: showLabels)
+            // One permanent anchor, even when the originating palette, dock
+            // or software keyboard is no longer on screen.
+            AutoCaptionButton(model: model, showsLabel: showLabels, editorWidth: width, presented: $showCaptions)
                 .font(.system(size: 17))
                 .disabled(showVoiceOver || showWorkspaces)
             Divider().frame(height: 18)
@@ -613,23 +619,40 @@ struct EditorView: View {
         .background { WorkspaceStrip() }
     }
 
-    @ViewBuilder
-    private func standardSequence(docked: Bool, compact: Bool, short: Bool, joined: Bool) -> some View {
-        if short {
-            ScrollView {
-                sequence(docked: docked, compact: compact, joined: joined)
-                    .frame(height: PanelLayout.contentHeight(.sequence))
+    private func sequence(docked: Bool, compact: Bool, joined: Bool = false) -> some View {
+        GeometryReader { area in
+            // Effects already scrolls. Giving it a second, fixed-height scroll
+            // view hides the last controls behind the keyboard in Split View.
+            let inspector = !docked && !splitEffects && (tab == .effects || tab == .controls)
+            let mode = SequenceViewport(height: area.size.height, joined: joined, inspector: inspector)
+            let minimum = PanelLayout.contentHeight(.sequence)
+            let body = sequenceBody(docked: docked, compact: compact, joined: joined)
+            if mode == .scrollAll {
+                ScrollView {
+                    VStack(spacing: 0) {
+                        if !joined { sequenceHeader(docked: docked) }
+                        body
+                    }
+                    .frame(height: minimum)
+                }
+            } else {
+                VStack(spacing: 0) {
+                    if !joined { sequenceHeader(docked: docked) }
+                    if mode == .scrollBody {
+                        ScrollView {
+                            body.frame(height: minimum - SequenceViewport.header)
+                        }
+                    } else {
+                        body
+                    }
+                }
             }
-        } else {
-            sequence(docked: docked, compact: compact, joined: joined)
         }
+        .environment(\.extendingClipSelection, extendingSelection)
     }
 
-    private func sequence(docked: Bool, compact: Bool, joined: Bool = false) -> some View {
+    private func sequenceBody(docked: Bool, compact: Bool, joined: Bool) -> some View {
         VStack(spacing: 0) {
-            if !joined {
-                sequenceHeader(docked: docked)
-            }
             if !docked && (tab == .effects || tab == .controls) {
                 if splitEffects {
                     mobileEffects
@@ -663,7 +686,6 @@ struct EditorView: View {
                 EditorTimeline(model: model, duckingTrack: $duckingTrack) { cut = TransitionCut(id: $0) }
             }
         }
-        .environment(\.extendingClipSelection, extendingSelection)
     }
 
     private func sequenceHeader(docked: Bool) -> some View {
@@ -864,7 +886,7 @@ struct EditorView: View {
             Toggle(viewport.orderTitle, isOn: $timelineFirst)
             if UIDevice.current.userInterfaceIdiom == .pad && supportsMultipleWindows {
                 Button("Open Effect Controls Window", systemImage: "macwindow.badge.plus") {
-                    controlWindows.connect(controlWindowID, model: model, mask: $activeMask)
+                    controlWindows.connect(controlWindowID, model: model, mask: $activeMask, origin: controlAnchor.scene)
                     openWindow(value: controlWindowID)
                 }
                 .disabled(cannotLeaveProject)
@@ -1013,12 +1035,13 @@ struct EditorView: View {
         .font(.caption.weight(.medium))
         .foregroundStyle(selected ? Color.white : Studio.muted)
         .padding(.horizontal, 7)
-        .frame(height: 28)
-        .overlay(alignment: .bottom) {
-            if selected { Rectangle().fill(Studio.sky).frame(height: 1).padding(.horizontal, 7) }
-        }
         .frame(minWidth: 44, minHeight: 44)
+        .background(selected ? Studio.card : .clear)
+        .overlay(alignment: .bottom) {
+            if selected { Rectangle().fill(Studio.sky).frame(height: 2) }
+        }
         .contentShape(Rectangle())
+        .accessibilityElement(children: .ignore)
     }
 
     private func browserContent(_ layout: MediaPanelLayout) -> some View {
@@ -1027,9 +1050,14 @@ struct EditorView: View {
         let rail = layout.rail && inset == 0
         return VStack(spacing: 0) {
             if browsePhotos {
-                PhotoBrowser(model: model, minimum: layout.galleryMinimum, leadingInset: inset)
+                PhotoBrowser(model: model, minimum: layout.galleryMinimum, leadingInset: inset) {
+                    findingMedia = true
+                    browsePhotos = false
+                }
             } else {
-                ProjectBinBrowser(model: model, leadingInset: inset) { projectGrid(compact: layout.compactTiles) }
+                ProjectBinBrowser(model: model, leadingInset: inset, finding: $findingMedia) {
+                    projectGrid(compact: layout.compactTiles)
+                }
             }
         }
         .padding(.leading, rail ? 53 : 0)
@@ -1061,7 +1089,10 @@ struct EditorView: View {
 
     private func mediaSources(rail: Bool) -> some View {
         ForEach([true, false], id: \.self) { photos in
-            Button { browsePhotos = photos } label: {
+            Button {
+                if browsePhotos != photos { findingMedia = false }
+                browsePhotos = photos
+            } label: {
                 if rail {
                     Image(systemName: photos ? "photo.on.rectangle" : "film.stack")
                         .font(.system(size: 16))

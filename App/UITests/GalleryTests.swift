@@ -25,7 +25,13 @@ final class GalleryTests: XCTestCase {
                 app.buttons["Show media browser"].tap()
             }
             // Leave Photos permission untouched. Test the entry point even on an empty simulator.
-            XCTAssertTrue(app.buttons["gallery.request"].waitForExistence(timeout: 5))
+            let photos = app.buttons["gallery.request"]
+            let files = app.buttons["browser.files"]
+            XCTAssertTrue(photos.waitForHittable())
+            XCTAssertTrue(files.waitForHittable())
+            assertMinimumTouchTarget(photos)
+            assertMinimumTouchTarget(files)
+            XCTAssertTrue(photos.frame.intersection(files.frame).isEmpty)
             XCTAssertTrue(app.buttons["Gallery"].isSelected)
             XCTAssertTrue(app.scrollViews["editor.timeline"].exists)
             let suffix = landscape ? " landscape" : " portrait"
@@ -37,6 +43,32 @@ final class GalleryTests: XCTestCase {
             app.buttons["Gallery"].tap()
             if !docked { app.buttons["Show preview"].tap() }
         }
+    }
+
+    @MainActor
+    func testFindFromGalleryUsesProjectMediaWithoutRequestingPhotos() {
+        continueAfterFailure = false
+        let device = XCUIDevice.shared
+        let original = device.orientation
+        defer { device.orientation = original }
+        device.orientation = .portrait
+        let app = XCUIApplication()
+        app.launchArguments = ["-demo", "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXL"]
+        app.launch()
+        XCTAssertTrue(app.buttons["editor.play"].waitForHittable(timeout: 30))
+        app.buttons["Show media browser"].tap()
+        let find = app.buttons["gallery.find"]
+        XCTAssertTrue(find.waitForHittable())
+        assertMinimumTouchTarget(find)
+        find.tap()
+        let field = app.textFields["project.search"]
+        XCTAssertTrue(field.waitForHittable())
+        XCTAssertTrue(app.buttons["Project media"].isSelected)
+        XCTAssertTrue(app.buttons["Back to projects"].isHittable)
+        app.buttons["Gallery"].tap()
+        XCTAssertTrue(app.buttons["gallery.request"].waitForHittable())
+        XCTAssertTrue(app.buttons["browser.files"].isHittable)
+        XCTAssertFalse(field.exists)
     }
 
     @MainActor

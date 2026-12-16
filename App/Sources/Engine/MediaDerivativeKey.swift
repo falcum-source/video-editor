@@ -17,6 +17,8 @@ enum MediaDerivativeKey {
         // encoded duration. Keep differing imported end frames separate too.
         let key = item.fileName + "\0reverse-v2:" + revision.renderToken + ":" + String(item.duration.flicks)
         let base = item.id.uuidString + "-" + ProxyCacheKey.fingerprint(key)
-        return (folder.appendingPathComponent(base + "-reversed.mov"), folder.appendingPathComponent(base + "-reversed.caf"))
+        // The old 8-bit picture is unsafe even when the project was saved
+        // before HDR metadata was recorded. Verified PCM remains reusable.
+        return (folder.appendingPathComponent(base + "-reversed-v3.mov"), folder.appendingPathComponent(base + "-reversed.caf"))
     }
 }

@@ -77,3 +77,16 @@ fn panel_frame_times() {
     let (t, tri) = measure(&ctx, egui::vec2(420.0, 900.0), n, |ui| inspector.ui(ui, &mut editor, |_, _| {}));
     eprintln!("{} ({tri} triangles)", summary("Effect Controls, 30 effects with keyframes", &t));
 }
+
+#[test]
+#[ignore]
+fn editor_frame_times_with_the_large_demo() {
+    let summary = super::timeline::profile::summary;
+    let n = std::env::var("BENCH_FRAMES").ok().and_then(|v| v.parse().ok()).unwrap_or(150);
+    let (update, tessellate, triangles) = super::frame_profile::editor_frame_times(n);
+    let whole: Vec<Duration> = update.iter().zip(&tessellate).map(|(a, b)| *a + *b).collect();
+    eprintln!("{}", summary("editor window, 500 clips, update", &update));
+    eprintln!("{}", summary("editor window, 500 clips, tessellation", &tessellate));
+    eprintln!("{} ({triangles} triangles)", summary("editor window, 500 clips, both", &whole));
+    if let Some(r) = super::frame_profile::report() { eprintln!("{r}"); }
+}

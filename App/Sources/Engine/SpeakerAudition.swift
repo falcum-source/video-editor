@@ -35,6 +35,32 @@ final class SpeakerAudition: ObservableObject {
         if state != result { state = result }
     }
 
+    /// On an explicit pin or switch, check the same edit, route and censor
+    /// rules as playback. No media reads here. Revalidate when Play is tapped.
+    @MainActor
+    func checkExample(model: EditorModel, source: UUID?, timeline: [TimelineWord], selection: ClosedRange<Int>) throws {
+        _ = try resolve(model: model, source: source, timeline: timeline, selection: selection)
+    }
+
+    @MainActor
+    private func resolve(model: EditorModel, source: UUID?, timeline: [TimelineWord], selection: ClosedRange<Int>)
+        throws -> (SpeakerPassage, Transcript, MediaItem, MediaLibrary.Loaded, [Int]?) {
+        let id: UUID
+        if let source { id = source }
+        else if timeline.indices.contains(selection.lowerBound) { id = timeline[selection.lowerBound].mediaID }
+        else { throw SpeakerPassage.Failure.selection }
+        guard let file = model.transcripts.transcript(id), let item = model.rootProject.mediaItem(id),
+              let entry = model.library.entry(id) else { throw SpeakerPassage.Failure.unavailable }
+        let saved = model.transcripts.sourceStreams(id)
+        let passage = try SpeakerPassage(root: model.rootProject, project: model.project, transcript: file,
+                                          source: source, timeline: timeline, selection: selection,
+                                          saved: saved, trackIDs: entry.streams.map { Int($0.trackID) })
+        guard entry.fileIdentity != nil, model.library.reviewedAudio(item, streams: passage.streams)?.asset === entry.asset else {
+            throw SpeakerPassage.Failure.changed
+        }
+        return (passage, file, item, entry, saved)
+    }
+
     @MainActor
     func start(model: EditorModel, source: UUID?, timeline: [TimelineWord], selection: ClosedRange<Int>) {
         stop()
@@ -42,19 +68,9 @@ final class SpeakerAudition: ObservableObject {
         do {
             guard model.isOpen, !model.isGone, !model.isRecordingVoiceOver, !model.voiceOver.isRecording,
                   UIApplication.shared.applicationState == .active else { throw SpeakerPassage.Failure.unavailable }
-            let id: UUID
-            if let source { id = source }
-            else if timeline.indices.contains(selection.lowerBound) { id = timeline[selection.lowerBound].mediaID }
-            else { throw SpeakerPassage.Failure.selection }
-            guard let file = model.transcripts.transcript(id), let item = model.rootProject.mediaItem(id),
-                  let entry = model.library.entry(id) else { throw SpeakerPassage.Failure.unavailable }
-            let saved = model.transcripts.sourceStreams(id)
-            let passage = try SpeakerPassage(root: model.rootProject, project: model.project, transcript: file,
-                                              source: source, timeline: timeline, selection: selection,
-                                              saved: saved, trackIDs: entry.streams.map { Int($0.trackID) })
-            guard model.library.reviewedAudio(item, streams: passage.streams)?.asset === entry.asset else {
-                throw SpeakerPassage.Failure.changed
-            }
+            let (passage, file, item, entry, saved) = try resolve(model: model, source: source, timeline: timeline,
+                                                                  selection: selection)
+            let id = passage.mediaID
             model.player.pause()
             state = .preparing
             watch(model, token: token)

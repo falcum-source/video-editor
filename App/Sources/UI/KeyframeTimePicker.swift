@@ -62,15 +62,16 @@ struct KeyframeTimePicker: View {
         if allSettings {
             return KeyframeTrack.destinations(KeyframeTrack.positions(in: clip), in: clip, rate: rate)
         }
-        // On a freeze, even off-trim source times map to the start. Check them before conversion.
-        let times = clip.freeze
-            ? track.keys(in: clip).compactMap { KeyframeTrack.position($0, in: clip) }
-            : model.allKeyframeTimes(track.graphProperty, of: clip.id)
+        // Check source bounds before inversion on retimed and frozen clips.
+        let times = track.keys(in: clip).compactMap { KeyframeTrack.position($0, in: clip) }
         return KeyframeTrack.destinations(times, in: clip, rate: rate)
     }
 
     private func row(_ time: Time, rate: FrameRate, current: Bool) -> some View {
         Button {
+            guard !model.isDragging, KeyframeDragSession.isFocused(model, clip: clip.id),
+                  model.project.clip(clip.id) == clip else { dismiss(); return }
+            model.player.pause()
             model.editorSeek(time)
             dismiss()
         } label: {

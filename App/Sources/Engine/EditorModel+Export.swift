@@ -27,7 +27,7 @@ extension EditorModel {
     /// Starts rendering the timeline (or the chosen part) to a video file. The job reports progress, time left
     /// and the file; it fails with a readable message (`state == .failed(message)`) when it can't run, e.g. while
     /// another export is going on. `destination`: where the file goes (the export queue's Exports folder); nil:
-    /// the temporary Export folder, which holds the last export only.
+    /// a temporary file owned by this job.
     @MainActor
     func export(settings: ExportSettings, to destination: URL? = nil) -> ExportJob {
         let job = ExportJob(kind: .video)
@@ -54,7 +54,7 @@ extension EditorModel {
             }
             // The preview doesn't keep playing (and decoding the same files) under the export.
             self.player.pause()
-            let url = try destination ?? EditorModel.exportFileURL(for: project.name, fileExtension: resolved.fileExtension)
+            let url = try destination ?? job.temporaryURL(for: project.name, fileExtension: resolved.fileExtension)
             var request = ExportFormats.request(built, resolved, to: url)
             request.textTracks = textTracks
             // A loudness target: measured first, then gain and a true-peak limiter (EditorModel+Audio.swift).
@@ -86,7 +86,7 @@ extension EditorModel {
                 throw Failure.nothingToExport
             }
             self.player.pause()
-            let url = try EditorModel.exportFileURL(for: project.name, fileExtension: settings.format.fileExtension)
+            let url = try job.temporaryURL(for: project.name, fileExtension: settings.format.fileExtension)
             var request = ExportFormats.audioRequest(built, settings.format, range: range, to: url)
             request.audioFinish = try await self.exportFinish(settings.loudnessTarget, project: project, sources: sources)
             return ExportJob.Prepared(request: request, estimatedBytes: settings.estimatedFileSize(duration: range.duration))
@@ -114,6 +114,9 @@ extension EditorModel {
                 }
                 guard !item.fileName.isEmpty, FileManager.default.isReadableFile(atPath: url.path) else {
                     throw ExportError.failed("Couldn’t read “\(item.name)”. Restore the original media or relink and export again.")
+                }
+                if item.kind == .image, !library.pictureRevisions.matches(url, named: item.fileName) {
+                    throw ExportError.failed("Couldn’t verify “\(item.name)”. Reopen the project and review the picture before exporting.")
                 }
                 checked.insert(item.id)
             }
@@ -149,16 +152,5 @@ extension EditorModel {
             }
         }
         return sources
-    }
-
-    /// Where an export goes: the temporary folder's Export folder, which holds the last export only (videos are
-    /// large, and the system clears the temporary folder only now and then).
-    static func exportFileURL(for name: String, fileExtension: String) throws -> URL {
-        let files = FileManager.default
-        let folder = files.temporaryDirectory.appendingPathComponent("Export", isDirectory: true)
-        try? files.removeItem(at: folder)
-        try files.createDirectory(at: folder, withIntermediateDirectories: true)
-        return folder.appendingPathComponent(fileName(for: name), isDirectory: false)
-            .appendingPathExtension(fileExtension)
     }
 }

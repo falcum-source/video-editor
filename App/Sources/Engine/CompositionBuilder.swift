@@ -37,6 +37,7 @@ enum CompositionBuilder {
         /// Track and orientation from the same snapshot. Don't resolve the
         /// file again per render segment if a relink races this build.
         var laneOf: [UUID: (CMPersistentTrackID, CGImagePropertyOrientation)] = [:]
+        var continuousVideo: UUID?
         var maskSources: [UUID: SubjectMaskInputs] = [:]
         var sourceLoads: [UUID] = []
         var requiredLanes = Set<CMPersistentTrackID>()
@@ -105,6 +106,19 @@ enum CompositionBuilder {
                     }
                     if let to = videoLanes[lane], piece.insert(from, reversed: reversedCopy?.video, into: to, freezeEdges: true) {
                         laneOf[clip.id] = (to.trackID, Compositor.orientation(media.preferredTransform))
+                        // Trust the inserted timeline mapping, not the file's
+                        // advertised length or nominal frame rate. Keep filler
+                        // for cuts, missing media, handles and retimed pieces.
+                        if continuousVideo == nil, item.kind == .video, clip.start == .zero,
+                           clip.end == duration, before == .zero, after == .zero,
+                           clip.speed == 1, !clip.isRemapped {
+                            let pieces = to.segments
+                            if pieces.count == 1, let segment = pieces.first, !segment.isEmpty,
+                               segment.timeMapping.target.start == .zero,
+                               segment.timeMapping.target.duration == duration.cm {
+                                continuousVideo = clip.id
+                            }
+                        }
                         let pictureID: UUID
                         if let reversedCopy, reversedCopy.video != nil { pictureID = reversedCopy.loadID }
                         else { pictureID = media.loadID }
@@ -142,6 +156,9 @@ enum CompositionBuilder {
                         else { return nil }
                         insertedClips += 1
                     }
+                    // The clip and its transition handles are the same for every
+                    // microphone and send. Only the mixer's gain varies by path.
+                    lazy var volume = Volume(clip, in: into?.window, out: outOf?.window)
                     for k in paths.indices {
                         for (n, source) in tracks.enumerated() {
                             let l = lane + 2 * n
@@ -161,8 +178,9 @@ enum CompositionBuilder {
                                 if required != nil { requiredLanes.insert(to.trackID) }
                                 measuredSources?.include(item, source: media,
                                                          reverse: reversedFrom == nil ? nil : reversedCopy?.loadID)
-                                let boost = Volume.shape(mix, clip: clip, in: into?.window, out: outOf?.window, gain: paths[k].rampGain)
-                                programs[k][l]?.add(clip, boost: boost, stream: source.stream, into: into, outOf: outOf)
+                                let boost = volume.shape(mix, gain: paths[k].rampGain)
+                                programs[k][l]?.add(clip, boost: boost, stream: source.stream, into: into, outOf: outOf,
+                                                    envelope: volume.points)
                             } else if required != nil {
                                 // Preview can play a gap. A finished mix needs every
                                 // selected microphone on every audible mixer path.
@@ -212,8 +230,10 @@ enum CompositionBuilder {
 
         // A tiny black video repeated under everything: frames with no video in them (a gap, or only pictures)
         // need some track, or nothing is drawn. Repeated rather than stretched, so no piece plays at an odd speed.
+        let segments = RenderPlan.videoSegments(project)
         var fillerID = kCMPersistentTrackID_Invalid
         if let filler, let from = filler.video, filler.length > .zero,
+           !PlainPlayback.covers(segments, duration: duration, video: continuousVideo),
            let track = composition.addMutableTrack(withMediaType: .video, preferredTrackID: kCMPersistentTrackID_Invalid) {
             let length = filler.length
             var at = Time.zero
@@ -270,7 +290,7 @@ enum CompositionBuilder {
                               blend: blendOf[clip.id], previous: previousOf[clip.id], maskInputs: maskSources[clip.id])
         }
 
-        var instructions: [FrameInstruction] = RenderPlan.videoSegments(project).map { segment in
+        var instructions: [FrameInstruction] = segments.map { segment in
             let layers: [FrameLayer] = segment.layers.compactMap(frameLayer)
             return FrameInstruction(timeRange: segment.range.cm, layers: layers, frame: project.settings.frameRate.frame,
                                     filler: fillerID, finalQuality: finalQuality)
@@ -400,12 +420,19 @@ private struct Handles {
 /// A clip's loudness over time (`Clip.loudness`: volume and its keyframes, fades, transition crossfades), times
 /// its track's mixer gain, as the mix's volume ramps. Volumes over 1 are taken as 1 by the mix, so the curve is
 /// scaled down under 1 and the rest given back: the returned boost, which the lane's tap applies.
-private enum Volume {
-    static func shape(_ mix: AVMutableAudioMixInputParameters, clip: Clip, in into: TimeRange?, out outOf: TimeRange?,
-                      gain: Double = 1) -> Double {
+private struct Volume {
+    let points: [LoudnessPoint]
+    private let peak: Double
+
+    init(_ clip: Clip, in into: TimeRange?, out outOf: TimeRange?) {
         let points = clip.loudness(rise: into, fall: outOf)
+        self.points = points
+        peak = points.lazy.map(\.gain).max() ?? 1
+    }
+
+    func shape(_ mix: AVMutableAudioMixInputParameters, gain: Double) -> Double {
         guard let first = points.first else { return 1 }
-        let loudest = (points.map(\.gain).max() ?? 1) * gain
+        let loudest = peak * gain
         let headroom = max(1, loudest.isFinite ? loudest : 1)
         let scale = gain / headroom
         mix.setVolume(Float(first.gain * scale), at: first.time.cm)

@@ -22,13 +22,14 @@ struct CaptionLanguagePicker: View {
     let back: () -> Void
     @State private var query = ""
     @FocusState private var searching: Bool
+    @Environment(\.dismiss) private var dismiss
 
     var body: some View {
         let results = CaptionLanguageSearch.results(in: languages, query: query, privateOnly: privateOnly)
         VStack(spacing: 0) {
             HStack(spacing: 0) {
                 Button(action: back) {
-                    Image(systemName: "chevron.left").frame(width: 46, height: 46).contentShape(Rectangle())
+                    Image(systemName: "chevron.left").font(.system(size: 17)).frame(width: 46, height: 46).contentShape(Rectangle())
                 }
                 .accessibilityLabel("Back to auto captions")
                 TextField("Find language", text: $query)
@@ -41,12 +42,21 @@ struct CaptionLanguagePicker: View {
                     .frame(minHeight: 46)
                 if !query.isEmpty {
                     Button { query = "" } label: {
-                        Image(systemName: "xmark.circle.fill").frame(width: 46, height: 46).contentShape(Rectangle())
+                        Image(systemName: "xmark.circle.fill").font(.system(size: 17)).frame(width: 46, height: 46).contentShape(Rectangle())
                     }
                     .accessibilityLabel("Clear language search")
                 }
+                Divider().frame(height: 20)
+                Button {
+                    searching = false
+                    dismiss()
+                } label: {
+                    Image(systemName: "xmark").font(.system(size: 17))
+                        .frame(width: 46, height: 46).contentShape(Rectangle())
+                }
+                .accessibilityLabel("Close auto captions")
+                .keyboardShortcut(.cancelAction)
             }
-            .padding(.trailing, 8)
             .background(Color.white.opacity(0.04))
             Divider()
             ScrollView {
@@ -88,6 +98,7 @@ struct CaptionLanguagePicker: View {
             .contentShape(Rectangle())
         }
         .disabled(locked)
+        .accessibilityIdentifier("captions.language.\(option.id)")
         .accessibilityAddTraits(current ? .isSelected : [])
     }
 }

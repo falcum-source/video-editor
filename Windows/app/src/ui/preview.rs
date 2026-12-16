@@ -96,6 +96,8 @@ pub struct Preview {
     on_time: bool,
     /// `DESTINOVA_PROFILE_PLAYBACK=<seconds>`: plays from the start, prints the readout and quits.
     profile: Profiling,
+    /// While profiling playback: every frame shown (`ShownLog`).
+    shown_log: ShownLog,
     /// Files whose small scrubbing pictures were asked for (`FrameServer::warm`), once each.
     warmed: std::collections::HashSet<PathBuf>,
 }
@@ -289,7 +291,8 @@ impl Preview {
     fn max_width(&self, project_width: i64, shown: f32) -> u32 {
         let width = self.quality.max_width(project_width, shown);
         if self.quality != PreviewQuality::Automatic { return width; }
-        ((width as f64 * self.adaptive.policy.scale()).round() as u32).max(64)
+        // On the decoders' steps: the full frame's canvas then keeps its size while the window is resized.
+        crate::media::width_step(((width as f64 * self.adaptive.policy.scale()).round() as u32).max(64)).min(project_width.clamp(64, 8192) as u32)
     }
 
 
@@ -495,7 +498,11 @@ impl Preview {
         let program = self.program.get_or_insert_with(|| Program::new(Arc::new(move || ctx.request_repaint())));
         let folder = editor.media_folder();
         let read_back = !editor.is_playing();
+        let expected = super::program::made_from(&layers);
         let shown = program.show(key, move || Scene { project, timeline, folder, layers, canvas, time: t, read_back });
+        if let (Shown::Ready(d), Profiling::Running(at, _)) = (&shown, &self.profile) {
+            self.shown_log.note(t, at.elapsed(), d, &expected);
+        }
         // Not drawn yet: while playing, the newest frame before it stands in (repeated, counted late).
         let shown = match shown {
             Shown::Drawing if editor.is_playing() => match program.latest_before(&key) {
@@ -783,6 +790,7 @@ impl Preview {
             Profiling::Running(at, secs) if at.elapsed().as_secs_f64() >= secs || !editor.is_playing() => {
                 let m = crate::media::stats();
                 let r = self.program.as_ref().and_then(|p| p.renderer());
+                eprintln!("{}", self.shown_log.summary());
                 eprintln!("playback: {:.1} s, {:.1} pictures a second ({:.2} fps project), {} dropped, {} late; preview's own work {:.1} ms a frame; decoding {:.0} fps ({:.1} ms a picture, {:.1} ms handing over), {} on the graphics chip, {} on the processor; full frames: {}",
                     at.elapsed().as_secs_f64(), self.stats.fps(), editor.project().settings.frame_rate.per_second(),
                     self.stats.dropped, self.stats.late, self.own_ms, m.decode_fps, m.read_ms, m.picture_ms, m.gpu_decoders, m.cpu_decoders,
@@ -1100,5 +1108,37 @@ mod tests {
         assert_eq!(place_picture(area, 100.0, 100.0, &c.transform).size(), egui::vec2(160.0, 160.0));
         c.transform.fit = FitMode::Stretch;
         assert_eq!(place_picture(area, 100.0, 100.0, &c.transform), area);
+    }
+}
+
+/// The frames the preview showed while profiling playback (`DESTINOVA_PROFILE_PLAYBACK`): each newly shown one is
+/// checked against its moment (drawn from that moment's pictures; never before the one shown before it), and with
+/// `DESTINOVA_PLAYBACK_FRAMES` set, printed with its media time and when it was shown.
+#[derive(Default)]
+struct ShownLog {
+    last: Option<(Time, usize)>,
+    shown: u64,
+    wrong: u64,
+    backwards: u64,
+}
+
+impl ShownLog {
+    fn note(&mut self, t: Time, at: std::time::Duration, drawn: &Arc<super::program::Drawn>, expected: &[Option<i64>]) {
+        let id = Arc::as_ptr(drawn) as usize;
+        if self.last.is_some_and(|(_, last)| last == id) { return; }
+        self.shown += 1;
+        let wrong = drawn.made_from != expected;
+        let backwards = self.last.is_some_and(|(before, _)| t < before);
+        self.wrong += wrong as u64;
+        self.backwards += backwards as u64;
+        if std::env::var_os("DESTINOVA_PLAYBACK_FRAMES").is_some() {
+            eprintln!("shown {:.4} s at {:.1} ms{}{}", t.as_seconds(), at.as_secs_f64() * 1000.0,
+                      if wrong { " WRONG PICTURES" } else { "" }, if backwards { " BACKWARDS" } else { "" });
+        }
+        self.last = Some((t, id));
+    }
+
+    fn summary(&self) -> String {
+        format!("frames shown: {}; drawn from another moment's pictures: {}; shown before the one before them: {}", self.shown, self.wrong, self.backwards)
     }
 }

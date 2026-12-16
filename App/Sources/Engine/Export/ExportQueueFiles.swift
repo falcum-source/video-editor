@@ -15,7 +15,7 @@ struct ExportQueueFiles: Codable {
     }
     var publishing: Publication?
 
-    /// When queued from the editor, bind the same recordings the user reviewed.
+    /// When queued from the editor, bind the same media the user reviewed.
     /// A background editor opens them again and cannot see an earlier replacement.
     /// A different, unopened project has no live revisions to compare.
     init(project: Project, settings: ExportSettings, folder: URL,
@@ -29,7 +29,7 @@ struct ExportQueueFiles: Codable {
             // Read once per file, but verify every alias against its own opened revision.
             // Never re-read to bind a newer revision after checking the earlier one.
             let token = sources[name] ?? Self.token(in: folder, name: name) ?? ""
-            if let openedRevision, item.kind == .video || item.kind == .audio {
+            if let openedRevision {
                 guard let revision = openedRevision(item), revision.renderToken == token else {
                     throw ExportError.failed("Couldn’t verify “\(name)” against the open project. Check the original media, reopen the project and review your edits before queuing again.")
                 }

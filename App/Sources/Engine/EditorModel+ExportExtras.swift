@@ -12,7 +12,7 @@ extension EditorModel {
     var stillFormats: [StillImageFormat] { StillImageFormat.allCases.filter(StillRenderer.canWrite) }
 
     /// The frame at a time of the open timeline (default: the playhead) as a picture, with every effect, at the
-    /// project's size or the chosen one. Gives the file (in the temporary Stills folder, replaced by the next
+    /// project's size or the chosen one. Gives the file (in a private folder, replaced by the next
     /// still export); share it, or `saveImagesToPhotos([url])`.
     @MainActor
     func exportStill(at time: Time? = nil, settings: StillExportSettings = StillExportSettings()) async throws -> URL {
@@ -32,16 +32,17 @@ extension EditorModel {
         let size = settings.size(for: project.settings)
         let generator = StillRenderer.generator(built, width: size.width, height: size.height, frameRate: rate)
         let image = try await generator.image(at: at.cm).image
-        let folder = try EditorModel.freshFolder("Stills")
-        let url = folder.appendingPathComponent(EditorModel.fileName(for: project.name) + " " + EditorModel.stamp(at, rate: rate))
+        let output = try TemporaryExport()
+        let url = output.folder.appendingPathComponent(EditorModel.fileName(for: project.name) + " " + EditorModel.stamp(at, rate: rate))
             .appendingPathExtension(settings.format.fileExtension)
         try StillRenderer.write(image, format: settings.format, quality: settings.clampedQuality, to: url)
+        exporter.lastStill = output
         return url
     }
 
     /// Pictures every `interval` seconds over the range (thumbnails), and a contact sheet of them last when
     /// `contactSheetColumns` is set. `progress` is called on the main thread with 0…1. Cancel by cancelling the
-    /// calling task. The files are in the temporary Frames folder, replaced by the next run.
+    /// calling task. The files are in the editor’s temporary frame folder, replaced by the next run.
     @MainActor
     func exportFrames(_ settings: FrameSequenceSettings, progress: ((Double) -> Void)? = nil) async throws -> [URL] {
         let format = settings.still.format
@@ -58,7 +59,8 @@ extension EditorModel {
         let rate = project.settings.frameRate
         let size = settings.still.size(for: project.settings)
         let generator = StillRenderer.generator(built, width: size.width, height: size.height, frameRate: rate)
-        let folder = try EditorModel.freshFolder("Frames")
+        let output = try TemporaryExport()
+        let folder = output.folder
         let stem = EditorModel.fileName(for: project.name)
         var urls: [URL] = []
         var sheet: [CGImage] = []
@@ -78,6 +80,8 @@ extension EditorModel {
             try StillRenderer.write(image, format: format, quality: settings.still.clampedQuality, to: url)
             urls.append(url)
         }
+        try Task.checkCancellation()
+        exporter.lastFrames = output
         progress?(1)
         return urls
     }
@@ -133,7 +137,7 @@ extension EditorModel {
                 throw Failure.nothingToExport
             }
             self.player.pause()
-            let url = try EditorModel.exportFileURL(for: project.name, fileExtension: settings.format.fileExtension)
+            let url = try job.temporaryURL(for: project.name, fileExtension: settings.format.fileExtension)
             return ExportJob.PreparedWork(url: url, estimatedBytes: settings.estimatedFileSize(project: project)) { progress in
                 try await AnimatedRenderer.run(built, project: project, settings: settings, to: url, progress: progress)
             }
@@ -210,15 +214,6 @@ extension EditorModel {
     }
 
     // MARK: Helpers
-
-    /// An emptied folder of the temporary folder.
-    static func freshFolder(_ name: String) throws -> URL {
-        let files = FileManager.default
-        let folder = files.temporaryDirectory.appendingPathComponent(name, isDirectory: true)
-        try? files.removeItem(at: folder)
-        try files.createDirectory(at: folder, withIntermediateDirectories: true)
-        return folder
-    }
 
     /// A time as "00-01-02-15" (hours, minutes, seconds, frame) for a file name.
     static func stamp(_ time: Time, rate: FrameRate) -> String {
