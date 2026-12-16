@@ -137,9 +137,7 @@ struct ExportSheet: View {
     }
 
     private var activeTrack: UUID? {
-        let tracks = model.subtitleTracks
-        return tracks.first(where: { $0.id == subtitleTrack })?.id
-            ?? model.rootProject.captionTracks.first?.id ?? tracks.first?.id
+        CaptionExport.selection(in: model.subtitleTracks, explicit: subtitleTrack)?.id
     }
 
     @ViewBuilder private var textTracks: some View {
@@ -158,9 +156,15 @@ struct ExportSheet: View {
                     Toggle("Embed switchable subtitles", isOn: $embedSubtitles)
                     if embedSubtitles {
                         Picker("Subtitle track", selection: Binding(get: { activeTrack }, set: { subtitleTrack = $0 })) {
-                            ForEach(tracks) { track in Text(track.name).tag(Optional(track.id)) }
+                            if activeTrack == nil { Text("Choose a track").tag(nil as UUID?) }
+                            ForEach(tracks) { track in
+                                Text(track.hidden ? "\(track.name) (hidden)" : track.name).tag(Optional(track.id))
+                            }
                         }
-                        if burnIn && captions.contains(where: { $0.id == activeTrack }) {
+                        if tracks.contains(where: { $0.id == activeTrack && $0.hidden }) {
+                            Text("Viewers can turn on this hidden text in the exported video.")
+                                .font(.footnote).foregroundStyle(.orange)
+                        } else if burnIn && captions.contains(where: { $0.id == activeTrack }) {
                             Text("Turn off Burn in captions to avoid showing the words twice when subtitles are on.")
                                 .font(.footnote).foregroundStyle(.secondary)
                         }
@@ -302,7 +306,10 @@ struct ExportSheet: View {
         Result {
             var settings = try draft.settings(range: range)
             settings.includeCaptions = burnIn
-            if embedSubtitles, let trackID = activeTrack, model.canEmbedSubtitles(settings.fileType) {
+            if embedSubtitles, model.canEmbedSubtitles(settings.fileType), !model.subtitleTracks.isEmpty {
+                guard let trackID = activeTrack else {
+                    throw ExportError.failed("Choose a subtitle track or turn off switchable subtitles.")
+                }
                 settings.embedSubtitles = true
                 settings.subtitleTrackID = trackID
             }

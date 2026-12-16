@@ -1,5 +1,6 @@
-//! Automatic captions: the timeline's speech heard by Windows' own offline speech recogniser, then cut into caption
-//! lines (`captions::timed_caption_lines`) for `captions::add_captions`, as on the iPad (EditorModel+Captions.swift).
+//! Automatic captions: the timeline's speech heard by Whisper (analysis/whisper, when its files are downloaded) or
+//! else Windows' own offline speech recogniser, then cut into caption lines (`captions::timed_caption_lines`) for
+//! `captions::add_captions`, as on the iPad (EditorModel+Captions.swift).
 //!
 //! Why not Windows.Media.SpeechRecognition (the newer WinRT recogniser)? It only listens to the default microphone:
 //! it can't be handed a file or a stream, so it can't hear a timeline. The desktop speech engine (SAPI 5,
@@ -33,6 +34,10 @@ pub trait Recognizer: Send {
 pub fn platform_recognizer() -> AnalysisResult<Box<dyn Recognizer>> {
     #[cfg(windows)]
     {
+        // Whisper when its files are there (the language heard from the sound); Windows' dictation if it can't start.
+        if let Some(files) = super::whisper::find() {
+            if let Ok(r) = super::whisper::onnx::WhisperRecognizer::new(&files, None) { return Ok(Box::new(r)); }
+        }
         super::windows::sapi::SapiRecognizer::new().map(|r| Box::new(r) as Box<dyn Recognizer>)
     }
     #[cfg(not(windows))]
@@ -42,7 +47,19 @@ pub fn platform_recognizer() -> AnalysisResult<Box<dyn Recognizer>> {
 }
 
 /// Whether automatic captions can work on this PC: Ok, or why not (for greying out the button).
-pub fn speech_available() -> AnalysisResult<()> { platform_recognizer().map(|_| ()) }
+pub fn speech_available() -> AnalysisResult<()> {
+    // Whisper's files being there is enough (loading the model to check would take seconds).
+    if cfg!(windows) && super::whisper::find().is_some() { return Ok(()); }
+    #[cfg(windows)]
+    { super::windows::sapi::SapiRecognizer::new().map(|_| ()) }
+    #[cfg(not(windows))]
+    { platform_recognizer().map(|_| ()) }
+}
+
+/// Which recogniser automatic captions use now, in words for the screen.
+pub fn recognizer_name() -> &'static str {
+    if cfg!(windows) && super::whisper::find().is_some() { "Whisper (on this computer)" } else { "Windows speech recognition" }
+}
 
 /// Whether a clip's sound is part of the timeline's sound (its file has sound, it isn't muted or a freeze frame).
 fn heard(project: &Project, clip: &Clip) -> Option<MediaItem> {

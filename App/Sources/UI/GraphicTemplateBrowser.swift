@@ -5,9 +5,11 @@ struct GraphicTemplateBrowser: View {
     @ObservedObject var model: EditorModel
     @Environment(\.dismiss) private var dismiss
     private enum Collection: Hashable {
-        case all, creators, category(TemplateCategory)
+        case all, favorites, creators, category(TemplateCategory)
     }
 
+    @AppStorage(TemplateFavorites.key) private var saved = ""
+    @State private var path: [TemplateEntry] = []
     @State private var collection = Collection.all
     @State private var query = ""
     @FocusState private var searching: Bool
@@ -15,6 +17,9 @@ struct GraphicTemplateBrowser: View {
     private var templates: [GraphicTemplate] {
         switch collection {
         case .creators: return []
+        case .favorites:
+            let favorites = TemplateFavorites(saved)
+            return EditorModel.searchTemplates(query).filter { favorites.contains(.graphic($0)) }
         case .all: return EditorModel.searchTemplates(query)
         case .category(let category):
             return query.isEmpty ? EditorModel.graphicTemplates(in: category)
@@ -25,7 +30,9 @@ struct GraphicTemplateBrowser: View {
     private var creators: [CreatorPreset] {
         if case .category = collection { return [] }
         let words = query.split(whereSeparator: \.isWhitespace)
+        let favorites = TemplateFavorites(saved)
         return CreatorPreset.allCases.filter { preset in
+            if collection == .favorites && !favorites.contains(.creator(preset)) { return false }
             let tags = ([preset.title] + preset.labels).joined(separator: " ")
             return words.allSatisfy { tags.localizedCaseInsensitiveContains(String($0)) }
         }
@@ -48,6 +55,7 @@ struct GraphicTemplateBrowser: View {
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 0) {
                     tab("All", .all)
+                    tab("Favorites", .favorites)
                     tab("Creators", .creators)
                     ForEach(EditorModel.templateCategories, id: \.self) { category in
                         tab(category.title, .category(category))
@@ -78,21 +86,24 @@ struct GraphicTemplateBrowser: View {
     }
 
     var body: some View {
-        NavigationStack {
+        NavigationStack(path: $path) {
             let results = templates
             let extras = creators
             VStack(spacing: 0) {
                 filters
                 ScrollView {
                     if results.isEmpty && extras.isEmpty {
-                        ContentUnavailableView.search(text: query)
+                        if collection == .favorites && query.isEmpty {
+                            ContentUnavailableView("No favorites yet", systemImage: "star",
+                                                   description: Text("Open a template and tap its star to save it here."))
+                        } else {
+                            ContentUnavailableView.search(text: query)
+                        }
                     }
                     LazyVGrid(columns: [GridItem(.adaptive(minimum: 144), spacing: 10)], spacing: 10) {
                         ForEach(results, id: \.self) { template in
-                            NavigationLink {
-                                TemplateSettings(model: model, template: template) { dismiss() }
-                            } label: {
-                                card(template.title) {
+                            NavigationLink(value: TemplateEntry.graphic(template)) {
+                                card(.graphic(template)) {
                                     TemplateSample(model: model, template: template, options: .defaults(for: template))
                                         .aspectRatio(2, contentMode: .fit)
                                 }
@@ -100,10 +111,8 @@ struct GraphicTemplateBrowser: View {
                             .accessibilityLabel(template.title)
                         }
                         ForEach(extras, id: \.self) { preset in
-                            NavigationLink {
-                                CreatorSettings(model: model, preset: preset) { dismiss() }
-                            } label: {
-                                card(preset.title) {
+                            NavigationLink(value: TemplateEntry.creator(preset)) {
+                                card(.creator(preset)) {
                                     CreatorPreview(design: CreatorDesign(preset: preset), seconds: 5, animated: false)
                                 }
                             }
@@ -118,6 +127,13 @@ struct GraphicTemplateBrowser: View {
                 .scrollDismissesKeyboard(.interactively)
             }
             .background(WorkspaceStrip.surface)
+            // The navigation path remains valid if a star is removed while editing.
+            .navigationDestination(for: TemplateEntry.self) { entry in
+                destination(entry)
+                    .toolbar {
+                        ToolbarItem(placement: .topBarTrailing) { star(entry) }
+                    }
+            }
             .navigationTitle("Graphic templates")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -128,13 +144,40 @@ struct GraphicTemplateBrowser: View {
         }
     }
 
-    private func card(_ title: String, @ViewBuilder sample: () -> some View) -> some View {
+    @ViewBuilder private func destination(_ entry: TemplateEntry) -> some View {
+        switch entry {
+        case .graphic(let template):
+            TemplateSettings(model: model, template: template) { dismiss() }
+        case .creator(let preset):
+            CreatorSettings(model: model, preset: preset) { dismiss() }
+        }
+    }
+
+    private func star(_ entry: TemplateEntry) -> some View {
+        let favorite = TemplateFavorites(saved).contains(entry)
+        return Button {
+            saved = TemplateFavorites(saved).toggling(entry)
+        } label: {
+            Image(systemName: favorite ? "star.fill" : "star")
+                .foregroundStyle(favorite ? Color.yellow : Studio.sky)
+                .frame(minWidth: 44, minHeight: 44)
+                .contentShape(Rectangle())
+        }
+        .accessibilityLabel(favorite ? "Remove from favorites" : "Add to favorites")
+        .accessibilityIdentifier("template.favorite")
+    }
+
+    private func card(_ entry: TemplateEntry, @ViewBuilder sample: () -> some View) -> some View {
         VStack(spacing: 0) {
             sample()
-            HStack {
-                Text(title).font(.caption.weight(.semibold))
+            HStack(spacing: 6) {
+                Text(entry.title).font(.caption.weight(.semibold))
                 Spacer(minLength: 0)
-                Image(systemName: "chevron.right").font(.caption2).foregroundStyle(.secondary)
+                if TemplateFavorites(saved).contains(entry) {
+                    Image(systemName: "star.fill").font(.caption2).foregroundStyle(.yellow)
+                } else {
+                    Image(systemName: "chevron.right").font(.caption2).foregroundStyle(.secondary)
+                }
             }
             .padding(10)
         }
@@ -148,6 +191,7 @@ private struct TemplateSettings: View {
     @ObservedObject var model: EditorModel
     let template: GraphicTemplate
     let close: () -> Void
+    @Environment(\.dynamicTypeSize) private var typeSize
     @State private var options: TemplateOptions
     @FocusState private var editingField: String?
     @State private var seconds: Int
@@ -165,15 +209,56 @@ private struct TemplateSettings: View {
     }
 
     var body: some View {
+        GeometryReader { area in
+            let sideBySide = area.size.width >= 640 && !typeSize.isAccessibilitySize
+            let layout = sideBySide ? AnyLayout(HStackLayout(spacing: 1)) : AnyLayout(VStackLayout(spacing: 0))
+            let height = previewHeight(area.size.height)
+            layout {
+                monitor
+                    .frame(maxWidth: sideBySide ? area.size.width * 0.45 : .infinity,
+                           maxHeight: sideBySide ? .infinity : height)
+                    .background(Color.black)
+                    .clipped()
+                    .allowsHitTesting(sideBySide || height > 0)
+                    .accessibilityHidden(!sideBySide && height == 0)
+                controls
+            }
+        }
+        .background(WorkspaceStrip.surface)
+        .navigationTitle(template.title)
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .confirmationAction) {
+                Button("Add") { add() }
+                    .accessibilityLabel("Add template")
+                    .disabled(!model.isOpen || model.isImporting)
+            }
+            ToolbarItemGroup(placement: .keyboard) {
+                Spacer()
+                Button("Done") { editingField = nil }
+            }
+        }
+    }
+
+    private func previewHeight(_ available: CGFloat) -> CGFloat {
+        // Release space to the form when a keyboard covers a short window.
+        guard available >= 225 else { return 0 }
+        return min(260, min(available * 0.39, available - 170))
+    }
+
+    private var length: EditorCore.Time {
+        TemplatePlayback.duration(duration, rate: model.project.settings.frameRate, at: model.player.time,
+                                  end: model.project.duration)
+    }
+
+    private var monitor: some View {
         let settings = model.project.settings
         let aspect = CGFloat(settings.width) / CGFloat(max(1, settings.height))
+        return TemplateMonitor(model: model, template: template, options: options, duration: length, aspect: aspect)
+    }
+
+    private var controls: some View {
         Form {
-            Section {
-                let length = TemplatePlayback.duration(duration, rate: settings.frameRate, at: model.player.time,
-                                                       end: model.project.duration)
-                TemplateMonitor(model: model, template: template, options: options, duration: length, aspect: aspect)
-                    .listRowInsets(EdgeInsets())
-            }
             Section {
                 fields
                 if template != .subscribeButton && template != .liveBadge {
@@ -187,7 +272,12 @@ private struct TemplateSettings: View {
             .listRowBackground(Color(red: 0.137, green: 0.153, blue: 0.196))
             Section("At the playhead") {
                 if template.defaultDuration == nil {
-                    Toggle("To end of sequence (at least 5 s)", isOn: $toEnd)
+                    Toggle("To end of sequence", isOn: $toEnd)
+                    if toEnd {
+                        LabeledContent("Duration", value: model.project.settings.frameRate.timecode(length))
+                            .font(.caption.monospacedDigit())
+                            .foregroundStyle(.secondary)
+                    }
                 }
                 if !toEnd {
                     Stepper("Duration · \(seconds) s", value: $seconds, in: 1...600)
@@ -197,19 +287,12 @@ private struct TemplateSettings: View {
             }
             .listRowBackground(Color(red: 0.137, green: 0.153, blue: 0.196))
         }
+        .formStyle(.grouped)
+        .listSectionSpacing(.compact)
         .scrollContentBackground(.hidden)
-        .background(Color(red: 0.106, green: 0.118, blue: 0.149))
+        .background(WorkspaceStrip.surface)
         .environment(\.defaultMinListRowHeight, 44)
         .scrollDismissesKeyboard(.interactively)
-        .navigationTitle(template.title)
-        .navigationBarTitleDisplayMode(.inline)
-        .toolbar {
-            ToolbarItem(placement: .confirmationAction) {
-                Button("Add") { add() }
-                    .accessibilityLabel("Add template")
-                    .disabled(!model.isOpen || model.isImporting)
-            }
-        }
     }
 
     @ViewBuilder private var fields: some View {
@@ -268,7 +351,8 @@ private struct TemplateSettings: View {
     }
 
     private func add() {
-        guard model.addTemplate(template, options: options, duration: duration, nest: nest) else {
+        editingField = nil
+        guard model.addTemplate(template, options: options, duration: length, nest: nest) else {
             failure = model.message ?? "Couldn’t add the template here."
             model.message = nil
             return
@@ -287,13 +371,18 @@ private struct TemplateMonitor: View {
 
     @Environment(\.scenePhase) private var scenePhase
     @State private var playback = TemplatePlayback()
+    @State private var backdrop: TemplateBackdrop = .dusk
+    @State private var guides = false
+    @State private var loop = false
+    @State private var speed = 1.0
 
     var body: some View {
         VStack(spacing: 0) {
             TemplateSample(model: model, template: template, options: options, duration: duration, cropped: false,
-                           progress: playback.progress)
+                           progress: playback.progress, backdrop: backdrop)
+                .overlay { if guides { TemplateSafeArea() } }
                 .aspectRatio(aspect, contentMode: .fit)
-                .frame(maxWidth: .infinity, maxHeight: 208)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .background(Color.black)
             HStack(spacing: 6) {
                 Button { playback.toggle() } label: {
@@ -315,9 +404,10 @@ private struct TemplateMonitor: View {
                     .accessibilityIdentifier("template.position")
                 Text(timecode).font(.caption.monospacedDigit()).foregroundStyle(Studio.sky)
                     .minimumScaleFactor(0.65).lineLimit(1)
+                    .frame(maxWidth: 96)
                     .accessibilityHidden(true)
+                previewMenu
             }
-            .padding(.trailing, 10)
             .background(WorkspaceStrip.surface)
         }
         .onChange(of: duration) { _, _ in playback = TemplatePlayback() }
@@ -325,7 +415,7 @@ private struct TemplateMonitor: View {
             if phase != .active, playback.playing { playback.toggle() }
         }
         .onDisappear { if playback.playing { playback.toggle() } }
-        .task(id: playback.playing) {
+        .task(id: playback.playing ? speed : 0) {
             guard playback.playing else { return }
             let start = playback.progress
             let began = ProcessInfo.processInfo.systemUptime
@@ -333,9 +423,41 @@ private struct TemplateMonitor: View {
                 do { try await Task.sleep(nanoseconds: 66_666_667) } catch { return }
                 guard !Task.isCancelled, scenePhase == .active else { return }
                 playback.advance(from: start, elapsed: ProcessInfo.processInfo.systemUptime - began,
-                                 length: duration.seconds)
+                                 length: duration.seconds / speed, loop: loop)
             }
         }
+    }
+
+    private var previewMenu: some View {
+        Menu {
+            Section("Preview only") {
+                Picker("Backdrop", selection: $backdrop) {
+                    ForEach(TemplateBackdrop.allCases, id: \.self) { item in
+                        Text(item.title).tag(item)
+                    }
+                }
+                Toggle("Safe area", isOn: $guides)
+                Toggle("Loop", isOn: $loop)
+                Picker("Preview speed", selection: $speed) {
+                    Text("0.25×").tag(0.25)
+                    Text("0.5×").tag(0.5)
+                    Text("1×").tag(1.0)
+                    Text("2×").tag(2.0)
+                }
+            }
+            Section {
+                Button("Previous frame", systemImage: "backward.frame") { step(-1) }
+                Button("Next frame", systemImage: "forward.frame") { step(1) }
+            }
+        } label: {
+            Image(systemName: "ellipsis").frame(width: 44, height: 44).contentShape(Rectangle())
+        }
+        .accessibilityLabel("Preview options")
+        .accessibilityIdentifier("template.previewOptions")
+    }
+
+    private func step(_ count: Int) {
+        playback.step(count, duration: duration, rate: model.project.settings.frameRate)
     }
 
     private var timecode: String {

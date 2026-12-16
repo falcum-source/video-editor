@@ -20,12 +20,14 @@ enum CloudArchives {
     }
 
     enum Failure: LocalizedError {
-        case unavailable, downloadTimedOut, alreadyExists
+        case unavailable, downloadTimedOut, alreadyExists, conflict, notCurrent
 
         var errorDescription: String? {
             switch self {
             case .unavailable: return "iCloud Drive isn't available. Check that you're signed in to iCloud and iCloud Drive is on."
             case .downloadTimedOut: return "The file couldn't be downloaded from iCloud. Try again with a better connection."
+            case .conflict: return "This archive has conflicting versions. Resolve them in Files before opening it."
+            case .notCurrent: return "The latest archive isn’t downloaded. Check iCloud Drive and try again."
             case .alreadyExists: return "An archive with this name already exists in iCloud Drive. Save a copy with another name in Files."
             }
         }
@@ -111,53 +113,101 @@ enum CloudArchives {
         return try outcome.get()
     }
 
-    /// The archives in the iCloud folder, newest first (also those not downloaded yet). Empty when iCloud isn't
-    /// available.
+    /// Keep the existing list API for callers that don't show an error.
     static func list() async -> [Item] {
-        guard let folder = await folder() else { return [] }
-        return await Task.detached(priority: .utility) { () -> [Item] in
-            let keys: [URLResourceKey] = [.fileSizeKey, .contentModificationDateKey,
-                                          .ubiquitousItemDownloadingStatusKey]
-            let entries = (try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: keys)) ?? []
-            var out: [Item] = []
-            for entry in entries {
-                var name = entry.lastPathComponent
-                var url = entry
-                var downloaded = true
-                // Not downloaded yet: a hidden stand-in ".Trip.destinova.icloud" next to where it will be.
-                if name.hasPrefix("."), name.hasSuffix(".icloud") {
-                    name = String(name.dropFirst().dropLast(".icloud".count))
-                    url = folder.appendingPathComponent(name, isDirectory: false)
-                    downloaded = false
-                }
-                guard (name as NSString).pathExtension.lowercased() == ProjectArchive.fileExtension else { continue }
-                let values = try? entry.resourceValues(forKeys: Set(keys))
-                if let status = values?.ubiquitousItemDownloadingStatus, status != .current { downloaded = false }
-                out.append(Item(url: url, name: (name as NSString).deletingPathExtension, isDownloaded: downloaded,
-                                byteCount: values?.fileSize.map { Int64($0) }, modified: values?.contentModificationDate))
-            }
-            return out.sorted { ($0.modified ?? .distantPast) > ($1.modified ?? .distantPast) }
-        }.value
+        (try? await availableItems()) ?? []
     }
 
-    /// Makes sure an archive of the iCloud folder is on the device (downloading it if needed, waiting up to
-    /// `timeout`), then gives its place, ready for `AppSession.importArchive(url:)`.
-    static func download(_ item: Item, timeout: TimeInterval = 600) async throws -> URL {
-        let url = item.url
-        func isCurrent() -> Bool {
-            var u = url
-            u.removeAllCachedResourceValues()
-            let status = (try? u.resourceValues(forKeys: [.ubiquitousItemDownloadingStatusKey]))?.ubiquitousItemDownloadingStatus
-            return status == nil ? FileManager.default.fileExists(atPath: url.path) : status == .current
+    /// nil means the folder isn't configured. A failed directory read must
+    /// not be reported to the picker as an empty iCloud Drive.
+    static func availableItems() async throws -> [Item]? {
+        guard let folder = await folder() else { return nil }
+        return try await Task.detached(priority: .utility) { try list(in: folder) }.value
+    }
+
+    static func list(in folder: URL) throws -> [Item] {
+        let keys: [URLResourceKey] = [.fileSizeKey, .contentModificationDateKey, .isDirectoryKey,
+                                      .isSymbolicLinkKey, .ubiquitousItemDownloadingStatusKey]
+        let entries = try FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: keys)
+        var items: [URL: Item] = [:]
+        for entry in entries {
+            var name = entry.lastPathComponent
+            let placeholder = name.hasPrefix(".") && name.hasSuffix(".icloud")
+            if placeholder { name = String(name.dropFirst().dropLast(".icloud".count)) }
+            guard (name as NSString).pathExtension.lowercased() == ProjectArchive.fileExtension else { continue }
+            let values = try? entry.resourceValues(forKeys: Set(keys))
+            guard values?.isDirectory != true, values?.isSymbolicLink != true else { continue }
+            let url = folder.appendingPathComponent(name, isDirectory: false)
+            // A materializing item can appear alongside its hidden placeholder.
+            // Keep one stable row, preferring the actual file's size and date.
+            if placeholder, items[url] != nil { continue }
+            items[url] = Item(url: url, name: (name as NSString).deletingPathExtension,
+                              isDownloaded: !placeholder && values?.ubiquitousItemDownloadingStatus == .current,
+                              byteCount: placeholder ? nil : values?.fileSize.map(Int64.init),
+                              modified: values?.contentModificationDate)
         }
-        if isCurrent() { return url }
-        try FileManager.default.startDownloadingUbiquitousItem(at: url)
-        let deadline = Date().addingTimeInterval(timeout)
-        while !isCurrent() {
+        return items.values.sorted { ($0.modified ?? .distantPast) > ($1.modified ?? .distantPast) }
+    }
+
+    enum DownloadState { case pending, current, failed, conflict }
+
+    /// Never accept an evicted or older revision just because bytes still exist.
+    /// Files imports can also be local or from a different document provider.
+    static func state(of url: URL, requireCloud: Bool) throws -> DownloadState {
+        var fresh = url
+        fresh.removeAllCachedResourceValues()
+        let values: URLResourceValues
+        do {
+            values = try fresh.resourceValues(forKeys: [.isUbiquitousItemKey, .ubiquitousItemDownloadingStatusKey,
+                .ubiquitousItemHasUnresolvedConflictsKey, .ubiquitousItemIsDownloadingKey, .ubiquitousItemDownloadingErrorKey])
+        } catch let error as CocoaError where error.code == .fileReadNoSuchFile || error.code == .fileNoSuchFile {
+            return .pending
+        }
+        if values.ubiquitousItemHasUnresolvedConflicts == true { return .conflict }
+        if values.isUbiquitousItem == false { return requireCloud ? .pending : .current }
+        if values.ubiquitousItemDownloadingStatus == .current { return .current }
+        if values.ubiquitousItemIsDownloading == true { return .pending }
+        if values.ubiquitousItemDownloadingError != nil { return .failed }
+        if !requireCloud, values.isUbiquitousItem != true, values.ubiquitousItemDownloadingStatus == nil {
+            return .current
+        }
+        return .pending
+    }
+
+    /// Recheck inside the coordinated read. Another device could have
+    /// replaced the archive after the picker finished downloading it.
+    static func checkForImport(_ state: DownloadState) throws {
+        switch state {
+        case .current: return
+        case .conflict: throw Failure.conflict
+        case .failed, .pending: throw Failure.notCurrent
+        }
+    }
+
+    static func download(_ item: Item, timeout: TimeInterval = 600) async throws -> URL {
+        try await waitForDownload(timeout: timeout, read: { try state(of: item.url, requireCloud: true) },
+                                  start: { try FileManager.default.startDownloadingUbiquitousItem(at: item.url) })
+        return item.url
+    }
+
+    static func waitForDownload(timeout: TimeInterval,
+                                read: () throws -> DownloadState, start: () throws -> Void) async throws {
+        try Task.checkCancellation()
+        let initial = try read()
+        if initial == .current || initial == .conflict { return try checkForImport(initial) }
+        try start()
+        let deadline = ContinuousClock.now.advanced(by: .seconds(timeout))
+        // Give the provider one poll to clear an error from the previous request.
+        var previousError = initial == .failed
+        while true {
             try Task.checkCancellation()
-            guard Date() < deadline else { throw Failure.downloadTimedOut }
+            let state = try read()
+            if state != .pending && !(state == .failed && previousError) {
+                return try checkForImport(state)
+            }
+            previousError = false
+            guard ContinuousClock.now < deadline else { throw Failure.downloadTimedOut }
             try await Task.sleep(nanoseconds: 500_000_000)
         }
-        return url
     }
 }

@@ -43,6 +43,10 @@ final class CensorTransitionTests: XCTestCase {
     private func render(_ project: Project, from start: Time, frames: Int) -> [Float] {
         var lane = AudioLaneProgram()
         for clip in project.audioTracks[0].clips { lane.add(clip) }
+        return render(lane, from: start, frames: frames)
+    }
+
+    private func render(_ lane: AudioLaneProgram, from start: Time, frames: Int) -> [Float] {
         let format = AudioFormat(sampleRate: 48_000, channels: 1, maxFrames: frames)
         let renderer = AudioLaneRenderer(lane, format: format)
         // A constant full-level input makes even one leaked sample visible.
@@ -52,6 +56,42 @@ final class CensorTransitionTests: XCTestCase {
         renderer.render([samples], count: 1, frames: frames, start: start,
                         flicksPerSample: Double(Time.perSecond) / format.sampleRate)
         return Array(UnsafeBufferPointer(start: samples, count: frames))
+    }
+
+    func testCensorAfterSplitCannotLeakThroughOtherLaneOfCrossfade() throws {
+        var p = Project(name: "Cut before censoring")
+        var mic = MediaItem(name: "Mic", kind: .audio, fileName: "mic.wav", duration: seconds(4), hasAudio: true)
+        mic.audioStreams = [MediaAudioStream(index: 0, name: "Game"), MediaAudioStream(index: 1, name: "Mic")]
+        p.media = [mic]
+        let id = try p.insert(media: mic.id, inTrack: p.audioTracks[0].id, at: .zero, streams: .merged).id
+        let split = try p.split(id, at: seconds(2))
+        let words = [1.7, 2.1].map { TranscriptWord(text: "secret", start: seconds($0), duration: seconds(0.2)) }
+        let files = [mic.id: Transcript(mediaID: mic.id, locale: "en", words: words)]
+        let cleanup = CaptionCleanup(profanity: .mask, extraProfanity: ["secret"])
+        let routes = [mic.id: [1]]
+        let hits = p.censorHits(files, cleanup: cleanup, sourceStreams: routes)
+        XCTAssertEqual(hits.count, 2)
+        try p.autoCensor(files, choices: Dictionary(uniqueKeysWithValues: hits.map { ($0.id, .mute) }),
+                         cleanup: cleanup, pitch: 880, level: 0.5, sourceStreams: routes)
+        try p.setTransition(split.right, Transition(kind: .crossDissolve, duration: seconds(1)))
+        let join = try XCTUnwrap(p.playedTransitions(trackIndex: 1).first)
+        for stream in [0, 1] {
+            var left = AudioLaneProgram(), right = AudioLaneProgram()
+            left.add(join.outgoing, boost: 1, stream: stream, into: nil, outOf: join)
+            right.add(join.incoming, boost: 1, stream: stream, into: join, outOf: nil)
+            for lane in [left, right] {
+                for time in [1.8, 2.2] {
+                    let samples = render(lane, from: seconds(time), frames: 480)
+                    XCTAssertTrue(samples.allSatisfy { $0 == (stream == 1 ? 0 : 1) }, "Track \(stream) at \(time)")
+                }
+                XCTAssertTrue(render(lane, from: seconds(1.95), frames: 480).allSatisfy { $0 == 1 })
+            }
+        }
+        var unrelated = join.incoming
+        unrelated.mediaID = UUID()
+        var other = AudioLaneProgram()
+        other.add(unrelated, boost: 1, stream: 1, into: join, outOf: nil)
+        XCTAssertTrue(render(other, from: seconds(1.8), frames: 480).allSatisfy { $0 == 1 })
     }
 
     func testSplitAndTrimDoNotRestartAWordOrRevealTheOriginal() throws {

@@ -247,6 +247,34 @@ impl EditorScreen {
                 }
             }
         }
+        // The dialogs, one scene each, for Windows/design/dialogs-before and -after.
+        if let Some(dialog) = scene.name.strip_prefix("dlg-") {
+            let first_video = self.editor.project().tracks.iter().filter(|t| t.kind == TrackKind::Video).flat_map(|t| &t.clips).next().map(|c| c.id);
+            if let Some(id) = first_video { super::multi_select::select_only(&mut self.editor, id); }
+            match dialog {
+                "preferences" => self.preferences.open(),
+                "project-settings" => self.project_settings.open(self.editor.project()),
+                "archive" => self.archive.open(),
+                "versions" => self.versions.open(),
+                "reframe-copy" => self.reframe_copy.open(),
+                "caches" => self.caches.open(&self.editor),
+                "rename" => self.rename_clip.start(&self.editor),
+                "stills-frame" => self.stills.open_frame(),
+                "stills-gif" => self.stills.open_gif(&self.editor),
+                "exchange" => self.exchange.open_editors(),
+                "chapters" => self.exchange.open_chapters(&self.editor),
+                "ducking" => self.ducking.open(&self.editor),
+                "models" => self.models.open(),
+                "subtitles" => self.analysis.captions.open_subtitle_export(&self.editor),
+                "speed" => self.speed = Some(100.0),
+                "workspace" => self.new_workspace = Some("My workspace".into()),
+                "about" => self.show_about = true,
+                "multicam" => { let ids: Vec<_> = self.editor.project().tracks.iter().flat_map(|t| &t.clips).map(|c| c.id).take(2).collect(); self.multicam_dialog.open(&ids); }
+                "noise" => self.noise.start(&self.editor),
+                "masker" => self.masker.start(&mut self.editor),
+                _ => {}
+            }
+        }
         if scene.name == "readouts" { self.timeline.set_up_snap_demo(&self.editor); self.shuttle = 4.0; }
         if scene.name == "tracks" { self.timeline.set_up_header_demo(&mut self.editor); }
         if scene.name == "source" {
@@ -387,6 +415,7 @@ impl EditorScreen {
         if let Some((clip, end)) = self.timeline.remix_request.take() { self.remix.remix_to(&mut self.editor, clip, end); }
         self.remix.ui(ctx, &mut self.editor);
         self.masker.ui(ctx, &mut self.editor);
+        if std::mem::take(&mut self.analysis.captions.offer_speech_model) { self.models.open_for(crate::analysis::model_download::Set::Speech); }
         self.models.ui(ctx, &mut self.editor);
         self.timeline.cut_preview = self.analysis.detect.cut_preview().iter().copied()
             .chain(if self.workspaces.in_front(Panel::Transcript) { self.analysis.transcript.cut_preview() } else { vec![] }).collect();
@@ -642,20 +671,19 @@ impl EditorScreen {
         let Some(mut name) = self.new_workspace.take() else { return };
         let (mut save, mut close) = (false, false);
         let modal = egui::Modal::new(egui::Id::new("save-workspace")).frame(super::widgets::dialog_frame(ctx)).show(ctx, |ui| {
-            ui.set_width(320.0);
+            ui.set_width(440.0);
             super::widgets::dialog_title(ui, "New workspace", true);
-            ui.add_space(6.0);
-            let field = ui.add(egui::TextEdit::singleline(&mut name).hint_text("Name").desired_width(f32::INFINITY));
-            field.widget_info(|| egui::WidgetInfo::text_edit(true, name.clone(), "", "Workspace name"));
-            if !field.has_focus() && !field.lost_focus() { field.request_focus(); }
-            if field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) { save = true; }
-            ui.add_space(8.0);
-            ui.horizontal(|ui| {
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if widgets::accent_button(ui, "Save", "Keep this arrangement of panels under this name", !name.trim().is_empty()).clicked() { save = true; }
-                    if widgets::plain_button(ui, "Cancel", "Don't save a workspace", true).clicked() { close = true; }
-                });
+            widgets::dialog_heading(ui, "Workspace");
+            widgets::dialog_row(ui, "Name", |ui| {
+                let field = ui.add(egui::TextEdit::singleline(&mut name).hint_text("Name").desired_width(f32::INFINITY));
+                field.widget_info(|| egui::WidgetInfo::text_edit(true, name.clone(), "", "Workspace name"));
+                if !field.has_focus() && !field.lost_focus() { field.request_focus(); }
+                if field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) { save = true; }
             });
+            widgets::dialog_hint(ui, "Keeps this arrangement of panels under this name.");
+            let buttons = widgets::dialog_buttons(ui, |_| {}, "Cancel", Some(("Save", !name.trim().is_empty())));
+            if buttons.primary { save = true; }
+            if buttons.cancel { close = true; }
         });
         if save && self.workspaces.save_as(&name) {
             let said = format!("Saved the workspace “{}”.", self.workspaces.name());
@@ -1779,27 +1807,23 @@ impl EditorScreen {
         let mut close = false;
         let mut apply = false;
         let modal = egui::Modal::new(egui::Id::new("speed-dialog")).frame(super::widgets::dialog_frame(ctx)).show(ctx, |ui| {
-            ui.set_width(300.0);
+            ui.set_width(440.0);
             super::widgets::dialog_title(ui, "Clip speed", true);
-            ui.add_space(6.0);
-            ui.horizontal(|ui| {
-                ui.label("Speed");
-                let r = ui.add(egui::DragValue::new(&mut value).range(Project::SPEED_MIN * 100.0..=Project::SPEED_MAX * 100.0).suffix(" %").speed(1.0));
+            widgets::dialog_heading(ui, "Speed");
+            widgets::dialog_row(ui, "Speed", |ui| {
+                let r = widgets::scrub(ui, egui::DragValue::new(&mut value).range(Project::SPEED_MIN * 100.0..=Project::SPEED_MAX * 100.0).suffix(" %").speed(1.0));
                 r.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::DragValue, true, "Speed in percent"));
                 if r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) { apply = true; }
             });
-            ui.horizontal(|ui| {
+            widgets::dialog_row(ui, "Common", |ui| {
                 for (v, name) in [(25.0, "25%"), (50.0, "50%"), (100.0, "100%"), (200.0, "200%"), (400.0, "400%")] {
                     if ui.add(egui::Button::new(name).selected((value - v).abs() < 1e-6)).clicked() { value = v; }
                 }
             });
-            ui.add_space(8.0);
-            ui.horizontal(|ui| {
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if widgets::accent_button(ui, "OK", "Change the speed", true).clicked() { apply = true; }
-                    if widgets::plain_button(ui, "Cancel", "Keep the speed", true).clicked() { close = true; }
-                });
-            });
+            widgets::dialog_hint(ui, "100% is the speed it was filmed at; the clip gets shorter or longer to match.");
+            let buttons = widgets::dialog_buttons(ui, |_| {}, "Cancel", Some(("OK", true)));
+            if buttons.primary { apply = true; }
+            if buttons.cancel { close = true; }
         });
         if apply { self.editor.set_speed(value / 100.0); close = true; }
         self.speed = if close || modal.should_close() { None } else { Some(value) };

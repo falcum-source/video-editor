@@ -35,6 +35,91 @@ final class ProjectExitTests: XCTestCase {
     }
 
     @MainActor
+    func testExternalRevisionWithSameByteCountAndDateCannotBeOverwritten() async throws {
+        let store = store()
+        let first = session(store)
+        let model = try first.newProject(name: "Original")
+        let id = model.project.id
+        let file = store.folder(id).appendingPathComponent("project.json")
+        let original = try FileManager.default.attributesOfItem(atPath: file.path)
+        model.renameProject("Local timeline")
+
+        // A restore through Files, outside this store's cache. Don't reload
+        // the project browser before the waiting autosave gets a chance to run.
+        let replacement = ProjectStore(root: store.root)
+        try replacement.rename(id, to: "Restored")
+        try FileManager.default.setAttributes([.modificationDate: try XCTUnwrap(original[.modificationDate])],
+                                              ofItemAtPath: file.path)
+        let changed = try FileManager.default.attributesOfItem(atPath: file.path)
+        XCTAssertEqual(original[.size] as? NSNumber, changed[.size] as? NSNumber)
+        first.appDidEnterBackground()
+        XCTAssertEqual(model.saveConflict, .changed)
+        XCTAssertEqual(try replacement.open(id).name, "Restored")
+        XCTAssertFalse(first.closeProject())
+        guard first.current === model else { return XCTFail("Lost unsaved edits") }
+        let copy = try await first.saveCopyAndClose(model)
+        XCTAssertEqual(try store.open(copy).name, "Local timeline copy")
+        XCTAssertEqual(try store.open(id).name, "Restored")
+    }
+
+    @MainActor
+    func testExternalRemovalOrPartialFileIsNotOverwrittenOnAutosave() async throws {
+        let store = store()
+        let first = session(store)
+        let model = try first.newProject(name: "Saved")
+        let file = store.folder(model.project.id).appendingPathComponent("project.json")
+        let data = try Data(contentsOf: file)
+        model.renameProject("Still editing")
+        try FileManager.default.removeItem(at: file)
+        XCTAssertFalse(model.saveNow())
+        XCTAssertFalse(FileManager.default.fileExists(atPath: file.path))
+        try data.prefix(4).write(to: file)
+        XCTAssertFalse(model.saveNow())
+        XCTAssertEqual(try Data(contentsOf: file), data.prefix(4))
+        XCTAssertTrue(model.canUndo)
+        try data.write(to: file, options: .atomic)
+        XCTAssertTrue(first.closeProject())
+        XCTAssertEqual(try store.open(model.project.id).name, "Still editing")
+    }
+
+    @MainActor
+    func testRelinkSheetCannotReopenOldSnapshotOrSwitchWordsBack() async throws {
+        let store = store()
+        var project = try store.create(name: "Interview")
+        let mic = MediaItem(name: "Mic", kind: .audio, fileName: "one.m4a", duration: Time(seconds: 1))
+        project.media = [mic]
+        try store.save(project)
+        let selected = try store.open(project.id)
+        let folder = store.folder(project.id).appendingPathComponent("Transcripts")
+        let transcripts = TranscriptStore(folder: folder, media: project.media)
+        try transcripts.save(Transcript(mediaID: mic.id, locale: "en", words: [], speakers: ["First"]))
+        try transcripts.archiveForRelink(mic.id, from: mic.fileName, restoring: "two.m4a")
+        project.media[0].fileName = "two.m4a"
+        try store.save(project)
+        let current = Transcript(mediaID: mic.id, locale: "en", words: [], speakers: ["Second"])
+        try transcripts.saveDetected([mic.id: current], streams: [mic.id: [1]], chosen: [mic.id])
+
+        XCTAssertThrowsError(try EditorModel(opening: selected, store: store))
+        let actual = TranscriptStore(folder: folder)
+        XCTAssertEqual(actual.transcript(mic.id), current)
+        XCTAssertEqual(actual.confirmedMicrophones[mic.id], [1])
+        let editor = try EditorModel(opening: store.open(project.id), store: store)
+        editor.renameProject("New cut")
+        XCTAssertTrue(editor.saveNow())
+        editor.release()
+        XCTAssertEqual(try store.open(project.id).name, "New cut")
+        XCTAssertTrue(store.delete(project.id))
+        XCTAssertThrowsError(try EditorModel(opening: project, store: store))
+        XCTAssertFalse(store.contains(project.id))
+
+        let draft = EditorModel(project: Project(name: "New"), store: store)
+        draft.renameProject("First edit")
+        XCTAssertTrue(draft.saveNow())
+        XCTAssertEqual(try store.open(draft.project.id).name, "First edit")
+        draft.release()
+    }
+
+    @MainActor
     func testCompetingEditsKeepUndoAndCopyLocalTimelineAndMedia() async throws {
         let store = store()
         var project = try store.create(name: "Interview")

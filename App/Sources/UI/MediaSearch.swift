@@ -8,6 +8,7 @@ struct MediaSearch: View {
     @Environment(\.dismiss) private var dismiss
     @State private var filter = MediaFilter()
     @State private var sort = MediaSort()
+    @State private var index: ProjectMediaIndex?
     @State private var results: [PanelItem] = []
     @State private var completed: Query?
     @State private var selecting = false
@@ -105,11 +106,20 @@ struct MediaSearch: View {
                 }
                 Button("Cancel", role: .cancel) {}
             }
-            .task(id: query) {
+            .task(id: query.project) {
+                guard index?.project != query.project else { return }
+                let snapshot = await Task.detached(priority: .userInitiated) {
+                    ProjectMediaIndex(query.project)
+                }.value
+                guard !Task.isCancelled else { return }
+                index = snapshot
+            }
+            .task(id: index?.project == query.project ? query : nil) {
+                guard let index, index.project == query.project else { return }
                 try? await Task.sleep(for: .milliseconds(150))
                 guard !Task.isCancelled else { return }
                 let found = await Task.detached(priority: .userInitiated) {
-                    query.project.panelItems(matching: query.filter, sortedBy: query.sort)
+                    index.results(matching: query.filter, sortedBy: query.sort)
                 }.value
                 guard !Task.isCancelled else { return }
                 selection.formIntersection(found.map(\.id))

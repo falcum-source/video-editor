@@ -9,6 +9,10 @@ final class VoiceOverRecorder: NSObject, AVAudioRecorderDelegate {
     /// the owner finishes it as if it had been stopped. Called on the main queue.
     var onStoppedByItself: (() -> Void)?
 
+    enum Failure: Error { case microphoneBusy }
+    private let sessionID = UUID()
+    private(set) var sequence: UUID?
+
     /// The file being recorded, or the one just stopped.
     private(set) var url: URL?
     /// Where on the timeline the recording started.
@@ -18,6 +22,16 @@ final class VoiceOverRecorder: NSObject, AVAudioRecorderDelegate {
     private var observers: [NSObjectProtocol] = []
     /// True while `stop` is stopping it, so the recorder's own report isn't taken for a stop by itself.
     private var stopping = false
+
+    deinit {
+        meterTimer?.invalidate()
+        for observer in observers { NotificationCenter.default.removeObserver(observer) }
+        if let recorder {
+            recorder.delegate = nil
+            recorder.stop()
+            restoreSession()
+        }
+    }
 
     var isRecording: Bool { recorder != nil }
 
@@ -34,11 +48,25 @@ final class VoiceOverRecorder: NSObject, AVAudioRecorderDelegate {
     }
 
     /// Starts recording an AAC file (48 kHz, mono) at `url`.
-    func start(to url: URL, at time: Time) throws {
-        guard recorder == nil else { return }
+    func start(to url: URL, at time: Time, sequence: UUID? = nil) throws {
+        guard !FileManager.default.fileExists(atPath: url.path) else { throw CocoaError(.fileWriteFileExists) }
+        guard recorder == nil, VoiceOverSession.shared.claim(sessionID) else { throw Failure.microphoneBusy }
+        // Activation itself can fail after the category was changed, e.g.
+        // during a call. Restore playback on every unsuccessful start.
+        defer {
+            if recorder == nil {
+                restoreSession()
+                try? FileManager.default.removeItem(at: url)
+            }
+        }
         let session = AVAudioSession.sharedInstance()
+        #if compiler(>=6.2)
+        let handsFree = AVAudioSession.CategoryOptions.allowBluetoothHFP
+        #else
+        let handsFree = AVAudioSession.CategoryOptions.allowBluetooth
+        #endif
         try session.setCategory(.playAndRecord, mode: .default,
-                                options: [.defaultToSpeaker, .allowBluetooth, .allowBluetoothA2DP])
+                                options: [.defaultToSpeaker, handsFree, .allowBluetoothA2DP])
         try session.setActive(true)
         let settings: [String: Any] = [
             AVFormatIDKey: Int(kAudioFormatMPEG4AAC),
@@ -47,26 +75,20 @@ final class VoiceOverRecorder: NSObject, AVAudioRecorderDelegate {
             AVEncoderBitRateKey: 128_000,
             AVEncoderAudioQualityKey: AVAudioQuality.high.rawValue,
         ]
-        let made: AVAudioRecorder
-        do {
-            try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-            made = try AVAudioRecorder(url: url, settings: settings)
-        } catch {
-            restoreSession()
-            throw error
-        }
+        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        let made = try AVAudioRecorder(url: url, settings: settings)
         made.delegate = self
         made.isMeteringEnabled = true
         guard made.prepareToRecord(), made.record() else {
             made.deleteRecording()
-            restoreSession()
             throw CocoaError(.fileWriteUnknown)
         }
         recorder = made
         self.url = url
         startTime = time
+        self.sequence = sequence
         stopping = false
-        watchSession()
+        watchSession(for: url, input: session.currentRoute.inputs.first?.uid)
         let timer = Timer(timeInterval: 1.0 / 20, repeats: true) { [weak self] _ in self?.meter() }
         RunLoop.main.add(timer, forMode: .common)
         meterTimer = timer
@@ -97,6 +119,10 @@ final class VoiceOverRecorder: NSObject, AVAudioRecorderDelegate {
 
     private func meter() {
         guard let recorder else { return }
+        guard recorder.isRecording else {
+            stoppedByItself()
+            return
+        }
         recorder.updateMeters()
         // Decibels below full scale; -50 dB and quieter shows as nothing.
         let power = recorder.averagePower(forChannel: 0)
@@ -107,33 +133,51 @@ final class VoiceOverRecorder: NSObject, AVAudioRecorderDelegate {
     /// Sound plays with the silent switch on again, as the player wants it.
     private func restoreSession() {
         try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .default, options: [])
+        VoiceOverSession.shared.release(sessionID)
     }
 
-    private func watchSession() {
+    private func watchSession(for file: URL, input: String?) {
         let center = NotificationCenter.default
         let session = AVAudioSession.sharedInstance()
         observers.append(center.addObserver(forName: AVAudioSession.interruptionNotification, object: session,
                                             queue: .main) { [weak self] note in
+            guard self?.url == file else { return }
             let raw = note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt
             if raw.flatMap(AVAudioSession.InterruptionType.init) == .began { self?.stoppedByItself() }
         })
         observers.append(center.addObserver(forName: AVAudioSession.routeChangeNotification, object: session,
                                             queue: .main) { [weak self] note in
-            // Setting the category also reports a route change: only a device coming or going stops it.
+            guard self?.url == file else { return }
             let raw = note.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt
-            switch raw.flatMap(AVAudioSession.RouteChangeReason.init) {
-            case .oldDeviceUnavailable, .newDeviceAvailable: self?.stoppedByItself()
-            default: break
+            let reason = raw.flatMap(AVAudioSession.RouteChangeReason.init)
+            let current = AVAudioSession.sharedInstance()
+            if Self.shouldStop(reason, input: input, current: current.currentRoute.inputs.first?.uid,
+                               canRecord: current.category == .playAndRecord) {
+                self?.stoppedByItself()
             }
         })
-        observers.append(center.addObserver(forName: AVAudioSession.mediaServicesWereResetNotification,
-                                            object: session, queue: .main) { [weak self] _ in
-            self?.stoppedByItself()
-        })
+        for name in [AVAudioSession.mediaServicesWereLostNotification, AVAudioSession.mediaServicesWereResetNotification] {
+            observers.append(center.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+                guard self?.url == file else { return }
+                self?.stoppedByItself()
+            })
+        }
+    }
+
+    /// Category notifications also arrive for our own setup. A real input
+    /// switch (including a Bluetooth profile change) must end this take.
+    static func shouldStop(_ reason: AVAudioSession.RouteChangeReason?, input: String?, current: String?,
+                           canRecord: Bool) -> Bool {
+        if !canRecord || (input != nil && input != current) { return true }
+        switch reason {
+        case .oldDeviceUnavailable, .newDeviceAvailable, .noSuitableRouteForCategory: return true
+        default: return false
+        }
     }
 
     private func stoppedByItself() {
         guard recorder != nil, !stopping else { return }
+        stopping = true
         onStoppedByItself?()
     }
 

@@ -126,18 +126,15 @@ impl RelinkDialog {
         if !self.open { return; }
         let missing = missing_media(editor.project(), &editor.media_folder());
         let busy = self.job.is_running() || self.files.is_open();
-        let mut open = true;
+        let (mut open, mut close) = (true, false);
         egui::Window::new("Relink media").open(&mut open).collapsible(false).resizable(true).default_width(520.0).show(ctx, |ui| {
+            ui.set_min_width(480.0);
             if missing.is_empty() {
-                ui.label(RichText::new("Every file the project uses is there.").color(theme::ACCENT));
+                widgets::dialog_intro(ui, "Every file the project uses is there.");
             } else {
-                ui.label(format!("{} file{} the project uses {} missing from its media folder. Find them, and they are copied into the project.",
+                widgets::dialog_intro(ui, &format!("{} file{} the project uses {} missing from its media folder. Find them, and they are copied into the project.",
                     missing.len(), if missing.len() == 1 { "" } else { "s" }, if missing.len() == 1 { "is" } else { "are" }));
-                ui.add_space(4.0);
-                if widgets::accent_button(ui, "Find all in folder…", "Look for every missing file in a folder and its subfolders", !busy).clicked() {
-                    self.files.ask(ctx, Ask::Folder, || rfd::FileDialog::new().set_title("Find missing files: choose the folder they are in").pick_folder());
-                }
-                ui.add_space(4.0);
+                widgets::dialog_heading(ui, "Missing files");
                 egui::ScrollArea::vertical().max_height(300.0).show(ui, |ui| {
                     for m in &missing {
                         ui.horizontal(|ui| {
@@ -162,8 +159,15 @@ impl RelinkDialog {
                 });
             }
             self.job.progress_ui(ui);
-            for n in &self.notes { ui.label(RichText::new(format!("•  {n}")).size(theme::SMALL_SIZE)); }
+            for n in &self.notes { widgets::dialog_hint(ui, &format!("•  {n}")); }
+            let find_all = if missing.is_empty() { None } else { Some(("Find all in folder…", !busy)) };
+            let buttons = widgets::dialog_buttons(ui, |_| {}, "Close", find_all);
+            if buttons.primary {
+                self.files.ask(ctx, Ask::Folder, || rfd::FileDialog::new().set_title("Find missing files: choose the folder they are in").pick_folder());
+            }
+            if buttons.cancel { close = true; }
         });
+        if close || ctx.input(|i| i.key_pressed(egui::Key::Escape)) { open = false; }
         self.open = open;
     }
 }

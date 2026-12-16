@@ -189,39 +189,36 @@ impl ProjectsScreen {
         let mut go = None;
         let (mut close, mut failed, mut crash_log) = (false, None, None);
         let modal = egui::Modal::new(egui::Id::new("recovery")).frame(widgets::dialog_frame(ctx)).show(ctx, |ui| {
-            ui.set_width(420.0);
-            ui.horizontal(|ui| {
-                ui.label(RichText::new(icons::ALERT).size(20.0).color(theme::AMBER));
-                ui.label(RichText::new("Recover your project?").font(theme::bold(theme::HEADING_SIZE)).color(egui::Color32::WHITE));
+            ui.set_width(480.0);
+            super::widgets::dialog_title(ui, "Recover your project?", true);
+            widgets::dialog_intro(ui, &format!("Destinova Studio closed unexpectedly while “{}” was open.", r.name));
+            widgets::dialog_heading(ui, "Project");
+            widgets::dialog_row(ui, "Last saved", |ui| {
+                ui.label(match r.saved { Some(t) => crate::autosave::ago(t), None => "Just before it closed".to_string() });
             });
-            ui.add_space(4.0);
-            ui.label(format!("Destinova Studio closed unexpectedly while “{}” was open.", r.name));
-            ui.label(RichText::new(match r.saved {
-                Some(t) => format!("The project was last saved {}. It is saved moments after every change, so little or nothing is lost.", crate::autosave::ago(t)),
-                None => "It is saved moments after every change, so little or nothing is lost.".to_string(),
-            }).size(theme::SMALL_SIZE).color(theme::TEXT_DIM));
-            ui.add_space(8.0);
-            if widgets::accent_button(ui, "Reopen the project", "Open the project as it was last saved", true).clicked() { go = Some(Go::Open(r.folder.clone())); }
+            widgets::dialog_hint(ui, "It is saved moments after every change, so little or nothing is lost.");
             if !r.backups.is_empty() {
-                ui.add_space(8.0);
-                ui.label(RichText::new("Or go back to a backup copy (the project as it is now is kept as a copy too):").size(theme::SMALL_SIZE).color(theme::TEXT_DIM));
+                widgets::dialog_heading(ui, "Backup copies");
                 for b in &r.backups {
-                    let label = format!("The backup from {}", crate::autosave::ago(b.made));
-                    if widgets::plain_button(ui, &label, "Open this backup copy instead", true).clicked() {
-                        match crate::autosave::restore(&r.folder, &b.file) {
-                            Ok(()) => go = Some(Go::Open(r.folder.clone())),
-                            Err(e) => failed = Some(e),
+                    widgets::dialog_row(ui, "Backup from", |ui| {
+                        ui.label(crate::autosave::ago(b.made));
+                        if widgets::plain_button(ui, "Open", "Open this backup copy instead", true).clicked() {
+                            match crate::autosave::restore(&r.folder, &b.file) {
+                                Ok(()) => go = Some(Go::Open(r.folder.clone())),
+                                Err(e) => failed = Some(e),
+                            }
                         }
-                    }
+                    });
                 }
+                widgets::dialog_hint(ui, "Going back to a backup keeps the project as it is now as a copy too.");
             }
-            ui.add_space(8.0);
-            ui.horizontal(|ui| {
+            let buttons = widgets::dialog_buttons(ui, |ui| {
                 if widgets::plain_button(ui, "What happened?", "The app's log from that run, to see (or send) what went wrong", true).clicked() {
                     crash_log = Some(crate::applog::previous(400).unwrap_or_else(|| "No log was kept of that run.".into()));
                 }
-                if widgets::plain_button(ui, "Not now", "Close this and look at the other projects", true).clicked() { close = true; }
-            });
+            }, "Not now", Some(("Reopen the project", true)));
+            if buttons.primary { go = Some(Go::Open(r.folder.clone())); }
+            if buttons.cancel { close = true; }
         });
         if modal.should_close() { close = true; }
         if crash_log.is_some() { self.crash_log = crash_log; }
@@ -616,47 +613,41 @@ impl ProjectsScreen {
         let mut close = false;
         let mut save = false;
         let modal = egui::Modal::new(egui::Id::new("project-settings")).frame(super::widgets::dialog_frame(ctx)).show(ctx, |ui| {
-            ui.set_width(360.0);
+            ui.set_width(480.0);
             super::widgets::dialog_title(ui, "Project settings", true);
-            ui.label(RichText::new(&d.name).color(theme::TEXT_DIM));
-            ui.add_space(8.0);
-            egui::Grid::new("project-settings-grid").num_columns(2).spacing([12.0, 6.0]).show(ui, |ui| {
-                ui.label("Canvas");
+            widgets::dialog_intro(ui, &d.name);
+            widgets::dialog_heading(ui, "Frame");
+            widgets::dialog_row(ui, "Canvas", |ui| {
                 let preset = SIZES.iter().find(|(w, h, _)| (*w, *h) == (d.width, d.height)).map(|s| s.2).unwrap_or("Custom");
-                egui::ComboBox::from_id_salt("canvas-preset").selected_text(preset).width(200.0).show_ui(ui, |ui| {
+                egui::ComboBox::from_id_salt("canvas-preset").selected_text(preset).width(220.0).show_ui(ui, |ui| {
                     for (w, h, name) in SIZES {
                         if ui.selectable_label((w, h) == (d.width, d.height), format!("{name}  ({w}×{h})")).clicked() { d.width = w; d.height = h; }
                     }
                 });
-                ui.end_row();
-                ui.label("Size");
-                ui.horizontal(|ui| {
-                    ui.add(egui::DragValue::new(&mut d.width).range(16..=8192).suffix(" px"));
-                    ui.label("×");
-                    ui.add(egui::DragValue::new(&mut d.height).range(16..=8192).suffix(" px"));
+            });
+            widgets::dialog_hint(ui, "The canvas is the size the video is made at; clips keep their fit.");
+            widgets::dialog_row(ui, "Size", |ui| {
+                widgets::scrub(ui, egui::DragValue::new(&mut d.width).range(16..=8192).suffix(" px"));
+                ui.label(RichText::new("×").color(theme::TEXT_DIM));
+                widgets::scrub(ui, egui::DragValue::new(&mut d.height).range(16..=8192).suffix(" px"));
+            });
+            widgets::dialog_row(ui, "Frame rate", |ui| {
+                let name = RATES.iter().find(|(r, _)| *r == d.rate).map(|r| r.1.to_string()).unwrap_or_else(|| widgets::rate_text(d.rate));
+                egui::ComboBox::from_id_salt("project-rate").selected_text(name).width(220.0).show_ui(ui, |ui| {
+                    for (r, name) in RATES { ui.selectable_value(&mut d.rate, r, name); }
                 });
-                ui.end_row();
-                ui.label("Frame rate");
-                ui.add_enabled_ui(true, |ui| {
-                    let name = RATES.iter().find(|(r, _)| *r == d.rate).map(|r| r.1.to_string()).unwrap_or_else(|| widgets::rate_text(d.rate));
-                    egui::ComboBox::from_id_salt("project-rate").selected_text(name).width(200.0).show_ui(ui, |ui| {
-                        for (r, name) in RATES { ui.selectable_value(&mut d.rate, r, name); }
-                    });
-                }).response.on_hover_text("Clips and markers move to the nearest frame of the new rate");
-                ui.end_row();
-                ui.label("Dynamic range");
-                egui::ComboBox::from_id_salt("project-range").selected_text(d.range.title()).width(200.0).show_ui(ui, |ui| {
+            });
+            widgets::dialog_hint(ui, "Clips and markers move to the nearest frame of the new rate.");
+            widgets::dialog_heading(ui, "Colour");
+            widgets::dialog_row(ui, "Dynamic range", |ui| {
+                egui::ComboBox::from_id_salt("project-range").selected_text(d.range.title()).width(220.0).show_ui(ui, |ui| {
                     for r in editor_core::hdr::ProjectDynamicRange::ALL { ui.selectable_value(&mut d.range, r, r.title()); }
-                }).response.on_hover_text("HDR keeps HDR clips' highlights in exports; the preview is shown in SDR");
-                ui.end_row();
+                });
             });
-            ui.add_space(4.0);
-            ui.label(RichText::new("The canvas is the size the video is made at; clips keep their fit.").size(theme::SMALL_SIZE).color(theme::TEXT_DIM));
-            ui.add_space(10.0);
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if widgets::accent_button(ui, "Save", "Save the project settings", true).clicked() { save = true; }
-                if widgets::plain_button(ui, "Cancel", "Keep the settings", true).clicked() { close = true; }
-            });
+            widgets::dialog_hint(ui, "HDR keeps HDR clips' highlights in exports; the preview is shown in SDR.");
+            let buttons = widgets::dialog_buttons(ui, |_| {}, "Cancel", Some(("Save", true)));
+            if buttons.primary { save = true; }
+            if buttons.cancel { close = true; }
         });
         if save {
             let result = store::open(&d.folder).and_then(|mut p| {
@@ -688,21 +679,23 @@ impl ProjectsScreen {
     fn confirm_delete(&mut self, ctx: &egui::Context, store: &Store) {
         let Some(p) = self.deleting.clone() else { return };
         let modal = egui::Modal::new(egui::Id::new("confirm-delete")).frame(super::widgets::dialog_frame(ctx)).show(ctx, |ui| {
-            ui.set_width(360.0);
+            ui.set_width(440.0);
             super::widgets::dialog_title(ui, &format!("Delete “{}”?", p.name), true);
-            ui.add_space(4.0);
-            ui.label("The project and the media copied into it are deleted. The original files stay where they are.");
-            ui.add_space(10.0);
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                let delete = ui.add(egui::Button::new(RichText::new(format!("{}  Delete", icons::TRASH)).color(egui::Color32::WHITE))
-                    .fill(theme::DANGER).corner_radius(theme::RADIUS).min_size(egui::vec2(80.0, theme::CONTROL)));
-                delete.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, "Delete the project"));
-                if delete.clicked() {
-                    if let Err(e) = store.delete(&p.folder) { self.error = Some(e); }
-                    self.deleting = None;
-                    self.reload(store);
-                }
-                if widgets::plain_button(ui, "Cancel", "Keep the project", true).clicked() { self.deleting = None; }
+            widgets::dialog_intro(ui, "The project and the media copied into it are deleted. The original files stay where they are.");
+            ui.add_space(6.0);
+            ui.separator();
+            ui.horizontal(|ui| {
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    let delete = ui.add(egui::Button::new(RichText::new(format!("{}  Delete", icons::TRASH)).color(egui::Color32::WHITE))
+                        .fill(theme::DANGER).corner_radius(theme::RADIUS).min_size(egui::vec2(80.0, theme::CONTROL)));
+                    delete.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, "Delete the project"));
+                    if delete.clicked() {
+                        if let Err(e) = store.delete(&p.folder) { self.error = Some(e); }
+                        self.deleting = None;
+                        self.reload(store);
+                    }
+                    if widgets::plain_button(ui, "Cancel", "Keep the project", true).clicked() { self.deleting = None; }
+                });
             });
         });
         if modal.should_close() { self.deleting = None; }

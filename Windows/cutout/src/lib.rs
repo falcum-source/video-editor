@@ -36,6 +36,9 @@ pub mod runtime;
 pub mod ben2;
 #[cfg(feature = "onnx")]
 pub mod stacked;
+/// The ONNX Runtime binding and half floats, for the app's other local models (Whisper) on the same runtime.
+#[cfg(feature = "onnx")]
+pub use {half, ort};
 pub mod sha256;
 pub mod stack;
 pub mod store;

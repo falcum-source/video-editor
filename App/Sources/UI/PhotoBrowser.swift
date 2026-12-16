@@ -85,62 +85,84 @@ private struct GalleryContent: View, Equatable {
         }
     }
 
-    private var library: some View {
-        VStack(spacing: 0) {
-            HStack(spacing: 0) {
-                Menu {
-                    ForEach(gallery.albums) { album in
-                        Button {
-                            gallery.show(album)
-                        } label: {
-                            let name = "\(album.title) (\(album.count))"
-                            if gallery.album?.id == album.id { Label(name, systemImage: "checkmark") }
-                            else { Text(name) }
-                        }
+    private var galleryFilter: some View {
+        Picker("Show", selection: $gallery.filter) {
+            Text("All").tag(GalleryFilter.all)
+            Text("Videos").tag(GalleryFilter.videos)
+            Text("Photos").tag(GalleryFilter.photos)
+        }
+    }
+
+    private func galleryTools(width: CGFloat) -> some View {
+        let narrow = width < 220
+        let albumName = gallery.album?.title ?? "Albums"
+        let filterName = gallery.filter == .all ? "All" : (gallery.filter == .videos ? "Videos" : "Photos")
+        return HStack(spacing: 0) {
+            Menu {
+                if narrow { galleryFilter.pickerStyle(.inline) }
+                ForEach(gallery.albums) { album in
+                    Button { gallery.show(album) } label: {
+                        let name = "\(album.title) (\(album.count))"
+                        if gallery.album?.id == album.id { Label(name, systemImage: "checkmark") }
+                        else { Text(name) }
                     }
-                } label: {
+                }
+            } label: {
+                ViewThatFits {
                     HStack(spacing: 4) {
-                        Text(gallery.album?.title ?? "Albums").lineLimit(1)
+                        Text(albumName).fixedSize()
                         Image(systemName: "chevron.down")
                     }
-                    .frame(minWidth: 44, maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                    Image(systemName: "photo.on.rectangle").font(.system(size: 16))
                 }
-                .accessibilityLabel("Choose album")
-                .accessibilityValue(gallery.album?.title ?? "Albums")
-                Menu {
-                    Picker("Show", selection: $gallery.filter) {
-                        Text("All").tag(GalleryFilter.all)
-                        Text("Videos").tag(GalleryFilter.videos)
-                        Text("Photos").tag(GalleryFilter.photos)
-                    }
-                } label: {
+                .frame(minWidth: 44, maxWidth: .infinity, minHeight: 44, alignment: .leading)
+            }
+            .accessibilityLabel(narrow ? "Choose album and filter" : "Choose album")
+            .accessibilityValue(narrow ? albumName + ", " + filterName : albumName)
+            if !narrow {
+                Menu { galleryFilter } label: {
                     Image(systemName: gallery.filter == .all ? "line.3.horizontal.decrease.circle" :
                             "line.3.horizontal.decrease.circle.fill")
-                        .frame(width: 44, height: 44)
+                        .font(.system(size: 16)).frame(width: 44, height: 44)
                 }
                 .accessibilityLabel("Filter gallery")
-                .accessibilityValue(gallery.filter == .all ? "All" : (gallery.filter == .videos ? "Videos" : "Photos"))
-                if choosing {
-                    Button {
-                        cancelSelection()
-                    } label: {
-                        Image(systemName: "xmark").frame(width: 44, height: 44)
-                    }
-                    .accessibilityLabel("Cancel selection")
-                    Button { add(selection.ids) } label: {
-                        Text("Add \(selection.ids.count)").frame(minWidth: 44, minHeight: 44)
-                    }
-                    .disabled(selection.ids.isEmpty)
-                } else {
-                    Button { choosing = true } label: {
-                        Text("Select").frame(minWidth: 44, minHeight: 44)
-                    }
-                }
+                .accessibilityValue(filterName)
             }
-            .font(.footnote.weight(.semibold))
-            .padding(.horizontal, 10)
-            .disabled(isImporting)
+            if choosing {
+                Button(action: cancelSelection) {
+                    Image(systemName: "xmark").font(.system(size: 16)).frame(width: 44, height: 44)
+                }
+                .accessibilityLabel("Cancel selection")
+                Button { add(selection.ids) } label: {
+                    ViewThatFits {
+                        Text("Add \(selection.ids.count)").fixedSize()
+                        Text("+\(selection.ids.count)").font(.system(size: 14, weight: .medium)).fixedSize()
+                        Image(systemName: "plus").font(.system(size: 16))
+                    }
+                    .frame(minWidth: 44, minHeight: 44)
+                }
+                .accessibilityLabel("Add \(selection.ids.count)")
+                .disabled(selection.ids.isEmpty)
+            } else {
+                Button { choosing = true } label: {
+                    ViewThatFits {
+                        Text("Select").fixedSize()
+                        Image(systemName: "checkmark.circle").font(.system(size: 16))
+                    }
+                    .frame(minWidth: 44, minHeight: 44)
+                }
+                .accessibilityLabel("Select")
+            }
+        }
+        .font(.footnote.weight(.semibold))
+        .padding(.horizontal, narrow ? 4 : 10)
+        .disabled(isImporting)
+    }
 
+    private var library: some View {
+        VStack(spacing: 0) {
+            GeometryReader { area in galleryTools(width: area.size.width) }
+                .frame(height: 44)
             ScrollView {
                 if gallery.authorization == .limited {
                     Button {

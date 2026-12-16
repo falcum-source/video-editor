@@ -211,14 +211,18 @@ pub fn app_mark(ui: &mut egui::Ui) {
 }
 
 pub fn about_window(ctx: &egui::Context, open: &mut bool) {
-    egui::Window::new("About Destinova Studio").open(open).collapsible(false).resizable(false).default_width(340.0)
+    let mut close = false;
+    let mut window_open = *open;
+    egui::Window::new("About Destinova Studio").open(&mut window_open).collapsible(false).resizable(false).default_width(340.0)
         .show(ctx, |ui| {
-            ui.label(egui::RichText::new("Destinova Studio").font(theme::bold(theme::HEADING_SIZE)).color(egui::Color32::WHITE));
-            ui.label(egui::RichText::new(format!("Version {} for Windows", env!("CARGO_PKG_VERSION"))).color(theme::TEXT_DIM));
-            ui.add_space(6.0);
-            ui.label(egui::RichText::new(crate::update::about_text(&crate::update::updater())).color(theme::TEXT_DIM));
-            ui.add_space(6.0);
-            ui.label("A multi-track video editor. Projects open on the iPad and iPhone too.");
-            ui.label(egui::RichText::new("Icons: Lucide (ISC licence).").size(theme::SMALL_SIZE).color(theme::TEXT_DIM));
+            ui.set_min_width(440.0);
+            widgets::dialog_heading(ui, "Version");
+            widgets::dialog_row(ui, "Destinova Studio", |ui| { ui.label(format!("{} for Windows", env!("CARGO_PKG_VERSION"))); });
+            widgets::dialog_hint(ui, &crate::update::about_text(&crate::update::updater()));
+            widgets::dialog_heading(ui, "About");
+            widgets::dialog_hint(ui, "A multi-track video editor. Projects open on the iPad and iPhone too.");
+            widgets::dialog_row(ui, "Icons", |ui| { ui.label("Lucide (ISC licence)"); });
+            if widgets::dialog_buttons(ui, |_| {}, "Close", None).cancel { close = true; }
         });
+    *open = window_open && !close && !ctx.input(|i| i.key_pressed(egui::Key::Escape));
 }
