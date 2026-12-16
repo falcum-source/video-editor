@@ -65,7 +65,7 @@ final class RenderCacheController: ObservableObject {
     private var onDisk: Set<String> = []
     private var files: [String: RenderedFile] = [:]
     private var opening: [String: UUID] = [:]
-    private var pendingOpen: [String] = []
+    private var pendingOpen = RenderPrefetch()
     private var barNeedsRefresh = false
     /// Units that couldn't be rendered this time the project is open: not tried again until it is reopened.
     private var failed: Set<String> = []
@@ -244,7 +244,7 @@ final class RenderCacheController: ObservableObject {
         requested = []
         cancelJob()
         opening.removeAll()
-        pendingOpen.removeAll()
+        pendingOpen = RenderPrefetch()
         activity.filesApplied()
         waiting = 0
         store.deleteAll()
@@ -282,6 +282,7 @@ final class RenderCacheController: ObservableObject {
         }
         guard let followed else { return }
         if barNeedsRefresh, !busy { refreshBar() }
+        if !busy { openPending() }
 
         let now = ProcessInfo.processInfo.systemUptime
         if activity.takeUpdate(at: now, busy: busy) {
@@ -411,14 +412,19 @@ final class RenderCacheController: ObservableObject {
         if let job, !hashes.contains(job.unit.hash) { cancelJob() }
         requested.formIntersection(hashes)
         // Bound simultaneous AVAsset metadata reads when reopening a large cached timeline.
-        pendingOpen = Array(hashes.filter { onDisk.contains($0) && files[$0] == nil && opening[$0] == nil })
-        openPending()
+        let wanted = hashes.filter { onDisk.contains($0) && files[$0] == nil && opening[$0] == nil }
+        pendingOpen = RenderPrefetch(followedUnits, playhead: model?.player.time ?? .zero, wanted: wanted)
         refreshBar()
         return true
     }
 
     private func openPending() {
-        while opening.count < 4, let hash = pendingOpen.popLast() {
+        guard !pendingOpen.isEmpty, let model, model.isOpen, !inBackground,
+              !BackgroundWork.shared.isPaused,
+              activity.canPrefetch(at: ProcessInfo.processInfo.systemUptime,
+                                   busy: model.isDragging || model.player.isPlaying || model.exporter.isExporting) else { return }
+        pendingOpen.resume(followedUnits, at: model.player.time)
+        while let hash = pendingOpen.next(opening: opening.count) {
             guard onDisk.contains(hash), files[hash] == nil, opening[hash] == nil else { continue }
             open(hash)
         }
@@ -561,7 +567,7 @@ final class RenderCacheController: ObservableObject {
             }
         } else {
             onDisk.insert(unit.hash)
-            pendingOpen.append(unit.hash)
+            pendingOpen.prioritize(unit.hash)
             openPending()
             let keep = Set(followedUnits.map(\.hash))
             let gone = store.evict(limit: RenderCacheController.limitBytes, keep: keep)
