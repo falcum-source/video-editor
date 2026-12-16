@@ -100,4 +100,33 @@ final class MediaImportBatchTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: media.appendingPathComponent(secondFile.url.lastPathComponent)), Data([1]))
         XCTAssertEqual(try Data(contentsOf: file), Data([1]))
     }
+
+    func testUnreadableReceiptStopsDuplicationWithoutLockingOriginalProject() async throws {
+        let store = ProjectStore(root: root.appendingPathComponent("Projects"))
+        let original = try store.create(name: "Recoverable")
+        let media = store.mediaFolder(original.id)
+        let source = root.appendingPathComponent("private.mov")
+        try Data([42]).write(to: source)
+        var batch = try MediaImportBatch(root: store.root)
+        defer { batch.cleanUp() }
+        try await batch.add(source, index: 0)
+        let receipt = try MediaImportReceipt(batch, in: store.importReceipts(original.id))
+        let item = try XCTUnwrap(batch.inputs.first)
+        let target = media.appendingPathComponent(item.url.lastPathComponent)
+        _ = try await MediaImportStorage.install(item.url, at: target, moving: true, expected: item.revision)
+        let intact = try Data(contentsOf: receipt.url)
+        try Data("truncated".utf8).write(to: receipt.url, options: .atomic)
+        let fresh = ProjectStore(root: store.root)
+        XCTAssertEqual(try fresh.open(original.id), original)
+        XCTAssertThrowsError(try fresh.duplicate(original.id))
+        try fresh.rename(original.id, to: "Intact")
+        XCTAssertEqual(try fresh.open(original.id).name, "Intact")
+        XCTAssertEqual(fresh.summaries.count, 1)
+        XCTAssertEqual(try Data(contentsOf: target), Data([42]))
+
+        try intact.write(to: receipt.url, options: .atomic)
+        let copy = try fresh.duplicate(original.id)
+        XCTAssertTrue(try FileManager.default.contentsOfDirectory(atPath: fresh.mediaFolder(copy.id).path).isEmpty)
+        XCTAssertEqual(try Data(contentsOf: target), Data([42]))
+    }
 }

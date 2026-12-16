@@ -3,6 +3,7 @@ import SwiftUI
 
 struct ProjectsView: View {
     @ObservedObject var session: AppSession
+    @Environment(\.scenePhase) private var phase
     @State private var recovering: ProjectRecovery?
     @ObservedObject private var drafts: ConflictDrafts
     @State private var restoringDraft: ConflictDrafts.Entry?
@@ -120,7 +121,9 @@ struct ProjectsView: View {
         .onAppear { ProjectRecoveryCard.previewIfRequested(in: session) }
         #endif
         .disabled(copying != nil || recovering != nil)
-        .onAppear { drafts.refresh() }
+        .onChange(of: phase, initial: true) { _, value in
+            if value == .active { drafts.refresh() }
+        }
         .task(id: restoringDraft) {
             guard let entry = restoringDraft else { return }
             defer { if !Task.isCancelled, restoringDraft == entry { restoringDraft = nil } }

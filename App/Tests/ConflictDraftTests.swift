@@ -123,4 +123,68 @@ final class ConflictDraftTests: XCTestCase {
         XCTAssertFalse(relaunched.protects(project.id))
         XCTAssertEqual(try store.open(project.id).name, "First")
     }
+
+    @MainActor
+    func testProtectedMediaDoesNotConsumeDraftOrPublishOfflineCopy() async throws {
+        let store = ProjectStore(root: root)
+        var local = try store.create(name: "Pending")
+        let item = MediaItem(name: "Only take", kind: .audio, fileName: "original.m4a", duration: Time(seconds: 2))
+        local.media = [item]
+        let media = store.mediaFolder(local.id)
+        let source = media.appendingPathComponent(item.fileName)
+        try Data([1, 2, 3]).write(to: source)
+        let owner = ConflictDrafts.Owner()
+        try store.conflicts.keep(local, for: owner) { _ in MediaFileIdentity.readOnWorker(source) }
+        let fresh = ProjectStore(root: root)
+        fresh.conflicts.refresh()
+        let entry = try XCTUnwrap(fresh.conflicts.available.first)
+        let files = FileManager.default
+        try files.setAttributes([.posixPermissions: 0], ofItemAtPath: media.path)
+        defer { try? files.setAttributes([.posixPermissions: 0o700], ofItemAtPath: media.path) }
+        try XCTSkipIf(MediaFileIdentity.readOnWorker(source) != nil, "This filesystem ignores directory permissions")
+        do {
+            _ = try await fresh.conflicts.recover(entry, in: fresh)
+            XCTFail("Temporary read failure must keep the original media link and draft")
+        } catch {}
+        XCTAssertFalse(files.fileExists(atPath: fresh.folder(entry.id).path))
+        XCTAssertTrue(fresh.conflicts.protects(local.id))
+        try files.setAttributes([.posixPermissions: 0o700], ofItemAtPath: media.path)
+        let copy = try await fresh.conflicts.recover(entry, in: fresh)
+        XCTAssertEqual(try fresh.open(copy).mediaItem(item.id)?.fileName, item.fileName)
+        XCTAssertEqual(try Data(contentsOf: fresh.mediaFolder(copy).appendingPathComponent(item.fileName)), Data([1, 2, 3]))
+        XCTAssertEqual(try fresh.open(local.id).media, [])
+    }
+
+    @MainActor
+    func testProtectedDraftIsNeverPresentedAsDamagedOrDiscardedByStaleAction() async throws {
+        let store = ProjectStore(root: root)
+        let project = try store.create(name: "Saved")
+        let draftRoot = root.appendingPathComponent("Private")
+        let writer = ConflictDrafts(root: draftRoot)
+        let owner = ConflictDrafts.Owner()
+        try writer.keep(project, for: owner) { _ in nil }
+        let reader = ConflictDrafts(root: draftRoot)
+        reader.refresh()
+        let path = draftRoot.appendingPathComponent(project.id.uuidString).appendingPathComponent(owner.id.uuidString + ".json")
+        let files = FileManager.default
+        try files.setAttributes([.posixPermissions: 0], ofItemAtPath: path.path)
+        defer { try? files.setAttributes([.posixPermissions: 0o600], ofItemAtPath: path.path) }
+        try XCTSkipIf(files.isReadableFile(atPath: path.path), "This filesystem ignores file permissions")
+        reader.refresh()
+        XCTAssertTrue(reader.available.isEmpty)
+        XCTAssertTrue(reader.protects(project.id))
+
+        try files.setAttributes([.posixPermissions: 0o600], ofItemAtPath: path.path)
+        reader.refresh()
+        let restored = try XCTUnwrap(reader.available.first)
+        XCTAssertEqual(restored.name, project.name)
+        try Data("broken".utf8).write(to: path, options: .atomic)
+        XCTAssertThrowsError(try reader.discard(restored))
+        reader.refresh()
+        let damaged = try XCTUnwrap(reader.available.first)
+        XCTAssertNil(damaged.name)
+        try reader.discard(damaged)
+        XCTAssertFalse(reader.protects(project.id))
+        XCTAssertEqual(try store.open(project.id), project)
+    }
 }
