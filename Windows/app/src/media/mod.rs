@@ -14,6 +14,7 @@ use std::sync::Arc;
 #[allow(dead_code)]
 pub mod audio_fx;
 #[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) mod excerpt;
 pub(crate) mod maths;
 #[allow(dead_code)]
 pub mod mix;
