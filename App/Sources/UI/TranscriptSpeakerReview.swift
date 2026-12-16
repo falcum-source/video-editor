@@ -19,7 +19,7 @@ struct TranscriptSpeakerReview: View {
             } label: {
                 Image(systemName: "chevron.left").frame(width: 44, height: 44)
             }.accessibilityLabel("Close speaker review")
-            if document.detected.isEmpty {
+            if document.detected.isEmpty && !document.separatesCleared {
                 Button {
                     filter = filter == .unlabelled ? .all : .unlabelled
                     navigate(forward: true, reset: true)
@@ -31,13 +31,17 @@ struct TranscriptSpeakerReview: View {
                 .disabled(count == 0 && filter != .unlabelled)
             } else {
                 Menu {
-                    ForEach(TranscriptDocument.ReviewFilter.allCases, id: \.self) { option in
+                    let options = TranscriptDocument.ReviewFilter.allCases.filter {
+                        ($0 != .unresolved || document.separatesCleared) && ($0 != .detected || !document.detected.isEmpty)
+                    }
+                    ForEach(options, id: \.self) { option in
                         let number = document.runs(option).count
                         Button {
                             filter = option
                             navigate(forward: true, reset: true)
                         } label: {
-                            let name = option == .detected ? "Detected this session" : option.title
+                            let name = option == .detected ? "Detected this session"
+                                : option == .unresolved ? "Unresolved · skip cleared" : option.title
                             Label("\(name) (\(number))", systemImage: option == filter ? "checkmark" : "circle")
                         }.disabled(number == 0)
                     }

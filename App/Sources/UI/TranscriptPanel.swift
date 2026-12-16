@@ -130,6 +130,8 @@ struct TranscriptPanel: View {
             get: { confirmReplacement != nil }, set: { if !$0 { confirmReplacement = nil } }
         ), titleVisibility: .visible, presenting: confirmReplacement) { request in
             Button("Transcribe again", role: .destructive) { transcribe(request) }
+        } message: { _ in
+            Text("This replaces the recording’s words, speaker assignments and names everywhere it appears. This cannot be undone.")
         }
         .alert("Some saved words may be missing", isPresented: Binding(
             get: { quietReplacement != nil }, set: { if !$0 { quietReplacement = nil } }
@@ -141,7 +143,7 @@ struct TranscriptPanel: View {
             }
         } message: { replacement in
             let at = model.project.settings.frameRate.timecode(replacement.missed)
-            Text("The new transcript has a gap near \(at) where the saved one has words. Replacing it removes the saved words and corrections. This cannot be undone.")
+            Text("The new transcript has a gap near \(at) where the saved one has words. Replacing it removes saved corrections, speaker assignments and names. This cannot be undone.")
         }
         .alert(speakerChange?.title ?? "Assign speaker", isPresented: Binding(
             get: { speakerChange != nil }, set: { if !$0 { speakerChange = nil } }
@@ -400,6 +402,9 @@ struct TranscriptPanel: View {
             lastConfirmation = nil
             return
         }
+        if reviewFilter == .unresolved && !next.separatesCleared && !next.unresolved.isEmpty {
+            reviewFilter = .unlabelled
+        }
         if reviewFilter != .all && !next.runs(reviewFilter).isEmpty {
             selection = next.speakerPassage(from: resumeReview.selection, forward: true, filter: reviewFilter)
             if source == nil, let selection { model.editorSeek(next.words[selection.lowerBound].start) }
@@ -476,7 +481,8 @@ struct TranscriptPanel: View {
                     reviewSpeakers = doc.usedByFile
                     reviewFilter = .all
                     if selection == nil {
-                        if !doc.unlabelled.isEmpty { reviewFilter = .unlabelled }
+                        if doc.separatesCleared { reviewFilter = .unresolved }
+                        else if !doc.unlabelled.isEmpty { reviewFilter = .unlabelled }
                         else if !doc.detected.isEmpty { reviewFilter = .detected }
                         selection = doc.speakerPassage(from: nil, forward: true, filter: reviewFilter)
                         if source == nil, let selection { model.editorSeek(doc.words[selection.lowerBound].start) }
