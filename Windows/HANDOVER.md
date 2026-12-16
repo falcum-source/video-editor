@@ -40,7 +40,7 @@ Done: 1 detection screens; 2, 9, 17 (win-screens); 3, 5, 12, 13, 16 (win-analysi
 - win-parity: list what the iPad app does (App/Sources, EditorModel and its extensions) that Windows can't yet, then build the gaps, most useful first.
 - win-screens: Project panel list view with columns (duration, size, frame rate, codec, used count), sorting, label colours, and hover-scrub on thumbnails.
 - win-analysis-ui: 16 done; a titler with motion presets, then background rendering of in-to-out while idle.
-- win-docking: split the Editing workspace's crowded left stack; save, load and reset workspaces; maximise the panel under the mouse with the ` key.
+- win-docking: undock panels into their own OS windows (second monitor), and a full-screen Program output on a chosen monitor (Premiere's "Playback on second display").
 - win-core-analysis: Remove background waits for the owner's OK on models. Meanwhile: find Swift Core rules (Core/Sources/EditorCore) with no Rust port in Windows/core and port them with the comparison.
 - win-design: a consistency pass over every window (no new features).
 - win-gpu-decode: smooth reverse and speed-ramp playback; smart rendering (copy untouched segments on export).
