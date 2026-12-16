@@ -722,6 +722,14 @@ final class AudioStreamEngineTests: XCTestCase {
                                               preferredTransform: .identity, length: original.length)
         library.install(replacement, for: item.id)
         XCTAssertEqual(cache.waveform(for: all, of: item) { _ in XCTFail() }, both)
+        // A pre-stream project can still be learning the restored track list.
+        // The loaded recording determines both the mix and the selected mic.
+        var legacy = item
+        legacy.audioStreams = nil
+        XCTAssertEqual(cache.waveform(for: all, of: legacy) { _ in XCTFail() }, both)
+        var selected = all
+        selected.audioStream = 1
+        XCTAssertEqual(cache.waveform(for: selected, of: legacy) { _ in XCTFail() }, second)
 
         var received: [Waveform] = []
         let wait = cache.timelineWaveform(for: all, of: item) { wave in
