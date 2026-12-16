@@ -1907,6 +1907,7 @@ fn size_target_check(r: &mut Report, folder: &Path, made: &Made) -> Result<(), S
         let mut target = ExportSizeTarget::megabytes(mb, false);
         let aimed = mb * 1e6;
         let mut sizes = vec![];
+        let mut asked: Vec<f64> = vec![];
         for pass in 1..=3 {
             let plan = target.plan(ExportCodec::H264, 640, 360, 30.0, ExportAudio::Aac(editor_core::export_settings::AacBitrate::Kbps128), duration, 50_000_000)
                 .map_err(|e| format!("{e:?}"))?;
@@ -1915,11 +1916,12 @@ fn size_target_check(r: &mut Report, folder: &Path, made: &Made) -> Result<(), S
             run_export(r, &format!("{mb} MB export, pass {pass}"), ExportJob::start_with(project.clone(), made.media.clone(), out.clone(), ExportSettings::for_project(&project), options))?;
             let size = std::fs::metadata(&out).map(|m| m.len()).unwrap_or(0);
             sizes.push(size as f64 / aimed * 100.0);
+            asked.push(plan.video_bits_per_second as f64 / 1e6);
             if size as f64 <= aimed && size as f64 >= aimed * 0.9 { break; }
             match target.corrected(size as i64) { Some(t) => target = t, None => break }
         }
         let last = *sizes.last().unwrap_or(&0.0);
-        r.check(&format!("size target {mb} MB: within 10% below it after at most 3 passes"), (90.0..=100.0).contains(&last), format!("passes landed at {sizes:.1?} % of the target"));
+        r.check(&format!("size target {mb} MB: within 10% below it after at most 3 passes"), (90.0..=100.0).contains(&last), format!("passes landed at {sizes:.1?} % of the target, asking {asked:.2?} Mbps"));
     }
     Ok(())
 }
