@@ -4,6 +4,7 @@
 mod archive_dialog;
 mod clipboard;
 mod ducking_dialog;
+mod subject_masker;
 mod exchange_dialog;
 mod stills_dialog;
 mod command_palette;
@@ -23,7 +24,7 @@ mod markers;
 pub mod layout;
 mod look_worker;
 mod media_bin;
-mod detect; mod title_edit; mod library; mod effect_presets; mod graphics_inspector; mod markers_panel; mod templates_panel; mod transcript_panel; mod mixer; pub(crate) mod multi_select; pub(crate) mod recent; mod multicam; mod nesting;
+mod detect; mod key_overlay; mod welcome; mod title_edit; mod library; mod effect_presets; mod graphics_inspector; mod markers_panel; mod templates_panel; mod transcript_panel; mod mixer; pub(crate) mod multi_select; pub(crate) mod recent; mod multicam; mod nesting;
 mod menu;
 mod audio_effects;
 mod preferences;
@@ -68,6 +69,8 @@ pub enum Go {
     ImportProject,
     /// Help → Keyboard shortcuts…
     ShowShortcuts,
+    /// Help → Getting started
+    ShowWelcome,
 }
 
 pub struct StudioApp {
@@ -90,6 +93,7 @@ pub struct StudioApp {
     drawn_frames: u64,
     exit_code: Arc<AtomicI32>,
     keys: keys_window::KeysWindow,
+    welcome: welcome::Welcome,
     importer: project_import::ProjectImport,
 }
 
@@ -128,12 +132,15 @@ impl StudioApp {
             drawn_frames: 0,
             exit_code,
             keys: Default::default(),
+            welcome: Default::default(),
             importer: Default::default(),
         };
         // The app didn't close properly last time: the start page offers the project that was open.
         if !args.demo {
             if let (Some(folder), Screen::Projects(p)) = (crate::autosave::take_crashed(), &mut app.screen) { p.offer_recovery(folder); }
         }
+        // The first time the app is opened (never in screenshots, except the welcome's own scene).
+        if (!args.demo && app.shot.is_none() && welcome::first_run()) || demo_scene::scene_is("welcome") { app.welcome.open(); }
         // Full preview frames are drawn on the window's own graphics device and shown from there.
         program::set_render_state(cc.wgpu_render_state.clone());
         // Decoded video stays on the graphics card, where the card renderer takes it without a copy.
@@ -177,6 +184,14 @@ impl StudioApp {
         let audio = self.audio.take().unwrap_or_else(AudioPlayer::new);
         let editor = Editor::new(folder, project, audio, self.waker.clone());
         self.screen = Screen::Editor(Box::new(EditorScreen::new(editor)));
+    }
+
+    /// "Open the sample project": made on the spot with generated media, then opened.
+    fn open_sample(&mut self) {
+        match crate::sample::create(&self.store) {
+            Ok((folder, project)) => self.open_project(folder, Some(project)),
+            Err(e) => if let Screen::Projects(p) = &mut self.screen { p.show_error(e) },
+        }
     }
 
     fn new_project(&mut self) {
@@ -269,8 +284,15 @@ impl eframe::App for StudioApp {
             Go::BackToProjects => self.close_project(),
             Go::ImportProject => self.importer.start(ctx),
             Go::ShowShortcuts => self.keys.show(),
+            Go::ShowWelcome => self.welcome.open(),
         }
         self.keys.ui(ctx);
+        match self.welcome.ui(ctx) {
+            Some(welcome::Choice::SampleProject) => self.open_sample(),
+            Some(welcome::Choice::NewProject) => self.new_project(),
+            None => {}
+        }
+        if !self.welcome.is_open() { key_overlay::ui(ctx); }
         crate::update::check_window(ctx);
         crate::update::update_notice(ctx);
         let editor = match &mut self.screen { Screen::Editor(e) => Some(&mut e.editor), _ => None };
