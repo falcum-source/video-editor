@@ -22,7 +22,11 @@ static MASK: std::sync::Mutex<Option<(Id, Id)>> = std::sync::Mutex::new(None);
 pub fn take_mask() -> Option<(Id, Id)> { MASK.lock().unwrap_or_else(|e| e.into_inner()).take() }
 
 /// Whether every animated value's graph starts open ("value-graph" and "curve-editor").
-pub fn graphs_open() -> bool { matches!(scene().as_deref(), Some("value-graph" | "curve-editor")) }
+pub fn graphs_open() -> bool {
+    GRAPHS.load(std::sync::atomic::Ordering::Relaxed) || matches!(scene().as_deref(), Some("value-graph" | "curve-editor"))
+}
+
+static GRAPHS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// True once, for scale, in "curve-editor": its curve editor opens.
 pub fn open_curve_editor(target: super::keyframes::Target) -> bool {
@@ -67,7 +71,7 @@ pub fn apply(editor: &mut Editor) -> Scene {
             editor.selection = first_video.map(|c| c.0);
             scene.effects_tab = true;
         }
-        "transform-handles" | "mask-edit" => {
+        "transform-handles" | "mask-edit" | "motion-path" => {
             let Some((clip, start)) = first_video else { return scene };
             editor.selection = Some(clip);
             let mut mask = None;
@@ -75,6 +79,23 @@ pub fn apply(editor: &mut Editor) -> Scene {
                 p.set_clip_value(ClipProperty::Scale, clip, 0.7, start)?;
                 p.set_clip_value(ClipProperty::Rotation, clip, 8.0, start)?;
                 p.set_clip_value(ClipProperty::X, clip, -0.08, start)?;
+                if name == "motion-path" {
+                    // Position through three points on a smooth path, and the graph of X open.
+                    p.set_keyframe(ClipProperty::X, clip, start + secs(0.5), -0.25, Easing::Linear)?;
+                    p.set_keyframe(ClipProperty::Y, clip, start + secs(0.5), 0.15, Easing::Linear)?;
+                    p.set_keyframe(ClipProperty::X, clip, start + secs(2.0), 0.0, Easing::Linear)?;
+                    p.set_keyframe(ClipProperty::Y, clip, start + secs(2.0), -0.18, Easing::Linear)?;
+                    p.set_keyframe(ClipProperty::X, clip, start + secs(4.0), 0.25, Easing::Linear)?;
+                    p.set_keyframe(ClipProperty::Y, clip, start + secs(4.0), 0.12, Easing::Linear)?;
+                    p.set_motion_path(true, clip)?;
+                    p.set_spatial_interpolation(editor_core::keyframe_graph::SpatialInterpolation::AutoBezier, clip,
+                        &[start + secs(0.5), start + secs(2.0), start + secs(4.0)])?;
+                    p.set_keyframe(ClipProperty::Scale, clip, start + secs(1.0), 0.6, Easing::Linear)?;
+                    p.set_keyframe(ClipProperty::Scale, clip, start + secs(4.0), 0.8, Easing::Linear)?;
+                    let s = crate::editor::looks::KeyframedProperty::Clip { property: ClipProperty::Scale };
+                    p.set_keyframe_interpolation(editor_core::keyframe_graph::KeyframeInterpolation::EasyEase, &s, clip,
+                        &[start + secs(1.0), start + secs(4.0)])?;
+                }
                 if name == "mask-edit" {
                     use editor_core::masks::{MaskParameter as M, MaskShape};
                     let m = p.add_mask(MaskShape::Ellipse, clip)?.id;
@@ -91,6 +112,7 @@ pub fn apply(editor: &mut Editor) -> Scene {
             if let Some(m) = mask { *MASK.lock().unwrap_or_else(|e| e.into_inner()) = Some((clip, m)); }
             editor.seek(start + secs(2.0));
             if name == "mask-edit" { let _ = FOLDED.set(vec!["Motion", "Opacity", "Effects"]); }
+            if name == "motion-path" { GRAPHS.store(true, std::sync::atomic::Ordering::Relaxed); }
         }
         "effect-stack" | "keyframes" | "value-graph" | "curve-editor" | "inspector" => {
             let Some((clip, start)) = first_video else { return scene };

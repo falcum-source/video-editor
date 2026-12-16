@@ -21,6 +21,7 @@ pub struct Inspector {
     /// The title being typed or recoloured, if any.
     title: TitleState,
     graphic: super::graphics_inspector::GraphicState,
+    template: super::template_inspector::TemplateEditing,
 }
 
 const SPEEDS: [(f64, &str); 6] = [(0.25, "¼×"), (0.5, "½×"), (1.0, "1×"), (1.5, "1.5×"), (2.0, "2×"), (4.0, "4×")];
@@ -34,7 +35,7 @@ impl Inspector {
             return;
         };
         egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
-            clip_ui(ui, editor, &clip, &mut self.title, &mut self.graphic);
+            clip_ui(ui, editor, &clip, &mut self.title, &mut self.graphic, &mut self.template);
             cards(ui, editor);
         });
     }
@@ -63,7 +64,8 @@ fn nothing_selected(ui: &mut egui::Ui, p: &Project) {
     });
 }
 
-fn clip_ui(ui: &mut egui::Ui, editor: &mut Editor, clip: &Clip, title: &mut TitleState, graphic: &mut super::graphics_inspector::GraphicState) {
+fn clip_ui(ui: &mut egui::Ui, editor: &mut Editor, clip: &Clip, title: &mut TitleState, graphic: &mut super::graphics_inspector::GraphicState,
+           template: &mut super::template_inspector::TemplateEditing) {
     let p = editor.project();
     let Some(item) = p.media_item(clip.media_id).cloned() else { return };
     let Some((t, _)) = p.locate(clip.id) else { return };
@@ -108,6 +110,8 @@ fn clip_ui(ui: &mut egui::Ui, editor: &mut Editor, clip: &Clip, title: &mut Titl
         });
     ui.add_space(8.0);
 
+    // A placed template: its own card first, like Premiere's Essential Graphics.
+    super::template_inspector::ui(ui, editor, clip, template);
     if item.kind == MediaKind::Title && clip.title.is_some() {
         fold(ui, "Title", true, |ui| titles::ui(ui, editor, clip, title));
     }

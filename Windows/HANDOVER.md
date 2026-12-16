@@ -103,6 +103,11 @@ Done: 1 detection screens; 2, 9, 17 (win-screens); 3, 5, 12, 13, 16 (win-analysi
   clips too contrasty (fixed: card-decoded NV12 now reads the file's range/matrix, `CardFrame::yuv`), and automatic
   captions badly wrong (Windows' SAPI dictation recogniser; a better offline model needs the owner's licence OK).
 
+- Dec 16 07:30: the owner wants fewer workers (2–3) and cheaper models for simple jobs. Still open for a later
+  session: built-in template designs (core/src/templates.rs and Core's Templates, changed in both, with the
+  comparison); the Program monitor looking too dark/contrasty on SDR game footage (win-gpu-render on it); caption
+  recognition quality (owner to choose a speech model).
+
 Still unassigned (ask the lead first): ideas welcome.
 
 ## Rules that still hold
