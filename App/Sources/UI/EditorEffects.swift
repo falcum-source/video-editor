@@ -15,21 +15,24 @@ struct EditorEffects: View {
     }
     @State private var cut: TransitionCut?
     @State private var editTitle = false
+    @State private var browser = EffectBrowserState()
 
     var body: some View {
         GeometryReader { panel in
             ScrollViewReader { reader in
                 inspector(inset: controls ? InspectorSizing.inset(width: panel.size.width) : 10,
-                          reader: reader, viewport: panel.size.height)
+                          reader: reader, size: panel.size)
             }
             // Combined mobile tabs reuse this view, but their offsets belong
             // to different lists. Keep independent split panels mounted.
             .id(controls)
+            .modifier(EffectDropTarget(model: model, controls: controls))
         }
     }
 
-    private func inspector(inset: CGFloat, reader: ScrollViewProxy, viewport: CGFloat) -> some View {
-        ScrollView {
+    private func inspector(inset: CGFloat, reader: ScrollViewProxy, size: CGSize) -> some View {
+        let available = max(0, size.width - 2 * inset)
+        return ScrollView {
             VStack(alignment: .leading, spacing: controls ? 4 : 7) {
                 if let clip = model.selectedClip, let location = model.project.locate(clip.id) {
                     let track = model.project.tracks[location.track]
@@ -54,7 +57,7 @@ struct EditorEffects: View {
                         .frame(minHeight: 44)
                         .disabled(track.locked)
                     }
-                    effectPanels(clip, on: track, reader: reader, viewport: viewport)
+                    effectPanels(clip, on: track, reader: reader, viewport: size.height, width: available)
                     if controls, clip.title != nil, !track.locked {
                         Button {
                             model.player.pause()
@@ -67,7 +70,8 @@ struct EditorEffects: View {
                     }
                     if track.locked {
                         Text("Unlock the track to change this clip.")
-                    } else if let item = model.project.mediaItem(clip.mediaID) {
+                    } else if controls || track.kind == .audio || browser.search == nil,
+                              let item = model.project.mediaItem(clip.mediaID) {
                         if !(paired && controls) && model.canHaveTransition(clip.id) {
                             StudioHeading("Transitions")
                             Button {
@@ -131,10 +135,10 @@ struct EditorEffects: View {
                         LabeledContent("Duration", value: rate.timecode(clip.duration))
                     }
                 } else {
-                    Text(controls ? "Select a clip on the timeline first." : "Tap to preview. Select a video clip to add effects.")
-                        .foregroundStyle(Studio.muted)
-                    if !controls {
-                        EffectBrowser(model: model, clip: nil, revealControls: revealControls)
+                    if controls {
+                        Text("Select a clip on the timeline first.").foregroundStyle(Studio.muted)
+                    } else {
+                        EffectBrowser(model: model, state: $browser, width: available, clip: nil, revealControls: revealControls)
                     }
                 }
             }
@@ -321,15 +325,17 @@ struct EditorEffects: View {
     }
 
     @ViewBuilder
-    private func effectPanels(_ clip: Clip, on track: Track, reader: ScrollViewProxy, viewport: CGFloat) -> some View {
+    private func effectPanels(_ clip: Clip, on track: Track, reader: ScrollViewProxy, viewport: CGFloat, width: CGFloat) -> some View {
         if !track.locked, track.kind == .video {
             if controls {
                 EffectStack(model: model, clip: clip, reader: reader, viewport: viewport)
             } else {
-                EffectBrowser(model: model, clip: clip, revealControls: revealControls)
+                EffectBrowser(model: model, state: $browser, width: width, clip: clip, revealControls: revealControls)
             }
-            CreativeLookControl(model: model, clip: clip, controls: controls, revealControls: revealControls)
-                .id(clip.id)
+            if controls || browser.search == nil {
+                CreativeLookControl(model: model, clip: clip, controls: controls, revealControls: revealControls)
+                    .id(clip.id)
+            }
         }
     }
 }

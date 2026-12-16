@@ -77,6 +77,51 @@ final class EffectStackTests: XCTestCase {
     }
 
     @MainActor
+    func testSearchAndPreviewCanCancelOrApplyToTheSelectedClip() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["-demo"]
+        app.launch()
+        XCTAssertTrue(app.buttons["editor.play"].waitForHittable(timeout: 30))
+        restoreEditorLayout(app)
+        let red = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Red,'")).firstMatch
+        XCTAssertTrue(red.waitForHittable())
+        if !red.isSelected { red.tap() }
+        app.buttons["Effects"].tap()
+        let mode = app.buttons["effect.previewMode"]
+        XCTAssertTrue(mode.waitForHittable())
+        assertMinimumTouchTarget(mode)
+        mode.tap()
+        let search = app.buttons["effect.search"]
+        assertMinimumTouchTarget(search)
+        search.tap()
+        let query = app.textFields["effect.query"]
+        XCTAssertTrue(query.waitForHittable())
+        query.tap()
+        query.typeText("stylize glow\n")
+        let tile = app.buttons["effect.preview.outlineGlow"]
+        XCTAssertTrue(tile.waitForHittable())
+        XCTAssertFalse(app.buttons["effect.preview.motionBlur"].exists)
+        tile.tap()
+        let cancel = app.buttons["effect.preview.done"]
+        XCTAssertTrue(cancel.waitForHittable())
+        cancel.tap()
+        XCTAssertTrue(tile.waitForHittable())
+        XCTAssertTrue(app.buttons["Effects"].isSelected)
+        XCTAssertTrue(red.isSelected)
+        XCTAssertFalse(app.buttons["effect.remove.outlineGlow"].exists)
+        tile.tap()
+        let apply = app.buttons["effect.preview.apply"]
+        XCTAssertTrue(apply.waitForHittable())
+        apply.tap()
+        let remove = app.buttons["effect.remove.outlineGlow"]
+        XCTAssertTrue(remove.waitForHittable())
+        XCTAssertTrue(app.buttons["Effect Controls"].isSelected)
+        app.buttons["Undo"].tap()
+        XCTAssertFalse(remove.exists)
+    }
+
+    @MainActor
     private func capture(_ name: String, in app: XCUIApplication) {
         let shot = XCTAttachment(screenshot: app.screenshot())
         shot.name = name

@@ -139,10 +139,6 @@ struct EditorView: View {
                                     VStack(spacing: 0) {
                                         if !docked && showBrowser {
                                             mediaList
-                                                .onPreferenceChange(ProjectSearchActive.self) { active in
-                                                    compactSearchWidth = active && !sideBySide ? size.width : nil
-                                                }
-                                                .onDisappear { compactSearchWidth = nil }
                                         } else {
                                             if !sideBySide {
                                                 panelHeader("Program", note: resolution, panel: .monitor)
@@ -186,6 +182,10 @@ struct EditorView: View {
                     zoomSequence(step, docked: docked, arranged: arranged)
                 }
             }
+            .onPreferenceChange(ProjectSearchActive.self) { active in
+                compactSearchWidth = active && viewport == .rows ? size.width : nil
+            }
+            .environment(\.effectDragSession, (docked ? separate : splitEffects) ? timelineZoom.mediaSession : nil)
             .allowsHitTesting(!showVoiceOver && !showWorkspaces)
             .accessibilityHidden(showVoiceOver || showWorkspaces)
             .modifier(PanelDragSurface(enabled: docked && !showVoiceOver && !showWorkspaces && !model.isDragging, layout: canvas,
@@ -434,8 +434,11 @@ struct EditorView: View {
             case .effects, .controls:
                 let separate = arrangement.floating || arrangement.dock(of: .controls) != arrangement.dock(of: .effects)
                 EditorEffects(model: model, controls: pane == .controls, paired: separate) {
-                    selectPane(.controls)
+                    // A visible inspector already follows this clip. A hidden
+                    // one (e.g. behind Source) must open after an explicit Add.
+                    if !arrangement.isVisible(.controls) || arrangement.floating { selectPane(.controls) }
                 }
+                .environment(\.effectDragSession, separate && arrangement.isVisible(.controls) ? timelineZoom.mediaSession : nil)
             }
         }
         .environment(\.workspaceColourVisible, arrangement.isVisible(.colour))
