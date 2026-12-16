@@ -73,6 +73,40 @@ final class RadiantGlowPixelTests: XCTestCase {
         check(sample(render(image(.zero), [glow()])), .zero)
     }
 
+    func testGradedGlowAndTranslucentSDRTitleKeepHighlightsThroughHDRTransfer() throws {
+        let hdr = CIContext(options: [.workingColorSpace: HDRRenderer.linear2020,
+                                      .workingFormat: NSNumber(value: CIFormat.RGBAh.rawValue)])
+        let width = 256, height = 128
+        // A uniform 406-nit source with a 203-nit glow. The monochrome
+        // look leaves white alone and must carry the extra 406 nits.
+        let source = image([2, 2, 2, 1], width: width, height: height)
+        let bright = render(source, [glow(["threshold": 1])])
+        let look = ColorAdjustment(lut: .builtIn(.blackAndWhite, intensity: 1))
+        let graded = Compositor.adjust(bright, look, keepHighlights: true)
+        let title = TitleContent(text: "HDR", size: 0.3)
+        let state = TitleFrameState(opacity: 0.5, words: [TitleWordState()])
+        let letters = try XCTUnwrap(TitleRenderer().image(title, size: source.extent.size, state: state))
+        let composite = letters.composited(over: graded)
+
+        // Inside a solid glyph 50% reference white over 609 nits gives
+        // 406 nits. Outside stays at 609. Check HLG and ST 2084 against
+        // absolute signal values without assuming a particular font raster.
+        let cases: [(TransferFunction, Float, Float)] = [(.hlg, 0.860734, 0.923854), (.pq, 0.654176, 0.697907)]
+        for (transfer, glyph, background) in cases {
+            let encoded = HDRRenderer.encode(composite, transfer)
+            var pixels = [Pixel](repeating: .zero, count: width * height)
+            pixels.withUnsafeMutableBytes { buffer in
+                hdr.render(encoded, toBitmap: buffer.baseAddress!, rowBytes: width * MemoryLayout<Pixel>.stride,
+                           bounds: source.extent, format: .RGBAf, colorSpace: nil)
+            }
+            for channel in 0..<3 {
+                let values = pixels.map { $0[channel] }
+                XCTAssertEqual(try XCTUnwrap(values.min()), glyph, accuracy: 0.005)
+                XCTAssertEqual(try XCTUnwrap(values.max()), background, accuracy: 0.005)
+            }
+        }
+    }
+
     func testKneeTintSaturationLuminanceAndSourceClock() {
         let red = image([0.5, 0, 0, 1])
         func only(_ parameters: [String: Double]) -> Pixel {
