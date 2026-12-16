@@ -322,25 +322,35 @@ struct PanelArrangement: Codable, Equatable {
 
     mutating func dock(_ pane: EditorPane) {
         guard dock(of: pane) == nil else { return }
-        // Restore a temporarily floating half only if the other half stayed
-        // put. Never evict tabs that have since been moved into these slots.
-        if let saved = stackReturns?[pane], columns.contains(saved.upper), lowerDocks?[saved.upper] == nil,
-           PanelDock.slots.contains(saved.lower), active(saved.lower) == nil, groups[saved.upper] == saved.otherTabs {
-            if saved.first {
-                groups[saved.lower] = groups[saved.upper]
-                selected[saved.lower] = selected[saved.upper]
-            }
-            let target = saved.first ? saved.upper : saved.lower
-            groups[target] = [pane]
-            selected[target] = pane
-            stackingOrder = windows.filter { $0 != pane }
-            if lowerDocks == nil { lowerDocks = [:] }
-            lowerDocks?[saved.upper] = saved.lower
-            if let value = saved.percent { setStackPercent(value, for: saved.upper) }
-            forgetStack(pane)
-        } else {
+        guard let saved = stackReturns?[pane],
+              let upper = saved.otherTabs.compactMap({ dock(of: $0) }).first else {
             move(pane, to: origins?[pane] ?? returnDock ?? .right)
+            return
         }
+
+        // Inserting a column renumbers the slots. Follow the other half of
+        // this stack, never the old address (which might now hold Program).
+        // If a replacement occupied the split or we ran out of slots,
+        // rejoin the sibling as a tab without hiding the replacement.
+        let slots = [saved.lower] + PanelDock.slots
+        guard columns.contains(upper), lowerDocks?[upper] == nil,
+              groups[upper] == saved.otherTabs,
+              let lower = slots.first(where: { PanelDock.slots.contains($0) && active($0) == nil }) else {
+            move(pane, to: upper)
+            return
+        }
+        if saved.first {
+            groups[lower] = groups[upper]
+            selected[lower] = selected[upper]
+        }
+        let target = saved.first ? upper : lower
+        groups[target] = [pane]
+        selected[target] = pane
+        stackingOrder = windows.filter { $0 != pane }
+        if lowerDocks == nil { lowerDocks = [:] }
+        lowerDocks?[upper] = lower
+        if let value = saved.percent { setStackPercent(value, for: upper) }
+        forgetStack(pane)
     }
 
     mutating func place(_ pane: EditorPane, frame: CGRect) {

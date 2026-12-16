@@ -348,6 +348,49 @@ final class WorkspacePresetTests: XCTestCase {
         }
     }
 
+    func testDockAfterColumnInsertFollowsTheOtherHalfAcrossSavedLayouts() throws {
+        for preset in [WorkspacePreset.studio, .wide] {
+            for pane in [EditorPane.project, .effects] {
+                var panels = try XCTUnwrap(preset.layout.panels)
+                panels.setStackPercent(41, for: .left)
+                panels.float(pane)
+                let inserted: EditorPane = preset == .wide ? .source : .sequence
+                XCTAssertNotNil(panels.insertColumn(inserted, at: 0))
+                let columns = panels.columns
+                let data = try JSONEncoder().encode(panels)
+                panels = try XCTUnwrap(SavedPanelReader().read(data).custom)
+                panels.dock(pane)
+                XCTAssertEqual(panels.columns, columns)
+                XCTAssertTrue(panels.isVisible(.program))
+                XCTAssertTrue(panels.isVisible(inserted))
+                XCTAssertTrue(panels.containsEachPanelOnce)
+                let project = try XCTUnwrap(panels.dock(of: .project))
+                let effects = try XCTUnwrap(panels.dock(of: .effects))
+                if preset == .wide {
+                    // Five columns plus the text stack leave no free vertical slot.
+                    XCTAssertEqual(effects, project)
+                    XCTAssertEqual(panels.active(project), pane)
+                } else {
+                    XCTAssertEqual(panels.column(project), [project, effects])
+                    XCTAssertEqual(panels.stackPercent(project), 41)
+                }
+            }
+        }
+    }
+
+    func testDockKeepsReplacementPanelInItsOwnSlot() throws {
+        var panels = try XCTUnwrap(WorkspacePreset.wide.layout.panels)
+        panels.float(.effects)
+        let replacement = try XCTUnwrap(panels.stack(.source, below: .left))
+        panels.setStackPercent(67, for: .left)
+        panels.dock(.effects)
+        XCTAssertEqual(panels.column(.left), [.left, replacement])
+        XCTAssertEqual(panels.stackPercent(.left), 67)
+        XCTAssertEqual(panels.groups[replacement], [.source])
+        XCTAssertEqual(panels.active(.left), .effects)
+        XCTAssertTrue(panels.containsEachPanelOnce)
+    }
+
     func testRememberTabsWindowsAndNamesWithoutSilentlyOverwriting() throws {
         var config = WorkspacePreset.studio.layout
         config.panels?.setStackPercent(64, for: .left)
