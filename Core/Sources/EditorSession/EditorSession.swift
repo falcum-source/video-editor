@@ -190,12 +190,57 @@ public final class EditorSession {
         var lut: LUTReference?
         var grade: ColorGrade?
         var colorMatch: ColorMatch?
+        /// The keyframe graph (KeyframeGraphEdits.swift): which keyframed number, the keyframes' timeline times, how
+        /// far to move them, the interpolation menu item, a handle's side and end or its speed and influence, a
+        /// point of the motion path, its spatial interpolation, and keyframes to copy (`times`) and paste (`target`).
+        var keyframed: KeyframedRequest?
+        var target: KeyframedRequest?
+        var interpolation: String?
+        var side: KeyframeHandleSide?
+        var handleTime: Time?
+        var influence: Double?
+        var breakHandles: Bool?
+        var point: PointRequest?
+        var spatial: SpatialInterpolation?
+        /// For `lumetri`: a colour (three numbers 0…1) and the frame's width over its height (with `point`, the place
+        /// in the frame from its centre).
+        var rgb: [Double]?
+        var aspect: Double?
         /// For `changeSettings`: the frame's new size (both or neither); the new rate is `frameRate`.
         var width: Int?
         var height: Int?
         /// For `analyze` (Analysis.swift): an analysis to run on the numbers sent.
         var analysis: AnalysisRequest?
     }
+
+    /// A keyframed number of a clip: `{"kind": "clip", "property": "x"}`, `{"kind": "effect", "id", "parameter"}`,
+    /// `{"kind": "mask", "id", "parameter"}` or `{"kind": "lutIntensity"}`.
+    struct KeyframedRequest: Decodable {
+        var kind: String
+        var property: String?
+        var id: UUID?
+        var parameter: String?
+
+        func resolved() throws -> KeyframedProperty {
+            switch kind {
+            case "clip":
+                guard let p = property.flatMap(ClipProperty.init(rawValue:)) else { throw Unknown.missing }
+                return .clip(p)
+            case "effect":
+                guard let id, let parameter else { throw Unknown.missing }
+                return .effect(id, parameter: parameter)
+            case "mask":
+                guard let id, let p = parameter.flatMap(MaskParameter.init(rawValue:)) else { throw Unknown.missing }
+                return .mask(id, p)
+            case "lutIntensity":
+                return .lutIntensity
+            default:
+                throw Unknown.op("keyframed \(kind)")
+            }
+        }
+    }
+
+    struct PointRequest: Decodable { var x: Double; var y: Double }
 
     struct State: Encodable {
         var project: Project
@@ -217,6 +262,8 @@ public final class EditorSession {
         var clipID: UUID?
         /// A nested sequence made (`createMulticam`).
         var sequenceID: UUID?
+        /// Numbers worked out (`lumetri`).
+        var values: [Double]?
         /// An effect or a mask added.
         var effectID: UUID?
         var maskID: UUID?
@@ -617,6 +664,68 @@ public final class EditorSession {
         case "link":
             let ids = try need(r.clipIDs)
             try perform("Link") { _ = try $0.link(ids) }
+
+        // The keyframe graph and the motion path (KeyframeGraphEdits.swift).
+        case "moveKeyframes":
+            let id = try need(r.clipID), property = try need(r.keyframed).resolved(), times = try need(r.times)
+            let offset = r.offset ?? .zero, delta = r.value ?? 0
+            try perform("Move keyframes") { _ = try $0.moveKeyframes(property, of: id, at: times, by: offset, valueBy: delta) }
+        case "setKeyframeInterpolation":
+            let id = try need(r.clipID), property = try need(r.keyframed).resolved(), times = try need(r.times)
+            guard let kind = KeyframeInterpolation(rawValue: try need(r.interpolation)) else { throw EditError.outOfRange }
+            try perform("Keyframe interpolation") { try $0.setKeyframeInterpolation(kind, property, of: id, at: times) }
+        case "setKeyframeHandle":
+            let id = try need(r.clipID), property = try need(r.keyframed).resolved(), time = try need(r.time)
+            let side = try need(r.side), breaking = r.breakHandles ?? false
+            if let handleTime = r.handleTime {
+                let value = try need(r.value)
+                try perform("Keyframe handle") {
+                    try $0.setKeyframeHandle(property, of: id, at: time, side: side, toTime: handleTime, value: value, breakHandles: breaking)
+                }
+            } else {
+                let speed = try need(r.speed), influence = try need(r.influence)
+                try perform("Keyframe handle") {
+                    try $0.setKeyframeHandle(property, of: id, at: time, side: side, speed: speed, influence: influence, breakHandles: breaking)
+                }
+            }
+        case "copyPasteKeyframes":
+            let id = try need(r.clipID), property = try need(r.keyframed).resolved(), times = try need(r.times)
+            let target = try (r.target ?? need(r.keyframed)).resolved(), time = try need(r.time)
+            try perform("Paste keyframes") { p in
+                let board = try p.copyKeyframes(property, of: id, at: times)
+                _ = try p.pasteKeyframes(board, into: target, of: id, at: time)
+            }
+        case "setMotionPath":
+            let id = try need(r.clipID), on = try need(r.on)
+            try perform(on ? "Motion path" : "Remove motion path") { try $0.setMotionPath(on, of: id) }
+        case "setSpatialInterpolation":
+            let id = try need(r.clipID), kind = try need(r.spatial), times = try need(r.times)
+            try perform("Spatial interpolation") { try $0.setSpatialInterpolation(kind, of: id, at: times) }
+        case "setMotionPathTangent":
+            let id = try need(r.clipID), time = try need(r.time), side = try need(r.side), point = try need(r.point)
+            try perform("Motion path tangent") {
+                try $0.setMotionPathTangent(of: id, at: time, side: side, to: PathPoint(x: point.x, y: point.y),
+                                            breakTangents: r.breakHandles ?? false)
+            }
+        case "moveMotionPathPoint":
+            let id = try need(r.clipID), time = try need(r.time), point = try need(r.point)
+            try perform("Move path point") { try $0.moveMotionPathPoint(of: id, at: time, to: PathPoint(x: point.x, y: point.y)) }
+        case "setMotionPathRoving":
+            let id = try need(r.clipID), on = try need(r.on)
+            try perform("Roving") { try $0.setMotionPathRoving(on, of: id, at: r.times) }
+
+        // The Lumetri tone, creative section and vignette on one colour (LumetriTone.swift), for checks.
+        case "lumetri":
+            let grade = try need(r.grade).active, rgb = try need(r.rgb), point = try need(r.point)
+            guard rgb.count == 3 else { throw EditError.outOfRange }
+            let c = SIMD3(rgb[0], rgb[1], rgb[2])
+            let toned = grade.tone.apply(c), creative = grade.creative.apply(toned)
+            let aspect = r.aspect ?? 16.0 / 9
+            let strength = grade.vignette.strength(x: point.x, y: point.y, aspect: aspect)
+            let vignetted = grade.vignette.apply(creative, x: point.x, y: point.y, aspect: aspect)
+            out.values = [toned.x, toned.y, toned.z, creative.x, creative.y, creative.z, strength,
+                          vignetted.x, vignetted.y, vignetted.z]
+            changes = false
 
         // The mixer (Mixer.swift).
         case "setTrackVolume":

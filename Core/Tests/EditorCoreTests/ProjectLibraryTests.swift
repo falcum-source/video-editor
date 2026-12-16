@@ -229,3 +229,67 @@ final class ProjectSummaryTests: XCTestCase {
         XCTAssertThrowsError(try SummaryFile.decode(Data("{}".utf8)))
     }
 }
+
+final class LumetriToneTests: XCTestCase {
+    func testSectionsSwitchOffWithoutLosingTheirSettings() throws {
+        var grade = ColorGrade(lift: ColorWheel(red: 0.3), tone: ColorTone(shadows: 0.5), vignette: GradeVignette(amount: -0.5))
+        let plain = try JSONSerialization.jsonObject(with: try JSONEncoder().encode(grade)) as! [String: Any]
+        XCTAssertNil(plain["off"])
+        XCTAssertEqual(grade.active, grade)
+        grade.off = [.vignette, .wheels, .vignette]
+        let c = grade.clamped()
+        XCTAssertEqual(c.off, [.wheels, .vignette])
+        XCTAssertFalse(c.isOn(.wheels)); XCTAssertTrue(c.isOn(.tone))
+        XCTAssertEqual(c.active, ColorGrade(tone: ColorTone(shadows: 0.5)))
+        XCTAssertEqual(c.lift.red, 0.3)
+        // Old files have no list; a section name from a newer version is dropped, the order is fixed.
+        let json = #"{"curves":{},"lift":{"red":0,"green":0,"blue":0,"luma":0},"gamma":{"red":0,"green":0,"blue":0,"luma":0},"gain":{"red":0,"green":0,"blue":0,"luma":0},"off":["vignette","future","tone"]}"#
+        let decoded = try JSONDecoder().decode(ColorGrade.self, from: Data(json.utf8))
+        XCTAssertEqual(decoded.off, [.tone, .vignette])
+        XCTAssertFalse(decoded.isIdentity)
+        let color = ColorAdjustment(grade: ColorGrade(tone: ColorTone(shadows: 1), off: [.tone]))
+        XCTAssertEqual(color.applyGrade(SIMD3(repeating: 0.2)), SIMD3(repeating: 0.2))
+    }
+
+    func testWrittenOnlyWhenSetAndKeptInRange() throws {
+        var grade = ColorGrade()
+        let plain = try JSONSerialization.jsonObject(with: try JSONEncoder().encode(grade)) as! [String: Any]
+        XCTAssertNil(plain["tone"]); XCTAssertNil(plain["creative"]); XCTAssertNil(plain["vignette"])
+        grade.tone = ColorTone(highlights: 4, shadows: -0.5, whites: .nan, blacks: -2)
+        grade.creative = CreativeLook(vibrance: 2, fadedFilm: -1, shadowTintHue: -30, shadowTintAmount: 3)
+        grade.vignette = GradeVignette(amount: -3, midpoint: 2, roundness: 0.5, feather: -1)
+        XCTAssertFalse(grade.isIdentity)
+        let c = grade.clamped()
+        XCTAssertEqual(c.tone, ColorTone(highlights: 1, shadows: -0.5, whites: 0, blacks: -1))
+        XCTAssertEqual([c.creative.vibrance, c.creative.fadedFilm, c.creative.shadowTintHue, c.creative.shadowTintAmount], [1, 0, 330, 1])
+        XCTAssertEqual(c.vignette, GradeVignette(amount: -1, midpoint: 1, roundness: 0.5, feather: 0))
+        let back = try JSONDecoder().decode(ColorGrade.self, from: try JSONEncoder().encode(c))
+        XCTAssertEqual(back, c)
+        // A tint's hue alone changes nothing.
+        XCTAssertTrue(CreativeLook(shadowTintHue: 200, tintBalance: 0.5).isIdentity)
+    }
+
+    func testToneCreativeAndVignette() {
+        let grey = SIMD3<Double>(repeating: 0.2), light = SIMD3<Double>(repeating: 0.9)
+        // Shadows lift the dark grey more than the light one; the colour stays grey.
+        let lifted = ColorTone(shadows: 1).apply(grey)
+        XCTAssertGreaterThan(lifted.x, 0.2)
+        XCTAssertEqual(lifted.x, lifted.z)
+        XCTAssertGreaterThan(lifted.x - 0.2, ColorTone(shadows: 1).apply(light).x - 0.9)
+        XCTAssertEqual(ColorTone().apply(grey), grey)
+        // Vibrance grows a dull colour more than a vivid one.
+        let dull = SIMD3<Double>(0.5, 0.45, 0.4), vivid = SIMD3<Double>(0.9, 0.1, 0.1)
+        let v = CreativeLook(vibrance: 1)
+        XCTAssertGreaterThan(hsvOf(v.apply(dull)).s / hsvOf(dull).s, hsvOf(v.apply(vivid)).s / hsvOf(vivid).s)
+        // Faded film lifts black.
+        XCTAssertEqual(CreativeLook(fadedFilm: 1).apply(SIMD3(repeating: 0)).x, 0.12, accuracy: 1e-12)
+        // A blue shadow tint makes a dark grey bluer.
+        let tinted = CreativeLook(shadowTintHue: 240, shadowTintAmount: 1).apply(grey)
+        XCTAssertGreaterThan(tinted.z, tinted.x)
+        // The vignette: nothing in the middle, all of it in the corners.
+        let vig = GradeVignette(amount: -1)
+        XCTAssertEqual(vig.strength(x: 0, y: 0, aspect: 16.0 / 9), 0)
+        XCTAssertEqual(vig.strength(x: 0.5, y: 0.5, aspect: 16.0 / 9), 1)
+        XCTAssertEqual(vig.apply(light, x: 0.5, y: 0.5, aspect: 16.0 / 9), SIMD3(repeating: 0))
+    }
+}

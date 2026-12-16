@@ -134,6 +134,19 @@ struct Request {
     lut: Option<LutReference>,
     grade: Option<ColorGrade>,
     color_match: Option<ColorMatch>,
+    // The keyframe graph (keyframe_graph_edits.rs).
+    keyframed: Option<crate::keyframe_graph_edits::KeyframedProperty>,
+    target: Option<crate::keyframe_graph_edits::KeyframedProperty>,
+    interpolation: Option<crate::keyframe_graph::KeyframeInterpolation>,
+    side: Option<crate::keyframe_graph::KeyframeHandleSide>,
+    handle_time: Option<Time>,
+    influence: Option<f64>,
+    break_handles: Option<bool>,
+    point: Option<crate::keyframe_graph::PathPoint>,
+    spatial: Option<crate::keyframe_graph::SpatialInterpolation>,
+    // For `lumetri`: a colour and the frame's shape.
+    rgb: Option<Vec<f64>>,
+    aspect: Option<f64>,
     // Project settings (settings_change.rs).
     width: Option<i64>,
     height: Option<i64>,
@@ -638,6 +651,72 @@ impl Session {
                 edit(h.perform("Project settings", |p| p.change_settings(size, r.frame_rate)))?;
             }
             "link" => { let ids = need(r.clip_ids)?; edit(perform(h, open, "Link", |p| p.link(&ids)))?; }
+
+            // The keyframe graph and the motion path (keyframe_graph_edits.rs).
+            "moveKeyframes" => {
+                let (c, k, times) = (need(r.clip_id)?, need(r.keyframed)?, need(r.times)?);
+                let (offset, delta) = (r.offset.unwrap_or(Time::ZERO), r.value.unwrap_or(0.0));
+                edit(perform(h, open, "Move keyframes", |p| p.move_keyframes(&k, c, &times, offset, delta)))?;
+            }
+            "setKeyframeInterpolation" => {
+                let (c, k, times, kind) = (need(r.clip_id)?, need(r.keyframed)?, need(r.times)?, need(r.interpolation)?);
+                edit(perform(h, open, "Keyframe interpolation", |p| p.set_keyframe_interpolation(kind, &k, c, &times)))?;
+            }
+            "setKeyframeHandle" => {
+                let (c, k, time, side) = (need(r.clip_id)?, need(r.keyframed)?, need(r.time)?, need(r.side)?);
+                let breaking = r.break_handles.unwrap_or(false);
+                if let Some(handle_time) = r.handle_time {
+                    let value = need(r.value)?;
+                    edit(perform(h, open, "Keyframe handle", |p| p.set_keyframe_handle_to(&k, c, time, side, handle_time, value, breaking)))?;
+                } else {
+                    let (speed, influence) = (need(r.speed)?, need(r.influence)?);
+                    edit(perform(h, open, "Keyframe handle", |p| p.set_keyframe_handle(&k, c, time, side, speed, influence, breaking)))?;
+                }
+            }
+            "copyPasteKeyframes" => {
+                let (c, k, times, time) = (need(r.clip_id)?, need(r.keyframed)?, need(r.times)?, need(r.time)?);
+                let target = r.target.unwrap_or_else(|| k.clone());
+                edit(perform(h, open, "Paste keyframes", |p| {
+                    let board = p.copy_keyframes(&k, c, &times)?;
+                    p.paste_keyframes(&board, &target, c, time)
+                }))?;
+            }
+            "setMotionPath" => {
+                let (c, on) = (need(r.clip_id)?, need(r.on)?);
+                edit(perform(h, open, if on { "Motion path" } else { "Remove motion path" }, |p| p.set_motion_path(on, c)))?;
+            }
+            "setSpatialInterpolation" => {
+                let (c, kind, times) = (need(r.clip_id)?, need(r.spatial)?, need(r.times)?);
+                edit(perform(h, open, "Spatial interpolation", |p| p.set_spatial_interpolation(kind, c, &times)))?;
+            }
+            "setMotionPathTangent" => {
+                let (c, time, side, point) = (need(r.clip_id)?, need(r.time)?, need(r.side)?, need(r.point)?);
+                let breaking = r.break_handles.unwrap_or(false);
+                edit(perform(h, open, "Motion path tangent", |p| p.set_motion_path_tangent(c, time, side, point, breaking)))?;
+            }
+            "moveMotionPathPoint" => {
+                let (c, time, point) = (need(r.clip_id)?, need(r.time)?, need(r.point)?);
+                edit(perform(h, open, "Move path point", |p| p.move_motion_path_point(c, time, point)))?;
+            }
+            "setMotionPathRoving" => {
+                let (c, on) = (need(r.clip_id)?, need(r.on)?);
+                let times = r.times.clone();
+                edit(perform(h, open, "Roving", |p| p.set_motion_path_roving(on, c, times.as_deref())))?;
+            }
+
+            // The Lumetri tone, creative section and vignette on one colour (color.rs), for checks.
+            "lumetri" => {
+                let (grade, rgb, point) = (need(r.grade)?.active(), need(r.rgb)?, need(r.point)?);
+                if rgb.len() != 3 { return Err(EditError::OutOfRange.to_string()); }
+                let c = [rgb[0], rgb[1], rgb[2]];
+                let toned = grade.tone.apply(c);
+                let creative = grade.creative.apply(toned);
+                let aspect = r.aspect.unwrap_or(16.0 / 9.0);
+                let strength = grade.vignette.strength(point.x, point.y, aspect);
+                let v = grade.vignette.apply(creative, point.x, point.y, aspect);
+                out["values"] = json!([toned[0], toned[1], toned[2], creative[0], creative[1], creative[2], strength, v[0], v[1], v[2]]);
+                changes = false;
+            }
 
             // The mixer (mixer.rs).
             "setTrackVolume" => {

@@ -216,6 +216,23 @@ final class ClipboardTests: XCTestCase {
         }
     }
 
+    func testALastFrameShorterThanAFrameHereStaysInsideItsMedia() throws {
+        var (a, video, _, _, v1, _) = makeProject()
+        try a.changeSettings(rate: .fps60)
+        let x = try a.insert(media: video, inTrack: v1, at: .zero)
+        let end = a.clip(x.id)!.end
+        // The media's last 60 fps frame: half a frame at 30.
+        try a.trimStart(x.id, to: end - FrameRate.fps60.frame)
+        let board = try a.copy(clips: [x.id])
+        var b = Project(name: "B", settings: ProjectSettings(frameRate: .fps30))
+        b.media = a.media
+        let pasted = try b.paste(board, at: s(1))
+        XCTAssertEqual(b.problems(), [])
+        let clip = try XCTUnwrap(b.clip(pasted[0]))
+        XCTAssertEqual(clip.duration, FrameRate.fps30.frame)
+        XCTAssertEqual(clip.sourceStart + clip.sourceDuration, b.mediaItem(video)!.duration)
+    }
+
     func testCompoundClipOfTheSequenceBeingEditedIsRefused() throws {
         var (p, video, _, _, v1, _) = makeProject()
         let clip = try p.insert(media: video, inTrack: v1, at: .zero)
