@@ -13,18 +13,48 @@ extension EditorModel {
             message = "The transcript, microphones or timeline changed. Review these words again."
             return false
         }
+        let hits = original.censorHits(files, cleanup: cleanup, sourceStreams: sourceStreams)
+            .filter { choices[$0.id] != nil }
+        // Validate even a plain bleep or mute. A changed stream order could
+        // otherwise leave the intended voice audible and silence another one.
+        var routes: [UUID: Set<Int>] = [:]
+        for hit in hits {
+            guard let clip = original.clip(hit.clipID) else { return false }
+            let streams = sourceStreams[hit.mediaID] ?? original.censorStreams(clip)
+            routes[hit.mediaID, default: []].formUnion(streams)
+            if choices[hit.id] == .custom, let sound = custom[hit.id] {
+                routes[sound, default: []].insert(0)
+            }
+        }
+        for edit in removing {
+            guard let clip = original.clip(edit.clipID) else { return false }
+            routes[clip.mediaID, default: []].insert(edit.stream)
+        }
+        if routes.keys.contains(where: { library.entry($0) == nil }) { await open() }
+        func checkedSources() -> [UUID: MediaLibrary.Loaded]? {
+            var sources: [UUID: MediaLibrary.Loaded] = [:]
+            for (id, indices) in routes {
+                guard let item = original.mediaItem(id),
+                      let entry = library.reviewedAudio(item, streams: Array(indices)) else { return nil }
+                sources[id] = entry
+            }
+            return sources
+        }
+        guard !Task.isCancelled else { return false }
+        guard let sources = checkedSources(), original == project else {
+            message = SpeakerMicrophones.Failure.changed.errorDescription
+            return false
+        }
         var pcm: [String: [Int: Data]] = [:]
         if choices.values.contains(.custom) || choices.values.contains(.reverse) {
-            await open()
-            let library = self.library
             let flag = AnalysisCancelFlag()
             let read = Task.detached(priority: .userInitiated) { () -> [String: [Int: Data]]? in
                 var rendered: [String: [Int: Data]] = [:]
-                for hit in original.censorHits(files, cleanup: cleanup, sourceStreams: sourceStreams) {
+                for hit in hits {
                     guard let sound = choices[hit.id], sound == .reverse || sound == .custom else { continue }
                     guard let clip = original.clip(hit.clipID), let word = files[hit.mediaID]?.words[hit.index],
                           let id = sound == .custom ? custom[hit.id] : hit.mediaID,
-                          let entry = library.entry(id), !flag.isCancelled else { return nil }
+                          let entry = sources[id], !flag.isCancelled else { return nil }
                     // A long segment can exhaust the device when embedded in every project snapshot.
                     let span = sound == .custom
                         ? TimeRange(start: .zero, duration: min(entry.length, hit.range.duration))
@@ -52,7 +82,7 @@ extension EditorModel {
         var masks: [(UUID, TimeRange, TrackedPath)] = []
         if blur {
             var processed: [UUID: Set<TimeRange>] = [:]
-            for hit in original.censorHits(files, cleanup: cleanup, sourceStreams: sourceStreams) where choices[hit.id] != nil {
+            for hit in hits {
                 let video = original.linkedClips(of: hit.clipID).first { clip in
                     guard clip.isEnabled, let at = original.locate(clip.id) else { return false }
                     return original.tracks[at.track].kind == .video && original.mediaItem(clip.mediaID)?.kind == .video
@@ -76,7 +106,8 @@ extension EditorModel {
             }
         }
         guard !Task.isCancelled else { return false }
-        guard original == project, files == transcripts.all, sourceStreams == transcripts.confirmedMicrophones else {
+        guard original == project, files == transcripts.all, sourceStreams == transcripts.confirmedMicrophones,
+              checkedSources() != nil else {
             message = "The transcript, microphones or timeline changed. Review these words again."
             return false
         }

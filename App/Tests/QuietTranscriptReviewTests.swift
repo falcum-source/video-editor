@@ -31,6 +31,8 @@ final class QuietTranscriptReviewTests: XCTestCase {
         try TranscriptStore(folder: folder).saveDetected([id: cached], streams: [id: [1, 2]], chosen: [id])
         let model = EditorModel(project: project, store: store)
         defer { model.close() }
+        let tracks = try ReviewedAudioFixture.install([1, 2, 3], for: file, in: model)
+        defer { withExtendedLifetime(tracks) {} }
 
         @MainActor func prompt() throws -> TranscriptReplacement {
             let request = model.transcriptRequest(source: id, locale: Locale(identifier: cached.locale))
@@ -79,6 +81,8 @@ final class QuietTranscriptReviewTests: XCTestCase {
         // A fresh review from the changed route may replace the file once.
         let fresh = EditorModel(project: project, store: store)
         defer { fresh.close() }
+        let reopenedTracks = try ReviewedAudioFixture.install([1, 2, 3], for: file, in: fresh)
+        defer { withExtendedLifetime(reopenedTracks) {} }
         let request = fresh.transcriptRequest(source: id, locale: Locale(identifier: cached.locale))
         let accepted = TranscriptReplacement(request: request, result: result, streams: request.savedStreams(id),
                                              missed: try XCTUnwrap(request.quietLoss(in: result)),

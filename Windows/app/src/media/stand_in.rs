@@ -28,6 +28,7 @@ impl AudioPlayer {
     pub fn new() -> Self { AudioPlayer { started: None } }
     pub fn play(&mut self, _: SoundMix, from: Time) { self.started = Some((Instant::now(), from)) }
     pub fn update(&mut self, _: SoundMix) {}
+    pub fn scrub(&mut self, _: std::sync::Arc<super::scrub_sound::ScrubFeed>) { self.started = None }
     pub fn stop(&mut self) { self.started = None }
     pub fn position(&self) -> Option<Time> {
         self.started.map(|(at, from)| from + Time::seconds(at.elapsed().as_secs_f64()))
