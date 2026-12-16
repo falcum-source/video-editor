@@ -320,6 +320,9 @@ enum TimelineTranscriber {
         var quietGaps: [TimeRange] = []
         var emptyRetries = 0
         var retryTimedOut = false
+        #if compiler(>=6.2)
+        var localRecovery = LocalSpeechRecovery()
+        #endif
         var done = 0.0
         for (i, chunk) in chunks.enumerated() {
             try Task.checkCancellation()
@@ -403,7 +406,20 @@ enum TimelineTranscriber {
                     do {
                         try write(audio.samples, to: retry)
                         try Task.checkCancellation()
-                        let answer = try await recognize(retry, with: recognizer, onDevice: true)
+                        // Only these screened, already mixed gaps are eligible.
+                        // Keep the same recording, language and local-only route.
+                        var answer: [TranscribedWord] = []
+                        #if compiler(>=6.2)
+                        if #available(iOS 26.0, *) {
+                            answer = try await localRecovery.tryInstalled {
+                                try await InstalledSpeech.recognize(retry, locale: used, duration: attempt.range.duration)
+                            }
+                        }
+                        #endif
+                        if answer.isEmpty {
+                            try Task.checkCancellation()
+                            answer = try await recognize(retry, with: recognizer, onDevice: true)
+                        }
                         if !answer.isEmpty { emptyRetries = 0 }
                         retries.append((attempt, answer))
                     } catch Failure.timedOut {
