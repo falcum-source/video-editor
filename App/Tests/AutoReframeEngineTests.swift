@@ -74,11 +74,20 @@ final class AutoReframeEngineTests: XCTestCase {
         let location = try XCTUnwrap(model.project.locate(id))
         XCTAssertTrue(model.edit("Lock track") { $0.tracks[location.track].locked = true })
         XCTAssertFalse(model.canPerform(actionID: action))
+        XCTAssertFalse(model.canPerform(actionID: action, argument: .id(id)))
         model.undo()
-        model.selection = id
+        XCTAssertEqual(model.selectedClip?.id, id)
         XCTAssertTrue(model.canPerform(actionID: action))
         XCTAssertTrue(model.edit("Offline") { $0.media[0].fileName = "" })
+        XCTAssertNil(model.reframeTarget(id))
         XCTAssertFalse(model.canPerform(actionID: action))
+        model.undo()
+        XCTAssertEqual(model.selectedClip?.id, id)
+        XCTAssertTrue(model.canPerform(actionID: action))
+        model.selection = nil
+        XCTAssertFalse(model.canPerform(actionID: action))
+        XCTAssertTrue(model.canPerform(actionID: action, argument: .id(id)))
+        XCTAssertFalse(model.canPerform(actionID: action, argument: .id(UUID())))
     }
 
     @MainActor
