@@ -321,15 +321,23 @@ enum CaptionSpeechPrivacy {
 }
 
 enum CaptionGenerationReview {
-    /// Resolve region spelling without silently switching to a different spoken language.
+    /// Match script as well as speech. For example zh-Hant-TW may be offered
+    /// as zh-TW. A local Simplified recognizer should never take its place.
     static func language(for id: String, available: [RecognitionLanguage]) -> RecognitionLanguage? {
         func key(_ value: String) -> String {
             value.replacingOccurrences(of: "_", with: "-").lowercased()
         }
         let target = key(id)
         if let match = available.first(where: { key($0.id) == target }) { return match }
-        guard let base = target.split(separator: "-").first else { return nil }
-        let same = available.filter { key($0.id).split(separator: "-").first == base }
+        let wanted = Locale.Language(identifier: target)
+        guard let base = wanted.languageCode else { return nil }
+        let same = available.filter {
+            let candidate = Locale.Language(identifier: $0.id)
+            return candidate.languageCode == base && candidate.script == wanted.script
+        }
+        if let region = wanted.region, let match = same.first(where: {
+            Locale.Language(identifier: $0.id).region == region
+        }) { return match }
         return same.first(where: { $0.onDevice }) ?? same.first
     }
 
