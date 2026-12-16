@@ -183,6 +183,78 @@ final class RenderCacheEngineTests: XCTestCase {
                        RenderSubstitution.mediaID)
     }
 
+    @MainActor
+    func testDisablingClipsDropsLivePictureAudioAndPinnedRenderUntilUndo() async throws {
+        let store = ProjectStore(root: root.appendingPathComponent("Projects", isDirectory: true))
+        let project = try await SampleMedia.makeDemoProject(in: store)
+        let red = try XCTUnwrap(project.videoTracks.first?.clips.first)
+        let tone = try XCTUnwrap(project.audioTracks.first?.clips.first)
+        let unit = try XCTUnwrap(RenderCachePlan.units(project, settings: settings).first)
+        let cache = RenderCacheStore(projectID: project.id, root: root.appendingPathComponent("Render"))
+        let made = try await file(for: unit, seconds: unit.range.duration.seconds, in: cache)
+        let pin = [RenderPlacement(range: unit.range, hash: unit.hash)]
+        let model = EditorModel(project: project, store: store)
+        await model.open()
+        defer {
+            model.close()
+            model.versionKeeper.flush()
+            store.thumbnailer.cancel(project.id)
+        }
+        func firstLayers(_ item: AVPlayerItem?) throws -> [FrameLayer] {
+            try XCTUnwrap(item?.videoComposition?.instructions.first as? FrameInstruction).layers
+        }
+        func renderedLayers(pinned: Bool) throws -> [FrameLayer] {
+            let units = rendered([unit.hash: made], pinned: pinned ? pin : nil)
+            let resolver = MediaResolver.originals(model.library).rendering(units)
+            let built = try XCTUnwrap(CompositionBuilder.build(model.project, library: model.library,
+                                                               filler: model.filler, media: resolver))
+            return try XCTUnwrap(built.videoComposition.instructions.first as? FrameInstruction).layers
+        }
+
+        let player = model.player.player
+        XCTAssertEqual(try firstLayers(player.currentItem).first?.clip.id, red.id)
+        XCTAssertEqual(try renderedLayers(pinned: true).first?.clip.mediaID, RenderSubstitution.mediaID)
+        model.selection = red.id
+        XCTAssertTrue(model.setClipEnabled(red.id, to: false))
+        XCTAssertTrue(try firstLayers(player.currentItem).isEmpty)
+        XCTAssertTrue(try renderedLayers(pinned: true).isEmpty)
+        XCTAssertTrue(try renderedLayers(pinned: false).isEmpty)
+        XCTAssertFalse(try XCTUnwrap(player.currentItem?.asset.tracks(withMediaType: .audio)).isEmpty)
+        model.selection = tone.id
+        XCTAssertTrue(model.setClipEnabled(tone.id, to: false))
+        XCTAssertTrue(try XCTUnwrap(player.currentItem?.asset.tracks(withMediaType: .audio)).isEmpty)
+        XCTAssertEqual(model.player.duration, project.duration)
+        model.undo()
+        XCTAssertFalse(try XCTUnwrap(player.currentItem?.asset.tracks(withMediaType: .audio)).isEmpty)
+        model.undo()
+        XCTAssertEqual(try firstLayers(player.currentItem).first?.clip.id, red.id)
+        XCTAssertEqual(try renderedLayers(pinned: false).first?.clip.mediaID, RenderSubstitution.mediaID)
+    }
+
+    @MainActor
+    func testUnopenedProjectDropsCachedCoverAfterDisablingLastPicture() async throws {
+        let store = ProjectStore(root: root.appendingPathComponent("Projects", isDirectory: true))
+        var project = try store.create(name: "Cover")
+        let source = root.appendingPathComponent("Cover.png")
+        try SampleMedia.makeImage(at: source, width: 64, height: 64, color: SampleMedia.demoYellow)
+        let library = MediaLibrary(folder: store.mediaFolder(project.id))
+        let item = try await library.importFile(at: source)
+        project.media.append(item)
+        let clip = try project.insert(media: item.id, inTrack: project.videoTracks[0].id, at: .zero)
+        try store.save(project)
+        let model = EditorModel(project: project, store: store)
+        let url = store.thumbnailURL(project.id)
+        await store.thumbnailer.make(model)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: url.path))
+        model.selection = clip.id
+        XCTAssertTrue(model.setClipEnabled(clip.id, to: false))
+        model.close()
+        model.versionKeeper.flush()
+        await store.thumbnailer.flush(model)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: url.path))
+        XCTAssertNil(store.summaries.first?.thumbnailURL)
+    }
+
     func testCacheRejectsRoughReverseFramesAndStaleRelinkedMedia() async throws {
         let (project, library, _, _) = try await demo()
         let unit = try XCTUnwrap(RenderCachePlan.units(project, settings: settings).first)
