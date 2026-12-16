@@ -7,6 +7,7 @@ import UIKit
 /// a pan only the picture reads focus. The editor and player stay untouched.
 @Observable
 final class ProgramInspection {
+    let comparison = ProgramComparison()
     private(set) var zoom: CGFloat?
     private var focus = ProgramPosition.centre
     var platform: SocialPlatform?
@@ -19,6 +20,7 @@ final class ProgramInspection {
     }
 
     func choose(_ zoom: CGFloat?) {
+        if comparison.choice != nil { comparison.close() }
         set(ProgramPosition(zoom: zoom, focus: focus))
     }
 }
@@ -93,6 +95,7 @@ struct ProgramPicture<Surface: View, Handles: View>: View {
     let pixels: CGSize
     let guides: Set<ProgramGuide>
     var source = false
+    var plate: ComparisonPlate? = nil
     @ViewBuilder let surface: () -> Surface
     @ViewBuilder let handles: () -> Handles
     @Environment(\.displayScale) private var displayScale
@@ -101,18 +104,22 @@ struct ProgramPicture<Surface: View, Handles: View>: View {
         GeometryReader { area in
             let frame = ProgramFraming(room: area.size, pixels: pixels, displayScale: displayScale,
                                        position: view.position)
+            let layout = ProgramComparisonLayout(frame: frame, mode: plate?.selection.mode ?? .split)
             ZStack {
                 surface()
                     .frame(width: frame.fit.width, height: frame.fit.height)
                     .background(Color.black)
                     .accessibilityLabel(source ? "Source preview" : "Video preview")
-                    .scaleEffect(frame.scale)
-                    .offset(frame.offset)
-                ProgramGuideOverlay(guides: guides, picture: frame.picture, pixels: pixels, platform: view.platform)
+                    .scaleEffect(layout.scale)
+                    .offset(layout.offset)
+                if let plate {
+                    ComparisonOverlay(plate: plate, layout: layout)
+                }
+                ProgramGuideOverlay(guides: guides, picture: layout.after, pixels: pixels, platform: view.platform)
                     .equatable()
-                if view.zoom == nil {
+                if plate == nil, view.zoom == nil {
                     handles().frame(width: frame.fit.width, height: frame.fit.height)
-                } else {
+                } else if plate == nil {
                     ProgramHand(view: view, frame: frame)
                         .accessibilityElement(children: .ignore)
                         .accessibilityLabel(source ? "Inspect source picture" : "Inspect picture")

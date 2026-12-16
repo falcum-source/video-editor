@@ -519,7 +519,13 @@ struct EditorView: View {
             // Side-by-side phones omit the Program header. Keep its quality control
             // directly reachable during playback instead of burying it in Layout.
             if viewport == .phoneColumns {
-                programTools(available: max(44, width - 345))
+                if showBrowser {
+                    PreviewQualityMenu(model: model, showStats: $showPlaybackStats, guides: $programGuides,
+                                       resolution: nil, inspection: programInspection)
+                        .labelStyle(.iconOnly)
+                } else {
+                    programTools(available: max(44, width - 345))
+                }
                 Divider().frame(height: 18)
             }
             // One permanent anchor, even when the originating palette, dock
@@ -539,14 +545,19 @@ struct EditorView: View {
 
     private func programTools(available: CGFloat) -> some View {
         let nested = available < 112
-        let compact = available < 232 || typeSize.isAccessibilitySize
+        let compact = available < 280 || typeSize.isAccessibilitySize
         return HStack(spacing: 4) {
             if !nested {
                 ProgramZoomMenu(view: programInspection)
                     .disabled(!model.isOpen || model.project.isEmpty || model.isDragging)
             }
+            if available >= 160 {
+                ProgramComparisonMenu(model: model, inspection: programInspection)
+                    .disabled(!model.isOpen || model.project.isEmpty || model.isDragging)
+            }
             PreviewQualityMenu(model: model, showStats: $showPlaybackStats, guides: $programGuides,
-                               resolution: compact ? nil : resolution, inspection: programInspection, zoomInMenu: nested)
+                               resolution: compact ? nil : resolution, inspection: programInspection,
+                               zoomInMenu: nested, compareInMenu: available < 160)
                 .labelStyle(.iconOnly)
                 .font(.system(size: 16))
         }
@@ -928,7 +939,7 @@ struct EditorView: View {
                            select: model.setDefaultFit)
             if viewport == .rows && showBrowser {
                 PreviewQualityMenu(model: model, showStats: $showPlaybackStats, guides: $programGuides,
-                                   resolution: nil, inspection: programInspection, zoomInMenu: true)
+                                   resolution: nil, inspection: programInspection)
             }
             Picker("Preview size", selection: monitorSize) {
                 if ![40, 50, 60].contains(monitorPercent) {
@@ -1012,7 +1023,7 @@ struct EditorView: View {
                     .foregroundStyle(.secondary)
             } else {
                 let settings = model.project.settings
-                ProgramPicture(view: programInspection, pixels: CGSize(width: settings.width, height: settings.height),
+                ProgramMonitor(model: model, view: programInspection, pixels: CGSize(width: settings.width, height: settings.height),
                                guides: programGuides) {
                     ProgramSurface(model: model).equatable()
                 } handles: {

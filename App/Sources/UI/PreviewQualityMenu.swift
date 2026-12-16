@@ -9,6 +9,7 @@ struct PreviewQualityMenu: View {
     let resolution: String?
     let inspection: ProgramInspection
     var zoomInMenu = false
+    var compareInMenu = false
 
     private var vertical: Bool { model.project.settings.height > model.project.settings.width }
     private var site: SocialPlatform? { vertical ? inspection.platform : nil }
@@ -17,6 +18,7 @@ struct PreviewQualityMenu: View {
         var items = [model.previewQuality.title] + ProgramGuide.allCases.filter(guides.contains).map(\.rawValue)
         if let site { items.append(site.title) }
         if zoomInMenu, let zoom = inspection.zoom { items.append(ProgramPosition(zoom: zoom).title) }
+        if compareInMenu, let choice = inspection.comparison.choice { items.append(choice.mode.rawValue) }
         return items.joined(separator: ", ")
     }
 
@@ -41,6 +43,10 @@ struct PreviewQualityMenu: View {
                 Toggle("Show playback stats", isOn: $showStats)
                 if zoomInMenu {
                     ProgramZoomMenu(view: inspection, nested: true)
+                        .disabled(!model.isOpen || model.project.isEmpty || model.isDragging)
+                }
+                if compareInMenu {
+                    ProgramComparisonMenu(model: model, inspection: inspection, nested: true)
                         .disabled(!model.isOpen || model.project.isEmpty || model.isDragging)
                 }
                 Menu("View guides", systemImage: "viewfinder") {

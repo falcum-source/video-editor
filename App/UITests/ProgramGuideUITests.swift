@@ -75,4 +75,49 @@ final class ProgramGuideUITests: XCTestCase {
         XCTAssertEqual(play.frame, location)
         XCTAssertTrue(app.buttons["Back to projects"].firstMatch.isHittable)
     }
+
+    @MainActor
+    func testComparisonKeepsPlaybackAndTheTimelineIndependent() throws {
+        continueAfterFailure = false
+        let previous = XCUIDevice.shared.orientation
+        XCUIDevice.shared.orientation = .portrait
+        defer { XCUIDevice.shared.orientation = previous }
+        let app = XCUIApplication()
+        app.launchArguments = ["-demo"]
+        app.launch()
+        let play = app.buttons["editor.play"]
+        XCTAssertTrue(play.waitForHittable(timeout: 30))
+        let red = app.buttons["Red, V1"]
+        XCTAssertTrue(red.waitForHittable())
+        red.tap()
+        let compare = app.buttons["Compare clip"].firstMatch
+        XCTAssertTrue(compare.waitForHittable())
+        assertMinimumTouchTarget(compare)
+        let location = play.frame
+        let time = app.staticTexts["editor.timecode"].value as? String
+        for mode in ["Split", "Side by side"] {
+            compare.tap()
+            let option = app.buttons["program.compare." + mode].firstMatch
+            XCTAssertTrue(option.waitForHittable())
+            option.tap()
+            let before = app.descendants(matching: .any)["program.before"].firstMatch
+            let delivered = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", "Ready"), object: before)
+            XCTAssertEqual(XCTWaiter.wait(for: [delivered], timeout: 20), .completed)
+            if mode == "Split" {
+                let line = app.descendants(matching: .any)["Comparison divider"].firstMatch
+                XCTAssertTrue(line.waitForHittable())
+                assertMinimumTouchTarget(line)
+                line.swipeRight()
+            }
+            XCTAssertEqual(play.frame, location)
+            XCTAssertEqual(app.staticTexts["editor.timecode"].value as? String, time)
+            let image = XCTAttachment(screenshot: app.editorScreenshot())
+            image.name = "Compare Program " + mode
+            image.lifetime = .keepAlways
+            add(image)
+        }
+        play.tap()
+        let off = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", "Off"), object: compare)
+        XCTAssertEqual(XCTWaiter.wait(for: [off], timeout: 8), .completed)
+    }
 }
