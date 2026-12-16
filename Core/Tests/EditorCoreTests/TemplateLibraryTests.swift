@@ -448,6 +448,67 @@ final class TemplateLibraryTests: XCTestCase {
         XCTAssertEqual(p.first { $0.field == "text" }?.title.text, text)
     }
 
+    func testProgressBarWithoutPlateShowsFinishedGradientOnASingleFrame() throws {
+        var options = TemplateOptions.defaults(for: .progressBar)
+        options.showBackground = false
+        for aspect in TemplateAspect.allCases {
+            let f = frame(aspect)
+            for duration in [FrameRate(30_000, 1001).frame, s(0.1), s(3.5)] {
+                let parts = GraphicTemplate.progressBar.parts(options, aspect: aspect.ratio, duration: duration)
+                let shapes = parts.compactMap(\.graphic).flatMap(\.shapes)
+                XCTAssertEqual(shapes.count, 1)
+                let bar = try XCTUnwrap(shapes.first)
+                XCTAssertNotNil(bar.gradient)
+                for progress in [0.0, 0.25, 1.0] {
+                    let state = bar.state(at: duration.scaled(by: progress), clipProgress: progress,
+                                          frameWidth: f.w, frameHeight: f.h)
+                    XCTAssertEqual(state.reveal, duration < s(0.1) ? 1 : progress)
+                    XCTAssertEqual(state.width, f.w, accuracy: 1e-6)
+                    XCTAssertGreaterThan(state.height * state.opacity, 0)
+                }
+            }
+        }
+    }
+
+    func testCountdownRimFollowsDigitsOnFractionalAndNTSCClips() throws {
+        let ntsc = FrameRate(30_000, 1001).frame.scaled(by: 90)
+        for duration in [s(3.5), s(3), ntsc, s(0.2)] {
+            var options = TemplateOptions.defaults(for: .countdown321)
+            options.inSpeed = 2
+            let parts = GraphicTemplate.countdown321.parts(options, aspect: 1, duration: duration)
+            let graphic = try XCTUnwrap(parts.first?.graphic)
+            let rim = try XCTUnwrap(graphic.shapes.first)
+            let counter = try XCTUnwrap(graphic.counter)
+            var beats: [Time] = []
+            var t = duration - s(1)
+            while t >= .zero {
+                beats.insert(t, at: 0)
+                t -= s(1)
+            }
+            if (beats.first ?? duration) >= s(0.1) { beats.insert(.zero, at: 0) }
+            for key in ["width", "height"] {
+                let keys = try XCTUnwrap(rim.parameters[key]?.keyframes)
+                XCTAssertEqual(keys.filter { $0.easing == .overshoot }.map(\.time), beats)
+                XCTAssertTrue(zip(keys, keys.dropFirst()).allSatisfy { $0.time < $1.time })
+                XCTAssertLessThanOrEqual(try XCTUnwrap(keys.last).time, duration)
+            }
+            if duration == s(3.5) {
+                let opening = rim.state(at: s(0.25), clipProgress: 0.25 / 3.5, frameWidth: 1000, frameHeight: 1000)
+                XCTAssertEqual(opening.width, 410, accuracy: 1e-6)
+            }
+            for beat in beats {
+                if beat > .zero {
+                    XCTAssertNotEqual(counter.text(atClipTime: beat - Time(flicks: 1), clipDuration: duration),
+                                      counter.text(atClipTime: beat, clipDuration: duration))
+                }
+                let state = rim.state(at: beat, clipProgress: beat.seconds / duration.seconds,
+                                      frameWidth: 1000, frameHeight: 1000)
+                XCTAssertEqual(state.width, 410 * 0.84, accuracy: 1e-6)
+                XCTAssertEqual(state.height, state.width, accuracy: 1e-6)
+            }
+        }
+    }
+
     func testOneFrameInsertsAreVisibleAndLongTimersStayInTime() throws {
         for t in GraphicTemplate.allCases {
             var p = project(.portrait)
@@ -459,8 +520,9 @@ final class TemplateLibraryTests: XCTestCase {
                 XCTAssertEqual(clip.title?.animation, TitleAnimation.none, t.rawValue)
                 for shape in clip.graphic?.shapes ?? [] {
                     XCTAssertTrue(shape.parameters.values.allSatisfy { $0.keyframes.isEmpty }, t.rawValue)
-                    XCTAssertGreaterThan(shape.value(.opacity), 0)
-                    XCTAssertGreaterThan(shape.value(.width), 0)
+                    let state = shape.state(at: .zero, clipProgress: 0, frameWidth: 1080, frameHeight: 1920)
+                    XCTAssertGreaterThan(state.opacity, 0)
+                    XCTAssertGreaterThan(state.width * state.reveal, 0, t.rawValue)
                 }
             }
         }

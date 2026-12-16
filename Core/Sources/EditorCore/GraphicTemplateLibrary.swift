@@ -605,10 +605,27 @@ struct TemplateBuilder {
             var rim = shape(.ellipse, 0, 0, d, d, fill: options.showBackground ? second : nil,
                             stroke: accent, strokeWidth: cue ? 0.011 : 0.005, shadow: c.shadow(),
                             in: .grow, out: .grow)
-            if cue {
-                // Tick on exact seconds. Entry speed affects the fade, never the beat.
+            if cue && timing.animated {
+                // Countdown digits change at whole seconds *remaining*. Fit the
+                // opening pulse into a partial first second, skipping it for
+                // sub-100 ms slivers such as the 3 ms at the start of 90 NTSC frames.
+                let remainder = Time(flicks: duration.flicks % Time.perSecond)
+                var beats: [Time] = remainder >= Time(seconds: 0.1) ? [.zero] : []
+                var beat = remainder
+                while beat < duration, beats.count < 240 {
+                    beats.append(beat)
+                    beat += Time(seconds: 1)
+                }
+                let settle = Time(seconds: 0.32)
+                let opening = remainder > .zero ? min(settle, remainder.scaled(by: 0.5)) : settle
                 for (p, full) in [(GraphicParameter.width, c.fx(d)), (.height, c.fy(d))] {
-                    rim.pulse(p, every: 1, pattern: [(0, full * 0.84, .overshoot), (0.32, full, .easeIn)], timing: timing)
+                    var keys: [Keyframe] = []
+                    for t in beats {
+                        let end = t + (t == .zero ? opening : settle)
+                        keys.append(Keyframe(time: t, value: full * 0.84, easing: .overshoot))
+                        keys.append(Keyframe(time: end, value: full, easing: .easeIn))
+                    }
+                    rim.parameters[p.rawValue] = Animatable(value: rim.value(p), keyframes: keys)
                 }
             }
             var layers = [rim]
@@ -657,7 +674,7 @@ struct TemplateBuilder {
             let back = shape(.rectangle, 0, y, full, h, fill: second.withAlpha(0.66), out: .none)
             let ramp = GraphicGradient(colors: [accent, accent.mixed(with: .white, amount: 0.48)])
             var front = c.shape(.rectangle, 0, y, full, h, gradient: ramp)
-            front.revealFollowsClip = true
+            front.revealFollowsClip = timing.animated
             shapes("Progress bar", [back, front], plates: 1)
 
         case .startingSoon:
