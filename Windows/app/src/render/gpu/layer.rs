@@ -4,7 +4,7 @@
 use super::engine::{Engine, Params, Tex};
 use crate::export::plan::Affine;
 use crate::render::color::{hue_value, white_balance, CreativeOps, MonotoneCubic, ToneOps};
-use crate::analysis::subject_masks::SubjectMasks;
+use crate::render::effects::SubjectMatte;
 use crate::render::effects::{crop_rect, hash21, hsb, motion, Affine2};
 use crate::render::look::{ColorAdjustment, Effect, EffectKind, Grade, Mask, MaskMode, MaskShape};
 use crate::render::lut::{CubeLut, LutKind, LutLibrary};
@@ -188,12 +188,12 @@ pub fn glitch(e: &mut Engine, t: Tex, seed: f32, intensity: f32, block: f32, blo
 
 /// Every switched-on effect, in order (`effects::apply_all`); consumes `t`.
 pub fn effects(e: &mut Engine, mut t: Tex, effects: &[Effect], pixel_scale: f32, source_time: Time,
-               subject: Option<&SubjectMasks>) -> Tex {
+               subject: Option<&dyn SubjectMatte>) -> Tex {
     for fx in effects.iter().filter(|f| f.enabled) { t = effect(e, t, fx, pixel_scale, source_time, subject); }
     t
 }
 
-fn effect(e: &mut Engine, t: Tex, effect: &Effect, ps: f32, st: Time, subject: Option<&SubjectMasks>) -> Tex {
+fn effect(e: &mut Engine, t: Tex, effect: &Effect, ps: f32, st: Time, subject: Option<&dyn SubjectMatte>) -> Tex {
     let v = |key: &str| effect.value(key, st);
     let px = |key: &str| v(key) as f32 * ps;
     let (wu, hu) = e.size(t);
@@ -202,9 +202,11 @@ fn effect(e: &mut Engine, t: Tex, effect: &Effect, ps: f32, st: Time, subject: O
         EffectKind::MotionBlur => t,
         EffectKind::RemoveBackground => {
             // Without masks the picture is left as it is, as on the processor.
-            let Some((masks, mask)) = subject.and_then(|m| m.at(st).map(|k| (m, k))) else { return t };
-            let (mw, mh) = (masks.width, masks.height);
-            if mw == 0 || mh == 0 || mask.len() < (mw * mh) as usize { return t; }
+            let Some(matte) = subject.and_then(|m| m.at(st)) else { return t };
+            let (mw, mh) = (matte.width, matte.height);
+            if mw == 0 || mh == 0 || matte.values.len() < (mw * mh) as usize { return t; }
+            // The saved matte is 16-bit; eight bits are plenty for the stretch and the mix.
+            let mask: Vec<u8> = matte.values.iter().map(|&v| (v >> 8) as u8).collect();
             let small = e.upload((mw, mh), wgpu::TextureFormat::R8Unorm, &mask[..(mw * mh) as usize], mw);
             let mut m = e.run("subject_stretch", None, Some(small), (wu, hu), Params::new());
             e.release(small);

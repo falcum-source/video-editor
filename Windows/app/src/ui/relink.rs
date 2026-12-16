@@ -63,6 +63,9 @@ pub struct RelinkDialog {
 }
 
 impl RelinkDialog {
+    /// Esc closes the window unless a job is running or a file is being chosen.
+    pub fn close_unless_busy(&mut self) { if !self.job.is_running() && !self.files.is_open() { self.open = false; } }
+
     pub fn open(&mut self) { self.open = true; self.notes.clear(); }
 
     /// Copies chosen files into the media folder and reads them, in the background.

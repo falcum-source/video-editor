@@ -234,6 +234,13 @@ public final class EditorSession {
         /// For `applyMusicRemix`: the plan worked out and how its joins are crossfaded.
         var plan: MusicRemixPlan?
         var crossfade: MusicRemixCrossfade?
+        /// Captions: words heard (on the timeline), how they are cut and look, keeping each caption's look, who
+        /// speaks, and translations (in the order of `clipIDs`) with their language (`name`).
+        var captionWords: [TranscribedWord]?
+        var captionStyle: CaptionStyle?
+        var keepLooks: Bool?
+        var speaker: Int?
+        var translations: [String]?
         var spatial: SpatialInterpolation?
         /// For `lumetri`: a colour (three numbers 0…1) and the frame's width over its height (with `point`, the place
         /// in the frame from its centre).
@@ -753,6 +760,27 @@ public final class EditorSession {
                 let board = try p.copyKeyframes(property, of: id, at: times)
                 _ = try p.pasteKeyframes(board, into: target, of: id, at: time)
             }
+        case "addCaptions":
+            let words = try need(r.captionWords), style = r.captionStyle ?? CaptionStyle()
+            let lines = Project.timedCaptionLines(words, style: style, frameRate: project.settings.frameRate)
+            try perform("Add captions") { _ = try $0.addCaptions(timed: lines, style: style, name: r.name ?? "Captions") }
+        case "restyleCaptions":
+            let track = try need(r.trackID), style = try need(r.captionStyle)
+            try perform("Caption style") { try $0.restyleCaptions(trackID: track, style: style) }
+        case "resegmentCaptions":
+            let track = try need(r.trackID), style = try need(r.captionStyle)
+            try perform("Captions") { try $0.resegmentCaptions(trackID: track, style: style, keepLooks: r.keepLooks ?? true) }
+        case "setCaptionSpeaker":
+            let id = try need(r.clipID)
+            try perform("Speaker") { try $0.setCaptionSpeaker(id, speaker: r.speaker, style: r.captionStyle) }
+        case "addTranslatedCaptions":
+            let track = try need(r.trackID), ids = try need(r.clipIDs), texts = try need(r.translations)
+            var translations: [UUID: String] = [:]
+            for (id, text) in zip(ids, texts) { translations[id] = text }
+            try perform("Translated captions") {
+                _ = try $0.addTranslatedCaptions(from: track, translations: translations, language: r.name ?? "",
+                                             style: r.captionStyle ?? CaptionStyle())
+            }
         case "applyMusicRemix":
             let id = try need(r.clipID), plan = try need(r.plan)
             try perform("Remix") { _ = try $0.applyMusicRemix(plan, to: id, at: r.time, crossfade: r.crossfade ?? .short) }
@@ -1076,6 +1104,14 @@ public final class EditorSession {
             guard let mic = VoiceMic(rawValue: try need(r.voiceMic)) else { throw EditError.outOfRange }
             try perform("Microphone") { try $0.setMixVoiceMic(mic, of: effect, in: strip) }
 
+        case "closeGaps":
+            let id = try need(r.trackID)
+            try perform("Close gaps") { try $0.closeGaps(on: id) }
+        case "newSequence":
+            out.sequenceID = try history.perform("New sequence") { try $0.newSequence(name: r.name ?? "") }
+        case "duplicateSequence":
+            let id = try need(r.sequenceID)
+            out.sequenceID = try history.perform("Duplicate sequence") { try $0.duplicateSequence(id) }
         case "highlights":
             let media = try need(r.mediaID), action = try need(r.highlightAction)
             var signals = try need(r.highlightSignals)
