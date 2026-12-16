@@ -14,6 +14,7 @@ case "$1" in
          -only-testing:EditorUITests/WorkspacePresetUITests -only-testing:EditorUITests/StudioWorkspaceTests
          -only-testing:EditorUITests/PanelWorkspaceTests -only-testing:EditorUITests/ProjectBarTests
          -only-testing:EditorUITests/EffectControlsWindowTests
+         -only-testing:EditorUITests/GameDialogueUITests
          -only-testing:EditorUITests/ProjectBinTests
          -only-testing:EditorUITests/TransportRangeTests/testWideTabletStepsAndTimelineActions
          -only-testing:EditorUITests/AutoCaptionTests)
