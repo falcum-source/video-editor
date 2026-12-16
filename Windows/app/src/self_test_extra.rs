@@ -2153,7 +2153,7 @@ fn slow_motion_check(r: &mut Report, folder: &Path, made: &Made) -> Result<(), S
     unsafe { super::win::write_moving_square_mp4(&path) }.map_err(|e| e.message())?;
     let probe = media::probe(&path)?;
     let server = FrameServer::new();
-    let mut moved = vec![];
+    let (mut moved, mut sharp) = (vec![], vec![]);
     for (name, quality) in [("frame sampling", SlowMotionQuality::FrameSampling), ("frame blending", SlowMotionQuality::FrameBlending), ("optical flow", SlowMotionQuality::OpticalFlow)] {
         let mut p = Project::new(name);
         p.settings = made.project.settings.clone();
@@ -2170,16 +2170,23 @@ fn slow_motion_check(r: &mut Report, folder: &Path, made: &Made) -> Result<(), S
         let t = Instant::now();
         run_export(r, &format!("slow motion export ({name})"), ExportJob::start(p.clone(), made.media.clone(), out.clone(), ExportSettings::for_project(&p)))?;
         // Eight output frames in a row: where the bright square's middle is in each.
-        let mut at = vec![];
+        let (mut at, mut counts) = (vec![], vec![]);
         for n in 6..14u32 {
             let f = exact_frame(&server, &out, (n as f64 + 0.5) / SRC_FPS as f64, SRC_W, SRC_FPS)?;
-            at.push(crate::render::flow::bright(&f.rgba, f.width as usize).0);
+            let (centre, count) = crate::render::flow::bright(&f.rgba, f.width as usize);
+            at.push(centre);
+            counts.push(count as f64);
         }
         let steps = at.windows(2).filter(|w| (w[1] - w[0]).abs() > 0.3).count();
         log(&format!("note: slow motion {name}: square at {at:.1?}, {steps} of 7 steps moved, {:.1} s", t.elapsed().as_secs_f64()));
+        // Blending lays two dimmer squares over each other; flow keeps one sharp square: as many bright pixels throughout.
+        let (lo, hi) = (counts.iter().cloned().fold(f64::MAX, f64::min), counts.iter().cloned().fold(0.0, f64::max));
+        log(&format!("note: slow motion {name}: bright pixels {lo:.0}…{hi:.0}"));
         moved.push(steps);
+        sharp.push(lo / hi.max(1.0));
     }
     r.check("slow motion: frame sampling repeats frames (the square moves in jumps)", moved[0] <= 3, format!("{} of 7 steps moved", moved[0]));
+    r.check("slow motion: flow keeps the square sharp where blending doubles it", sharp[2] > 0.85 && sharp[1] < sharp[2] - 0.1, format!("fewest/most bright pixels: sampling {:.2}, blending {:.2}, flow {:.2}", sharp[0], sharp[1], sharp[2]));
     r.check("slow motion: optical flow gives new in-between frames (the square moves nearly every frame)", moved[2] >= 6, format!("{} of 7 steps moved", moved[2]));
     Ok(())
 }
