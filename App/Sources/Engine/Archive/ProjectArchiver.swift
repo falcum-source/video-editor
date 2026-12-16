@@ -1,3 +1,4 @@
+import Darwin
 import EditorCore
 import Foundation
 import UniformTypeIdentifiers
@@ -172,11 +173,11 @@ enum ProjectArchiver {
                                       sourceOffset: trims[item.id]?.range.start ?? .zero, duration: item.duration,
                                       byteCount: 0)
             defer { manifestMedia.append(entry) }
-            guard options.media != .none, !item.fileName.isEmpty else { continue }
+            guard options.media != .none else { continue }
             let file: URL
             if let trimmed = trimmedFiles[item.id] {
                 file = trimmed
-            } else if let original = try await recording(item.fileName) {
+            } else if !item.fileName.isEmpty, let original = try await recording(item.fileName) {
                 file = original
             } else {
                 notes.append("The file of \(item.name) is missing; it is left out.")
@@ -396,13 +397,11 @@ enum ProjectArchiver {
     }
 
     /// Unpacks an archive as a new project folder in `root` (the store's projects folder), with a new id. Made in
-    /// a hidden folder and then given its name, so a half-unpacked project is never listed. Slow: call it off the
+    /// a temporary directory and then given its name, so a half-unpacked project is never listed. Call it off the
     /// main thread. The caller reloads the store.
     static func unpack(_ url: URL, intoProjectsFolder root: URL, newID: UUID = UUID(),
                        progress: @escaping @Sendable (Double) -> Void = { _ in }) throws -> ArchiveImport {
         let files = FileManager.default
-        let making = root.appendingPathComponent(".import-" + UUID().uuidString, isDirectory: true)
-        var staged = false
         do {
             try Task.checkCancellation()
             let reader = try checkedReader(url)
@@ -426,8 +425,13 @@ enum ProjectArchiver {
             try checkSpace(Int64(total) + (1 << 20), at: root)
             try Task.checkCancellation()
             try files.createDirectory(at: root, withIntermediateDirectories: true)
+            // If iOS stops the app during extraction, partial media should be
+            // reclaimable temporary data, never hidden gigabytes in Documents.
+            let scratch = try files.url(for: .itemReplacementDirectory, in: .userDomainMask,
+                                        appropriateFor: root, create: true)
+            defer { try? files.removeItem(at: scratch) }
+            let making = scratch.appendingPathComponent(newID.uuidString, isDirectory: true)
             try files.createDirectory(at: making, withIntermediateDirectories: false)
-            staged = true
             try files.createDirectory(at: making.appendingPathComponent(ProjectArchive.mediaFolder, isDirectory: true),
                                       withIntermediateDirectories: true)
             let update = updates(progress)
@@ -447,12 +451,22 @@ enum ProjectArchiver {
                 if parts.count == 2, parts[0] == ProjectArchive.mediaFolder { present.insert(parts[1]) }
             }
             try Task.checkCancellation()
-            let (prepared, unlinked) = ProjectArchive.prepareImport(project, newID: newID, present: present)
-            try bindOfflineTranscripts(unlinked, in: making)
+            let (prepared, newlyOffline) = ProjectArchive.prepareImport(project, newID: newID, present: present)
+            // Include files already offline in the source project in the receipt.
+            // Only newly unlinked recordings need their transcript binding reset.
+            let unlinked = newlyOffline + project.unlinkedMedia
+            try bindOfflineTranscripts(newlyOffline, in: making)
             try ProjectStore.write(ProjectFile.encode(prepared),
                                    to: making.appendingPathComponent("project.json", isDirectory: false))
             try Task.checkCancellation()
-            try files.moveItem(at: making, to: root.appendingPathComponent(newID.uuidString, isDirectory: true))
+            // Publish once, on the same volume. An existing destination (even
+            // an empty directory) must win the race with this import.
+            let target = root.appendingPathComponent(newID.uuidString, isDirectory: true)
+            guard renamex_np(making.path, target.path, UInt32(RENAME_EXCL)) == 0 else {
+                let code = errno
+                if code == EEXIST { throw CocoaError(.fileWriteFileExists) }
+                throw NSError(domain: NSPOSIXErrorDomain, code: Int(code))
+            }
             progress(1)
             var notes: [String] = []
             if !unlinked.isEmpty {
@@ -461,7 +475,6 @@ enum ProjectArchiver {
             }
             return ArchiveImport(projectID: newID, name: prepared.name, unlinked: unlinked, notes: notes)
         } catch {
-            if staged { try? files.removeItem(at: making) }
             throw failure(error)
         }
     }

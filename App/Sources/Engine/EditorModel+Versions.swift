@@ -82,8 +82,12 @@ extension EditorModel {
             if let unavailable, message == nil { message = "Check the tracks in “\(unavailable.name)” or relink it in Project media." }
             return before.id
         }
+        try await versionKeeper.saveBeforeRestoring(before, target: version)
+        guard !isGone, !isDragging, rootProject == before, ownsSavedSource(),
+              checks.allSatisfy({ library.entry($0.item.id)?.loadID == $0.previous }) else {
+            throw AppSession.SessionError.unsaved
+        }
         try invalidateChangedAnalysis(from: before, to: restored, in: store.folder(before.id))
-        snapshotBefore("Restore version")
         try transcripts.followRelinkHistory(from: before, to: restored)
         var unchangedNames: [MediaLibrary.SourceCheck] = []
         for check in prepared {

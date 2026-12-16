@@ -137,6 +137,87 @@ final class InspectorSliderTests: XCTestCase {
     }
 
     @MainActor
+    func testRefusedTouchCannotAcquireAfterReleaseOrReselect() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let project = Project(name: "Interrupted slider")
+        let model = EditorModel(project: project, store: ProjectStore(root: root), exportOnly: true)
+        defer {
+            model.release()
+            try? FileManager.default.removeItem(at: root)
+        }
+        let slider = UISlider()
+        var writes: [Double] = []
+        let control = InspectorSlider(model: model, label: "Blur", reading: "0",
+                                      value: Binding(get: { 0 }, set: { writes.append($0) }), limits: 0...1)
+        let first = control.makeCoordinator()
+        let second = control.makeCoordinator()
+        first.begin()
+        second.begin()
+        first.finish()
+        slider.value = 0.25
+        second.change(slider)
+        second.finish()
+        XCTAssertTrue(writes.isEmpty)
+        XCTAssertFalse(model.isDragging)
+
+        let id = UUID()
+        model.selection = id
+        first.begin()
+        slider.value = 0.5
+        first.change(slider)
+        model.selection = UUID()
+        slider.value = 0.75
+        first.change(slider)
+        model.selection = id
+        first.change(slider)
+        first.finish()
+        XCTAssertEqual(writes, [0.5])
+        XCTAssertFalse(model.isDragging)
+    }
+
+    @MainActor
+    func testGraphCancellationCannotUndoOrCommitAnotherGesture() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        var project = Project(name: "Graph ownership")
+        let media = MediaItem(name: "Interview", kind: .video, fileName: "clip.mov", duration: Time(seconds: 2))
+        project.media = [media]
+        let clip = try project.insert(media: media.id, inTrack: project.videoTracks[0].id, at: .zero)
+        let model = EditorModel(project: project, store: ProjectStore(root: root), exportOnly: true)
+        defer {
+            model.release()
+            try? FileManager.default.removeItem(at: root)
+        }
+        let channel = KeyframedProperty.color(.exposure)
+        model.selection = clip.id
+        let old = try XCTUnwrap(KeyframeDragSession(model, clip: clip.id, property: channel))
+        XCTAssertTrue(model.editorSetColorValue(.exposure, 0.6))
+        XCTAssertNil(KeyframeDragSession(model, clip: clip.id, property: channel))
+        model.undo()
+        let next = try XCTUnwrap(KeyframeDragSession(model, clip: clip.id, property: channel))
+        XCTAssertTrue(model.editorSetColorValue(.exposure, 1.1))
+        let working = model.project
+        XCTAssertFalse(old.accepts(model, clip: clip.id, property: channel))
+        XCTAssertFalse(old.finish(model, clip: clip.id, property: channel, action: nil))
+        XCTAssertFalse(old.finish(model, clip: clip.id, property: channel, action: "Move keyframes"))
+        XCTAssertFalse(next.accepts(model, clip: clip.id, property: .color(.contrast)))
+        XCTAssertFalse(next.accepts(model, clip: UUID(), property: channel))
+        XCTAssertTrue(model.isDragging)
+        XCTAssertEqual(model.project, working)
+        XCTAssertTrue(next.finish(model, clip: clip.id, property: channel, action: "Keyframe handle"))
+        XCTAssertEqual(model.undoName, "Keyframe handle")
+        model.undo()
+        XCTAssertEqual(model.project, project)
+
+        let moved = try XCTUnwrap(KeyframeDragSession(model, clip: clip.id, property: channel))
+        XCTAssertTrue(model.editorSetColorValue(.exposure, 0.75))
+        model.selection = nil
+        XCTAssertFalse(moved.finish(model, clip: clip.id, property: channel, action: "Move keyframes"))
+        XCTAssertNil(model.selection)
+        XCTAssertEqual(model.project, project)
+        XCTAssertFalse(model.isDragging)
+    }
+
+    @MainActor
     func testTouchAutomationOnlyWritesOnReleaseAndDiscardsInterruptedDrags() {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         let project = Project(name: "Touch")
@@ -183,6 +264,47 @@ final class InspectorSliderTests: XCTestCase {
         coordinator.change(slider)
         InspectorSlider.dismantleUIView(slider, coordinator: coordinator)
         XCTAssertNil(touch.pass)
+        XCTAssertEqual(model.project, project)
+    }
+
+    @MainActor
+    func testSeekingDuringSliderDoesNotWriteAnotherAnimatedFrame() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = ProjectStore(root: root)
+        var project = try store.create(name: "Frame lock")
+        let image = MediaItem(name: "Still", kind: .image, fileName: "still.png", duration: .zero,
+                              width: 128, height: 72)
+        let file = store.mediaFolder(project.id).appendingPathComponent(image.fileName)
+        try SampleMedia.makeImage(at: file, width: image.width, height: image.height, color: (50, 50, 50))
+        project.media = [image]
+        let clip = try project.insert(media: image.id, inTrack: project.videoTracks[0].id, at: .zero)
+        try project.setColorKeyframing(.exposure, true, of: clip.id, at: .zero)
+        let model = EditorModel(project: project, store: store, exportOnly: true)
+        defer { model.release() }
+        await model.library.open(project.media)
+        let filler = await SampleMedia.filler()
+        let built = try XCTUnwrap(CompositionBuilder.build(project, library: model.library, filler: filler))
+        model.player.load(built)
+        model.selection = clip.id
+        let value = Binding<Double>(get: { 0 }, set: { amount in
+            XCTAssertTrue(model.editorSetColorValue(.exposure, amount))
+        })
+        let control = InspectorSlider(model: model, label: "Exposure", reading: "0", value: value, limits: -3...3)
+        let coordinator = control.makeCoordinator()
+        let slider = UISlider()
+        coordinator.begin()
+        slider.value = 0.5
+        coordinator.change(slider)
+        let initial = model.project
+        XCTAssertNotEqual(initial, project)
+        model.editorSeek(project.settings.frameRate.frame)
+        XCTAssertGreaterThan(model.player.time, .zero)
+        slider.value = 0.75
+        coordinator.change(slider)
+        coordinator.finish()
+        XCTAssertEqual(model.project, initial)
+        model.undo()
         XCTAssertEqual(model.project, project)
     }
 }

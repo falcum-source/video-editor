@@ -306,15 +306,25 @@ enum SampleMedia {
     }
     #endif
 
-    private static func demoClip(at file: URL, name: String, color: RGB, library: MediaLibrary) async throws -> MediaItem {
-        #if DEBUG
-        // Reuse only the synthetic input bytes between UI test launches. Import a
-        // private copy each time so edits, media IDs and sidecars stay isolated.
-        // Bump v1 if the fixture dimensions, timing or marker change.
-        let cache = ProcessInfo.processInfo.arguments.contains("-demo")
-            ? FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first?
-                .appendingPathComponent("demo-v1-\(color.r)-\(color.g)-\(color.b).mp4")
-            : nil
+    #if DEBUG
+    // Only the fixed RGB movies and 440 Hz tone can use these keys. Bump
+    // their versions if timing, dimensions, marker or encoding changes.
+    static func demoCacheDirectory(arguments: [String], environment: [String: String]) -> URL? {
+        guard arguments.contains("-demo") || environment["XCTestConfigurationFilePath"]?.isEmpty == false else {
+            return nil
+        }
+        return FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first
+    }
+
+    private static let demoCache = demoCacheDirectory(arguments: ProcessInfo.processInfo.arguments,
+                                                       environment: ProcessInfo.processInfo.environment)
+
+    /// Share only completed synthetic inputs. Every caller uses a private
+    /// scratch file and a fresh import, including on a cache hit. Concurrent
+    /// misses can each encode and publish one whole file atomically.
+    static func demoInput(at file: URL, cache: URL?, name: String, library: MediaLibrary,
+                          generate: () async throws -> Void) async throws -> MediaItem {
+        try Task.checkCancellation()
         if let cache, let data = try? Data(contentsOf: cache), !data.isEmpty {
             try data.write(to: file)
             do {
@@ -322,20 +332,31 @@ enum SampleMedia {
             } catch is CancellationError {
                 throw CancellationError()
             } catch {
-                // Regenerate an unreadable fixture once. makeVideo replaces the scratch file.
+                // Rejected imports remove their project copy. Both writers
+                // replace the scratch file. Never delete a concurrent winner.
                 try Task.checkCancellation()
             }
         }
-        #endif
-
-        try await makeVideo(at: file, width: 640, height: 360, seconds: 3, fps: 30, color: color)
+        try await generate()
+        try Task.checkCancellation()
         let item = try await library.importFile(at: file, name: name)
-        #if DEBUG
         if let cache, let data = try? Data(contentsOf: file) {
             try? data.write(to: cache, options: .atomic)
         }
-        #endif
         return item
+    }
+    #endif
+
+    private static func demoClip(at file: URL, name: String, color: RGB, library: MediaLibrary) async throws -> MediaItem {
+        #if DEBUG
+        let cache = demoCache?.appendingPathComponent("demo-v1-\(color.r)-\(color.g)-\(color.b).mp4")
+        return try await demoInput(at: file, cache: cache, name: name, library: library) {
+            try await makeVideo(at: file, width: 640, height: 360, seconds: 3, fps: 30, color: color)
+        }
+        #else
+        try await makeVideo(at: file, width: 640, height: 360, seconds: 3, fps: 30, color: color)
+        return try await library.importFile(at: file, name: name)
+        #endif
     }
 
     /// A small project for screenshots and tests, saved in `store`: on V1 a red, a green and a blue clip of
@@ -381,12 +402,13 @@ enum SampleMedia {
         #if DEBUG
         if ProcessInfo.processInfo.arguments.contains("-demoStereoMics") {
             tone = try await stereoMicDemo(scratch, library: library)
-        } else {
+        } else if ProcessInfo.processInfo.arguments.contains("-demoMicrophones") {
             try makeTone(at: toneFile, seconds: 9)
-            if ProcessInfo.processInfo.arguments.contains("-demoMicrophones") {
-                tone = try await microphoneDemo(toneFile, library: library)
-            } else {
-                tone = try await library.importFile(at: toneFile, name: "Tone")
+            tone = try await microphoneDemo(toneFile, library: library)
+        } else {
+            let cache = demoCache?.appendingPathComponent("demo-v1-440hz-9s.m4a")
+            tone = try await demoInput(at: toneFile, cache: cache, name: "Tone", library: library) {
+                try makeTone(at: toneFile, seconds: 9)
             }
         }
         #else

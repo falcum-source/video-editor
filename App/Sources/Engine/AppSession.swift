@@ -39,6 +39,7 @@ final class AppSession: ObservableObject {
     @MainActor
     static func launch(demo: Bool) async -> AppSession {
         guard demo else {
+            VerifiedShare.scheduleCleanup()
             ProjectStore.shared.reload()
             let session = AppSession()
             // In the background: it reads every project file, and the list shouldn't wait for that.

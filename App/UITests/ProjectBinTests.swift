@@ -72,6 +72,54 @@ final class ProjectBinTests: XCTestCase {
     }
 
     @MainActor
+    func testInlineSearchKeepsHomeAndTimelineAndCarriesTextToFilters() {
+        continueAfterFailure = false
+        let device = XCUIDevice.shared
+        let original = device.orientation
+        device.orientation = .portrait
+        defer { device.orientation = original }
+        let app = openProjectMedia()
+        let find = app.buttons["Find project media"]
+        XCTAssertTrue(find.waitForHittable())
+        let home = app.buttons["Back to projects"]
+        let before = home.frame
+        let media = app.buttons["Project media"]
+        if app.frame.width >= 320 {
+            XCTAssertEqual(find.frame.midY, media.frame.midY, accuracy: 1)
+            XCTAssertLessThanOrEqual(media.frame.maxX, find.frame.minX)
+        }
+        assertMinimumTouchTarget(find)
+        find.tap()
+        let field = app.textFields["project.search"]
+        XCTAssertTrue(field.waitForHittable())
+        field.tap()
+        field.typeText("Blue")
+        XCTAssertTrue(home.isHittable)
+        XCTAssertEqual(home.frame, before)
+        field.typeText("\n")
+        let blue = app.buttons["Add Blue at playhead"]
+        XCTAssertTrue(blue.waitForHittable())
+        XCTAssertFalse(app.buttons["Add Red at playhead"].exists)
+        XCTAssertTrue(app.buttons["editor.play"].waitForHittable())
+        XCTAssertFalse(app.buttons["editor.undo"].isEnabled)
+        let options = app.buttons["Search options"]
+        if options.exists { options.tap() }
+        app.buttons["Filters and sort"].tap()
+        let advanced = app.searchFields.firstMatch
+        XCTAssertTrue(advanced.waitForHittable())
+        XCTAssertEqual(advanced.value as? String, "Blue")
+        app.buttons["Close"].tap()
+        XCTAssertTrue(blue.waitForHittable())
+        XCTAssertEqual(field.value as? String, "Blue")
+        let close = app.buttons["Close search"]
+        XCTAssertTrue(close.waitForHittable())
+        assertMinimumTouchTarget(close)
+        close.tap()
+        XCTAssertTrue(find.waitForHittable())
+        XCTAssertTrue(app.buttons["Add Red at playhead"].appears(within: 5))
+    }
+
+    @MainActor
     func testSaveSearchAndInspectMatchingClip() {
         continueAfterFailure = false
         let device = XCUIDevice.shared

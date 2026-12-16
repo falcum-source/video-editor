@@ -13,6 +13,8 @@ struct BuiltTimeline {
     /// Ordered opened sources. Snapshot copies keep their identity even
     /// without file metadata. A new probe at the same URL must reopen.
     var sourceLoads: [UUID] = []
+    /// Only finished exports pin the chosen microphone files.
+    var exportAudio: ExportAudioSources?
 }
 
 enum CompositionBuilder {
@@ -23,7 +25,8 @@ enum CompositionBuilder {
     /// `color`: how to draw (an export's dynamic range, `ResolvedExport.colorPipeline`); nil, as the project is.
     static func build(_ project: Project, library: MediaLibrary, filler: MediaLibrary.Loaded?,
                       media resolver: MediaResolver? = nil, meters: AudioMeterBus? = nil,
-                      color: ColorPipeline? = nil, measuredSources: AudioScanSources? = nil) -> BuiltTimeline? {
+                      color: ColorPipeline? = nil, measuredSources: AudioScanSources? = nil,
+                      exportAudio: ExportAudioSources? = nil) -> BuiltTimeline? {
         // No resolver: export (and thumbnails), which read the originals and want the best picture.
         let finalQuality = resolver == nil
         let resolver = resolver ?? .originals(library)
@@ -36,6 +39,8 @@ enum CompositionBuilder {
         var laneOf: [UUID: (CMPersistentTrackID, CGImagePropertyOrientation)] = [:]
         var maskSources: [UUID: Int] = [:]
         var sourceLoads: [UUID] = []
+        var requiredLanes = Set<CMPersistentTrackID>()
+        var insertedClips = 0
         let pipeline = color ?? project.colorPipeline()
         /// Slowed clips mixed with their next frame: the track that plays it a frame ahead (TimeRemapRenderer.swift).
         var blendOf: [UUID: SlowMotionBlend] = [:]
@@ -127,8 +132,16 @@ enum CompositionBuilder {
                 if !paths.isEmpty, !clip.muted, clip.volume > 0 || clip.keyframes.volume.contains(where: { $0.value > 0 }),
                    sound.playsOwnSound(clip, on: track.kind, item: item),
                    !protectedAudio.contains(item.id) || media.matchesCensorTracks(of: item) {
+                    let required = exportAudio?.inputs[clip.id]
+                    let tracks = media.audio(for: clip)
+                    if let required {
+                        guard required.loadID == media.loadID, required.reverseID == reversedCopy?.loadID,
+                              !tracks.isEmpty, tracks.lazy.map({ Int($0.track.trackID) }).elementsEqual(required.trackIDs)
+                        else { return nil }
+                        insertedClips += 1
+                    }
                     for k in paths.indices {
-                        for (n, source) in media.audio(for: clip).enumerated() {
+                        for (n, source) in tracks.enumerated() {
                             let l = lane + 2 * n
                             if audioLanes[k][l] == nil,
                                let made = composition.addMutableTrack(withMediaType: .audio, preferredTrackID: kCMPersistentTrackID_Invalid) {
@@ -139,12 +152,19 @@ enum CompositionBuilder {
                                 programs[k][l] = AudioLaneProgram()
                             }
                             let reversedFrom = reversedCopy?.audio(stream: source.stream)
-                            if let to = audioLanes[k][l], piece.insert(source.track, reversed: reversedFrom, into: to, freezeEdges: false),
+                            if let to = audioLanes[k][l],
+                               piece.insert(source.track, reversed: reversedFrom, into: to, freezeEdges: false,
+                                            requiredRange: required == nil ? nil : exportAudio?.range),
                                let mix = mixes2[k][l] {
+                                if required != nil { requiredLanes.insert(to.trackID) }
                                 measuredSources?.include(item, source: media,
                                                          reverse: reversedFrom == nil ? nil : reversedCopy?.loadID)
                                 let boost = Volume.shape(mix, clip: clip, in: into?.window, out: outOf?.window, gain: paths[k].rampGain)
                                 programs[k][l]?.add(clip, boost: boost, stream: source.stream, into: into, outOf: outOf)
+                            } else if required != nil {
+                                // Preview can play a gap. A finished mix needs every
+                                // selected microphone on every audible mixer path.
+                                return nil
                             }
                         }
                     }
@@ -161,6 +181,7 @@ enum CompositionBuilder {
                 for l in audioLanes[k].keys.sorted() {
                     guard let made = audioLanes[k][l] else { continue }
                     if made.segments.isEmpty {
+                        if requiredLanes.contains(made.trackID) { return nil }
                         composition.removeTrack(made)
                     } else if let mix = mixes2[k][l], var program = programs[k][l] {
                         // Only lanes with audio effects, gain over 1, a mixer stage that does something or meters
@@ -173,7 +194,8 @@ enum CompositionBuilder {
                         if program.needsTap {
                             mix.audioTapProcessor = AudioEffectsTap.make(program)
                             // Never knowingly export uncensored speech if a tap could not be made.
-                            if mix.audioTapProcessor == nil && program.pieces.contains(where: { !$0.censors.isEmpty }) {
+                            if mix.audioTapProcessor == nil && (requiredLanes.contains(made.trackID)
+                                || program.pieces.contains(where: { !$0.censors.isEmpty })) {
                                 return nil
                             }
                         }
@@ -182,6 +204,9 @@ enum CompositionBuilder {
                 }
             }
         }
+
+        // A relink between validation and building can remove a whole source.
+        if let exportAudio, insertedClips != exportAudio.inputs.count { return nil }
 
         // A tiny black video repeated under everything: frames with no video in them (a gap, or only pictures)
         // need some track, or nothing is drawn. Repeated rather than stretched, so no piece plays at an odd speed.
@@ -269,7 +294,7 @@ enum CompositionBuilder {
         let audioMix = AVMutableAudioMix()
         audioMix.inputParameters = mixes
         return BuiltTimeline(composition: composition, videoComposition: videoComposition, audioMix: audioMix, duration: duration,
-                             color: pipeline, sourceLoads: sourceLoads)
+                             color: pipeline, sourceLoads: sourceLoads, exportAudio: exportAudio)
     }
 }
 
@@ -331,11 +356,13 @@ private struct Handles {
 
     /// Puts it on a composition track (`reversed`: the same kind of track of the file's reversed copy, if made).
     /// False if nothing could be put there.
-    func insert(_ from: AVAssetTrack, reversed: AVAssetTrack?, into to: AVMutableCompositionTrack, freezeEdges: Bool) -> Bool {
+    func insert(_ from: AVAssetTrack, reversed: AVAssetTrack?, into to: AVMutableCompositionTrack,
+                freezeEdges: Bool, requiredRange: TimeRange? = nil) -> Bool {
         // Ramps, reverse and freeze frames: many pieces (TimeRemapRenderer.swift).
         if clip.isRemapped {
             return TimeRemapRenderer.insert(clip, before: before, after: after, mediaLength: mediaLength, from: from,
-                                            reversedFrom: reversed, into: to, video: freezeEdges, frame: self.frame, hold: hold)
+                                            reversedFrom: reversed, into: to, video: freezeEdges, frame: self.frame, hold: hold,
+                                            requiredRange: requiredRange)
         }
         let speed = clip.speed
         let sourceStart = clip.sourceStart, sourceEnd = clip.sourceStart + clip.sourceDuration

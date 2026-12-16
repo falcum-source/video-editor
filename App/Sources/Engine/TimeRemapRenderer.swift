@@ -33,26 +33,27 @@ enum TimeRemapRenderer {
     /// kind of track of the file's reversed copy, if made. `video`: held frames are shown (for sound they are
     /// silent). False if nothing could be put there.
     static func insert(_ clip: Clip, before: Time, after: Time, mediaLength: Time, from: AVAssetTrack,
-                       reversedFrom: AVAssetTrack?, into to: AVMutableCompositionTrack, video: Bool, frame: Time, hold: PictureHold) -> Bool {
+                       reversedFrom: AVAssetTrack?, into to: AVMutableCompositionTrack, video: Bool, frame: Time, hold: PictureHold,
+                       requiredRange: TimeRange? = nil) -> Bool {
         if clip.reversed, reversedFrom == nil {
             return video ? insertSteppedReverse(clip, before: before, after: after, mediaLength: mediaLength, from: from,
                                                 into: to, frame: frame, timing: hold) : false
         }
         let pieces = hold.pieces(clip, before: before, after: after, length: mediaLength,
                                 step: Time(flicks: frame.flicks * stepFrames))
-        return insert(pieces, from: from, reversedFrom: reversedFrom, into: to, video: video)
+        return insert(pieces, from: from, reversedFrom: reversedFrom, into: to, video: video, requiredRange: requiredRange)
     }
 
     /// Puts pieces on a track, each stretched to its place on the timeline. They are in time order, so each one
     /// goes at the track's end (a gap before it, for a held frame left out of the sound, stays empty).
     static func insert(_ pieces: [RemapPiece], from: AVAssetTrack, reversedFrom: AVAssetTrack?,
-                       into to: AVMutableCompositionTrack, video: Bool) -> Bool {
+                       into to: AVMutableCompositionTrack, video: Bool, requiredRange: TimeRange? = nil) -> Bool {
         var any = false
         for piece in pieces where piece.timeline.duration > .zero && piece.source.duration > .zero {
             if piece.hold && !video { continue }
-            guard let file = piece.reversedFile ? reversedFrom : from else { continue }
-            guard (try? to.insertTimeRange(piece.source.cm, of: file, at: piece.timeline.start.cm)) != nil else {
-                if piece.hold { return false }
+            guard let file = piece.reversedFile ? reversedFrom : from,
+                  (try? to.insertTimeRange(piece.source.cm, of: file, at: piece.timeline.start.cm)) != nil else {
+                if piece.hold || requiredRange?.overlaps(piece.timeline) == true { return false }
                 continue
             }
             if piece.source.duration != piece.timeline.duration {

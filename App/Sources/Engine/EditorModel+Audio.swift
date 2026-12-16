@@ -204,15 +204,19 @@ extension EditorModel {
         return false
     }
 
-    /// The gain and limiter an export needs to reach `target` over `range` (nil: no target). Throws
+    /// The gain and limiter an export needs to reach `target` over its range (nil: no target). Throws
     /// `CancellationError` when the export's own task was cancelled.
     @MainActor
-    func exportFinish(_ target: LoudnessTarget?, project: Project, range: TimeRange) async throws -> AudioFinish? {
+    func exportFinish(_ target: LoudnessTarget?, project: Project, sources: ExportAudioSources) async throws -> AudioFinish? {
         guard let target else { return nil }
-        guard let made = CompositionBuilder.build(project, library: library, filler: nil) else { return nil }
+        // The meter needs its own effects taps but exactly the same microphones.
+        guard let made = CompositionBuilder.build(project, library: library, filler: nil, exportAudio: sources) else {
+            throw ExportError.failed("Couldn’t prepare all the audio for loudness measurement. Check the recording and export again.")
+        }
+        try await sources.verify()
         let timeline = MeasuredTimeline(built: made)
         let job = Task.detached(priority: .userInitiated) {
-            try LoudnessAnalyzer.measure(timeline.built, range: range, progress: { _ in },
+            try LoudnessAnalyzer.measure(timeline.built, range: sources.range, progress: { _ in },
                                          isCancelled: { Task.isCancelled })
         }
         // The export being cancelled stops the measuring too.

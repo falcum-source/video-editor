@@ -32,7 +32,17 @@ struct EditorView: View {
     @State private var inspectorTool: InspectorTool?
     @State private var activeMask: UUID?
     @State private var showRenderSettings = false
-    @State private var tab = Tab.project
+    // Remember navigation only after the user deliberately applies an iPad
+    // workspace. Seed each editor once so another window cannot switch its tab.
+    @AppStorage("workspace.appliedTab") private var appliedTab: String?
+    @State private var sessionTab: Tab?
+    private var tab: Tab {
+        get { sessionTab ?? Tab.restored(appliedTab, from: savedPanels) }
+        nonmutating set {
+            sessionTab = newValue
+            if appliedTab != nil { appliedTab = newValue.rawValue }
+        }
+    }
     @State private var showVersions = false
     @State private var showMixer = false
     @State private var cut: TransitionCut?
@@ -43,8 +53,17 @@ struct EditorView: View {
     @AppStorage("workspace.explicitLandscapeSplit") private var requestedLandscapeSplit = false
     @AppStorage("workspace.timelineFirst") private var timelineFirst = false
     @AppStorage("workspace.browserRight") private var browserRight = false
-    @AppStorage("workspace.monitorPercent") private var monitorPercent = 50
-    @AppStorage("workspace.browserPercent") private var browserPercent = 42
+    @AppStorage("workspace.monitorPercent") private var storedMonitorPercent = 50
+    @AppStorage("workspace.browserPercent") private var storedBrowserPercent = 42
+
+    private var monitorPercent: Int { WorkspaceConfiguration.restoredMonitor(storedMonitorPercent) }
+    private var browserPercent: Int { WorkspaceConfiguration.restoredBrowser(storedBrowserPercent) }
+    private var monitorSize: Binding<Int> {
+        Binding(get: { monitorPercent }, set: { storedMonitorPercent = $0 })
+    }
+    private var browserSize: Binding<Int> {
+        Binding(get: { browserPercent }, set: { storedBrowserPercent = $0 })
+    }
 
     @AppStorage("workspace.panelArrangement") private var dockData = Data()
     @State private var sourceSession = WorkspaceSourceSession()
@@ -54,6 +73,7 @@ struct EditorView: View {
     @State private var browsePhotos = true
     @State private var commandSheet: EditorCommandSheet?
     @State private var compactBrowser: Bool?
+    @State private var compactSearchWidth: CGFloat?
     @State private var showPlaybackStats = false
     @State private var programGuides: Set<ProgramGuide> = []
 
@@ -70,7 +90,8 @@ struct EditorView: View {
         GeometryReader { geometry in
             // Choose the device layout before reserving space for the fixed project bar.
             let device = UIDevice.current.userInterfaceIdiom
-            let viewport = WorkspaceViewport(size: geometry.size, phone: device == .phone, pad: device == .pad)
+            let viewport = WorkspaceViewport(size: geometry.size, phone: device == .phone, pad: device == .pad,
+                                             compactSearchWidth: compactSearchWidth)
             let size = CGSize(width: geometry.size.width, height: max(0, geometry.size.height - 44))
             let sideBySide = viewport == .phoneColumns
             let docked = viewport == .desktop
@@ -116,6 +137,10 @@ struct EditorView: View {
                                     VStack(spacing: 0) {
                                         if !docked && showBrowser {
                                             mediaList
+                                                .onPreferenceChange(ProjectSearchActive.self) { active in
+                                                    compactSearchWidth = active && !sideBySide ? size.width : nil
+                                                }
+                                                .onDisappear { compactSearchWidth = nil }
                                         } else {
                                             if !sideBySide {
                                                 panelHeader("Program", note: resolution, panel: .monitor)
@@ -141,7 +166,7 @@ struct EditorView: View {
                 if !model.isDragging && !showVoiceOver {
                     PanelDividers(layout: canvas, panels: nil, phoneColumns: sideBySide,
                                   left: docked && (separate || !browserRight), right: docked && (separate || browserRight),
-                                  monitorPercent: $monitorPercent, browserPercent: $browserPercent)
+                                  monitorPercent: monitorSize, browserPercent: browserSize)
                 }
             }
 
@@ -216,6 +241,7 @@ struct EditorView: View {
         .onReceive(model.player.$isPlaying) { playing in
             if playing { compactBrowser = false }
         }
+        .onAppear { if sessionTab == nil { sessionTab = tab } }
         .onDisappear { controlWindows.disconnect(controlWindowID) }
         .onChange(of: ObjectIdentifier(model)) { _, _ in
             controlWindows.disconnect(controlWindowID)
@@ -317,9 +343,10 @@ struct EditorView: View {
         requestedLandscapeSplit = layout.separate
         browserRight = layout.browserRight
         timelineFirst = layout.timelineFirst
-        monitorPercent = layout.monitorPercent
-        browserPercent = layout.browserPercent
-        tab = layout.tab
+        storedMonitorPercent = layout.monitorPercent
+        storedBrowserPercent = layout.browserPercent
+        appliedTab = layout.tab.rawValue
+        sessionTab = layout.tab
         if let panels = layout.panels { arrangement = panels }
         else { dockData = Data() }
         showWorkspaces = false
@@ -360,8 +387,8 @@ struct EditorView: View {
 
     private func workspace(_ canvas: PanelLayout) -> some View {
         let binding = Binding(get: { arrangement }, set: { arrangement = $0 })
-        return PanelWorkspace(arrangement: binding, layout: canvas, monitorPercent: $monitorPercent,
-                              browserPercent: $browserPercent, resizingEnabled: !model.isDragging && !showVoiceOver,
+        return PanelWorkspace(arrangement: binding, layout: canvas, monitorPercent: monitorSize,
+                              browserPercent: browserSize, resizingEnabled: !model.isDragging && !showVoiceOver,
                               restore: restoreLayout, select: selectPane) { pane in
             switch pane {
             case .project:
@@ -408,7 +435,8 @@ struct EditorView: View {
 
     private func restorePanels() {
         dockData = Data()
-        tab = .project
+        appliedTab = nil
+        sessionTab = .project
     }
 
     private func restoreLayout() {
@@ -416,8 +444,8 @@ struct EditorView: View {
         setSplit(false)
         timelineFirst = false
         browserRight = false
-        monitorPercent = 50
-        browserPercent = 42
+        storedMonitorPercent = 50
+        storedBrowserPercent = 42
     }
 
     private var resolution: String {
@@ -855,7 +883,7 @@ struct EditorView: View {
             if viewport == .rows && showBrowser {
                 PreviewQualityMenu(model: model, showStats: $showPlaybackStats, guides: $programGuides, resolution: nil)
             }
-            Picker("Preview size", selection: $monitorPercent) {
+            Picker("Preview size", selection: monitorSize) {
                 if ![40, 50, 60].contains(monitorPercent) {
                     Text("\(monitorPercent)%").tag(monitorPercent)
                 }
@@ -874,7 +902,7 @@ struct EditorView: View {
                     if savedPanels.custom != nil { arrangement.move(.project, to: right ? .right : .left, swap: true) }
                 }))
                 let separate = landscapeSplit || savedPanels.custom != nil
-                Picker(separate ? "Side panel size" : "Browser width", selection: $browserPercent) {
+                Picker(separate ? "Side panel size" : "Browser width", selection: browserSize) {
                     if ![36, 42, 48].contains(browserPercent) {
                         Text(separate ? "Custom" : "\(browserPercent)%").tag(browserPercent)
                     }
@@ -986,7 +1014,7 @@ struct EditorView: View {
 
     private func mediaTab(photos: Bool) -> some View {
         let selected = browsePhotos == photos
-        return ViewThatFits(in: .horizontal) {
+        return ViewThatFits {
             Text(photos ? "Gallery" : "Project media").fixedSize()
             Image(systemName: photos ? "photo.on.rectangle" : "film.stack")
                 .font(.system(size: 16))
@@ -1004,17 +1032,19 @@ struct EditorView: View {
 
     private func browserContent(_ layout: MediaPanelLayout) -> some View {
         // Keep the same Photos selection, open bin and keyboard focus when resizing.
-        VStack(spacing: 0) {
+        let inset = layout.projectInset
+        let rail = layout.rail && inset == 0
+        return VStack(spacing: 0) {
             if browsePhotos {
-                PhotoBrowser(model: model, minimum: layout.galleryMinimum)
+                PhotoBrowser(model: model, minimum: layout.galleryMinimum, leadingInset: inset)
             } else {
-                ProjectBinBrowser(model: model) { projectGrid(compact: layout.compactTiles) }
+                ProjectBinBrowser(model: model, leadingInset: inset) { projectGrid(compact: layout.compactTiles) }
             }
         }
-        .padding(.leading, layout.rail ? 53 : 0)
-        .padding(.top, layout.rail ? 0 : 45)
+        .padding(.leading, rail ? 53 : 0)
+        .padding(.top, rail || inset > 0 ? 0 : 45)
         .overlay(alignment: .topLeading) {
-            if layout.rail {
+            if rail {
                 ScrollView(.vertical) {
                     VStack(spacing: 0) {
                         mediaSources(rail: true)
@@ -1027,9 +1057,11 @@ struct EditorView: View {
                 HStack(spacing: 0) {
                     mediaSources(rail: false)
                     Spacer(minLength: 0)
-                    MediaPasteButton(model: model, identifier: "browser.paste", compact: layout.size.width < 208)
+                    MediaPasteButton(model: model, identifier: "browser.paste", compact: inset > 0 || layout.size.width < 208)
+                        .frame(width: inset > 0 ? 48 : nil)
+                    if inset > 0 { Divider().frame(height: 22) }
                 }
-                .frame(height: 45)
+                .frame(width: inset > 0 ? inset : nil, height: 45)
                 .overlay(alignment: .bottom) { Divider() }
             }
         }

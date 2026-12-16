@@ -189,7 +189,7 @@ final class NearbyTransfer: ObservableObject {
                 }
             }
             server.start(queue: queue)
-        } catch { stop(error.localizedDescription) }
+        } catch { stop("Couldn’t start receiving. Check Wi-Fi and Local Network access, then try again.") }
     }
 
     func select(_ endpoint: NWEndpoint) {
