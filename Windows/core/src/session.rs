@@ -738,7 +738,7 @@ impl Session {
 
             // The Lumetri tone, creative section and vignette on one colour (color.rs), for checks.
             "lumetri" => {
-                let (grade, rgb, point) = (need(r.grade)?, need(r.rgb)?, need(r.point)?);
+                let (grade, rgb, point) = (need(r.grade)?.active(), need(r.rgb)?, need(r.point)?);
                 if rgb.len() != 3 { return Err(EditError::OutOfRange.to_string()); }
                 let c = [rgb[0], rgb[1], rgb[2]];
                 let toned = grade.tone.apply(c);
