@@ -58,6 +58,65 @@ final class PanelWorkspaceTests: XCTestCase {
     }
 
     @MainActor
+    func testCustomEffectsTabBecomesCompactFocusWithoutSplitting() throws {
+        let app = try openWorkspace(tab: "Project")
+        let effects = app.buttons["Effects"]
+        XCTAssertTrue(effects.waitForHittable())
+        effects.tap()
+        XCTAssertTrue(app.buttons["Effects panel menu"].waitForHittable())
+        XCUIDevice.shared.orientation = .portrait
+        XCTAssertTrue(app.buttons["Timeline"].waitForHittable())
+        XCTAssertTrue(effects.isSelected)
+        XCTAssertFalse(app.buttons["Effect Controls"].isSelected)
+        XCTAssertTrue(app.buttons["effect.add.motionBlur"].waitForExistence(timeout: 4))
+        app.buttons["Layout"].tap()
+        app.buttons["Restore layout"].tap()
+    }
+
+    @MainActor
+    func testGroupedEffectsFollowExplicitChoicesAcrossRotation() throws {
+        let device = XCUIDevice.shared
+        defer { device.orientation = .portrait }
+        let app = try openWorkspace(tab: "Project")
+        let controls = app.buttons["Effect Controls"]
+        let effects = app.buttons["Effects"]
+        let timeline = app.buttons["Timeline"]
+        let menu = app.buttons["Effect Controls panel menu"]
+        XCTAssertTrue(menu.waitForHittable())
+        menu.tap()
+        app.buttons["Move to Left"].tap()
+        XCTAssertTrue(controls.waitForHittable())
+
+        // Moving a panel into a group alone must not override compact focus.
+        device.orientation = .portrait
+        XCTAssertTrue(timeline.waitForHittable())
+        XCTAssertTrue(timeline.isSelected)
+        effects.tap()
+        device.orientation = .landscapeLeft
+        XCTAssertTrue(app.buttons["Effects panel menu"].waitForHittable())
+        XCTAssertTrue(effects.isSelected)
+        let program = app.buttons["Program panel menu"]
+        let edge = program.frame.minX
+        let tile = app.buttons["effect.add.motionBlur"]
+        XCTAssertTrue(tile.waitForExistence(timeout: 4))
+        tile.tap()
+        XCTAssertTrue(menu.waitForHittable())
+        XCTAssertTrue(controls.isSelected)
+        XCTAssertEqual(program.frame.minX, edge, accuracy: 1)
+
+        device.orientation = .portrait
+        XCTAssertTrue(timeline.waitForHittable())
+        XCTAssertTrue(controls.isSelected)
+        XCTAssertFalse(effects.isSelected)
+        XCTAssertTrue(app.sliders["effect.parameter.motionBlur.shutterAngle"].waitForExistence(timeout: 4))
+        device.orientation = .landscapeLeft
+        XCTAssertTrue(menu.waitForHittable())
+        XCTAssertEqual(program.frame.minX, edge, accuracy: 1)
+        menu.tap()
+        app.buttons["Restore layout"].tap()
+    }
+
+    @MainActor
     func testArrangeGroupFloatAndRestore() throws {
         defer { XCUIDevice.shared.orientation = .portrait }
         let app = try openWorkspace(tab: "Effects")

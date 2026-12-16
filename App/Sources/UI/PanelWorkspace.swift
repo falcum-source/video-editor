@@ -7,6 +7,7 @@ struct PanelWorkspace<Content: View>: View {
     @Binding var browserPercent: Int
     let resizingEnabled: Bool
     let restore: () -> Void
+    let select: (EditorPane) -> Void
     @ViewBuilder let content: (EditorPane) -> Content
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -79,7 +80,7 @@ struct PanelWorkspace<Content: View>: View {
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 0) {
                         ForEach(tabs, id: \.self) { item in
-                            Button { arrangement.reveal(item) } label: {
+                            Button { select(item) } label: {
                                 WorkspaceTab(title: item.rawValue, selected: item == pane)
                             }
                             .buttonStyle(.plain)
@@ -130,7 +131,7 @@ struct PanelWorkspace<Content: View>: View {
             if !arrangement.windows.isEmpty {
                 Menu("Bring to front") {
                     ForEach(arrangement.windows, id: \.self) { window in
-                        Button(window.rawValue) { arrangement.reveal(window) }
+                        Button(window.rawValue) { select(window) }
                     }
                 }
             }

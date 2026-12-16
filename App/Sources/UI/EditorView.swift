@@ -265,11 +265,23 @@ struct EditorView: View {
         arrangement = panels
     }
 
+    // Mirror explicit choices only. A saved workspace can show several tabs at
+    // once, so inferring focus on rotation would override the compact default.
+    private func selectPane(_ pane: EditorPane) {
+        switch pane {
+        case .effects: tab = .effects
+        case .controls: tab = .controls
+        case .project: tab = .project
+        case .sequence, .program: tab = .timeline
+        }
+        if savedPanels.custom != nil { arrangement.reveal(pane) }
+    }
+
     private func workspace(_ canvas: PanelLayout) -> some View {
         let binding = Binding(get: { arrangement }, set: { arrangement = $0 })
         return PanelWorkspace(arrangement: binding, layout: canvas, monitorPercent: $monitorPercent,
                               browserPercent: $browserPercent, resizingEnabled: !model.isDragging && !showVoiceOver,
-                              restore: restoreLayout) { pane in
+                              restore: restoreLayout, select: selectPane) { pane in
             switch pane {
             case .project:
                 mediaList
@@ -287,7 +299,7 @@ struct EditorView: View {
             case .effects, .controls:
                 let separate = arrangement.floating || arrangement.dock(of: .controls) != arrangement.dock(of: .effects)
                 EditorEffects(model: model, controls: pane == .controls, paired: separate) {
-                    arrangement.reveal(.controls)
+                    selectPane(.controls)
                 }
             }
         }
@@ -403,7 +415,7 @@ struct EditorView: View {
 
     private func effectsPanel(controls: Bool, paired: Bool = false) -> some View {
         EditorEffects(model: model, controls: controls, paired: paired) {
-            if !paired { tab = .controls }
+            if !paired { selectPane(.controls) }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(Studio.panel)
@@ -461,7 +473,11 @@ struct EditorView: View {
                     let selectedEffect = tab == .effects || tab == .controls
                     let active = item == first ? !selectedEffect : tab == item || (paired && selectedEffect)
                     Button {
-                        tab = item
+                        switch item {
+                        case .effects: selectPane(.effects)
+                        case .controls: selectPane(.controls)
+                        case .project, .timeline: tab = item
+                        }
                     } label: {
                         let symbol = item == .effects ? "sparkles" : (item == .controls ? "slider.horizontal.3" : "rectangle.stack")
                         let iconOnly = (narrow && (item != .effects || area.size.width < 160))
