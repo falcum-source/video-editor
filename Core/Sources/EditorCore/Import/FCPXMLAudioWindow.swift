@@ -17,6 +17,15 @@ extension FCPXMLImporter.Reader {
         return TimeRange(start: s, duration: d)
     }
 
+    /// Time in the wrapper at which the underlying recording would be at
+    /// source zero. The same origin applies to split boundaries and gain keys.
+    static func audioOrigin(of piece: XMLNode, assetStart: Time) -> Time? {
+        guard let offset = piece["offset"] == nil ? .zero : ImportTime.rational(piece["offset"]),
+              let from = piece["start"] == nil ? (piece["offset"] == nil ? assetStart : offset)
+                : ImportTime.rational(piece["start"]) else { return nil }
+        return offset - (from - assetStart)
+    }
+
     private static func soundWindow(_ element: XMLNode, local: TimeRange, source: Time,
                                     piece: XMLNode?, assetStart: Time) -> SoundWindow? {
         guard var base = interval(element, start: "audioStart", duration: "audioDuration", fallback: local) else {
@@ -27,11 +36,10 @@ extension FCPXMLImporter.Reader {
             // A wrapped audio piece can start elsewhere in the source file.
             guard let bounds = interval(piece, start: "offset", duration: "duration",
                                         fallback: TimeRange(start: .zero, end: max(.zero, base.end))),
-                  let from = piece["start"] == nil ? (piece["offset"] == nil ? assetStart : bounds.start)
-                    : ImportTime.rational(piece["start"]),
+                  let origin = audioOrigin(of: piece, assetStart: assetStart),
                   piece.child("timeMap") == nil else { return nil }
             base = base.clipped(to: bounds)
-            sourceAtStart = from - assetStart + (local.start - bounds.start)
+            sourceAtStart = local.start - origin
         }
         var common: TimeRange?
         for component in element.children("audio-channel-source")

@@ -469,12 +469,17 @@ enum FCPXMLImporter {
                                             sourceStart: source - a.start, speed: retime.speed)
             raw.transitionIn = transition
             raw.reversed = retime.reversed
-            adjustments(el, into: &raw, label: label, localStart: localStart)
+            let pieces = el.name == "audio" ? [el] : el.children("audio").filter { $0["lane"] == nil }
+            let origin = el.name == "clip" ? pieces.first.flatMap { Self.audioOrigin(of: $0, assetStart: a.start) } : nil
+            adjustments(el, into: &raw, label: label, localStart: localStart, audioOrigin: origin)
             if el.name == "clip" {
-                for p in el.children where p.name == "video" || p.name == "audio" { adjustments(p, into: &raw, label: label, localStart: localStart) }
+                for p in el.children where (p.name == "video" || p.name == "audio") && p["lane"] == nil {
+                    // The audio element's own keys use recording timecode, unlike its parent's.
+                    adjustments(p, into: &raw, label: label, localStart: localStart,
+                                audioOrigin: p.name == "audio" ? a.start : nil)
+                }
             }
             let isVideo = (el.name == "video" || (el.name == "clip" && el.child("video") != nil)) && a.video
-            let pieces = el.name == "audio" ? [el] : el.children("audio").filter { $0["lane"] == nil }
             if isVideo && (!a.audio || el.name == "video" || el["srcEnable"] == "video" || pieces.isEmpty) {
                 raw.muted = true
             } else if pieces.count > 1 || pieces.first.map({ $0["ref"] != ref }) == true {
@@ -543,17 +548,42 @@ enum FCPXMLImporter {
 
         /// Volume, opacity and position, where simple; anything else is named in a warning. `localStart` is the
         /// clip's own time at its start, which keyframe times count from.
-        mutating func adjustments(_ el: XMLNode, into raw: inout ImportBuilder.RawClip, label: String, localStart: Time = .zero) {
+        mutating func adjustments(_ el: XMLNode, into raw: inout ImportBuilder.RawClip, label: String,
+                                  localStart: Time = .zero, audioOrigin: Time? = nil) {
             for adj in el.children {
                 switch adj.name {
                 case "adjust-volume":
-                    if let db = Self.decibels(adj["amount"]) { raw.volume *= pow(10, db / 20) }
-                    let list = animation(adj, raw: raw, localStart: localStart) { Self.decibels($0).map { pow(10, $0 / 20) } }
-                    if let list { raw.keyframes.volume = list } else { builder.warn("Volume changes over time on \(label) weren't brought in.") }
+                    let parentGain = raw.volume
+                    let gain = Self.decibels(adj["amount"]).map { pow(10, $0 / 20) } ?? 1
+                    raw.volume *= gain
+                    // A J cut can start earlier than the picture. Retain the
+                    // signed delta until after mapping the key to its file.
+                    let list = animation(adj, sourceTime: { time in
+                        if let audioOrigin { return max(.zero, time - audioOrigin) }
+                        return max(.zero, raw.sourceStart + (time - localStart).scaled(by: raw.speed))
+                    }) { Self.decibels($0).map { pow(10, $0 / 20) } }
+                    guard let list else {
+                        builder.warn("Volume changes over time on \(label) weren't brought in.")
+                        continue
+                    }
+                    // A wrapped piece and its parent both affect the sound. A
+                    // static level scales the other's envelope, even at unity.
+                    guard list.isEmpty || raw.keyframes.volume.isEmpty else {
+                        raw.muted = true
+                        builder.warn("Two volume animations on \(label) can’t be combined. Its audio was muted.")
+                        continue
+                    }
+                    let scale = list.isEmpty ? gain : parentGain
+                    if !list.isEmpty { raw.keyframes.volume = list }
+                    if scale != 1 {
+                        for i in raw.keyframes.volume.indices { raw.keyframes.volume[i].value *= scale }
+                    }
                 case "adjust-blend":
                     if let a = adj["amount"].flatMap(Double.init) { raw.opacity = a }
                     if adj["mode"] != nil && adj["mode"] != "0" { builder.warn("The blend mode on \(label) wasn't brought in.") }
-                    let list = animation(adj, raw: raw, localStart: localStart) { Double($0) }
+                    let list = animation(adj, sourceTime: { time in
+                        raw.sourceStart + max(.zero, time - localStart).scaled(by: raw.speed)
+                    }) { Double($0) }
                     if let list { raw.keyframes.opacity = list } else { builder.warn("Opacity changes over time on \(label) weren't brought in.") }
                 case "adjust-transform":
                     // FCPXML positions are in hundredths of the frame's height, y up; turns are anticlockwise.
@@ -583,7 +613,7 @@ enum FCPXMLImporter {
         /// The keyframes of an adjustment's `amount`, at the clip's source times, straight lines between them: [] when
         /// it has none, nil when it changes over time in a way that can't be read (other parameters, or a keyframe
         /// that isn't a number). Fades are read with the transitions.
-        func animation(_ adj: XMLNode, raw: ImportBuilder.RawClip, localStart: Time, value: (String) -> Double?) -> [Keyframe]? {
+        func animation(_ adj: XMLNode, sourceTime: (Time) -> Time, value: (String) -> Double?) -> [Keyframe]? {
             var out: [Keyframe] = []
             for param in adj.children("param") {
                 guard param["name"] == "amount" else { return nil }
@@ -591,8 +621,7 @@ enum FCPXMLImporter {
                     guard child.name == "keyframeAnimation" else { return nil }
                     for k in child.children("keyframe") {
                         guard let time = ImportTime.rational(k["time"]), let v = k["value"].flatMap(value), v.isFinite else { return nil }
-                        let source = raw.sourceStart + max(.zero, time - localStart).scaled(by: raw.speed)
-                        out.append(Keyframe(time: source, value: v))
+                        out.append(Keyframe(time: sourceTime(time), value: v))
                     }
                 }
             }

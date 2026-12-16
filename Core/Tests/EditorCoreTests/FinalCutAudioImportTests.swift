@@ -195,6 +195,86 @@ final class FinalCutAudioImportTests: XCTestCase {
         XCTAssertTrue(try XCTUnwrap(picture.project.videoTracks.first?.clips.first).muted)
     }
 
+    private func levelKeys(_ quiet: String, _ loud: String) -> String {
+        """
+        <adjust-volume amount="0dB"><param name="amount"><keyframeAnimation>
+            <keyframe time="\(quiet)" value="-96dB"/><keyframe time="\(loud)" value="0dB"/>
+        </keyframeAnimation></param></adjust-volume>
+        """
+    }
+
+    private func checkEarlyGain(_ project: Project, file: StaticString = #filePath, line: UInt = #line) throws {
+        let sound = try XCTUnwrap(project.audioTracks.first?.clips.first, file: file, line: line)
+        XCTAssertFalse(sound.muted, file: file, line: line)
+        XCTAssertEqual(sound.audioStreamIndex, 1, file: file, line: line)
+        let keys = sound.keyframes.volume
+        XCTAssertEqual(keys.map(\.time), [Time(seconds: 2), Time(seconds: 3)], file: file, line: line)
+        XCTAssertLessThan(try XCTUnwrap(keys.first?.value), 0.0001, file: file, line: line)
+        XCTAssertEqual(try XCTUnwrap(keys.last?.value), 1, accuracy: 0.0001, file: file, line: line)
+        XCTAssertEqual(project.problems(), [], file: file, line: line)
+    }
+
+    func testDialogueGainBeforePictureInPointSurvivesBothXMLFormats() throws {
+        let body = """
+        <asset-clip ref="r2" offset="2s" start="3603s" duration="3s" audioStart="3602s" audioDuration="3s">
+            \(levelKeys("3602s", "3603s"))\(disabled)\(second)
+        </asset-clip>
+        """
+        let result = try read(body, layout: camera, timecode: "3600s")
+        XCTAssertTrue(result.warnings.isEmpty)
+        try checkEarlyGain(result.project)
+        for format in [ExchangeFormat.fcpxml, .xmeml] {
+            let export = ExchangeExporter.export(result.project, format: format)
+            let decoded = try ProjectImporter.importProject(data: export.data, fileName: export.fileName)
+            try checkEarlyGain(decoded.project)
+        }
+    }
+
+    func testWrappedGainUsesAudioTimecodeWhetherWrittenOnPieceOrParent() throws {
+        for child in [false, true] {
+            let body = """
+            <clip offset="2s" start="1s" duration="3s" audioStart="1/2s" audioDuration="3s">
+                \(child ? "" : levelKeys("1/2s", "3/2s"))
+                <video ref="r2" start="3601s" offset="0s" duration="5s"/>
+                <audio ref="r2" start="3602s" offset="1/2s" duration="5s">
+                    \(child ? levelKeys("3602s", "3603s") : "")
+                </audio>
+                \(disabled)\(second)
+            </clip>
+            """
+            let result = try read(body, layout: camera, timecode: "3600s")
+            XCTAssertTrue(result.warnings.isEmpty)
+            try checkEarlyGain(result.project)
+        }
+    }
+
+    func testWrappedStaticLevelScalesGainKeysButTwoAnimationsCannotReplaceEachOther() throws {
+        func wrapped(_ parent: String, _ child: String) throws -> ImportedProject {
+            let body = """
+            <clip offset="2s" start="1s" duration="3s" audioStart="1/2s" audioDuration="3s">
+                \(parent)
+                <video ref="r2" start="3601s" offset="0s" duration="5s"/>
+                <audio ref="r2" start="3602s" offset="1/2s" duration="5s">\(child)</audio>
+                \(disabled)\(second)
+            </clip>
+            """
+            return try read(body, layout: camera, timecode: "3600s")
+        }
+        let parent = levelKeys("1/2s", "3/2s")
+        let child = levelKeys("3602s", "3603s")
+        try checkEarlyGain(wrapped(parent, #"<adjust-volume amount="0dB"/>"#).project)
+        let quiet = #"<adjust-volume amount="-6dB"/>"#
+        for result in [try wrapped(parent, quiet), try wrapped(quiet, child)] {
+            let sound = try XCTUnwrap(result.project.audioTracks.first?.clips.first)
+            XCTAssertFalse(sound.muted)
+            XCTAssertEqual(try XCTUnwrap(sound.keyframes.volume.last?.value), pow(10, -6.0 / 20), accuracy: 0.0001)
+        }
+        let conflict = try wrapped(parent, child)
+        XCTAssertTrue(try XCTUnwrap(conflict.project.videoTracks.first?.clips.first).muted)
+        XCTAssertTrue(conflict.project.audioTracks.flatMap(\.clips).isEmpty)
+        XCTAssertTrue(conflict.warnings.contains { $0.contains("muted") })
+    }
+
     func testSplitEditsSurviveBothXMLFormats() throws {
         let cameraClip = """
         <asset-clip ref="r2" start="1s" duration="4s" audioStart="2s" audioDuration="1s">
