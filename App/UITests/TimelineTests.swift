@@ -21,10 +21,13 @@ final class TimelineTests: XCTestCase {
 
         let fade = app.descendants(matching: .any)["timeline.fadeIn"]
         XCTAssertTrue(fade.waitForExistence(timeout: 3))
+        let fadeReading = fade.value as? String
+        XCTAssertNotNil(fadeReading)
         let start = fade.frame.midX
         let grip = fade.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
         grip.press(forDuration: 0.1, thenDragTo: grip.withOffset(CGVector(dx: 48, dy: 0)))
         XCTAssertGreaterThan(fade.frame.midX, start + 20)
+        XCTAssertNotEqual(fade.value as? String, fadeReading)
         XCTAssertTrue(play.isEnabled)
         XCTAssertTrue(app.buttons["Trim tool"].isEnabled)
         XCTAssertTrue(app.buttons["Undo"].isEnabled)
@@ -34,14 +37,18 @@ final class TimelineTests: XCTestCase {
         add(faded)
         app.buttons["Undo"].tap()
         XCTAssertEqual(fade.frame.midX, start, accuracy: 2)
+        XCTAssertEqual(fade.value as? String, fadeReading)
         XCTAssertFalse(app.buttons["Undo"].isEnabled)
 
         let handle = app.descendants(matching: .any)["timeline.trimStart"]
         XCTAssertTrue(handle.waitForExistence(timeout: 3))
+        let handleReading = handle.value as? String
+        XCTAssertNotNil(handleReading)
         let original = handle.frame.midX
         let edge = handle.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
         edge.press(forDuration: 0.1, thenDragTo: edge.withOffset(CGVector(dx: 48, dy: 0)))
         XCTAssertGreaterThan(handle.frame.midX, original + 20)
+        XCTAssertNotEqual(handle.value as? String, handleReading)
         for label in ["Back to projects", "Split at playhead", "timeline.multiselect"] {
             XCTAssertTrue(app.buttons[label].isEnabled, "\(label) stayed disabled after the trim")
         }
@@ -51,6 +58,7 @@ final class TimelineTests: XCTestCase {
         add(trimmed)
         app.buttons["Undo"].tap()
         XCTAssertEqual(handle.frame.midX, original, accuracy: 2)
+        XCTAssertEqual(handle.value as? String, handleReading)
         XCTAssertFalse(app.buttons["Undo"].isEnabled)
 
         let clock = app.staticTexts["editor.timecode"]

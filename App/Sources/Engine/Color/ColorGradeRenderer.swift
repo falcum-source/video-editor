@@ -3,17 +3,27 @@ import EditorCore
 import Foundation
 
 /// After basic correction, follow ColorAdjustment.applyGrade in display space. Apply
-/// spatial detail with Creative and finish with the vignette.
+/// spatial detail after the secondary and finish with the vignette.
 /// Safe from any thread.
 enum ColorGradeRenderer {
     /// The space the grade works in: display colours, as colourists' tools and `.cube` files expect.
     static let gradeSpace = CGColorSpace(name: CGColorSpace.itur_709) ?? CGColorSpaceCreateDeviceRGB()
 
-    static func apply(_ image: CIImage, _ color: ColorAdjustment, sourceTime: Time) -> CIImage {
-        guard !color.isBasicOnly else { return image }
+    static func apply(_ image: CIImage, _ color: ColorAdjustment, sourceTime: Time,
+                      keepHighlights: Bool = false) -> CIImage {
+        let grade = color.grade.active
+        guard color.lut != nil || !grade.isIdentity else { return image }
+        if keepHighlights {
+            return HDRRenderer.gradeKeepingHighlights(image) {
+                draw($0, grade: grade, lut: color.lut, sourceTime: sourceTime)
+            }
+        }
+        return draw(image, grade: grade, lut: color.lut, sourceTime: sourceTime)
+    }
+
+    private static func draw(_ image: CIImage, grade: ColorGrade, lut: LUTReference?, sourceTime: Time) -> CIImage {
         let extent = image.extent
         guard extent.width > 0, extent.height > 0, !extent.isInfinite else { return image }
-        let grade = color.grade
         var out = image.matchedFromWorkingSpace(to: gradeSpace) ?? image
 
         let tone = grade.tone
@@ -25,7 +35,7 @@ enum ColorGradeRenderer {
         if let match = grade.match, let cube = CubeCache.shared.cube(for: match) {
             out = cube.apply(to: out)
         }
-        if let lut = color.lut {
+        if let lut {
             let k = lut.intensity(at: sourceTime)
             if k > 0, let cube = LUTLibrary.shared.cube(for: lut) {
                 let looked = cube.apply(to: out)
@@ -46,11 +56,6 @@ enum ColorGradeRenderer {
                 tint(look.highlightTintHue, look.highlightTintAmount),
             ]) ?? out
         }
-        if look.sharpen.isFinite, look.sharpen != 0, let kernel = detailKernel {
-            let amount = min(max(look.sharpen, -1), 1)
-            out = kernel.apply(extent: extent, roiCallback: { _, rect in rect.insetBy(dx: -1, dy: -1) },
-                               arguments: [out.clampedToExtent(), amount]) ?? out
-        }
         if !grade.curves.isIdentity { out = curves(out, grade.curves) }
         if !grade.wheelsAreNeutral, let kernel = wheelsKernel {
             func v(_ w: ColorWheel) -> CIVector {
@@ -69,6 +74,11 @@ enum ColorGradeRenderer {
                 CIVector(x: CGFloat(s.saturation), y: CGFloat(s.brightness)),
                 CIVector(x: s.invert ? 1 : 0, y: s.showMask ? 1 : 0),
             ]) ?? out
+        }
+        if look.sharpen.isFinite, look.sharpen != 0, let kernel = detailKernel {
+            let amount = min(max(look.sharpen, -1), 1)
+            out = kernel.apply(extent: extent, roiCallback: { _, rect in rect.insetBy(dx: -1, dy: -1) },
+                               arguments: [out.clampedToExtent(), amount]) ?? out
         }
         let vignette = grade.vignette
         if !vignette.isIdentity, let kernel = vignetteKernel {
@@ -214,21 +224,34 @@ struct ColorMatchGrid {
 final class CubeCache: @unchecked Sendable {
     static let shared = CubeCache()
     private let lock = NSLock()
-    private var cubes: [ColorMatch: ColorCube] = [:]
+    private var cubes: [ColorMatch: (cube: ColorCube, used: UInt64)] = [:]
+    private var tick: UInt64 = 0
     private var lastGrid: (key: ColorMatch, grid: ColorMatchGrid)?
 
+    // Called under lock. Keep a second layer's table hot while a strength drag on the
+    // first layer generates dozens of cubes. Flushing all 16 also evicted its Lab grid.
+    private func touch(_ match: ColorMatch) -> ColorCube? {
+        guard let index = cubes.index(forKey: match) else { return nil }
+        tick &+= 1
+        cubes.values[index].used = tick
+        return cubes.values[index].cube
+    }
+
     func cube(for match: ColorMatch) -> ColorCube? {
-        if let found = lock.withLock({ cubes[match] }) { return found }
+        if let found = lock.withLock({ touch(match) }) { return found }
         var key = match
         key.strength = 1
         let cached = lock.withLock { lastGrid?.key == key ? lastGrid?.grid : nil }
         let grid = cached ?? ColorMatchGrid(key)
         let cube = ColorCube(side: ColorMatchGrid.side, data: grid.data(strength: match.strength))
         return lock.withLock {
-            if let found = cubes[match] { return found }
+            if let found = touch(match) { return found }
             lastGrid = (key, grid)
-            if cubes.count >= 16 { cubes.removeAll() }
-            cubes[match] = cube
+            if cubes.count >= 16, let oldest = cubes.min(by: { $0.value.used < $1.value.used }) {
+                cubes.removeValue(forKey: oldest.key)
+            }
+            tick &+= 1
+            cubes[match] = (cube, tick)
             return cube
         }
     }

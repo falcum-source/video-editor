@@ -76,6 +76,19 @@ final class SpeakerDetectionTests: XCTestCase {
         XCTAssertEqual(EditorModel.reservedSpeakerIDs(in: files, observed: []), [0, 1, 2])
     }
 
+    func testSharedNumberStaysReservedWhenOnlyOneRecordingWasMeasured() {
+        let a = UUID(), b = UUID()
+        var first = sample(a), offTimeline = sample(b)
+        first.words[0].speaker = 5
+        offTimeline.words[0].speaker = 5
+        let reserved = EditorModel.reservedSpeakerIDs(in: [a: first, b: offTimeline], observed: [5])
+        XCTAssertEqual(reserved, [5])
+        let reading = SpeakerReading(pitch: 3, brightness: -10, level: -20, sourceID: a)
+        let words: [(SpeakerReading, Int?)] = [(reading, 5), (reading, nil), (reading, nil)]
+        XCTAssertEqual(SpeakerReading.labels(words, reserved: reserved), [5, nil, nil])
+        XCTAssertEqual(SpeakerReading.labels(words, reserved: []), [5, 5, 5])
+    }
+
     func testEmptyRecognitionLeavesSourceAvailableForRetry() {
         let id = UUID()
         let locale = Locale(identifier: "en-US")

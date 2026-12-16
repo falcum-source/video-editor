@@ -14,7 +14,7 @@ use std::sync::Arc;
 #[allow(dead_code)]
 pub mod audio_fx;
 #[cfg_attr(not(windows), allow(dead_code))]
-mod maths;
+pub(crate) mod maths;
 #[allow(dead_code)]
 pub mod mix;
 // The preview's decode scheduling and pixel copying: used by the Windows engine, tested on every machine.
@@ -57,6 +57,8 @@ pub struct Probe {
     pub has_audio: bool,
     /// A video's colour, as its file says (HDR: PQ or HLG); None when it says nothing or isn't a video.
     pub color: Option<editor_core::hdr::MediaColorInfo>,
+    /// The file's sound tracks when it has more than one (kept on the media item, so each can be played alone).
+    pub audio_streams: Vec<editor_core::audio_streams::MediaAudioStream>,
     /// The picture's and the sound's codec in words ("H.264", "AAC"); None when the file's type didn't say.
     pub video_codec: Option<String>,
     pub audio_codec: Option<String>,
@@ -79,6 +81,7 @@ impl Probe {
             id: editor_core::Id::new(), name, kind: self.kind, file_name, duration: self.duration, width: self.width,
             height: self.height, frame_rate: self.frame_rate, has_audio: self.has_audio, extra: Default::default(),
         };
+        if self.audio_streams.len() > 1 { item.set_audio_streams(Some(self.audio_streams.clone())); }
         if self.color.is_some_and(|c| c.is_hdr()) { editor_core::hdr::set_media_color(&mut item, self.color); }
         // Kept with the item until it is added to the project, where the Project panel's details take them.
         for (key, codec) in [(CODEC_KEYS[0], &self.video_codec), (CODEC_KEYS[1], &self.audio_codec)] {
@@ -230,6 +233,8 @@ pub struct SoundClip {
     pub effects: Option<Arc<ClipEffects>>,
     /// Its track's place in the project, for the track meters.
     pub track: usize,
+    /// The censored words on this sound track of the clip.
+    pub censors: Arc<Vec<maths::CensorSpan>>,
 }
 
 /// A clip's audio effects, as playback runs them.
@@ -245,7 +250,7 @@ impl SoundClip {
     pub fn plain(path: PathBuf, start: Time, duration: Time, source_start: Time, speed: f64, volume: f64) -> SoundClip {
         SoundClip {
             path, start, duration, source_start, speed, volume, fade_in: Time::ZERO, fade_out: Time::ZERO,
-            loudness: None, mix: mix::TrackMix::UNITY, effects: None, track: 0,
+            loudness: None, mix: mix::TrackMix::UNITY, effects: None, track: 0, censors: Default::default(),
         }
     }
 
@@ -265,12 +270,17 @@ impl SoundClip {
 pub fn sound_clips(project: &Project, media_folder: &Path) -> Vec<SoundClip> {
     let mut out: Vec<SoundClip> = mix::heard_clips(project)
         .into_iter()
-        .filter_map(|h| {
+        .flat_map(|h| {
             let clip = &project.tracks[h.track].clips[h.clip];
-            let item = project.media_item(clip.media_id)?;
+            let Some(item) = project.media_item(clip.media_id) else { return vec![] };
             let effects = audio_fx::AudioEffect::of_clip(clip);
-            Some(SoundClip {
-                path: media_folder.join(&item.file_name),
+            let effects = (!effects.is_empty()).then(|| Arc::new(ClipEffects { clip: clip.clone(), effects }));
+            let loudness = Arc::new(h.loudness);
+            // A clip plays one sound track of its file, or all of them mixed: one voice for each.
+            let mut streams = project.audio_streams_of(clip);
+            if streams.is_empty() { streams.push(0); }
+            streams.into_iter().map(|s| SoundClip {
+                path: maths::stream_path(&media_folder.join(&item.file_name), s.max(0) as usize),
                 start: clip.start,
                 duration: clip.duration,
                 source_start: clip.source_start,
@@ -278,11 +288,12 @@ pub fn sound_clips(project: &Project, media_folder: &Path) -> Vec<SoundClip> {
                 volume: clip.volume,
                 fade_in: clip.fade_in,
                 fade_out: clip.fade_out,
-                loudness: Some(Arc::new(h.loudness)),
+                loudness: Some(loudness.clone()),
                 mix: h.mix,
-                effects: (!effects.is_empty()).then(|| Arc::new(ClipEffects { clip: clip.clone(), effects })),
+                effects: effects.clone(),
                 track: h.track,
-            })
+                censors: Arc::new(maths::CensorSpan::of_clip(clip, s)),
+            }).collect()
         })
         .collect();
     out.sort_by_key(|c| c.heard().0);
@@ -375,4 +386,45 @@ impl AudioPlayer {
     pub fn peak_hold(&self) -> f64 { self.inner.peak_hold() }
     #[allow(dead_code)]
     pub fn reset_peak_hold(&self) { self.inner.reset_peak_hold() }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use editor_core::audio_streams::MediaAudioStream;
+    use editor_core::{Id, MediaItem, MediaKind, PlaceMode};
+
+    fn project_with_three_tracks(play: Option<i64>) -> Project {
+        let mut p = Project::new("Streams");
+        let mut item = MediaItem { id: Id::new(), name: "game".into(), kind: MediaKind::Video, file_name: "game.mkv".into(), duration: Time::seconds(10.0),
+            width: 1920, height: 1080, frame_rate: None, has_audio: true, extra: Default::default() };
+        item.set_audio_streams(Some((0..3).map(|i| MediaAudioStream { index: i, track_id: i + 1, channels: 2, name: None, language: None,
+            duration: Time::seconds(10.0), enabled: true }).collect()));
+        p.media.push(item.clone());
+        let track = p.track_for(MediaKind::Video).unwrap();
+        let clip = p.insert(item.id, track, Time::ZERO, PlaceMode::NearestFree, false).unwrap();
+        p.adjust(clip.id, |c| c.audio_stream = play).unwrap();
+        p
+    }
+
+    #[test]
+    fn a_clip_playing_every_sound_track_gives_one_voice_for_each() {
+        let p = project_with_three_tracks(Some(Clip::ALL_AUDIO_STREAMS));
+        let clips = sound_clips(&p, Path::new("media"));
+        let paths: Vec<_> = clips.iter().filter(|c| c.path.to_string_lossy().contains("game.mkv")).map(|c| maths::split_stream_path(&c.path)).collect();
+        assert_eq!(paths.len(), 3, "{paths:?}");
+        let mut tracks: Vec<usize> = paths.iter().map(|p| p.1).collect();
+        tracks.sort();
+        assert_eq!(tracks, vec![0, 1, 2]);
+    }
+
+    #[test]
+    fn a_clip_playing_one_sound_track_gives_one_voice_for_it() {
+        let p = project_with_three_tracks(Some(2));
+        let clips = sound_clips(&p, Path::new("media"));
+        let paths: Vec<_> = clips.iter().map(|c| maths::split_stream_path(&c.path).1).collect();
+        assert_eq!(paths, vec![2]);
+        let first = project_with_three_tracks(None);
+        assert_eq!(sound_clips(&first, Path::new("media")).iter().map(|c| maths::split_stream_path(&c.path).1).collect::<Vec<_>>(), vec![0]);
+    }
 }

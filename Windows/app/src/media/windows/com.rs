@@ -166,6 +166,29 @@ pub fn open_reader(path: &Path, video: bool, gpu: Option<&IMFDXGIDeviceManager>)
     }
 }
 
+/// A file's sound tracks in order: each one's stream number in the reader and its channel count. A file with one
+/// sound track gives one; a file without sound, none. (Track 0 is what `MF_SOURCE_READER_FIRST_AUDIO_STREAM` reads.)
+pub fn audio_tracks(reader: &IMFSourceReader) -> Vec<(u32, usize)> {
+    use windows::Win32::Media::MediaFoundation::{MFMediaType_Audio, MF_MT_AUDIO_NUM_CHANNELS, MF_MT_MAJOR_TYPE};
+    let mut out = vec![];
+    for stream in 0..64u32 {
+        // SAFETY: plain getters on a reader we hold; an error means there is no such stream.
+        let Ok(t) = (unsafe { reader.GetNativeMediaType(stream, 0) }) else { break };
+        let is_audio = unsafe { t.GetGUID(&MF_MT_MAJOR_TYPE) }.is_ok_and(|g| g == MFMediaType_Audio);
+        if is_audio {
+            let channels = unsafe { t.GetUINT32(&MF_MT_AUDIO_NUM_CHANNELS) }.unwrap_or(0) as usize;
+            out.push((stream, channels));
+        }
+    }
+    out
+}
+
+/// The reader's stream number of the file's `ordinal`-th sound track (0: the first).
+pub fn audio_stream_number(reader: &IMFSourceReader, ordinal: usize) -> Option<u32> {
+    if ordinal == 0 { return Some(windows::Win32::Media::MediaFoundation::MF_SOURCE_READER_FIRST_AUDIO_STREAM.0 as u32); }
+    audio_tracks(reader).get(ordinal).map(|t| t.0)
+}
+
 /// Seeks a reader to `hns` (100 ns units).
 pub fn seek(reader: &IMFSourceReader, hns: i64) -> windows::core::Result<()> {
     let pos = Variant::i64(hns.max(0));
