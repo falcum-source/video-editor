@@ -152,6 +152,23 @@ final class ClipboardMediaTests: XCTestCase {
         XCTAssertEqual(offline.board.mediaWithFiles.first?.fileName, "")
     }
 
+    func testReplacementDuringPlaybackPreparationInvalidatesNewAndReusedFiles() throws {
+        let (sourceProject, board, take) = try selection()
+        for reuse in [false, true] {
+            var destination = reuse ? sourceProject : Project(name: "Destination")
+            destination.id = UUID()
+            let url = target.appendingPathComponent(take.fileName)
+            if reuse { try Data([1]).write(to: url, options: .atomic) }
+            let pending = try ClipboardMedia.prepare(board, from: source, to: target, destination: destination)
+            XCTAssertEqual(pending.added.isEmpty, reuse)
+            XCTAssertTrue(pending.destinationUnchanged)
+            try Data([9]).write(to: url, options: .atomic)
+            XCTAssertFalse(pending.destinationUnchanged)
+            pending.discard()
+            XCTAssertEqual(try Data(contentsOf: url), Data([9]))
+        }
+    }
+
     func testRejectsInvalidReferencesAndSymlinks() throws {
         let (_, valid, take) = try selection()
         let i = try XCTUnwrap(valid.media.firstIndex { $0.id == take.id })
