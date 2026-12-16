@@ -34,6 +34,7 @@ pub mod flow;
 pub mod hdr;
 pub mod gpu;
 pub mod image;
+pub mod radiant_glow;
 pub mod keyframes;
 pub mod look;
 pub mod lut;

@@ -114,12 +114,12 @@ fn slot_bytes(s: &Slot) -> u64 {
 }
 
 /// Every pass, for `warm_up` and the background compile.
-const ENTRIES: [&str; 55] = [
+const ENTRIES: [&str; 59] = [
     "in_rgba8", "in_rgba16", "in_nv12", "copy", "scale", "gauss", "box_blur", "comb_line", "comb_zoom", "spin", "grow", "bloom", "sharpen",
     "vignette", "chroma_key", "grain", "pixelate", "warp", "rgb_split", "glitch", "rgb_apart", "vhs", "flash", "whiten",
     "mirror", "kaleidoscope", "lens", "posterize", "invert", "letterbox", "crop", "pad", "colourise", "outline_under",
     "outline_over", "hdr_in", "colour", "mask_cut", "mask_redact", "subject_stretch", "subject_mix", "grade_vignette", "grade_detail", "enlarge", "nv12_pitched", "halve", "place", "light_leak", "luma_fade", "finish",
-    "blend", "fill", "encode", "nv12", "p010",
+    "blend", "fill", "encode", "nv12", "p010", "rg_down", "rg_scale", "rg_up", "rg_compose",
 ];
 
 const SHADERS: [&str; 2] = [include_str!("shaders/common.wgsl"), include_str!("shaders/passes.wgsl")];

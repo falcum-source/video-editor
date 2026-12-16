@@ -28,6 +28,8 @@ fn showcase(raw: &str) -> f64 {
         // A key needs a green screen; the test picture has none, so its usual settings show it best.
         "chromaKey" | "kaleidoscope" => 0.0,
         "crop" | "pixelate" => 0.12,
+        // Its threshold rises with the rest: a little, so the sunset still glows.
+        "radiantGlow" => 0.15,
         _ => 0.4,
     }
 }

@@ -138,6 +138,8 @@ extension EffectKind {
         case (.mirror, "mode"): return ["Left to right", "Right to left", "Top to bottom", "Bottom to top", "Four ways"]
         case (.removeBackground, "subject"): return ["People", "Any subject"]
         case (.removeBackground, "background"): return ["See-through", "Blur", "Colour"]
+        case (.radiantGlow, "luminanceOnly"), (.radiantGlow, "glowOnly"): return ["Off", "On"]
+        case (.radiantGlow, "blend"): return ["Add", "Screen"]
         default: return nil
         }
     }

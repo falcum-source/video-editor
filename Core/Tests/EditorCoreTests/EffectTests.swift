@@ -68,6 +68,36 @@ final class AnimatableTests: XCTestCase {
 }
 
 final class EffectTests: XCTestCase {
+    func testRadiantGlowSettingsAndOlderFiles() throws {
+        let kind = EffectKind.radiantGlow
+        XCTAssertEqual(kind.title, "Radiant glow")
+        XCTAssertTrue(EffectKind.allCases.contains(kind))
+        // Offered with the other glows.
+        XCTAssertEqual(EffectKind.allCases.firstIndex(of: kind), EffectKind.allCases.firstIndex(of: .glow).map { $0 + 1 })
+        XCTAssertEqual(kind.parameters.map(\.key), ["radius", "exposure", "threshold", "smoothness", "falloff", "tintHue",
+                                                   "tintAmount", "saturation", "chromatic", "luminanceOnly", "glowOnly",
+                                                   "blend", "quality"])
+        XCTAssertEqual(kind.parameter("radius")?.range, 1...1000)
+        XCTAssertEqual(kind.parameter("quality")?.defaultValue, 9)
+        XCTAssertEqual(kind.options("blend"), ["Add", "Screen"])
+        XCTAssertEqual(kind.options("glowOnly"), ["Off", "On"])
+        XCTAssertNil(kind.options("radius"))
+        // Saved with only some settings (or by an older build of this effect): the rest open at their defaults.
+        let json = #"{"id":"6F9619FF-8B86-D011-B42D-00C04FC964FF","kind":"radiantGlow","parameters":{"radius":{"value":400,"keyframes":[]}}}"#
+        let e = try JSONDecoder().decode(Effect.self, from: Data(json.utf8))
+        XCTAssertEqual(e.kind, .radiantGlow)
+        XCTAssertEqual(e.value("radius", at: .zero), 400)
+        XCTAssertEqual(e.value("threshold", at: .zero), 0.6)
+        XCTAssertEqual(Set(e.parameters.keys), Set(kind.parameters.map(\.key)))
+        // Out of range values are kept in range.
+        var loud = Effect(kind: .radiantGlow)
+        loud.parameters["exposure"] = Animatable(value: 9)
+        XCTAssertEqual(loud.value("exposure", at: .zero), 4)
+        // It round-trips.
+        let back = try JSONDecoder().decode(Effect.self, from: JSONEncoder().encode(e))
+        XCTAssertEqual(back, e)
+    }
+
     func testOldFilesOpenWithoutEffects() throws {
         var (p, video, _, _, v1, _) = makeProject()
         try p.append(media: video, toTrack: v1)

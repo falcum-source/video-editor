@@ -18,6 +18,8 @@ public struct EffectParameter: Hashable, Sendable {
 
 public enum EffectKind: String, Codable, CaseIterable, Sendable {
     case motionBlur, gaussianBlur, directionalBlur, sharpen, vignette, glow, chromaKey, filmGrain, pixelate
+    /// A very wide glow from the bright parts, built in linear light from many blurred sizes (RadiantGlow.swift).
+    case radiantGlow
     // Gaming and short-form effects (their names and settings: GamingEffects.swift).
     case cameraShake, rgbSplit, glitch, zoomPunch, flash, vhs, radialBlur, mirror, kaleidoscope, outlineGlow
     case lensDistortion, posterize, invert, letterbox, crop
@@ -29,8 +31,8 @@ public enum EffectKind: String, Codable, CaseIterable, Sendable {
 
     /// Every effect that can be added, in the order to offer them (without `unsupported`).
     public static let allCases: [EffectKind] = [
-        .motionBlur, .gaussianBlur, .directionalBlur, .sharpen, .vignette, .glow, .chromaKey, .filmGrain, .pixelate,
-        .cameraShake, .rgbSplit, .glitch, .zoomPunch, .flash, .vhs, .radialBlur, .mirror, .kaleidoscope,
+        .motionBlur, .gaussianBlur, .directionalBlur, .sharpen, .vignette, .glow, .radiantGlow, .chromaKey, .filmGrain,
+        .pixelate, .cameraShake, .rgbSplit, .glitch, .zoomPunch, .flash, .vhs, .radialBlur, .mirror, .kaleidoscope,
         .outlineGlow, .lensDistortion, .posterize, .invert, .letterbox, .crop, .removeBackground,
     ]
 
@@ -48,6 +50,7 @@ public enum EffectKind: String, Codable, CaseIterable, Sendable {
         case .sharpen: return "Sharpen"
         case .vignette: return "Vignette"
         case .glow: return "Glow"
+        case .radiantGlow: return "Radiant glow"
         case .chromaKey: return "Chroma key"
         case .filmGrain: return "Film grain"
         case .pixelate: return "Pixelate"
@@ -75,6 +78,8 @@ public enum EffectKind: String, Codable, CaseIterable, Sendable {
         case .glow:
             return [P(key: "intensity", title: "Intensity", range: 0...2, defaultValue: 0.6),
                     P(key: "radius", title: "Radius", range: 0...100, defaultValue: 20, unit: "px")]
+        case .radiantGlow:
+            return radiantGlowParameters
         case .chromaKey:
             // Hue 120 is green, 240 blue.
             return [P(key: "hue", title: "Key colour", range: 0...360, defaultValue: 120, unit: "°"),
