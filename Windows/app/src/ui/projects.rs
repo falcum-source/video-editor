@@ -161,6 +161,7 @@ impl ProjectsScreen {
     pub fn set_up_demo(&mut self, scene: &str) {
         match scene {
             "projects-search" => self.query = "tri".into(),
+            "crash-log" => self.crash_log = Some("12:00:01 INFO  started\n12:04:17 WARN  decoder fell back to the processor\n12:09:52 ERROR the render card was lost".into()),
             "recovery" => if let Some(p) = store::Store::in_documents().list().into_iter().next() { self.offer_recovery(p.folder); },
             _ => {}
         }
@@ -230,21 +231,23 @@ impl ProjectsScreen {
     /// The crash report: the last lines of the log of the run that ended unexpectedly, to read, copy or find.
     fn crash_window(&mut self, ctx: &egui::Context) {
         let Some(text) = self.crash_log.as_ref() else { return };
-        let mut open = true;
+        let (mut open, mut close) = (true, false);
         egui::Window::new("What happened").open(&mut open).default_size([720.0, 460.0]).collapsible(false).show(ctx, |ui| {
-            ui.label(RichText::new("The end of the app's log from the run that closed unexpectedly. If it happens again, copying this into a message helps find the cause.")
-                .color(theme::TEXT_DIM));
-            ui.horizontal(|ui| {
+            ui.set_min_width(600.0);
+            widgets::dialog_intro(ui, "The end of the app's log from the run that closed unexpectedly. If it happens again, copying this into a message helps find the cause.");
+            widgets::dialog_heading(ui, "Log");
+            egui::ScrollArea::both().auto_shrink([false, false]).max_height(340.0).stick_to_bottom(true).show(ui, |ui| {
+                ui.add(egui::Label::new(RichText::new(text.as_str()).monospace().size(theme::SMALL_SIZE)).wrap_mode(egui::TextWrapMode::Extend));
+            });
+            let buttons = widgets::dialog_buttons(ui, |ui| {
                 if widgets::plain_button(ui, "Copy", "Copy the log", true).clicked() { ui.ctx().copy_text(text.clone()); }
                 if widgets::plain_button(ui, "Open the logs folder", "Show the log files in File Explorer", true).clicked() {
                     if let Some(dir) = crate::applog::folder() { let _ = std::process::Command::new(if cfg!(windows) { "explorer" } else { "xdg-open" }).arg(dir).spawn(); }
                 }
-            });
-            ui.separator();
-            egui::ScrollArea::both().auto_shrink([false, false]).stick_to_bottom(true).show(ui, |ui| {
-                ui.add(egui::Label::new(RichText::new(text.as_str()).monospace().size(theme::SMALL_SIZE)).wrap_mode(egui::TextWrapMode::Extend));
-            });
+            }, "Close", None);
+            if buttons.cancel { close = true; }
         });
+        if close { open = false; }
         if !open { self.crash_log = None; }
     }
 

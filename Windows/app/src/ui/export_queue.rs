@@ -118,13 +118,15 @@ impl ExportQueue {
 
     pub fn ui(&mut self, ctx: &egui::Context) {
         if !self.open { return; }
-        let mut open = true;
+        let (mut open, mut close) = (true, false);
         let mut asks: Vec<Ask> = vec![];
         let mut clear = false;
         egui::Window::new("Export queue").open(&mut open).collapsible(false).default_width(460.0).anchor(egui::Align2::RIGHT_BOTTOM, [-12.0, -40.0]).show(ctx, |ui| {
+            ui.set_min_width(480.0);
+            widgets::dialog_intro(ui, "Exports run one after the other, in the background.");
+            widgets::dialog_heading(ui, "Queue");
             if self.items.is_empty() {
-                ui.label(RichText::new("Nothing queued. In the Export window, choose \"Add to queue\" to export later, in the background, with the others.").color(theme::TEXT_DIM));
-                return;
+                widgets::dialog_hint(ui, "Nothing queued. In the Export window, choose \"Add to queue\" to export later, in the background, with the others.");
             }
             let count = self.items.len();
             for (n, item) in self.items.iter().enumerate() {
@@ -171,9 +173,13 @@ impl ExportQueue {
                 });
                 ui.add_space(2.0);
             }
-            if self.items.iter().any(|i| matches!(i.state, State::Done { .. } | State::Cancelled | State::Failed(_)))
-                && widgets::plain_button(ui, "Clear finished", "Take the finished, failed and cancelled ones off the list", true).clicked() { clear = true; }
+            let any_done = self.items.iter().any(|i| matches!(i.state, State::Done { .. } | State::Cancelled | State::Failed(_)));
+            let buttons = widgets::dialog_buttons(ui, |ui| {
+                if any_done && widgets::plain_button(ui, "Clear finished", "Take the finished, failed and cancelled ones off the list", true).clicked() { clear = true; }
+            }, "Close", None);
+            if buttons.cancel { close = true; }
         });
+        if close { open = false; }
         for a in asks { self.apply(a); }
         if clear { self.items.retain(|i| matches!(i.state, State::Waiting | State::Running { .. })); }
         self.open = open;

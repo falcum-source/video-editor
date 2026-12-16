@@ -79,19 +79,16 @@ impl ProgramOutput {
         let Some((list, picked)) = &mut self.choosing else { return };
         let (mut go, mut close) = (false, false);
         let modal = egui::Modal::new(egui::Id::new("program-output-chooser")).frame(super::widgets::dialog_frame(ctx)).show(ctx, |ui| {
-            ui.set_width(360.0);
+            ui.set_width(440.0);
             super::widgets::dialog_title(ui, "Show program on", true);
-            ui.add_space(6.0);
-            for (i, d) in list.iter().enumerate() { ui.radio_value(picked, i, display_title(i, d)); }
-            ui.add_space(6.0);
-            ui.label(RichText::new("The picture fills that display. Press Esc there (or choose this command again) to close it.").color(theme::TEXT_DIM).size(theme::SMALL_SIZE));
-            ui.add_space(8.0);
-            ui.horizontal(|ui| {
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if super::widgets::accent_button(ui, "Show", "Show the program full screen on that display", true).clicked() { go = true; }
-                    if super::widgets::plain_button(ui, "Cancel", "Don't show it", true).clicked() { close = true; }
-                });
+            super::widgets::dialog_intro(ui, "The picture fills that display. Press Esc there (or choose this command again) to close it.");
+            super::widgets::dialog_heading(ui, "Display");
+            super::widgets::dialog_tall_row(ui, "Show on", |ui| {
+                for (i, d) in list.iter().enumerate() { ui.radio_value(picked, i, display_title(i, d)); }
             });
+            let buttons = super::widgets::dialog_buttons(ui, |_| {}, "Cancel", Some(("Show", true)));
+            if buttons.primary { go = true; }
+            if buttons.cancel { close = true; }
         });
         if go { self.showing = list.get(*picked).cloned(); }
         if go || close || modal.should_close() { self.choosing = None; }
