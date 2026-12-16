@@ -66,7 +66,7 @@ final class SecondaryColourTests: XCTestCase {
         XCTAssertEqual(mask.value as? String, "1")
         scrollInspectorTo(mask, in: app)
         mask.tap()
-        XCTAssertFalse(menu.exists)
+        XCTAssertTrue(menu.waitForNonExistence(timeout: 5))
         for name in ["Mask blur", "HSL temperature", "HSL tint", "HSL contrast"] {
             let slider = app.sliders[name].firstMatch
             dragInspectorSlider(slider, in: app, from: name == "Mask blur" ? 0 : 0.5, to: 0.7)

@@ -41,8 +41,10 @@ final class SecondaryStackTests: XCTestCase {
         tap(mask)
         let hide = app.buttons["Hide all HSL masks"].firstMatch
         tap(hide)
+        XCTAssertTrue(hide.waitForNonExistence(timeout: 5))
+        // The global hide button is below the entire stack of sliders.
+        scrollInspectorTo(mask, in: app)
         XCTAssertEqual(mask.value as? String, "0")
-        XCTAssertFalse(hide.exists)
         undoInspectorEdit(app, expecting: "Hide HSL masks")
         XCTAssertEqual(mask.value as? String, "1")
         tap(mask)
