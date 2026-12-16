@@ -213,7 +213,31 @@ extension CaptionStyle {
             shadowOffsetY: 0.04,
             animation: TitleAnimation(inStyle: .fade, outStyle: .fade, inDuration: Time(seconds: 0.2),
                                       outDuration: Time(seconds: 0.2)))),
+        gameDialogue,
     ]
+
+    /// The speakers' outline colours in the game-dialogue look, in order: red, cyan, then yellow, green, purple,
+    /// orange.
+    public static let speakerOutlines: [RGBA] = [RGBA(0.878, 0.063, 0.118), RGBA(0.098, 0.784, 0.902), RGBA(1, 0.82, 0.1),
+                                                 RGBA(0.2, 0.8, 0.25), RGBA(0.6, 0.3, 0.95), RGBA(1, 0.5, 0.1)]
+
+    /// The owner's reference style (docs/captions-reference-style.md): heavy white capitals, an outline in the
+    /// speaker's colour with a darker solid offset shadow, a glow for cyan, a soft dark shadow, snapping in word by
+    /// word, one to three words on one line, following the speaker.
+    public static let gameDialogue = CaptionPreset(id: "gameDialogue", name: "Game dialogue", style: CaptionStyle(
+        maxCharactersPerLine: 24, maxLines: 1, minDuration: Time(seconds: 0.5), gapToSplit: Time(seconds: 0.5),
+        title: TitleContent(
+            text: "", fontName: "AvenirNext-Heavy", size: 0.055, backgroundStyle: .none,
+            outline: speakerOutlines[0], outlineWidth: 0.07, shadow: RGBA(0, 0, 0, 0.55), shadowRadius: 0.3,
+            shadowOffsetX: 0.02, shadowOffsetY: 0.08, uppercase: true,
+            animation: TitleAnimation(inStyle: .wordSnap, outStyle: .fade, inDuration: Time(seconds: 0.04),
+                                      outDuration: Time(seconds: 0.25)),
+            extrude: CaptionSpeakerStyle.extrusion(of: speakerOutlines[0])),
+        verticalPosition: 0.3, mode: .shortPhrases, maxWordsPerCaption: 3, closeGapsUnder: Time(seconds: 0.5),
+        speakerStyles: speakerOutlines.enumerated().map { n, c in
+            CaptionSpeakerStyle(speaker: n, outline: c, glow: n == 1 ? c : nil)
+        },
+        followSpeaker: true))
 
     public static func preset(id: String) -> CaptionPreset? { presets.first { $0.id == id } }
 }
