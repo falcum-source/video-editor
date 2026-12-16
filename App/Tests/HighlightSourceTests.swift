@@ -28,6 +28,62 @@ final class HighlightSourceTests: XCTestCase {
         XCTAssertEqual(HighlightRoute.automatic(recording(["", "", ""]), count: 3, selected: 1), 1)
     }
 
+    func testCommentaryCanFollowChatOrACombinedFirstTrack() throws {
+        let chat = recording(["Discord", "Music", "Game", "Headset mic", "Studio mic"])
+        let route = try XCTUnwrap(HighlightRoute(item: chat, count: 5, requested: nil, confirmed: [4]))
+        XCTAssertEqual(route.action, 2)
+        XCTAssertEqual(route.separate, 4)
+        let changed = try XCTUnwrap(HighlightRoute(item: chat, count: 5, requested: 3, confirmed: [4]))
+        XCTAssertEqual(changed.action, 2)
+        XCTAssertEqual(changed.separate, 3)
+        let mixed = recording(["Game + Discord", "Game", "Mic"])
+        XCTAssertEqual(HighlightRoute(item: mixed, count: 3, requested: 2)?.action, 0)
+    }
+
+    func testVoiceChangesReuseGameButNeverServeTheWrongMic() throws {
+        let item = recording(["Game", "Host mic", "Guest mic"])
+        let host = try XCTUnwrap(HighlightRoute(item: item, count: 3, requested: nil))
+        let guest = try XCTUnwrap(HighlightRoute(item: item, count: 3, requested: 2))
+        let mix = try XCTUnwrap(HighlightRoute(item: item, count: 3, requested: 0))
+        let voice = HighlightAudioFeatures(loudness: [-30], pitch: [212], voiced: [1])
+        var signals = HighlightSignals(mediaID: item.id, duration: item.duration,
+                                       audio: HighlightAudioFeatures(loudness: [-12]), voice: voice, voiceStream: 2)
+        XCTAssertTrue(HighlightSoundPlan(route: guest, cached: signals).matches)
+        let change = HighlightSoundPlan(route: host, cached: signals)
+        XCTAssertFalse(change.matches)
+        XCTAssertFalse(change.readAction)
+        XCTAssertTrue(change.readVoice)
+        XCTAssertTrue(HighlightSoundPlan(route: mix, cached: signals).readAction)
+        signals.audio = voice
+        let back = HighlightSoundPlan(route: mix, cached: signals)
+        XCTAssertFalse(back.readAction)
+        XCTAssertFalse(back.readVoice)
+        XCTAssertFalse(back.matches)
+        signals.voice = nil
+        signals.voiceStream = nil
+        XCTAssertTrue(HighlightSoundPlan(route: mix, cached: signals).matches)
+        XCTAssertFalse(HighlightSoundPlan(route: nil, cached: signals).matches)
+        XCTAssertTrue(HighlightSoundPlan(route: guest, cached: signals).readVoice)
+    }
+
+    func testSavedPhraseTracksStayIndependentAndInvalidateAReviewOnReroute() throws {
+        let item = recording(["Game", "Host mic", "Guest mic"])
+        var p = Project(name: "Review")
+        p.media = [item]
+        let clip = Clip(mediaID: item.id, start: .zero, duration: Time(seconds: 6))
+        p.tracks[0].clips = [clip]
+        let transcript = Transcript(mediaID: item.id, locale: "en", words: [
+            TranscriptWord(text: "Thanks", start: .zero, duration: Time(seconds: 0.2))
+        ])
+        let context = try XCTUnwrap(HighlightContext(clip: clip, in: p, path: [], transcript: transcript, savedStreams: [1]))
+        XCTAssertTrue(context.matches(p, path: [], transcript: transcript, savedStreams: [1]))
+        XCTAssertFalse(context.matches(p, path: [], transcript: transcript, savedStreams: [2]))
+        XCTAssertFalse(context.matches(p, path: [], transcript: transcript))
+        XCTAssertEqual(HighlightRoute.phraseSource([1, 2], count: 3), "Phrases use saved words from tracks 2, 3.")
+        XCTAssertTrue(HighlightRoute.phraseSource(nil, count: 3).contains("unknown"))
+        XCTAssertTrue(HighlightRoute.phraseSource([3], count: 3).contains("unknown"))
+    }
+
     func testOutOfOrderBuffersAndDelayedMicrophoneKeepSourceSeconds() throws {
         var clock = HighlightClock()
         let rate = 8_000.0

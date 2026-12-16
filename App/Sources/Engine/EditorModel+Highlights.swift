@@ -141,12 +141,14 @@ extension EditorModel {
     }
 
     func highlightContext(_ clip: Clip) -> HighlightContext? {
-        HighlightContext(clip: clip, in: project, path: timelinePath, transcript: transcript(of: clip.mediaID))
+        HighlightContext(clip: clip, in: project, path: timelinePath, transcript: transcript(of: clip.mediaID),
+                         savedStreams: transcripts.sourceStreams(clip.mediaID))
     }
 
     func acceptsHighlights(_ context: HighlightContext) -> Bool {
         !isGone && !isDragging && !isImporting &&
-            context.matches(project, path: timelinePath, transcript: transcript(of: context.media.id))
+            context.matches(project, path: timelinePath, transcript: transcript(of: context.media.id),
+                            savedStreams: transcripts.sourceStreams(context.media.id))
     }
 
     /// The highlights picked again from what was read, instantly (for sliders: threshold, count, padding,
@@ -164,12 +166,13 @@ extension EditorModel {
     func highlightScores(inMedia mediaID: UUID, options: HighlightOptions = HighlightOptions()) -> HighlightScores? {
         guard let item = rootProject.mediaItem(mediaID), let entry = library.entry(mediaID),
               library.url(item).standardizedFileURL == entry.asset.url.standardizedFileURL else { return nil }
-        let route = HighlightRoute(item: item, count: entry.streams.count, requested: options.voiceStream)
+        let route = HighlightRoute(item: item, count: item.hasAudio ? entry.streams.count : 0,
+                                   requested: options.voiceStream, confirmed: transcripts.confirmedMicrophones[mediaID] ?? [])
         guard options.voiceStream == nil || route != nil,
               let source = HighlightLibrary.source(entry, action: route?.action ?? 0),
               let signals = HighlightLibrary.shared.signals(for: mediaID, in: analysisFolder, source: source),
               signals.duration == item.duration,
-              options.voiceStream == nil || signals.voiceStream == route?.separate else { return nil }
+              HighlightSoundPlan(route: route, cached: signals).matches else { return nil }
         return options.score(signals, words: transcript(of: mediaID)?.words ?? [])
     }
 
@@ -196,6 +199,13 @@ extension EditorModel {
     }
 
     // MARK: Using them
+
+    /// Source assemblies omit the timeline’s protections. Include aliases of
+    /// the same physical recording and uses inside other nested sequences.
+    func highlightSourceNeedsReview(_ mediaID: UUID) -> Bool {
+        guard let item = rootProject.mediaItem(mediaID) else { return true }
+        return RecordingReviews.protectedSources(rootProject).contains { $0.name == item.fileName }
+    }
 
     /// Puts a marker "Highlight 1"… where each highlight starts on the timeline being edited, in the clips that
     /// play it (only `clipID` and its linked clips when given). One undo step ("Add highlight markers").
@@ -320,7 +330,8 @@ extension EditorModel {
             message = "The recording’s audio tracks changed. Reopen the project."
             return nil
         }
-        let route = HighlightRoute(item: item, count: streams.count, requested: options.voiceStream)
+        let route = HighlightRoute(item: item, count: streams.count, requested: options.voiceStream,
+                                   confirmed: transcripts.confirmedMicrophones[mediaID] ?? [])
         if options.voiceStream != nil && route == nil {
             message = "Choose an available voice track."
             return nil
@@ -336,8 +347,8 @@ extension EditorModel {
         let known = cached?.duration == item.duration ? cached : nil
         var signals = known ?? HighlightSignals(mediaID: mediaID, duration: item.duration)
         signals.duration = item.duration
-        let needsSound = !streams.isEmpty && (signals.audio == nil || signals.voiceStream != voiceStream
-                                                || (voiceStream != nil && signals.voice == nil))
+        let sound = HighlightSoundPlan(route: route, cached: signals)
+        let needsSound = sound.readAction || sound.readVoice
         let watches = item.kind == .video && (region != nil || options.readPicture)
         let needsPicture = watches && (signals.video == nil ||
             (region != nil && (signals.region != region || signals.video?.region.isEmpty != false)))
@@ -346,37 +357,40 @@ extension EditorModel {
         let flag = progress.flag
         let asset = entry.asset, length = entry.length
 
-        if needsSound {
+        let mainShare = sound.readAction ? (sound.readVoice ? soundShare * 0.6 : soundShare) : 0
+        if sound.readAction {
             progress.setPhase(.sound)
-            let main = streams[route?.action ?? 0], voiceTrack = voiceStream.map { streams[$0] }
-            let mainShare = voiceTrack == nil ? soundShare : soundShare * 0.6
-            let reportMain = progress.reporter(from: 0, to: mainShare)
+            let main = streams[route?.action ?? 0]
+            let report = progress.reporter(from: 0, to: mainShare)
             let audio = await Task.detached(priority: .utility) {
-                HighlightAnalysis.sound(asset, track: main, length: length, tracksPitch: voiceTrack == nil,
-                                        cancel: flag, progress: reportMain)
+                HighlightAnalysis.sound(asset, track: main, length: length, tracksPitch: voiceStream == nil,
+                                        cancel: flag, progress: report)
             }.value
             guard !flag.isCancelled else { return nil }
             guard let audio else {
                 message = "The sound of \(item.name) couldn't be read."
                 return nil
             }
-            var voice: HighlightAudioFeatures? = nil
-            if let voiceTrack {
-                progress.setPhase(.voice)
-                let reportVoice = progress.reporter(from: mainShare, to: soundShare)
-                voice = await Task.detached(priority: .utility) {
-                    HighlightAnalysis.sound(asset, track: voiceTrack, length: length, tracksPitch: true,
-                                            cancel: flag, progress: reportVoice)
-                }.value
-                guard !flag.isCancelled else { return nil }
-                guard voice != nil else {
-                    message = "Couldn’t read the chosen voice track."
-                    return nil
-                }
-            }
             signals.audio = audio
+        }
+        if sound.readVoice, let voiceStream {
+            progress.setPhase(.voice)
+            let voiceTrack = streams[voiceStream]
+            let report = progress.reporter(from: mainShare, to: soundShare)
+            let voice = await Task.detached(priority: .utility) {
+                HighlightAnalysis.sound(asset, track: voiceTrack, length: length, tracksPitch: true,
+                                        cancel: flag, progress: report)
+            }.value
+            guard !flag.isCancelled else { return nil }
+            guard let voice else {
+                message = "Couldn’t read the chosen voice track."
+                return nil
+            }
             signals.voice = voice
-            signals.voiceStream = voice == nil ? nil : voiceStream
+            signals.voiceStream = voiceStream
+        } else if voiceStream == nil {
+            signals.voice = nil
+            signals.voiceStream = nil
         }
 
         if needsPicture {

@@ -128,6 +128,24 @@ final class HighlightEngineTests: XCTestCase {
         }
     }
 
+    @MainActor
+    func testAssemblingOriginalWarnsWhenTheTimelineEditProtectsAPicture() async throws {
+        let model = try await openDemo()
+        defer { model.close() }
+        let first = try XCTUnwrap(model.project.videoTracks.first?.clips.first)
+        let position = try XCTUnwrap(model.project.locate(first.id))
+        XCTAssertFalse(model.highlightSourceNeedsReview(first.mediaID))
+        var mask = Mask(shape: .rectangle)
+        mask.mode = .blur
+        mask.centerX.keyframes = [Keyframe(time: .zero, value: 0.5)]
+        XCTAssertTrue(model.edit("Protect picture") { p in
+            p.tracks[position.track].clips[position.clip].masks = [mask]
+        })
+        XCTAssertTrue(model.highlightSourceNeedsReview(first.mediaID))
+        model.undo()
+        XCTAssertFalse(model.highlightSourceNeedsReview(first.mediaID))
+    }
+
     func testActionsAreThere() async throws {
         let model = try await openDemo()
         await MainActor.run {

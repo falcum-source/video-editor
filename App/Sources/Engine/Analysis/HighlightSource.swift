@@ -22,8 +22,8 @@ struct HighlightRoute: Equatable, Sendable {
         return likely.first ?? count - 1
     }
 
-    init?(item: MediaItem, count: Int, requested: Int?) {
-        guard let voice = requested ?? Self.automatic(item, count: count),
+    init?(item: MediaItem, count: Int, requested: Int?, confirmed: [Int] = []) {
+        guard let voice = requested ?? Self.automatic(item, count: count, confirmed: confirmed),
               (0..<count).contains(voice) else { return nil }
         self.voice = voice
         // Preserve the mixed first track when chosen explicitly. If it is
@@ -31,10 +31,48 @@ struct HighlightRoute: Equatable, Sendable {
         let likely = item.likelyVoiceStreams
         let first = item.audioStream(0)
         let firstIsMic = SpeakerCapture.individualMic(channels: first?.channels ?? 0, name: first?.name)
-        action = firstIsMic ? (0..<count).first { !likely.contains($0) && $0 != 0 } ?? 0 : 0
+        let label = first?.name?.lowercased() ?? ""
+        let includesGame = ["game", "mix", "system", "desktop", "master"].contains(where: label.contains)
+        let voiceOnly = firstIsMic || (first?.namedLikeVoice == true && !includesGame)
+        let nonVoice = (1..<count).filter { !likely.contains($0) }
+        let game = nonVoice.first { item.audioStream($0)?.name?.lowercased().contains("game") == true }
+        action = voiceOnly ? game ?? nonVoice.first ?? 0 : 0
     }
 
     var separate: Int? { action == voice ? nil : voice }
+
+    /// Keywords are scored from saved words, independently of voice excitement.
+    /// A legacy transcript has no record of which tracks were heard.
+    static func phraseSource(_ streams: [Int]?, count: Int) -> String {
+        guard let streams, !streams.isEmpty, streams.allSatisfy((0..<max(0, count)).contains) else {
+            return "Phrases use saved words. Their original tracks are unknown."
+        }
+        let numbers = streams.map { String($0 + 1) }.joined(separator: ", ")
+        return "Phrases use saved words from " + (streams.count == 1 ? "track " : "tracks ") + numbers + "."
+    }
+}
+
+/// The cache key already includes the file revision, physical track IDs and
+/// action track. A different isolated mic does not invalidate the game audio.
+/// Returning to the mix needs pitch features that action-only reads skip.
+struct HighlightSoundPlan {
+    let readAction: Bool
+    let readVoice: Bool
+    let matches: Bool
+
+    init(route: HighlightRoute?, cached: HighlightSignals) {
+        guard let route else {
+            readAction = false
+            readVoice = false
+            matches = cached.audio == nil && cached.voice == nil && cached.voiceStream == nil
+            return
+        }
+        let separate = route.separate
+        readAction = cached.audio == nil || (separate == nil && cached.audio?.voiced.isEmpty == true)
+        readVoice = separate != nil && (cached.voice == nil || cached.voiceStream != separate)
+        matches = !readAction && !readVoice && cached.voiceStream == separate
+            && (separate != nil || cached.voice == nil)
+    }
 }
 
 /// Position decoded sound in the source's timebase. Concatenating buffers
@@ -66,8 +104,9 @@ struct HighlightContext {
     let rate: FrameRate
     let linked: [Clip]
     let transcript: Transcript?
+    let savedStreams: [Int]?
 
-    init?(clip: Clip, in project: Project, path: [UUID], transcript: Transcript?) {
+    init?(clip: Clip, in project: Project, path: [UUID], transcript: Transcript?, savedStreams: [Int]? = nil) {
         guard project.clip(clip.id) == clip, !clip.freeze, let media = project.mediaItem(clip.mediaID) else { return nil }
         self.clip = clip
         self.media = media
@@ -75,10 +114,11 @@ struct HighlightContext {
         self.rate = project.settings.frameRate
         self.linked = project.linkedClips(of: clip.id)
         self.transcript = transcript
+        self.savedStreams = savedStreams
     }
 
-    func matches(_ project: Project, path: [UUID], transcript: Transcript?) -> Bool {
-        self.path == path && self.transcript == transcript && rate == project.settings.frameRate &&
+    func matches(_ project: Project, path: [UUID], transcript: Transcript?, savedStreams: [Int]? = nil) -> Bool {
+        self.path == path && self.savedStreams == savedStreams && self.transcript == transcript && rate == project.settings.frameRate &&
             project.clip(clip.id) == clip && project.linkedClips(of: clip.id) == linked &&
             Self.sameSource(media, project.mediaItem(clip.mediaID))
     }
