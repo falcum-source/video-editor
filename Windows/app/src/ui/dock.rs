@@ -361,6 +361,8 @@ pub fn style(egui_style: &egui::Style) -> Style {
     s.tab_bar.hline_color = theme::LINE;
     s.tab_bar.corner_radius = egui::CornerRadius { nw: r, ne: r, sw: 0, se: 0 };
     s.tab_bar.fill_tab_bar = false;
+    // Tabs that don't fit scroll with the wheel; no bar under them (it read as a stray line).
+    s.tab_bar.show_scroll_bar_on_overflow = false;
     s.tab_bar.inner_margin = egui::Margin { left: 4, right: 4, top: 4, bottom: 0 };
 
     // The chosen tab joins the body below it (same fill, rounded top, a hairline round it); the others are words

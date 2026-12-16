@@ -45,6 +45,7 @@ pub struct ColorPanel {
     luts: luts::LutBrowser,
     measuring: Option<Measuring>,
     match_reference: Option<Id>,
+    picker: hsl::Picker,
 }
 
 /// Auto or Match, waiting for the frames they measure to be decoded.
@@ -57,6 +58,9 @@ struct Measuring {
 }
 
 impl ColorPanel {
+    /// Esc on the Looks window.
+    pub fn close_luts(&mut self) { self.luts.close(); }
+
     /// The demo has no real files: the scopes measure colour bars (with the clip's colour) instead.
     pub fn set_up_demo(&mut self) { self.scopes.use_test_pattern(); }
 
@@ -71,6 +75,7 @@ impl ColorPanel {
     pub fn ui(&mut self, ui: &mut egui::Ui, editor: &mut Editor, frames: &FrameServer, shown: Option<Arc<Frame>>) {
         self.luts.window(ui.ctx(), editor);
         self.keep_measuring(ui.ctx(), editor, frames);
+        self.keep_picture_to_pick(ui.ctx(), editor, frames);
         if !self.scopes_elsewhere && ui.available_width() >= SIDE_BY_SIDE {
             ui.horizontal_top(|ui| {
                 let width = (ui.available_width() * 0.42).clamp(260.0, 460.0);
@@ -144,7 +149,7 @@ impl ColorPanel {
         });
         fold(ui, "HSL secondary", false, |ui| {
             lumetri::switch(ui, editor, clip.id, &color, GradeSection::Secondary, "HSL secondary");
-            hsl::ui(ui, editor, clip.id, &color);
+            hsl::ui(ui, editor, clip.id, &color, &mut self.picker);
         });
         fold(ui, "Vignette", false, |ui| {
             lumetri::vignette(ui, editor, clip, &color);
@@ -224,6 +229,22 @@ impl ColorPanel {
     }
 
     /// Asks for the frames Auto or Match measure, and once they are there, measures them and makes the change.
+    /// The eyedropper's picture: the selected clip at the playhead with its colour but not its secondary (what the
+    /// key sees), read again when the clip, the playhead or the colour before the secondary changes.
+    fn keep_picture_to_pick(&mut self, ctx: &egui::Context, editor: &Editor, frames: &FrameServer) {
+        if !self.picker.on { return; }
+        let Some(clip) = editor.selected_clip().cloned() else { return };
+        let mut before = ColorAdjustment::of(&clip);
+        before.grade.secondary = None;
+        let encoded = before.encode();
+        let key = hash(&(editor.playhead().0, encoded.to_string()));
+        if self.picker.has(clip.id, key) { return; }
+        match measured_frame(editor, frames, &mut self.grader, &clip, &encoded) {
+            Some(pixels) => self.picker.hold(ctx, clip.id, key, pixels),
+            None => ctx.request_repaint_after(Duration::from_millis(80)),
+        }
+    }
+
     fn keep_measuring(&mut self, ctx: &egui::Context, editor: &mut Editor, frames: &FrameServer) {
         let Some(m) = &mut self.measuring else { return };
         if editor.selection != Some(m.clip) { self.measuring = None; return; }
@@ -278,6 +299,13 @@ impl ColorPanel {
 
 /// The frame of a clip that Auto and Match measure: at the playhead when it is on the clip, else the clip's middle,
 /// shrunk. None until the media engine has decoded that very frame.
+fn hash(v: &impl std::hash::Hash) -> u64 {
+    use std::hash::Hasher;
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    v.hash(&mut h);
+    h.finish()
+}
+
 fn measured_frame(editor: &Editor, frames: &FrameServer, grader: &mut scopes_view::Grader, clip: &Clip, color: &serde_json::Value) -> Option<FramePixels> {
     let project = editor.project();
     let item = project.media_item(clip.media_id)?;

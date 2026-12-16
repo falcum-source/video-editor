@@ -60,12 +60,9 @@ impl MarkersPanel {
         ui.add_space(4.0);
         let shown: Vec<Marker> = visible(&editor.project().markers, &self.filter).into_iter().filter(|m| matches(m, &self.search)).cloned().collect();
         if shown.is_empty() {
-            ui.add_space(20.0);
-            ui.vertical_centered(|ui| {
-                let words = if total == 0 { "No markers yet. Press M, or the marker button, to add one at the playhead." }
-                    else if !self.search.trim().is_empty() { "No marker has those words." } else { "No markers in these colours." };
-                ui.label(RichText::new(words).color(theme::TEXT_DIM));
-            });
+            let (heading, words) = if total == 0 { ("No markers yet", "Press M, or the marker button, to add one at the playhead.") }
+                else if !self.search.trim().is_empty() { ("Nothing found", "No marker has those words.") } else { ("Nothing shown", "No markers in these colours.") };
+            super::widgets::empty_state(ui, super::icons::BOOKMARK_PLUS, heading, words);
             return;
         }
         let playhead = editor.playhead();
@@ -88,6 +85,18 @@ impl MarkersPanel {
                                 let (c, name) = marker_colour(colour);
                                 if ui.add(egui::Button::new(RichText::new(format!("●  {name}")).color(c))).clicked() {
                                     editor.update_marker("Marker colour", m.id, |x| x.color = colour);
+                                    ui.close();
+                                }
+                            }
+                        });
+                        // Its kind: comment, chapter or flash cue.
+                        let kind = super::marker_extras::kind_of(&m);
+                        let k = ui.add(egui::Button::new(RichText::new(match kind { super::marker_extras::MarkerKind::Comment => "C", super::marker_extras::MarkerKind::Chapter => "Ch", super::marker_extras::MarkerKind::FlashCue => "FC" }).size(theme::SMALL_SIZE)).min_size(egui::vec2(24.0, 18.0)));
+                        k.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, format!("Kind of {}: {}", m.name, kind.title())));
+                        egui::Popup::menu(&k).show(|ui| {
+                            for choice in super::marker_extras::MarkerKind::ALL {
+                                if ui.selectable_label(choice == kind, choice.title()).clicked() {
+                                    editor.update_marker("Marker kind", m.id, |x| super::marker_extras::set_kind(x, choice));
                                     ui.close();
                                 }
                             }

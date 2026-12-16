@@ -34,7 +34,8 @@ final class BasicColorKeyframeTests: XCTestCase {
         shot.name = "Exposure at the current keyframe"
         shot.lifetime = .keepAlways
         self.add(shot)
-        undoInspectorEdit(app)
+        XCTAssertNotEqual(slider.value as? String, initial)
+        undoInspectorEdit(app, expecting: "Adjust Exposure")
         XCTAssertTrue(remove.exists)
         XCTAssertEqual(slider.value as? String, initial)
         remove.tap()

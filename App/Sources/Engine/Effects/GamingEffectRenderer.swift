@@ -154,20 +154,23 @@ enum GamingEffectRenderer {
         case .crop:
             let left = v("left"), right = v("right"), top = v("top"), bottom = v("bottom"), feather = v("feather")
             guard left > 0.0005 || right > 0.0005 || top > 0.0005 || bottom > 0.0005 else { return image }
-            // Core Image's y runs upwards, so the "top" side is the high end.
-            let kept = CGRect(x: extent.minX + extent.width * left, y: extent.minY + extent.height * bottom,
-                              width: extent.width * (1 - left - right), height: extent.height * (1 - top - bottom))
-            guard kept.width > 0.5, kept.height > 0.5 else { return CIImage.empty() }
-            var coverage = CIImage(color: .white).cropped(to: kept)
+            // Keep the original frame even when opposite sides meet. A smaller or empty
+            // extent would reposition the surviving pixels when the clip is placed.
+            let clear = CIImage(color: .clear).cropped(to: extent)
+            guard left + right < 1, top + bottom < 1 else { return clear }
+            let x0 = extent.minX + extent.width * CGFloat(left)
+            let x1 = extent.maxX - extent.width * CGFloat(right)
+            // Core Image measures y upwards.
+            let y0 = extent.minY + extent.height * CGFloat(bottom)
+            let y1 = extent.maxY - extent.height * CGFloat(top)
+            let bounds = CIVector(x: x0, y: y0, z: x1, w: y1)
             let soft = CGFloat(feather) * extent.height
-            if soft > 0.5 {
-                // The soft edge lies inside the kept area: shrink the white patch, then blur it by half the distance.
-                let inner = kept.insetBy(dx: min(soft / 2, kept.width / 2), dy: min(soft / 2, kept.height / 2))
-                coverage = CIImage(color: .white).cropped(to: inner).applyingGaussianBlur(sigma: Double(soft / 3))
-                    .cropped(to: kept)
+            if let cropped = cropKernel?.apply(extent: extent, arguments: [image, bounds, soft]) {
+                return cropped
             }
-            return image.applyingFilter("CISourceInCompositing", parameters: [kCIInputBackgroundImageKey: coverage])
-                .cropped(to: extent)
+            // A missing kernel must never reveal the part the editor cut away.
+            let kept = CGRect(x: x0, y: y0, width: x1 - x0, height: y1 - y0)
+            return image.cropped(to: kept).composited(over: clear).cropped(to: extent)
 
         case .removeBackground:
             return BackgroundRemoval.apply(effect, to: image, c)
@@ -243,5 +246,8 @@ enum GamingEffectRenderer {
     static let invertKernel = colorKernel("invertAmount")
     static let flashKernel = colorKernel("flashKernel")
     static let letterboxKernel = colorKernel("letterbox")
+    static let cropKernel = EffectRenderer.kernel("cropCoverage") {
+        try CIColorKernel(functionName: $0, fromMetalLibraryData: $1)
+    }
     static let tintKernel = colorKernel("tintCoverage")
 }

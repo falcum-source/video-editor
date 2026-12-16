@@ -82,6 +82,7 @@ enum ProjectArchiver {
         if options.media == .trimmed {
             let wanted = project.usedMediaRanges(handle: options.handle)
             let used = project.usedMediaRanges(handle: .zero)
+            var streams: [UUID: [MediaAudioStream]] = [:]
             var done = 0
             for (id, range) in wanted.sorted(by: { $0.key.uuidString < $1.key.uuidString }) {
                 try Task.checkCancellation()
@@ -90,17 +91,29 @@ enum ProjectArchiver {
                 let source = mediaFolder.appendingPathComponent(item.fileName)
                 guard files.fileExists(atPath: source.path) else { continue }
                 let reach = (used[id]?.end ?? range.end) - range.start
-                if let cut = await MediaTrimmer.trim(source, kind: item.kind, range: range, mustReach: reach,
-                                                     into: scratch, baseName: id.uuidString + "-trim",
-                                                     audioTracks: item.audioStreamCount) {
+                if let cut = try await MediaTrimmer.trim(source, item: item, range: range, mustReach: reach,
+                                                         into: scratch, baseName: id.uuidString + "-trim") {
                     trims[id] = MediaTrim(range: TimeRange(start: range.start, duration: cut.duration),
                                           fileName: cut.url.lastPathComponent)
                     trimmedFiles[id] = cut.url
+                    streams[id] = cut.streams
                 } else {
                     notes.append("\(item.name) couldn't be trimmed without re-encoding, so all of it is included.")
                 }
             }
             archived = project.trimmingMedia(trims)
+            MediaTrimmer.updateStreams(streams, in: &archived)
+            // A reversed word can contain speech beyond the trim. Only report a
+            // change when the retained edit actually became a mute in this copy.
+            for (before, after) in zip(project.everyClip, archived.everyClip) {
+                guard let range = trims[before.mediaID]?.range, let edits = before.censors,
+                      let saved = after.censors else { continue }
+                let kept = edits.filter { $0.source.overlaps(range) }
+                if zip(kept, saved).contains(where: { $0.0.sound == .reverse && $0.1.sound == .mute }) {
+                    notes.append("Reversed words cut by the archive boundaries were muted in this copy.")
+                    break
+                }
+            }
         }
 
         // 2. The media files, with their manifest entries.
@@ -194,6 +207,7 @@ enum ProjectArchiver {
                                   trims: [UUID: MediaTrim]) throws -> [SideFile] {
         let files = FileManager.default
         let kept = Set(archived.media.map(\.id))
+        let validHighlights = Set(kept.subtracting(trims.keys).map(HighlightLibrary.fileName))
         var out: [SideFile] = []
         let root = folder.standardizedFileURL.resolvingSymlinksInPath().path
         let keys: [URLResourceKey] = [.isRegularFileKey, .isDirectoryKey]
@@ -213,13 +227,32 @@ enum ProjectArchiver {
             let folderName = relative.split(separator: "/").first.map(String.init) ?? ""
             // Transcripts and analyses are in their file's time: moved for trimmed files, left out for media that
             // isn't in the archive's project.
-            if folderName == "Transcripts", url.pathExtension == "json", let data = try? Data(contentsOf: url),
-               let transcript = Transcript.decode(data) {
-                guard kept.contains(transcript.mediaID) else { continue }
-                if let trim = trims[transcript.mediaID] {
-                    out.append(SideFile(path: relative, data: try transcript.trimmed(to: trim.range).encoded()))
-                    continue
+            if folderName == "Transcripts", url.pathExtension == "json" {
+                let data = try Data(contentsOf: url)
+                // Keep the recognition route and explicit microphone choice with the
+                // words. Re-encoding just Transcript would silently switch to Automatic.
+                if let record = try? JSONDecoder().decode(StoredTranscript.self, from: data) {
+                    let id = record.value.mediaID
+                    guard kept.contains(id), !record.value.words.isEmpty else { continue }
+                    if let trim = trims[id] {
+                        let transcript = record.value.trimmed(to: trim.range)
+                        // An empty record prevents another transcription after import.
+                        guard !transcript.words.isEmpty else { continue }
+                        let cut = try StoredTranscript(transcript, streams: record.streams, confirmed: record.confirmed)
+                        out.append(SideFile(path: relative, data: try cut.encoded()))
+                        continue
+                    }
+                } else if let id = UUID(uuidString: url.deletingPathExtension().lastPathComponent) {
+                    guard kept.contains(id) else { continue }
+                    // Never include a full, unreadable transcript alongside cut media.
+                    if trims[id] != nil { throw CocoaError(.fileReadCorruptFile) }
                 }
+                out.append(SideFile(path: relative, data: data))
+                continue
+            } else if folderName == StabilizationLibrary.folderName, url.pathExtension == "json",
+                      url.lastPathComponent.hasPrefix("highlights-") {
+                // Per-second signals belong to the old file. Recompute after import.
+                guard validHighlights.contains(url.lastPathComponent) else { continue }
             } else if folderName == StabilizationLibrary.folderName, url.pathExtension == "motion",
                       let data = try? Data(contentsOf: url), let analysis = try? MotionAnalysis.decode(data) {
                 guard kept.contains(analysis.mediaID) else { continue }

@@ -90,6 +90,8 @@ enum Drag {
     /// With several clips selected, `group` holds them all and `from` is where the grabbed clip began.
     Move { clip: Id, grab: Time, length: Time, kind: TrackKind, home: Id, points: Vec<Time>, copy: Option<Clipboard>, group: Vec<Id>, from: Time },
     Trim { clip: Id, part: Part, ripple: bool, points: Vec<Time> },
+    /// Alt on an edge of a linked clip: that clip's edge alone (a J or L cut); the pair is unlinked.
+    SplitEdit { clip: Id, part: Part, points: Vec<Time> },
     /// The cut after `left` (Roll tool).
     Roll { left: Id, points: Vec<Time> },
     /// Slip or slide a clip by how far the pointer moved from `origin`.
@@ -491,7 +493,7 @@ impl Timeline {
             self.drag = Some(self.start_drag(editor, rows, areas, origin, alt, keys));
         }
         // A move or trim given up meanwhile (Escape, or Undo) stays given up until the button is let go.
-        let edits = matches!(self.drag, Some(Drag::Move { .. } | Drag::Trim { .. } | Drag::Fade { .. } | Drag::Key { .. } | Drag::Roll { .. } | Drag::Slip { .. } | Drag::Slide { .. }));
+        let edits = matches!(self.drag, Some(Drag::Move { .. } | Drag::Trim { .. } | Drag::SplitEdit { .. } | Drag::Fade { .. } | Drag::Key { .. } | Drag::Roll { .. } | Drag::Slip { .. } | Drag::Slide { .. }));
         if edits && !editor.is_dragging() {
             self.drag = Some(Drag::Nothing);
             self.snap_line = None;
@@ -507,6 +509,7 @@ impl Timeline {
             match self.drag.take() {
                 Some(Drag::Move { copy, .. }) => editor.end_drag(if copy.is_some() { "Copy" } else { "Move" }),
                 Some(Drag::Trim { ripple, .. }) => editor.end_drag(if ripple { "Ripple trim" } else { "Trim" }),
+                Some(Drag::SplitEdit { .. }) => editor.end_drag("Split edit"),
                 Some(Drag::Roll { .. }) => editor.end_drag("Roll"),
                 Some(Drag::Slip { .. }) => editor.end_drag("Slip"),
                 Some(Drag::Slide { .. }) => editor.end_drag("Slide"),
@@ -590,6 +593,7 @@ impl Timeline {
                         }
                     }
                     (Tool::Ripple, part) => Drag::Trim { clip: id, part, ripple: true, points },
+                    (Tool::Select, part) if alt && clip.link_id.is_some() => Drag::SplitEdit { clip: id, part, points },
                     (_, part) => Drag::Trim { clip: id, part, ripple: alt && part == Part::End, points },
                 };
                 self.trim_base = match &drag {
@@ -671,6 +675,17 @@ impl Timeline {
                     let edge = if *part == Part::Start { c.start } else { c.end() };
                     let what = match (*part == Part::Start, ripple) { (true, true) => "Ripple in", (false, true) => "Ripple out", (true, false) => "In", (false, false) => "Out" };
                     self.readout = Some(format!("{what}  {}", self.edge_readout(rate, edge)));
+                }
+            }
+            Drag::SplitEdit { clip, part, points } => {
+                let s = snapped(points);
+                self.snap_line = s;
+                let t = s.unwrap_or(at).max(Time::ZERO);
+                let (clip, at_start) = (*clip, *part == Part::Start);
+                let _ = editor.drag_update(|p| p.trim_edge_alone(clip, at_start, t).map(|_| ()));
+                if let Some(c) = editor.project().clip(clip) {
+                    let edge = if at_start { c.start } else { c.end() };
+                    self.readout = Some(format!("Split edit {}  {}", if at_start { "in" } else { "out" }, self.edge_readout(rate, edge)));
                 }
             }
             Drag::Roll { left, points } => {
@@ -767,7 +782,7 @@ impl Timeline {
         let dragging = self.drag.as_ref().filter(|_| response.dragged());
         let cursor = match dragging {
             Some(Drag::Move { .. }) => Some(CursorIcon::Grabbing),
-            Some(Drag::Trim { .. } | Drag::Roll { .. } | Drag::Slip { .. } | Drag::Slide { .. }) => Some(CursorIcon::ResizeHorizontal),
+            Some(Drag::Trim { .. } | Drag::SplitEdit { .. } | Drag::Roll { .. } | Drag::Slip { .. } | Drag::Slide { .. }) => Some(CursorIcon::ResizeHorizontal),
             Some(Drag::Resize { .. }) => Some(CursorIcon::ResizeVertical),
             Some(Drag::Fade { .. }) => Some(CursorIcon::Grabbing),
             Some(Drag::Key { .. }) => Some(CursorIcon::ResizeVertical),
@@ -911,6 +926,20 @@ impl Timeline {
                 if item(ui, Action::Cut, !locked) { self.asks.push(Action::Cut); }
                 if item(ui, Action::Copy, true) { self.asks.push(Action::Copy); }
                 if item(ui, Action::Duplicate, !locked) { self.asks.push(Action::Duplicate); }
+                let enabled = clip.enabled;
+                if item(ui, Action::ToggleClipEnabled, !locked) { self.asks.push(Action::ToggleClipEnabled); }
+                if widgets::menu_item(ui, "Rename…", "", !locked) { self.asks.push(Action::RenameClip); ui.close(); }
+                ui.menu_button("Label", |ui| {
+                    for name in editor_core::clip_appearance::CLIP_LABELS {
+                        let on = clip.label.as_deref() == Some(name);
+                        if widgets::menu_check(ui, &(name[..1].to_uppercase() + &name[1..]), "", on) {
+                            let ids = editor.selected_ids();
+                            editor.edit("Label clip", |p| { for id in ids { p.set_clip_label(id, if on { None } else { Some(name) })?; } Ok(()) });
+                            ui.close();
+                        }
+                    }
+                });
+                let _ = enabled;
                 if widgets::menu_item(ui, "Group", "", several && !locked) { editor.group_selection(); }
                 if widgets::menu_item(ui, "Ungroup", "", grouped && !locked) { editor.ungroup_selection(); }
                 ui.separator();
@@ -975,6 +1004,7 @@ impl Timeline {
                     if widgets::menu_check(ui, "Hide track", "", track.hidden) { editor.change_track(id, |t| t.hidden = !t.hidden); }
                 } else if widgets::menu_check(ui, "Mute track", "", track.muted) { editor.change_track(id, |t| t.muted = !t.muted); }
                 if widgets::menu_check(ui, "Lock track", "", track.locked) { editor.change_track(id, |t| t.locked = !t.locked); }
+                if widgets::menu_check(ui, "Sync lock", "", track.sync_locked) { editor.change_track(id, |t| t.sync_locked = !t.sync_locked); }
                 ui.separator();
                 if widgets::menu_item(ui, "Move up", "", true) { editor.move_track(id, if video { 1 } else { -1 }); }
                 if widgets::menu_item(ui, "Move down", "", true) { editor.move_track(id, if video { -1 } else { 1 }); }
@@ -1045,13 +1075,18 @@ impl Timeline {
             let icon = if track.kind == TrackKind::Video { icons::FILM } else { icons::WAVEFORM };
             let label = if patched { format!("The source goes on {}: click to turn it off", track.name) } else { format!("Put the source on {}", track.name) };
             if header_button(&mut child, Glyph::Icon(icon), &label, patched, theme::ACCENT).clicked() { self.targets.toggle_patch(editor.project(), track.id); }
-            // Every toggle the same size and shape, in the same order on every track (right to left: lock, then
-            // hide or mute, solo, record), lit amber when on (record red).
+            // Every toggle the same size and shape, in the same order on every track (right to left: lock, sync
+            // lock, then hide or mute, solo, record), lit amber when on (record red).
             child.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.spacing_mut().item_spacing.x = 2.0;
                 let (icon, label) = if track.locked { (icons::LOCK, format!("Unlock {}: its clips can be changed again", track.name)) } else { (icons::UNLOCK, format!("Lock {}: its clips can't be changed", track.name)) };
                 if header_button(ui, Glyph::Icon(icon), &label, track.locked, theme::AMBER).clicked() {
                     editor.change_track(track.id, |t| t.locked = !t.locked);
+                }
+                let label = if track.sync_locked { format!("Sync lock on {}: ripple edits on other tracks move its clips too. Click to turn it off", track.name) }
+                    else { format!("Sync lock {}: ripple edits on other tracks move its clips too, so it stays in sync", track.name) };
+                if header_button(ui, Glyph::Icon(icons::SYNC), &label, track.sync_locked, theme::AMBER).clicked() {
+                    editor.change_track(track.id, |t| t.sync_locked = !t.sync_locked);
                 }
                 if track.kind == TrackKind::Video {
                     let (icon, label) = if track.hidden { (icons::EYE_OFF, format!("Show {}: it is hidden from the picture", track.name)) } else { (icons::EYE, format!("Hide {} from the picture", track.name)) };
@@ -1093,7 +1128,7 @@ impl Timeline {
         if let Some(&v1) = v.first() { editor.edit("Demo", |p| super::track_headers::set_label(p, v1, Some(1))); }
         if let Some(a1) = a {
             self.header_state.toggle_armed(a1);
-            editor.change_track(a1, |t| t.solo = true);
+            editor.change_track(a1, |t| { t.solo = true; t.sync_locked = true; });
         }
         // The first file's clips take its label colour; the second clip on V1 is graded, so it shows the fx badge.
         editor.edit("Demo", |p| {

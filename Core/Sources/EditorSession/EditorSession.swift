@@ -93,6 +93,7 @@ public final class EditorSession {
         var muted: Bool?
         var hidden: Bool?
         var locked: Bool?
+        var syncLocked: Bool?
         var by: Int?
         var color: MarkerColor?
         var transition: Transition?
@@ -168,6 +169,11 @@ public final class EditorSession {
         /// Files with several sound tracks: how to place them (`place`), and the stream a clip plays.
         var streams: AudioStreamLayout?
         var audioStream: Int?
+        /// `setClipEnabled`, `setClipLabel` (a `ClipLabel` name, none clears it); `renameClip` uses `name`.
+        var clipEnabled: Bool?
+        /// `trimEdgeAlone`: the left edge (true) or the right.
+        var atStart: Bool?
+        var clipLabel: String?
         /// The mixer's routing (MixRouting.swift): a submix, where something goes (nil: the master), a send, its
         /// level and pre-fader switch, and a strip ("master", "track" with `trackID`, "submix" with `submixID`).
         var submixID: UUID?
@@ -176,6 +182,8 @@ public final class EditorSession {
         var level: Double?
         var preFader: Bool?
         var strip: String?
+        /// A pass of a strip's fader or pan automation, for `setMixAutomation` (`parameter`: "volume" or "pan").
+        var points: [AutomationPoint]?
         /// `autoCensor` (AutoCensor.swift): a transcript used for every media file, the clean-up rules, the sound
         /// for every swear word found, the bleep's pitch, the replacement's samples (for reverse and custom), and
         /// whether the censors whose word is gone are removed too.
@@ -234,16 +242,30 @@ public final class EditorSession {
         /// For `applyMusicRemix`: the plan worked out and how its joins are crossfaded.
         var plan: MusicRemixPlan?
         var crossfade: MusicRemixCrossfade?
+        /// Captions: words heard (on the timeline), how they are cut and look, keeping each caption's look, who
+        /// speaks, and translations (in the order of `clipIDs`) with their language (`name`).
+        var captionWords: [TranscribedWord]?
+        var captionStyle: CaptionStyle?
+        var keepLooks: Bool?
+        var speaker: Int?
+        var translations: [String]?
         var spatial: SpatialInterpolation?
         /// For `lumetri`: a colour (three numbers 0…1) and the frame's width over its height (with `point`, the place
         /// in the frame from its centre).
         var rgb: [Double]?
+        /// Colours sampled in the picture (pickSecondary), each red, green, blue.
+        var colors: [[Double]]?
         var aspect: Double?
         /// For `changeSettings`: the frame's new size (both or neither); the new rate is `frameRate`.
         var width: Int?
         var height: Int?
         /// For `analyze` (Analysis.swift): an analysis to run on the numbers sent.
         var analysis: AnalysisRequest?
+    }
+
+    struct AutomationPoint: Decodable {
+        var time: Time
+        var value: Double
     }
 
     /// A keyframed number of a clip: `{"kind": "clip", "property": "x"}`, `{"kind": "effect", "id", "parameter"}`,
@@ -368,6 +390,8 @@ public final class EditorSession {
             }
         case "trimStart":
             try perform("Trim") { _ = try $0.trimStart(try need(r.clipID), to: try need(r.time)) }
+        case "trimEdgeAlone":
+            try perform("Split edit") { _ = try $0.trimEdgeAlone(try need(r.clipID), atStart: r.atStart ?? true, to: try need(r.time)) }
         case "trimEnd":
             try perform("Trim") { _ = try $0.trimEnd(try need(r.clipID), to: try need(r.time), ripple: r.ripple ?? false) }
         case "split":
@@ -417,6 +441,7 @@ public final class EditorSession {
                 if let muted = r.muted { project.tracks[index].muted = muted }
                 if let hidden = r.hidden { project.tracks[index].hidden = hidden }
                 if let locked = r.locked { project.tracks[index].locked = locked }
+                if let syncLocked = r.syncLocked { project.tracks[index].syncLocked = syncLocked }
                 if let name = r.name, !name.isEmpty { project.tracks[index].name = name }
             }
 
@@ -753,6 +778,27 @@ public final class EditorSession {
                 let board = try p.copyKeyframes(property, of: id, at: times)
                 _ = try p.pasteKeyframes(board, into: target, of: id, at: time)
             }
+        case "addCaptions":
+            let words = try need(r.captionWords), style = r.captionStyle ?? CaptionStyle()
+            let lines = Project.timedCaptionLines(words, style: style, frameRate: project.settings.frameRate)
+            try perform("Add captions") { _ = try $0.addCaptions(timed: lines, style: style, name: r.name ?? "Captions") }
+        case "restyleCaptions":
+            let track = try need(r.trackID), style = try need(r.captionStyle)
+            try perform("Caption style") { try $0.restyleCaptions(trackID: track, style: style) }
+        case "resegmentCaptions":
+            let track = try need(r.trackID), style = try need(r.captionStyle)
+            try perform("Captions") { try $0.resegmentCaptions(trackID: track, style: style, keepLooks: r.keepLooks ?? true) }
+        case "setCaptionSpeaker":
+            let id = try need(r.clipID)
+            try perform("Speaker") { try $0.setCaptionSpeaker(id, speaker: r.speaker, style: r.captionStyle) }
+        case "addTranslatedCaptions":
+            let track = try need(r.trackID), ids = try need(r.clipIDs), texts = try need(r.translations)
+            var translations: [UUID: String] = [:]
+            for (id, text) in zip(ids, texts) { translations[id] = text }
+            try perform("Translated captions") {
+                _ = try $0.addTranslatedCaptions(from: track, translations: translations, language: r.name ?? "",
+                                             style: r.captionStyle ?? CaptionStyle())
+            }
         case "applyMusicRemix":
             let id = try need(r.clipID), plan = try need(r.plan)
             try perform("Remix") { _ = try $0.applyMusicRemix(plan, to: id, at: r.time, crossfade: r.crossfade ?? .short) }
@@ -786,6 +832,22 @@ public final class EditorSession {
             let vignetted = grade.vignette.apply(creative, x: point.x, y: point.y, aspect: aspect)
             out.values = [toned.x, toned.y, toned.z, creative.x, creative.y, creative.z, strength,
                           vignetted.x, vignetted.y, vignetted.z]
+            // The curves and the HSL secondary on the same colour.
+            let curved = grade.curves.apply(c)
+            out.values! += [curved.x, curved.y, curved.z]
+            if let secondary = grade.secondary {
+                let keyed = secondary.apply(c)
+                out.values! += [secondary.mask(c), keyed.x, keyed.y, keyed.z]
+            }
+            changes = false
+        case "pickSecondary":
+            let samples = try need(r.colors).map { SIMD3($0.count > 0 ? $0[0] : 0, $0.count > 1 ? $0[1] : 0, $0.count > 2 ? $0[2] : 0) }
+            let base = (try? need(r.grade))?.secondary ?? HSLSecondary()
+            if let s = base.picked(from: samples) {
+                out.values = [s.hue, s.hueRange, s.saturationLow, s.saturationHigh, s.lumaLow, s.lumaHigh]
+            } else {
+                out.values = []
+            }
             changes = false
 
         // The mixer (Mixer.swift).
@@ -983,6 +1045,21 @@ public final class EditorSession {
             out.itemIDs = report.skipped
 
         // MARK: Graphics (Graphics.swift)
+        // MARK: Enable, name and label (ClipAppearance.swift)
+        case "setClipEnabled":
+            let id = try need(r.clipID), on = try need(r.clipEnabled)
+            try perform(on ? "Enable clip" : "Disable clip") { try $0.setClipEnabled(id, to: on) }
+        case "renameClip":
+            let id = try need(r.clipID)
+            try perform("Rename clip") { try $0.renameClip(id, to: r.name) }
+        case "setClipLabel":
+            let id = try need(r.clipID)
+            let label = try r.clipLabel.map { raw -> ClipLabel in
+                guard let l = ClipLabel(rawValue: raw) else { throw EditError.outOfRange }
+                return l
+            }
+            try perform("Label clip") { try $0.setClipLabel(id, to: label) }
+
         // MARK: Sound tracks of a file (AudioStreams.swift)
         case "setAudioStream":
             let id = try need(r.clipID)
@@ -1071,11 +1148,27 @@ public final class EditorSession {
         case "removeMixEffectKeyframe":
             let strip = try mixStrip(r), effect = try need(r.effectID), key = try need(r.key), time = try need(r.time)
             try perform("Remove mix keyframe") { try $0.removeMixEffectKeyframe(parameter: key, of: effect, in: strip, at: time) }
+        case "setMixAutomation":
+            let strip = try mixStrip(r), parameter = try mixAutomationParameter(r), points = try need(r.points)
+            try perform("Mix automation") {
+                try $0.setMixAutomation(points.map { ($0.time, $0.value) }, parameter: parameter, strip: strip)
+            }
+        case "clearMixAutomation":
+            let strip = try mixStrip(r), parameter = try mixAutomationParameter(r)
+            try perform("Clear mix automation") { try $0.clearMixAutomation(parameter: parameter, strip: strip) }
         case "setMixVoiceMic":
             let strip = try mixStrip(r), effect = try need(r.effectID)
             guard let mic = VoiceMic(rawValue: try need(r.voiceMic)) else { throw EditError.outOfRange }
             try perform("Microphone") { try $0.setMixVoiceMic(mic, of: effect, in: strip) }
 
+        case "closeGaps":
+            let id = try need(r.trackID)
+            try perform("Close gaps") { try $0.closeGaps(on: id) }
+        case "newSequence":
+            out.sequenceID = try history.perform("New sequence") { try $0.newSequence(name: r.name ?? "") }
+        case "duplicateSequence":
+            let id = try need(r.sequenceID)
+            out.sequenceID = try history.perform("Duplicate sequence") { try $0.duplicateSequence(id) }
         case "highlights":
             let media = try need(r.mediaID), action = try need(r.highlightAction)
             var signals = try need(r.highlightSignals)
@@ -1246,6 +1339,12 @@ public final class EditorSession {
         }
     }
 
+    private func mixAutomationParameter(_ r: Request) throws -> MixAutomationParameter {
+        let name = try need(r.parameter)
+        guard let parameter = MixAutomationParameter(rawValue: name) else { throw Unknown.op("parameter \(name)") }
+        return parameter
+    }
+
     private func clipProperty(_ name: String?) throws -> ClipProperty {
         let name = try need(name)
         guard let property = ClipProperty(rawValue: name) else { throw Unknown.op("property \(name)") }
@@ -1341,6 +1440,7 @@ public final class EditorSession {
         case .noSuchEffect: return "That effect is no longer there."
         case .noSuchMask: return "That mask is no longer there."
         case .linkedClipInTheWay: return "A linked clip is in the way."
+        case .syncLockedClipInTheWay: return "A clip on a sync-locked track is in the way."
         case .notLinkable: return "Only clips at the same place and length, on different tracks, can be linked."
         case .noRoom: return "There's no room to go further that way."
         case .noEditPoint: return "A roll needs a clip that touches the next one."

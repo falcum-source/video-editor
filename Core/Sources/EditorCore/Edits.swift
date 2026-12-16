@@ -7,6 +7,8 @@ public enum EditError: Error, Equatable {
     /// A linked clip stops the edit: another clip of its group is on the track it would go to, or a ripple would
     /// push a linked clip into another clip on its partner's track.
     case linkedClipInTheWay
+    /// A ripple would push a sync-locked track's clips into a clip on it that doesn't move (Track.syncLocked).
+    case syncLockedClipInTheWay
     /// `link` needs clips at the same place and length, each on a track of its own.
     case notLinkable
     /// A trim tool (roll, slip, slide, ripple trim) can't go even one frame further that way: the media, a
@@ -247,6 +249,15 @@ extension Project {
     mutating func rippleShift(tracks seed: Set<Int>, from time: Time, by delta: Time) throws {
         guard delta != .zero else { return }
         var all = seed, queue = Array(seed)
+        // Sync-locked tracks move along with any ripple (a locked track stays where it is: the lock wins).
+        var followers: Set<Int> = []
+        if !seed.isEmpty {
+            for (t, track) in tracks.enumerated() where track.syncLocked && !track.locked && !all.contains(t) {
+                all.insert(t)
+                queue.append(t)
+                followers.insert(t)
+            }
+        }
         var groups: [UUID: Set<Int>] = [:]
         for (t, track) in tracks.enumerated() {
             for clip in track.clips { if let l = clip.linkID { groups[l, default: []].insert(t) } }
@@ -260,10 +271,11 @@ extension Project {
                 }
             }
         }
-        for t in all.subtracting(seed) {
+        // In track order, so the first problem found is the same every time.
+        for t in all.subtracting(seed).sorted() {
             guard !tracks[t].locked else { throw EditError.trackLocked }
             if delta < .zero, tracks[t].clips.contains(where: { $0.start < time && $0.end > time + delta }) {
-                throw EditError.linkedClipInTheWay
+                throw followers.contains(t) ? EditError.syncLockedClipInTheWay : EditError.linkedClipInTheWay
             }
         }
         for t in all {

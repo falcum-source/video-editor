@@ -138,6 +138,29 @@ public struct HueCurve: Hashable, Codable, Sendable {
     }
 }
 
+/// A curve of a multiplier over a level that doesn't wrap (luma vs saturation, saturation vs saturation): x 0…1,
+/// y the multiplier 0…2 (1 unchanged), flat beyond the first and last point. No points: unchanged.
+public struct LevelCurve: Hashable, Codable, Sendable {
+    public var points: [CurvePoint]
+
+    public init(points: [CurvePoint] = []) { self.points = points }
+    public static let identity = LevelCurve()
+
+    public var isIdentity: Bool { points.allSatisfy { $0.y == 1 } }
+
+    public func value(at x: Double) -> Double {
+        guard !isIdentity else { return 1 }
+        return MonotoneCubic(points.map { ($0.x, $0.y) }).value(at: x)
+    }
+
+    public func baked(count: Int = 256) -> [Double] {
+        let n = max(2, count)
+        return (0..<n).map { value(at: Double($0) / Double(n - 1)) }
+    }
+
+    func clamped() -> LevelCurve { LevelCurve(points: tidy(points, maxPoints: ToneCurve.maxPoints, yRange: 0...2)) }
+}
+
 private func tidy(_ points: [CurvePoint], maxPoints: Int, yRange: ClosedRange<Double>, xBelowOne: Bool = false) -> [CurvePoint] {
     var kept: [CurvePoint] = []
     for p in points where p.x.isFinite && p.y.isFinite {
@@ -203,7 +226,7 @@ struct MonotoneCubic {
     }
 }
 
-/// The curves section: a luma curve, one curve per channel and hue vs saturation.
+/// The curves section: a luma curve, one curve per channel, and Lumetri's hue and saturation curves.
 public struct ColorCurves: Hashable, Codable, Sendable {
     /// Moves each pixel's luma along the curve; its colour moves with it (the same amount added to each channel).
     public var luma: ToneCurve
@@ -211,17 +234,32 @@ public struct ColorCurves: Hashable, Codable, Sendable {
     public var green: ToneCurve
     public var blue: ToneCurve
     public var hueVsSaturation: HueCurve
+    /// Turns each hue by (y − 1) × 180°.
+    public var hueVsHue: HueCurve = .identity
+    /// Brightens (y > 1) or darkens each hue by (y − 1) × 0.5, in proportion to how saturated the colour is.
+    public var hueVsLuma: HueCurve = .identity
+    /// Multiplies saturation by how bright the colour is (x is its luma).
+    public var lumaVsSaturation: LevelCurve = .identity
+    /// Multiplies saturation by how saturated the colour already is (x is its HSV saturation).
+    public var saturationVsSaturation: LevelCurve = .identity
 
     public init(luma: ToneCurve = .identity, red: ToneCurve = .identity, green: ToneCurve = .identity,
-                blue: ToneCurve = .identity, hueVsSaturation: HueCurve = .identity) {
+                blue: ToneCurve = .identity, hueVsSaturation: HueCurve = .identity, hueVsHue: HueCurve = .identity,
+                hueVsLuma: HueCurve = .identity, lumaVsSaturation: LevelCurve = .identity,
+                saturationVsSaturation: LevelCurve = .identity) {
         self.luma = luma; self.red = red; self.green = green; self.blue = blue; self.hueVsSaturation = hueVsSaturation
+        self.hueVsHue = hueVsHue; self.hueVsLuma = hueVsLuma; self.lumaVsSaturation = lumaVsSaturation
+        self.saturationVsSaturation = saturationVsSaturation
     }
     public static let identity = ColorCurves()
     public var isIdentity: Bool {
         luma.isIdentity && red.isIdentity && green.isIdentity && blue.isIdentity && hueVsSaturation.isIdentity
+            && hueVsHue.isIdentity && hueVsLuma.isIdentity && lumaVsSaturation.isIdentity && saturationVsSaturation.isIdentity
     }
 
-    private enum CodingKeys: String, CodingKey { case luma, red, green, blue, hueVsSaturation }
+    private enum CodingKeys: String, CodingKey {
+        case luma, red, green, blue, hueVsSaturation, hueVsHue, hueVsLuma, lumaVsSaturation, saturationVsSaturation
+    }
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         luma = try c.decodeIfPresent(ToneCurve.self, forKey: .luma) ?? .identity
@@ -229,11 +267,34 @@ public struct ColorCurves: Hashable, Codable, Sendable {
         green = try c.decodeIfPresent(ToneCurve.self, forKey: .green) ?? .identity
         blue = try c.decodeIfPresent(ToneCurve.self, forKey: .blue) ?? .identity
         hueVsSaturation = try c.decodeIfPresent(HueCurve.self, forKey: .hueVsSaturation) ?? .identity
+        hueVsHue = try c.decodeIfPresent(HueCurve.self, forKey: .hueVsHue) ?? .identity
+        hueVsLuma = try c.decodeIfPresent(HueCurve.self, forKey: .hueVsLuma) ?? .identity
+        lumaVsSaturation = try c.decodeIfPresent(LevelCurve.self, forKey: .lumaVsSaturation) ?? .identity
+        saturationVsSaturation = try c.decodeIfPresent(LevelCurve.self, forKey: .saturationVsSaturation) ?? .identity
+    }
+
+    // The newer curves are written only when set, so curves without them are written as before.
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(luma, forKey: .luma); try c.encode(red, forKey: .red)
+        try c.encode(green, forKey: .green); try c.encode(blue, forKey: .blue)
+        try c.encode(hueVsSaturation, forKey: .hueVsSaturation)
+        if hueVsHue != .identity { try c.encode(hueVsHue, forKey: .hueVsHue) }
+        if hueVsLuma != .identity { try c.encode(hueVsLuma, forKey: .hueVsLuma) }
+        if lumaVsSaturation != .identity { try c.encode(lumaVsSaturation, forKey: .lumaVsSaturation) }
+        if saturationVsSaturation != .identity { try c.encode(saturationVsSaturation, forKey: .saturationVsSaturation) }
     }
 
     func clamped() -> ColorCurves {
         ColorCurves(luma: luma.clamped(), red: red.clamped(), green: green.clamped(), blue: blue.clamped(),
-                    hueVsSaturation: hueVsSaturation.clamped())
+                    hueVsSaturation: hueVsSaturation.clamped(), hueVsHue: hueVsHue.clamped(), hueVsLuma: hueVsLuma.clamped(),
+                    lumaVsSaturation: lumaVsSaturation.clamped(), saturationVsSaturation: saturationVsSaturation.clamped())
+    }
+
+    /// Whether any hue or saturation curve is set.
+    var hasColorCurves: Bool {
+        !(hueVsSaturation.isIdentity && hueVsHue.isIdentity && hueVsLuma.isIdentity && lumaVsSaturation.isIdentity
+          && saturationVsSaturation.isIdentity)
     }
 
     /// The reference for the engine's curves kernel.
@@ -246,10 +307,18 @@ public struct ColorCurves: Hashable, Codable, Sendable {
         if !red.isIdentity { out.x = red.value(at: out.x) }
         if !green.isIdentity { out.y = green.value(at: out.y) }
         if !blue.isIdentity { out.z = blue.value(at: out.z) }
-        if !hueVsSaturation.isIdentity {
+        // The hue and saturation curves all read the colour as it comes out of the RGB curves: saturation, then
+        // hue, then brightness.
+        if hasColorCurves {
             let hsv = hsvOf(out)
-            let y = EditorCore.luma(out)
-            out = SIMD3(repeating: y) + (out - y) * hueVsSaturation.value(atHue: hsv.h / 360)
+            let y = EditorCore.luma(out), h = hsv.h / 360
+            var k = 1.0
+            if !hueVsSaturation.isIdentity { k *= hueVsSaturation.value(atHue: h) }
+            if !lumaVsSaturation.isIdentity { k *= lumaVsSaturation.value(at: min(max(y, 0), 1)) }
+            if !saturationVsSaturation.isIdentity { k *= saturationVsSaturation.value(at: min(max(hsv.s, 0), 1)) }
+            if k != 1 { out = SIMD3(repeating: y) + (out - y) * k }
+            if !hueVsHue.isIdentity { out = rotateHue(out, degrees: (hueVsHue.value(atHue: h) - 1) * 180) }
+            if !hueVsLuma.isIdentity { out += (hueVsLuma.value(atHue: h) - 1) * 0.5 * min(max(hsv.s, 0), 1) }
         }
         return out
     }
@@ -284,6 +353,16 @@ public struct HSLSecondary: Hashable, Codable, Sendable {
     public var brightness: Double = 0
     /// Shows the picked range (in colour, the rest grey) instead of the change.
     public var showMask: Bool = false
+    /// How the picked range is shown while `showMask` is on.
+    public var maskPreview: SecondaryPreview = .colorOnGray
+    /// Softens the key's edges in the picture, 0…1 (the renderer blurs the mask; 1 is about 2% of the frame's height).
+    public var blur: Double = 0
+    /// Warmer (1) or cooler (−1) inside the range.
+    public var temperature: Double = 0
+    /// More magenta (1) or greener (−1) inside the range.
+    public var tint: Double = 0
+    /// More (1) or less (−1) contrast inside the range, around middle grey.
+    public var contrast: Double = 0
 
     public init() {}
     public init(hue: Double, hueRange: Double = 25, hueSoftness: Double = 20) {
@@ -293,6 +372,7 @@ public struct HSLSecondary: Hashable, Codable, Sendable {
     private enum CodingKeys: String, CodingKey {
         case hue, hueRange, hueSoftness, saturationLow, saturationHigh, saturationSoftness, lumaLow, lumaHigh
         case lumaSoftness, invert, hueShift, saturation, brightness, showMask
+        case maskPreview, blur, temperature, tint, contrast
     }
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -306,10 +386,32 @@ public struct HSLSecondary: Hashable, Codable, Sendable {
         invert = try c.decodeIfPresent(Bool.self, forKey: .invert) ?? false
         hueShift = try v(.hueShift, 0); saturation = try v(.saturation, 1); brightness = try v(.brightness, 0)
         showMask = try c.decodeIfPresent(Bool.self, forKey: .showMask) ?? false
+        // A preview style from a newer version is shown as the plain one.
+        maskPreview = (try? c.decodeIfPresent(SecondaryPreview.self, forKey: .maskPreview)) ?? .colorOnGray
+        blur = try v(.blur, 0); temperature = try v(.temperature, 0); tint = try v(.tint, 0); contrast = try v(.contrast, 0)
     }
 
-    /// Whether it changes the picture at all.
-    public var isIdentity: Bool { !showMask && hueShift == 0 && saturation == 1 && brightness == 0 }
+    // The newer settings are written only when set, so a secondary without them is written as before.
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(hue, forKey: .hue); try c.encode(hueRange, forKey: .hueRange); try c.encode(hueSoftness, forKey: .hueSoftness)
+        try c.encode(saturationLow, forKey: .saturationLow); try c.encode(saturationHigh, forKey: .saturationHigh)
+        try c.encode(saturationSoftness, forKey: .saturationSoftness)
+        try c.encode(lumaLow, forKey: .lumaLow); try c.encode(lumaHigh, forKey: .lumaHigh)
+        try c.encode(lumaSoftness, forKey: .lumaSoftness); try c.encode(invert, forKey: .invert)
+        try c.encode(hueShift, forKey: .hueShift); try c.encode(saturation, forKey: .saturation)
+        try c.encode(brightness, forKey: .brightness); try c.encode(showMask, forKey: .showMask)
+        if maskPreview != .colorOnGray { try c.encode(maskPreview, forKey: .maskPreview) }
+        if blur != 0 { try c.encode(blur, forKey: .blur) }
+        if temperature != 0 { try c.encode(temperature, forKey: .temperature) }
+        if tint != 0 { try c.encode(tint, forKey: .tint) }
+        if contrast != 0 { try c.encode(contrast, forKey: .contrast) }
+    }
+
+    /// Whether it changes the picture at all (the key's blur alone doesn't).
+    public var isIdentity: Bool {
+        !showMask && hueShift == 0 && saturation == 1 && brightness == 0 && temperature == 0 && tint == 0 && contrast == 0
+    }
 
     func clamped() -> HSLSecondary {
         func c(_ v: Double, _ low: Double, _ high: Double, _ normal: Double) -> Double {
@@ -324,6 +426,8 @@ public struct HSLSecondary: Hashable, Codable, Sendable {
         if s.saturationLow > s.saturationHigh { swap(&s.saturationLow, &s.saturationHigh) }
         if s.lumaLow > s.lumaHigh { swap(&s.lumaLow, &s.lumaHigh) }
         s.hueShift = c(hueShift, -180, 180, 0); s.saturation = c(saturation, 0, 2, 1); s.brightness = c(brightness, -1, 1, 0)
+        s.blur = c(blur, 0, 1, 0); s.temperature = c(temperature, -1, 1, 0); s.tint = c(tint, -1, 1, 0)
+        s.contrast = c(contrast, -1, 1, 0)
         return s
     }
 
@@ -345,11 +449,74 @@ public struct HSLSecondary: Hashable, Codable, Sendable {
     public func apply(_ c: SIMD3<Double>) -> SIMD3<Double> {
         let m = mask(c)
         let y = luma(c)
-        if showMask { return SIMD3(repeating: y) + (c - y) * m }
+        if showMask {
+            switch maskPreview {
+            case .colorOnGray: return SIMD3(repeating: y) + (c - y) * m
+            case .colorOnBlack: return c * m
+            case .whiteOnBlack: return SIMD3(repeating: m)
+            }
+        }
         var out = rotateHue(c, degrees: hueShift)
         let y2 = luma(out)
         out = SIMD3(repeating: y2) + (out - y2) * saturation + brightness
+        if contrast != 0 { out = (out - 0.5) * (1 + contrast) + 0.5 }
+        if temperature != 0 || tint != 0 {
+            out += SIMD3(0.1 * temperature + 0.05 * tint, -0.1 * tint, -0.1 * temperature + 0.05 * tint)
+        }
         return c + (out - c) * m
+    }
+
+    /// The range picked from colours sampled in the picture (the eyedropper, dragged across what to pick): the hue
+    /// centred on the samples' (weighted by how saturated each is), wide enough for all of them, and the saturation
+    /// and luma ranges around them. Everything else (softness, invert, the change) is kept from `self`. Nil for no
+    /// samples.
+    public func picked(from samples: [SIMD3<Double>]) -> HSLSecondary? {
+        let samples = samples.filter { $0.x.isFinite && $0.y.isFinite && $0.z.isFinite }
+            .map { SIMD3(min(max($0.x, 0), 1), min(max($0.y, 0), 1), min(max($0.z, 0), 1)) }
+        guard !samples.isEmpty else { return nil }
+        var s = self
+        let hsv = samples.map(hsvOf)
+        var sx = 0.0, sy = 0.0
+        for c in hsv where c.s > 0.05 {
+            sx += c.s * cos(c.h * .pi / 180); sy += c.s * sin(c.h * .pi / 180)
+        }
+        if (sx * sx + sy * sy).squareRoot() > 1e-9 {
+            var centre = atan2(sy, sx) * 180 / .pi
+            if centre < 0 { centre += 360 }
+            var widest = 0.0
+            for c in hsv where c.s > 0.05 {
+                var d = abs(c.h - centre).truncatingRemainder(dividingBy: 360)
+                d = Swift.min(d, 360 - d)
+                widest = Swift.max(widest, d)
+            }
+            s.hue = centre
+            s.hueRange = Swift.min(180, widest + 5)
+        } else {
+            // Only greys: every hue.
+            s.hueRange = 180
+        }
+        let sats = hsv.map(\.s), lumas = samples.map(luma)
+        s.saturationLow = Swift.max(0, sats.min()! - 0.05); s.saturationHigh = Swift.min(1, sats.max()! + 0.05)
+        s.lumaLow = Swift.max(0, lumas.min()! - 0.05); s.lumaHigh = Swift.min(1, lumas.max()! + 0.05)
+        return s.clamped()
+    }
+}
+
+/// How an HSL secondary's picked range is shown while its mask is on (Lumetri's key preview).
+public enum SecondaryPreview: String, Codable, CaseIterable, Sendable {
+    /// The picked colours in colour, the rest grey.
+    case colorOnGray
+    /// The picked colours in colour, the rest black.
+    case colorOnBlack
+    /// The key itself: white where picked, black elsewhere.
+    case whiteOnBlack
+
+    public var title: String {
+        switch self {
+        case .colorOnGray: return "Colour / grey"
+        case .colorOnBlack: return "Colour / black"
+        case .whiteOnBlack: return "White / black"
+        }
     }
 }
 

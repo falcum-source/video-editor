@@ -38,7 +38,8 @@ pub enum VideoBitrate {
     Mbps(f64),
 }
 
-pub const MBPS_RANGE: (f64, f64) = (0.5, 500.0);
+/// As low as the core's thinnest picture (editor_core::export_size), so a file-size target can reach it.
+pub const MBPS_RANGE: (f64, f64) = (0.15, 500.0);
 
 /// The AAC rates Windows' AAC encoder takes (it refuses others): 96, 128, 160 and 192 kbit/s.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]

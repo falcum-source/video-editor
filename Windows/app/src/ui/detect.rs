@@ -37,6 +37,8 @@ pub struct DetectPanels {
     scenes: JobSlot<SceneSignal>,
     scenes_for: Option<SceneAsk>,
     silence: Option<SilenceDialog>,
+    /// Find highlights (highlights.rs).
+    highlights: super::highlights::HighlightsPanel,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -59,6 +61,13 @@ struct SilenceDialog {
 }
 
 impl DetectPanels {
+    /// Esc on one of the three windows: it closes, as by its Cancel (a job already running goes on).
+    pub fn close_windows(&mut self) {
+        self.beats_window = None;
+        self.scenes_window = None;
+        self.silence = None;
+    }
+
     pub fn can(&self, a: Action, editor: &Editor) -> bool {
         let p = editor.project();
         let clip = editor.selected_clip();
@@ -68,6 +77,7 @@ impl DetectPanels {
             Action::DetectBeats => unlocked && matches!(kind, Some(MediaKind::Video | MediaKind::Audio)) && !self.beats.is_running(),
             Action::SplitAtScenes => unlocked && kind == Some(MediaKind::Video) && !self.scenes.is_running(),
             Action::RemoveSilences => !p.is_empty(),
+            Action::FindHighlights => self.highlights.can_open(editor),
             _ => true,
         }
     }
@@ -84,6 +94,7 @@ impl DetectPanels {
                 self.scenes_window = Some(SceneAsk { clip: clip.id, media: clip.media_id, settings: SceneDetectionSettings::default() });
             }
             Action::RemoveSilences => self.silence = Some(SilenceDialog::new()),
+            Action::FindHighlights => self.highlights.open(editor),
             _ => {}
         }
     }
@@ -112,6 +123,7 @@ impl DetectPanels {
         let mut add = |name: &str, p: Option<f64>| if let Some(p) = p { parts.push(format!("{name} {:.0}%", p * 100.0)); };
         add("detecting beats", self.beats.progress());
         add("looking for scene cuts", self.scenes.progress());
+        add("reading for highlights", self.highlights.busy());
         add("finding silences", self.silence.as_ref().and_then(|s| s.job.progress()));
         parts
     }
@@ -128,6 +140,7 @@ impl DetectPanels {
         self.beats_ui(ctx, editor);
         self.scenes_ui(ctx, editor);
         self.silence_ui(ctx, editor, waveforms);
+        self.highlights.tick(ctx, editor);
     }
 
     // MARK: Beats

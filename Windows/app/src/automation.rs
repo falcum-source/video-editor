@@ -1,8 +1,8 @@
 //! Mixer automation as in Premiere's Audio Track Mixer: each track or submix strip has a mode, and moving its
 //! fader or pan while playing writes the moves as keyframes in timeline time.
 //!
-//! - Off: the keyframes are ignored (the fader is what it shows).
-//! - Read: the fader follows the keyframes; touching it changes nothing written.
+//! - Read: the fader follows the keyframes while playing; touching it writes nothing. (Playback always follows
+//!   them: "Clear automation" removes them.)
 //! - Write: from the start of playback to its stop, whatever the control does is written (still: its value).
 //! - Touch: written only while the control is held; on release the keyframes already there take over again.
 //! - Latch: written from the first touch until playback stops, holding the last value after release.
@@ -15,7 +15,6 @@ use editor_core::{Time, TimeRange};
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum Mode {
     #[default]
-    Off,
     Read,
     Write,
     Touch,
@@ -23,11 +22,10 @@ pub enum Mode {
 }
 
 impl Mode {
-    pub const ALL: [Mode; 5] = [Mode::Off, Mode::Read, Mode::Write, Mode::Touch, Mode::Latch];
+    pub const ALL: [Mode; 4] = [Mode::Read, Mode::Write, Mode::Touch, Mode::Latch];
 
     pub fn title(self) -> &'static str {
         match self {
-            Mode::Off => "Off",
             Mode::Read => "Read",
             Mode::Write => "Write",
             Mode::Touch => "Touch",
@@ -37,16 +35,12 @@ impl Mode {
 
     pub fn summary(self) -> &'static str {
         match self {
-            Mode::Off => "Keyframes are ignored: the fader stays where it is set.",
             Mode::Read => "The fader follows its keyframes while playing.",
             Mode::Write => "While playing, everything the fader does is written, from start to stop.",
             Mode::Touch => "While playing, moves are written only while you hold the fader.",
             Mode::Latch => "While playing, moves are written from the first touch until playback stops.",
         }
     }
-
-    /// Whether the written keyframes drive the control while playing.
-    pub fn reads(self) -> bool { self != Mode::Off }
 
     /// Whether a pass in this mode can write.
     pub fn writes(self) -> bool { matches!(self, Mode::Write | Mode::Touch | Mode::Latch) }
@@ -129,6 +123,11 @@ impl Pass {
             }
             _ => s.push((at, v)),
         }
+    }
+
+    /// What is written so far, raw: the finished stretches and the one being written.
+    pub fn written(&self) -> Vec<Vec<(Time, f64)>> {
+        self.done.iter().chain(self.open.as_ref()).filter(|s| !s.is_empty()).cloned().collect()
     }
 
     /// Playback stopped at `at`: the stretches written, thinned. Empty when nothing was written.
@@ -235,8 +234,8 @@ mod tests {
     }
 
     #[test]
-    fn read_and_off_never_write() {
-        for mode in [Mode::Off, Mode::Read] {
+    fn read_never_writes() {
+        for mode in [Mode::Read] {
             let mut p = Pass::start(mode, s(0.0), 1.0, 0.0);
             p.grab(s(1.0));
             p.sample(s(1.5), 0.2);

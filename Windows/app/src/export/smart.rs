@@ -184,25 +184,42 @@ pub fn fit(parts: Vec<Part>, range_start: Time, rate: FrameRate, keys: &mut dyn 
 }
 
 /// The parameter sets in a stream's description (`MF_MT_MPEG_SEQUENCE_HEADER`): start-code separated (Annex B,
-/// what Media Foundation gives for H.264), or an avcC record.
-pub fn parameter_sets(header: &[u8]) -> Vec<&[u8]> {
-    if header.first() == Some(&1) && header.len() > 6 {
+/// what Media Foundation gives), or an MP4 record (avcC for H.264, hvcC for HEVC; both begin with version 1).
+pub fn parameter_sets(header: &[u8], hevc: bool) -> Vec<&[u8]> {
+    if header.first() != Some(&1) { return annex_b_units(header); }
+    let mut out = vec![];
+    let unit = |at: usize| -> Option<(&[u8], usize)> {
+        let len = header.get(at..at + 2).map(|b| u16::from_be_bytes([b[0], b[1]]) as usize)?;
+        Some((header.get(at + 2..at + 2 + len)?, at + 2 + len))
+    };
+    if hevc {
+        // hvcC: 22 bytes of profile and such, the number of arrays, then each array: its unit type, how many
+        // units, and each unit with its length.
+        let Some(&arrays) = header.get(22) else { return out };
+        let mut at = 23;
+        for _ in 0..arrays {
+            let Some(n) = header.get(at + 1..at + 3).map(|b| u16::from_be_bytes([b[0], b[1]])) else { return out };
+            at += 3;
+            for _ in 0..n {
+                let Some((u, next)) = unit(at) else { return out };
+                out.push(u);
+                at = next;
+            }
+        }
+    } else {
         // avcC: version, profile, compatibility, level, length size, then the SPSs and the PPSs, each with its length.
-        let mut out = vec![];
         let mut at = 5;
         for count_mask in [0x1f, 0xff] {
             let Some(&n) = header.get(at) else { return out };
             at += 1;
             for _ in 0..(n & count_mask) {
-                let Some(len) = header.get(at..at + 2).map(|b| u16::from_be_bytes([b[0], b[1]]) as usize) else { return out };
-                let Some(unit) = header.get(at + 2..at + 2 + len) else { return out };
-                out.push(unit);
-                at += 2 + len;
+                let Some((u, next)) = unit(at) else { return out };
+                out.push(u);
+                at = next;
             }
         }
-        return out;
     }
-    annex_b_units(header)
+    out
 }
 
 /// The units of a start-code separated stream.
@@ -379,12 +396,25 @@ mod tests {
         let sps: &[u8] = &[0x67, 0x64, 0x00, 0x1f, 0x8c];
         let pps: &[u8] = &[0x68, 0xeb, 0xe3];
         let annex_b = [&[0u8, 0, 0, 1][..], sps, &[0, 0, 1], pps].concat();
-        assert_eq!(parameter_sets(&annex_b), vec![sps, pps]);
+        assert_eq!(parameter_sets(&annex_b, false), vec![sps, pps]);
         let avcc = [&[1u8, 0x64, 0x00, 0x1f, 0xff, 0xe1, 0, 5][..], sps, &[1, 0, 3], pps].concat();
-        assert_eq!(parameter_sets(&avcc), vec![sps, pps]);
+        assert_eq!(parameter_sets(&avcc, false), vec![sps, pps]);
         // Start codes before a start-coded sample; lengths before a length-prefixed one.
         assert_eq!(framed_like(&[0, 0, 0, 1, 0x65], &[sps, pps]), [&[0u8, 0, 0, 1][..], sps, &[0, 0, 0, 1], pps].concat());
         assert_eq!(framed_like(&[0, 0, 0, 9, 0x65], &[sps]), [&[0u8, 0, 0, 5][..], sps].concat());
-        assert!(parameter_sets(&[]).is_empty());
+        assert!(parameter_sets(&[], false).is_empty());
+        // HEVC: an hvcC record with its VPS, SPS and PPS arrays.
+        let (vps, hsps, hpps): (&[u8], &[u8], &[u8]) = (&[0x40, 0x01, 0x0c], &[0x42, 0x01, 0x01, 0x60], &[0x44, 0x01, 0xc1]);
+        let mut hvcc = vec![1u8];
+        hvcc.extend_from_slice(&[0; 21]);
+        hvcc.push(3);
+        for (kind, u) in [(32u8, vps), (33, hsps), (34, hpps)] {
+            hvcc.extend_from_slice(&[0x80 | kind, 0, 1]);
+            hvcc.extend_from_slice(&(u.len() as u16).to_be_bytes());
+            hvcc.extend_from_slice(u);
+        }
+        assert_eq!(parameter_sets(&hvcc, true), vec![vps, hsps, hpps]);
+        let annex_b = [&[0u8, 0, 0, 1][..], vps, &[0, 0, 0, 1], hsps, &[0, 0, 0, 1], hpps].concat();
+        assert_eq!(parameter_sets(&annex_b, true), vec![vps, hsps, hpps]);
     }
 }

@@ -20,6 +20,14 @@ pub fn icon_button(ui: &mut Ui, icon: &str, label: &str, enabled: bool) -> Respo
     sized_icon_button(ui, icon, label, enabled, theme::CONTROL, theme::ICON_SIZE)
 }
 
+/// The ring round a custom-drawn control that Tab has reached (egui's own buttons and fields get theirs from the theme):
+/// two points of the accent, just outside `rect`.
+pub fn focus_ring(ui: &Ui, response: &Response, rect: egui::Rect) {
+    if response.has_focus() {
+        ui.painter().rect_stroke(rect.expand(1.0), theme::RADIUS + 1, egui::Stroke::new(2.0_f32, theme::ACCENT), egui::StrokeKind::Outside);
+    }
+}
+
 /// A tool in a row of tools: icon and word without a background until hovered. With `words` off only the icon
 /// shows, and the word becomes the tooltip; screen readers always read `label`.
 pub fn flat_tool(ui: &mut Ui, icon: &str, text: &str, label: &str, enabled: bool, words: bool, colour: Option<Color32>) -> Response {
@@ -52,6 +60,9 @@ pub fn accent_button(ui: &mut Ui, text: &str, label: &str, enabled: bool) -> Res
         .corner_radius(theme::RADIUS)
         .min_size(egui::vec2(84.0, theme::CONTROL + 4.0));
     let r = ui.add_enabled(enabled, button);
+    // The default button of a dialog: when a dialog opens (nothing has the keyboard yet) it takes it, so Enter presses
+    // it; Tab moves on to the others. Not in the panels, where a button must not take the keys.
+    if enabled && ui.layer_id().order != egui::Order::Background && ui.memory(|m| m.focused().is_none()) { r.request_focus(); }
     r.widget_info(|| WidgetInfo::labeled(WidgetType::Button, enabled, label));
     r
 }
@@ -243,14 +254,19 @@ pub fn tab(ui: &mut Ui, icon: &str, name: &str, on: bool, clickable: bool) -> Re
         p.rect_filled(rect.shrink2(egui::vec2(2.0, 5.0)), theme::RADIUS, theme::HOVER);
     }
     p.galley(egui::pos2(rect.min.x + pad, rect.center().y - galley.size().y / 2.0), galley, colour);
+    focus_ring(ui, &r, rect.shrink2(egui::vec2(2.0, 3.0)));
     r.widget_info(|| WidgetInfo::selected(WidgetType::SelectableLabel, true, on, name));
     r
 }
 
 /// An empty state: a large faint icon in a soft circle, a heading and a line of help, centred in the space left.
 pub fn empty_state(ui: &mut Ui, icon: &str, heading: &str, help: &str) {
-    ui.vertical_centered(|ui| {
-        ui.add_space((ui.available_height() * 0.25).clamp(12.0, 80.0));
+    // A column at most 340 points wide in the middle, so the help wraps into an even block.
+    let avail = ui.available_rect_before_wrap();
+    let w = avail.width().min(340.0);
+    let column = egui::Rect::from_min_size(egui::pos2(avail.center().x - w / 2.0, avail.min.y), egui::vec2(w, avail.height()));
+    let r = ui.scope_builder(egui::UiBuilder::new().max_rect(column).layout(egui::Layout::top_down(egui::Align::Center)), |ui| {
+        ui.add_space((avail.height() * 0.2).clamp(12.0, 80.0));
         let (rect, _) = ui.allocate_exact_size(egui::vec2(56.0, 56.0), Sense::hover());
         ui.painter().circle_filled(rect.center(), 28.0, theme::SURFACE);
         ui.painter().circle_stroke(rect.center(), 28.0, egui::Stroke::new(1.0_f32, theme::LINE));
@@ -258,8 +274,9 @@ pub fn empty_state(ui: &mut Ui, icon: &str, heading: &str, help: &str) {
         ui.add_space(10.0);
         ui.label(RichText::new(heading).font(theme::bold(theme::HEADING_SIZE - 1.0)).color(theme::TEXT));
         ui.add_space(2.0);
-        ui.label(RichText::new(help).size(theme::LABEL_SIZE).color(theme::TEXT_DIM));
+        ui.add(egui::Label::new(RichText::new(help).size(theme::LABEL_SIZE).color(theme::TEXT_DIM)).halign(egui::Align::Center));
     });
+    ui.advance_cursor_after_rect(egui::Rect::from_min_max(avail.min, egui::pos2(avail.max.x, r.response.rect.max.y)));
 }
 
 /// Whether media files are there, asked of the disk at most every few seconds per file rather than on every

@@ -361,6 +361,12 @@ impl FrameCache {
     #[cfg(test)]
     pub fn bytes(&self) -> usize { self.bytes }
 
+    /// A new memory limit; pictures over it go at once, the least recently used first.
+    pub fn set_budget(&mut self, bytes: usize) {
+        self.budget = bytes;
+        self.evict();
+    }
+
     pub fn insert(&mut self, path: &Path, size_key: u32, frame: Arc<Frame>, duration: Time) {
         self.clock += 1;
         // A picture on the card counts as its NV12 bytes: card memory is limited too.
