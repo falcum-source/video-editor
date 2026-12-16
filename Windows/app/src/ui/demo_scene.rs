@@ -2,7 +2,10 @@
 //! starts with `--demo`: "effects" (the Effects tab, a video clip selected), "effect-stack" (a clip with two
 //! effects in Effect Controls), "keyframes" (a clip with animated motion and its diamonds on the timeline),
 //! "title" (the title selected), "marker" (a marker's window open), "mixer" (the Audio Track Mixer with levels),
-//! "multicam" (a multicam clip in the multi-camera view), "multi-select" (every other clip selected) and "nested" (a compound clip opened). "value-graph" is
+//! "multicam" (a multicam clip in the multi-camera view), "workspace-color" and "workspace-audio" (those
+//! workspaces), "floating" (the Scopes panel in a window of its own), "maximised" (the timeline maximised with `), "command-palette" (Find a command, "panel" typed), "history"
+//! (the History panel with done and undone steps), "sequences" (two sequence tabs, one in the Source monitor), "multi-select" (every other clip selected) and "nested" (a compound clip opened), "audio-effects"
+//! (the music with three audio effects). "value-graph" is
 //! "keyframes" with every value's graph open and a custom curve on scale; "curve-editor" also opens scale's curve
 //! editor.
 
@@ -24,6 +27,9 @@ pub fn open_curve_editor(target: super::keyframes::Target) -> bool {
 }
 
 fn scene() -> Option<String> { std::env::var("DESTINOVA_DEMO_SCENE").ok() }
+
+/// Whether the build is showing this screenshot scene.
+pub fn scene_is(name: &str) -> bool { scene().as_deref() == Some(name) }
 
 /// Whether a card of Effect Controls starts folded for the screenshot.
 pub fn folded(title: &str) -> bool { FOLDED.get().is_some_and(|f| f.contains(&title)) }
@@ -102,6 +108,36 @@ pub fn apply(editor: &mut Editor) -> Scene {
             scene.key_lines = true;
         }
         "detect-beats" | "detect-scenes" => { if let Some((clip, _)) = first_video { editor.selection = Some(clip); } }
+        "bins" => {
+            editor.apply_change("Demo", |p| {
+                use editor_core::bins::{MediaCategory, MediaFilter, MediaLabel, MediaSort};
+                let a = p.add_bin("Interviews", None).map_err(|e| e.to_string())?;
+                p.add_bin("B-roll", None).map_err(|e| e.to_string())?;
+                let sounds = MediaFilter { categories: [MediaCategory::Audio].into_iter().collect(), ..Default::default() };
+                p.add_smart_bin("All sound", sounds, MediaSort::default(), None).map_err(|e| e.to_string())?;
+                let _ = a;
+                let ids: Vec<Id> = p.media.iter().filter(|m| m.kind != MediaKind::Title).map(|m| m.id).collect();
+                if let Some(&first) = ids.first() {
+                    p.set_label(Some(MediaLabel::Mango), &[first]).map_err(|e| e.to_string())?;
+                    p.set_rating(4, &[first]).map_err(|e| e.to_string())?;
+                    p.make_subclip(first, Some(editor_core::TimeRange::new(Time::seconds(2.0), Time::seconds(3.0))), "Beach, the wave", None, None)
+                        .map_err(|e| e.to_string())?;
+                }
+                if let Some(&second) = ids.get(1) { p.set_label(Some(MediaLabel::Cerulean), &[second]).map_err(|e| e.to_string())?; }
+                Ok(())
+            });
+        }
+        "graphic" => {
+            let mut placed = vec![];
+            editor.edit("Demo", |p| {
+                placed = p.add_template(editor_core::templates::GraphicTemplate::Countdown, None, Time::seconds(1.0), None, false)?;
+                Ok(())
+            });
+            let clip = placed.iter().copied().find(|&i| editor.project().clip(i).is_some_and(|c| c.graphic.as_ref().is_some_and(|g| g.counter.is_some())))
+                .or(placed.first().copied());
+            editor.selection = clip;
+            editor.seek(Time::seconds(3.0));
+        }
         "multi-select" => {
             // The first video clip is the primary one; three more on other tracks are selected with it.
             let ids: Vec<Id> = editor.project().tracks.iter().flat_map(|t| t.clips.iter().map(|c| c.id)).collect();
@@ -111,6 +147,22 @@ pub fn apply(editor: &mut Editor) -> Scene {
         "multicam" => scene.multicam_view = super::multicam::set_up_demo(editor),
         "nested" => { super::nesting::set_up_demo(editor); }
         "markers" => {}
+        "audio-effects" => {
+            let music = editor.project().tracks.iter().filter(|t| t.kind == TrackKind::Audio).flat_map(|t| &t.clips)
+                .find(|c| editor.project().media_item(c.media_id).is_some_and(|m| m.kind == MediaKind::Audio)).map(|c| c.id);
+            let Some(clip) = music else { return scene };
+            editor.selection = Some(clip);
+            editor.edit("Demo", |p| {
+                let mood = p.add_audio_effect("mood", clip)?;
+                p.set_sound_mood("underwater", mood.id, clip)?;
+                let eq = p.add_audio_effect("equalizer", clip)?;
+                p.set_audio_effect_parameter("low", eq.id, clip, 3.0, None)?;
+                p.set_audio_effect_parameter("high", eq.id, clip, -2.5, None)?;
+                p.add_audio_effect("compressor", clip)?;
+                let de = p.add_audio_effect("deEss", clip)?;
+                p.set_audio_effect_enabled(de.id, clip, false)
+            });
+        }
         "marker" => scene.marker = editor.project().markers.first().map(|m| m.id),
         "captions" => editor.seek(secs(2.5)),
         "analysis" => {

@@ -23,7 +23,10 @@ pub mod captions;
 pub mod flow;
 pub mod frames;
 pub mod job;
+pub mod noise;
+pub mod subject_masks;
 pub mod proxies;
+pub mod reframe;
 pub mod reverse;
 pub mod scenes;
 pub mod silence;
@@ -31,6 +34,7 @@ pub mod sound_signal;
 pub mod sound_sync;
 pub mod speech;
 pub mod stabilize;
+pub mod transcripts;
 pub mod tracking;
 
 #[cfg(windows)]

@@ -4,10 +4,10 @@
 use editor_core::{Clip, FrameRate, Id, Project, Time, TrackKind};
 use std::ops::Range;
 
-pub const HEADER_WIDTH: f32 = 132.0;
-pub const RULER_HEIGHT: f32 = 30.0;
-pub const VIDEO_ROW: f32 = 48.0;
-pub const AUDIO_ROW: f32 = 40.0;
+pub const HEADER_WIDTH: f32 = 208.0;
+pub const RULER_HEIGHT: f32 = 32.0;
+pub const VIDEO_ROW: f32 = 56.0;
+pub const AUDIO_ROW: f32 = 46.0;
 /// How short and how tall a track can be dragged.
 pub const MIN_ROW: f32 = 24.0;
 pub const MAX_ROW: f32 = 220.0;

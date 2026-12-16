@@ -8,7 +8,8 @@ use egui::{Button, Color32, FontId, Response, RichText, Sense, Ui, WidgetInfo, W
 /// A button with only an icon, of a given width (and the control height), without a background until hovered.
 /// The name is the tooltip and what screen readers read.
 pub fn sized_icon_button(ui: &mut Ui, icon: &str, label: &str, enabled: bool, width: f32, size: f32) -> Response {
-    let r = ui.add_enabled(enabled, Button::new(RichText::new(icon).size(size.min(theme::ICON_SIZE + 2.0))).frame_when_inactive(false)
+    let colour = if enabled { theme::TEXT_DIM } else { theme::TEXT_FAINT };
+    let r = ui.add_enabled(enabled, Button::new(RichText::new(icon).size(size.min(theme::ICON_SIZE + 2.0)).color(colour)).frame_when_inactive(false)
         .min_size(egui::vec2(width.min(theme::CONTROL + 6.0), theme::CONTROL)));
     r.widget_info(|| WidgetInfo::labeled(WidgetType::Button, enabled, label));
     r.on_hover_text(label)
@@ -22,18 +23,23 @@ pub fn icon_button(ui: &mut Ui, icon: &str, label: &str, enabled: bool) -> Respo
 /// A tool in a row of tools: icon and word without a background until hovered. With `words` off only the icon
 /// shows, and the word becomes the tooltip; screen readers always read `label`.
 pub fn flat_tool(ui: &mut Ui, icon: &str, text: &str, label: &str, enabled: bool, words: bool, colour: Option<Color32>) -> Response {
-    let caption = if words && !text.is_empty() { format!("{icon} {text}") } else { icon.to_string() };
-    let mut rich = RichText::new(caption).size(theme::TEXT_SIZE);
-    if let Some(c) = colour.filter(|_| enabled) { rich = rich.color(c); }
-    let r = ui.add_enabled(enabled, Button::new(rich).frame_when_inactive(false).min_size(egui::vec2(theme::CONTROL, theme::CONTROL)));
+    let colour = match colour { Some(c) if enabled => c, _ if enabled => theme::TEXT, _ => theme::TEXT_FAINT };
+    let mut job = LayoutJob::default();
+    job.append(icon, 0.0, TextFormat { font_id: FontId::proportional(theme::ICON_SIZE), color: colour, valign: egui::Align::Center, ..Default::default() });
+    if words && !text.is_empty() {
+        job.append(text, 6.0, TextFormat { font_id: FontId::proportional(theme::LABEL_SIZE), color: colour, valign: egui::Align::Center, ..Default::default() });
+    }
+    let r = ui.add_enabled(enabled, Button::new(job).frame_when_inactive(false).min_size(egui::vec2(theme::CONTROL, theme::CONTROL)));
     r.widget_info(|| WidgetInfo::labeled(WidgetType::Button, enabled, label));
     r.on_hover_text(label)
 }
 
-/// A tool that stays down while chosen (the timeline's Select, Razor, Ripple… tools).
+/// A tool that stays down while chosen (the timeline's Select, Razor, Ripple… tools): a soft accent fill and an
+/// accent icon when chosen.
 pub fn tool_toggle(ui: &mut Ui, icon: &str, label: &str, on: bool) -> Response {
-    let text = RichText::new(icon).size(theme::ICON_SIZE).color(if on { theme::ACCENT } else { theme::TEXT });
-    let button = Button::new(text).selected(on).frame_when_inactive(on).min_size(egui::vec2(theme::CONTROL + 2.0, theme::CONTROL));
+    let text = RichText::new(icon).size(theme::ICON_SIZE).color(if on { theme::ACCENT } else { theme::TEXT_DIM });
+    let mut button = Button::new(text).frame_when_inactive(on).min_size(egui::vec2(theme::CONTROL + 2.0, theme::CONTROL));
+    if on { button = button.fill(theme::ACCENT_DIM).stroke(egui::Stroke::new(1.0_f32, Color32::from_rgb(48, 86, 132))); }
     let r = ui.add(button);
     r.widget_info(|| WidgetInfo::selected(WidgetType::SelectableLabel, true, on, label));
     r.on_hover_text(label)
@@ -41,10 +47,10 @@ pub fn tool_toggle(ui: &mut Ui, icon: &str, label: &str, on: bool) -> Response {
 
 /// A filled light-blue button with dark words: the one thing to do next (the default button of a dialog).
 pub fn accent_button(ui: &mut Ui, text: &str, label: &str, enabled: bool) -> Response {
-    let button = Button::new(RichText::new(text).size(theme::TEXT_SIZE).color(theme::BG).strong())
+    let button = Button::new(RichText::new(text).font(theme::bold(theme::TEXT_SIZE)).color(if enabled { theme::BG } else { theme::TEXT_FAINT }))
         .fill(if enabled { theme::ACCENT_FILL } else { theme::RAISED })
         .corner_radius(theme::RADIUS)
-        .min_size(egui::vec2(76.0, theme::CONTROL));
+        .min_size(egui::vec2(84.0, theme::CONTROL + 4.0));
     let r = ui.add_enabled(enabled, button);
     r.widget_info(|| WidgetInfo::labeled(WidgetType::Button, enabled, label));
     r
@@ -53,18 +59,18 @@ pub fn accent_button(ui: &mut Ui, text: &str, label: &str, enabled: bool) -> Res
 /// A dark button with a thin border, as in dialogs ("Cancel", "Close").
 pub fn plain_button(ui: &mut Ui, text: &str, label: &str, enabled: bool) -> Response {
     let button = Button::new(RichText::new(text).size(theme::TEXT_SIZE)).fill(theme::RAISED).corner_radius(theme::RADIUS)
-        .stroke(egui::Stroke::new(1.0_f32, theme::LINE)).min_size(egui::vec2(theme::CONTROL * 3.0, theme::CONTROL));
+        .stroke(egui::Stroke::new(1.0_f32, theme::LINE_STRONG)).min_size(egui::vec2(84.0, theme::CONTROL + 4.0));
     let r = ui.add_enabled(enabled, button);
     r.widget_info(|| WidgetInfo::labeled(WidgetType::Button, enabled, label));
     r
 }
 
-/// A small on/off button (track headers): lit when on.
+/// A small on/off button (track headers): an amber icon on a dark amber chip when on, a grey icon when off.
 pub fn toggle(ui: &mut Ui, icon: &str, label: &str, on: bool, size: f32) -> Response {
-    let text = RichText::new(icon).size(theme::SMALL_SIZE + 0.5).color(if on { theme::AMBER } else { theme::TEXT_DIM });
+    let text = RichText::new(icon).size(theme::LABEL_SIZE).color(if on { theme::AMBER } else { theme::TEXT_DIM });
     let size = size.min(theme::CONTROL - 2.0);
     let button = Button::new(text).min_size(egui::vec2(size, size)).frame_when_inactive(on)
-        .fill(if on { Color32::from_rgb(58, 46, 24) } else { theme::RAISED });
+        .fill(if on { Color32::from_rgb(66, 50, 22) } else { theme::RAISED });
     let r = ui.add(button);
     r.widget_info(|| WidgetInfo::selected(WidgetType::Checkbox, true, on, label));
     r.on_hover_text(label)
@@ -73,8 +79,8 @@ pub fn toggle(ui: &mut Ui, icon: &str, label: &str, on: bool, size: f32) -> Resp
 /// A menu item with its shortcut at the right, greyed out when it can't be used. Gives true when chosen (the menu
 /// closes itself).
 pub fn menu_item(ui: &mut Ui, text: &str, shortcut: &str, enabled: bool) -> bool {
-    let mut b = Button::new(text);
-    if !shortcut.is_empty() { b = b.shortcut_text(RichText::new(shortcut).color(theme::TEXT_DIM)); }
+    let mut b = Button::new(text).min_size(egui::vec2(0.0, theme::CONTROL - 2.0));
+    if !shortcut.is_empty() { b = b.shortcut_text(RichText::new(shortcut).size(theme::SMALL_SIZE).color(theme::TEXT_FAINT)); }
     let r = ui.add_enabled(enabled, b);
     r.clicked()
 }
@@ -82,8 +88,8 @@ pub fn menu_item(ui: &mut Ui, text: &str, shortcut: &str, enabled: bool) -> bool
 /// A menu item that is on or off (View → panels), with a tick when on.
 pub fn menu_check(ui: &mut Ui, text: &str, shortcut: &str, on: bool) -> bool {
     let caption = format!("{}  {text}", if on { icons::CHECK } else { "    " });
-    let mut b = Button::new(caption);
-    if !shortcut.is_empty() { b = b.shortcut_text(RichText::new(shortcut).color(theme::TEXT_DIM)); }
+    let mut b = Button::new(caption).min_size(egui::vec2(0.0, theme::CONTROL - 2.0));
+    if !shortcut.is_empty() { b = b.shortcut_text(RichText::new(shortcut).size(theme::SMALL_SIZE).color(theme::TEXT_FAINT)); }
     ui.add(b).clicked()
 }
 
@@ -96,74 +102,164 @@ pub fn spaced(text: &str, font: FontId, colour: Color32, spacing: f32) -> Layout
 
 /// A heading for a part of a panel: small capitals, spaced out, grey.
 pub fn section(ui: &mut Ui, title: &str) {
-    ui.add_space(5.0);
-    ui.label(spaced(&title.to_uppercase(), FontId::proportional(10.0), theme::TEXT_DIM, 1.0));
-    ui.add_space(1.0);
+    ui.add_space(8.0);
+    ui.label(spaced(&title.to_uppercase(), theme::bold(10.5), theme::TEXT_DIM, 1.2));
+    ui.add_space(2.0);
 }
 
-/// The frame of a panel: flat, edge to edge, with no rounding (the 1-pixel lines between panels are drawn by the
-/// panels' splitters). `outer` is kept for older callers and ignored.
-pub fn panel_frame(_outer: egui::Margin) -> egui::Frame {
-    egui::Frame::new().fill(theme::PANEL)
+/// A group of tools in a toolbar sitting in a shallow dark tray, like a segmented control.
+pub fn tool_group<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
+    egui::Frame::new().fill(Color32::from_rgb(16, 20, 28)).stroke(egui::Stroke::new(1.0_f32, theme::LINE)).corner_radius(theme::RADIUS + 1)
+        .inner_margin(egui::Margin::same(1))
+        .show(ui, |ui| ui.horizontal(|ui| { ui.spacing_mut().item_spacing.x = 1.0; add(ui) }).inner).inner
 }
 
-/// A card inside a panel: a slightly lighter box with a thin border and a small radius.
+/// A thin upright line between groups of tools in a toolbar.
+pub fn tool_divider(ui: &mut Ui) {
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(9.0, theme::CONTROL - 6.0), Sense::hover());
+    ui.painter().vline(rect.center().x, rect.y_range(), egui::Stroke::new(1.0_f32, theme::LINE_STRONG));
+}
+
+/// The frame of a panel: a rounded navy card with a hairline edge, floating on the window's background with a
+/// small gap (`outer`) around it.
+pub fn panel_frame(outer: egui::Margin) -> egui::Frame {
+    egui::Frame::new().fill(theme::PANEL).corner_radius(theme::PANEL_RADIUS).outer_margin(outer)
+}
+
+/// A rounded rectangle shaded from `top` to `bottom`: clips, chips and big buttons get a little depth this way.
+pub fn gradient_rect(p: &egui::Painter, rect: egui::Rect, radius: f32, top: Color32, bottom: Color32) {
+    let radius = radius.min(rect.width() / 2.0).min(rect.height() / 2.0).max(0.0);
+    gradient_rect_corners(p, rect, egui::epaint::CornerRadiusF32::same(radius), top, bottom);
+}
+
+/// `gradient_rect` with each corner's own radius.
+pub fn gradient_rect_corners(p: &egui::Painter, rect: egui::Rect, corners: egui::epaint::CornerRadiusF32, top: Color32, bottom: Color32) {
+    if rect.width() <= 0.0 || rect.height() <= 0.0 { return; }
+    let mut path = vec![];
+    egui::epaint::tessellator::path::rounded_rectangle(&mut path, rect, corners);
+    let colour = |y: f32| top.lerp_to_gamma(bottom, ((y - rect.min.y) / rect.height()).clamp(0.0, 1.0));
+    let mut mesh = egui::Mesh::default();
+    mesh.colored_vertex(rect.center(), colour(rect.center().y));
+    let n = path.len() as u32;
+    for q in &path { mesh.colored_vertex(*q, colour(q.y)); }
+    for i in 0..n { mesh.add_triangle(0, 1 + i, 1 + (i + 1) % n); }
+    p.add(egui::Shape::mesh(mesh));
+}
+
+/// A slider across the room there is, drawn the desktop way: a thin rail filled in the accent up to the value and a
+/// light round handle with an accent ring (bigger while hovered or dragged). Linear only.
+pub fn slider(ui: &mut Ui, enabled: bool, value: &mut f64, range: std::ops::RangeInclusive<f64>) -> Response {
+    let (lo, hi) = (*range.start(), *range.end());
+    let r = ui.scope(|ui| {
+        ui.spacing_mut().slider_width = ui.available_width();
+        ui.spacing_mut().interact_size.y = 16.0;
+        ui.add_enabled(enabled, egui::Slider::new(value, range).show_value(false))
+    }).inner;
+    if hi > lo && ui.is_rect_visible(r.rect) {
+        let radius = r.rect.height() / 2.5;
+        let x = egui::remap_clamp(*value, lo..=hi, (r.rect.min.x + radius) as f64..=(r.rect.max.x - radius) as f64) as f32;
+        let c = egui::pos2(x, r.rect.center().y);
+        let big = enabled && (r.hovered() || r.dragged());
+        let size = if big { 7.0 } else { 6.0 };
+        let p = ui.painter();
+        p.circle_filled(c + egui::vec2(0.0, 1.0), size + 1.0, Color32::from_black_alpha(110));
+        p.circle(c, size, if enabled { Color32::from_rgb(236, 242, 250) } else { theme::TEXT_FAINT },
+            egui::Stroke::new(2.0_f32, if enabled { theme::ACCENT_MID } else { theme::LINE_STRONG }));
+    }
+    r
+}
+
+/// The frame of a dialog (a modal window): the panel's navy, a generous margin, round corners and the theme's soft
+/// shadow.
+pub fn dialog_frame(ctx: &egui::Context) -> egui::Frame {
+    egui::Frame::popup(&ctx.style()).fill(theme::PANEL).stroke(egui::Stroke::new(1.0_f32, theme::LINE_STRONG))
+        .inner_margin(18).corner_radius(theme::PANEL_RADIUS + 2)
+}
+
+/// A card inside a panel: a slightly lighter box with a hairline edge and rounded corners.
 pub fn card() -> egui::Frame {
-    egui::Frame::new().fill(theme::RAISED).stroke(egui::Stroke::new(1.0_f32, theme::LINE)).corner_radius(theme::RADIUS)
-        .inner_margin(egui::Margin::symmetric(6, 4))
+    egui::Frame::new().fill(theme::SURFACE).stroke(egui::Stroke::new(1.0_f32, theme::LINE)).corner_radius(theme::PANEL_RADIUS - 2)
+        .inner_margin(egui::Margin::symmetric(8, 6))
 }
 
 /// The height of a panel's tab strip.
 pub const HEADER_HEIGHT: f32 = theme::TAB_HEIGHT;
 
-/// A panel's tab strip: flat desktop tabs (the chosen one lighter, with an accent line along its top), then
-/// whatever `right` adds at the right end. Gives the tab clicked, if any. The strip spans the whole panel, with a
-/// line under it.
+/// Paints a panel's top strip (tabs or toolbar) across the whole panel, with the panel's rounded top corners and a
+/// hairline under it. `top` is where the strip starts.
+pub fn header_strip(ui: &Ui, top: f32) -> egui::Rect {
+    let full = ui.max_rect();
+    let strip = egui::Rect::from_min_size(egui::pos2(full.min.x - theme::PANEL_PAD as f32, top),
+        egui::vec2(full.width() + 2.0 * theme::PANEL_PAD as f32, HEADER_HEIGHT));
+    let r = theme::PANEL_RADIUS;
+    ui.painter().rect_filled(strip, egui::CornerRadius { nw: r, ne: r, sw: 0, se: 0 }, theme::SURFACE);
+    ui.painter().hline(strip.x_range(), strip.max.y - 0.5, egui::Stroke::new(1.0_f32, theme::LINE));
+    strip
+}
+
+/// A panel's tab strip: tabs with an accent line under the chosen one, then whatever `right` adds at the right
+/// end. Gives the tab clicked, if any. The strip spans the whole panel, with a line under it.
 pub fn panel_header<R>(ui: &mut Ui, tabs: &[(&str, &str)], active: usize, right: impl FnOnce(&mut Ui) -> R) -> (Option<usize>, R) {
     let mut clicked = None;
-    let full = ui.max_rect();
-    let strip = egui::Rect::from_min_size(egui::pos2(full.min.x - theme::PANEL_PAD as f32, ui.cursor().min.y),
-        egui::vec2(full.width() + 2.0 * theme::PANEL_PAD as f32, HEADER_HEIGHT));
-    ui.painter().rect_filled(strip, 0, theme::BG);
+    header_strip(ui, ui.cursor().min.y);
     let inner = ui.horizontal(|ui| {
         ui.set_min_height(HEADER_HEIGHT);
         ui.spacing_mut().item_spacing.x = 0.0;
-        ui.add_space(-(theme::PANEL_PAD as f32));
+        ui.add_space(-(theme::PANEL_PAD as f32) + 4.0);
         for (i, (icon, name)) in tabs.iter().enumerate() {
             if tab(ui, icon, name, i == active, tabs.len() > 1).clicked() { clicked = Some(i); }
         }
         ui.spacing_mut().item_spacing.x = 2.0;
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), right).inner
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            ui.add_space(-2.0);
+            right(ui)
+        }).inner
     });
-    let y = inner.response.rect.max.y;
-    ui.painter().hline(strip.x_range(), y - 0.5, egui::Stroke::new(1.0_f32, theme::LINE));
-    ui.add_space(3.0);
+    ui.add_space(4.0);
     (clicked, inner.inner)
 }
 
-/// One tab: lighter when chosen, with a thin accent line along its top; a hover shade otherwise.
+/// One tab: bright words with a 2-pixel accent bar along its bottom when chosen; grey words otherwise, lighter on
+/// hover.
 pub fn tab(ui: &mut Ui, icon: &str, name: &str, on: bool, clickable: bool) -> Response {
-    let colour = if on { Color32::WHITE } else { theme::TEXT_DIM };
+    let pad = 10.0;
+    let id = ui.next_auto_id();
+    let hovered = ui.ctx().read_response(id).is_some_and(|r| r.hovered()) && clickable;
+    let colour = if on { Color32::WHITE } else if hovered { theme::TEXT } else { theme::TEXT_DIM };
     let mut job = LayoutJob::default();
     if !icon.is_empty() {
-        job.append(&format!("{icon} "), 0.0, TextFormat { font_id: FontId::proportional(theme::ICON_SIZE), color: if on { theme::ACCENT } else { colour }, valign: egui::Align::Center, ..Default::default() });
+        job.append(&format!("{icon}  "), 0.0, TextFormat { font_id: FontId::proportional(theme::ICON_SIZE), color: if on { theme::ACCENT } else { colour }, valign: egui::Align::Center, ..Default::default() });
     }
-    job.append(name, 0.0, TextFormat { font_id: FontId::proportional(theme::TEXT_SIZE), color: colour, valign: egui::Align::Center, ..Default::default() });
+    let font = if on { theme::bold(theme::TEXT_SIZE) } else { FontId::proportional(theme::TEXT_SIZE) };
+    job.append(name, 0.0, TextFormat { font_id: font, color: colour, valign: egui::Align::Center, ..Default::default() });
     let galley = ui.painter().layout_job(job);
-    let pad = 10.0;
     let size = egui::vec2(galley.size().x + 2.0 * pad, HEADER_HEIGHT);
     let (rect, r) = ui.allocate_exact_size(size, if clickable { Sense::click() } else { Sense::hover() });
     let p = ui.painter();
     if on {
-        p.rect_filled(rect, 0, theme::PANEL);
-        p.rect_filled(egui::Rect::from_min_max(rect.min, egui::pos2(rect.max.x, rect.min.y + 2.0)), 0, theme::ACCENT);
-        p.vline(rect.max.x - 0.5, rect.y_range(), egui::Stroke::new(1.0_f32, theme::LINE));
+        let bar = egui::Rect::from_min_max(egui::pos2(rect.min.x + pad - 2.0, rect.max.y - 2.0), egui::pos2(rect.max.x - pad + 2.0, rect.max.y));
+        p.rect_filled(bar, egui::CornerRadius { nw: 2, ne: 2, sw: 0, se: 0 }, theme::ACCENT);
     } else if r.hovered() && clickable {
-        p.rect_filled(rect, 0, theme::HOVER);
+        p.rect_filled(rect.shrink2(egui::vec2(2.0, 5.0)), theme::RADIUS, theme::HOVER);
     }
     p.galley(egui::pos2(rect.min.x + pad, rect.center().y - galley.size().y / 2.0), galley, colour);
     r.widget_info(|| WidgetInfo::selected(WidgetType::SelectableLabel, true, on, name));
     r
+}
+
+/// An empty state: a large faint icon in a soft circle, a heading and a line of help, centred in the space left.
+pub fn empty_state(ui: &mut Ui, icon: &str, heading: &str, help: &str) {
+    ui.vertical_centered(|ui| {
+        ui.add_space((ui.available_height() * 0.25).clamp(12.0, 80.0));
+        let (rect, _) = ui.allocate_exact_size(egui::vec2(56.0, 56.0), Sense::hover());
+        ui.painter().circle_filled(rect.center(), 28.0, theme::SURFACE);
+        ui.painter().circle_stroke(rect.center(), 28.0, egui::Stroke::new(1.0_f32, theme::LINE));
+        ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, icon, FontId::proportional(24.0), theme::TEXT_DIM);
+        ui.add_space(10.0);
+        ui.label(RichText::new(heading).font(theme::bold(theme::HEADING_SIZE - 1.0)).color(theme::TEXT));
+        ui.add_space(2.0);
+        ui.label(RichText::new(help).size(theme::LABEL_SIZE).color(theme::TEXT_DIM));
+    });
 }
 
 /// Whether media files are there, asked of the disk at most every few seconds per file rather than on every

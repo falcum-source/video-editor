@@ -25,6 +25,8 @@ use std::sync::Arc;
 
 /// Finished frames kept: the frames drawn ahead of the playhead, and a few back for stepping to and fro.
 const KEEP: usize = 16;
+/// No frame asked for this long: the card renderer lets go of its working pictures.
+const IDLE_TRIM: std::time::Duration = std::time::Duration::from_secs(3);
 /// Frames drawn ahead waiting at most; older ones go first.
 const MAX_WAITING: usize = 12;
 /// Titles drawn and kept (each is the frame's size).
@@ -185,9 +187,11 @@ impl VideoSource for LayerVideo {
     fn card(&self) -> Option<&crate::media::CardFrame> { self.current.as_deref().and_then(|p| p.card.as_ref()) }
 }
 
-/// Titles drawn by Windows' text engine, kept by their look and size.
+/// Titles drawn by Windows' text engine, kept by their look and size; and what the drawer keeps between frames
+/// (pictures and titles converted and on the card).
 #[derive(Default)]
 struct Titles {
+    kept: export::Kept,
     drawn: HashMap<(u64, u32, u32), Picture>,
     order: VecDeque<(u64, u32, u32)>,
     /// Windows' text engine, made on the drawing thread when first needed; Err where there is none.
@@ -245,10 +249,12 @@ pub struct Scene {
 fn draw_cpu(scene: &Scene, luts: &Arc<LutLibrary>, titles: &mut Titles) -> Frame {
     let mut pictures = Pictures::new();
     collect_pictures(&scene.layers, &mut pictures);
+    let mut kept = std::mem::take(&mut titles.kept);
     let mut media = LayerMedia { pictures: Arc::new(pictures), titles };
     let c = scene.canvas;
     let img = export::draw_frame(&scene.project, &scene.timeline, &scene.folder, luts.clone(), c.width, c.height, c.frame,
-                                 scene.time, &mut media);
+                                 scene.time, &mut media, &mut kept);
+    titles.kept = kept;
     let mut rgba = vec![0u8; c.width as usize * c.height as usize * 4];
     img.write_rgba(&mut rgba);
     Frame { width: c.width, height: c.height, rgba, card: None, time: scene.time }
@@ -298,6 +304,10 @@ impl Gpu {
         if crate::prefs::renderer_is_processor() {
             return (Gpu::None, Some("the processor is chosen (Preferences or DESTINOVA_RENDERER=cpu)".into()));
         }
+        // A card whose driver crashed or drew wrongly when tried in a copy of the app isn't used (gpu/probe.rs).
+        if !crate::render::gpu::probe::usable() {
+            return (Gpu::None, Some("the graphics card failed its safety check (a test drawing in a copy of the app)".into()));
+        }
         let shared = match RENDER_STATE.get() {
             Some(state) => match crate::render::gpu::GpuRenderer::new(state.device.clone(), state.queue.clone()) {
                 Ok(r) => return (Gpu::Shared(r, state.clone()), None),
@@ -308,6 +318,22 @@ impl Gpu {
         match crate::render::gpu::headless(false) {
             Ok(r) => (Gpu::Headless(r), Some(shared)),
             Err(e) => (Gpu::None, Some(format!("{shared}; no other graphics card: {e}"))),
+        }
+    }
+
+    /// The card renderer's working pictures held, bytes and count.
+    fn pool(&self) -> (u64, usize) {
+        match self {
+            Gpu::Shared(g, _) | Gpu::Headless(g) => g.pool_bytes(),
+            Gpu::None => (0, 0),
+        }
+    }
+
+    /// Lets go of the card renderer's working pictures (frames have stopped for a while).
+    fn trim(&mut self) {
+        match self {
+            Gpu::Shared(g, _) | Gpu::Headless(g) => g.trim(),
+            Gpu::None => {}
         }
     }
 
@@ -327,6 +353,8 @@ pub struct RendererInfo {
     pub name: &'static str,
     pub why: Option<String>,
     pub last: std::time::Duration,
+    /// The card renderer's working pictures kept for reuse: bytes and how many (none on the processor).
+    pub pool: (u64, usize),
 }
 
 /// A frame on the window's graphics card, registered with egui; freed when the last user lets go.
@@ -372,9 +400,12 @@ fn render(scene: &Scene, luts: &Arc<LutLibrary>, titles: &mut Titles, gpu: &mut 
     let card_frame = |g: &mut crate::render::gpu::GpuRenderer, titles: &mut Titles| {
         let mut pictures = Pictures::new();
         collect_pictures(&scene.layers, &mut pictures);
+        let mut kept = std::mem::take(&mut titles.kept);
         let mut media = LayerMedia { pictures: Arc::new(pictures), titles };
-        export::draw_frame_gpu(g, &scene.project, &scene.timeline, &scene.folder, luts.clone(), c.width, c.height, c.frame,
-                               scene.time, &mut media)
+        let texture = export::draw_frame_gpu(g, &scene.project, &scene.timeline, &scene.folder, luts.clone(), c.width, c.height,
+                                             c.frame, scene.time, &mut media, &mut kept);
+        titles.kept = kept;
+        texture
     };
     let read = |g: &mut crate::render::gpu::GpuRenderer, tex: &wgpu::Texture| {
         let mut rgba = vec![];
@@ -525,13 +556,29 @@ fn work(rx: Receiver<Job>, done: Arc<Mutex<Done>>, wake: Arc<dyn Fn() + Send + S
     // Made on the first frame, on this thread.
     let mut gpu: Option<(Gpu, Option<String>)> = None;
     let mut waiting: Vec<Job> = vec![];
+    // Whether the card's working pictures were let go since the last frame.
+    let mut trimmed = true;
     loop {
         if waiting.is_empty() {
-            match rx.recv() {
+            // No frame asked for this long (paused, or a plain picture playing): the card's working pictures go,
+            // and come back in a few milliseconds with the next frame.
+            match rx.recv_timeout(IDLE_TRIM) {
                 Ok(j) => waiting.push(j),
-                Err(_) => return,
+                Err(crossbeam_channel::RecvTimeoutError::Timeout) => {
+                    if !trimmed {
+                        if let Some((g, _)) = gpu.as_mut() {
+                            g.trim();
+                            if let Some(r) = done.lock().renderer.as_mut() { r.pool = g.pool(); }
+                        }
+                        trimmed = true;
+                    }
+                    continue;
+                }
+                // The project closed: the renderer and all it holds go with this thread.
+                Err(crossbeam_channel::RecvTimeoutError::Disconnected) => return,
             }
         }
+        trimmed = false;
         while let Ok(j) = rx.try_recv() { waiting.push(j); }
         let Some(job) = next_job(&mut waiting, |k| done.lock().frames.contains_key(k)) else { continue };
         if luts.as_ref().is_none_or(|(f, _)| *f != job.scene.folder) {
@@ -541,7 +588,7 @@ fn work(rx: Receiver<Job>, done: Arc<Mutex<Done>>, wake: Arc<dyn Fn() + Send + S
         let (gpu, why) = gpu.get_or_insert_with(|| if card { Gpu::new() } else { (Gpu::None, Some("off".into())) });
         let began = std::time::Instant::now();
         let frame = Arc::new(render(&job.scene, library, &mut titles, gpu));
-        done.lock().renderer = Some(RendererInfo { name: gpu.name(), why: why.clone(), last: began.elapsed() });
+        done.lock().renderer = Some(RendererInfo { name: gpu.name(), why: why.clone(), last: began.elapsed(), pool: gpu.pool() });
         {
             let mut d = done.lock();
             d.frames.insert(job.key, frame);
@@ -764,6 +811,26 @@ mod tests {
                 time(&format!("card, {what} ({w}×{h})"), 5, Box::new(|| { render(&scene, &luts, &mut titles, &mut gpu); }));
             }
         }
+        // A picture file (a still) on a frame of its own: converted (and sent to the card) once, then kept.
+        {
+            let mut q = project();
+            q.settings.width = 1920;
+            q.settings.height = 1080;
+            let still = item(MediaKind::Image, "still.png");
+            q.tracks[0].clips[0].media_id = still.id;
+            q.media.push(still);
+            let f = frame.clone();
+            let mut fetch = move |_: &Path, _: Time, _: MediaKind| Some(f.clone());
+            let ls = build_layers(&q, &Timeline::new(&q), s(0.5), Path::new("media"), true, &mut fetch);
+            let scene = Scene { project: Arc::new(q.clone()), timeline: Arc::new(Timeline::new(&q)), folder: "media".into(),
+                layers: ls, canvas: Canvas { width: 960, height: 540, frame: q.settings.frame_rate.frame() }, time: s(0.5), read_back: false };
+            let mut kept = Titles::default();
+            let at = Instant::now();
+            draw_cpu(&scene, &luts, &mut kept);
+            eprintln!("still, first frame on the processor: {:.1} ms", at.elapsed().as_secs_f64() * 1000.0);
+            time("still, later frames on the processor (kept)", 5, Box::new(|| { draw_cpu(&scene, &luts, &mut kept); }));
+            time("still, every frame afresh on the processor (as before)", 3, Box::new(|| { draw_cpu(&scene, &luts, &mut Titles::default()); }));
+        }
         // While playing now: pictures decoded at the half size the frame is drawn at.
         let half: Vec<u8> = (0..960 * 540).flat_map(|i| { let v = (i % 251) as u8; [v, 255 - v, (i / 960 % 255) as u8, 255] }).collect();
         let half = Arc::new(Frame { width: 960, height: 540, rgba: half, card: None, time: Time::ZERO });
@@ -793,7 +860,7 @@ mod tests {
     #[test]
     fn the_graphics_card_draws_what_the_processor_draws() {
         // Any card will do here, a software one included; without one there is nothing to compare.
-        let Ok(g) = crate::render::gpu::headless(true) else { return };
+        let Some((_turn, g)) = crate::render::gpu::test_renderer() else { return };
         let mut gpu = Gpu::Headless(g);
         let mut q = project();
         q.tracks[1].clips[0].blend_mode = serde_json::json!("screen");
@@ -816,7 +883,7 @@ mod tests {
     #[test]
     fn pictures_on_the_card_go_to_the_card_renderer_only() {
         // Any card will do, a software one included; NV12 textures only where the adapter has them.
-        let Ok(g) = crate::render::gpu::headless(true) else { return };
+        let Some((_turn, g)) = crate::render::gpu::test_renderer() else { return };
         let nv12 = g.device().features().contains(wgpu::Features::TEXTURE_FORMAT_NV12);
         let texture = g.device().create_texture(&wgpu::TextureDescriptor {
             label: None, size: wgpu::Extent3d { width: 16, height: 8, depth_or_array_layers: 1 }, mip_level_count: 1,

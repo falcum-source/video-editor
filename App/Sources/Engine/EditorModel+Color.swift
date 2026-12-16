@@ -125,6 +125,7 @@ extension EditorModel {
             return false
         }
         let result = await Task.detached { ColorAnalysis.auto(pixels) }.value
+        guard selection == id, project.clip(id) == clip, !isGone, !isDragging, !Task.isCancelled else { return false }
         return edit("Auto colour") { try $0.applyAutoColor(result, to: id) }
     }
 
@@ -147,7 +148,10 @@ extension EditorModel {
             message = "There is no picture to match here."
             return false
         }
-        let match = await Task.detached { ColorAnalysis.match(source: source, reference: target, strength: strength) }.value
+        var match = await Task.detached { ColorAnalysis.match(source: source, reference: target, strength: strength) }.value
+        guard selection == id, project.clip(id) == clip, project.clip(referenceClipID) == reference,
+              !isGone, !isDragging, !Task.isCancelled else { return false }
+        match.matchesLightness = clip.color.grade.match?.matchesLightness ?? true
         return edit("Match colour") { try $0.setColorMatch(match, of: id) }
     }
 

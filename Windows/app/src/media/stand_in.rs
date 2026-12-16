@@ -46,6 +46,8 @@ pub fn read_waveform(path: &Path) -> Result<super::waveform::Waveform, String> {
     Err(format!("Reading {} needs Windows.", path.display()))
 }
 
+pub fn microphones() -> Vec<super::recording::Microphone> { vec![] }
+
 pub fn start_capture(_: Arc<super::recording::CaptureSink>) -> Result<super::recording::CaptureThread, super::recording::RecordError> {
     Err(super::recording::RecordError::Failed("recording needs Windows.".into()))
 }

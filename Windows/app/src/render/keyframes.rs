@@ -4,7 +4,8 @@
 //! Keyframe times are the clip's SOURCE time (`Clip::source_time`), so cutting, trimming or changing the speed
 //! never moves a keyframe off its picture.
 
-use editor_core::{Clip, ClipTransform, Time};
+use editor_core::keyframes::keyframe_value;
+use editor_core::{Clip, ClipProperty, ClipTransform, Time};
 use serde_json::Value;
 
 /// How a value goes from one keyframe to the next: the core's curves, the same numbers as Swift's to the bit.
@@ -33,7 +34,7 @@ pub fn read_keys(v: Option<&Value>) -> Vec<Keyframe> {
 
 /// The value at a source time: before the first key its value, after the last its value, in between by the
 /// earlier one's easing. `fallback` when there are none.
-pub fn value_at(keys: &[Keyframe], t: Time, fallback: f64) -> f64 { editor_core::keyframes::keyframe_value(keys, t, fallback) }
+pub fn value_at(keys: &[Keyframe], t: Time, fallback: f64) -> f64 { keyframe_value(keys, t, fallback) }
 
 /// A number that may change over a clip (`Animatable`): `{"value": …, "keyframes": […]}`.
 #[derive(Clone, Debug, PartialEq)]
@@ -88,27 +89,28 @@ impl ClipKeys {
         !self.scale.is_empty() || !self.x.is_empty() || !self.y.is_empty() || !self.rotation.is_empty()
     }
 
-    /// A setting at a TIMELINE time: its keyframes at the clip's source time, kept inside the setting's range when
-    /// animated (a curve may overshoot); the plain value when not.
-    fn value(keys: &[Keyframe], clip: &Clip, t: Time, plain: f64, range: (f64, f64)) -> f64 {
+    /// A setting at a TIMELINE time, as the core's `Clip::value_of` works it out (with the keys read once here):
+    /// its keyframes at the clip's source time, kept inside the setting's range when animated (a curve may
+    /// overshoot); the plain value when not.
+    fn value(keys: &[Keyframe], clip: &Clip, t: Time, property: ClipProperty) -> f64 {
+        let plain = clip.static_value(property);
         if keys.is_empty() { return plain; }
-        value_at(keys, clip.source_time(t), plain).clamp(range.0, range.1)
+        property.clamp(keyframe_value(keys, clip.source_time(t), plain))
     }
 
     /// The clip's opacity at a timeline time (fades not included), 0…1.
     pub fn opacity(&self, clip: &Clip, t: Time) -> f64 {
-        Self::value(&self.opacity, clip, t, clip.opacity, (0.0, 1.0)).clamp(0.0, 1.0)
+        Self::value(&self.opacity, clip, t, ClipProperty::Opacity).clamp(0.0, 1.0)
     }
 
     /// The clip's place in the frame at a timeline time.
     pub fn transform(&self, clip: &Clip, t: Time) -> ClipTransform {
-        let p = &clip.transform;
         ClipTransform {
-            x: Self::value(&self.x, clip, t, p.x, (-100.0, 100.0)),
-            y: Self::value(&self.y, clip, t, p.y, (-100.0, 100.0)),
-            scale: Self::value(&self.scale, clip, t, p.scale, (0.01, 100.0)),
-            rotation: Self::value(&self.rotation, clip, t, p.rotation, (-36_000.0, 36_000.0)),
-            fit: p.fit,
+            x: Self::value(&self.x, clip, t, ClipProperty::X),
+            y: Self::value(&self.y, clip, t, ClipProperty::Y),
+            scale: Self::value(&self.scale, clip, t, ClipProperty::Scale),
+            rotation: Self::value(&self.rotation, clip, t, ClipProperty::Rotation),
+            fit: clip.transform.fit,
         }
     }
 }

@@ -1,19 +1,45 @@
-//! The project's media on the left: what was imported, its kind and length. Double-click an item, or drag it onto
-//! the timeline, to place it.
+//! The Project panel: the project's media in bins (folders), smart bins (saved searches), with colour labels,
+//! ratings and flags, a search, subclips and "Remove unused media". The rules are the core's (editor_core::bins);
+//! every change is one undo step. Double-click a file to open it in the Source monitor (a subclip is placed), or
+//! drag it onto the timeline to place it; drag an item onto a bin to move it there; double-click a bin to open it.
 
+use super::timeline::thumbs::Thumbs;
 use super::{icons, theme, widgets};
+use crate::media::FrameServer;
 use crate::editor::Editor;
-use editor_core::{Id, MediaKind};
-use egui::{RichText, Sense};
+use editor_core::bins::{BinResult, MediaCategory, MediaFilter, MediaFlag, MediaLabel, MediaSort, MediaSortKey, PanelItem, UsageFilter};
+use editor_core::{Id, MediaKind, Project};
+use egui::{Color32, RichText, Sense};
 
-/// What is carried while a media item is dragged to the timeline.
+/// What is carried while a media item or subclip is dragged to the timeline or onto a bin.
 #[derive(Clone, Copy, Debug)]
 pub struct MediaDrag(pub Id);
+
+/// A smart bin being made or changed.
+struct SmartDraft {
+    /// The smart bin being changed (None: a new one).
+    editing: Option<Id>,
+    name: String,
+    filter: MediaFilter,
+}
 
 #[derive(Default)]
 pub struct MediaBin {
     filter: String,
     files: widgets::FileCheck,
+    /// The bin shown (None: the top), or the smart bin shown.
+    bin: Option<Id>,
+    smart: Option<Id>,
+    sort: MediaSort,
+    selected: Option<Id>,
+    /// Icon view: tiles with a picture, scrubbed by moving the pointer over one.
+    icons: bool,
+    thumbs: Thumbs,
+    /// An item or bin being renamed, and the name typed so far.
+    renaming: Option<(Id, String)>,
+    draft: Option<SmartDraft>,
+    /// Double-clicked media: to open in the Source monitor (the editor screen takes it).
+    pub opened: Option<Id>,
 }
 
 pub fn kind_icon(kind: MediaKind) -> &'static str {
@@ -42,74 +68,526 @@ pub fn kind_name(kind: MediaKind) -> &'static str {
     }
 }
 
+pub fn label_colour(l: MediaLabel) -> Color32 { let [r, g, b] = l.rgb(); Color32::from_rgb(r, g, b) }
+
+/// A change to the project's panel (bins, labels, subclips…) as one undo step; its reason is shown when it fails.
+fn change<T>(editor: &mut Editor, name: &str, f: impl FnOnce(&mut Project) -> BinResult<T>) -> Option<T> {
+    editor.apply_change(name, |p| f(p).map_err(|e| e.to_string()))
+}
+
+/// What a row of the list is.
+enum Row { Up, Bin(editor_core::bins::Bin), Smart(editor_core::bins::SmartBin), Item(PanelItem) }
+
 impl MediaBin {
+    /// Shows an item of the project in the list: its bin opened, the search cleared, the item selected.
+    pub fn reveal(&mut self, p: &Project, id: Id) {
+        self.filter.clear();
+        self.smart = None;
+        self.bin = p.bin_of(id);
+        self.selected = Some(id);
+    }
+
     /// True when the Import button was pressed.
-    pub fn ui(&mut self, ui: &mut egui::Ui, editor: &mut Editor) -> bool {
+    pub fn ui(&mut self, ui: &mut egui::Ui, editor: &mut Editor, frames: &FrameServer) -> bool {
         let mut import = false;
+        self.thumbs.begin_frame();
+        // A bin that went away (an undo) is left.
+        if self.bin.is_some_and(|b| editor.project().panel().bin(b).is_none()) { self.bin = None; }
+        if self.smart.is_some_and(|b| editor.project().panel().smart_bin(b).is_none()) { self.smart = None; }
         ui.horizontal(|ui| {
             let r = widgets::flat_tool(ui, icons::DOWNLOAD, "Import", "Import media (Ctrl+I)", true, true, Some(theme::ACCENT));
             import = r.clicked();
-            let search = ui.add(egui::TextEdit::singleline(&mut self.filter).hint_text(format!("{}  Search", icons::SEARCH))
-                .desired_width(f32::INFINITY).margin(egui::vec2(4.0, 2.0)));
+            // Room left for the two buttons after it, so the row never pushes the panel wider.
+            let search = ui.add(egui::TextEdit::singleline(&mut self.filter).hint_text(RichText::new(format!("{}  Search", icons::SEARCH)).color(theme::TEXT_FAINT))
+                .desired_width((ui.available_width() - 2.0 * (theme::ICON_SIZE + 2.0 * ui.spacing().button_padding.x).max(theme::CONTROL) - 3.0 * ui.spacing().item_spacing.x - 6.0).max(60.0))
+                .margin(egui::vec2(8.0, 4.0)).background_color(Color32::from_rgb(17, 21, 30)));
             search.widget_info(|| egui::WidgetInfo::text_edit(true, self.filter.clone(), "", "Search the media"));
+            self.menu_button(ui, editor);
+            let (icon, label) = if self.icons { (icons::LAYERS, "Show the media as a list") } else { (icons::GRID, "Show the media as icons") };
+            if widgets::icon_button(ui, icon, label, true).clicked() { self.icons = !self.icons; }
         });
-        ui.add_space(2.0);
-        let rate = editor.project().settings.frame_rate;
-        let items: Vec<_> = editor.project().media.iter()
-            .filter(|m| m.kind != MediaKind::Title)
-            .filter(|m| self.filter.is_empty() || m.name.to_lowercase().contains(&self.filter.to_lowercase()))
-            .cloned().collect();
+        ui.add_space(4.0);
+        self.breadcrumb(ui, editor);
+        let searching = !self.filter.trim().is_empty();
+        let rows = self.rows(editor.project(), searching);
         // Column headings, as in a desktop file list.
-        let head = ui.allocate_exact_size(egui::vec2(ui.available_width(), 18.0), Sense::hover()).0;
+        let head = ui.allocate_exact_size(egui::vec2(ui.available_width(), 20.0), Sense::click()).0;
         let p = ui.painter();
-        p.rect_filled(head, 0, theme::BG);
-        let small = egui::FontId::proportional(theme::SMALL_SIZE);
-        p.text(egui::pos2(head.min.x + 24.0, head.center().y), egui::Align2::LEFT_CENTER, "Name", small.clone(), theme::TEXT_DIM);
-        p.text(egui::pos2(head.max.x - 6.0, head.center().y), egui::Align2::RIGHT_CENTER, "Length", small, theme::TEXT_DIM);
-        if items.is_empty() {
-            ui.add_space(16.0);
-            ui.vertical_centered(|ui| {
-                ui.label(RichText::new("No media yet").color(theme::TEXT_DIM));
-                ui.label(RichText::new("Import files, or drop them on the window.").color(theme::TEXT_DIM).size(theme::SMALL_SIZE));
-            });
+        p.hline(head.x_range(), head.max.y - 0.5, egui::Stroke::new(1.0_f32, theme::LINE));
+        // Spaced capitals; the column sorted by is in the accent with an arrow.
+        let heading = |text: &str, key: MediaSortKey| {
+            let on = self.sort.key == key;
+            let arrow = if !on { String::new() } else if self.sort.ascending { format!(" {}", icons::ARROW_UP) } else { format!(" {}", icons::ARROW_DOWN) };
+            p.layout_job(widgets::spaced(&format!("{}{arrow}", text.to_uppercase()), theme::bold(10.0), if on { theme::ACCENT } else { theme::TEXT_FAINT }, 0.8))
+        };
+        let name = heading("Name", MediaSortKey::Name);
+        let length = heading("Length", MediaSortKey::Duration);
+        p.galley(egui::pos2(head.min.x + 34.0, head.center().y - name.size().y / 2.0), name, theme::TEXT_FAINT);
+        p.galley(egui::pos2(head.max.x - 8.0 - length.size().x, head.center().y - length.size().y / 2.0), length, theme::TEXT_FAINT);
+        let sort_menu = ui.interact(head, ui.id().with("bin-sort"), Sense::click());
+        // A click on a heading sorts by it (again: the other way round); a right-click lists every way to sort.
+        if sort_menu.clicked() {
+            let key = if sort_menu.interact_pointer_pos().is_some_and(|p| p.x > head.center().x) { MediaSortKey::Duration } else { MediaSortKey::Name };
+            self.sort = if self.sort.key == key { MediaSort { key, ascending: !self.sort.ascending } } else { MediaSort { key, ascending: true } };
+        }
+        sort_menu.clone().on_hover_text("Click Name or Length to sort by it; right-click for more");
+        egui::Popup::context_menu(&sort_menu).show(|ui| self.sort_menu(ui));
+        if rows.is_empty() {
+            let (icon, a, b) = if searching { (icons::SEARCH, "Nothing found", "Try other words, or search everywhere.") }
+                else if self.bin.is_some() || self.smart.is_some() { (icons::FOLDER, "This bin is empty", "Drag media here from the top of the list.") }
+                else { (icons::DOWNLOAD, "No media yet", "Import files, or drop them on the window.") };
+            widgets::empty_state(ui, icon, a, b);
+            self.smart_window(ui.ctx(), editor);
             return import;
         }
         let mut place = None;
+        let mut enter: Option<(Option<Id>, Option<Id>)> = None;
         egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 0.0;
-            for (n, item) in items.iter().enumerate() {
-                let id = egui::Id::new(("bin-item", item.id));
-                let missing = !self.files.exists(&editor.media_path(item));
-                let response = ui.dnd_drag_source(id, MediaDrag(item.id), |ui| {
-                    let (rect, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), theme::ROW), Sense::hover());
-                    let hovered = ui.rect_contains_pointer(rect);
-                    let p = ui.painter();
-                    if hovered { p.rect_filled(rect, 0, theme::HOVER); } else if n % 2 == 1 { p.rect_filled(rect, 0, egui::Color32::from_rgb(26, 30, 40)); }
-                    p.text(egui::pos2(rect.min.x + 6.0, rect.center().y), egui::Align2::LEFT_CENTER, kind_icon(item.kind),
-                        egui::FontId::proportional(theme::ICON_SIZE), kind_colour(item.kind));
-                    let length = if item.kind == MediaKind::Image { "Still".to_string() } else { rate.timecode(item.duration) };
-                    let len = p.text(egui::pos2(rect.max.x - 6.0, rect.center().y), egui::Align2::RIGHT_CENTER, length,
-                        egui::FontId::monospace(10.5), theme::TEXT_DIM);
-                    let colour = theme::TEXT;
-                    if missing {
-                        // A small red mark for media whose file isn't there; the tooltip says so in words.
-                        p.circle_filled(egui::pos2(len.min.x - 8.0, rect.center().y), 2.5, theme::DANGER);
+            for (n, row) in rows.iter().enumerate() {
+                match row {
+                    Row::Up => {
+                        let (rect, r) = ui.allocate_exact_size(egui::vec2(ui.available_width(), theme::ROW + 4.0), Sense::click());
+                        paint_row(ui, rect, n, r.hovered(), self.drop_hot(&r), icons::LEFT, theme::TEXT_DIM, "Up one level", None, "", false);
+                        let parent = self.bin.and_then(|b| editor.project().panel().bin(b).and_then(|b| b.parent));
+                        if r.double_clicked() || r.clicked() { enter = Some((parent, None)); }
+                        if let Some(drag) = r.dnd_release_payload::<MediaDrag>() {
+                            change(editor, "Move to bin", |p| p.move_to_bin(&[drag.0], parent));
+                        }
                     }
-                    let mut job = egui::text::LayoutJob::simple_singleline(item.name.clone(), egui::FontId::proportional(theme::TEXT_SIZE), colour);
-                    job.wrap = egui::text::TextWrapping::truncate_at_width((len.min.x - rect.min.x - 40.0).max(20.0));
-                    let galley = p.layout_job(job);
-                    p.galley(egui::pos2(rect.min.x + 24.0, rect.center().y - galley.size().y / 2.0), galley, colour);
-                }).response;
-                let r = ui.interact(response.rect, id.with("click"), Sense::click());
-                r.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, format!("{} {}, double-click to place", kind_name(item.kind), item.name)));
-                if r.double_clicked() { place = Some(item.id); }
-                let tip = if missing { format!("{} · missing: the file isn't in the project's media folder", item.file_name) } else {
-                    format!("{} · {}\nDouble-click to put it on the timeline at the playhead, or drag it there", kind_name(item.kind), item.file_name)
-                };
-                r.on_hover_text(tip);
+                    Row::Bin(bin) => {
+                        let (rect, r) = ui.allocate_exact_size(egui::vec2(ui.available_width(), theme::ROW + 4.0), Sense::click());
+                        let renaming = self.renaming.as_ref().is_some_and(|(id, _)| *id == bin.id);
+                        paint_row(ui, rect, n, r.hovered(), self.drop_hot(&r), icons::FOLDER, theme::AMBER,
+                            if renaming { "" } else { &bin.name }, bin.label, "", false);
+                        if renaming { self.rename_field(ui, editor, rect); }
+                        if r.double_clicked() { enter = Some((Some(bin.id), None)); }
+                        if let Some(drag) = r.dnd_release_payload::<MediaDrag>() {
+                            change(editor, "Move to bin", |p| p.move_to_bin(&[drag.0], Some(bin.id)));
+                        }
+                        let bid = bin.id;
+                        r.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, format!("Bin {}, double-click to open", bin.name)));
+                        egui::Popup::context_menu(&r).show(|ui| self.bin_menu(ui, editor, bid, bin.name.clone(), false));
+                    }
+                    Row::Smart(bin) => {
+                        let (rect, r) = ui.allocate_exact_size(egui::vec2(ui.available_width(), theme::ROW + 4.0), Sense::click());
+                        let renaming = self.renaming.as_ref().is_some_and(|(id, _)| *id == bin.id);
+                        paint_row(ui, rect, n, r.hovered(), false, icons::SEARCH, theme::ACCENT, if renaming { "" } else { &bin.name }, None, "smart", false);
+                        if renaming { self.rename_field(ui, editor, rect); }
+                        if r.double_clicked() { enter = Some((bin.parent, Some(bin.id))); }
+                        let bid = bin.id;
+                        r.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, format!("Smart bin {}, double-click to open", bin.name)));
+                        egui::Popup::context_menu(&r).show(|ui| self.bin_menu(ui, editor, bid, bin.name.clone(), true));
+                    }
+                    Row::Item(_) if self.icons => {}
+                    Row::Item(item) => {
+                        let missing = !item.is_subclip && editor.project().media_item(item.media_id)
+                            .is_some_and(|m| !self.files.exists(&editor.media_path(m)));
+                        let id = egui::Id::new(("bin-item", item.id));
+                        let renaming = self.renaming.as_ref().is_some_and(|(rid, _)| *rid == item.id);
+                        let rate = editor.project().settings.frame_rate;
+                        let length = if item.kind == MediaKind::Image { "Still".to_string() } else { rate.timecode(item.duration) };
+                        let selected = self.selected == Some(item.id);
+                        let response = ui.dnd_drag_source(id, MediaDrag(item.id), |ui| {
+                            let (rect, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), theme::ROW + 4.0), Sense::hover());
+                            let hovered = ui.rect_contains_pointer(rect);
+                            let icon = if item.is_subclip { icons::SCISSORS } else { kind_icon(item.kind) };
+                            let name = if renaming { "" } else { item.name.as_str() };
+                            paint_row(ui, rect, n, hovered, false, icon, kind_colour(item.kind), name, item.label, &length, selected);
+                            if missing { ui.painter().circle_filled(egui::pos2(rect.max.x - 84.0, rect.center().y), 2.5, theme::DANGER); }
+                            if item.flag == MediaFlag::Favorite { ui.painter().text(egui::pos2(rect.max.x - 90.0, rect.center().y), egui::Align2::RIGHT_CENTER, "★", egui::FontId::proportional(11.0), theme::AMBER); }
+                            if item.flag == MediaFlag::Reject { ui.painter().text(egui::pos2(rect.max.x - 90.0, rect.center().y), egui::Align2::RIGHT_CENTER, "✕", egui::FontId::proportional(11.0), theme::DANGER); }
+                            if renaming { self.rename_field(ui, editor, rect); }
+                        }).response;
+                        let r = ui.interact(response.rect, id.with("click"), Sense::click());
+                        r.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, format!("{} {}, double-click to place", kind_name(item.kind), item.name)));
+                        if r.clicked() { self.selected = Some(item.id); }
+                        if r.double_clicked() { place = Some(item.id); }
+                        let uses = item.usage_count;
+                        let tip = if missing { format!("{} · missing: the file isn't in the project's media folder", item.name) } else {
+                            format!("{}{} · used {} time{}\nDouble-click to put it on the timeline at the playhead, or drag it there; right-click for more",
+                                if item.is_subclip { "Subclip of " } else { "" }, kind_name(item.kind), uses, if uses == 1 { "" } else { "s" })
+                        };
+                        r.clone().on_hover_text(tip);
+                        let item = item.clone();
+                        egui::Popup::context_menu(&r).show(|ui| self.item_menu(ui, editor, &item, &mut place));
+                    }
+                }
+            }
+            if self.icons { self.grid(ui, editor, frames, &rows, &mut place); }
+        });
+        self.thumbs.end_frame(ui.ctx(), false);
+        if let Some((bin, smart)) = enter { self.bin = bin; self.smart = smart; self.filter.clear(); }
+        // A media file opens in the Source monitor; a subclip (already a chosen part) is placed.
+        if let Some(id) = place {
+            if editor.project().media_item(id).is_some() { self.opened = Some(id); } else { editor.place_media(id, None, None); }
+        }
+        self.smart_window(ui.ctx(), editor);
+        import
+    }
+
+    /// The items as tiles: a picture (the first frame; while the pointer moves over a video, the frame under it), the
+    /// name and the length. Drag, click, double-click and right-click work as in the list.
+    fn grid(&mut self, ui: &mut egui::Ui, editor: &mut Editor, frames: &FrameServer, rows: &[Row], place: &mut Option<Id>) {
+        const TILE_W: f32 = 108.0;
+        const PICTURE_H: f32 = 61.0;
+        let items: Vec<&PanelItem> = rows.iter().filter_map(|r| if let Row::Item(i) = r { Some(i) } else { None }).collect();
+        let gap = 6.0;
+        let columns = (((ui.available_width() + gap) / (TILE_W + gap)).floor() as usize).max(1);
+        let rate = editor.project().settings.frame_rate;
+        ui.add_space(4.0);
+        for line in items.chunks(columns) {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing = egui::vec2(gap, gap);
+                for item in line {
+                    let id = egui::Id::new(("bin-tile", item.id));
+                    let renaming = self.renaming.as_ref().is_some_and(|(rid, _)| *rid == item.id);
+                    let selected = self.selected == Some(item.id);
+                    let path = editor.project().media_item(item.media_id).map(|m| editor.media_path(m));
+                    let missing = !item.is_subclip && path.as_ref().is_some_and(|p| !self.files.exists(p));
+                    let response = ui.dnd_drag_source(id, MediaDrag(item.id), |ui| {
+                        let (rect, r) = ui.allocate_exact_size(egui::vec2(TILE_W, PICTURE_H + 34.0), Sense::hover());
+                        let hovered = ui.rect_contains_pointer(rect);
+                        let painter = ui.painter().clone();
+                        painter.rect_filled(rect, theme::RADIUS, if selected { theme::ACCENT_DIM } else if hovered { theme::HOVER } else { theme::PANEL });
+                        let picture = egui::Rect::from_min_size(rect.min + egui::vec2(4.0, 4.0), egui::vec2(TILE_W - 8.0, PICTURE_H));
+                        painter.rect_filled(picture, 3, Color32::BLACK);
+                        // Where in the file the picture is from: its start (a subclip's range start), or under the pointer.
+                        let length = item.duration;
+                        let start = item.source_range.map(|r| r.start).unwrap_or(editor_core::Time::ZERO);
+                        let mut at = start;
+                        if hovered && length > editor_core::Time::ZERO {
+                            if let Some(x) = ui.input(|i| i.pointer.hover_pos()).map(|p| p.x) {
+                                let share = ((x - picture.min.x) / picture.width()).clamp(0.0, 1.0) as f64;
+                                at = start + rate.floor(length.scaled(share));
+                            }
+                        }
+                        let texture = matches!(item.kind, MediaKind::Video | MediaKind::Image).then_some(()).and(path.as_ref())
+                            .and_then(|p| self.thumbs.get(ui.ctx(), frames, p, at));
+                        match texture {
+                            Some(tex) => { painter.image(tex, picture, egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)), Color32::WHITE); }
+                            None => { painter.text(picture.center(), egui::Align2::CENTER_CENTER, if item.is_subclip { icons::SCISSORS } else { kind_icon(item.kind) },
+                                egui::FontId::proportional(20.0), kind_colour(item.kind)); }
+                        }
+                        if hovered && length > editor_core::Time::ZERO {
+                            // A thin line shows where the pointer scrubs.
+                            if let Some(p) = ui.input(|i| i.pointer.hover_pos()) {
+                                painter.vline(p.x.clamp(picture.min.x, picture.max.x), picture.y_range(), egui::Stroke::new(1.0_f32, theme::ACCENT));
+                            }
+                        }
+                        if let Some(l) = item.label { painter.rect_filled(egui::Rect::from_min_size(rect.min, egui::vec2(TILE_W, 3.0)), 0, label_colour(l)); }
+                        let text = if item.kind == MediaKind::Image { "Still".to_string() } else { rate.timecode(item.duration) };
+                        painter.text(picture.max - egui::vec2(3.0, 3.0), egui::Align2::RIGHT_BOTTOM, text, egui::FontId::monospace(9.5), theme::TEXT);
+                        if missing { painter.circle_filled(picture.min + egui::vec2(8.0, 8.0), 3.0, theme::DANGER); }
+                        let name_at = egui::pos2(rect.min.x + 5.0, picture.max.y + 4.0);
+                        if renaming {
+                            self.rename_field(ui, editor, egui::Rect::from_min_size(name_at - egui::vec2(0.0, 2.0), egui::vec2(TILE_W - 10.0, 22.0)));
+                        } else {
+                            let mut job = egui::text::LayoutJob::simple_singleline(item.name.clone(), egui::FontId::proportional(theme::SMALL_SIZE), theme::TEXT);
+                            job.wrap = egui::text::TextWrapping::truncate_at_width(TILE_W - 10.0);
+                            let galley = painter.layout_job(job);
+                            painter.galley(name_at, galley, theme::TEXT);
+                        }
+                        let _ = r;
+                    }).response;
+                    let r = ui.interact(response.rect, id.with("click"), Sense::click());
+                    r.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, format!("{} {}, double-click to place", kind_name(item.kind), item.name)));
+                    if r.clicked() { self.selected = Some(item.id); }
+                    if r.double_clicked() { *place = Some(item.id); }
+                    let uses = item.usage_count;
+                    let tip = if missing { format!("{} · missing: the file isn't in the project's media folder", item.name) } else {
+                        format!("{}{} · used {} time{}\nMove the pointer over the picture to look through it; double-click to open it",
+                            if item.is_subclip { "Subclip of " } else { "" }, kind_name(item.kind), uses, if uses == 1 { "" } else { "s" })
+                    };
+                    r.clone().on_hover_text(tip);
+                    let item = (*item).clone();
+                    egui::Popup::context_menu(&r).show(|ui| self.item_menu(ui, editor, &item, place));
+                }
+            });
+        }
+    }
+
+    fn drop_hot(&self, r: &egui::Response) -> bool { r.dnd_hover_payload::<MediaDrag>().is_some() }
+
+    /// What the list shows: the way up, bins, smart bins, then the items (a search looks in the whole project).
+    fn rows(&self, p: &Project, searching: bool) -> Vec<Row> {
+        let mut rows = vec![];
+        if searching {
+            let filter = MediaFilter { text: self.filter.clone(), ..Default::default() };
+            rows.extend(p.panel_items_matching(&filter, self.sort).into_iter().filter(|i| i.kind != MediaKind::Title).map(Row::Item));
+            return rows;
+        }
+        if let Some(smart) = self.smart {
+            rows.push(Row::Up);
+            rows.extend(p.smart_bin_items(smart).into_iter().filter(|i| i.kind != MediaKind::Title).map(Row::Item));
+            return rows;
+        }
+        if self.bin.is_some() { rows.push(Row::Up); }
+        let contents = p.bin_contents(self.bin, self.sort);
+        rows.extend(contents.bins.into_iter().map(Row::Bin));
+        rows.extend(contents.smart_bins.into_iter().map(Row::Smart));
+        rows.extend(contents.items.into_iter().filter(|i| i.kind != MediaKind::Title).map(Row::Item));
+        rows
+    }
+
+    /// "Project › Bin › Inner": click a name to go there.
+    fn breadcrumb(&mut self, ui: &mut egui::Ui, editor: &Editor) {
+        if self.bin.is_none() && self.smart.is_none() { return; }
+        let path = editor.project().bin_path(self.bin);
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing.x = 2.0;
+            if ui.link(RichText::new("Project").size(theme::SMALL_SIZE)).clicked() { self.bin = None; self.smart = None; }
+            for b in &path {
+                ui.label(RichText::new("›").color(theme::TEXT_DIM));
+                if ui.link(RichText::new(&b.name).size(theme::SMALL_SIZE)).clicked() { self.bin = Some(b.id); self.smart = None; }
+            }
+            if let Some(s) = self.smart.and_then(|s| editor.project().panel().smart_bin(s).cloned()) {
+                ui.label(RichText::new("›").color(theme::TEXT_DIM));
+                ui.label(RichText::new(s.name).size(theme::SMALL_SIZE));
             }
         });
-        if let Some(id) = place { editor.place_media(id, None, None); }
-        import
+    }
+
+    /// The "⋯" menu beside the search: new bin, new smart bin, remove unused media.
+    fn menu_button(&mut self, ui: &mut egui::Ui, editor: &mut Editor) {
+        let b = widgets::icon_button(ui, icons::FOLDER_PLUS, "Bins and more", true);
+        egui::Popup::menu(&b).show(|ui| {
+            ui.set_min_width(200.0);
+            if widgets::menu_item(ui, "New bin", "", self.smart.is_none()) {
+                let parent = self.bin;
+                if let Some(id) = change(editor, "New bin", |p| p.add_bin("", parent)) { self.renaming = Some((id, "Bin".into())); }
+                ui.close();
+            }
+            if widgets::menu_item(ui, "New smart bin…", "", true) {
+                self.draft = Some(SmartDraft { editing: None, name: String::new(), filter: MediaFilter { text: self.filter.clone(), ..Default::default() } });
+                ui.close();
+            }
+            ui.separator();
+            let whole = editor.open_sequence().is_none();
+            let unused = if whole { editor.project().unused_media().len() } else { 0 };
+            if widgets::menu_item(ui, &format!("Remove unused media ({unused})"), "", whole && unused > 0) {
+                change(editor, "Remove unused media", |p| { p.remove_unused_media(); Ok(()) });
+                ui.close();
+            }
+            ui.separator();
+            ui.label(RichText::new("Sort by").size(theme::SMALL_SIZE).color(theme::TEXT_DIM));
+            self.sort_menu(ui);
+        });
+    }
+
+    fn sort_menu(&mut self, ui: &mut egui::Ui) {
+        for key in [MediaSortKey::Name, MediaSortKey::DateAdded, MediaSortKey::Duration, MediaSortKey::Kind, MediaSortKey::Usage, MediaSortKey::Rating, MediaSortKey::Label] {
+            let on = self.sort.key == key;
+            if widgets::menu_check(ui, key.title(), if on { if self.sort.ascending { "▴" } else { "▾" } } else { "" }, on) {
+                self.sort = if on { MediaSort { key, ascending: !self.sort.ascending } } else { MediaSort { key, ascending: true } };
+            }
+        }
+    }
+
+    fn item_menu(&mut self, ui: &mut egui::Ui, editor: &mut Editor, item: &PanelItem, place: &mut Option<Id>) {
+        ui.set_min_width(190.0);
+        let id = item.id;
+        if widgets::menu_item(ui, "Put on the timeline", "", true) { *place = Some(id); ui.close(); }
+        if widgets::menu_item(ui, "Rename", "", true) { self.renaming = Some((id, item.name.clone())); ui.close(); }
+        let sub = matches!(item.kind, MediaKind::Video | MediaKind::Audio | MediaKind::Sequence);
+        if widgets::menu_item(ui, "Make subclip", "", sub) {
+            let bin = item.bin;
+            if let Some(new) = change(editor, "Make subclip", |p| p.make_subclip(id, None, "", bin, None)) { self.selected = Some(new); }
+            ui.close();
+        }
+        ui.separator();
+        ui.menu_button("Label", |ui| {
+            if widgets::menu_item(ui, "None", "", true) { change(editor, "Label", |p| p.set_label(None, &[id])); ui.close(); }
+            for l in MediaLabel::ALL {
+                let text = RichText::new(format!("●  {}", l.title())).color(label_colour(*l));
+                if ui.add(egui::Button::new(text)).clicked() { change(editor, "Label", |p| p.set_label(Some(*l), &[id])); ui.close(); }
+            }
+        });
+        ui.menu_button("Rating", |ui| {
+            for stars in 0..=5 {
+                let text = if stars == 0 { "No stars".to_string() } else { "★".repeat(stars as usize) };
+                if widgets::menu_check(ui, &text, "", item.rating == stars) { change(editor, "Rating", |p| p.set_rating(stars, &[id])); ui.close(); }
+            }
+        });
+        ui.menu_button("Flag", |ui| {
+            for flag in MediaFlag::ALL {
+                if widgets::menu_check(ui, flag.title(), "", item.flag == *flag) { change(editor, "Flag", |p| p.set_flag(*flag, &[id])); ui.close(); }
+            }
+        });
+        ui.menu_button("Move to bin", |ui| {
+            if widgets::menu_item(ui, "Top of the project", "", item.bin.is_some()) { change(editor, "Move to bin", |p| p.move_to_bin(&[id], None)); ui.close(); }
+            for b in editor.project().panel().bins.clone() {
+                if widgets::menu_item(ui, &b.name, "", item.bin != Some(b.id)) { change(editor, "Move to bin", |p| p.move_to_bin(&[id], Some(b.id))); ui.close(); }
+            }
+        });
+        ui.separator();
+        if widgets::menu_item(ui, if item.is_subclip { "Delete subclip" } else { "Remove from project" }, "", true) {
+            change(editor, "Remove from project", |p| p.remove_panel_items(&[id]).map(|_| ()));
+            ui.close();
+        }
+    }
+
+    fn bin_menu(&mut self, ui: &mut egui::Ui, editor: &mut Editor, id: Id, name: String, smart: bool) {
+        ui.set_min_width(170.0);
+        if widgets::menu_item(ui, "Rename", "", true) { self.renaming = Some((id, name)); ui.close(); }
+        if smart {
+            if widgets::menu_item(ui, "Edit search…", "", true) {
+                if let Some(s) = editor.project().panel().smart_bin(id) {
+                    self.draft = Some(SmartDraft { editing: Some(id), name: s.name.clone(), filter: s.filter.clone() });
+                }
+                ui.close();
+            }
+            if widgets::menu_item(ui, "Delete smart bin", "", true) {
+                change(editor, "Delete smart bin", |p| { let mut pn = p.panel(); pn.smart_bins.retain(|s| s.id != id); p.set_panel(pn); Ok(()) });
+                ui.close();
+            }
+        } else {
+            ui.menu_button("Label", |ui| {
+                if widgets::menu_item(ui, "None", "", true) { change(editor, "Label", |p| p.set_label(None, &[id])); ui.close(); }
+                for l in MediaLabel::ALL {
+                    let text = RichText::new(format!("●  {}", l.title())).color(label_colour(*l));
+                    if ui.add(egui::Button::new(text)).clicked() { change(editor, "Label", |p| p.set_label(Some(*l), &[id])); ui.close(); }
+                }
+            });
+            if widgets::menu_item(ui, "Delete bin (its contents move up)", "", true) { change(editor, "Delete bin", |p| p.remove_bin(id)); ui.close(); }
+        }
+    }
+
+    /// A text box over a row, for renaming; keeps the name on Enter or when it loses focus, Escape gives it up.
+    fn rename_field(&mut self, ui: &mut egui::Ui, editor: &mut Editor, rect: egui::Rect) {
+        let Some((id, text)) = &mut self.renaming else { return };
+        let field = egui::Rect::from_min_max(egui::pos2(rect.min.x + 22.0, rect.min.y + 1.0), egui::pos2(rect.max.x - 4.0, rect.max.y - 1.0));
+        let mut child = ui.new_child(egui::UiBuilder::new().max_rect(field));
+        let edit = child.add(egui::TextEdit::singleline(text).desired_width(field.width()));
+        edit.request_focus();
+        let (enter, escape) = child.input(|i| (i.key_pressed(egui::Key::Enter), i.key_pressed(egui::Key::Escape)));
+        if enter || escape || edit.lost_focus() {
+            let (id, name) = (*id, text.clone());
+            self.renaming = None;
+            if !escape && !name.trim().is_empty() { change(editor, "Rename", |p| p.rename_panel_item(id, &name)); }
+        }
+    }
+
+    /// The window that makes or changes a smart bin.
+    fn smart_window(&mut self, ctx: &egui::Context, editor: &mut Editor) {
+        let Some(d) = &mut self.draft else { return };
+        let (mut save, mut close) = (false, false);
+        egui::Window::new("Smart bin").collapsible(false).resizable(false).anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0]).show(ctx, |ui| {
+            ui.set_width(300.0);
+            ui.label("A smart bin shows whatever matches its search, now and later.");
+            ui.add_space(4.0);
+            ui.add(egui::TextEdit::singleline(&mut d.name).hint_text("Name").desired_width(f32::INFINITY));
+            ui.add(egui::TextEdit::singleline(&mut d.filter.text).hint_text("Words to find").desired_width(f32::INFINITY));
+            ui.horizontal_wrapped(|ui| {
+                for c in MediaCategory::ALL {
+                    let mut on = d.filter.categories.contains(c);
+                    if ui.checkbox(&mut on, c.title()).changed() { if on { d.filter.categories.insert(*c); } else { d.filter.categories.remove(c); } }
+                }
+            });
+            ui.horizontal(|ui| {
+                ui.label("Used on the timeline");
+                egui::ComboBox::from_id_salt("smart-usage").selected_text(match d.filter.usage { UsageFilter::Any => "either", UsageFilter::Used => "yes", UsageFilter::Unused => "no" })
+                    .show_ui(ui, |ui| {
+                        ui.selectable_value(&mut d.filter.usage, UsageFilter::Any, "either");
+                        ui.selectable_value(&mut d.filter.usage, UsageFilter::Used, "yes");
+                        ui.selectable_value(&mut d.filter.usage, UsageFilter::Unused, "no");
+                    });
+            });
+            ui.horizontal(|ui| {
+                ui.label("At least");
+                ui.add(egui::DragValue::new(&mut d.filter.min_rating).range(0..=5).suffix(" ★"));
+            });
+            ui.add_space(6.0);
+            ui.horizontal(|ui| {
+                if widgets::accent_button(ui, "Save", "Save the smart bin", true).clicked() { save = true; }
+                if widgets::plain_button(ui, "Cancel", "Close without saving", true).clicked() { close = true; }
+            });
+        });
+        if save {
+            let (editing, name, filter) = (d.editing, d.name.clone(), d.filter.clone());
+            let parent = self.bin;
+            let sort = self.sort;
+            match editing {
+                Some(id) => { change(editor, "Edit smart bin", |p| p.update_smart_bin(id, filter, None)); }
+                None => { change(editor, "New smart bin", |p| p.add_smart_bin(&name, filter, sort, parent)); }
+            }
+            close = true;
+        }
+        if close { self.draft = None; }
+    }
+}
+
+/// One row of the list: label colour, icon, name, and what is on the right.
+#[allow(clippy::too_many_arguments)]
+fn paint_row(ui: &egui::Ui, rect: egui::Rect, n: usize, hovered: bool, drop_hot: bool, icon: &str, icon_colour: Color32, name: &str,
+             label: Option<MediaLabel>, right: &str, selected: bool) {
+    let _ = n;
+    let p = ui.painter();
+    let row = rect.shrink2(egui::vec2(0.0, 1.0));
+    if drop_hot { p.rect_filled(row, theme::RADIUS, theme::ACCENT_DIM); }
+    else if selected { p.rect_filled(row, theme::RADIUS, theme::ACCENT_DIM.gamma_multiply(0.8)); }
+    else if hovered { p.rect_filled(row, theme::RADIUS, theme::HOVER); }
+    if let Some(l) = label { p.rect_filled(egui::Rect::from_min_size(row.min + egui::vec2(0.0, 3.0), egui::vec2(3.0, row.height() - 6.0)), 1, label_colour(l)); }
+    // The kind's icon on a small tile of its colour.
+    let tile = egui::Rect::from_center_size(egui::pos2(rect.min.x + 17.0, rect.center().y), egui::vec2(22.0, 22.0).min(rect.size() - egui::vec2(0.0, 2.0)));
+    p.rect_filled(tile, theme::RADIUS, icon_colour.gamma_multiply(0.18));
+    p.text(tile.center(), egui::Align2::CENTER_CENTER, icon, egui::FontId::proportional(theme::ICON_SIZE - 1.0), icon_colour);
+    let len = p.text(egui::pos2(rect.max.x - 8.0, rect.center().y), egui::Align2::RIGHT_CENTER, right, theme::timecode(10.5), theme::TEXT_DIM);
+    let mut job = egui::text::LayoutJob::simple_singleline(name.to_string(), egui::FontId::proportional(theme::TEXT_SIZE), theme::TEXT);
+    job.wrap = egui::text::TextWrapping::truncate_at_width((len.min.x - rect.min.x - 50.0).max(20.0));
+    let galley = p.layout_job(job);
+    p.galley(egui::pos2(rect.min.x + 34.0, rect.center().y - galley.size().y / 2.0), galley, theme::TEXT);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn project() -> Project { crate::store::demo_project().unwrap() }
+
+    #[test]
+    fn rows_list_bins_before_items_and_search_looks_everywhere() {
+        let mut p = project();
+        let bin = p.add_bin("Interviews", None).unwrap();
+        let some = p.panel_items().into_iter().find(|i| i.kind == MediaKind::Video).unwrap();
+        p.move_to_bin(&[some.id], Some(bin)).unwrap();
+        let mut view = MediaBin::default();
+        let rows = view.rows(&p, false);
+        assert!(matches!(rows.first(), Some(Row::Bin(b)) if b.name == "Interviews"));
+        assert!(!rows.iter().any(|r| matches!(r, Row::Item(i) if i.id == some.id)), "it is inside the bin");
+        view.bin = Some(bin);
+        let inside = view.rows(&p, false);
+        assert!(matches!(inside[0], Row::Up));
+        assert!(inside.iter().any(|r| matches!(r, Row::Item(i) if i.id == some.id)));
+        // A search finds it from anywhere.
+        view.bin = None;
+        view.filter = some.name.to_lowercase();
+        assert!(view.rows(&p, true).iter().any(|r| matches!(r, Row::Item(i) if i.id == some.id)));
+    }
+
+    #[test]
+    fn revealing_opens_the_items_bin_clears_the_search_and_selects_it() {
+        let mut p = project();
+        let bin = p.add_bin("Interviews", None).unwrap();
+        let some = p.panel_items().into_iter().find(|i| i.kind == MediaKind::Video).unwrap();
+        p.move_to_bin(&[some.id], Some(bin)).unwrap();
+        let mut view = MediaBin::default();
+        view.filter = "something else".into();
+        view.reveal(&p, some.id);
+        assert_eq!((view.bin, view.selected, view.filter.as_str()), (Some(bin), Some(some.id), ""));
+        assert!(view.rows(&p, false).iter().any(|r| matches!(r, Row::Item(i) if i.id == some.id)));
+    }
+
+    #[test]
+    fn a_smart_bin_shows_what_matches() {
+        let mut p = project();
+        let filter = MediaFilter { categories: [MediaCategory::Audio].into_iter().collect(), ..Default::default() };
+        let smart = p.add_smart_bin("Sounds", filter, MediaSort::default(), None).unwrap();
+        let mut view = MediaBin::default();
+        view.smart = Some(smart);
+        let rows = view.rows(&p, false);
+        assert!(matches!(rows[0], Row::Up));
+        assert!(rows.len() > 1);
+        assert!(rows[1..].iter().all(|r| matches!(r, Row::Item(i) if i.category == MediaCategory::Audio)));
     }
 }

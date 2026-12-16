@@ -163,7 +163,7 @@ impl ProjectImport {
             Stage::AskRate { path, rate } => {
                 let mut go = None;
                 let mut cancel = false;
-                let modal = egui::Modal::new(egui::Id::new("edl-rate")).show(ctx, |ui| {
+                let modal = egui::Modal::new(egui::Id::new("edl-rate")).frame(super::widgets::dialog_frame(ctx)).show(ctx, |ui| {
                     ui.set_width(340.0);
                     ui.label(RichText::new("Import EDL").font(theme::bold(theme::HEADING_SIZE)).color(egui::Color32::WHITE));
                     ui.label(RichText::new(path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()).color(theme::TEXT_DIM));
@@ -188,7 +188,7 @@ impl ProjectImport {
             }
             Stage::Working(text) => {
                 let text = text.clone();
-                egui::Modal::new(egui::Id::new("project-import-working")).show(ctx, |ui| {
+                egui::Modal::new(egui::Id::new("project-import-working")).frame(super::widgets::dialog_frame(ctx)).show(ctx, |ui| {
                     ui.horizontal(|ui| { ui.spinner(); ui.label(text); });
                 });
                 ctx.request_repaint_after(std::time::Duration::from_millis(100));
@@ -198,7 +198,7 @@ impl ProjectImport {
                 let missing = self.missing(editor);
                 let mut find = false;
                 let mut close = false;
-                let modal = egui::Modal::new(egui::Id::new("project-import-report")).show(ctx, |ui| {
+                let modal = egui::Modal::new(egui::Id::new("project-import-report")).frame(super::widgets::dialog_frame(ctx)).show(ctx, |ui| {
                     ui.set_width(460.0);
                     ui.label(RichText::new(title).font(theme::bold(theme::HEADING_SIZE)).color(egui::Color32::WHITE));
                     ui.add_space(4.0);
@@ -281,7 +281,7 @@ fn hour_before(project: &Project, id: Id) -> Time {
 }
 
 /// Copies a found file into the project's media folder and reads what it is (as importing media does).
-fn copy_in(file: &Path, media: &Path) -> Result<MediaItem, String> {
+pub(super) fn copy_in(file: &Path, media: &Path) -> Result<MediaItem, String> {
     let shown = file.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "the file".into());
     let probe = crate::media::probe(file).map_err(|e| format!("Couldn't open {shown}: {e}"))?;
     std::fs::create_dir_all(media).map_err(|e| store::friendly(&format!("Couldn't add {shown}"), &e))?;

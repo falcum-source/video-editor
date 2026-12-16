@@ -173,6 +173,22 @@ pub fn nesting_menu(ui: &mut Ui, editor: &mut Editor) -> Option<NestingCommand> 
         command = Some(NestingCommand::CreateMulticam);
     }
     ui.menu_button("Effect presets", |ui| { effect_presets_menu(ui, editor); });
+    // A multicam clip (the selected one): change the angle it shows, or turn the cut into plain clips.
+    let multicam = editor.selected_clip().filter(|c| super::multicam::is_multicam_clip(editor.project(), c)).cloned();
+    if let Some(clip) = multicam {
+        ui.separator();
+        let names = super::multicam::multicam_angles(editor.project(), &clip);
+        let current = clip.multicam_angle.unwrap_or(0).max(0) as usize;
+        ui.menu_button("Angle", |ui| {
+            for (i, name) in names.iter().enumerate() {
+                if widgets::menu_check(ui, &format!("{}  {name}", i + 1), "", i == current) {
+                    super::multicam::set_clip_angle(editor, clip.id, i);
+                    ui.close();
+                }
+            }
+        });
+        if widgets::menu_item(ui, "Flatten multicam", "", true) { super::multicam::flatten_multicam(editor, clip.id); }
+    }
     command
 }
 

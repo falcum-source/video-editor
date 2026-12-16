@@ -33,12 +33,27 @@ a clip's look as typed core rules. Releases publish to the Releases page and the
 To see what a branch did: `git log --oneline claude/focused-hypatia-2pwj6m..origin/<branch>`.
 
 ## Next jobs (backlog), after the ones above
-1. Screens for beats/scenes/silence (core and app analysis are in: `analysis/{beats,scenes,silence,sound_sync}.rs`):
-   "Detect beats" adding markers, "Split at scene cuts", "Remove silences", "Sync by sound" for multicam.
-2. Screens for bins, editing by transcript, graphics templates (after `claude/win-core-edits` lands).
-3. Duplicate for a multi-selection; Recent projects' first-frame thumbnails.
-4. Things only the owner can check on a real PC: sound out, the microphone, hardware encoders (NVIDIA, Intel, AMD),
-   the graphics-card preview and export, 10-bit HEVC export, the updater's swap.
+The lead assigns items here (claims made on a branch aren't seen by the others until merged). Before reporting a
+piece done, merge origin/main into your branch so it merges cleanly; the lead only merges clean branches.
+Done: 1 detection screens; 2, 9, 17 (win-screens); 3, 5, 12, 13, 16 (win-analysis-ui); 6 (win-core-analysis); 7, 20
+(win-docking); 14, 15 (win-parity); 18 (win-gpu-render); 22 (win-design); 24 (win-e2e).
+- win-parity: list what the iPad app does (App/Sources, EditorModel and its extensions) that Windows can't yet, then build the gaps, most useful first.
+- win-screens: Project panel list view with columns (duration, size, frame rate, codec, used count), sorting, label colours, and hover-scrub on thumbnails.
+- win-analysis-ui: 16 done; a titler with motion presets, then background rendering of in-to-out while idle.
+- win-docking: split the Editing workspace's crowded left stack; save, load and reset workspaces; maximise the panel under the mouse with the ` key.
+- win-core-analysis: Remove background waits for the owner's OK on models. Meanwhile: find Swift Core rules (Core/Sources/EditorCore) with no Rust port in Windows/core and port them with the comparison.
+- win-design: a consistency pass over every window (no new features).
+- win-gpu-decode: smooth reverse and speed-ramp playback; smart rendering (copy untouched segments on export).
+- win-gpu-render: Remove background on the GPU (mask as an R8 texture), then a 10-bit preview path for HDR clips; Lumetri fields when win-looks-core lands them.
+- win-e2e: self-test checks for audio effects, effect presets, Library placement, auto reframe, keyframe graph, exchange export.
+- win-mixer-nesting-ui: iPad vs Windows audio engine gaps (track and master effects from MixRouting.swift, buses, sends); list the gaps first, then build them.
+- win-looks-core: keyframe graph port, then Lumetri fields in both cores (highlights, shadows, whites, blacks, vibrance, faded film, sharpen, tints, vignette roundness/feather); win-core-edits: Swift ports (graphic templates done, censors, chapters, ActionList).
+- win-curves: transform handles and mask editing on the Program monitor; the keyframe graph editor and motion path.
+- Track colours are stored in `track.extra["color"]` (win-parity); no new core field.
+- Owner-only checks on a real PC: sound out, the microphone, hardware encoders (NVIDIA, Intel, AMD), the card preview
+  and export, 10-bit HEVC export, the updater's swap, `DestinovaStudio.exe --benchmark` and `--self-test <folder>`.
+
+Still unassigned (ask the lead first): ideas welcome.
 
 ## Rules that still hold
 - Never cancel a build that has started (`cancel-in-progress: false`).

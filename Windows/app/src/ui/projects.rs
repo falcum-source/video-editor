@@ -1,5 +1,6 @@
-//! The start page: a table of recent projects (name, length, format, date modified, size on disk), newest first,
-//! with New project and Open… beside it. Double-click (or Enter) opens a project; right-click it to open, rename,
+//! The start page: a welcome with big New project, Open… and Import project… buttons, then the recent projects as a
+//! grid of cards (name, length, format, date modified, size on disk), newest first. Double-click a card (or press
+//! Enter) to open a project; right-click it to open, rename,
 //! duplicate, change its canvas size and frame rate, open its folder in Explorer, pin it to the top, take it off the
 //! list (its files stay) or delete it.
 
@@ -48,6 +49,8 @@ struct SettingsDraft {
     original_rate: FrameRate,
     /// Clips or markers would have to move to the new frame rate's frames.
     has_timing: bool,
+    range: editor_core::hdr::ProjectDynamicRange,
+    original_range: editor_core::hdr::ProjectDynamicRange,
 }
 
 pub struct ProjectsScreen {
@@ -65,8 +68,12 @@ pub struct ProjectsScreen {
     prefs: RecentPrefs,
     /// The project that was open when the app last stopped without closing properly (crate::autosave).
     recovery: Option<Recovery>,
+    /// The crash report window's text while it is open.
+    crash_log: Option<String>,
     /// The thumbnails read so far, by project folder (None: it has none, so the card shows initials).
     thumbs: std::collections::HashMap<PathBuf, Option<egui::TextureHandle>>,
+    /// File → Open archive…
+    opener: super::archive_dialog::ArchiveOpener,
 }
 
 /// What the start page offers after a crash.
@@ -77,9 +84,11 @@ struct Recovery {
     backup: Option<crate::autosave::Backup>,
 }
 
-/// A project's row, and the card at its left.
-const CARD_ROW: f32 = 46.0;
-const CARD_SIZE: egui::Vec2 = egui::vec2(56.0, 32.0);
+/// A project's card in the grid: its smallest width (cards stretch to fill a row), the gap between cards, and the
+/// height of the words under its picture.
+const CARD_MIN_WIDTH: f32 = 230.0;
+const CARD_GAP: f32 = 16.0;
+const CARD_TEXT: f32 = 66.0;
 
 /// Frame rates offered in Project settings.
 const RATES: [(FrameRate, &str); 8] = [
@@ -103,7 +112,7 @@ impl ProjectsScreen {
     /// A placeholder while the screens change over.
     pub fn empty() -> ProjectsScreen {
         ProjectsScreen { projects: vec![], selected: None, renaming: None, deleting: None, settings: None, error: None,
-            picked: None, show_about: false, prefs: RecentPrefs::default(), recovery: None, thumbs: Default::default() }
+            picked: None, show_about: false, prefs: RecentPrefs::default(), recovery: None, crash_log: None, thumbs: Default::default(), opener: Default::default() }
     }
 
     /// After a crash: offers to reopen the project that was open, or to go back to its newest backup copy.
@@ -116,12 +125,19 @@ impl ProjectsScreen {
 
     pub fn show_error(&mut self, e: String) { self.error = Some(e); }
 
+    /// The app was started with a `.destinova` file: it is unpacked as a new project and opened.
+    pub fn open_archive_file(&mut self, file: PathBuf) { self.opener.open_file(file); }
+
+    /// An archive is being unpacked.
+    pub fn is_opening(&self) -> bool { self.opener.is_busy() }
+
     /// The strip under the menu bar after a crash. Gives what to open.
     fn recovery_bar(&mut self, ctx: &egui::Context) -> Option<Go> {
         let r = self.recovery.as_ref()?;
         let mut go = None;
         let mut close = false;
         let mut failed = None;
+        let mut crash_log = None;
         egui::TopBottomPanel::top("projects-recovery").show_separator_line(true)
             .frame(egui::Frame::new().fill(egui::Color32::from_rgb(58, 46, 24)).inner_margin(egui::Margin::symmetric(12, 6)))
             .show(ctx, |ui| {
@@ -142,12 +158,38 @@ impl ProjectsScreen {
                             }
                         }
                     }
+                    let why = widgets::plain_button(ui, "What happened?", "The app's log from that run, to see (or send) what went wrong", true);
+                    if why.clicked() {
+                        crash_log = Some(crate::applog::previous(400).unwrap_or_else(|| "No log was kept of that run.".into()));
+                    }
                     if widgets::icon_button(ui, icons::CLOSE, "Dismiss", true).clicked() { close = true; }
                 });
             });
+        if crash_log.is_some() { self.crash_log = crash_log; }
         if let Some(e) = failed { self.error = Some(e); }
         if close || go.is_some() { self.recovery = None; }
         go
+    }
+
+    /// The crash report: the last lines of the log of the run that ended unexpectedly, to read, copy or find.
+    fn crash_window(&mut self, ctx: &egui::Context) {
+        let Some(text) = self.crash_log.as_ref() else { return };
+        let mut open = true;
+        egui::Window::new("What happened").open(&mut open).default_size([720.0, 460.0]).collapsible(false).show(ctx, |ui| {
+            ui.label(RichText::new("The end of the app's log from the run that closed unexpectedly. If it happens again, copying this into a message helps find the cause.")
+                .color(theme::TEXT_DIM));
+            ui.horizontal(|ui| {
+                if widgets::plain_button(ui, "Copy", "Copy the log", true).clicked() { ui.ctx().copy_text(text.clone()); }
+                if widgets::plain_button(ui, "Open the logs folder", "Show the log files in File Explorer", true).clicked() {
+                    if let Some(dir) = crate::applog::folder() { let _ = std::process::Command::new(if cfg!(windows) { "explorer" } else { "xdg-open" }).arg(dir).spawn(); }
+                }
+            });
+            ui.separator();
+            egui::ScrollArea::both().auto_shrink([false, false]).stick_to_bottom(true).show(ui, |ui| {
+                ui.add(egui::Label::new(RichText::new(text.as_str()).monospace().size(theme::SMALL_SIZE)).wrap_mode(egui::TextWrapMode::Extend));
+            });
+        });
+        if !open { self.crash_log = None; }
     }
 
     /// Reads the list again: projects taken off it are left out, pinned ones come first (each group newest first).
@@ -182,9 +224,10 @@ impl ProjectsScreen {
             | Action::Shortcuts | Action::Exit)).collect();
         shortcuts::consume(ctx, &used);
         let mut actions: Vec<Action> = used.iter().map(|s| s.action).collect();
-        egui::TopBottomPanel::top("projects-menu").exact_height(theme::MENU_HEIGHT).show_separator_line(true).frame(menu::frame())
+        egui::TopBottomPanel::top("projects-menu").exact_height(theme::MENU_HEIGHT).show_separator_line(false).frame(menu::frame())
             .show(ctx, |ui| { ui.horizontal_centered(|ui| { if let Some(a) = menu::start_bar(ui) { actions.push(a); } }); });
         if let Some(g) = self.recovery_bar(ctx) { go = g; }
+        self.crash_window(ctx);
         for a in actions {
             match a {
                 Action::NewProject => go = Go::NewProject,
@@ -195,14 +238,16 @@ impl ProjectsScreen {
                     ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(!full));
                 }
                 Action::ImportProject => go = Go::ImportProject,
+                Action::OpenArchive => self.opener.ask(ctx),
                 Action::Shortcuts => go = Go::ShowShortcuts,
-                Action::CheckUpdates => crate::update::updater().check_now(),
+                Action::GettingStarted => go = Go::ShowWelcome,
+                Action::CheckUpdates => crate::update::open_check_window(),
                 Action::About => self.show_about = true,
                 _ => {}
             }
         }
-        egui::TopBottomPanel::bottom("projects-status").exact_height(theme::STATUS_HEIGHT).show_separator_line(true)
-            .frame(egui::Frame::new().fill(theme::BG).inner_margin(egui::Margin::symmetric(8, 0)))
+        egui::TopBottomPanel::bottom("projects-status").exact_height(theme::STATUS_HEIGHT).show_separator_line(false)
+            .frame(egui::Frame::new().fill(theme::BG).inner_margin(egui::Margin::symmetric(10, 0)))
             .show(ctx, |ui| {
                 ui.horizontal_centered(|ui| {
                     let n = self.projects.len();
@@ -215,10 +260,18 @@ impl ProjectsScreen {
                         self.prefs.save(store);
                         self.reload(store);
                     }
+                    // Which build this is, in the corner; click it to check for updates.
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        let build = crate::update::build_label(crate::update::current_build());
+                        let label = RichText::new(build).size(theme::SMALL_SIZE).color(theme::TEXT_DIM);
+                        if ui.add(egui::Label::new(label).sense(Sense::click())).on_hover_text("Check for updates").clicked() {
+                            crate::update::open_check_window();
+                        }
+                    });
                 });
             });
         egui::CentralPanel::default()
-            .frame(egui::Frame::new().fill(theme::BG).inner_margin(egui::Margin::symmetric(24, 18)))
+            .frame(egui::Frame::new().fill(theme::BG).inner_margin(egui::Margin::symmetric(32, 20)))
             .show(ctx, |ui| {
                 let full = ui.available_rect_before_wrap();
                 let width = full.width().min(1100.0);
@@ -226,6 +279,15 @@ impl ProjectsScreen {
                 let mut page = ui.new_child(egui::UiBuilder::new().max_rect(rect));
                 if let Some(g) = self.page(&mut page, ctx, store) { go = g; }
             });
+        match self.opener.poll(ctx, store.root.clone()) {
+            Some(Ok((folder, notes))) => {
+                if !notes.is_empty() { self.error = Some(notes.join(" ")); }
+                go = Go::Open(folder);
+            }
+            Some(Err(e)) => self.error = Some(e),
+            None => {}
+        }
+        self.opener.progress_ui(ctx);
         self.confirm_delete(ctx, store);
         self.settings_window(ctx, store);
         menu::about_window(ctx, &mut self.show_about);
@@ -234,69 +296,79 @@ impl ProjectsScreen {
 
     fn page(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, store: &Store) -> Option<Go> {
         let mut go = None;
+        // The welcome: the app's mark and name.
+        ui.add_space(14.0);
         ui.horizontal(|ui| {
-            ui.label(RichText::new(icons::FILM).size(22.0).color(theme::ACCENT));
+            let (mark, _) = ui.allocate_exact_size(egui::vec2(52.0, 52.0), Sense::hover());
+            let p = ui.painter();
+            widgets::gradient_rect(p, mark, 12.0, egui::Color32::from_rgb(44, 86, 138), egui::Color32::from_rgb(22, 44, 76));
+            p.rect_stroke(mark, 12, egui::Stroke::new(1.0_f32, egui::Color32::from_rgb(70, 116, 170)), egui::StrokeKind::Inside);
+            p.text(mark.center(), egui::Align2::CENTER_CENTER, icons::FILM, egui::FontId::proportional(24.0), theme::ACCENT);
+            ui.add_space(8.0);
             ui.vertical(|ui| {
-                ui.spacing_mut().item_spacing.y = 0.0;
-                ui.label(RichText::new("Destinova Studio").font(theme::bold(18.0)).color(egui::Color32::WHITE));
-                ui.label(RichText::new("Start").size(theme::SMALL_SIZE).color(theme::TEXT_DIM));
-            });
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if widgets::plain_button(ui, "Import project…", "Import project", true)
-                    .on_hover_text("Bring in a timeline from Final Cut Pro (FCPXML), Premiere (XML) or an EDL as a new project").clicked() {
-                    go = Some(Go::ImportProject);
-                }
-                if widgets::plain_button(ui, &format!("{}  Open…", icons::FOLDER), "Open a project", true)
-                    .on_hover_text(shortcuts::tip("Open a project file", Action::OpenProject)).clicked() {
-                    self.ask_for_project(ctx, store);
-                }
-                if widgets::accent_button(ui, &format!("{}  New project", icons::PLUS), "New project", true)
-                    .on_hover_text(shortcuts::tip("A new, empty project", Action::NewProject)).clicked() {
-                    go = Some(Go::NewProject);
-                }
+                ui.spacing_mut().item_spacing.y = 2.0;
+                ui.add_space(4.0);
+                ui.label(RichText::new("Destinova Studio").font(theme::bold(24.0)).color(egui::Color32::WHITE));
+                ui.label(RichText::new("Start something new, or pick up where you left off.").size(theme::TEXT_SIZE).color(theme::TEXT_DIM));
             });
         });
-        ui.add_space(12.0);
-        if let Some(e) = &self.error {
-            ui.colored_label(theme::DANGER, format!("{}  {e}", icons::ALERT));
-            ui.add_space(6.0);
-        }
-        ui.label(RichText::new("Recent projects").font(theme::bold(theme::TEXT_SIZE + 1.0)).color(theme::TEXT));
-        ui.add_space(4.0);
-        egui::Frame::new().fill(theme::PANEL).stroke(egui::Stroke::new(1.0_f32, theme::LINE)).corner_radius(theme::RADIUS).show(ui, |ui| {
-            ui.set_min_size(ui.available_size());
-            if self.projects.is_empty() {
-                ui.add_space(40.0);
-                ui.vertical_centered(|ui| {
-                    ui.label(RichText::new("No projects yet").font(theme::bold(theme::HEADING_SIZE)));
-                    ui.label(RichText::new("Make one with New project, then import your videos, sounds and pictures.").color(theme::TEXT_DIM));
-                });
-                return;
+        ui.add_space(22.0);
+        // The three ways in, as big buttons.
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 12.0;
+            let w = ((ui.available_width() - 36.0) / 4.0).clamp(160.0, 300.0);
+            if big_action(ui, w, icons::PLUS, "New project", "An empty project to fill", true)
+                .on_hover_text(shortcuts::tip("A new, empty project", Action::NewProject)).clicked() {
+                go = Some(Go::NewProject);
             }
-            if let Some(g) = self.table(ui, store) { go = Some(g); }
+            if big_action(ui, w, icons::FOLDER, "Open…", "A project file on this computer", false)
+                .on_hover_text(shortcuts::tip("Open a project file", Action::OpenProject)).clicked() {
+                self.ask_for_project(ctx, store);
+            }
+            if big_action(ui, w, icons::SQUARE_PLUS, "Import project…", "From Final Cut Pro, Premiere or an EDL", false)
+                .on_hover_text("Bring in a timeline from Final Cut Pro (FCPXML), Premiere (XML) or an EDL as a new project").clicked() {
+                go = Some(Go::ImportProject);
+            }
+            if big_action(ui, w, icons::FOLDER, "Open archive…", "A .destinova file from another computer or an iPad", false)
+                .on_hover_text("Open a .destinova project file (from another computer or an iPad) as a new project").clicked()
+                && !self.opener.is_busy() {
+                self.opener.ask(ctx);
+            }
         });
+        ui.add_space(26.0);
+        if let Some(e) = &self.error {
+            egui::Frame::new().fill(egui::Color32::from_rgb(52, 26, 28)).stroke(egui::Stroke::new(1.0_f32, theme::DANGER.gamma_multiply(0.5)))
+                .corner_radius(theme::RADIUS + 1).inner_margin(egui::Margin::symmetric(10, 6)).show(ui, |ui| {
+                    ui.colored_label(theme::DANGER, format!("{}  {e}", icons::ALERT));
+                });
+            ui.add_space(10.0);
+        }
+        ui.horizontal(|ui| {
+            ui.label(RichText::new("Recent projects").font(theme::bold(theme::HEADING_SIZE)).color(theme::TEXT));
+            if !self.projects.is_empty() {
+                let n = self.projects.len().to_string();
+                let g = ui.painter().layout_no_wrap(n, theme::bold(theme::SMALL_SIZE), theme::TEXT_DIM);
+                let (chip, _) = ui.allocate_exact_size(g.size() + egui::vec2(12.0, 4.0), Sense::hover());
+                ui.painter().rect_filled(chip, 9, theme::RAISED);
+                ui.painter().galley(chip.center() - g.size() / 2.0, g, theme::TEXT_DIM);
+            }
+        });
+        ui.add_space(10.0);
+        if self.projects.is_empty() {
+            egui::Frame::new().fill(theme::PANEL).stroke(egui::Stroke::new(1.0_f32, theme::LINE)).corner_radius(theme::PANEL_RADIUS).show(ui, |ui| {
+                ui.set_min_size(egui::vec2(ui.available_width(), 220.0_f32.min(ui.available_height())));
+                widgets::empty_state(ui, icons::FILM, "No projects yet", "Make one with New project, then import your videos, sounds and pictures.");
+            });
+            return go;
+        }
+        if let Some(g) = self.table(ui, store) { go = Some(g); }
         go
     }
 
-    /// The table: a heading row, then a row a project. Keys: Enter opens the selected one, F2 renames it, Delete
-    /// deletes it (after asking), Up and Down move the selection.
+    /// The grid of projects. Keys: Enter opens the selected one, F2 renames it, Delete deletes it (after asking), Up
+    /// and Down move the selection.
     fn table(&mut self, ui: &mut egui::Ui, store: &Store) -> Option<Go> {
         let mut go = None;
-        let width = ui.available_width();
-        // Columns: name takes what's left.
-        let cols = [width - 460.0, 90.0, 150.0, 140.0, 80.0];
-        let heads = ["Name", "Length", "Format", "Date modified", "Size"];
-        let (head, _) = ui.allocate_exact_size(egui::vec2(width, theme::ROW), Sense::hover());
-        let p = ui.painter();
-        p.rect_filled(head, 0, theme::RAISED);
-        p.hline(head.x_range(), head.max.y - 0.5, egui::Stroke::new(1.0_f32, theme::LINE));
-        let mut x = head.min.x + 10.0;
-        for (i, h) in heads.iter().enumerate() {
-            let right = i == 4;
-            let at = if right { egui::pos2(x + cols[i] - 16.0, head.center().y) } else { egui::pos2(x, head.center().y) };
-            p.text(at, if right { egui::Align2::RIGHT_CENTER } else { egui::Align2::LEFT_CENTER }, *h, egui::FontId::proportional(theme::SMALL_SIZE), theme::TEXT_DIM);
-            x += cols[i];
-        }
         if !ui.ctx().wants_keyboard_input() && self.renaming.is_none() && self.deleting.is_none() && self.settings.is_none() {
             let (enter, f2, delete, up, down) = ui.input(|i| (i.key_pressed(egui::Key::Enter), i.key_pressed(egui::Key::F2),
                 i.key_pressed(egui::Key::Delete), i.key_pressed(egui::Key::ArrowUp), i.key_pressed(egui::Key::ArrowDown)));
@@ -313,42 +385,57 @@ impl ProjectsScreen {
         }
         let now = SystemTime::now();
         egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
-            ui.spacing_mut().item_spacing.y = 0.0;
-            for (n, e) in self.projects.clone().iter().enumerate() {
-                if let Some(g) = self.row(ui, e, n, &cols, now, store) { go = Some(g); }
+            let width = ui.available_width() - 2.0;
+            let columns = (((width + CARD_GAP) / (CARD_MIN_WIDTH + CARD_GAP)).floor() as usize).max(1);
+            let card_w = (width - CARD_GAP * (columns - 1) as f32) / columns as f32;
+            let card = egui::vec2(card_w, card_w * 9.0 / 16.0 + CARD_TEXT);
+            let entries = self.projects.clone();
+            for (row, chunk) in entries.chunks(columns).enumerate() {
+                let (line, _) = ui.allocate_exact_size(egui::vec2(width, card.y), Sense::hover());
+                for (col, e) in chunk.iter().enumerate() {
+                    let rect = egui::Rect::from_min_size(line.min + egui::vec2(col as f32 * (card_w + CARD_GAP), 0.0), card);
+                    if let Some(g) = self.row(ui, e, rect, now, store) { go = Some(g); }
+                }
+                if row + 1 < entries.len().div_ceil(columns) { ui.add_space(CARD_GAP); }
             }
+            ui.add_space(8.0);
         });
         go
     }
 
-    fn row(&mut self, ui: &mut egui::Ui, e: &Entry, n: usize, cols: &[f32; 5], now: SystemTime, store: &Store) -> Option<Go> {
+    /// One project's card at `rect`: a picture with its initials, its name, then its length and format, and when it
+    /// changed and its size.
+    fn row(&mut self, ui: &mut egui::Ui, e: &Entry, rect: egui::Rect, now: SystemTime, store: &Store) -> Option<Go> {
         let mut go = None;
         let p = &e.summary;
-        let (rect, r) = ui.allocate_exact_size(egui::vec2(ui.available_width(), CARD_ROW), Sense::click());
+        let r = ui.interact(rect, ui.id().with(("project", &p.folder)), Sense::click());
         let selected = self.selected.as_ref() == Some(&p.folder);
         let painter = ui.painter().clone();
-        if selected { painter.rect_filled(rect, 0, theme::ACCENT_DIM); }
-        else if r.hovered() { painter.rect_filled(rect, 0, theme::HOVER); }
-        else if n % 2 == 1 { painter.rect_filled(rect, 0, egui::Color32::from_rgb(26, 30, 40)); }
-        let renaming_this = self.renaming.as_ref().is_some_and(|(f, _)| f == &p.folder);
-        let mut x = rect.min.x + 10.0;
-        let text = |at: egui::Pos2, s: String, colour, align| { painter.text(at, align, s, egui::FontId::proportional(theme::TEXT_SIZE), colour); };
-        let cy = rect.center().y;
-        let card = egui::Rect::from_center_size(egui::pos2(x + CARD_SIZE.x / 2.0, cy), CARD_SIZE);
+        let radius = theme::PANEL_RADIUS;
+        // The card, lifted a little on hover.
+        if r.hovered() { painter.add(egui::Shape::from(egui::epaint::RectShape::filled(rect.translate(egui::vec2(0.0, 4.0)), radius, egui::Color32::from_black_alpha(120))
+            .with_blur_width(14.0))); }
+        painter.rect_filled(rect, radius, if r.hovered() { theme::SURFACE } else { theme::PANEL });
+        let picture = egui::Rect::from_min_size(rect.min, egui::vec2(rect.width(), rect.width() * 9.0 / 16.0));
+        // The project's first frame when it has one, its initials on its colour otherwise.
         let ctx = ui.ctx().clone();
         let thumb = self.thumbs.entry(p.folder.clone()).or_insert_with(|| {
             recent::load_thumbnail(&p.folder).map(|image| ctx.load_texture(format!("thumb-{}", p.folder.display()), image, egui::TextureOptions::LINEAR))
         });
         match thumb {
-            Some(texture) if p.problem.is_none() => {
-                painter.image(texture.id(), card, egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)), egui::Color32::WHITE);
-            }
-            _ => recent::paint_card(&painter, card, &p.folder, &p.name, p.problem.is_some()),
+            Some(texture) if p.problem.is_none() => recent::paint_thumbnail(&painter, picture, texture),
+            _ => recent::paint_card(&painter, picture, &p.folder, &p.name, p.problem.is_some()),
         }
-        let pinned = self.prefs.is_pinned(&p.folder);
-        let name_x = x + CARD_SIZE.x + 10.0;
+        painter.hline(picture.x_range(), picture.max.y - 0.5, egui::Stroke::new(1.0_f32, theme::LINE));
+        let edge = if selected { egui::Stroke::new(2.0_f32, theme::ACCENT) } else if r.hovered() { egui::Stroke::new(1.0_f32, theme::LINE_STRONG) } else { egui::Stroke::new(1.0_f32, theme::LINE) };
+        painter.rect_stroke(rect, radius, edge, egui::StrokeKind::Inside);
+
+        let renaming_this = self.renaming.as_ref().is_some_and(|(f, _)| f == &p.folder);
+        let text_x = rect.min.x + 12.0;
+        let text_w = rect.width() - 24.0;
+        let name_y = picture.max.y + 10.0;
         if renaming_this {
-            let field = egui::Rect::from_min_size(egui::pos2(name_x, cy - 11.0), egui::vec2(cols[0] - CARD_SIZE.x - 60.0, 22.0));
+            let field = egui::Rect::from_min_size(egui::pos2(text_x - 4.0, name_y - 3.0), egui::vec2(text_w + 8.0, 24.0));
             let mut child = ui.new_child(egui::UiBuilder::new().max_rect(field));
             let (_, name) = self.renaming.as_mut().expect("checked");
             let edit = child.add(egui::TextEdit::singleline(name).desired_width(field.width()).hint_text("Project name"));
@@ -366,44 +453,44 @@ impl ProjectsScreen {
                 self.renaming = None;
             }
         } else {
-            let mut job = egui::text::LayoutJob::simple_singleline(p.name.clone(), egui::FontId::proportional(theme::TEXT_SIZE), egui::Color32::WHITE);
-            job.wrap = egui::text::TextWrapping::truncate_at_width(cols[0] - CARD_SIZE.x - 60.0);
+            let mut job = egui::text::LayoutJob::simple_singleline(p.name.clone(), theme::bold(theme::TEXT_SIZE + 1.0), egui::Color32::WHITE);
+            job.wrap = egui::text::TextWrapping::truncate_at_width(text_w);
             let galley = painter.layout_job(job);
-            painter.galley(egui::pos2(name_x, cy - galley.size().y / 2.0), galley, egui::Color32::WHITE);
+            painter.galley(egui::pos2(text_x, name_y), galley, egui::Color32::WHITE);
         }
-        // The pin: shown when pinned, or while the row is hovered.
-        let pin = egui::Rect::from_center_size(egui::pos2(x + cols[0] - 22.0, cy), egui::vec2(24.0, 24.0));
+        let line = |y: f32, s: String, colour: egui::Color32, font: egui::FontId| {
+            let mut job = egui::text::LayoutJob::simple_singleline(s, font, colour);
+            job.wrap = egui::text::TextWrapping::truncate_at_width(text_w);
+            painter.galley(egui::pos2(text_x, y), painter.layout_job(job), colour);
+        };
+        let (y1, y2) = (name_y + 22.0, name_y + 38.0);
+        match &p.problem {
+            Some(problem) => line(y1, format!("{}  {problem}", icons::ALERT), theme::DANGER, egui::FontId::proportional(theme::SMALL_SIZE)),
+            None => {
+                let length = match (e.length, e.rate) { (Some(l), Some(r)) => r.timecode(l), _ => "—".into() };
+                let format = match (e.size, e.rate) { (Some((w, h)), Some(r)) => format!("{w}×{h} · {}", widgets::rate_text(r)), _ => "—".into() };
+                let mut job = egui::text::LayoutJob::default();
+                job.append(&length, 0.0, egui::text::TextFormat { font_id: theme::timecode(theme::SMALL_SIZE), color: theme::ACCENT, ..Default::default() });
+                job.append(&format!("   {format}"), 0.0, egui::text::TextFormat { font_id: egui::FontId::proportional(theme::SMALL_SIZE), color: theme::TEXT_DIM, ..Default::default() });
+                job.wrap = egui::text::TextWrapping::truncate_at_width(text_w);
+                painter.galley(egui::pos2(text_x, y1), painter.layout_job(job), theme::TEXT_DIM);
+            }
+        }
+        line(y2, format!("{}  ·  {}", store::describe_time(p.modified, now), bytes_text(e.bytes)), theme::TEXT_FAINT, egui::FontId::proportional(theme::SMALL_SIZE));
+
+        // The pin: a round button on the picture's corner, shown when pinned, or while the card is hovered.
+        let pinned = self.prefs.is_pinned(&p.folder);
+        let pin = egui::Rect::from_center_size(egui::pos2(picture.max.x - 18.0, picture.min.y + 18.0), egui::vec2(26.0, 26.0));
         let pin_response = ui.interact(pin, ui.id().with(("pin", &p.folder)), Sense::click());
         if pinned || r.hovered() || pin_response.hovered() {
-            let colour = if pinned { theme::AMBER } else if pin_response.hovered() { theme::TEXT } else { theme::TEXT_DIM };
-            painter.text(pin.center(), egui::Align2::CENTER_CENTER, recent::PIN_ICON,
-                egui::FontId::proportional(theme::ICON_SIZE), colour);
+            let colour = if pinned { theme::AMBER } else if pin_response.hovered() { egui::Color32::WHITE } else { theme::TEXT };
+            painter.circle_filled(pin.center(), 13.0, egui::Color32::from_black_alpha(if pin_response.hovered() { 170 } else { 120 }));
+            painter.text(pin.center(), egui::Align2::CENTER_CENTER, recent::PIN_ICON, egui::FontId::proportional(theme::ICON_SIZE), colour);
         }
         let pin_label = if pinned { format!("Unpin {}", p.name) } else { format!("Pin {}", p.name) };
         pin_response.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::Button, true, pinned, &pin_label));
         if pin_response.on_hover_text(if pinned { "Unpin" } else { "Pin to the top" }).clicked() { self.pin(store, &p.folder, !pinned); }
-        x += cols[0];
-        let dim = theme::TEXT_DIM;
-        match &p.problem {
-            Some(problem) => {
-                let mut job = egui::text::LayoutJob::simple_singleline(problem.clone(), egui::FontId::proportional(theme::SMALL_SIZE), theme::DANGER);
-                job.wrap = egui::text::TextWrapping::truncate_at_width(cols[1] + cols[2] - 10.0);
-                let g = painter.layout_job(job);
-                painter.galley(egui::pos2(x, cy - g.size().y / 2.0), g, theme::DANGER);
-                x += cols[1] + cols[2];
-            }
-            None => {
-                let length = match (e.length, e.rate) { (Some(l), Some(r)) => r.timecode(l), _ => "—".into() };
-                painter.text(egui::pos2(x, cy), egui::Align2::LEFT_CENTER, length, egui::FontId::monospace(11.0), dim);
-                x += cols[1];
-                let format = match (e.size, e.rate) { (Some((w, h)), Some(r)) => format!("{w}×{h} · {}", widgets::rate_text(r)), _ => "—".into() };
-                text(egui::pos2(x, cy), format, dim, egui::Align2::LEFT_CENTER);
-                x += cols[2];
-            }
-        }
-        text(egui::pos2(x, cy), store::describe_time(p.modified, now), dim, egui::Align2::LEFT_CENTER);
-        x += cols[3];
-        text(egui::pos2(x + cols[4] - 16.0, cy), bytes_text(e.bytes), dim, egui::Align2::RIGHT_CENTER);
+
         let tip = format!("{} clip{}  ·  {}", e.clips, if e.clips == 1 { "" } else { "s" }, p.folder.display());
         r.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::SelectableLabel, true, selected, &p.name));
         let r = r.on_hover_text(tip);
@@ -442,6 +529,7 @@ impl ProjectsScreen {
         self.settings = Some(SettingsDraft {
             folder: e.summary.folder.clone(), name: project.name.clone(), width: project.settings.width, height: project.settings.height,
             rate: project.settings.frame_rate, original_rate: project.settings.frame_rate, has_timing,
+            range: project.settings.dynamic_range, original_range: project.settings.dynamic_range,
         });
     }
 
@@ -450,7 +538,7 @@ impl ProjectsScreen {
         let Some(d) = &mut self.settings else { return };
         let mut close = false;
         let mut save = false;
-        let modal = egui::Modal::new(egui::Id::new("project-settings")).show(ctx, |ui| {
+        let modal = egui::Modal::new(egui::Id::new("project-settings")).frame(super::widgets::dialog_frame(ctx)).show(ctx, |ui| {
             ui.set_width(360.0);
             ui.label(RichText::new("Project settings").font(theme::bold(theme::HEADING_SIZE)).color(egui::Color32::WHITE));
             ui.label(RichText::new(&d.name).color(theme::TEXT_DIM));
@@ -482,6 +570,11 @@ impl ProjectsScreen {
                     });
                 }).response.on_disabled_hover_text("Changing the frame rate of a project with clips is coming soon on Windows");
                 ui.end_row();
+                ui.label("Dynamic range");
+                egui::ComboBox::from_id_salt("project-range").selected_text(d.range.title()).width(200.0).show_ui(ui, |ui| {
+                    for r in editor_core::hdr::ProjectDynamicRange::ALL { ui.selectable_value(&mut d.range, r, r.title()); }
+                }).response.on_hover_text("HDR keeps HDR clips' highlights in exports; the preview is shown in SDR");
+                ui.end_row();
             });
             ui.add_space(4.0);
             ui.label(RichText::new("The canvas is the size the video is made at; clips keep their fit.").size(theme::SMALL_SIZE).color(theme::TEXT_DIM));
@@ -500,6 +593,7 @@ impl ProjectsScreen {
                     p.settings.size_chosen = true;
                 }
                 if d.rate != d.original_rate && !d.has_timing { p.settings.frame_rate = d.rate; }
+                if d.range != d.original_range { p.set_dynamic_range(d.range); }
                 store::save(&d.folder, &p)
             });
             if let Err(e) = result { self.error = Some(e); }
@@ -525,7 +619,7 @@ impl ProjectsScreen {
 
     fn confirm_delete(&mut self, ctx: &egui::Context, store: &Store) {
         let Some(p) = self.deleting.clone() else { return };
-        let modal = egui::Modal::new(egui::Id::new("confirm-delete")).show(ctx, |ui| {
+        let modal = egui::Modal::new(egui::Id::new("confirm-delete")).frame(super::widgets::dialog_frame(ctx)).show(ctx, |ui| {
             ui.set_width(360.0);
             ui.label(RichText::new(format!("Delete “{}”?", p.name)).font(theme::bold(theme::HEADING_SIZE)).color(egui::Color32::WHITE));
             ui.add_space(4.0);
@@ -545,6 +639,34 @@ impl ProjectsScreen {
         });
         if modal.should_close() { self.deleting = None; }
     }
+}
+
+/// A big button on the start page: an icon in a rounded square, a title and a line under it. `primary` fills it
+/// with the accent.
+fn big_action(ui: &mut egui::Ui, width: f32, icon: &str, title: &str, detail: &str, primary: bool) -> egui::Response {
+    let (rect, r) = ui.allocate_exact_size(egui::vec2(width, 74.0), Sense::click());
+    let p = ui.painter();
+    let (hover, down) = (r.hovered(), r.is_pointer_button_down_on());
+    let radius = theme::PANEL_RADIUS as f32 + 2.0;
+    if primary {
+        let top = if down { egui::Color32::from_rgb(150, 198, 246) } else if hover { egui::Color32::from_rgb(184, 222, 255) } else { theme::ACCENT_FILL };
+        widgets::gradient_rect(p, rect, radius, top, top.lerp_to_gamma(egui::Color32::from_rgb(110, 168, 232), 0.55));
+    } else {
+        let top = if down { theme::PRESSED } else if hover { theme::HOVER } else { theme::RAISED };
+        widgets::gradient_rect(p, rect, radius, top, top.lerp_to_gamma(theme::PANEL, 0.5));
+        p.rect_stroke(rect, radius as u8, egui::Stroke::new(1.0_f32, if hover { theme::LINE_STRONG } else { theme::LINE }), egui::StrokeKind::Inside);
+    }
+    let (ink, sub) = if primary { (theme::BG, egui::Color32::from_rgb(28, 52, 84)) } else { (egui::Color32::WHITE, theme::TEXT_DIM) };
+    let tile = egui::Rect::from_min_size(egui::pos2(rect.min.x + 14.0, rect.center().y - 20.0), egui::vec2(40.0, 40.0));
+    p.rect_filled(tile, 9, if primary { egui::Color32::from_white_alpha(70) } else { theme::ACCENT_DIM });
+    p.text(tile.center(), egui::Align2::CENTER_CENTER, icon, egui::FontId::proportional(19.0), if primary { theme::BG } else { theme::ACCENT });
+    let x = tile.max.x + 14.0;
+    p.text(egui::pos2(x, rect.center().y - 9.0), egui::Align2::LEFT_CENTER, title, theme::bold(theme::HEADING_SIZE), ink);
+    let mut job = egui::text::LayoutJob::simple_singleline(detail.to_string(), egui::FontId::proportional(theme::SMALL_SIZE + 0.5), sub);
+    job.wrap = egui::text::TextWrapping::truncate_at_width(rect.max.x - x - 10.0);
+    p.galley(egui::pos2(x, rect.center().y + 3.0), p.layout_job(job), sub);
+    r.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, title));
+    r
 }
 
 /// "My project", then "My project 2", "My project 3"… whichever isn't taken.

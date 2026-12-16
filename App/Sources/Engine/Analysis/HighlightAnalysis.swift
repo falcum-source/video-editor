@@ -140,29 +140,32 @@ enum HighlightAnalysis {
 final class HighlightLibrary {
     static let shared = HighlightLibrary()
 
-    private var signals: [UUID: HighlightSignals] = [:]
+    private var signals: [URL: HighlightSignals] = [:]
 
     static func fileName(_ mediaID: UUID) -> String { "highlights-\(mediaID.uuidString).json" }
 
     /// The signals read for a media file, if any (memory first, else its file in `folder`).
     func signals(for mediaID: UUID, in folder: URL) -> HighlightSignals? {
-        if let known = signals[mediaID] { return known }
         let url = folder.appendingPathComponent(HighlightLibrary.fileName(mediaID))
+        if let known = signals[url] { return known }
         guard let data = try? Data(contentsOf: url),
               let found = try? JSONDecoder().decode(HighlightSignals.self, from: data),
               found.format <= HighlightSignals.currentFormat, found.mediaID == mediaID else { return nil }
-        signals[mediaID] = found
+        signals[url] = found
         return found
     }
 
     /// Keeps signals (in place of older ones of the same media) and writes them to `folder`.
     func save(_ found: HighlightSignals, in folder: URL) throws {
-        signals[found.mediaID] = found
+        signals[folder.appendingPathComponent(Self.fileName(found.mediaID))] = found
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         let data = try JSONEncoder().encode(found)
         try data.write(to: folder.appendingPathComponent(HighlightLibrary.fileName(found.mediaID)), options: .atomic)
     }
 
     /// Forgets what is in memory (the files stay).
-    func forget(_ mediaID: UUID) { signals[mediaID] = nil }
+    func forget(_ mediaID: UUID) {
+        let file = Self.fileName(mediaID)
+        signals = signals.filter { $0.key.lastPathComponent != file }
+    }
 }

@@ -19,6 +19,8 @@ pub mod audio_only;
 mod driver;
 pub mod encoders;
 mod frame_copy;
+mod gif;
+pub mod stills;
 pub mod options;
 mod p010;
 mod picture;
@@ -33,8 +35,11 @@ mod windows_media;
 mod windows_writer;
 
 // The preview draws its frames with the export's drawer (ui/program.rs).
-pub(crate) use driver::{card_renderer, draw_frame, draw_frame_gpu, time_export, Media, VideoSource};
+pub(crate) use driver::{card_renderer, draw_frame, draw_frame_gpu, time_export, Kept, Media, PatternMedia, VideoSource};
 pub(crate) use picture::Picture;
+/// The processor's 10-bit conversions, which the GPU renderer's tests compare with.
+#[cfg(test)]
+pub(crate) use picture::{to_p010, to_p010_hdr};
 pub(crate) use title::TitleLook;
 
 /// Windows' own reading and text drawing, for the preview's titles. Elsewhere: Err.
@@ -245,7 +250,10 @@ fn run(project: &Project, folder: &Path, output: &Path, settings: ExportSettings
     // Drawn in 10 bits when the first choice of encoder takes them; a fallback to 8 bits gets them rounded.
     let deep = plan.attempts.first().is_some_and(|a| a.ten_bit);
     let encoder = windows_writer::make_encoder(output.to_path_buf(), settings, plan, shared.encoder_slot());
-    driver::run_hdr(project, folder, &settings, &mut media, encoder, shared, deep, options.colour.range())
+    // Captions off: their tracks are hidden in what is drawn (the soft subtitle track, when there is one, is apart).
+    let shown = if options.captions { project.clone() } else { project.hiding_captions() };
+    let out = driver::PictureOut { range: options.colour.range(), timecode: options.burn_timecode };
+    driver::run_hdr(&shown, folder, &settings, &mut media, encoder, shared, deep, out)
 }
 
 #[cfg(not(windows))]

@@ -260,7 +260,7 @@ extension Project {
                     clip.rewindow(from: .zero, to: length)
                     clip.duration = length
                     clip.start = s
-                    // A clip shorter than a frame here grows to one: at its media's end it starts that much earlier.
+                    // Made a frame long here from less at the end of its media: it starts that much earlier in it.
                     if let source = sourceLength(of: clip), clip.sourceStart + clip.sourceDuration > source {
                         clip.sourceStart = max(.zero, source - clip.sourceDuration)
                     }

@@ -98,3 +98,69 @@ final class ExportQueueEngineTests: XCTestCase {
         XCTAssertTrue(runner.queue.items.isEmpty)
     }
 }
+
+extension ExportQueueEngineTests {
+    func testRecoveryDoesNotRemoveThePreviousPublishedExportOnRetry() async throws {
+        let (store, project) = try await makeStore()
+        let runner = makeRunner(store)
+        let item = try ExportQueueItem(project: project, settings: ExportSettings(), title: "Original")
+        var saved = ExportQueue(items: [item], isPaused: true)
+        saved.start(item.id)
+        saved.setOutputName(item.id, "Original.mp4")
+        saved.finish(item.id, fileName: "Original.mp4")
+        saved.retry(item.id)
+        saved.start(item.id)
+        let files = FileManager.default
+        try files.createDirectory(at: runner.outputFolder, withIntermediateDirectories: true)
+        let published = runner.outputFolder.appendingPathComponent("Original.mp4")
+        let bytes = Data("previous export".utf8)
+        try bytes.write(to: published)
+        let work = runner.folder.appendingPathComponent("Rendering")
+        try files.createDirectory(at: work, withIntermediateDirectories: true)
+        let partial = work.appendingPathComponent(item.id.uuidString)
+            .appendingPathExtension(item.settings.effectiveFileType.fileExtension)
+        try Data("unfinished".utf8).write(to: partial)
+        try ExportQueue.encode(saved).write(to: runner.folder.appendingPathComponent("queue.json"))
+        runner.pause() // The queue may not have been loaded by the screen yet.
+        XCTAssertEqual(runner.queue.item(item.id)?.status, .waiting)
+        XCTAssertEqual(try Data(contentsOf: published), bytes)
+        XCTAssertFalse(files.fileExists(atPath: partial.path))
+        runner.remove(item.id, deleteFile: true)
+        XCTAssertEqual(try Data(contentsOf: published), bytes)
+    }
+
+    func testUnreadableQueueIsPreserved() async throws {
+        let (store, project) = try await makeStore()
+        let runner = makeRunner(store)
+        try FileManager.default.createDirectory(at: runner.folder, withIntermediateDirectories: true)
+        let file = runner.folder.appendingPathComponent("queue.json")
+        let unknown = Data("{\"format\":999}".utf8)
+        try unknown.write(to: file)
+        runner.startIfNeeded()
+        XCTAssertNotNil(runner.persistenceWarning)
+        XCTAssertThrowsError(try runner.add(project: project, settings: ExportSettings(), title: "New"))
+        XCTAssertEqual(try Data(contentsOf: file), unknown)
+    }
+}
+
+extension ExportQueueEngineTests {
+    func testMissingOriginalFailsOnlyWhenUsedByTheRequestedRange() async throws {
+        let (store, project) = try await makeStore()
+        let model = EditorModel(project: project, store: store, exportOnly: true)
+        await model.open()
+        defer { model.release() }
+        var snapshot = project
+        let track = try XCTUnwrap(snapshot.videoTracks.first)
+        let first = try XCTUnwrap(track.clips.first)
+        let last = try XCTUnwrap(track.clips.last)
+        let index = try XCTUnwrap(snapshot.media.firstIndex { $0.id == first.mediaID })
+        snapshot.media[index].fileName = "missing-\(UUID().uuidString).mov"
+        XCTAssertThrowsError(try model.validateExportSources(snapshot, range: first.range, video: true, audio: false))
+        XCTAssertNoThrow(try model.validateExportSources(snapshot, range: last.range, video: true, audio: false))
+        XCTAssertNoThrow(try model.validateExportSources(snapshot, range: first.range, video: false, audio: true))
+        // A readable replacement without the matching track loaded must fail too.
+        snapshot.media[index].fileName = try XCTUnwrap(project.mediaItem(last.mediaID)).fileName
+        XCTAssertThrowsError(try model.validateExportSources(snapshot, range: first.range, video: true, audio: false))
+        XCTAssertNoThrow(try model.validateExportSources(project, range: first.range, video: true, audio: false))
+    }
+}

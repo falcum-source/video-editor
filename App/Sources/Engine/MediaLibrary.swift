@@ -20,6 +20,12 @@ final class MediaLibrary {
         /// The file's sound tracks (just `audio` for an entry made without the list).
         var streams: [AVAssetTrack] { audioTracks.isEmpty ? (audio.map { [$0] } ?? []) : audioTracks }
 
+        /// Old projects can know fewer streams than a fresh probe finds.
+        func canPlay(_ item: MediaItem) -> Bool {
+            if item.kind == .video, video == nil || naturalSize.width <= 0 || naturalSize.height <= 0 { return false }
+            return streams.count >= item.audioStreamCount
+        }
+
         /// The sound track a stream index plays (nil when the file has no such track).
         func audio(stream: Int) -> AVAssetTrack? {
             let all = streams
@@ -53,12 +59,41 @@ final class MediaLibrary {
     func open(_ items: [MediaItem]) async {
         for item in items where (item.kind == .video || item.kind == .audio)
             && entry(item.id)?.asset.url.standardizedFileURL != url(item).standardizedFileURL {
-            let asset = AVURLAsset(url: url(item), options: [AVURLAssetPreferPreciseDurationAndTimingKey: true])
-            let video = try? await asset.loadTracks(withMediaType: .video).first
-            let audio = (try? await asset.loadTracks(withMediaType: .audio)) ?? []
-            let entry = await MediaLibrary.load(asset, video: video, audio: audio, length: item.duration)
-            lock.withLock { loaded[item.id] = entry }
+            let entry = await prepare(item)
+            install(entry.canPlay(item) ? entry : nil, for: item.id)
         }
+    }
+
+    /// Probe a replacement without changing the source used by the player or export.
+    func prepare(_ item: MediaItem) async -> Loaded {
+        let asset = AVURLAsset(url: url(item), options: [AVURLAssetPreferPreciseDurationAndTimingKey: true])
+        let video = try? await asset.loadTracks(withMediaType: .video).first
+        let audio = (try? await asset.loadTracks(withMediaType: .audio)) ?? []
+        return await MediaLibrary.load(asset, video: video, audio: audio, length: item.duration)
+    }
+
+    /// Keep a bounded set of recent sources so Undo and Redo can switch tracks before the
+    /// player rebuilds. Older entries are reopened by MediaManager on demand.
+    private var recent: [Loaded] = []
+
+    func install(_ entry: Loaded?, for id: UUID) {
+        lock.withLock {
+            if let previous = loaded[id], previous.asset.url != entry?.asset.url {
+                recent.append(previous)
+                if recent.count > 16 { recent.removeFirst() }
+            }
+            loaded[id] = entry
+        }
+    }
+
+    func selectSource(_ item: MediaItem) {
+        let target = url(item).standardizedFileURL
+        guard entry(item.id)?.asset.url.standardizedFileURL != target else { return }
+        let cached: Loaded? = lock.withLock {
+            guard let index = recent.lastIndex(where: { $0.asset.url.standardizedFileURL == target }) else { return nil }
+            return recent.remove(at: index)
+        }
+        install(cached, for: item.id)
     }
 
     /// Reads what the timeline builder needs from an opened file.
@@ -96,6 +131,16 @@ final class MediaLibrary {
     /// Copies a file into the project and reads what it is. The original is left alone, unless `moving`: a
     /// temporary file of the app's own is moved in instead, which is quicker for a large video.
     func importFile(at source: URL, name: String? = nil, moving: Bool = false) async throws -> MediaItem {
+        try await stageImport(at: source, name: name, moving: moving).item
+    }
+
+    struct Staged {
+        let item: MediaItem
+        let playback: Loaded?
+    }
+
+    /// Keep the exact tracks verified during import. The caller publishes them only after accepting the batch.
+    func stageImport(at source: URL, name: String? = nil, moving: Bool = false) async throws -> Staged {
         let id = UUID()
         let ext = source.pathExtension.isEmpty ? "mov" : source.pathExtension.lowercased()
         let fileName = id.uuidString + "." + ext
@@ -114,7 +159,7 @@ final class MediaLibrary {
         }
     }
 
-    private func describe(_ url: URL, id: UUID, name: String) async throws -> MediaItem {
+    private func describe(_ url: URL, id: UUID, name: String) async throws -> Staged {
         let type = UTType(filenameExtension: url.pathExtension)
         if type?.conforms(to: .image) == true {
             guard let source = CGImageSourceCreateWithURL(url as CFURL, nil),
@@ -127,7 +172,7 @@ final class MediaLibrary {
                                  width: w, height: h)
             // An animated GIF, APNG or WebP plays its frames by the clip's clock (AnimatedImages.swift).
             item.animation = AnimatedImage.animation(of: source)
-            return item
+            return Staged(item: item, playback: nil)
         }
         let asset = AVURLAsset(url: url, options: [AVURLAssetPreferPreciseDurationAndTimingKey: true])
         var duration = try await asset.load(.duration)
@@ -146,15 +191,26 @@ final class MediaLibrary {
                              duration: Time(duration), hasAudio: audio != nil)
         // Every sound track (game, microphone, voice chat…), each can be placed on its own (AudioStreams.swift).
         if !audioTracks.isEmpty { item.audioStreams = await MediaLibrary.audioStreams(of: audioTracks) }
+        var naturalSize = CGSize.zero
+        var preferredTransform = CGAffineTransform.identity
         if let video {
             let (size, transform, rate) = try await video.load(.naturalSize, .preferredTransform, .nominalFrameRate)
-            let upright = size.applying(transform)
-            item.width = Int(abs(upright.width).rounded()); item.height = Int(abs(upright.height).rounded())
-            if rate > 0 { item.frameRate = MediaLibrary.frameRate(rate) }
+            guard let upright = ImportGeometry.upright(width: size.width, height: size.height, a: transform.a,
+                                                        b: transform.b, c: transform.c, d: transform.d) else {
+                throw ImportFailure.noPictureOrSound
+            }
+            naturalSize = size
+            preferredTransform = transform
+            item.width = upright.width
+            item.height = upright.height
+            if rate.isFinite, rate > 0, Double(rate) < Double(Int64.max) / 1000 { item.frameRate = MediaLibrary.frameRate(rate) }
             // HDR or not (HLG, PQ, Dolby Vision), for the project's colour suggestion and tone mapping (HDR.swift).
             item.color = await MediaLibrary.colorInfo(of: video)
         }
-        return item
+        let playback = Loaded(asset: asset, video: video, audio: audio, naturalSize: naturalSize,
+                              preferredTransform: preferredTransform, length: item.duration, audioTracks: audioTracks)
+        guard playback.canPlay(item) else { throw ImportFailure.noPictureOrSound }
+        return Staged(item: item, playback: playback)
     }
 
     /// What each sound track of a file is: its id, channels, name and language where the file gives them, and length.

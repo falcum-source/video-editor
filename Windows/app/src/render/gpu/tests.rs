@@ -6,22 +6,16 @@ use super::*;
 use super::bench::{clip_with, cpu_frame, effect, identity, key, layer, picture};
 use crate::export::plan::placement;
 use editor_core::{ClipTransform, FitMode};
-use parking_lot::Mutex;
 use serde_json::json;
-use std::sync::OnceLock;
 
-fn renderer() -> Option<&'static Mutex<GpuRenderer>> {
-    static R: OnceLock<Option<Mutex<GpuRenderer>>> = OnceLock::new();
-    R.get_or_init(|| {
-        match headless(true) {
-            Ok(r) => {
-                eprintln!("GPU renderer tests on {:?}", r.adapter.as_ref().map(|a| a.name.clone()));
-                Some(Mutex::new(r))
-            }
-            Err(e) => { eprintln!("GPU renderer tests skipped: {e}. On Linux, install Mesa's lavapipe (mesa-vulkan-drivers)."); None }
-        }
-    }).as_ref()
+/// A renderer on the test run's one device, with the turn on it (`test_renderer`).
+struct Card { _turn: parking_lot::MutexGuard<'static, ()>, r: GpuRenderer }
+
+impl Card {
+    fn lock(&mut self) -> &mut GpuRenderer { &mut self.r }
 }
+
+fn renderer() -> Option<Card> { test_renderer().map(|(_turn, r)| Card { _turn, r }) }
 
 fn gpu_frame(r: &mut GpuRenderer, layers: &[LayerInput], size: (u32, u32)) -> Vec<u8> {
     let frame = r.render_frame(layers, size);
@@ -45,9 +39,10 @@ fn difference(a: &[u8], b: &[u8]) -> (u8, f64) {
 
 /// Both ways, compared: no more than `share` of the values more than 2 apart.
 fn check(name: &str, layers: &[LayerInput], size: (u32, u32), share: f64) {
-    let Some(r) = renderer() else { return };
+    let Some(mut r) = renderer() else { return };
+    engine::trace(|| format!("check {name}"));
     let cpu = cpu_frame(layers, size);
-    let gpu = gpu_frame(&mut r.lock(), layers, size);
+    let gpu = gpu_frame(r.lock(), layers, size);
     let (worst, off) = difference(&cpu, &gpu);
     if off > share {
         // Where they differ most, for the message.
@@ -80,15 +75,15 @@ fn half_floats() {
 
 #[test]
 fn stills_kept_on_the_card() {
-    let Some(r) = renderer() else { return };
-    let mut r = r.lock();
+    let Some(mut r) = renderer() else { return };
+    let r = r.lock();
     let luts = LutLibrary::new(None);
     let img = picture(96, 64, 17);
     let look = ClipLook::read(&clip_with(vec![effect("invert", json!({"amount": 0.5}))], json!({}), vec![], "normal"));
     let kept = r.upload_still(&img);
     let mut l = layer(&img, &look, &luts, SIZE);
     l.source = LayerSource::Texture { texture: &kept, encoding: Encoding::Linear };
-    let gpu = gpu_frame(&mut r, &[l], SIZE);
+    let gpu = gpu_frame(r, &[l], SIZE);
     assert!(difference(&cpu_frame(&[layer(&img, &look, &luts, SIZE)], SIZE), &gpu).0 <= 2);
 }
 
@@ -181,6 +176,56 @@ fn hdr_clips_are_read_and_tone_mapped_alike() {
             let look = ClipLook { hdr: Some(HdrSource::new(transfer, primaries, mapping)), ..base };
             check(&format!("{transfer:?} {primaries:?} {mapping:?} {look_json}"), &[layer(&img, &look, &luts, SIZE)], SIZE, 0.002);
         }
+    }
+}
+
+#[test]
+fn titles_animate_on_the_card_alike() {
+    use crate::render::title_motion::{words_centre, TitleState};
+    let luts = LutLibrary::new(None);
+    // Words: a block off the middle, on clear.
+    let mut img = Image::new(96, 64);
+    for y in 20..34 { for x in 30..80 { img.px[y * 96 + x] = [0.7, 0.6 * ((x % 7) as f32 / 7.0), 0.2, 1.0]; } }
+    let look = ClipLook::read(&clip_with(vec![], json!({}), vec![], "normal"));
+    for state in [TitleState { opacity: 0.6, scale: 1.0, offset_y: 0.0 }, TitleState { opacity: 1.0, scale: 0.55, offset_y: 0.0 },
+                  TitleState { opacity: 0.8, scale: 1.3, offset_y: 0.7 }, TitleState { opacity: 1.0, scale: 1.0, offset_y: -1.2 }] {
+        let mut l = layer(&img, &look, &luts, SIZE);
+        l.title_motion = TitleMotion::new(&state, 10.0, words_centre(&img));
+        assert!(l.title_motion.is_some());
+        check(&format!("title {state:?}"), &[l], SIZE, 0.002);
+    }
+}
+
+#[test]
+fn ten_bit_frames_are_made_alike() {
+    use crate::render::hdr::HdrSource;
+    use editor_core::hdr::{ColorPrimariesKind, ProjectDynamicRange as R, TransferFunction};
+    let Some(mut r) = renderer() else { return };
+    let r = r.lock();
+    let luts = LutLibrary::new(None);
+    let img = picture(96, 64, 21);
+    for range in [R::Sdr, R::Pq, R::Hlg] {
+        let base = ClipLook::read(&clip_with(vec![effect("vignette", json!({"intensity": 0.4, "radius": 1}))], json!({"saturation": 1.2}), vec![], "normal"));
+        // For HDR, an HDR clip kept bright (above white), as an HDR export keeps it.
+        let look = match range {
+            R::Sdr => base,
+            _ => ClipLook { hdr: Some(HdrSource::new(TransferFunction::Pq, ColorPrimariesKind::Rec2020, None)), ..base },
+        };
+        let layers = [layer(&img, &look, &luts, SIZE)];
+        let mut canvas = Image::new(SIZE.0 as usize, SIZE.1 as usize);
+        canvas.px.iter_mut().for_each(|p| *p = [0.0, 0.0, 0.0, 1.0]);
+        super::bench::cpu_layers(&layers, &mut canvas);
+        let mut cpu = vec![];
+        if range == R::Sdr { crate::export::to_p010(&canvas, &mut cpu); } else { crate::export::to_p010_hdr(&canvas, &mut cpu, range); }
+        r.render_frame(&layers, SIZE);
+        let mut gpu = vec![];
+        r.read_p010(range, &mut gpu);
+        assert_eq!(gpu.len(), cpu.len());
+        let worst = cpu.iter().zip(&gpu).map(|(a, b)| ((a >> 6) as i32 - (b >> 6) as i32).abs()).max().unwrap();
+        let off = cpu.iter().zip(&gpu).filter(|(a, b)| ((**a >> 6) as i32 - (**b >> 6) as i32).abs() > 4).count();
+        assert!(off * 500 < cpu.len() && worst <= 2, "{range:?}: {off} of {} values more than 4 of 1023 apart (largest {worst})", cpu.len());
+        // Brighter than white survives in HDR.
+        if range != R::Sdr { assert!(gpu[..(SIZE.0 * SIZE.1) as usize].iter().any(|v| (v >> 6) > 600), "{range:?}"); }
     }
 }
 
@@ -382,8 +427,8 @@ fn to_nv12(bgra: &[u8], w: usize, h: usize) -> Vec<u8> {
 
 #[test]
 fn nv12_in_and_out() {
-    let Some(r) = renderer() else { return };
-    let mut r = r.lock();
+    let Some(mut r) = renderer() else { return };
+    let r = r.lock();
     let luts = LutLibrary::new(None);
     let plain = ClipLook::read(&clip_with(vec![], json!({}), vec![], "normal"));
     // A frame turned into NV12 by the export's own code, then read back in: close to where it started.
@@ -403,7 +448,7 @@ fn nv12_in_and_out() {
     let (luma, chroma) = nv12.split_at((w * h) as usize);
     let mut l = layer(&opaque, &plain, &luts, (w, h));
     l.source = LayerSource::Nv12 { size: (w, h), luma, luma_stride: w, chroma, chroma_stride: w, yuv: Yuv::default() };
-    let back = gpu_frame(&mut r, &[l], (w, h));
+    let back = gpu_frame(r, &[l], (w, h));
     // Colour is kept at half the size, so sharp colour edges soften: compared on average.
     let mean: f64 = back.iter().zip(&cpu).map(|(a, b)| a.abs_diff(*b) as f64).sum::<f64>() / back.len() as f64;
     assert!(mean < 6.0, "{mean}");
@@ -411,8 +456,8 @@ fn nv12_in_and_out() {
 
 #[test]
 fn one_nv12_texture_in() {
-    let Some(r) = renderer() else { return };
-    let mut r = r.lock();
+    let Some(mut r) = renderer() else { return };
+    let r = r.lock();
     if !r.device().features().contains(wgpu::Features::TEXTURE_FORMAT_NV12) {
         eprintln!("skipped: this adapter has no NV12 textures");
         return;
@@ -430,7 +475,7 @@ fn one_nv12_texture_in() {
     let tmp = Image::new(w as usize, h as usize);
     let mut a = layer(&tmp, &plain, &luts, (w, h));
     a.source = LayerSource::Nv12Texture { texture: &texture, yuv: Yuv::default() };
-    assert_eq!(gpu_frame(&mut r, &[a], (w, h)).len(), (w * h * 4) as usize);
+    assert_eq!(gpu_frame(r, &[a], (w, h)).len(), (w * h * 4) as usize);
 }
 
 #[test]
@@ -452,14 +497,16 @@ fn vhs_is_drawn_alike_noise_included() {
 
 #[test]
 fn frames_one_after_another_reuse_pictures() {
-    let Some(r) = renderer() else { return };
-    let mut r = r.lock();
+    let Some(mut r) = renderer() else { return };
+    let r = r.lock();
     let luts = LutLibrary::new(None);
     let img = picture(96, 64, 16);
     let look = ClipLook::read(&clip_with(vec![effect("gaussianBlur", json!({"radius": 8}))], json!({"exposure": 0.2}), vec![], "normal"));
-    let first = gpu_frame(&mut r, &[layer(&img, &look, &luts, SIZE)], SIZE);
+    let first = gpu_frame(r, &[layer(&img, &look, &luts, SIZE)], SIZE);
+    // The second frame settles the pool: the last frame's canvas is kept (for a 10-bit read) while the next is drawn.
+    assert_eq!(gpu_frame(r, &[layer(&img, &look, &luts, SIZE)], SIZE), first);
     let pictures = r.engine.slots_alive();
-    for _ in 0..5 { assert_eq!(gpu_frame(&mut r, &[layer(&img, &look, &luts, SIZE)], SIZE), first); }
+    for _ in 0..5 { assert_eq!(gpu_frame(r, &[layer(&img, &look, &luts, SIZE)], SIZE), first); }
     assert_eq!(r.engine.slots_alive(), pictures);
 }
 
@@ -468,7 +515,47 @@ fn frames_one_after_another_reuse_pictures() {
 #[test]
 #[ignore]
 fn benchmark_1080p_three_layers() {
-    let Some(r) = renderer() else { return };
-    let line = super::bench::synthetic(&mut r.lock(), (1920, 1080), 5);
+    let Some(mut r) = renderer() else { return };
+    let line = super::bench::synthetic(r.lock(), (1920, 1080), 5);
     eprintln!("{line}");
+}
+
+/// What the renderer costs at the start and in memory (item 23). Run with
+/// `cargo test -p destinova-studio --release memory_and_start -- --ignored --nocapture`.
+#[test]
+#[ignore]
+fn memory_and_start() {
+    let start = std::time::Instant::now();
+    let Some(mut r) = renderer() else { return };
+    let r = r.lock();
+    eprintln!("renderer made in {:?}", start.elapsed());
+    eprintln!("every pipeline compiled in {:?}", r.engine.warm_up());
+    for size in [(1920u32, 1080u32), (3840, 2160), (1920, 1080)] {
+        eprintln!("{}", super::bench::synthetic(r, size, 4));
+        let (bytes, count) = r.engine.pool_bytes();
+        eprintln!("  pool after: {count} pictures, {:.0} MB: {}", bytes as f64 / 1e6, r.engine.pool_kinds());
+    }
+    r.trim();
+    eprintln!("  after trim: {:?}", r.engine.pool_bytes());
+}
+
+/// Pictures of a size the frames stopped using go after a few frames, not a second; `trim` lets go of the rest.
+#[test]
+fn unused_sizes_are_let_go() {
+    let Some(mut r) = renderer() else { return };
+    let r = r.lock();
+    r.trim();
+    // The app compiles the pipelines on a thread of its own while frames are drawn; the tests otherwise don't.
+    r.engine.compile_the_rest();
+    let luts = LutLibrary::new(None);
+    let look = ClipLook::read(&clip_with(vec![effect("gaussianBlur", json!({"radius": 6}))], json!({}), vec![], "normal"));
+    let big = picture(64, 48, 1);
+    let small = picture(32, 24, 2);
+    r.render_frame(&[layer(&big, &look, &luts, (64, 48))], (64, 48));
+    let kinds = |r: &GpuRenderer| r.engine.pool_kinds();
+    assert!(kinds(r).contains("64x48"));
+    for _ in 0..5 { r.render_frame(&[layer(&small, &look, &luts, (32, 24))], (32, 24)); }
+    assert!(!kinds(r).contains("64x48"), "{}", kinds(r));
+    r.trim();
+    assert_eq!(r.engine.slots_alive(), 1, "only the last frame's canvas is kept: {}", kinds(r));
 }

@@ -233,6 +233,8 @@ enum Target {
     /// An effect on a clip (its clip and one of its kind's settings come along: `concrete` sets all three), or a
     /// mask (with its clip).
     Effect(usize, usize), Mask(usize),
+    /// An audio effect on a clip, and one of its kind's settings, as `Effect`.
+    AudioEffect(usize, usize),
 }
 
 fn resolve(project: &Project, target: Target) -> Value {
@@ -301,7 +303,7 @@ fn resolve(project: &Project, target: Target) -> Value {
             }
             return json!(sets.get(i % sets.len().max(1)).cloned().unwrap_or_default());
         }
-        Target::Effect(..) | Target::Mask(_) => unreachable!("set by concrete"),
+        Target::Effect(..) | Target::Mask(_) | Target::AudioEffect(..) => unreachable!("set by concrete"),
         Target::Clips(bits) => {
             return json!(clips.iter().enumerate().filter(|(i, _)| bits & (1 << (i % 32)) != 0).map(|(_, c)| c.id).collect::<Vec<_>>());
         }
@@ -338,21 +340,19 @@ fn canonical(value: &Value, ids: &mut HashMap<String, usize>) -> Value {
     }
 }
 
-/// Two canonical projects alike, numbers written at 12 digits (`canonical`) counted alike when they are within a few
-/// parts in 10¹¹ (two equal values can round to either side of a twelfth digit).
+/// Equal, but for numbers a hair apart: the last digit of a calculation can differ between the two languages'
+/// maths libraries, and rounding to 13 digits (`canonical`) then sometimes lands on either side of a boundary.
 fn same(a: &Value, b: &Value) -> bool {
-    let number = |v: &Value| -> Option<f64> { v.as_f64().or_else(|| v.as_str().and_then(|s| s.parse::<f64>().ok())) };
+    let number = |v: &Value| v.as_f64().or_else(|| v.as_str().and_then(|s| s.parse::<f64>().ok()));
     match (a, b) {
         (Value::Object(x), Value::Object(y)) => x.len() == y.len() && x.iter().all(|(k, v)| y.get(k).is_some_and(|w| same(v, w))),
         (Value::Array(x), Value::Array(y)) => x.len() == y.len() && x.iter().zip(y).all(|(v, w)| same(v, w)),
         _ if a == b => true,
-        // Numbers are numbers or 12-digit text (`canonical`); either may meet either.
-        _ if [a, b].iter().all(|v| v.is_number() || v.as_str().is_some_and(|s| s.contains('e'))) => match (number(a), number(b)) {
+        _ => match (number(a), number(b)) {
             // Relative, with a floor for rounding noise around zero (a slope of 1e-15 one side, 9e-16 the other).
-            (Some(p), Some(q)) => (p - q).abs() <= (1e-11 * p.abs().max(q.abs())).max(1e-12),
+            (Some(x), Some(y)) => (x - y).abs() <= (1e-11 * x.abs().max(y.abs())).max(1e-12),
             _ => false,
         },
-        _ => false,
     }
 }
 
@@ -403,7 +403,7 @@ fn random_request(rng: &mut Rng, dragging: bool) -> (Value, Vec<(&'static str, T
     let at = |rng: &mut Rng, request: &mut Value| {
         if rng.chance(85) { request["at"] = json!(rng.unit() * 1.1 - 0.05) } else { request["time"] = json!(rng.time(30)) }
     };
-    match rng.below(112) {
+    match rng.below(115) {
         // Media past the first four are adjustment layers and nested sequences.
         0 | 1 => {
             let media = match rng.below(8) {
@@ -697,7 +697,40 @@ fn random_request(rng: &mut Rng, dragging: bool) -> (Value, Vec<(&'static str, T
             (json!({"op": "setColorMatch", "colorMatch": if rng.chance(75) { color_match(rng) } else { Value::Null }}), vec![("clipID", clip)])
         },
         64..=93 => random_newer_request(rng),
-        96..=107 => random_graph_request(rng),
+        // Audio effects.
+        96 => {
+            let kinds: Vec<&str> = editor_core::audio_effects::AUDIO_EFFECTS.iter().map(|k| k.raw).chain(["unsupported"]).collect();
+            (json!({"op": "addAudioEffect", "effectKind": rng.pick(&kinds)}), vec![("clipID", clip)])
+        }
+        97 => {
+            let effect = vec![("audioEffect", Target::AudioEffect(rng.below(20), rng.below(8)))];
+            match rng.below(5) {
+                0 => (json!({"op": "removeAudioEffect"}), effect),
+                1 => (json!({"op": "moveAudioEffect", "index": rng.below(6) as i64 - 1}), effect),
+                2 => {
+                    let moods: Vec<&str> = editor_core::audio_effects::SOUND_MOODS.iter().copied().chain(["unknownMood"]).collect();
+                    (json!({"op": "setSoundMood", "mood": rng.pick(&moods)}), effect)
+                }
+                3 => {
+                    let mics: Vec<&str> = editor_core::audio_effects::VOICE_MICS.iter().copied().chain(["unknownMic"]).collect();
+                    (json!({"op": "setVoiceMic", "voiceMic": rng.pick(&mics)}), effect)
+                }
+                _ => (json!({"op": "setAudioEffectEnabled", "enabled": rng.chance(50)}), effect),
+            }
+        }
+        98 => {
+            let mut request = if rng.chance(65) {
+                let value = match rng.below(3) { 0 => rng.unit(), 1 => around(rng, -60.0, 24.0), _ => around(rng, -500.0, 20000.0) };
+                let mut r = json!({"op": "setAudioEffectParameter", "value": value});
+                if rng.chance(5) { r["key"] = json!("nothing"); }
+                r
+            } else {
+                json!({"op": "setAudioEffectKeyframing", "on": rng.chance(65)})
+            };
+            if request["op"] == "setAudioEffectKeyframing" || rng.chance(70) { at(rng, &mut request); }
+            (request, vec![("audioEffect", Target::AudioEffect(rng.below(20), rng.below(8)))])
+        }
+        99..=110 => random_graph_request(rng),
         _ => {
             // Fades, volume, opacity and position through setClip: built on each side from its own clip.
             // Now and then its colour too (values out of range on purpose), and new words for a title.
@@ -868,7 +901,7 @@ fn random_newer_request(rng: &mut Rng) -> (Value, Vec<(&'static str, Target)>) {
     let modes = ["nearestFree", "ripple", "overwrite"];
     let bits = |rng: &mut Rng| if rng.chance(10) { 0 } else { (rng.next() as u32) & (rng.next() as u32) };
     let tracks = |rng: &mut Rng| rng.below(3) as i64 - 1;
-    match rng.below(34) {
+    match rng.below(36) {
         // Replace with clip.
         30 => {
             let mut request = json!({"op": "replaceClipMedia", "linkedSound": rng.chance(70)});
@@ -881,6 +914,20 @@ fn random_newer_request(rng: &mut Rng) -> (Value, Vec<(&'static str, Target)>) {
             (request, vec![("clipID", clip), ("mediaID", Target::Media(rng.below(6)))])
         }
         31 => (json!({"op": "replaceMediaEverywhere"}), vec![("mediaIDs", Target::Medias(1 << rng.below(5) | 1 << rng.below(5)))]),
+        // Graphic templates: every design, sometimes with words and colours of its own.
+        34 | 35 => {
+            let names: Vec<&str> = editor_core::templates::GraphicTemplate::ALL.iter().map(|t| t.raw()).collect();
+            let mut request = json!({"op": "addTemplate", "time": rng.time(30), "nest": rng.chance(20), "template": rng.pick(&names)});
+            if rng.chance(50) { request["duration"] = json!(rng.time(12)); }
+            if rng.chance(50) {
+                let words = ["", "Ann", "Two\nlines here", "A MUCH LONGER NAME THAN USUAL FOR THIS", "🔥", "Éclair 42"];
+                let mut options = json!({"text": rng.pick(&words), "detail": rng.pick(&words), "accent": colour(rng), "fontName": "Futura"});
+                if rng.chance(50) { options["secondary"] = colour(rng); }
+                if rng.chance(50) { options["fields"] = json!({rng.pick(&["tag", "third", "second", "score1", "round", "stats", "video1"]): rng.pick(&words)}); }
+                request["options"] = options;
+            }
+            (request, vec![])
+        }
         // Paste and remove attributes.
         32 | 33 => {
             let attributes = if rng.chance(30) { 1023 } else { rng.below(1024) as i64 };
@@ -1060,6 +1107,26 @@ fn concrete(template: &Value, targets: &[(&str, Target)], project: &Project) -> 
                     request["key"] = json!("radius");
                 }
             }
+        } else if key == "audioEffect" {
+            // The i-th audio effect on any clip, with its clip and the k-th setting of its kind.
+            let Target::AudioEffect(i, k) = target else { unreachable!() };
+            let effects: Vec<(&Clip, editor_core::audio_effects::AudioEffect)> = project.tracks.iter().flat_map(|t| &t.clips)
+                .flat_map(|c| c.audio_effect_list().into_iter().flatten().map(move |e| (c, e))).collect();
+            match effects.get(i % effects.len().max(1)) {
+                Some((c, e)) => {
+                    request["clipID"] = json!(c.id);
+                    request["effectID"] = json!(e.id);
+                    let params = e.info().map(|k| k.params).unwrap_or(&[]);
+                    if request.get("key").is_none() {
+                        request["key"] = json!(params.get(k % params.len().max(1)).map_or("mix", |p| p.key));
+                    }
+                }
+                None => {
+                    request["clipID"] = resolve(project, Target::Clip(i));
+                    request["effectID"] = json!("00000000-0000-0000-0000-000000000000");
+                    request["key"] = json!("mix");
+                }
+            }
         } else if key == "mask" {
             let Target::Mask(i) = target else { unreachable!() };
             let masks: Vec<(&Clip, Mask)> = project.tracks.iter().flat_map(|t| &t.clips)
@@ -1135,7 +1202,7 @@ fn random_edits_give_the_same_project_in_rust_and_swift() {
         let on = |p: &Project, open: Option<Id>| open.and_then(|id| p.focused(id)).unwrap_or_else(|| p.clone());
         let mut log = vec![];
         for step in 0..80 {
-            // The first steps now and then give the project a mask, a look, a title and an effect, so the edits of
+            // The first steps now and then give the project a mask, a look, a title and effects, so the edits of
             // those meet one often enough.
             let (template, targets) = match step {
                 0 if rng.chance(70) => (json!({"op": "addMask", "shape": "ellipse"}), vec![("clipID", Target::Clip(0))]),
@@ -1144,14 +1211,18 @@ fn random_edits_give_the_same_project_in_rust_and_swift() {
                 2 if rng.chance(60) => (json!({"op": "insertTitle", "time": rng.time(20), "title": title_content(&mut rng)}),
                                         vec![("trackID", Target::VideoTrack(0))]),
                 3 if rng.chance(60) => (json!({"op": "addEffect", "effectKind": "glow"}), vec![("clipID", Target::Clip(0))]),
+                4..=6 if rng.chance(60) => {
+                    let kind = rng.pick(&["equalizer", "compressor", "reverb", "deEss", "mood", "enhanceVoice"]);
+                    (json!({"op": "addAudioEffect", "effectKind": kind}), vec![("clipID", Target::Clip(rng.below(8)))])
+                }
                 // Position keyframes and a motion path through them.
-                4..=6 if rng.chance(50) => {
-                    let property = if step == 5 { "y" } else { "x" };
-                    let share = [0.1, 0.5, 0.9][step - 4];
+                8..=10 if rng.chance(50) => {
+                    let property = if step == 9 { "y" } else { "x" };
+                    let share = [0.1, 0.5, 0.9][step - 8];
                     (json!({"op": "setKeyframe", "property": property, "value": around(&mut rng, -1.0, 1.0), "at": share}),
                      vec![("clipID", Target::Clip(0))])
                 }
-                7 if rng.chance(50) => (json!({"op": "setMotionPath", "on": true}), vec![("clipID", Target::Clip(0))]),
+                11 if rng.chance(50) => (json!({"op": "setMotionPath", "on": true}), vec![("clipID", Target::Clip(0))]),
                 _ => random_request(&mut rng, dragging),
             };
             let rust_request = concrete(&template, &targets, &on(rust.project(), rust_open));

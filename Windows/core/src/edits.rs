@@ -860,6 +860,7 @@ impl Project {
                 out.extend(Project::effect_problems(clip, track, &mut effects_seen));
                 out.extend(Project::keyframe_problems(clip, track));
                 out.extend(Project::mask_problems(clip, track, &mut masks_seen));
+                out.extend(self.audio_effect_problems(clip, track, &mut effects_seen));
                 let has_length = item.has_length();
                 if has_length && clip.source_start + clip.source_duration() > item.duration + Time(128) {
                     out.push(format!("clip runs past its media on {}", track.name))

@@ -221,13 +221,15 @@ private struct GalleryTile: View {
     let order: Int?
     @Environment(\.displayScale) private var displayScale
     @State private var thumbnail: UIImage?
+    @State private var needsCloud = false
     @State private var cancel: (() -> Void)?
 
     var body: some View {
         Color.black
             .aspectRatio(4.0 / 3, contentMode: .fit)
             .overlay {
-                if let thumbnail { Image(uiImage: thumbnail).resizable().scaledToFill() }
+                if let thumbnail { Image(uiImage: thumbnail).resizable().scaledToFit() }
+                else if needsCloud { Image(systemName: "icloud.and.arrow.down").foregroundStyle(.secondary) }
                 else { Image(systemName: item.isVideo ? "video" : "photo").foregroundStyle(.secondary) }
             }
             .clipped()
@@ -236,7 +238,7 @@ private struct GalleryTile: View {
                     if item.isFavorite { Image(systemName: "heart.fill") }
                     Spacer(minLength: 0)
                     if item.isSlowMotion { Image(systemName: "slowmo") }
-                    if item.isVideo { Text(Self.duration(item)).monospacedDigit() }
+                    if item.isVideo { Text(Self.duration(item)).monospacedDigit().lineLimit(1).minimumScaleFactor(0.75) }
                 }
                 .foregroundStyle(.white)
                 .font(.caption2.weight(.semibold))
@@ -261,8 +263,9 @@ private struct GalleryTile: View {
                 // Prefetch one block ahead, releasing it when its anchor scrolls away.
                 let next = (index + 8)..<(index + 16)
                 if index.isMultiple(of: 8) { gallery.startCaching(items, range: next, size: size) }
-                let request = gallery.thumbnail(for: item, size: size) { image in
+                let request = gallery.thumbnail(for: item, size: size) { image, inCloud in
                     if let image { thumbnail = image }
+                    needsCloud = image == nil && inCloud
                 }
                 cancel = {
                     gallery.cancelThumbnail(request)
@@ -273,12 +276,16 @@ private struct GalleryTile: View {
                 cancel?()
                 cancel = nil
                 thumbnail = nil
+                needsCloud = false
             }
     }
 
     private static func duration(_ item: GalleryItem) -> String {
-        let seconds = Int(item.duration.rounded())
-        return String(format: "%d:%02d", seconds / 60, seconds % 60)
+        guard let seconds = Int(exactly: item.duration.rounded()), seconds >= 0 else { return "–:––" }
+        if seconds >= 3600 {
+            return String(format: "%ld:%02ld:%02ld", seconds / 3600, seconds / 60 % 60, seconds % 60)
+        }
+        return String(format: "%ld:%02ld", seconds / 60, seconds % 60)
     }
 
     static func description(of item: GalleryItem) -> String {
@@ -295,14 +302,25 @@ struct MediaImportProgress: View {
 
     var body: some View {
         if progress.isRunning {
-            ProgressView(value: progress.fraction) {
-                Text("Importing \(progress.current) of \(progress.total)")
-                    .font(.footnote.monospacedDigit())
+            HStack(spacing: 8) {
+                ProgressView(value: progress.fraction) {
+                    Text("Importing \(max(1, progress.current)) of \(progress.total)")
+                        .font(.footnote.monospacedDigit())
+                }
+                .frame(maxWidth: 164)
+                if progress.canCancel {
+                    Button { progress.cancel() } label: {
+                        Image(systemName: "xmark.circle.fill").frame(width: 44, height: 44)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Cancel Photos import")
+                }
             }
-            .frame(maxWidth: 180)
-            .padding(10)
+            .padding(.horizontal, 10)
+            .padding(.vertical, 4)
+            .allowsHitTesting(progress.canCancel)
         } else {
-            ProgressView("Importing…").padding(10)
+            ProgressView("Importing…").padding(10).allowsHitTesting(false)
         }
     }
 }

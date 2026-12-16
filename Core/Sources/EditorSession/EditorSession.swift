@@ -71,6 +71,9 @@ public final class EditorSession {
         var id: Int?
         var op: String
         var name: String?
+        /// A sound mood's name (setSoundMood) and a microphone's (setVoiceMic).
+        var mood: String?
+        var voiceMic: String?
         /// A project file's text, for `open`.
         var file: String?
         var media: [MediaItem]?
@@ -162,6 +165,10 @@ public final class EditorSession {
         var linkedSound: Bool?
         /// For `pasteAttributes` and `removeAttributes` (`ClipAttributes`' bits).
         var attributes: ClipAttributes?
+        /// For `addTemplate`.
+        var template: GraphicTemplate?
+        var options: TemplateOptions?
+        var nest: Bool?
         /// A clip's look: an effect or a mask on it, an effect kind's name, a setting's key and value, a place in
         /// the effect stack, on or off, a keyframe's curve, a clip setting (`ClipProperty`) or a mask's number
         /// (`MaskParameter`) by name, and the rest whole.
@@ -539,6 +546,36 @@ public final class EditorSession {
             let id = try need(r.clipID), effect = try need(r.effectID), key = try need(r.key), time = try need(r.time)
             try perform("Remove keyframe") { try $0.removeEffectKeyframe(parameter: key, of: effect, in: id, at: time) }
 
+        // Audio effects (AudioEffects.swift).
+        case "addAudioEffect":
+            let id = try need(r.clipID)
+            guard let kind = AudioEffectKind(rawValue: try need(r.effectKind)) else { throw EditError.outOfRange }
+            out.effectID = try perform("Add audio effect") { try $0.addAudioEffect(kind, to: id).id }
+        case "removeAudioEffect":
+            let id = try need(r.clipID), effect = try need(r.effectID)
+            try perform("Remove audio effect") { try $0.removeAudioEffect(effect, from: id) }
+        case "moveAudioEffect":
+            let id = try need(r.clipID), effect = try need(r.effectID), index = try need(r.index)
+            try perform("Move audio effect") { try $0.moveAudioEffect(effect, in: id, to: index) }
+        case "setAudioEffectEnabled":
+            let id = try need(r.clipID), effect = try need(r.effectID), on = try need(r.enabled)
+            try perform(on ? "Turn on audio effect" : "Turn off audio effect") { try $0.setAudioEffectEnabled(effect, in: id, on) }
+        case "setAudioEffectParameter":
+            let id = try need(r.clipID), effect = try need(r.effectID), key = try need(r.key), value = try need(r.value)
+            try perform("Audio effect setting") { try $0.setAudioEffectParameter(key, of: effect, in: id, to: value, at: r.time) }
+        case "setSoundMood":
+            let id = try need(r.clipID), effect = try need(r.effectID)
+            guard let mood = SoundMood(rawValue: try need(r.mood)) else { throw EditError.outOfRange }
+            try perform("Sound mood") { try $0.setSoundMood(mood, of: effect, in: id) }
+        case "setVoiceMic":
+            let id = try need(r.clipID), effect = try need(r.effectID)
+            guard let mic = VoiceMic(rawValue: try need(r.voiceMic)) else { throw EditError.outOfRange }
+            try perform("Microphone") { try $0.setVoiceMic(mic, of: effect, in: id) }
+        case "setAudioEffectKeyframing":
+            let id = try need(r.clipID), effect = try need(r.effectID), key = try need(r.key), on = try need(r.on)
+            let time = try need(r.time)
+            try perform("Keyframes") { try $0.setAudioEffectKeyframing(on, parameter: key, of: effect, in: id, at: time) }
+
         // A clip's own keyframes (Keyframes.swift).
         case "setKeyframe":
             let id = try need(r.clipID), property = try clipProperty(r.property), time = try need(r.time), value = try need(r.value)
@@ -885,6 +922,11 @@ public final class EditorSession {
             out.itemIDs = report.skipped
 
         // MARK: Graphics (Graphics.swift)
+        case "addTemplate":
+            let template = try need(r.template), time = try need(r.time)
+            out.clipIDs = try perform("Add \(template.title.lowercased())") {
+                try $0.addTemplate(template, options: r.options, at: time, duration: r.duration, nest: r.nest ?? false)
+            }
         case "insertGraphic":
             let track = try need(r.trackID), time = try need(r.time), mode = try placeMode(r.mode)
             let content = try r.graphic ?? GraphicContent.shape(need(r.shapeKind))

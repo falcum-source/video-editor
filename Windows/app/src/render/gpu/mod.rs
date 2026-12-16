@@ -17,6 +17,7 @@
 
 pub(crate) mod bench;
 mod engine;
+pub mod probe;
 mod layer;
 #[cfg(test)]
 mod tests;
@@ -82,6 +83,26 @@ pub struct Moving {
     pub time: Time,
 }
 
+/// A title's own in/out animation (`title_motion::animate`), done on the card to its kept picture.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TitleMotion {
+    /// The middle of the words (`title_motion::words_centre`), in the picture's pixels.
+    pub centre: (f32, f32),
+    pub scale: f32,
+    /// Pixels down.
+    pub offset_y: f32,
+    pub opacity: f32,
+}
+
+impl TitleMotion {
+    /// From the title's state; None at rest. `centre`: None for a title with no words drawn.
+    pub fn new(state: &super::title_motion::TitleState, font_size: f32, centre: Option<(f32, f32)>) -> Option<TitleMotion> {
+        if state.is_at_rest() { return None; }
+        Some(TitleMotion { centre: centre.unwrap_or((0.0, 0.0)), scale: state.scale as f32,
+                           offset_y: state.offset_y as f32 * font_size, opacity: state.opacity as f32 })
+    }
+}
+
 /// One layer of a frame.
 pub struct LayerInput<'a> {
     pub source: LayerSource<'a>,
@@ -100,6 +121,8 @@ pub struct LayerInput<'a> {
     pub wipe: Option<(f64, f64)>,
     /// Opacity, fades and dissolves together, 0…1.
     pub strength: f32,
+    /// A title's own animation, done to its picture before anything else.
+    pub title_motion: Option<TitleMotion>,
 }
 
 impl<'a> LayerInput<'a> {
@@ -125,7 +148,7 @@ impl<'a> LayerInput<'a> {
         Some(LayerInput {
             source, look, luts, source_time, pixel_scale, placements, moving,
             dip: tr.dip.filter(|d| d.1 > 0.0).map(|(white, k)| (white, k, !look.masks.is_empty())),
-            wipe: tr.wipe, strength: strength as f32,
+            wipe: tr.wipe, strength: strength as f32, title_motion: None,
         })
     }
 }
@@ -147,6 +170,7 @@ pub fn headless(allow_software: bool) -> Result<GpuRenderer, String> {
     let adapter = engine::pollster_free_wait(instance.request_adapter(&wgpu::RequestAdapterOptions {
         power_preference: wgpu::PowerPreference::HighPerformance, ..Default::default()
     })).map_err(|e| format!("No graphics card: {e}"))?;
+    engine::trace(|| format!("adapter {:?}, features {:?}", adapter.get_info(), adapter.features()));
     if !allow_software && adapter.get_info().device_type == wgpu::DeviceType::Cpu {
         return Err("Only a software graphics card: drawing on the processor is quicker.".into());
     }
@@ -154,15 +178,33 @@ pub fn headless(allow_software: bool) -> Result<GpuRenderer, String> {
     let required_features = adapter.features() & wgpu::Features::TEXTURE_FORMAT_NV12;
     let desc = wgpu::DeviceDescriptor { label: Some("render"), required_limits: adapter.limits(), required_features, ..Default::default() };
     let (device, queue) = engine::pollster_free_wait(adapter.request_device(&desc)).map_err(|e| e.to_string())?;
+    engine::trace(|| "device made".into());
     let mut r = GpuRenderer::new(device, queue)?;
     r.adapter = Some(adapter.get_info());
     Ok(r)
+}
+
+/// For tests: one device for the whole test run, made once and never dropped, and a turn on it. Every test that
+/// draws on a card takes its renderer from here, so tests never make, use and drop devices at the same time (GitHub's
+/// Windows machine, with only Microsoft's software card, crashed when they did).
+#[cfg(test)]
+pub fn test_renderer() -> Option<(parking_lot::MutexGuard<'static, ()>, GpuRenderer)> {
+    static DEVICE: std::sync::OnceLock<Option<(wgpu::Device, wgpu::Queue)>> = std::sync::OnceLock::new();
+    static TURN: parking_lot::Mutex<()> = parking_lot::Mutex::new(());
+    let turn = TURN.lock();
+    let (device, queue) = DEVICE.get_or_init(|| match headless(true) {
+        Ok(r) => Some((r.engine.device.clone(), r.engine.queue.clone())),
+        Err(e) => { eprintln!("graphics card tests skipped: {e}. On Linux, install Mesa's lavapipe (mesa-vulkan-drivers)."); None }
+    }).clone()?;
+    Some((turn, GpuRenderer::new(device, queue).ok()?))
 }
 
 /// The renderer: keeps its shaders, its pool of pictures and the looks' tables between frames.
 pub struct GpuRenderer {
     engine: Engine,
     output: Option<wgpu::Texture>,
+    /// The last frame in linear light, kept for a 10-bit read (`read_p010`) until the next frame.
+    canvas: Option<Tex>,
     /// The card it draws on, when it made its own device (`headless`).
     pub adapter: Option<wgpu::AdapterInfo>,
 }
@@ -171,7 +213,7 @@ impl GpuRenderer {
     /// On the app's device (eframe's `render_state`, so the preview can show the frames without copying them).
     /// An error when the card can't run compute shaders (old OpenGL): use the CPU renderer then.
     pub fn new(device: wgpu::Device, queue: wgpu::Queue) -> Result<GpuRenderer, String> {
-        Ok(GpuRenderer { engine: Engine::new(device, queue)?, output: None, adapter: None })
+        Ok(GpuRenderer { engine: Engine::new(device, queue)?, output: None, canvas: None, adapter: None })
     }
 
     pub fn device(&self) -> &wgpu::Device { &self.engine.device }
@@ -206,10 +248,18 @@ impl GpuRenderer {
         let output = self.output_texture(size);
         let view = output.create_view(&Default::default());
         self.engine.encode(finished, &view, size, false);
-        self.engine.release(finished);
+        // Kept for a 10-bit read until the next frame.
+        if let Some(old) = self.canvas.replace(finished) { self.engine.release(old); }
         self.engine.end_frame();
         output
     }
+
+    /// Lets go of the working pictures kept between frames. For when frames stop for a while: the preview paused, or
+    /// the project closed. The next frame makes them again (a few milliseconds).
+    pub fn trim(&mut self) { self.engine.trim(); }
+
+    /// Bytes of working pictures kept on the card, and how many.
+    pub fn pool_bytes(&self) -> (u64, usize) { self.engine.pool_bytes() }
 
     fn output_texture(&mut self, size: (u32, u32)) -> wgpu::Texture {
         if let Some(t) = &self.output {
@@ -238,6 +288,16 @@ impl GpuRenderer {
         *out = self.engine.read_texture(frame, 4);
     }
 
+    /// The last frame drawn (`render_frame`) as the encoder's 10-bit P010, from its light before any rounding to 8
+    /// bits: Rec. 709 for an SDR export, BT.2020 PQ or HLG for an HDR one (as `export::picture::to_p010` and
+    /// `to_p010_hdr`). Width and height must be even. Waits for it.
+    pub fn read_p010(&mut self, range: editor_core::hdr::ProjectDynamicRange, out: &mut Vec<u16>) {
+        use editor_core::hdr::ProjectDynamicRange as R;
+        let Some(canvas) = self.canvas else { out.clear(); return };
+        let mode = match range { R::Sdr => 0, R::Pq => 1, R::Hlg => 2 };
+        self.engine.p010(canvas, mode, out);
+    }
+
     /// A frame (from `render_frame`) as the encoder's NV12 (BT.709 video range, as `export::picture::to_nv12`),
     /// worked out on the card and read back. Width and height must be even. Waits for it.
     pub fn read_nv12(&mut self, frame: &wgpu::Texture, out: &mut Vec<u8>) {
@@ -251,7 +311,8 @@ impl GpuRenderer {
     fn draw(&mut self, layers: &[LayerInput], mut canvas: Tex, size: (u32, u32)) -> Tex {
         for l in layers {
             if l.strength <= 0.001 { continue; }
-            let Some(src) = self.source(l, canvas, size) else { continue };
+            let Some(mut src) = self.source(l, canvas, size) else { continue };
+            if let Some(m) = l.title_motion { src = layer::title_motion(&mut self.engine, src, &m); }
             let src = self.process(src, l);
             let mut placed = layer::place(&mut self.engine, src, &l.placements, size);
             if let Some(m) = l.moving {
@@ -351,7 +412,8 @@ impl GpuRenderer {
     fn process(&mut self, t: Tex, l: &LayerInput) -> Tex {
         let look = l.look;
         if super::changes_nothing(look) { return t; }
-        if needs_cpu(&look.effects) {
+        // Remove background with its masks is drawn on the processor (the masks are there).
+        if needs_cpu(&look.effects) || look.subject.is_some() {
             let mut img = match &l.source {
                 LayerSource::Linear(img) => (*img).clone(),
                 LayerSource::Rgba8 { size, pixels, bgra: false, premultiplied: false } =>

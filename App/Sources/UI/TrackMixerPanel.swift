@@ -64,7 +64,7 @@ struct TrackMixerPanel: View {
 }
 
 private struct MixerChannel: View {
-    let model: EditorModel
+    @ObservedObject var model: EditorModel
     let strip: MixStrip
     let title: String
     let gain: Double
@@ -73,6 +73,7 @@ private struct MixerChannel: View {
     var solo = false
     var output: UUID?
     var remove: (() -> Void)?
+    @State private var expanded: UUID?
     @State private var showDetails = false
     @State private var name = ""
     @State private var renaming = false
@@ -112,6 +113,7 @@ private struct MixerChannel: View {
                         .frame(width: 44, height: 44)
                 }
                 .accessibilityLabel("\(title) effects and sends")
+                .accessibilityIdentifier("mixer.details.\(title)")
             }
             StereoMeter(meters: model.audioMeters, strip: strip)
             volume("Volume", gain) { value in
@@ -234,38 +236,66 @@ private struct MixerChannel: View {
     }
 
     @ViewBuilder private var effects: some View {
+        let inserts = model.project.mixEffects(strip)
         Menu {
             ForEach(AudioEffectKind.allCases.filter { $0 != .mood }, id: \.self) { kind in
-                Button(kind.title) { model.addMixEffect(kind, to: strip) }
+                Button(kind.title) {
+                    if !model.isDragging { expanded = model.addMixEffect(kind, to: strip)?.id }
+                }
             }
         } label: {
             Label("Add effect", systemImage: "plus").frame(maxWidth: .infinity, minHeight: 44)
         }
-        ForEach(model.project.mixEffects(strip)) { effect in
-            HStack {
-                Toggle(effect.title, isOn: Binding(get: { effect.enabled }, set: {
-                    model.setMixEffectEnabled(effect.id, in: strip, $0)
-                })).frame(minHeight: 44)
-                Button(role: .destructive) { model.removeMixEffect(effect.id, from: strip) } label: {
-                    Image(systemName: "minus.circle").frame(width: 44, height: 44)
-                }.accessibilityLabel("Remove \(effect.title)")
-            }
-            if effect.enabled {
-                ForEach(effect.kind.parameters, id: \.key) { parameter in
-                    let value = effect.value(parameter.key, at: model.player.time)
-                    MixerSlider(model: model, name: parameter.title, channel: title, value: value,
-                                range: parameter.range, readout: String(format: "%.2f", value) + parameter.unit,
-                                reset: parameter.defaultValue) {
-                        model.setMixEffectParameter(parameter.key, of: effect.id, in: strip, to: $0)
+        .accessibilityIdentifier("mixer.insert.\(title)")
+        ForEach(Array(inserts.enumerated()), id: \.element.id) { index, effect in
+            HStack(spacing: 0) {
+                Button {
+                    model.setMixEffectEnabled(effect.id, in: strip, !effect.enabled)
+                } label: {
+                    Image(systemName: "power").foregroundStyle(effect.enabled ? accent : Studio.muted)
+                        .frame(width: 44, height: 44)
+                }
+                .accessibilityLabel("\(effect.enabled ? "Bypass" : "Enable") \(effect.title)")
+                Button { expanded = expanded == effect.id ? nil : effect.id } label: {
+                    HStack(spacing: 5) {
+                        Text("\(index + 1)").foregroundStyle(Studio.muted).monospacedDigit()
+                        Text(effect.title).lineLimit(1)
+                        Image(systemName: expanded == effect.id ? "chevron.up" : "chevron.down")
                     }
-                        .disabled(effect.parameters[parameter.key]?.isAnimated == true)
+                    .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                    .contentShape(Rectangle())
+                }
+                .accessibilityLabel(effect.title)
+                .accessibilityValue("Insert \(index + 1) of \(inserts.count)")
+                .accessibilityIdentifier("mixer.effect.\(title).\(index)")
+                Menu {
+                    Button("Move earlier", systemImage: "arrow.up") {
+                        model.moveMixEffect(effect.id, in: strip, to: index - 1)
+                    }.disabled(index == 0)
+                    Button("Move later", systemImage: "arrow.down") {
+                        model.moveMixEffect(effect.id, in: strip, to: index + 1)
+                    }.disabled(index + 1 == inserts.count)
+                    Button("Remove effect", systemImage: "trash", role: .destructive) {
+                        model.removeMixEffect(effect.id, from: strip)
+                    }
+                } label: {
+                    Image(systemName: "ellipsis").frame(width: 44, height: 44).contentShape(Rectangle())
+                }
+                .accessibilityLabel("\(effect.title) insert options")
+                .accessibilityIdentifier("mixer.options.\(title).\(index)")
+            }
+            .disabled(model.isDragging)
+            .background(Studio.card, in: .rect(cornerRadius: 6))
+            if expanded == effect.id {
+                ForEach(effect.kind.parameters, id: \.key) { parameter in
+                    MixerParameter(model: model, channel: title, strip: strip, effect: effect, parameter: parameter)
                 }
             }
         }
     }
 }
 
-private struct MixerSlider: View {
+struct MixerSlider: View {
     let model: EditorModel
     let name: String
     let channel: String
@@ -286,7 +316,7 @@ private struct MixerSlider: View {
             .accessibilityLabel("\(channel) \(name)")
             .accessibilityValue(readout)
             .accessibilityIdentifier("mixer.\(name)")
-            Button { change(reset) } label: {
+            Button { if !model.isDragging { change(reset) } } label: {
                 Text(readout).monospacedDigit().frame(minWidth: 68, minHeight: 44, alignment: .trailing)
             }.accessibilityLabel("Reset \(channel) \(name)")
         }

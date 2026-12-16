@@ -21,6 +21,10 @@ struct Request {
     id: Option<i64>,
     op: String,
     name: Option<String>,
+    /// A sound mood's name, for setSoundMood; a microphone's, for setVoiceMic.
+    mood: Option<String>,
+    #[serde(rename = "voiceMic")]
+    voice_mic: Option<String>,
     file: Option<String>,
     media: Option<Vec<MediaItem>>,
     #[serde(rename = "mediaID")]
@@ -106,6 +110,9 @@ struct Request {
     alignment: Option<String>,
     linked_sound: Option<bool>,
     attributes: Option<crate::ClipAttributes>,
+    template: Option<crate::templates::GraphicTemplate>,
+    options: Option<crate::templates::TemplateOptions>,
+    nest: Option<bool>,
     // A clip's look: effects, keyframes, masks, titles and colour.
     #[serde(rename = "effectID")]
     effect_id: Option<Id>,
@@ -500,6 +507,40 @@ impl Session {
                 edit(perform(h, open, "Remove keyframe", |p| p.remove_effect_keyframe(&key, e, c, t)))?;
             }
 
+            // Audio effects (audio_effects.rs).
+            "addAudioEffect" => {
+                let (c, kind) = (need(r.clip_id)?, need(r.effect_kind)?);
+                out["effectID"] = json!(edit(perform(h, open, "Add audio effect", |p| p.add_audio_effect(&kind, c)))?.id);
+            }
+            "removeAudioEffect" => {
+                let (c, e) = (need(r.clip_id)?, need(r.effect_id)?);
+                edit(perform(h, open, "Remove audio effect", |p| p.remove_audio_effect(e, c)))?;
+            }
+            "moveAudioEffect" => {
+                let (c, e, i) = (need(r.clip_id)?, need(r.effect_id)?, need(r.index)?);
+                edit(perform(h, open, "Move audio effect", |p| p.move_audio_effect(e, c, i)))?;
+            }
+            "setAudioEffectEnabled" => {
+                let (c, e, on) = (need(r.clip_id)?, need(r.effect_id)?, need(r.enabled)?);
+                edit(perform(h, open, if on { "Turn on audio effect" } else { "Turn off audio effect" }, |p| p.set_audio_effect_enabled(e, c, on)))?;
+            }
+            "setAudioEffectParameter" => {
+                let (c, e, key, v) = (need(r.clip_id)?, need(r.effect_id)?, need(r.key)?, need(r.value)?);
+                edit(perform(h, open, "Audio effect setting", |p| p.set_audio_effect_parameter(&key, e, c, v, r.time)))?;
+            }
+            "setSoundMood" => {
+                let (c, e, mood) = (need(r.clip_id)?, need(r.effect_id)?, need(r.mood)?);
+                edit(perform(h, open, "Sound mood", |p| p.set_sound_mood(&mood, e, c)))?;
+            }
+            "setVoiceMic" => {
+                let (c, e, mic) = (need(r.clip_id)?, need(r.effect_id)?, need(r.voice_mic)?);
+                edit(perform(h, open, "Microphone", |p| p.set_voice_mic(&mic, e, c)))?;
+            }
+            "setAudioEffectKeyframing" => {
+                let (c, e, key, on, t) = (need(r.clip_id)?, need(r.effect_id)?, need(r.key)?, need(r.on)?, need(r.time)?);
+                edit(perform(h, open, "Keyframes", |p| p.set_audio_effect_keyframing(on, &key, e, c, t)))?;
+            }
+
             // A clip's own keyframes (keyframes.rs).
             "setKeyframe" => {
                 let (c, prop, t, v) = (need(r.clip_id)?, need(r.property)?, need(r.time)?, need(r.value)?);
@@ -873,6 +914,12 @@ impl Session {
             }
 
             // Graphics (graphics.rs).
+            "addTemplate" => {
+                let (template, time) = (need(r.template)?, need(r.time)?);
+                let (options, duration, nest) = (r.options, r.duration, r.nest.unwrap_or(false));
+                let name = format!("Add {}", template.title().to_lowercase());
+                out["clipIDs"] = json!(edit(perform(h, open, &name, |p| p.add_template(template, options.as_ref(), time, duration, nest)))?);
+            }
             "insertGraphic" => {
                 let (t, time, mode) = (need(r.track_id)?, need(r.time)?, place_mode(r.mode.as_deref())?);
                 let content = match r.graphic { Some(g) => g, None => GraphicContent::shape(need(r.shape_kind)?, Some(crate::graphics::Rgba::WHITE)) };

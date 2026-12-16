@@ -182,3 +182,34 @@ struct PanelLayout: Equatable {
         return plans
     }
 }
+
+extension PanelLayout {
+    func sequenceFrame(sideBySide: Bool) -> CGRect {
+        if sideBySide {
+            let width = PanelSplit.phoneWidth(size, fraction: rowFraction)
+            return CGRect(x: timelineFirst ? 0 : width + 3, y: 0,
+                          width: max(0, size.width - width - 3), height: size.height)
+        }
+        let height = size.height * rowFraction
+        return CGRect(x: 0, y: timelineFirst ? 0 : height + 3,
+                      width: size.width, height: max(0, size.height - height - 3))
+    }
+
+    /// Keep the custom workspace mounted while the recording controls cover Sequence.
+    func recordingFrame(in panels: PanelArrangement) -> CGRect {
+        if panels.windows.contains(.sequence) {
+            return panels.frame(for: .sequence, in: size)
+        }
+        let rects = frames(panels)
+        if let dock = panels.dock(of: .sequence), let frame = rects[dock], frame.width >= 300 {
+            return frame
+        }
+        // A narrow sequence column cannot fit Record and Discard. Anchor a compact overlay
+        // to the nearest edge of the workspace, below the permanent Home bar.
+        let height = min(244, size.height)
+        let width = min(430, size.width)
+        let left = panels.dock(of: .sequence).flatMap { rects[$0] }?.midX ?? 0
+        return CGRect(x: left < size.width / 2 ? 0 : size.width - width,
+                      y: size.height - height, width: width, height: height)
+    }
+}

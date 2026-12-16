@@ -16,6 +16,8 @@ eframe = { version = "0.33", default-features = false, features = ["wgpu", "defa
 # Named only to switch on the graphics back ends eframe leaves out: Direct3D 12 first, Vulkan and OpenGL as fallbacks.
 wgpu = { version = "27", default-features = false, features = ["std", "wgsl", "dx12", "vulkan", "gles"] }
 egui = "0.33"
+# The docking workspace: panels as tabs that can be dragged, split, stacked and floated (ui/dock.rs).
+egui_dock = { version = "0.18", features = ["serde"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 # Windows' own open and save dialogs.
@@ -50,6 +52,8 @@ windows = { version = "0.61", features = [
     "Win32_Media_KernelStreaming",
     "Win32_Media_Multimedia",
     "Win32_System_Threading",
+    # The memory the app holds, for measuring its start (src/startup.rs).
+    "Win32_System_ProcessStatus",
     "Win32_UI_Shell_PropertiesSystem",
     "Win32_Graphics_Imaging",
     "Win32_Graphics_Direct3D",

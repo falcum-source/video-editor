@@ -260,7 +260,7 @@ impl Project {
                     clip.rewindow(Time::ZERO, length);
                     clip.duration = length;
                     clip.start = s;
-                    // A clip shorter than a frame here grows to one: at its media's end it starts that much earlier.
+                    // Made a frame long here from less at the end of its media: it starts that much earlier in it.
                     if let Some(source) = self.source_length(&clip) {
                         if clip.source_start + clip.source_duration() > source {
                             clip.source_start = (source - clip.source_duration()).max(Time::ZERO);

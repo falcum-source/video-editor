@@ -4,9 +4,10 @@
 //! or Natural); in an HDR one they are kept above 1. An HDR export turns that light back into PQ or HLG BT.2020
 //! (`encode`).
 //!
-//! The decoders hand the picture over as 8-bit values, so an HDR file's values arrive as they are stored (PQ or HLG
-//! code values, not Rec. 709): `HdrSource::apply` undoes the renderer's Rec. 709 reading and reads them as what they
-//! are. Eight bits of PQ show some banding in smooth skies; a 10-bit decode is the next step for that.
+//! An HDR file's values arrive as they are stored (PQ or HLG code values, not Rec. 709): `HdrSource::apply` undoes
+//! the renderer's Rec. 709 reading and reads them as what they are. The export decodes such files in 10 bits
+//! (P010, export/p010.rs); the preview's 8 bits can show a little banding in smooth skies. A PQ export carries
+//! HDR10's static metadata (export/windows_writer.rs `HDR10_LEVELS`).
 
 use super::color::{to_display, to_linear};
 use super::image::Image;
@@ -27,9 +28,13 @@ fn mul(m: &Matrix, c: [f32; 3]) -> [f32; 3] {
     std::array::from_fn(|i| m[i][0] * c[0] + m[i][1] * c[1] + m[i][2] * c[2])
 }
 
-/// The project's dynamic range, which the preview draws in. SDR until `ProjectSettings` carries the iPad's
-/// `dynamicRange` (claude/win-core-edits adds it); an export chooses its own (`ColourTags`).
-pub fn project_range(_project: &Project) -> ProjectDynamicRange { ProjectDynamicRange::Sdr }
+/// The project's dynamic range (its settings' `dynamic_range`), which the preview draws in; an export chooses its
+/// own (`ColourTags`).
+pub fn project_range(project: &Project) -> ProjectDynamicRange { project.settings.dynamic_range }
+
+/// What the preview draws in: the window is SDR, so HDR clips are tone-mapped for it whatever the project's range
+/// (an HDR project's highlights are kept for its HDR exports).
+pub fn screen_range(_project: &Project) -> ProjectDynamicRange { ProjectDynamicRange::Sdr }
 
 /// How one HDR clip's picture is read into the renderer's light.
 #[derive(Clone, Copy, Debug, PartialEq)]

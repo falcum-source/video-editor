@@ -3,9 +3,10 @@
 //! - The project itself is saved moments after every change (`Editor`'s saver). Besides that, every so many minutes
 //!   after a change (Preferences → General) a copy of it goes into the project's `Auto-Save` folder, as Premiere
 //!   does; the newest few are kept. A copy is a whole `project.json`, so it opens like any project.
-//! - While a project is open, a small note says which (`%LOCALAPPDATA%\Destinova Studio\open-project.json`); a
-//!   proper close removes it. Found at the next start, it means the app crashed or was killed: the start page then
-//!   offers to reopen that project, or to go back to its newest copy (`restore`).
+//! - While a project is open, a small note says which (`%LOCALAPPDATA%\Destinova Studio\Open projects\<process
+//!   id>.json`); a proper close removes it. Found at the next start while that process isn't running, it means the
+//!   app crashed or was killed: the start page then offers to reopen that project, or to go back to its newest copy
+//!   (`restore`).
 
 use editor_core::Project;
 use std::path::{Path, PathBuf};
@@ -115,12 +116,16 @@ impl BackupClock {
 
 // MARK: Crashes
 
-fn note_file() -> Option<PathBuf> { dirs::data_local_dir().map(|d| d.join("Destinova Studio").join("open-project.json")) }
+fn notes_dir() -> Option<PathBuf> { dirs::data_local_dir().map(|d| d.join("Destinova Studio").join("Open projects")) }
+
+/// Each running copy of the app keeps its own note, named by its process id, so a second copy opened beside the
+/// first neither takes the first's open project for a crash nor removes its note.
+fn note_file(pid: u32) -> Option<PathBuf> { notes_dir().map(|d| d.join(format!("{pid}.json"))) }
 
 /// A project is open now.
 pub fn mark_open(project_folder: &Path) {
     if !on() { return; }
-    let Some(file) = note_file() else { return };
+    let Some(file) = note_file(std::process::id()) else { return };
     if let Some(dir) = file.parent() { let _ = std::fs::create_dir_all(dir); }
     let note = serde_json::json!({ "folder": project_folder, "pid": std::process::id() });
     let _ = std::fs::write(file, note.to_string());
@@ -129,19 +134,66 @@ pub fn mark_open(project_folder: &Path) {
 /// The project was closed properly.
 pub fn mark_closed() {
     if !on() { return; }
-    if let Some(file) = note_file() { let _ = std::fs::remove_file(file); }
+    if let Some(file) = note_file(std::process::id()) { let _ = std::fs::remove_file(file); }
 }
 
-/// At start: the project that was open when the app last stopped without closing properly, if its folder is still
-/// there. The note is used up.
+/// At start: the project that was open when a copy of the app last stopped without closing properly, if its
+/// folder is still there. Notes of copies still running are left alone; the crashed ones are used up.
 pub fn take_crashed() -> Option<PathBuf> {
     if !on() { return None; }
-    let file = note_file()?;
-    let text = std::fs::read_to_string(&file).ok()?;
-    let _ = std::fs::remove_file(&file);
-    let note: serde_json::Value = serde_json::from_str(&text).ok()?;
-    let folder = PathBuf::from(note.get("folder")?.as_str()?);
-    folder.is_dir().then_some(folder)
+    let entries = std::fs::read_dir(notes_dir()?).ok()?;
+    let mut found: Option<(SystemTime, PathBuf)> = None;
+    for entry in entries.flatten() {
+        let file = entry.path();
+        let note: Option<serde_json::Value> = std::fs::read_to_string(&file).ok().and_then(|t| serde_json::from_str(&t).ok());
+        let pid = note.as_ref().and_then(|n| n.get("pid")).and_then(|p| p.as_u64()).map(|p| p as u32);
+        if pid.is_some_and(|p| p != std::process::id() && still_running(p)) { continue; }
+        let _ = std::fs::remove_file(&file);
+        let folder = note.as_ref().and_then(|n| n.get("folder")).and_then(|f| f.as_str()).map(PathBuf::from);
+        let when = entry.metadata().and_then(|m| m.modified()).unwrap_or(UNIX_EPOCH);
+        // Of several, the one opened last.
+        if let Some(folder) = folder.filter(|f| f.is_dir()) {
+            if found.as_ref().is_none_or(|(t, _)| when > *t) { found = Some((when, folder)); }
+        }
+    }
+    found.map(|(_, f)| f)
+}
+
+/// Whether a process with this id is running and is this app (an id can be reused by another program).
+#[cfg(windows)]
+fn still_running(pid: u32) -> bool {
+    use windows::core::PWSTR;
+    use windows::Win32::Foundation::{CloseHandle, STILL_ACTIVE};
+    use windows::Win32::System::Threading::{GetExitCodeProcess, OpenProcess, QueryFullProcessImageNameW,
+        PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION};
+    // SAFETY: the handle is checked before use and closed once; the buffer outlives the call that fills it.
+    unsafe {
+        let Ok(handle) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) else { return false };
+        let mut code = 0u32;
+        let alive = GetExitCodeProcess(handle, &mut code).is_ok() && code == STILL_ACTIVE.0 as u32;
+        let mut buf = [0u16; 1024];
+        let mut len = buf.len() as u32;
+        let named = QueryFullProcessImageNameW(handle, PROCESS_NAME_WIN32, PWSTR(buf.as_mut_ptr()), &mut len).is_ok();
+        let _ = CloseHandle(handle);
+        if !alive { return false; }
+        if !named { return true; }
+        let path = PathBuf::from(String::from_utf16_lossy(&buf[..len as usize]));
+        same_program(&path)
+    }
+}
+
+#[cfg(not(windows))]
+fn still_running(pid: u32) -> bool {
+    match std::fs::read_link(format!("/proc/{pid}/exe")) {
+        Ok(path) => same_program(&path),
+        Err(_) => Path::new(&format!("/proc/{pid}")).exists(),
+    }
+}
+
+/// Whether an exe is this app (by its file name).
+fn same_program(exe: &Path) -> bool {
+    let ours = std::env::current_exe().ok().and_then(|e| e.file_name().map(|n| n.to_ascii_lowercase()));
+    ours.is_none_or(|o| exe.file_name().map(|n| n.to_ascii_lowercase()) == Some(o))
 }
 
 /// "3 minutes ago", for the start page.
@@ -202,6 +254,15 @@ mod tests {
         assert!(restore(&folder, &dir.join("project-2030-01-01-000000.json")).is_err());
         assert_eq!(crate::store::open(&folder).unwrap().name, "Newest");
         let _ = std::fs::remove_dir_all(folder);
+    }
+
+    #[test]
+    fn this_process_is_running_and_a_finished_one_isnt() {
+        assert!(still_running(std::process::id()));
+        let mut child = std::process::Command::new(std::env::current_exe().unwrap()).arg("--list").spawn().unwrap();
+        let pid = child.id();
+        let _ = child.wait();
+        assert!(!still_running(pid));
     }
 
     #[test]

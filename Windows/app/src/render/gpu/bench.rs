@@ -26,6 +26,11 @@ pub(crate) fn cpu_layers(layers: &[LayerInput], canvas: &mut Image) {
             }
             _ => panic!("no reference for this source"),
         };
+        if let Some(m) = l.title_motion {
+            // The processor's own animation (it finds the words' middle itself).
+            let state = crate::render::title_motion::TitleState { opacity: m.opacity as f64, scale: m.scale as f64, offset_y: m.offset_y as f64 };
+            img = crate::render::title_motion::animate(&img, &state, 1.0);
+        }
         super::super::process(&mut img, l.look, l.source_time, l.pixel_scale, l.luts);
         let mut placed = if l.placements.len() == 1 {
             place::place(&img, size, &l.placements[0])
@@ -121,7 +126,7 @@ pub(crate) fn identity(size: (u32, u32), src: &Image) -> Vec<Affine> {
 pub(crate) fn layer<'a>(img: &'a Image, look: &'a ClipLook, luts: &'a LutLibrary, size: (u32, u32)) -> LayerInput<'a> {
     LayerInput {
         source: LayerSource::Linear(img), look, luts, source_time: Time::seconds(1.25), pixel_scale: size.1 as f32 / 1080.0 * 8.0,
-        placements: identity(size, img), moving: None, dip: None, wipe: None, strength: 1.0,
+        placements: identity(size, img), moving: None, dip: None, wipe: None, strength: 1.0, title_motion: None,
     }
 }
 
@@ -132,6 +137,13 @@ pub(crate) fn key(v: f64) -> Value { json!({"value": v, "keyframes": []}) }
 /// screened over it at 60 %; a sharpened picture in picture), drawn `frames` times by each renderer. One line:
 /// milliseconds a frame each way, and how far apart the two frames are.
 pub(crate) fn synthetic(r: &mut GpuRenderer, size: (u32, u32), frames: usize) -> String {
+    let (cpu, card, worst) = measure(r, size, frames);
+    format!("{}×{}, three layers with effects: processor {cpu:.1} ms a frame, graphics card {card:.1} ms ({:.1}× as fast); \
+             largest difference {worst} of 255", size.0, size.1, cpu / card.max(0.001))
+}
+
+/// `synthetic`'s numbers: milliseconds a frame on the processor and on the card, and the largest difference.
+pub(crate) fn measure(r: &mut GpuRenderer, size: (u32, u32), frames: usize) -> (f64, f64, u8) {
     let luts = LutLibrary::new(None);
     let (w, h) = (size.0 as usize, size.1 as usize);
     let a = picture(w, h, 1);
@@ -170,7 +182,6 @@ pub(crate) fn synthetic(r: &mut GpuRenderer, size: (u32, u32), frames: usize) ->
     let cpu = time(&mut || cpu_out = cpu_frame(&layers, size));
     let mut out = vec![];
     let card = time(&mut || { let f = r.render_frame(&layers, size); r.read_bgra(&f, &mut out); });
-    let worst = cpu_out.iter().zip(&out).map(|(x, y)| x.abs_diff(*y)).max().unwrap_or(0);
-    format!("{}×{}, three layers with effects: processor {cpu:.1} ms a frame, graphics card {card:.1} ms ({:.1}× as fast); \
-             largest difference {worst} of 255", size.0, size.1, cpu / card.max(0.001))
+    let worst = if out.len() == cpu_out.len() { cpu_out.iter().zip(&out).map(|(x, y)| x.abs_diff(*y)).max().unwrap_or(0) } else { 255 };
+    (cpu, card, worst)
 }

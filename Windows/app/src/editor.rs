@@ -29,6 +29,8 @@ pub struct Message {
 struct ImportResult {
     items: Vec<MediaItem>,
     failures: Vec<String>,
+    /// Where to put them: a track and a time (None: where `add_media` puts media, at the playhead).
+    place: Option<(Option<Id>, Time)>,
 }
 
 pub struct Editor {
@@ -53,7 +55,7 @@ pub struct Editor {
     importing: usize,
     /// Media that finished importing during a drag: placed when the drag ends, as a drag takes every change into
     /// its own undo step.
-    waiting_media: Vec<Vec<MediaItem>>,
+    waiting_media: Vec<(Vec<MediaItem>, Option<(Option<Id>, Time)>)>,
     /// The project as it was when the drag going on began.
     drag_origin: Option<Project>,
     waker: Waker,
@@ -106,6 +108,11 @@ impl Editor {
     pub fn undo_name(&self) -> Option<&str> { self.history.undo_name() }
     pub fn redo_name(&self) -> Option<&str> { self.history.redo_name() }
     pub fn can_undo(&self) -> bool { self.history.can_undo() }
+    /// The History panel's list: the steps done (oldest first) and those redo would put back (next first).
+    pub fn undo_names(&self) -> Vec<&str> { self.history.undo_names() }
+    pub fn redo_names(&self) -> Vec<&str> { self.history.redo_names() }
+    /// Whether every change is written to the project file (it is written moments after each change).
+    pub fn is_saved(&self) -> bool { self.unsaved_since.is_none() }
     pub fn can_redo(&self) -> bool { self.history.can_redo() }
     /// The sound meters (dBFS per channel, loudness, each track): silent while stopped.
     pub fn meters(&self) -> media::AudioLevels { if self.playing { self.audio.meters() } else { media::AudioLevels::silent() } }
@@ -133,7 +140,9 @@ impl Editor {
         self.message.as_ref().filter(|m| m.shown_at.elapsed() < MESSAGE_TIME)
     }
     pub fn show_message(&mut self, text: impl Into<String>) {
-        self.message = Some(Message { text: text.into(), shown_at: Instant::now() });
+        let text = text.into();
+        crate::applog::line(&format!("Said: {text}"));
+        self.message = Some(Message { text, shown_at: Instant::now() });
     }
 
     /// File → Save: writes what isn't saved yet now rather than after the usual short wait (not during a drag,
@@ -190,7 +199,7 @@ impl Editor {
         self.drag_origin = None;
         self.history.end_drag(name);
         self.changed();
-        for items in std::mem::take(&mut self.waiting_media) { self.add_media(items); }
+        for (items, place) in std::mem::take(&mut self.waiting_media) { self.add_media(items, place); }
     }
 
     pub fn cancel_drag(&mut self) {
@@ -321,9 +330,9 @@ impl Editor {
     /// A finished voice-over onto the timeline where recording began, as the iPad's: a new sound item named
     /// "Voice-over N", on the first unlocked audio track that is free there (a new one when none is), one undo
     /// step. If it can't be placed its file is deleted. Gives whether it was placed.
-    pub fn place_voice_over(&mut self, recording: &media::recording::Recording, start: Time) -> bool {
+    pub fn place_voice_over(&mut self, recording: &media::recording::Recording, start: Time, armed: Option<Id>) -> bool {
         let open = self.open_sequence();
-        let placed = perform(&mut self.history, open, "Record voice-over", |p| place_voice_over(p, recording, start));
+        let placed = perform(&mut self.history, open, "Record voice-over", |p| place_voice_over(p, recording, start, armed));
         match placed {
             Ok(_) => { self.changed(); true }
             Err(_) => {
@@ -339,7 +348,10 @@ impl Editor {
     /// A media item of the project onto the timeline: on `track` at `time` if given and it fits there, else on the
     /// first free track of its kind at the playhead.
     pub fn place_media(&mut self, media: Id, track: Option<Id>, time: Option<Time>) {
-        let Some(item) = self.project().media_item(media).cloned() else { return };
+        // A subclip (Project panel) is placed with its own range; its item is the media it is part of.
+        let subclip = self.project().panel().subclip(media).is_some();
+        let item_id = self.project().panel().subclip(media).map_or(media, |s| s.media_id);
+        let Some(item) = self.project().media_item(item_id).cloned() else { return };
         let fits = |p: &Project, t: Id| p.track(t).is_some_and(|tr| Project::fits(&item, tr.kind) && !tr.locked);
         let track = match track.filter(|&t| fits(self.project(), t)) {
             Some(t) => t,
@@ -352,7 +364,14 @@ impl Editor {
         let mut placed = None;
         let ok = self.edit("Add clip", |p| {
             p.match_first_video(&item);
-            let id = p.insert(media, track, start, PlaceMode::NearestFree, true)?.id;
+            let id = if subclip {
+                p.insert_item(media, track, start, PlaceMode::NearestFree, true).map_err(|e| match e {
+                    editor_core::bins::BinError::Edit(x) => x,
+                    _ => EditError::NoSuchMedia,
+                })?.id
+            } else {
+                p.insert(media, track, start, PlaceMode::NearestFree, true)?.id
+            };
             fit_stills(p, &[id]);
             placed = Some(id);
             Ok(())
@@ -364,7 +383,11 @@ impl Editor {
 
     /// Copies the files into the project's media folder and reads them, in the background; then they go into the
     /// project and onto the timeline at the playhead as one "Add media" step.
-    pub fn import(&mut self, files: Vec<PathBuf>) {
+    pub fn import(&mut self, files: Vec<PathBuf>) { self.import_at(files, None); }
+
+    /// As `import`, putting the media at a time (on a track when it fits there) instead of at the playhead: for
+    /// files dragged onto the timeline from the Library.
+    pub fn import_at(&mut self, files: Vec<PathBuf>, place: Option<(Option<Id>, Time)>) {
         let files: Vec<PathBuf> = files.into_iter().filter(|f| f.is_file()).collect();
         if files.is_empty() { return; }
         self.importing += files.len();
@@ -372,7 +395,7 @@ impl Editor {
         let tx = self.imports_tx.clone();
         let waker = self.waker.clone();
         std::thread::spawn(move || {
-            let mut result = ImportResult { items: vec![], failures: vec![] };
+            let mut result = ImportResult { items: vec![], failures: vec![], place };
             for file in files {
                 match import_one(&file, &media) {
                     Ok(item) => result.items.push(item),
@@ -384,15 +407,19 @@ impl Editor {
         });
     }
 
-    fn add_media(&mut self, items: Vec<MediaItem>) {
+    fn add_media(&mut self, items: Vec<MediaItem>, place: Option<(Option<Id>, Time)>) {
         if items.is_empty() { return; }
-        if self.history.is_dragging() { self.waiting_media.push(items); return; }
-        let playhead = self.playhead;
+        if self.history.is_dragging() { self.waiting_media.push((items, place)); return; }
+        let playhead = place.map_or(self.playhead, |(_, at)| at.max(Time::ZERO));
         let mut left_out = vec![];
         self.edit("Add media", |p| {
             p.media.extend(items.iter().cloned());
             let before: std::collections::HashSet<Id> = p.tracks.iter().flat_map(|t| &t.clips).map(|c| c.id).collect();
-            left_out = p.place_all(&items, playhead);
+            let wanted = place.and_then(|(t, _)| t).filter(|&t| items.len() == 1 && p.track(t).is_some_and(|tr| Project::fits(&items[0], tr.kind) && !tr.locked));
+            left_out = match wanted {
+                Some(track) => match p.insert(items[0].id, track, playhead, PlaceMode::NearestFree, true) { Ok(_) => vec![], Err(_) => vec![items[0].id] },
+                None => p.place_all(&items, playhead),
+            };
             let new: Vec<Id> = p.tracks.iter().flat_map(|t| &t.clips).map(|c| c.id).filter(|id| !before.contains(id)).collect();
             fit_stills(p, &new);
             Ok(())
@@ -456,7 +483,7 @@ impl Editor {
                 let text = if more == 0 { first.clone() } else { format!("{first} (and {more} more)") };
                 self.show_message(text);
             }
-            self.add_media(result.items);
+            self.add_media(result.items, result.place);
         }
         if let Some(e) = self.saver.take_error() { self.show_message(e); }
 
@@ -526,6 +553,19 @@ impl Editor {
         self.refresh_view();
         self.playhead = Time::ZERO;
         true
+    }
+
+    /// The sequence the open timeline belongs to, as a Timeline panel's tab: the outermost of the opened ones (a
+    /// compound clip opened inside it stays on its tab); None: the main sequence.
+    pub fn sequence_root(&self) -> Option<Id> { self.sequence_path.first().copied() }
+
+    /// Shows a sequence on its own (a Timeline tab chosen): the main one (None) or a nested sequence, opened straight
+    /// from the main timeline. False when there is no such sequence or a drag is going on.
+    pub fn show_sequence(&mut self, sequence: Option<Id>) -> bool {
+        if self.history.is_dragging() { return false; }
+        if self.sequence_path.len() == 1 && self.sequence_path.first().copied() == sequence { return true; }
+        if !self.sequence_path.is_empty() { self.close_sequence_to(0); }
+        match sequence { None => true, Some(id) => self.open_sequence_for_editing(id) }
     }
 
     /// Back to the timeline at `depth` (0: the main one), the playhead where it was there.
@@ -700,6 +740,9 @@ pub mod looks {
             for p in editor_core::MaskParameter::ALL { keys.extend(mask.get(p).keyframes.iter().copied()); }
         }
         if let Some(lut) = clip.color_adjustment().lut { keys.extend(lut.intensity_keyframes); }
+        if let Some(g) = &clip.graphic {
+            for shape in &g.shapes { keys.extend(shape.parameters.values().flat_map(|a| a.keyframes.iter().copied())); }
+        }
         keys
     }
 
@@ -764,7 +807,8 @@ pub mod looks {
 }
 
 /// The voice-over's media item and clip, in one change of the project (see `Editor::place_voice_over`). Gives the clip.
-fn place_voice_over(project: &mut Project, recording: &media::recording::Recording, start: Time) -> Result<Id, EditError> {
+/// `armed`: the track armed on its header, used when it is free there.
+fn place_voice_over(project: &mut Project, recording: &media::recording::Recording, start: Time, armed: Option<Id>) -> Result<Id, EditError> {
     let prefix = "Voice-over ";
     let highest = project.media.iter().filter_map(|m| m.name.strip_prefix(prefix)?.parse::<u64>().ok()).max().unwrap_or(0);
     let item = MediaItem {
@@ -775,8 +819,8 @@ fn place_voice_over(project: &mut Project, recording: &media::recording::Recordi
     let rate = project.settings.frame_rate;
     let start = start.max(Time::ZERO);
     let range = editor_core::TimeRange::new(start, rate.frame().max(rate.floor(recording.duration)));
-    let free = project.tracks.iter()
-        .find(|t| t.kind == TrackKind::Audio && !t.locked && !t.clips.iter().any(|c| c.range().overlaps(&range)))
+    let is_free = |t: &editor_core::Track| t.kind == TrackKind::Audio && !t.locked && !t.clips.iter().any(|c| c.range().overlaps(&range));
+    let free = armed.and_then(|a| project.track(a)).filter(|t| is_free(t)).or_else(|| project.tracks.iter().find(|t| is_free(t)))
         .map(|t| t.id);
     let track = match free { Some(t) => t, None => project.add_track(TrackKind::Audio) };
     // The track is free there, so nothing is cut: it lands exactly where it was recorded.
@@ -891,6 +935,36 @@ mod tests {
     }
 
     #[test]
+    fn sequences_show_on_their_own_and_edit_into_each_other() {
+        let mut p = Project::new("t");
+        let video = item(MediaKind::Video, 6, false);
+        p.media.push(video.clone());
+        let mut e = temp_editor(p);
+        let mut seq = None;
+        assert!(e.edit("New sequence", |p: &mut Project| { seq = Some(p.new_sequence("B")?); Ok(()) }));
+        let seq = seq.unwrap();
+        // Shown on its own (a tab): edits go into it, the main timeline stays empty.
+        assert!(e.show_sequence(Some(seq)));
+        assert_eq!((e.open_sequence(), e.sequence_root()), (Some(seq), Some(seq)));
+        let v1 = e.project().tracks[0].id;
+        assert!(e.edit("Place", |p: &mut Project| p.insert(video.id, v1, Time::ZERO, PlaceMode::Overwrite, false).map(|_| ())));
+        // It can't be put inside itself.
+        assert!(!e.edit("Place", |p: &mut Project| p.insert(seq, v1, Time::seconds(10.0), PlaceMode::Overwrite, false).map(|_| ())));
+        assert!(e.show_sequence(None));
+        assert!(e.project().is_empty());
+        assert_eq!(e.root_project().nested_sequence(seq).unwrap().duration(), Time::seconds(6.0));
+        // Into the main sequence, as the Source monitor's Insert does; then nesting from a selection still works.
+        let main_v1 = e.project().tracks.iter().find(|t| t.kind == TrackKind::Video).unwrap().id;
+        assert!(e.edit("Insert", |p: &mut Project| p.insert(seq, main_v1, Time::ZERO, PlaceMode::Overwrite, false).map(|_| ())));
+        let compound = e.project().tracks.iter().flat_map(|t| &t.clips).find(|c| c.media_id == seq).unwrap().id;
+        assert!(e.edit("Nest", |p: &mut Project| p.nest(&[compound], Some("Outer")).map(|_| ())));
+        assert!(e.root_project().problems().is_empty());
+        // Showing a sequence again from inside another goes straight to it.
+        assert!(e.show_sequence(Some(seq)));
+        assert_eq!(e.timeline_names().len(), 2);
+    }
+
+    #[test]
     fn edits_inside_an_open_compound_clip_change_its_sequence() {
         let mut p = Project::new("t");
         let video = item(MediaKind::Video, 10, false);
@@ -962,7 +1036,7 @@ mod tests {
 
         // A1 has music there: a new audio track, the clip exactly where recording began, a frame-floored length.
         let first = recording(2.51);
-        assert!(e.place_voice_over(&first, Time::seconds(1.0)));
+        assert!(e.place_voice_over(&first, Time::seconds(1.0), None));
         assert_eq!(tracks(&e), before + 1);
         let clip = e.project().tracks.iter().flat_map(|t| &t.clips).find(|c| c.media_id == first.id).unwrap().clone();
         assert_eq!(clip.start, Time::seconds(1.0));
@@ -972,12 +1046,19 @@ mod tests {
 
         // After the music ends A1 is free: the next one goes there, named one more than the highest.
         let second = recording(1.0);
-        assert!(e.place_voice_over(&second, Time::seconds(12.0)));
+        assert!(e.place_voice_over(&second, Time::seconds(12.0), None));
         assert_eq!(tracks(&e), before + 1);
         let on_a1 = e.project().track(a1).unwrap().clips.iter().any(|c| c.media_id == second.id);
         assert!(on_a1);
         assert_eq!(e.project().media_item(second.id).unwrap().name, "Voice-over 2");
         assert!(e.project().problems().is_empty());
+
+        // A track armed on its header takes it when it is free there.
+        let armed = e.project().tracks.iter().rfind(|t| t.kind == TrackKind::Audio).unwrap().id;
+        let third = recording(1.0);
+        assert!(e.place_voice_over(&third, Time::seconds(20.0), Some(armed)));
+        assert!(e.project().track(armed).unwrap().clips.iter().any(|c| c.media_id == third.id));
+        e.undo();
 
         // One undo step takes away both the clip and its media item.
         e.undo();

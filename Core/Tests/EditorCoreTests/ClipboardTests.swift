@@ -51,6 +51,21 @@ final class ClipboardTests: XCTestCase {
         XCTAssertEqual(p.tracks.count, before.tracks.count)
     }
 
+    func testTheLastFramePastedAtASlowerRateStaysInsideItsMedia() throws {
+        var (p, video, _, _, v1, _) = makeProject()
+        let clip = try p.insert(media: video, inTrack: v1, at: .zero, linkSound: false)
+        // Its media's last frame at 30 fps: shorter than a frame at 24.
+        try p.trimStart(clip.id, to: s(10) - FrameRate.fps30.frame)
+        let board = try p.copy(clips: [clip.id])
+        var q = p
+        try q.changeSettings(rate: .fps24)
+        let pasted = try q.paste(board, at: s(20))
+        let copy = try XCTUnwrap(q.clip(pasted[0]))
+        XCTAssertEqual(copy.duration, FrameRate.fps24.frame)
+        XCTAssertEqual(copy.sourceStart + copy.sourceDuration, s(10))
+        XCTAssertEqual(q.problems(), [])
+    }
+
     func testPasteOverwritesWhatIsThere() throws {
         var (p, picture, sound, _) = try sample()
         let board = try p.copy(clips: [sound.id])   // the picture comes along

@@ -56,12 +56,15 @@ enum MediaDetailsReader {
         result.details = details
         if item.kind == .video, let video, item.width == 0 || item.height == 0 || item.frameRate == nil,
            let (size, transform, rate) = try? await video.load(.naturalSize, .preferredTransform, .nominalFrameRate) {
-            let upright = size.applying(transform)
-            if item.width == 0 || item.height == 0 {
-                result.width = Int(abs(upright.width).rounded())
-                result.height = Int(abs(upright.height).rounded())
+            if item.width == 0 || item.height == 0,
+               let upright = ImportGeometry.upright(width: size.width, height: size.height, a: transform.a,
+                                                    b: transform.b, c: transform.c, d: transform.d) {
+                result.width = upright.width
+                result.height = upright.height
             }
-            if item.frameRate == nil, rate > 0 { result.frameRate = MediaLibrary.frameRate(rate) }
+            if item.frameRate == nil, rate.isFinite, rate > 0, Double(rate) < Double(Int64.max) / 1000 {
+                result.frameRate = MediaLibrary.frameRate(rate)
+            }
         }
         // HDR or not, for videos from before it was read (HDR.swift). A track whose format can't be read counts as
         // SDR, as nil did, so it isn't read again at every open.
