@@ -95,6 +95,11 @@ pub fn run_checks(folder: &Path, report: &mut Report, made: &Made) {
     report.step("caption styles", |r| caption_styles_check(r, folder, made));
     report.step("auto censor", |r| censor_check(r, folder, made));
 
+    report.group("stereo width, match loudness, caption restyle");
+    report.step("stereo width", |r| stereo_width_check(r, folder, made));
+    report.step("match loudness", |r| match_loudness_check(r, folder, made));
+    report.step("caption restyle and resegment", |r| caption_restyle_check(r, folder, made));
+
     report.group("scale: 500 clips");
     report.step("500 clips", |r| scale_check(r, folder, made));
 
@@ -1674,5 +1679,133 @@ fn censor_check(r: &mut Report, folder: &Path, made: &Made) -> Result<(), String
     r.check("censor: the original tone is heard before and after", (before - TONE_HZ).abs() < 15.0 && (after - TONE_HZ).abs() < 15.0, format!("{before:.1} Hz before, {after:.1} Hz after"));
     let level = rms(&sound, rate, w0 + 0.05, w1 - 0.05);
     r.check("censor: the bleep is at its level (0.5 → RMS 0.35)", (level - 0.3535).abs() < 0.06, format!("RMS {level:.3}"));
+    Ok(())
+}
+
+// MARK: Stereo width, match loudness, caption restyle
+
+/// A stereo 16-bit WAV: left and right given separately.
+fn stereo_wav16(path: &Path, rate: u32, left: &[i16], right: &[i16]) -> Result<(), String> {
+    let n = left.len().min(right.len());
+    let data_len = (n * 4) as u32;
+    let mut out = Vec::with_capacity(44 + data_len as usize);
+    out.extend_from_slice(b"RIFF");
+    out.extend_from_slice(&(36 + data_len).to_le_bytes());
+    out.extend_from_slice(b"WAVEfmt ");
+    out.extend_from_slice(&16u32.to_le_bytes());
+    out.extend_from_slice(&1u16.to_le_bytes());
+    out.extend_from_slice(&2u16.to_le_bytes());
+    out.extend_from_slice(&rate.to_le_bytes());
+    out.extend_from_slice(&(rate * 4).to_le_bytes());
+    out.extend_from_slice(&4u16.to_le_bytes());
+    out.extend_from_slice(&16u16.to_le_bytes());
+    out.extend_from_slice(b"data");
+    out.extend_from_slice(&data_len.to_le_bytes());
+    for i in 0..n { out.extend_from_slice(&left[i].to_le_bytes()); out.extend_from_slice(&right[i].to_le_bytes()); }
+    std::fs::write(path, out).map_err(|e| e.to_string())
+}
+
+/// RMS of the left-minus-right signal (the side) between two times.
+fn side_rms(samples: &[f32], rate: u32, from: f64, to: f64) -> f64 {
+    let (a, b) = ((from * rate as f64) as usize, ((to * rate as f64) as usize).min(samples.len() / 2));
+    if b <= a { return 0.0; }
+    ((a..b).map(|i| ((samples[i * 2] - samples[i * 2 + 1]) as f64 / 2.0).powi(2)).sum::<f64>() / (b - a) as f64).sqrt()
+}
+
+/// Stereo width scales the side signal and keeps the middle.
+fn stereo_width_check(r: &mut Report, folder: &Path, made: &Made) -> Result<(), String> {
+    let rate = 48_000u32;
+    let tone = |hz: f64| -> Vec<i16> { (0..rate as usize * 3).map(|i| ((2.0 * std::f64::consts::PI * hz * i as f64 / rate as f64).sin() * 0.4 * 32767.0) as i16).collect() };
+    let path = made.media.join("wide.wav");
+    // The left and the right are different tones, so there is a side to scale.
+    stereo_wav16(&path, rate, &tone(440.0), &tone(660.0))?;
+    let probe = media::probe(&path)?;
+    let measure = |r: &mut Report, name: &str, width: Option<f64>| -> Result<(f64, f64), String> {
+        let mut p = Project::new(name);
+        p.settings = made.project.settings.clone();
+        let item = super::win::item("wide", &path, &probe);
+        let id = item.id;
+        p.media.push(item);
+        let a1 = p.tracks.iter().find(|t| t.kind == TrackKind::Audio).ok_or("no audio track")?.id;
+        let c = p.insert(id, a1, Time::ZERO, PlaceMode::NearestFree, false).map_err(|e| format!("place: {e:?}"))?.id;
+        if let Some(w) = width {
+            let fx = p.add_audio_effect("stereoWidth", c).map_err(|e| format!("add: {e:?}"))?.id;
+            p.set_audio_effect_parameter("width", fx, c, w, None).map_err(|e| format!("width: {e:?}"))?;
+        }
+        let out = folder.join(format!("export-width-{}.wav", name.replace(' ', "-")));
+        let settings = crate::export::AudioExportSettings { format: crate::export::AudioFormat::Wav, range: None, loudness_target: None };
+        run_export(r, &format!("{name} export"), ExportJob::start_audio(p.clone(), made.media.clone(), out.clone(), settings))?;
+        let (s, rt) = read_sound(&out)?;
+        Ok((side_rms(&s, rt, 0.5, 2.5), rms(&s, rt, 0.5, 2.5)))
+    };
+    let (plain_side, _) = measure(r, "plain", None)?;
+    let (mono_side, _) = measure(r, "width 0", Some(0.0))?;
+    let (same_side, _) = measure(r, "width 1", Some(1.0))?;
+    let (wide_side, _) = measure(r, "width 2", Some(2.0))?;
+    r.check("stereo width: the two tones have a side to scale", plain_side > 0.1, format!("side RMS {plain_side:.3}"));
+    r.check("stereo width: 0 makes it mono", mono_side < plain_side * 0.05, format!("side RMS {mono_side:.4}"));
+    r.check("stereo width: 1 leaves it as it is", (same_side - plain_side).abs() < plain_side * 0.05, format!("{same_side:.3} against {plain_side:.3}"));
+    r.check("stereo width: 2 doubles the side", (wide_side - 2.0 * plain_side).abs() < plain_side * 0.15, format!("{wide_side:.3} against 2 × {plain_side:.3}"));
+    Ok(())
+}
+
+/// Essential sound's Match loudness: the clip's volume worked out from its measured loudness lands the export on the
+/// target within 1 LU.
+fn match_loudness_check(r: &mut Report, folder: &Path, made: &Made) -> Result<(), String> {
+    use crate::media::audio_fx::LoudnessTarget;
+    let mut p = Project::new("Match");
+    p.settings = made.project.settings.clone();
+    let item = super::win::item("tone", &made.files.wav, &media::probe(&made.files.wav)?);
+    let id = item.id;
+    p.media.push(item);
+    let a1 = p.tracks.iter().find(|t| t.kind == TrackKind::Audio).ok_or("no audio track")?.id;
+    let c = p.insert(id, a1, Time::ZERO, PlaceMode::NearestFree, false).map_err(|e| format!("place: {e:?}"))?.id;
+    let report = media::measure_loudness(&p, &made.media, None, &mut |_| {}, &|| false)?;
+    let before = report.integrated.unwrap_or(f64::NEG_INFINITY);
+    let target = LoudnessTarget::Podcast;
+    let volume = crate::ui::essential_sound::matched_volume(1.0, &report, target).ok_or("silence")?;
+    p.adjust(c, |x| x.volume = volume).map_err(|e| format!("{e:?}"))?;
+    let out = folder.join("export-matched.wav");
+    let settings = crate::export::AudioExportSettings { format: crate::export::AudioFormat::Wav, range: None, loudness_target: None };
+    run_export(r, "matched export", ExportJob::start_audio(p.clone(), made.media.clone(), out.clone(), settings))?;
+    log(&format!("note: the tone measured {before:.2} LUFS; volume {volume:.3} aims at −16"));
+    super::more::loudness_check(r, "match loudness −16 LUFS", &out, -16.0)
+}
+
+/// Captions restyled (same words and times, another look) and resegmented (shorter lines, same words).
+fn caption_restyle_check(r: &mut Report, folder: &Path, made: &Made) -> Result<(), String> {
+    use analysis::captions::{add_captions, caption_tracks, captions_on_track, presets, restyle_captions, timed_caption_lines, TranscribedWord};
+    let rate = FrameRate::new(SRC_FPS as i64, 1);
+    let spoken = ["one", "two", "three", "four", "five", "six", "seven", "eight"];
+    let words: Vec<TranscribedWord> = spoken.iter().enumerate().map(|(i, w)| TranscribedWord::new(w, secs(0.3 + i as f64 * 0.4), secs(0.35), 0.9)).collect();
+    let clean = presets().into_iter().find(|p| p.id == "clean").ok_or("no preset")?;
+    let pill = presets().into_iter().find(|p| p.id == "pill").ok_or("no preset")?;
+    let wide = analysis::captions::CaptionStyle { max_characters_per_line: 40, max_lines: 1, ..clean.style.clone() };
+    let narrow = analysis::captions::CaptionStyle { max_characters_per_line: 8, max_lines: 1, ..clean.style.clone() };
+    let lines_wide = timed_caption_lines(&words, &wide, rate);
+    let lines_narrow = timed_caption_lines(&words, &narrow, rate);
+    let all_words = |ls: &[analysis::captions::TimedCaption]| ls.iter().flat_map(|l| l.text.split_whitespace().map(String::from)).collect::<Vec<_>>();
+    r.check("captions: shorter lines give more captions and the same words in order", lines_narrow.len() > lines_wide.len() && all_words(&lines_narrow) == all_words(&lines_wide) && all_words(&lines_wide) == spoken, format!("{} against {} captions", lines_narrow.len(), lines_wide.len()));
+    let mut p = Project::new("Restyle");
+    p.settings = made.project.settings.clone();
+    let video = super::win::item("pattern", &made.files.video, &made.video);
+    let vid = video.id;
+    p.media.push(video);
+    let v1 = p.tracks[0].id;
+    let c = p.insert(vid, v1, Time::ZERO, PlaceMode::NearestFree, false).map_err(|e| format!("place: {e:?}"))?.id;
+    p.trim_end(c, secs(4.0), false).map_err(|e| format!("trim: {e:?}"))?;
+    add_captions(&mut p, &lines_wide, &clean.style).map_err(|e| format!("{e:?}"))?;
+    let track = *caption_tracks(&p).first().ok_or("no caption track")?;
+    let before = captions_on_track(&p, track);
+    let (a_path, b_path) = (folder.join("export-restyle-before.mp4"), folder.join("export-restyle-after.mp4"));
+    run_export(r, "restyle export before", ExportJob::start(p.clone(), made.media.clone(), a_path.clone(), ExportSettings::for_project(&p)))?;
+    restyle_captions(&mut p, track, &pill.style).map_err(|e| format!("{e:?}"))?;
+    let after = captions_on_track(&p, track);
+    r.check("captions: restyle keeps the words and times", before.len() == after.len() && before.iter().zip(&after).all(|(a, b)| a.text == b.text && a.range == b.range) && p.problems().is_empty(), format!("{} captions, {:?}", after.len(), p.problems()));
+    run_export(r, "restyle export after", ExportJob::start(p.clone(), made.media.clone(), b_path.clone(), ExportSettings::for_project(&p)))?;
+    let server = FrameServer::new();
+    let (fa, fb) = (exact_frame(&server, &a_path, 1.0, SRC_W, SRC_FPS)?, exact_frame(&server, &b_path, 1.0, SRC_W, SRC_FPS)?);
+    let (diff, _) = difference(&fa.rgba, &fb.rgba);
+    r.check("captions: the restyled captions look different in the export", diff > 0.3, format!("mean difference {diff:.2}"));
     Ok(())
 }
