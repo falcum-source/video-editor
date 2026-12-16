@@ -113,7 +113,7 @@ struct Request {
     streams: Option<crate::audio_streams::AudioStreamLayout>,
     audio_stream: Option<i64>,
     // The mixer's routing (mix.rs): a submix, where something goes (None: the master), a send, its level and
-    // pre-fader switch, a strip ("master", "track" with `trackID`, "submix" with `submixID`), a microphone.
+    // pre-fader switch, a strip ("master", "track" with `trackID`, "submix" with `submixID`).
     #[serde(rename = "submixID")]
     submix_id: Option<Id>,
     output: Option<Id>,
@@ -122,7 +122,6 @@ struct Request {
     level: Option<f64>,
     pre_fader: Option<bool>,
     strip: Option<String>,
-    voice_mic: Option<String>,
     // `autoCensor` (censor.rs): a transcript used for every media file, the clean-up rules, the sound for every
     // swear word found, the bleep's pitch, the replacement's samples, and whether censors whose word is gone go too.
     transcript: Option<crate::transcript::Transcript>,

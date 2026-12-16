@@ -169,15 +169,13 @@ public final class EditorSession {
         var streams: AudioStreamLayout?
         var audioStream: Int?
         /// The mixer's routing (MixRouting.swift): a submix, where something goes (nil: the master), a send, its
-        /// level and pre-fader switch, a strip ("master", "track" with `trackID`, "submix" with `submixID`) and
-        /// an "Enhance voice" microphone.
+        /// level and pre-fader switch, and a strip ("master", "track" with `trackID`, "submix" with `submixID`).
         var submixID: UUID?
         var output: UUID?
         var sendID: UUID?
         var level: Double?
         var preFader: Bool?
         var strip: String?
-        var voiceMic: VoiceMic?
         /// `autoCensor` (AutoCensor.swift): a transcript used for every media file, the clean-up rules, the sound
         /// for every swear word found, the bleep's pitch, the replacement's samples (for reverse and custom), and
         /// whether the censors whose word is gone are removed too.
@@ -926,7 +924,8 @@ public final class EditorSession {
             let strip = try mixStrip(r), effect = try need(r.effectID), key = try need(r.key), time = try need(r.time)
             try perform("Remove mix keyframe") { try $0.removeMixEffectKeyframe(parameter: key, of: effect, in: strip, at: time) }
         case "setMixVoiceMic":
-            let strip = try mixStrip(r), effect = try need(r.effectID), mic = try need(r.voiceMic)
+            let strip = try mixStrip(r), effect = try need(r.effectID)
+            guard let mic = VoiceMic(rawValue: try need(r.voiceMic)) else { throw EditError.outOfRange }
             try perform("Microphone") { try $0.setMixVoiceMic(mic, of: effect, in: strip) }
 
         case "autoCensor":
