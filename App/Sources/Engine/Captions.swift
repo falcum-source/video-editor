@@ -59,7 +59,7 @@ final class CaptionProgress: ObservableObject {
     func reporter() -> @Sendable (Double) -> Void {
         let run = self.run
         return { [weak self] value in
-            DispatchQueue.main.async {
+            DispatchQueue.main.async { [weak self] in
                 guard let self, self.isRunning, self.run == run else { return }
                 let next = min(1, max(self.fraction, value))
                 if next != self.fraction { self.fraction = next }
