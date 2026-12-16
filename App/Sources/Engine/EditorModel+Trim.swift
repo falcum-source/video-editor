@@ -213,6 +213,7 @@ extension EditorModel {
         case .noMarks?: return "Mark in and out on the timeline first."
         case .trackLocked?: return "A track it needs is locked."
         case .linkedClipInTheWay?: return "A linked clip is in the way."
+        case .syncLockedClipInTheWay?: return "A clip on a sync-locked track is in the way."
         case .wrongTrackKind?: return "That kind of media can't go on that track."
         case .noSuchTrack?: return "Choose a track that fits the media."
         case .outOfRange?: return "That doesn't fit: the marked part is too short, or the speed would be too far off."

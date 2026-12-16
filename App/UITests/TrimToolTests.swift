@@ -23,6 +23,7 @@ final class TrimToolTests: XCTestCase {
         XCTAssertTrue(app.trimCommand("Roll").exists)
         XCTAssertTrue(app.trimCommand("Slip").exists)
         XCTAssertTrue(app.trimCommand("Slide").exists)
+        XCTAssertTrue(app.trimCommand("J/L cut").exists)
         capture("Trim tool menu", app)
         ripple.tap()
         let start = app.descendants(matching: .any)["timeline.trimStart"]

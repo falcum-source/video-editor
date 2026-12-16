@@ -36,6 +36,17 @@ fn shape_of(clip: &Clip, shape: Id) -> Option<&editor_core::graphics::GraphicSha
 }
 
 impl Target {
+    /// The same setting as the core's keyframe edits name it (`copy_keyframes`, `paste_keyframes`).
+    pub fn property(self) -> crate::editor::looks::KeyframedProperty {
+        use crate::editor::looks::KeyframedProperty as P;
+        match self {
+            Target::Property(property) => P::Clip { property },
+            Target::Effect { effect, key } => P::Effect { id: effect, parameter: key.to_string() },
+            Target::Shape { shape, parameter } => P::Shape { id: shape, parameter },
+            Target::Color(parameter) => P::Color { parameter },
+        }
+    }
+
     pub fn keys(self, clip: &Clip) -> Vec<Keyframe> {
         match self {
             Target::Property(p) => looks::clip_keys(clip, p),

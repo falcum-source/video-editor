@@ -13,16 +13,32 @@ final class AnimatedExportTests: XCTestCase {
         let estimate = app.descendants(matching: .any)["Animation estimate"]
         XCTAssertTrue(estimate.waitForExistence(timeout: 5))
         let initial = try XCTUnwrap(estimate.value as? String)
-        app.buttons["Animation format"].tap()
-        app.buttons["Animated PNG"].tap()
+        let export = app.buttons["animation.export"]
+        @MainActor
+        func selectFormat(_ name: String) {
+            let format = app.buttons["Animation format"]
+            XCTAssertTrue(format.waitForHittable())
+            format.tap()
+            let choice = app.buttons[name]
+            XCTAssertTrue(choice.waitForHittable())
+            choice.tap()
+            // The menu can dismiss before SwiftUI publishes the new action and estimate.
+            let selected = XCTNSPredicateExpectation(
+                predicate: NSPredicate(format: "exists == true AND label == %@", "Export " + name), object: export)
+            XCTAssertEqual(XCTWaiter.wait(for: [selected], timeout: 5), .completed)
+        }
+        selectFormat("Animated PNG")
         let changed = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value != %@", initial), object: estimate)
         XCTAssertEqual(XCTWaiter.wait(for: [changed], timeout: 5), .completed)
         capture("Animated PNG settings", app)
-        app.buttons["Animation format"].tap()
-        app.buttons["GIF"].tap()
+        selectFormat("GIF")
+        let restored = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", initial), object: estimate)
+        XCTAssertEqual(XCTWaiter.wait(for: [restored], timeout: 5), .completed)
         app.sliders["Animation width"].adjust(toNormalizedSliderPosition: 0.1)
         app.sliders["Animation frame rate"].adjust(toNormalizedSliderPosition: 0)
-        app.buttons["Export GIF"].tap()
+        XCTAssertTrue(export.waitForHittable())
+        XCTAssertEqual(export.label, "Export GIF")
+        export.tap()
         XCTAssertTrue(app.buttons["Save to Photos"].waitForExistence(timeout: 90))
         capture("Animated GIF ready to share", app)
     }

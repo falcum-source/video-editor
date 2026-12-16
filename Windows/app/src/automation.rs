@@ -77,9 +77,8 @@ impl Pass {
         p
     }
 
-    pub fn mode(&self) -> Mode { self.mode }
-
     /// Whether the control's value now comes from this pass (written), not from the keyframes.
+    #[cfg(test)]
     pub fn is_writing(&self) -> bool { self.open.is_some() }
 
     /// The control was grabbed at `at`.
@@ -235,13 +234,11 @@ mod tests {
 
     #[test]
     fn read_never_writes() {
-        for mode in [Mode::Read] {
-            let mut p = Pass::start(mode, s(0.0), 1.0, 0.0);
-            p.grab(s(1.0));
-            p.sample(s(1.5), 0.2);
-            p.release(s(2.0));
-            assert!(p.finish(s(3.0)).is_empty());
-        }
+        let mut p = Pass::start(Mode::Read, s(0.0), 1.0, 0.0);
+        p.grab(s(1.0));
+        p.sample(s(1.5), 0.2);
+        p.release(s(2.0));
+        assert!(p.finish(s(3.0)).is_empty());
     }
 
     #[test]

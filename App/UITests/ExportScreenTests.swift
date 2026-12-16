@@ -15,11 +15,11 @@ final class ExportScreenTests: XCTestCase {
         let app = try openExport()
         app.buttons["Platform preset"].tap()
         let reels = app.buttons["Instagram Reels 1080×1920"]
-        XCTAssertTrue(reels.waitForExistence(timeout: 5))
+        XCTAssertTrue(reels.waitForHittable())
         reels.tap()
         let zones = app.buttons["Safe zones"].firstMatch
-        if !zones.isHittable { app.swipeUp() }
-        XCTAssertTrue(zones.waitForExistence(timeout: 5))
+        if !zones.exists || !zones.isHittable { app.swipeUp() }
+        XCTAssertTrue(zones.waitForHittable())
         zones.tap()
         capture("Site checks", in: app)
         app.buttons["Add to queue"].tap()
@@ -37,7 +37,7 @@ final class ExportScreenTests: XCTestCase {
         let initialSize = try XCTUnwrap(estimate.value as? String)
         app.buttons["Export preset"].tap()
         let square = app.buttons["Instagram square"]
-        XCTAssertTrue(square.waitForExistence(timeout: 5))
+        XCTAssertTrue(square.waitForHittable())
         square.tap()
         let updated = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value != %@", initialSize),
                                                 object: estimate)

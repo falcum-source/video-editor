@@ -3,6 +3,37 @@ import XCTest
 
 final class ClipAppearanceUITests: XCTestCase {
     @MainActor
+    func testRenameFromClipMenuKeepsCapitalEInTextField() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["-demo"]
+        app.launch()
+        let menu = app.buttons["timeline.edit"]
+        XCTAssertTrue(menu.waitForHittable(timeout: 30))
+        let red = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'editor.clip.' AND label BEGINSWITH 'Red,'")).firstMatch
+        XCTAssertTrue(red.waitForHittable())
+        let id = red.identifier
+        if !red.isSelected { red.tap() }
+        menu.tap()
+        let rename = app.buttons["Rename clip"]
+        XCTAssertTrue(rename.waitForHittable())
+        rename.tap()
+        let prompt = app.alerts["Rename clip"]
+        let field = prompt.textFields.firstMatch
+        XCTAssertTrue(field.waitForHittable())
+        field.tap()
+        field.typeText("Edit")
+        prompt.buttons["Save"].tap()
+        let close = app.buttons["Close clip actions"]
+        XCTAssertTrue(close.waitForHittable())
+        close.tap()
+        let clip = app.buttons[id]
+        XCTAssertTrue(clip.waitForHittable())
+        XCTAssertTrue(clip.label.hasPrefix("Edit,"))
+        XCTAssertFalse((clip.value as? String)?.contains("Disabled") == true)
+    }
+
+    @MainActor
     func testClipSettingsChangeTheTimelineAndLeaveTheClipSelectable() {
         continueAfterFailure = false
         let original = XCUIDevice.shared.orientation

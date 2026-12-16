@@ -815,21 +815,21 @@ fn transport_ui(ui: &mut egui::Ui, rect: Rect, editor: &mut Editor) {
     c.spacing_mut().item_spacing.x = fit.gap;
     let has_markers = !editor.project().markers.is_empty();
     let w = fit.button;
-    if transport_button(&mut c, icons::SKIP_BACK, "Go to the start (Home)", true, w, theme::TEXT).clicked() { editor.seek(Time::ZERO); }
-    if transport_button(&mut c, icons::FIRST, "Previous marker", has_markers, w, theme::AMBER).clicked() { editor.go_to_marker(false); }
-    if fit.frame_steps && transport_button(&mut c, icons::LEFT, "Previous frame (Left arrow)", true, w, theme::TEXT).clicked() { editor.step_frames(-1); }
+    if transport_button(&mut c, icons::SKIP_BACK, &super::shortcuts::tip("Go to the start", super::shortcuts::Action::GoToStart), true, w, theme::TEXT).clicked() { editor.seek(Time::ZERO); }
+    if transport_button(&mut c, icons::FIRST, &super::shortcuts::tip("Previous marker", super::shortcuts::Action::PreviousMarker), has_markers, w, theme::AMBER).clicked() { editor.go_to_marker(false); }
+    if fit.frame_steps && transport_button(&mut c, icons::LEFT, &super::shortcuts::tip("Previous frame", super::shortcuts::Action::FrameBack), true, w, theme::TEXT).clicked() { editor.step_frames(-1); }
     if play_button(&mut c, editor.is_playing()).clicked() { editor.toggle_play(); }
-    if fit.frame_steps && transport_button(&mut c, icons::RIGHT, "Next frame (Right arrow)", true, w, theme::TEXT).clicked() { editor.step_frames(1); }
-    if transport_button(&mut c, icons::LAST, "Next marker", has_markers, w, theme::AMBER).clicked() { editor.go_to_marker(true); }
-    if transport_button(&mut c, icons::SKIP_FORWARD, "Go to the end (End)", true, w, theme::TEXT).clicked() { editor.pause(); editor.seek(end); }
+    if fit.frame_steps && transport_button(&mut c, icons::RIGHT, &super::shortcuts::tip("Next frame", super::shortcuts::Action::FrameForward), true, w, theme::TEXT).clicked() { editor.step_frames(1); }
+    if transport_button(&mut c, icons::LAST, &super::shortcuts::tip("Next marker", super::shortcuts::Action::NextMarker), has_markers, w, theme::AMBER).clicked() { editor.go_to_marker(true); }
+    if transport_button(&mut c, icons::SKIP_FORWARD, &super::shortcuts::tip("Go to the end", super::shortcuts::Action::GoToEnd), true, w, theme::TEXT).clicked() { editor.pause(); editor.seek(end); }
 
     let mut right = ui.new_child(egui::UiBuilder::new().max_rect(rect.shrink2(egui::vec2(10.0, 0.0))).layout(egui::Layout::right_to_left(egui::Align::Center)));
     right.spacing_mut().item_spacing.x = fit.gap;
     super::voice_over::meter(&mut right, &editor.meters(), egui::vec2(METER_WIDTH, 22.0));
     right.add_space(6.0);
-    let redo_tip = editor.redo_name().map(|n| format!("Redo {n} (Ctrl+Shift+Z)")).unwrap_or_else(|| "Nothing to redo".into());
+    let redo_tip = editor.redo_name().map(|n| super::shortcuts::tip(&format!("Redo {n}"), super::shortcuts::Action::Redo)).unwrap_or_else(|| "Nothing to redo".into());
     if transport_button(&mut right, icons::REDO, &redo_tip, editor.can_redo(), w, theme::TEXT).clicked() { editor.redo(); }
-    let undo_tip = editor.undo_name().map(|n| format!("Undo {n} (Ctrl+Z)")).unwrap_or_else(|| "Nothing to undo".into());
+    let undo_tip = editor.undo_name().map(|n| super::shortcuts::tip(&format!("Undo {n}"), super::shortcuts::Action::Undo)).unwrap_or_else(|| "Nothing to undo".into());
     if transport_button(&mut right, icons::UNDO, &undo_tip, editor.can_undo(), w, theme::TEXT).clicked() { editor.undo(); }
 }
 
@@ -842,7 +842,7 @@ fn transport_button(ui: &mut egui::Ui, icon: &str, label: &str, enabled: bool, w
 
 /// The round play button.
 fn play_button(ui: &mut egui::Ui, playing: bool) -> egui::Response {
-    let label = if playing { "Pause (Space)" } else { "Play (Space)" };
+    let label = &super::shortcuts::tip(if playing { "Pause" } else { "Play" }, super::shortcuts::Action::PlayPause);
     let (rect, r) = ui.allocate_exact_size(egui::vec2(PLAY_SIZE, PLAY_SIZE), egui::Sense::click());
     // A light-blue disc with a dark symbol: the one button the eye should find first.
     let fill = if r.is_pointer_button_down_on() { Color32::from_rgb(130, 184, 238) } else if r.hovered() { Color32::from_rgb(190, 226, 255) } else { theme::ACCENT_FILL };

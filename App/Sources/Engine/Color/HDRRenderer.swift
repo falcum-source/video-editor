@@ -62,10 +62,13 @@ enum HDRRenderer {
 
     /// Grading in an HDR project (`HDRMath.gradeKeepingHighlights`): `grade` gets the picture up to reference
     /// white, and what was above white is added back to its result. Both in the working space (linear).
-    static func gradeKeepingHighlights(_ image: CIImage, _ grade: (CIImage) -> CIImage) -> CIImage {
+    static func gradeKeepingHighlights(_ image: CIImage, showingMask: Bool = false, _ grade: (CIImage) -> CIImage) -> CIImage {
         guard let clamp = clampKernel, let carry = carryKernel,
               let base = clamp.apply(extent: image.extent, arguments: [image]) else { return grade(image) }
         let graded = grade(base)
+        // A selection preview replaces the picture. Restoring source highlights
+        // here would reveal coloured details even in a black-and-white mask.
+        if showingMask { return graded }
         return carry.apply(extent: graded.extent, arguments: [graded, image]) ?? graded
     }
 

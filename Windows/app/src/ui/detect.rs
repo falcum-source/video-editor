@@ -171,7 +171,8 @@ impl DetectPanels {
         let Some(mut ask) = self.beats_window else { return };
         let mut close = false;
         let mut go: Option<bool> = None;
-        egui::Window::new("Detect beats").collapsible(false).resizable(false).anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0]).show(ctx, |ui| {
+        let mut x_open = true;
+        egui::Window::new("Detect beats").open(&mut x_open).collapsible(false).resizable(false).anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0]).show(ctx, |ui| {
             ui.set_width(300.0);
             ui.label("Finds the beat of the selected clip's sound and puts markers on it, or trims the clip to a whole number of beats.");
             ui.add_space(6.0);
@@ -189,6 +190,8 @@ impl DetectPanels {
                 if widgets::plain_button(ui, "Close", "Close", true).clicked() { close = true; }
             });
         });
+        // The title bar's close button does what Cancel does.
+        if !x_open { close = true; }
         self.beats_window = Some(ask);
         if let Some(cut) = go { self.start_beats(editor, ask, cut); }
         if close { self.beats.cancel(); self.beats_window = None; }
@@ -224,7 +227,8 @@ impl DetectPanels {
     fn scenes_ui(&mut self, ctx: &egui::Context, editor: &mut Editor) {
         let Some(mut ask) = self.scenes_window else { return };
         let (mut close, mut go) = (false, false);
-        egui::Window::new("Split at scene cuts").collapsible(false).resizable(false).anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0]).show(ctx, |ui| {
+        let mut x_open = true;
+        egui::Window::new("Split at scene cuts").open(&mut x_open).collapsible(false).resizable(false).anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0]).show(ctx, |ui| {
             ui.set_width(300.0);
             ui.label("Cuts the selected clip (and its linked sound) wherever the picture changes.");
             ui.add_space(6.0);
@@ -243,6 +247,8 @@ impl DetectPanels {
                 if widgets::plain_button(ui, "Close", "Close", true).clicked() { close = true; }
             });
         });
+        // The title bar's close button does what Cancel does.
+        if !x_open { close = true; }
         self.scenes_window = Some(ask);
         if go { self.start_scenes(editor, ask); }
         if close { self.scenes.cancel(); self.scenes_window = None; }
@@ -256,7 +262,8 @@ impl DetectPanels {
         d.poll();
         d.refresh(editor, waveforms, ctx);
         let (mut close, mut apply) = (false, false);
-        egui::Window::new("Remove silences").collapsible(false).resizable(false).anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0]).show(ctx, |ui| {
+        let mut x_open = true;
+        egui::Window::new("Remove silences").open(&mut x_open).collapsible(false).resizable(false).anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0]).show(ctx, |ui| {
             ui.set_width(320.0);
             ui.label("Cuts the quiet parts out of the whole timeline and closes the gaps. What would go is shaded on the timeline.");
             ui.add_space(6.0);
@@ -280,6 +287,8 @@ impl DetectPanels {
                 if widgets::plain_button(ui, "Close", "Close", true).clicked() { close = true; }
             });
         });
+        // The title bar's close button does what Cancel does.
+        if !x_open { close = true; }
         if apply {
             let found = d.found.clone();
             editor.apply_change("Remove silences", |p| p.remove_silences(&found, None).map(|_| ()).map_err(|e| e.to_string()));

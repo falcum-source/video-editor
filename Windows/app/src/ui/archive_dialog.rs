@@ -39,8 +39,9 @@ impl<T: Send + 'static> Running<T> {
     fn fraction(&self) -> f32 { f64::from_bits(self.progress.load(Ordering::Relaxed)) as f32 }
 }
 
+/// A dialog's title bar; one still working (a name ending in "…") can't be closed.
 fn heading(ui: &mut egui::Ui, text: &str) {
-    ui.label(RichText::new(text).font(theme::bold(theme::HEADING_SIZE)).color(Color32::WHITE));
+    widgets::dialog_title(ui, text, !text.ends_with('…'));
 }
 
 fn modal_frame(ctx: &egui::Context) -> egui::Frame {

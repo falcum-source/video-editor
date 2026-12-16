@@ -73,6 +73,33 @@ impl Targets {
     pub fn targeted(&self, p: &Project) -> Vec<Id> {
         p.tracks.iter().filter(|t| self.is_targeted(t.id)).map(|t| t.id).collect()
     }
+
+    /// Where Paste puts clips, as Premiere: the copied video starts on the lowest targeted unlocked video track, the
+    /// copied sound on the top targeted unlocked sound track. A kind with no such track: None, so those clips go back
+    /// on the tracks they were copied from.
+    pub fn paste_tracks(&self, p: &Project) -> (Option<Id>, Option<Id>) {
+        // Video tracks are listed lowest first, sound tracks top first: the first of each kind is the one wanted.
+        let first = |kind: TrackKind| p.tracks.iter().find(|t| t.kind == kind && !t.locked && self.is_targeted(t.id)).map(|t| t.id);
+        (first(TrackKind::Video), first(TrackKind::Audio))
+    }
+
+    /// The tracks Match frame and the Up / Down edit jumps look at: the targeted ones, or every track when none is.
+    pub fn looked_at<'a>(&self, p: &'a Project) -> Vec<&'a editor_core::Track> {
+        let targeted: Vec<&editor_core::Track> = p.tracks.iter().filter(|t| self.is_targeted(t.id)).collect();
+        if targeted.is_empty() { p.tracks.iter().collect() } else { targeted }
+    }
+
+    /// The next cut after `time`, or the last one before it, on the targeted tracks (the start counts as one).
+    pub fn edit_point(&self, p: &Project, direction: editor_core::EditDirection, time: Time) -> Option<Time> {
+        let mut points: Vec<Time> = std::iter::once(Time::ZERO)
+            .chain(self.looked_at(p).into_iter().flat_map(|t| t.clips.iter().flat_map(|c| [c.start, c.end()]))).collect();
+        points.sort();
+        points.dedup();
+        match direction {
+            editor_core::EditDirection::Next => points.into_iter().find(|&x| x > time),
+            editor_core::EditDirection::Previous => points.into_iter().rev().find(|&x| x < time),
+        }
+    }
 }
 
 // MARK: Edits
@@ -586,17 +613,17 @@ impl SourceMonitor {
         let mut pressed: Option<&str> = None;
         let mut button = |ui: &mut egui::Ui, icon: &str, label: &str, id: &'static str| { if widgets::icon_button(ui, icon, label, true).clicked() { pressed = Some(id); } };
         widgets::tool_divider(&mut t);
-        button(&mut t, "{", "Mark in (I)", "in");
-        button(&mut t, "}", "Mark out (O)", "out");
+        button(&mut t, "{", &super::shortcuts::tip("Mark in", super::shortcuts::Action::MarkIn), "in");
+        button(&mut t, "}", &super::shortcuts::tip("Mark out", super::shortcuts::Action::MarkOut), "out");
         widgets::tool_divider(&mut t);
-        button(&mut t, icons::FIRST, "Go to the start", "start");
-        button(&mut t, icons::LEFT, "Back one frame", "back");
-        button(&mut t, if self.playing.is_some() { icons::PAUSE } else { icons::PLAY }, "Play / stop (Space)", "play");
-        button(&mut t, icons::RIGHT, "Forward one frame", "fwd");
-        button(&mut t, icons::LAST, "Go to the end", "end");
+        button(&mut t, icons::FIRST, &super::shortcuts::tip("Go to the start", super::shortcuts::Action::GoToStart), "start");
+        button(&mut t, icons::LEFT, &super::shortcuts::tip("Back one frame", super::shortcuts::Action::FrameBack), "back");
+        button(&mut t, if self.playing.is_some() { icons::PAUSE } else { icons::PLAY }, &super::shortcuts::tip("Play / stop", super::shortcuts::Action::PlayPause), "play");
+        button(&mut t, icons::RIGHT, &super::shortcuts::tip("Forward one frame", super::shortcuts::Action::FrameForward), "fwd");
+        button(&mut t, icons::LAST, &super::shortcuts::tip("Go to the end", super::shortcuts::Action::GoToEnd), "end");
         widgets::tool_divider(&mut t);
-        button(&mut t, icons::RIPPLE, "Insert (,): at the playhead, pushing what follows later", "insert");
-        button(&mut t, icons::DOWN, "Overwrite (.): at the playhead, over what is there", "overwrite");
+        button(&mut t, icons::RIPPLE, &super::shortcuts::tip("Insert at the playhead, pushing what follows later", super::shortcuts::Action::InsertSource), "insert");
+        button(&mut t, icons::DOWN, &super::shortcuts::tip("Overwrite at the playhead, over what is there", super::shortcuts::Action::OverwriteSource), "overwrite");
         button(&mut t, icons::FIT, "Fit to fill: overwrite the timeline's in to out, the speed changed so the marked part fills it", "fit");
         t.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             if has_audio { drag_handle(ui, icons::WAVEFORM, "Drag only the sound onto the timeline", SourceDrag { media, video: false, audio: true }); }
@@ -673,6 +700,42 @@ mod tests {
         p.tracks[0].locked = true;
         let p2 = { let mut q = p.clone(); q.add_track(TrackKind::Video); q };
         assert_ne!(t.patched(&p2, TrackKind::Video), Some(v1), "a locked track isn't the default");
+    }
+
+    #[test]
+    fn paste_goes_on_the_lowest_targeted_tracks() {
+        let (mut p, _) = project();
+        let mut t = Targets::default();
+        let (v1, v2, a1) = (track(&p, TrackKind::Video, 0), track(&p, TrackKind::Video, 1), track(&p, TrackKind::Audio, 0));
+        assert_eq!(t.paste_tracks(&p), (Some(v1), Some(a1)), "everything targeted: V1 and A1");
+        t.toggle_target(v1);
+        assert_eq!(t.paste_tracks(&p).0, Some(v2));
+        p.tracks.iter_mut().find(|x| x.id == v2).unwrap().locked = true;
+        t.toggle_target(a1);
+        assert_eq!(t.paste_tracks(&p), (None, None), "nothing targeted and unlocked: the clips' own tracks");
+    }
+
+    #[test]
+    fn edit_jumps_and_match_frame_use_the_targeted_tracks() {
+        use editor_core::EditDirection::{Next, Previous};
+        let (mut p, media) = project();
+        let v2 = track(&p, TrackKind::Video, 1);
+        // A clip on V2 from 6 s to 8 s; V1 and A1 cut at 4 s.
+        let c = p.insert(media, v2, s(6.0), PlaceMode::NearestFree, false).unwrap();
+        p.trim_end(c.id, s(8.0), false).unwrap();
+        let mut t = Targets::default();
+        assert_eq!(t.edit_point(&p, Next, s(1.0)), Some(s(4.0)));
+        assert_eq!(t.edit_point(&p, Next, s(4.0)), Some(s(6.0)));
+        assert_eq!(t.edit_point(&p, Previous, s(9.0)), Some(s(8.0)));
+        // Only V2 targeted: the cuts at 4 s are passed over.
+        for id in p.tracks.iter().filter(|x| x.id != v2).map(|x| x.id).collect::<Vec<_>>() { t.toggle_target(id); }
+        assert_eq!(t.edit_point(&p, Next, s(1.0)), Some(s(6.0)));
+        assert_eq!(t.edit_point(&p, Previous, s(6.0)), Some(Time::ZERO));
+        assert_eq!(t.looked_at(&p).len(), 1);
+        // Nothing targeted: every track counts again.
+        t.toggle_target(v2);
+        assert_eq!(t.looked_at(&p).len(), p.tracks.len());
+        assert_eq!(t.edit_point(&p, Next, s(1.0)), Some(s(4.0)));
     }
 
     #[test]

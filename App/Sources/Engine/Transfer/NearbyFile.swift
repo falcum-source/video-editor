@@ -30,6 +30,23 @@ extension NearbyLink {
                                 modified: Int64((info.contentModificationDate?.timeIntervalSince1970 ?? 0) * 1000))
     }
 
+    /// Keep one visible basename per review line. Check raw scalars because a combining
+    /// mark can turn a leading dot or an extension separator into a different Character.
+    static func checkedBatch(_ offer: TransferOffer, supportsBatch: Bool) throws -> TransferBatch {
+        let batch = try TransferBatch(offer, supportsBatch: supportsBatch)
+        for file in offer.files {
+            let name = file.name
+            let stem = String(name.unicodeScalars.prefix { $0 != "." })
+                .trimmingCharacters(in: .whitespaces).uppercased()
+            guard name.utf8.first != 0x2E, name.rangeOfCharacter(from: .newlines) == nil,
+                  !["CONIN$", "CONOUT$", "CON", "PRN", "AUX", "NUL"].contains(stem),
+                  !(stem.count == 4 && (stem.hasPrefix("COM") || stem.hasPrefix("LPT")) &&
+                    stem.last.map { "123456789¹²³".contains($0) } == true)
+            else { throw TransferPlan.Failure.invalid }
+        }
+        return batch
+    }
+
     func upload(_ urls: [URL], progress: Update) async throws {
         guard supportsBatch || urls.count == 1 else { throw NearbyError.singleOnly }
         let files = try urls.indices.map { try metadata(urls[$0], index: $0) }
@@ -38,7 +55,7 @@ extension NearbyLink {
         let key = digest(try encoder.encode(files))
         let id = key.withUnsafeBytes { UUID(uuid: $0.loadUnaligned(as: uuid_t.self)) }.uuidString.lowercased()
         let offer = TransferOffer(transfer: id, files: files)
-        let batch = try TransferBatch(offer, supportsBatch: supportsBatch)
+        let batch = try Self.checkedBatch(offer, supportsBatch: supportsBatch)
         try await send(.offer(offer))
         guard case .accept(let accept) = try await message(), accept.transfer == id, accept.streams == 1
         else { throw TransferPlan.Failure.invalid }
@@ -99,7 +116,7 @@ extension NearbyLink {
                   writeChunk: WriteChunk = { try $0.write(contentsOf: $1) },
                   folders: (cache: URL, documents: URL)? = nil) async throws -> Receipt {
         guard case .offer(let offer) = try await message() else { throw TransferPlan.Failure.invalid }
-        let batch = try TransferBatch(offer, supportsBatch: supportsBatch)
+        let batch = try Self.checkedBatch(offer, supportsBatch: supportsBatch)
         try await accept(batch)
         try Task.checkCancellation()
         let manager = FileManager.default
