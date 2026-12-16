@@ -116,8 +116,9 @@ extension EditorModel {
     /// selected.
     @discardableResult
     func copySelection(to pasteboard: UIPasteboard = .general) -> Bool {
-        guard let board = try? project.copy(clips: selectedIDsPrimaryFirst) else { return false }
-        putOnClipboard(board, pasteboard)
+        guard let board = try? project.copy(clips: selectedIDsPrimaryFirst),
+              let data = try? board.encoded() else { return false }
+        putOnClipboard(board, data: data, pasteboard)
         return true
     }
 
@@ -125,21 +126,21 @@ extension EditorModel {
     @discardableResult
     func cutSelection(to pasteboard: UIPasteboard = .general) -> Bool {
         let ids = selectedIDsPrimaryFirst
-        guard let board = try? project.copy(clips: ids) else { return false }
+        guard let board = try? project.copy(clips: ids), (try? ClipboardMedia.validate(board)) != nil,
+              let data = try? board.encoded() else {
+            message = "Couldn’t copy the selection. No clips were cut."
+            return false
+        }
         guard edit("Cut", { try $0.remove(clips: ids) }) else {
             message = "Couldn't cut: a track is locked."
             return false
         }
-        putOnClipboard(board, pasteboard)
+        putOnClipboard(board, data: data, pasteboard)
         return true
     }
 
-    private func putOnClipboard(_ board: ClipClipboard, _ pasteboard: UIPasteboard) {
+    private func putOnClipboard(_ board: ClipClipboard, data: Data, _ pasteboard: UIPasteboard) {
         let memory = ClipClipboardMemory.shared
-        guard let data = try? board.encoded() else {
-            memory.current = (board, nil)
-            return
-        }
         pasteboard.setItems([[ClipClipboard.typeIdentifier: data]], options: [.localOnly: true])
         memory.current = (board, pasteboard === UIPasteboard.general ? pasteboard.changeCount : nil)
     }
@@ -182,7 +183,8 @@ extension EditorModel {
     @MainActor
     @discardableResult
     func paste(from pasteboard: UIPasteboard = .general) async -> Bool {
-        if canPasteClips(from: pasteboard), let board = clipboardContents(from: pasteboard) {
+        if canPasteClips(from: pasteboard) {
+            guard let board = clipboardContents(from: pasteboard) else { return false }
             return await pasteClips(board)
         }
         return !(await pasteMedia(from: pasteboard)).isEmpty
@@ -202,9 +204,36 @@ extension EditorModel {
             message = "There are no copied clips to paste."
             return false
         }
+        guard !Task.isCancelled, !isDragging, ownsSavedSource() else { return false }
+        do { try ClipboardMedia.validate(board) }
+        catch { message = "The copied clips have invalid media references."; return false }
         let at = time ?? player.time
-        if board.sourceProject != rootProject.id {
-            board = await bringFiles(of: board)
+        var transfer: ClipboardMedia?
+        let destination = rootProject, path = timelinePath
+        let importing = board.sourceProject != destination.id
+        if importing {
+            guard imports == 0 else {
+                message = "Wait for the current import to finish before pasting clips."
+                return false
+            }
+            imports += 1
+        }
+        defer { if importing { imports -= 1 } }
+        if importing {
+            do {
+                let result = try await bringFiles(of: board, into: destination)
+                guard !Task.isCancelled, !isDragging, timelinePath == path,
+                      rootProject == destination, ownsSavedSource() else {
+                    result.discard()
+                    if !Task.isCancelled { message = "The timeline changed during paste. Try again." }
+                    return false
+                }
+                transfer = result
+                board = result.board
+            } catch {
+                if !Task.isCancelled { message = "Couldn’t copy the pasted media. " + error.localizedDescription }
+                return false
+            }
         }
         var pasted: [UUID] = []
         var failure: Error?
@@ -213,8 +242,13 @@ extension EditorModel {
                                       mode: insert ? .ripple : .overwrite) } catch { failure = error; throw error }
         }
         guard done else {
+            transfer?.discard()
             message = EditorModel.clipboardMessage(failure)
             return false
+        }
+        if let count = transfer?.missing, count > 0 {
+            message = count == 1 ? "One file of the pasted clips couldn't be found: relink it."
+                : "\(count) files of the pasted clips couldn't be found: relink them."
         }
         select(pasted)
         if let end = pasted.compactMap({ project.clip($0)?.end }).max() { player.seek(to: end) }
@@ -225,27 +259,18 @@ extension EditorModel {
     /// into this one (media, imported looks, stabilisation analyses), off the main thread, and opens the media. A
     /// media file that can't be found comes in unlinked, to relink.
     @MainActor
-    private func bringFiles(of board: ClipClipboard) async -> ClipClipboard {
-        var board = board
+    private func bringFiles(of board: ClipClipboard, into destination: Project) async throws -> ClipboardMedia {
         let sourceFolder = store.folder(board.sourceProject)
         let sourceMedia = store.mediaFolder(board.sourceProject)
         let targetFolder = store.folder(rootProject.id)
         let targetMedia = library.folder
-        let wanted = board.mediaWithFiles.filter { rootProject.mediaItem($0.id) == nil && !$0.fileName.isEmpty }
         var clips = board.clips + board.nested.flatMap { $0.tracks.flatMap(\.clips) }
         clips = clips.filter { $0.color.lut?.importedID != nil || $0.stabilization != nil }
         let looks = Set(clips.compactMap { $0.color.lut?.importedID })
         let analyses = Set(clips.compactMap { $0.stabilization?.analysisID })
-        let missing: Set<UUID> = await Task.detached(priority: .userInitiated) {
+        let worker = Task.detached(priority: .userInitiated) {
             let files = FileManager.default
-            var missing = Set<UUID>()
-            try? files.createDirectory(at: targetMedia, withIntermediateDirectories: true)
-            for item in wanted {
-                let to = targetMedia.appendingPathComponent(item.fileName)
-                if files.fileExists(atPath: to.path) { continue }
-                let from = sourceMedia.appendingPathComponent(item.fileName)
-                if (try? files.copyItem(at: from, to: to)) == nil { missing.insert(item.id) }
-            }
+            let result = try ClipboardMedia.prepare(board, from: sourceMedia, to: targetMedia, destination: destination)
             for id in looks {
                 LUTLibrary.shared.copyLook(id, from: LUTLibrary.folder(inProject: sourceFolder),
                                            to: LUTLibrary.folder(inProject: targetFolder))
@@ -258,18 +283,16 @@ extension EditorModel {
                 try? files.createDirectory(at: analysisTo, withIntermediateDirectories: true)
                 try? files.copyItem(at: StabilizationLibrary.file(id, in: analysisFrom), to: to)
             }
-            return missing
-        }.value
+            return result
+        }
+        let result = try await withTaskCancellationHandler {
+            try await worker.value
+        } onCancel: {
+            worker.cancel()
+        }
         if !analyses.isEmpty { StabilizationLibrary.shared.register(folder: targetFolder.appendingPathComponent(StabilizationLibrary.folderName, isDirectory: true)) }
-        for i in board.media.indices where missing.contains(board.media[i].id) {
-            board.media[i].fileName = ""   // unlinked: the usual relinking finds it
-        }
-        if !missing.isEmpty {
-            message = missing.count == 1 ? "One file of the pasted clips couldn't be found: relink it."
-                : "\(missing.count) files of the pasted clips couldn't be found: relink them."
-        }
-        await library.open(board.media.filter { item in wanted.contains { $0.id == item.id } && !missing.contains(item.id) })
-        return board
+        if !Task.isCancelled { await library.open(result.added) }
+        return result
     }
 
     static func clipboardMessage(_ error: Error?) -> String {
