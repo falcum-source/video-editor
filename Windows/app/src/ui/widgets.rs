@@ -227,13 +227,13 @@ pub fn tool_divider(ui: &mut Ui) {
     ui.painter().vline(rect.center().x, rect.y_range(), egui::Stroke::new(1.0_f32, theme::LINE_STRONG));
 }
 
-/// The frame of a panel: a rounded navy card with a hairline edge, floating on the window's background with a
+/// The frame of a panel: a square card with a hairline edge, floating on the window's background with a
 /// small gap (`outer`) around it.
 pub fn panel_frame(outer: egui::Margin) -> egui::Frame {
     egui::Frame::new().fill(*theme::PANEL).corner_radius(theme::PANEL_RADIUS).outer_margin(outer)
 }
 
-/// A rounded rectangle shaded from `top` to `bottom`: clips, chips and big buttons get a little depth this way.
+/// A rectangle shaded from `top` to `bottom`: clips, chips and big buttons get a little depth this way.
 pub fn gradient_rect(p: &egui::Painter, rect: egui::Rect, radius: f32, top: Color32, bottom: Color32) {
     let radius = radius.min(rect.width() / 2.0).min(rect.height() / 2.0).max(0.0);
     gradient_rect_corners(p, rect, egui::epaint::CornerRadiusF32::same(radius), top, bottom);
@@ -242,11 +242,9 @@ pub fn gradient_rect(p: &egui::Painter, rect: egui::Rect, radius: f32, top: Colo
 /// `gradient_rect` with each corner's own radius.
 pub fn gradient_rect_corners(p: &egui::Painter, rect: egui::Rect, corners: egui::epaint::CornerRadiusF32, top: Color32, bottom: Color32) {
     if rect.width() <= 0.0 || rect.height() <= 0.0 { return; }
-    // Square corners in the Dark style.
-    let corners = if theme::rounded() { corners } else {
-        let c = |r: f32| r.min(2.0);
-        egui::epaint::CornerRadiusF32 { nw: c(corners.nw), ne: c(corners.ne), sw: c(corners.sw), se: c(corners.se) }
-    };
+    // Square corners in every style.
+    let c = |r: f32| r.min(2.0);
+    let corners = egui::epaint::CornerRadiusF32 { nw: c(corners.nw), ne: c(corners.ne), sw: c(corners.sw), se: c(corners.se) };
     let mut path = vec![];
     egui::epaint::tessellator::path::rounded_rectangle(&mut path, rect, corners);
     let colour = |y: f32| top.lerp_to_gamma(bottom, ((y - rect.min.y) / rect.height()).clamp(0.0, 1.0));
@@ -312,7 +310,7 @@ pub fn dialog_title(ui: &mut Ui, title: &str, closable: bool) {
 /// The room inside a dialog's frame.
 pub const DIALOG_MARGIN: i8 = 18;
 
-/// A card inside a panel: a slightly lighter box with a hairline edge and rounded corners.
+/// A card inside a panel: a slightly lighter box with a hairline edge.
 pub fn card() -> egui::Frame {
     egui::Frame::new().fill(*theme::SURFACE).stroke(egui::Stroke::new(1.0_f32, theme::LINE)).corner_radius(theme::PANEL_RADIUS - 2)
         .inner_margin(egui::Margin::symmetric(8, 6))
@@ -321,7 +319,7 @@ pub fn card() -> egui::Frame {
 /// The height of a panel's tab strip.
 pub const HEADER_HEIGHT: f32 = theme::TAB_HEIGHT;
 
-/// Paints a panel's top strip (tabs or toolbar) across the whole panel, with the panel's rounded top corners and a
+/// Paints a panel's top strip (tabs or toolbar) across the whole panel, with the panel's top corners and a
 /// hairline under it. `top` is where the strip starts.
 pub fn header_strip(ui: &Ui, top: f32) -> egui::Rect {
     let full = ui.max_rect();

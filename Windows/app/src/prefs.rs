@@ -30,7 +30,7 @@ pub enum InterfaceStyle {
     /// Neutral dark greys and square corners, as in Premiere.
     #[default]
     Dark,
-    /// The first look: navy panels with rounded corners.
+    /// The first look: navy panels.
     MidnightBlue,
 }
 
