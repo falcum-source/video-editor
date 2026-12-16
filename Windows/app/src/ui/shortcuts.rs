@@ -14,7 +14,7 @@ use std::sync::{OnceLock, RwLock};
 pub enum Action {
     // File
     NewProject, NewSequence, OpenProject, Save, Import, ImportProject, Export, CloseProject, Exit,
-    ArchiveProject, Versions, OpenArchive, ExportQueue, ExportFrame, ExportGif, ExportForEditors, ExportChapters,
+    ArchiveProject, Versions, OpenArchive, ExportQueue, Caches, ExportFrame, ExportGif, ExportForEditors, ExportChapters,
     // Edit
     Undo, Redo, Cut, Copy, Paste, Delete, RippleDelete, SelectAll, Deselect, Preferences,
     // Clip
@@ -47,10 +47,10 @@ pub enum Action {
 
 impl Action {
     /// Every action, in menu order.
-    pub const ALL: [Action; 146] = {
+    pub const ALL: [Action; 147] = {
         use Action::*;
         [NewProject, NewSequence, OpenProject, Save, Import, ImportProject, Export, CloseProject, Exit,
-         ArchiveProject, Versions, OpenArchive, ExportQueue, ExportFrame, ExportGif, ExportForEditors, ExportChapters,
+         ArchiveProject, Versions, OpenArchive, ExportQueue, Caches, ExportFrame, ExportGif, ExportForEditors, ExportChapters,
          Undo, Redo, Cut, Copy, Paste, Delete, RippleDelete, SelectAll, Deselect, Preferences,
          Split, SplitAll, RippleTrimPrevious, RippleTrimNext, Speed, DetachAudio, Unlink, Duplicate, AddTransition,
          AddAudioTransition, AddTitle, Nest, Unnest, OpenCompound, AddAdjustmentLayer, CreateMulticam,
@@ -76,7 +76,7 @@ impl Action {
         match self {
             NewProject => "New project", NewSequence => "New sequence", OpenProject => "Open project…", Save => "Save", Import => "Import media…",
             ImportProject => "Import project…", Export => "Export…", CloseProject => "Close project", Exit => "Exit",
-            ArchiveProject => "Archive project…", Versions => "Versions…", OpenArchive => "Open archive…",
+            ArchiveProject => "Archive project…", Versions => "Versions…", Caches => "Caches…", OpenArchive => "Open archive…",
             ExportFrame => "Export frame…", ExportGif => "Export GIF…",
             ExportQueue => "Export queue…", ExportForEditors => "Export for other editors…", ExportChapters => "Export chapters…",
             Undo => "Undo", Redo => "Redo", Cut => "Cut", Copy => "Copy", Paste => "Paste", Delete => "Delete",
@@ -121,7 +121,7 @@ impl Action {
         use Action::*;
         match self {
             NewProject | NewSequence | OpenProject | Save | Import | ImportProject | Export | CloseProject | Exit | ArchiveProject
-            | Versions | OpenArchive | ExportQueue | ExportFrame | ExportGif | ExportForEditors | ExportChapters => "File",
+            | Versions | Caches | OpenArchive | ExportQueue | ExportFrame | ExportGif | ExportForEditors | ExportChapters => "File",
             Undo | Redo | Cut | Copy | Paste | Delete | RippleDelete | SelectAll | Deselect | Preferences => "Edit",
             Split | SplitAll | RippleTrimPrevious | RippleTrimNext | Speed | DetachAudio | Unlink | Duplicate
             | AddTransition | AddAudioTransition | AddTitle | Nest | Unnest | OpenCompound | AddAdjustmentLayer
