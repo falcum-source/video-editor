@@ -33,7 +33,8 @@ struct TranscriptPanel: View {
     @State private var replacement = ""
     @State private var speakerChange: SpeakerChange?
     @State private var reviewingSpeakers = false
-    @State private var missingOnly = false
+    @State private var reviewFilter = TranscriptDocument.ReviewFilter.all
+    @State private var lastConfirmation: (token: TranscriptStore.Confirmation, run: ClosedRange<Int>)?
     @State private var reviewSpeakers: [UUID: Set<Int>] = [:]
     @State private var resumeReview: (input: Input, selection: ClosedRange<Int>)?
 
@@ -53,11 +54,13 @@ struct TranscriptPanel: View {
         let project: Project
         let path: [UUID]
         let files: [UUID: Transcript]
+        let inferred: [UUID: Set<Int>]
         let source: UUID?
     }
 
     private var input: Input {
-        Input(project: model.project, path: model.timelinePath, files: store.all, source: source)
+        Input(project: model.project, path: model.timelinePath, files: store.all,
+              inferred: store.inferredSpeakerWords, source: source)
     }
     private let sky = Color(red: 0.49, green: 0.75, blue: 1)
     private let card = Color(red: 0.137, green: 0.153, blue: 0.196)
@@ -370,6 +373,7 @@ struct TranscriptPanel: View {
     @MainActor
     private func reload() async {
         let snapshot = input
+        guard documentInput != snapshot else { return }
         error = nil
         document = nil
         documentInput = nil
@@ -383,7 +387,7 @@ struct TranscriptPanel: View {
             let included = snapshot.source.map { id in snapshot.files.filter { $0.key == id } } ?? snapshot.files
             let words = TimelineSpeech.words(snapshot.project, files: included)
             return TranscriptDocument(timeline: words, source: snapshot.source, files: snapshot.files,
-                                      rate: snapshot.project.settings.frameRate)
+                                      rate: snapshot.project.settings.frameRate, inferred: snapshot.inferred)
         }.value
         guard !Task.isCancelled, snapshot == input else { return }
         documentInput = snapshot
@@ -394,13 +398,14 @@ struct TranscriptPanel: View {
         guard let resumeReview, resumeReview.input == snapshot,
               next.words.indices.contains(resumeReview.selection.upperBound) else {
             reviewingSpeakers = false
+            lastConfirmation = nil
             return
         }
-        if missingOnly && !next.unlabelled.isEmpty {
-            selection = next.speakerPassage(from: resumeReview.selection, forward: true, missingOnly: true)
+        if reviewFilter != .all && !next.runs(reviewFilter).isEmpty {
+            selection = next.speakerPassage(from: resumeReview.selection, forward: true, filter: reviewFilter)
             if source == nil, let selection { model.editorSeek(next.words[selection.lowerBound].start) }
         } else {
-            missingOnly = false
+            reviewFilter = .all
             selection = resumeReview.selection
         }
     }
@@ -429,7 +434,10 @@ struct TranscriptPanel: View {
         VStack(spacing: 4) {
             if reviewingSpeakers {
                 TranscriptSpeakerReview(model: model, document: doc, selection: $selection,
-                                        missingOnly: $missingOnly, source: source) { reviewingSpeakers = false }
+                                        filter: $reviewFilter, source: source) {
+                    lastConfirmation = nil
+                    reviewingSpeakers = false
+                }
             } else {
                 searchBar(doc)
             }
@@ -437,6 +445,7 @@ struct TranscriptPanel: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             if reviewingSpeakers {
                 if let selection, doc.words.indices.contains(selection.upperBound) {
+                    confirmationActions(selection, in: doc)
                     speakerActions(selection, in: doc)
                 } else {
                     Text("Select words or tap a timecode.").font(.caption).foregroundStyle(.secondary)
@@ -466,9 +475,11 @@ struct TranscriptPanel: View {
                 Button {
                     model.player.pause()
                     reviewSpeakers = doc.usedByFile
-                    missingOnly = selection == nil && !doc.unlabelled.isEmpty
+                    reviewFilter = .all
                     if selection == nil {
-                        selection = doc.speakerPassage(from: nil, forward: true, missingOnly: missingOnly)
+                        if !doc.unlabelled.isEmpty { reviewFilter = .unlabelled }
+                        else if !doc.detected.isEmpty { reviewFilter = .detected }
+                        selection = doc.speakerPassage(from: nil, forward: true, filter: reviewFilter)
                         if source == nil, let selection { model.editorSeek(doc.words[selection.lowerBound].start) }
                     }
                     reviewingSpeakers = true
@@ -507,6 +518,64 @@ struct TranscriptPanel: View {
             guard !Task.isCancelled, term == query, doc.id == document?.id else { return }
             matches = found
             if jumpToFirstMatch && !found.isEmpty { jump(0, in: doc) }
+        }
+    }
+
+    private func updateConfirmation(in doc: TranscriptDocument, from run: ClosedRange<Int>, undo: Bool) {
+        var next = doc
+        next.updateDetected(store.inferredSpeakerWords)
+        document = next
+        documentInput = input
+        reviewFilter = next.detected.isEmpty ? .all : .detected
+        selection = undo || next.detected.isEmpty ? run : next.speakerPassage(from: run, forward: true, filter: .detected)
+        if source == nil, let selection { model.editorSeek(next.words[selection.lowerBound].start) }
+    }
+
+    @ViewBuilder
+    private func confirmationActions(_ run: ClosedRange<Int>, in doc: TranscriptDocument) -> some View {
+        let candidate = doc.detection(run)
+        if candidate != nil || lastConfirmation != nil {
+            HStack(spacing: 6) {
+                if let candidate {
+                    let names = store.all[candidate.mediaID]?.speakers ?? []
+                    let name = names.indices.contains(candidate.speaker)
+                        ? names[candidate.speaker].trimmingCharacters(in: .whitespacesAndNewlines) : ""
+                    let label = name.isEmpty ? "Speaker \(candidate.speaker + 1)" : name
+                    let count = candidate.scope.sourceWords
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(label).fontWeight(.semibold).lineLimit(1)
+                        Text("\(count) \(count == 1 ? "word" : "words") · \(candidate.scope.timelineWords) in timeline")
+                            .lineLimit(2).foregroundStyle(.secondary)
+                    }
+                    Spacer(minLength: 0)
+                    Button("Confirm") {
+                        guard canEdit(run, in: doc) else { return }
+                        model.speakerAudition.stop()
+                        guard let token = store.confirmSpeaker(candidate.speaker, in: candidate.mediaID,
+                                                               words: candidate.indices) else { return }
+                        lastConfirmation = (token, run)
+                        updateConfirmation(in: doc, from: run, undo: false)
+                    }
+                    .accessibilityLabel("Confirm \(label)")
+                    .accessibilityHint(candidate.scope.summary + " Uses these words as examples for later scans this session.")
+                } else {
+                    Text("Last confirmation").foregroundStyle(.secondary)
+                    Spacer()
+                }
+                if let lastConfirmation {
+                    Button {
+                        guard canEdit(run, in: doc) else { return }
+                        model.speakerAudition.stop()
+                        self.lastConfirmation = nil
+                        guard store.undoConfirmation(lastConfirmation.token) else { return }
+                        updateConfirmation(in: doc, from: lastConfirmation.run, undo: true)
+                    } label: {
+                        Label("Undo", systemImage: "arrow.uturn.backward")
+                    }.accessibilityLabel("Undo speaker confirmation")
+                }
+            }
+            .font(.caption)
+            .buttonStyle(TranscriptButtonStyle())
         }
     }
 
@@ -712,6 +781,7 @@ struct TranscriptPanel: View {
         }
         error = nil
         if reviewingSpeakers && documentInput != input {
+            lastConfirmation = nil
             reviewSpeakers.merge(doc.usedByFile) { $0.union($1) }
             resumeReview = (input, change.run)
         }
