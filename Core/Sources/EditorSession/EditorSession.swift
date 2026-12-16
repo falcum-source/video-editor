@@ -175,6 +175,15 @@ public final class EditorSession {
         var preFader: Bool?
         var strip: String?
         var voiceMic: VoiceMic?
+        /// `autoCensor` (AutoCensor.swift): a transcript used for every media file, the clean-up rules, the sound
+        /// for every swear word found, the bleep's pitch, the replacement's samples (for reverse and custom), and
+        /// whether the censors whose word is gone are removed too.
+        var transcript: Transcript?
+        var cleanup: CaptionCleanup?
+        var censorSound: WordCensor.Sound?
+        var pitch: Double?
+        var samples: [Double]?
+        var removePrevious: Bool?
         /// For `addTemplate`.
         var template: GraphicTemplate?
         var options: TemplateOptions?
@@ -908,6 +917,24 @@ public final class EditorSession {
         case "setMixVoiceMic":
             let strip = try mixStrip(r), effect = try need(r.effectID), mic = try need(r.voiceMic)
             try perform("Microphone") { try $0.setMixVoiceMic(mic, of: effect, in: strip) }
+
+        case "autoCensor":
+            let template = try need(r.transcript), sound = try need(r.censorSound), cleanup = r.cleanup ?? CaptionCleanup()
+            try perform("Censor words") { p in
+                var transcripts: [UUID: Transcript] = [:]
+                for item in p.media { var t = template; t.mediaID = item.id; transcripts[item.id] = t }
+                var choices: [String: WordCensor.Sound] = [:], replacements: [String: [Int: Data]] = [:]
+                for hit in p.censorHits(transcripts, cleanup: cleanup) {
+                    choices[hit.id] = sound
+                    if let samples = r.samples {
+                        let data = WordCensor.encode(samples.map { Float($0) }, reverse: sound == .reverse)
+                        replacements[hit.id] = Dictionary(uniqueKeysWithValues: (0..<8).map { ($0, data) })
+                    }
+                }
+                let removing = r.removePrevious == true ? Set(p.previousCensors(transcripts, cleanup: cleanup)) : []
+                try p.autoCensor(transcripts, choices: choices, cleanup: cleanup, pitch: r.pitch ?? 1000, level: r.level ?? 1,
+                                 replacements: replacements, removing: removing)
+            }
 
         case "addTemplate":
             let template = try need(r.template), time = try need(r.time)

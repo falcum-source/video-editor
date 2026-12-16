@@ -10,6 +10,7 @@ pub mod audio_streams;
 pub mod audio_sync;
 pub mod beats;
 pub mod bins;
+pub mod censor;
 pub mod chapters;
 pub mod clipboard;
 pub mod color;

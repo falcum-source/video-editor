@@ -782,7 +782,34 @@ fn random_newer_request(rng: &mut Rng) -> (Value, Vec<(&'static str, Target)>) {
     let modes = ["nearestFree", "ripple", "overwrite"];
     let bits = |rng: &mut Rng| if rng.chance(10) { 0 } else { (rng.next() as u32) & (rng.next() as u32) };
     let tracks = |rng: &mut Rng| rng.below(3) as i64 - 1;
-    match rng.below(43) {
+    match rng.below(46) {
+        // Censoring swear words: a transcript said in every file, the clean-up rules and one sound for every hit.
+        43 | 44 => {
+            let said = ["Well", "fuck", "this", "shit!", "is", "WTF", "nice", "Scheiße", "assess"];
+            let s = Time::PER_SECOND;
+            let words: Vec<Value> = said.iter().enumerate().map(|(i, w)| {
+                let length = if rng.chance(10) { 0 } else { s * 2 / 5 };
+                json!({"text": w, "start": i as i64 * s * 3 / 5 + rng.below(3) as i64 * s / 25, "duration": length, "confidence": 0.9})
+            }).collect();
+            let mut cleanup = json!({"profanity": rng.pick(&["off", "mask", "hide"])});
+            if rng.chance(30) { cleanup["extraProfanity"] = json!(["nice*"]); }
+            if rng.chance(30) { cleanup["allowedWords"] = json!(["shit"]); }
+            let mut request = json!({"op": "autoCensor", "transcript": {"mediaID": "00000000-0000-0000-0000-000000000000", "locale": "en", "words": words},
+                "cleanup": cleanup, "censorSound": rng.pick(&["bleep", "mute", "reverse", "custom"]),
+                "pitch": rng.unit() * 5000.0, "level": rng.unit() * 2.0 - 0.5, "removePrevious": rng.chance(30)});
+            if rng.chance(60) { request["samples"] = json!([0.1, -0.5, 0.9, rng.unit() * 2.0 - 1.0]); }
+            (request, vec![])
+        }
+        // A timed caption saying some of them.
+        45 => {
+            let s = Time::PER_SECOND;
+            let words: Vec<Value> = ["oh", "Fuck!", "this", "shit"].iter().enumerate()
+                .map(|(i, w)| json!({"text": w, "start": i as i64 * s * 3 / 5 + s * 3 / 5, "duration": s * 2 / 5})).collect();
+            let mut title = title_content(rng);
+            title["text"] = json!("oh Fuck! this shit");
+            title["words"] = json!(words);
+            (json!({"op": "insertTitle", "time": rng.time(2), "title": title}), vec![("trackID", Target::VideoTrack(rng.below(3)))])
+        }
         // The mixer's routing: submixes and where tracks and submixes go.
         37 | 40 => {
             let sub = |rng: &mut Rng| ("submixID", Target::Submix(rng.below(4)));

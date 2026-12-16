@@ -119,6 +119,14 @@ struct Request {
     pre_fader: Option<bool>,
     strip: Option<String>,
     voice_mic: Option<String>,
+    // `autoCensor` (censor.rs): a transcript used for every media file, the clean-up rules, the sound for every
+    // swear word found, the bleep's pitch, the replacement's samples, and whether censors whose word is gone go too.
+    transcript: Option<crate::transcript::Transcript>,
+    cleanup: Option<crate::censor::CaptionCleanup>,
+    censor_sound: Option<crate::censor::CensorSound>,
+    pitch: Option<f64>,
+    samples: Option<Vec<f64>>,
+    remove_previous: Option<bool>,
     template: Option<crate::templates::GraphicTemplate>,
     options: Option<crate::templates::TemplateOptions>,
     nest: Option<bool>,
@@ -958,6 +966,30 @@ impl Session {
             "setMixVoiceMic" => {
                 let (strip, e, mic) = (mix_strip(&r)?, need(r.effect_id)?, need(r.voice_mic.clone())?);
                 edit(perform(h, open, "Microphone", |p| p.set_mix_voice_mic(&mic, e, strip)))?;
+            }
+            "autoCensor" => {
+                use crate::censor::{word_id, CensorSound, WordCensor};
+                use std::collections::HashMap;
+                let (template, sound) = (need(r.transcript.clone())?, need(r.censor_sound)?);
+                let cleanup = r.cleanup.clone().unwrap_or_default();
+                let (pitch, level, samples, remove) = (r.pitch.unwrap_or(1000.0), r.level.unwrap_or(1.0), r.samples.clone(), r.remove_previous == Some(true));
+                edit(perform(h, open, "Censor words", |p| {
+                    let transcripts: HashMap<Id, crate::transcript::Transcript> = p.media.iter()
+                        .map(|m| { let mut t = template.clone(); t.media_id = m.id; (m.id, t) }).collect();
+                    let none = HashMap::new();
+                    let (mut choices, mut replacements) = (HashMap::new(), HashMap::new());
+                    for hit in p.censor_hits(&transcripts, &cleanup, None, &none) {
+                        let id = word_id(hit.clip_id, hit.index);
+                        choices.insert(id.clone(), sound);
+                        if let Some(samples) = &samples {
+                            let floats: Vec<f32> = samples.iter().map(|&v| v as f32).collect();
+                            let data = WordCensor::encode(&floats, sound == CensorSound::Reverse);
+                            replacements.insert(id, (0..8).map(|s| (s, data.clone())).collect::<HashMap<i64, Vec<u8>>>());
+                        }
+                    }
+                    let removing = if remove { p.previous_censors(&transcripts, &cleanup, None, &none) } else { vec![] };
+                    p.auto_censor(&transcripts, &choices, &cleanup, pitch, level, &replacements, &removing, &none)
+                }))?;
             }
             "addTemplate" => {
                 let (template, time) = (need(r.template)?, need(r.time)?);
