@@ -4,7 +4,7 @@
 
 use super::{theme, widgets};
 use crate::editor::Editor;
-use egui::{Color32, RichText};
+use egui::RichText;
 use std::path::PathBuf;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

@@ -374,15 +374,21 @@ final class MediaManager: ObservableObject {
 
     /// A proxy as the builder reads it: the proxy's picture with the original's sound, turn and length, so
     /// nothing about timing or placement differs from the original.
-    private func openProxy(_ url: URL, for id: UUID) async -> MediaLibrary.Loaded? {
+    func openProxy(_ url: URL, for id: UUID) async -> MediaLibrary.Loaded? {
         guard let original = library.entry(id) else { return nil }
+        // A nil picture revision disables mask reuse. Verify the proxy itself,
+        // including regeneration at the same path, once when opening it.
+        let revision = await MediaFileIdentity.read(url)
         let asset = AVURLAsset(url: url, options: [AVURLAssetPreferPreciseDurationAndTimingKey: true])
         guard let track = try? await asset.loadTracks(withMediaType: .video).first,
               let size = try? await track.load(.naturalSize) else { return nil }
+        let hold = await PictureHold.load(track)
+        let current = await MediaFileIdentity.read(url)
         // Every sound track comes from the original (proxies have none of their own).
         return MediaLibrary.Loaded(asset: asset, video: track, audio: original.audio, naturalSize: size,
                                    preferredTransform: original.preferredTransform, length: original.length,
-                                   audioTracks: original.audioTracks)
+                                   audioTracks: original.audioTracks, fileIdentity: revision == current ? revision : nil,
+                                   hold: hold)
     }
 
     /// Where an item's proxy goes (`hdr`: the file is HLG or PQ, `VideoTraits.isHDR`); nil for an item whose file

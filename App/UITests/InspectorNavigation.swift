@@ -6,11 +6,18 @@ extension XCUIApplication {
     @MainActor
     func revealClipActions(file: StaticString = #filePath, line: UInt = #line) {
         let inspector = scrollViews["editor.clipInspector"].firstMatch
-        XCTAssertTrue(inspector.waitForExistence(timeout: 5), file: file, line: line)
+        guard inspector.appears(within: 5) else {
+            return XCTFail("Clip inspector did not open", file: file, line: line)
+        }
         let settings = buttons["Clip settings"].firstMatch
-        for _ in 0..<8 where !settings.isHittable { inspector.swipeDown() }
-        for _ in 0..<4 where !settings.isHittable { inspector.swipeUp() }
-        XCTAssertTrue(settings.waitForHittable(), file: file, line: line)
+        for attempt in 0..<12 {
+            if settings.exists && settings.isHittable { break }
+            if attempt < 8 { inspector.swipeDown() }
+            else { inspector.swipeUp() }
+        }
+        guard settings.waitForHittable() else {
+            return XCTFail("Cannot reach Clip settings. \(settings.debugDescription)", file: file, line: line)
+        }
         if !settings.isSelected { settings.tap() }
     }
 

@@ -7,7 +7,8 @@ import Foundation
 /// Settings: amount, tone, space, character. The amount is glided inside the core (about 15 ms), so keyframes that
 /// change it once per stretch don't click.
 final class SoundMoodAudioProcessor: AudioProcessor {
-    let processor: SoundMoodProcessor
+    private let processor: SoundMoodProcessor
+    private var needsReset = false
 
     init(_ format: AudioFormat, mood: SoundMood) {
         processor = SoundMoodProcessor(mood: mood, sampleRate: format.sampleRate, channels: format.channels)
@@ -15,11 +16,17 @@ final class SoundMoodAudioProcessor: AudioProcessor {
 
     override func configure(_ v: UnsafePointer<Double>) {
         processor.set(amount: v[0], tone: v[1], space: v[2], character: v[3])
+        // Reset jumps to the configured values. Set them first so neither
+        // a seek nor a reused delay line glides from the previous clip.
+        if needsReset {
+            processor.reset()
+            needsReset = false
+        }
     }
 
     override func process(_ channels: UnsafePointer<UnsafeMutablePointer<Float>>, count: Int, frames: Int) {
         processor.process(channels, count: count, frames: frames)
     }
 
-    override func reset() { processor.reset() }
+    override func reset() { needsReset = true }
 }

@@ -14,6 +14,8 @@ struct ExchangeReview {
     private(set) var hasPrivateEdits = false
     private(set) var hasHiddenContent = false
     private var sourceMayRestoreAudio = false
+    private var multipleMics = false
+    private var multicam = false
 
     /// Keep all lanes, so omitting a clip cannot promote another lane in an
     /// EDL or change a multicam angle. XML supports disabled lanes, but the
@@ -21,6 +23,12 @@ struct ExchangeReview {
     mutating func prepare(_ project: inout Project, format: ExchangeFormat) {
         let streams = Dictionary(project.media.lazy.map { ($0.id, $0.audioStreamCount) },
                                  uniquingKeysWith: { first, _ in first })
+        let cameras = Set(project.nested.compactMap { $0.multicam != nil ? $0.id : nil })
+        if !cameras.isEmpty {
+            multicam = (project.tracks + project.nested.flatMap(\.tracks)).contains { track in
+                track.clips.contains { $0.isEnabled && cameras.contains($0.mediaID) }
+            }
+        }
         prepare(&project.tracks, format: format, streams: streams)
         for i in project.nested.indices {
             prepare(&project.nested[i].tracks, format: format, streams: streams)
@@ -64,6 +72,7 @@ struct ExchangeReview {
                     hasHiddenContent = true
                 }
                 let count = streams[clip.mediaID] ?? 0
+                if count > 1 { multipleMics = true }
                 if count > 1 || (count > 0 && (track.muted || clip.muted)) {
                     sourceMayRestoreAudio = true
                 }
@@ -91,6 +100,12 @@ struct ExchangeReview {
 
     func disclosure(media: ArchiveMediaMode, referencesFiles: Bool) -> String? {
         var lines: [String] = []
+        if multipleMics {
+            lines.append("Microphone choices and mixes may change. Check each source track in the other editor.")
+        }
+        if multicam {
+            lines.append("Multicam switching won’t transfer. Check the picture and audio for each angle.")
+        }
         if hasPrivateEdits {
             lines.append("Bleeps, word mutes and masks don’t transfer. Share a rendered video to keep those edits.")
         }

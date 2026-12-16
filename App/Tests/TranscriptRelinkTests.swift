@@ -11,6 +11,28 @@ final class TranscriptRelinkTests: XCTestCase {
         super.tearDown()
     }
 
+    func testNewImportKeepsTheSameWordsAndMicrophonesThroughUndoRedo() throws {
+        let project = Project(name: "Empty")
+        let store = TranscriptStore(folder: folder, media: project.media)
+        var history = History(project)
+        let item = MediaItem(name: "Guest", kind: .audio, fileName: "guest.wav", duration: Time(seconds: 1))
+        history.perform("Import") { $0.media.append(item) }
+        store.rememberAddedMedia(history.project.media)
+        let word = TranscriptWord(text: "Edited", start: .zero, duration: item.duration, speaker: 0)
+        let file = Transcript(mediaID: item.id, locale: "en", words: [word], speakers: ["Kai"])
+        try store.saveDetected([item.id: file], streams: [item.id: [0]], chosen: [item.id])
+        let data = try Data(contentsOf: folder.appendingPathComponent(item.id.uuidString + ".json"))
+        XCTAssertEqual(try JSONDecoder().decode(StoredTranscript.self, from: data).source, item.fileName)
+        let imported = history.project
+        history.undo()
+        try store.followRelinkHistory(from: imported, to: history.project)
+        history.redo()
+        try store.followRelinkHistory(from: project, to: history.project)
+        XCTAssertEqual(store.transcript(item.id), file)
+        XCTAssertEqual(store.confirmedMicrophones[item.id], [0])
+        XCTAssertEqual(TranscriptStore(folder: folder, media: imported.media).transcript(item.id), file)
+    }
+
     func testUndoAndRedoSwapOnlyThisRecordingsCorrectionsAndMicChoices() throws {
         let store = TranscriptStore(folder: folder)
         let id = UUID()

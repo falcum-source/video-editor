@@ -1,0 +1,203 @@
+import XCTest
+@testable import Editor
+
+final class WorkspacePresetTests: XCTestCase {
+    private let sizes = [
+        CGSize(width: 720, height: 330), CGSize(width: 744, height: 540),
+        CGSize(width: 1024, height: 700), CGSize(width: 1194, height: 720),
+        CGSize(width: 1366, height: 930)
+    ]
+
+    func testStudioKeepsTheBrowserStackBesideControlsAndProgram() throws {
+        for size in sizes {
+            let layout = WorkspacePreset.studio.layout
+            let tiles = Dictionary(uniqueKeysWithValues: layout.tiles(in: size).map { ($0.pane, $0.rect) })
+            let project = try XCTUnwrap(tiles[.project])
+            let effects = try XCTUnwrap(tiles[.effects])
+            let controls = try XCTUnwrap(tiles[.controls])
+            let program = try XCTUnwrap(tiles[.program])
+            let timeline = try XCTUnwrap(tiles[.sequence])
+            XCTAssertEqual(project.maxY + 3, effects.minY, accuracy: 0.001)
+            XCTAssertEqual(project.width, effects.width)
+            XCTAssertEqual(effects.maxX + 3, controls.minX, accuracy: 0.001)
+            XCTAssertEqual(effects.maxY, controls.maxY, accuracy: 0.001)
+            XCTAssertEqual(controls.maxX + 3, program.minX, accuracy: 0.001)
+            XCTAssertEqual(controls.maxY, program.maxY)
+            XCTAssertEqual(program.maxY + 3, timeline.minY, accuracy: 0.001)
+            XCTAssertEqual(timeline.maxX, size.width)
+            XCTAssertGreaterThanOrEqual(program.width, 286)
+        }
+    }
+
+    func testStudioShrinksContinuouslyAndProtectsBothHalvesOfTheStack() throws {
+        for threeRows in [false, true] {
+            var panels = try XCTUnwrap(WorkspacePreset.studio.layout.panels)
+            if threeRows { panels.move(.controls, to: .middle) }
+            let effects = try XCTUnwrap(panels.dock(of: .effects))
+            for first in [false, true] {
+                var previous = [PanelDock: CGRect]()
+                for height in 0...720 {
+                    let canvas = PanelLayout(size: CGSize(width: 720, height: height),
+                                             rowFraction: 0.58, sideFraction: 40.0 / 168, timelineFirst: first)
+                    let frames = canvas.frames(panels)
+                    for (dock, rect) in frames {
+                        XCTAssertGreaterThanOrEqual(rect.minY, -0.001)
+                        XCTAssertLessThanOrEqual(rect.maxY, CGFloat(height) + 0.001)
+                        for (other, frame) in frames where other != dock {
+                            XCTAssertTrue(frame.intersection(rect).isEmpty)
+                        }
+                        if let old = previous[dock] {
+                            XCTAssertEqual(old.minY, rect.minY, accuracy: 1.001)
+                            XCTAssertEqual(old.maxY, rect.maxY, accuracy: 1.001)
+                        }
+                    }
+                    // Every pane has room for a header and a 44 pt target once
+                    // the window fits all three (or four) vertically aligned panes.
+                    if height >= (threeRows ? 365 : 273) {
+                        for dock in [PanelDock.left, effects, .bottom] {
+                            XCTAssertGreaterThanOrEqual(try XCTUnwrap(frames[dock]).height, 89)
+                        }
+                    }
+                    if !threeRows && height == 330 {
+                        XCTAssertEqual(frames[.bottom]?.height, 146)
+                    }
+                    if !threeRows && height == 720 {
+                        XCTAssertEqual(try XCTUnwrap(frames[.centre]).height, 720 * 0.58, accuracy: 0.001)
+                    }
+                    previous = frames
+                }
+            }
+        }
+    }
+
+    func testResizeStackWithoutMovingNeighbouringPanelsOrTimeline() throws {
+        let config = WorkspacePreset.studio.layout
+        for size in sizes {
+            for first in [false, true] {
+                var panels = try XCTUnwrap(config.panels)
+                let canvas = PanelLayout(size: size, rowFraction: 0.58, sideFraction: 40.0 / 168, timelineFirst: first)
+                let initial = canvas.frames(panels)
+                let lower = try XCTUnwrap(panels.dock(of: .effects))
+                let row = PanelSplit(direction: .rows, layout: canvas, panels: panels)
+                let rowGrip = try XCTUnwrap(row.grip(58))
+                let timeline = try XCTUnwrap(initial[.bottom])
+                XCTAssertEqual(rowGrip.y, first ? timeline.maxY + 1.5 : timeline.minY - 1.5, accuracy: 0.001)
+                let grip = PanelSplit(direction: .stack(.left), layout: canvas, panels: panels)
+                if let origin = grip.origin {
+                    let end = PanelSplit.Drag(grip, from: origin).destination(CGSize(width: 0, height: -160))
+                    panels.setStackPercent(end.percent, for: .left)
+                    let result = canvas.frames(panels)
+                    XCTAssertEqual(end.point.y, try XCTUnwrap(result[lower]).minY - 1.5, accuracy: 0.001)
+                    XCTAssertLessThan(end.percent, 52)
+                    for dock in [PanelDock.innerLeft, .centre, .bottom] { XCTAssertEqual(result[dock], initial[dock]) }
+                }
+                panels.setStackPercent(120, for: .left)
+                XCTAssertEqual(panels.stackPercent(.left), 70)
+                panels.setStackPercent(-10, for: .left)
+                XCTAssertEqual(panels.stackPercent(.left), 30)
+            }
+        }
+    }
+
+    func testFloatingEitherHalfPreservesItsColumnAndDockRestoresTheSplit() throws {
+        for pane in [EditorPane.project, .effects] {
+            var panels = try XCTUnwrap(WorkspacePreset.studio.layout.panels)
+            let other: EditorPane = pane == .project ? .effects : .project
+            panels.setStackPercent(42, for: .left)
+            let canvas = PanelLayout(size: sizes[3], rowFraction: 0.58, sideFraction: 0.24, timelineFirst: false)
+            let original = canvas.frames(panels)
+            let column = canvas.columnFrame(.left, in: panels, frames: original)
+            panels.float(pane)
+            XCTAssertEqual(panels.active(.left), other)
+            XCTAssertEqual(canvas.frames(panels)[.left], column)
+            let data = try JSONEncoder().encode(panels)
+            panels = try XCTUnwrap(SavedPanelReader().read(data).custom)
+            panels.dock(pane)
+            XCTAssertTrue(panels.windows.isEmpty)
+            XCTAssertEqual(canvas.frames(panels), original)
+            XCTAssertEqual(panels.active(.left), .project)
+            panels.float(pane)
+            panels.move(.controls, to: .left)
+            panels.dock(pane)
+            XCTAssertTrue(panels.containsEachPanelOnce)
+            XCTAssertEqual(panels.dock(of: .controls), .left)
+        }
+    }
+
+    func testRememberTabsWindowsAndNamesWithoutSilentlyOverwriting() throws {
+        var config = WorkspacePreset.studio.layout
+        config.panels?.setStackPercent(64, for: .left)
+        config.panels?.float(.controls)
+        config.panels?.place(.controls, frame: CGRect(x: 630, y: 180, width: 280, height: 320))
+        var saved = WorkspaceCollection()
+        try saved.save(config, name: "  Main   cut\n")
+        let first = try XCTUnwrap(saved.entries.first)
+        XCTAssertEqual(first.name, "Main cut")
+        let data = try saved.data()
+        XCTAssertEqual(WorkspaceCollection(data: data), saved)
+        for name in ["MAIN Cut", " ", "studio", String(repeating: "x", count: 41)] {
+            XCTAssertThrowsError(try saved.save(WorkspacePreset.review.layout, name: name))
+        }
+        XCTAssertEqual(saved.entries, [first])
+        try saved.save(WorkspacePreset.review.layout, name: "Second cut", replacing: first)
+        XCTAssertEqual(saved.entries.first?.id, first.id)
+        XCTAssertThrowsError(try saved.remove(first))
+        XCTAssertThrowsError(try saved.save(config, name: "Stale edit", replacing: first))
+        try saved.remove(XCTUnwrap(saved.entries.first))
+        XCTAssertEqual(saved, WorkspaceCollection())
+        XCTAssertNil(WorkspaceCollection(data: Data("x".utf8)))
+        XCTAssertNil(WorkspaceCollection(data: try JSONEncoder().encode([first, first])))
+        config.monitorPercent = .max
+        XCTAssertThrowsError(try saved.save(config, name: "Broken"))
+    }
+
+    func testRejectMissingOrCyclicStackReferences() {
+        let groups = #""groups":["Left",["Project","Effects"],"Centre",["Program"],"Right",["Effect Controls"],"Bottom",["Sequence"]],"selected":[]"#
+        let reader = SavedPanelReader()
+        for pair in [
+            #""lowerDocks":["Left","Left"]"#, #""lowerDocks":["Centre","Bottom"]"#,
+            #""lowerDocks":["Left","Centre","Centre","Left"]"#, #""lowerDocks":["Left","Inner left"]"#,
+            #""stackPercents":["Right",50]"#, #""lowerDocks":["Left","Right"],"stackPercents":["Left",29]"#
+        ] {
+            let data = Data(("{"+groups+","+pair+"}").utf8)
+            XCTAssertTrue(reader.read(data).corrupt)
+        }
+    }
+
+    func testRepeatedStacksMovesDragsAndRestoresKeepEveryPanelReachable() throws {
+        var panels = try XCTUnwrap(WorkspacePreset.studio.layout.panels)
+        let reader = SavedPanelReader()
+        var seed: UInt64 = 123456
+        func pick<T>(_ options: [T]) -> T {
+            seed = seed &* 6364136223846793005 &+ 1442695040888963407
+            return options[Int((seed >> 32) % UInt64(options.count))]
+        }
+        for step in 0..<1500 {
+            let pane = pick(EditorPane.allCases)
+            switch pick(Array(0..<8)) {
+            case 0, 1: panels.stack(pane, below: pick(PanelDock.columns))
+            case 2: panels.float(pane)
+            case 3: panels.dock(pane)
+            case 4: _ = panels.insertColumn(pane, at: pick(Array(0...panels.columns.count)))
+            case 5: panels.reveal(pane)
+            default: panels.move(pane, to: pick(PanelDock.allCases), swap: pick([true, false]))
+            }
+            guard panels.containsEachPanelOnce else { return XCTFail("Missing panel after move \(step)") }
+            if step.isMultiple(of: 10) {
+                XCTAssertEqual(reader.read(try JSONEncoder().encode(panels)).custom, panels)
+            }
+            let canvas = PanelLayout(size: pick(sizes), rowFraction: 0.55, sideFraction: 0.25, timelineFirst: step % 2 == 0)
+            let rects = canvas.frames(panels)
+            for dock in PanelDock.allCases where panels.active(dock) != nil {
+                let frame = try XCTUnwrap(rects[dock])
+                XCTAssertGreaterThan(frame.height, 0)
+                XCTAssertGreaterThan(frame.width, 0)
+                XCTAssertGreaterThanOrEqual(frame.minX, -0.01)
+                XCTAssertGreaterThanOrEqual(frame.minY, -0.01)
+                XCTAssertLessThanOrEqual(frame.maxX, canvas.size.width + 0.01)
+                XCTAssertLessThanOrEqual(frame.maxY, canvas.size.height + 0.01)
+                for (other, rect) in rects where other != dock { XCTAssertFalse(frame.intersects(rect)) }
+            }
+        }
+    }
+}

@@ -20,9 +20,24 @@ final class EditorModel: ObservableObject {
     /// Proxies, optimised copies and media housekeeping; see EditorModel+Media.swift. Observe it for proxy progress.
     let mediaManager: MediaManager
     /// Heavy stretches rendered ahead of time; see EditorModel+RenderCache.swift. Observe it for the render bar.
-    lazy var renderCache = RenderCacheController(model: self)
+    private(set) var loadedRenderCache: RenderCacheController?
+    var renderCache: RenderCacheController {
+        get {
+            if let loadedRenderCache { return loadedRenderCache }
+            let cache = RenderCacheController(model: self)
+            loadedRenderCache = cache
+            return cache
+        }
+        set { loadedRenderCache = newValue }
+    }
 
-    @Published private(set) var history: History
+    @Published private(set) var history: History {
+        didSet {
+            if oldValue.project.media != history.project.media {
+                transcripts.rememberAddedMedia(history.project.media)
+            }
+        }
+    }
     /// The selected clip, if any: the one the inspector shows. With several selected (`selectedClipIDs`), the one
     /// chosen last. Setting it to a clip that isn't among `selectedClipIDs` selects that clip alone.
     @Published var selection: UUID? = nil {
@@ -44,6 +59,7 @@ final class EditorModel: ObservableObject {
     @Published var pendingVoiceOvers = 0
     /// Records voice-overs; see EditorModel+VoiceOver.swift.
     let voiceOver = VoiceOverRecorder()
+    let voiceOverRecovery: VoiceOverRecovery
     /// An unanswered microphone prompt must not start a take after closing the editor.
     var voiceOverRequest: UUID?
     /// How far making captions has got; see EditorModel+Captions.swift.
@@ -157,9 +173,7 @@ final class EditorModel: ObservableObject {
     private var rebuildWaits = false
     /// Drag previews are built here, off the main thread (`showLive`).
     private let buildQueue = DispatchQueue(label: "editor.timeline-build", qos: .userInteractive)
-    /// Goes up with every build on the main thread: a drag preview built off it before then is out of date.
-    private var buildGeneration = 0
-    private var liveBuildRunning = false
+    private var liveBuild = LivePreviewBuild()
     private var watching: Set<AnyCancellable> = []
 
     /// A drag is going on (between `beginDrag` and its end).
@@ -191,6 +205,7 @@ final class EditorModel: ObservableObject {
         self.exportOnly = exportOnly
         let library = MediaLibrary(folder: store.mediaFolder(project.id))
         self.library = library
+        voiceOverRecovery = VoiceOverRecovery(project: project.id, media: library.folder)
         player = PlayerEngine()
         exporter = Exporter()
         thumbnails = ThumbnailCache(library: library)
@@ -231,7 +246,9 @@ final class EditorModel: ObservableObject {
             self.thumbnails.trim()
             self.waveforms.trim()
             self.analysisAudio.removeAll()
-            if self.isOpen { self.renderCache.trimMemory() }
+            // A warning must never create a cache, scan its files or start
+            // a render timer in a queue-only editor.
+            self.loadedRenderCache?.trimMemory()
         }
         player.$isPlaying.removeDuplicates().sink { [weak self] playing in
             // Sent before the value changes: looked at once it has.
@@ -277,6 +294,7 @@ final class EditorModel: ObservableObject {
         speakerAudition.stop()
         if audioAnalysis.job == .remix { audioAnalysis.cancel() }
         cancelHighlights()
+        cancelAnalysis()
         // A drag that never ended (its screen went away under the finger) didn't happen.
         cancelDrag()
         // A voice-over going on is kept, as if stopped.
@@ -374,6 +392,7 @@ final class EditorModel: ObservableObject {
     /// player keeps its timeline and nothing is saved.
     func beginDrag() {
         guard dragStart == nil else { return }
+        liveBuild.invalidate()
         dragStart = project
         history.beginDrag()
         // What was waiting to be saved is saved after the drag.
@@ -423,6 +442,7 @@ final class EditorModel: ObservableObject {
                 return
             }
         }
+        voiceOverRecovery.undo(from: history.project, to: next.project)
         dragStart = nil
         history = next
         projectChanged()
@@ -714,7 +734,9 @@ final class EditorModel: ObservableObject {
     /// Gives the player its timeline again from the same project: media it plays became ready (a reversed copy).
     /// While playing, it waits until playing stops.
     func rebuildPlayer() {
-        guard mediaIsOpen else { return }
+        // Reverse preparation runs for queued exports too, and may finish
+        // after an editor was released. Only a live editor has a preview.
+        guard mediaIsOpen, !exportOnly, !retired else { return }
         guard dragStart == nil else {
             shown = nil   // built when the drag ends
             return
@@ -742,7 +764,7 @@ final class EditorModel: ObservableObject {
     /// The player's timeline of the project as it is now, built on the main thread, timed for the performance
     /// numbers. Makes any drag preview still being built elsewhere out of date.
     private func buildForPlayer() -> BuiltTimeline? {
-        buildGeneration += 1
+        liveBuild.invalidate()
         let began = ProcessInfo.processInfo.systemUptime
         let built = CompositionBuilder.build(project, library: library, filler: filler, media: previewMedia,
                                              meters: audioMeters.bus)
@@ -779,49 +801,25 @@ final class EditorModel: ObservableObject {
     ///
     /// The timeline is built on `buildQueue`, off the main thread, so a large timeline doesn't hold up the finger
     /// and the timeline under it; one build at a time, and when it is done the newest state is built next. Its
-    /// result is used only if nothing was built on the main thread meanwhile (`buildGeneration`: a drag that
-    /// ended, an undo) and the drag is still going on. The builder only reads plain values, the library (locked)
-    /// and opened files' tracks; the drawing and mix are handed to the player on the main thread.
+    /// result is used only during the same drag and if no main-thread rebuild superseded it.
     private func showLive() {
-        guard dragStart != nil, mediaIsOpen, let shown, shown != project,
-              EditorModel.timing(of: project) == EditorModel.timing(of: shown) else { return }
-        // The build going on looks again when it is done.
-        guard !liveBuildRunning else { return }
-        liveBuildRunning = true
+        guard !liveBuild.busy, dragStart != nil, mediaIsOpen, let shown else { return }
+        let target = project
+        guard shown != target, LivePreviewBuild.sameTiming(target, shown),
+              let generation = liveBuild.begin() else { return }
         lastLivePreview = ProcessInfo.processInfo.systemUptime
-        let target = project, generation = buildGeneration
         let library = self.library, filler = self.filler, meters = audioMeters.bus
         let media = EditorModel.detached(previewMedia)
         buildQueue.async { [weak self] in
             let built = CompositionBuilder.build(target, library: library, filler: filler, media: media, meters: meters)
             DispatchQueue.main.async {
                 guard let self else { return }
-                self.liveBuildRunning = false
-                guard generation == self.buildGeneration, self.dragStart != nil else { return }
-                if let built, let shown = self.shown,
-                   EditorModel.timing(of: target) == EditorModel.timing(of: shown), self.player.update(built) {
-                    self.shown = target
-                }
-                // The finger moved on meanwhile: its newest state next.
-                if self.shown != self.project { self.scheduleLivePreview() }
+                let next = self.liveBuild.finish(generation, dragging: self.dragStart != nil, shown: self.shown,
+                                                 target: target, current: self.project)
+                if next.apply, let built, self.player.update(built) { self.shown = target }
+                if next.follow { self.scheduleLivePreview() }
             }
         }
-    }
-
-    /// What decides which pieces of which files the player's timeline holds, and where: equal for two projects
-    /// whose timelines differ only in how they are drawn and mixed. (`PlayerEngine.update` checks the timeline
-    /// itself too; this only saves building one that can't be swapped in.)
-    private static func timing(of project: Project) -> [AnyHashable] {
-        var out: [AnyHashable] = [project.settings.frameRate, project.media.count]
-        for track in project.tracks {
-            out.append([track.id, track.kind, track.hidden, track.muted, track.clips.count] as [AnyHashable])
-            for c in track.clips {
-                let audible = c.volume > 0 || c.keyframes.volume.contains { $0.value > 0 }
-                out.append([c.id, c.mediaID, c.start, c.duration, c.sourceStart, c.speed, c.muted, audible,
-                            c.transitionIn, c.speedRamp, c.reversed, c.freeze, c.slowMotionQuality] as [AnyHashable])
-            }
-        }
-        return out
     }
 
     /// Saves a second from now, unless another change comes first and puts it off again.
@@ -859,6 +857,7 @@ final class EditorModel: ObservableObject {
         let snapshot = rootProject
         let disk = saved
         if snapshot == disk {
+            voiceOverRecovery.committed(snapshot)
             saveBase = snapshot
         } else if snapshot != saveBase {
             guard disk == saveBase else {
@@ -870,6 +869,7 @@ final class EditorModel: ObservableObject {
             }
             do {
                 try store.save(snapshot)
+                voiceOverRecovery.committed(snapshot)
                 saveBase = snapshot
                 versionKeeper.projectSaved(snapshot)
                 store.thumbnailer.schedule(self)
@@ -894,6 +894,7 @@ final class EditorModel: ObservableObject {
         speakerAudition.stop()
         if audioAnalysis.job == .remix { audioAnalysis.cancel() }
         cancelHighlights()
+        cancelAnalysis()
     }
 
     // MARK: Helpers

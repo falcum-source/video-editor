@@ -171,6 +171,15 @@ final class TranscriptStore: ObservableObject {
 
     func transcript(_ mediaID: UUID) -> Transcript? { all[mediaID] }
 
+    /// New imports were not present when the store opened. Remember their file
+    /// before saving words so Undo followed by Redo can recognize the recording.
+    /// Only relink and version restoration may change an existing binding.
+    func rememberAddedMedia(_ media: [MediaItem]) {
+        for item in media where item.hasFile && sources[item.id] == nil {
+            sources[item.id] = item.fileName
+        }
+    }
+
     private func file(_ mediaID: UUID) -> URL { folder.appendingPathComponent(mediaID.uuidString + ".json") }
 
     /// Keeps a transcript (replacing the one the file had).

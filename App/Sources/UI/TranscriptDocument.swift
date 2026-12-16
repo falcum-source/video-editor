@@ -14,6 +14,7 @@ struct TranscriptDocument: Sendable {
 
     let id = UUID()
     let timeline: [TimelineWord]
+    private let playback: TranscriptPlayback
     let words: [Word]
     let usedSpeakers: Set<Int>
     let usedByFile: [UUID: Set<Int>]
@@ -22,7 +23,10 @@ struct TranscriptDocument: Sendable {
     private(set) var text = ""
     private(set) var ranges: [NSRange] = []
     private(set) var passages: [ClosedRange<Int>] = []
+    private var reviewPassages: [ClosedRange<Int>] = []
     private(set) var unlabelled: [ClosedRange<Int>] = []
+    private(set) var unresolved: [ClosedRange<Int>] = []
+    var separatesCleared: Bool { !unresolved.isEmpty && unresolved.count != unlabelled.count }
     private(set) var detected: [ClosedRange<Int>] = []
     private(set) var headers: [NSRange] = []
 
@@ -30,6 +34,7 @@ struct TranscriptDocument: Sendable {
          inferred: [UUID: Set<Int>] = [:]) {
         // Source documents use timeline occurrences for the review count only.
         self.timeline = source == nil ? timeline : []
+        playback = TranscriptPlayback(self.timeline)
         var counts: [UUID: [Int: Int]] = [:]
         for word in timeline {
             counts[word.mediaID, default: [:]][word.index, default: 0] += 1
@@ -59,10 +64,14 @@ struct TranscriptDocument: Sendable {
 
         // UITextView offsets are UTF-16, even for accents and emoji.
         var offset = 0, paragraph = 0
+        var wasCleared = false
         for (i, word) in words.enumerated() {
-            if i == 0 || i - paragraph >= 45 || word.speaker != words[i - 1].speaker ||
+            let original = files[word.mediaID]?.words ?? []
+            let cleared = word.speaker == nil && original.indices.contains(word.index) &&
+                original[word.index].speakerCleared == true
+            if i == 0 || i - paragraph >= 45 || cleared != wasCleared || word.speaker != words[i - 1].speaker ||
                 word.mediaID != words[i - 1].mediaID || (!self.timeline.isEmpty && self.timeline[i].clipID != self.timeline[i - 1].clipID) {
-                if i > 0 { addPassage(paragraph...(i - 1)) }
+                if i > 0 { addPassage(paragraph...(i - 1), files: files) }
                 paragraph = i
                 var heading = (i == 0 ? "" : "\n\n") + rate.timecode(word.start)
                 if let speaker = word.speaker, (0..<64).contains(speaker) {
@@ -70,7 +79,7 @@ struct TranscriptDocument: Sendable {
                     let name = names.indices.contains(speaker) ? names[speaker].trimmingCharacters(in: .whitespacesAndNewlines) : ""
                     heading += "   " + (name.isEmpty ? "Speaker \(speaker + 1)" : name)
                 } else {
-                    heading += "   Unlabelled"
+                    heading += cleared ? "   Speaker cleared" : "   Unlabelled"
                 }
                 heading += "\n"
                 headers.append(NSRange(location: offset, length: heading.utf16.count))
@@ -80,15 +89,18 @@ struct TranscriptDocument: Sendable {
                 text += " "
                 offset += 1
             }
+            wasCleared = cleared
             let length = word.text.utf16.count
             ranges.append(NSRange(location: offset, length: length))
             text += word.text
             offset += length
         }
-        if !words.isEmpty { addPassage(paragraph...(words.count - 1)) }
+        if !words.isEmpty { addPassage(paragraph...(words.count - 1), files: files) }
 
         updateDetected(inferred)
     }
+
+    func playingWord(at time: Time) -> Int? { playback.index(at: time) }
 
     /// Confirmation preserves the native text view, selection handles and
     /// existing text offsets. Only the navigation ranges need to change.
@@ -97,7 +109,7 @@ struct TranscriptDocument: Sendable {
         // Review only consecutive guesses within one paragraph. Manual words
         // with the same speaker stay out of both the selection and confirmation.
         if !inferred.isEmpty {
-            for run in passages {
+            for run in reviewPassages {
                 var first: Int?
                 for i in run {
                     let word = words[i]
@@ -147,19 +159,52 @@ struct TranscriptDocument: Sendable {
         return Scope(recordings: selected.count, sourceWords: count, timelineWords: uses)
     }
 
-    private mutating func addPassage(_ run: ClosedRange<Int>) {
+    /// Keep paragraph selection available for deliberate batch edits. Speaker navigation
+    /// and one-tap confirmation use short, consecutive passages in source time, even
+    /// on reversed or sped-up clips. A single long word is never cut in two.
+    private mutating func addPassage(_ run: ClosedRange<Int>, files: [UUID: Transcript]) {
         passages.append(run)
-        if let speaker = words[run.lowerBound].speaker, (0..<64).contains(speaker) { return }
-        unlabelled.append(run)
+        let first = words[run.lowerBound]
+        let labelled = first.speaker.map { (0..<64).contains($0) } ?? false
+        let original = files[first.mediaID]?.words ?? []
+        let cleared = original.indices.contains(first.index) && original[first.index].speakerCleared == true
+        var start = run.lowerBound
+        for i in run.dropFirst() {
+            let a = words[i - 1].index, b = words[i].index
+            let low = min(a, b), high = max(a, b)
+            let anchor = words[start].index
+            if original.indices.contains(low), original.indices.contains(high), original.indices.contains(anchor),
+               high - low == 1, abs(b - anchor) == i - start {
+                let earlier = original[low], later = original[high]
+                let gap = later.start - earlier.end
+                let span = original[max(b, anchor)].end - original[min(b, anchor)].start
+                // Isolate both words at a timing overlap. Neither should be swept
+                // into a correction of its otherwise unambiguous neighbours.
+                if gap >= .zero, gap <= Time(seconds: 1), span <= Time(seconds: 8),
+                   low == 0 || original[low - 1].end <= earlier.start,
+                   high == original.count - 1 || later.end <= original[high + 1].start { continue }
+            }
+            addReview(start...(i - 1), labelled: labelled, cleared: cleared)
+            start = i
+        }
+        addReview(start...run.upperBound, labelled: labelled, cleared: cleared)
+    }
+
+    private mutating func addReview(_ part: ClosedRange<Int>, labelled: Bool, cleared: Bool) {
+        reviewPassages.append(part)
+        guard !labelled else { return }
+        unlabelled.append(part)
+        if !cleared { unresolved.append(part) }
     }
 
     enum ReviewFilter: CaseIterable {
-        case all, unlabelled, detected
+        case all, unlabelled, unresolved, detected
 
         var title: String {
             switch self {
             case .all: "All"
             case .unlabelled: "Unlabelled"
+            case .unresolved: "Unresolved"
             case .detected: "Detected"
             }
         }
@@ -167,8 +212,9 @@ struct TranscriptDocument: Sendable {
 
     func runs(_ filter: ReviewFilter) -> [ClosedRange<Int>] {
         switch filter {
-        case .all: passages
+        case .all: reviewPassages
         case .unlabelled: unlabelled
+        case .unresolved: unresolved
         case .detected: detected
         }
     }
@@ -216,6 +262,41 @@ struct TranscriptDocument: Sendable {
         var last = low
         while last + 1 < ranges.count && ranges[last + 1].location < NSMaxRange(characters) { last += 1 }
         return low...last
+    }
+}
+
+/// Build once with the transcript, off the playback thread. Each word enters
+/// and leaves the stack once. When a short interjection ends, the longer word
+/// underneath it resumes. Gaps and zero-duration words have no highlight.
+private struct TranscriptPlayback: Sendable {
+    private var changes: [(start: Time, index: Int?)] = []
+
+    init(_ words: [TimelineWord]) {
+        var active: [Int] = []
+        var i = 0
+        while i < words.count || !active.isEmpty {
+            if let top = active.last, i == words.count || words[top].end < words[i].start {
+                let end = words[top].end
+                while let j = active.last, words[j].end <= end { active.removeLast() }
+                changes.append((end, active.last))
+                continue
+            }
+            let first = i, start = words[i].start
+            while i < words.count, words[i].start == start { i += 1 }
+            // Core orders simultaneous voices with the higher track first.
+            while let j = active.last, words[j].end <= start { active.removeLast() }
+            for j in (first..<i).reversed() where words[j].end > start { active.append(j) }
+            changes.append((start, active.last))
+        }
+    }
+
+    func index(at time: Time) -> Int? {
+        var low = 0, high = changes.count
+        while low < high {
+            let mid = (low + high) / 2
+            if changes[mid].start <= time { low = mid + 1 } else { high = mid }
+        }
+        return low == 0 ? nil : changes[low - 1].index
     }
 }
 

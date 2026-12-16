@@ -203,6 +203,8 @@ pub struct LutBrowser {
 
 impl LutBrowser {
     pub fn close(&mut self) { self.open = false; }
+    /// For the build's screenshot (DESTINOVA_DEMO_SCENE "dlg-luts").
+    pub fn open_for_demo(&mut self) { self.open = true; }
 
     /// The selected clip's look: its name (click to browse), remove, its intensity with keyframes.
     pub fn ui(&mut self, ui: &mut egui::Ui, editor: &mut Editor, clip: &Clip, color: &ColorAdjustment) {
@@ -267,27 +269,22 @@ impl LutBrowser {
             }
         }
         if !self.open { return; }
-        let mut open = true;
+        let (mut open, mut close) = (true, false);
         let current = editor.selected_clip().and_then(|c| ColorAdjustment::of(c).lut);
         egui::Window::new("Looks (LUTs)").id(egui::Id::new("lut-browser")).open(&mut open).collapsible(false).resizable(true)
             .default_size([460.0, 520.0]).show(ctx, |ui| {
+                ui.set_min_width(460.0);
                 let busy = self.importing.is_some() || self.importing_folder.is_some();
-                ui.add_enabled_ui(!busy, |ui| {
-                    ui.horizontal(|ui| {
-                        let none = ui.add(egui::Button::new(format!("{}  None", if current.is_none() { icons::CHECK } else { " " })));
-                        if none.clicked() { self.apply(editor, None); }
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            let r = ui.button(format!("{}  Import .cube…", icons::DOWNLOAD));
-                            if r.clicked() { self.pick(ctx, editor); }
-                            let r = ui.button(format!("{}  Import folder…", icons::FOLDER)).on_hover_text("Import every .cube file in a folder");
-                            if r.clicked() { self.pick_folder(ctx, editor); }
-                        });
-                    });
-                });
                 if busy { ui.horizontal(|ui| { ui.spinner(); ui.label("Importing look…"); }); }
                 if let Some(p) = &self.problem { ui.label(RichText::new(p).color(theme::DANGER)); }
-                egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
-                    super::widgets::section(ui, "Built-in looks");
+                super::super::widgets::dialog_heading(ui, "Selected clip");
+                super::super::widgets::dialog_row(ui, "Look", |ui| {
+                    let none = ui.add_enabled(!busy, egui::Button::new(format!("{}  None", if current.is_none() { icons::CHECK } else { " " })));
+                    if none.clicked() { self.apply(editor, None); }
+                });
+                super::super::widgets::dialog_hint(ui, "Click a look to use it on the selected clip; the intensity and its animation are kept.");
+                egui::ScrollArea::vertical().auto_shrink([false, false]).max_height(380.0).show(ui, |ui| {
+                    super::super::widgets::dialog_heading(ui, "Built-in looks");
                     let width = ui.available_width();
                     let columns = ((width / 140.0).floor() as usize).clamp(1, 4);
                     let tile_width = (width - 8.0 * (columns as f32 - 1.0)) / columns as f32;
@@ -298,7 +295,7 @@ impl LutBrowser {
                             if (i + 1) % columns == 0 { ui.end_row(); }
                         }
                     });
-                    super::widgets::section(ui, "Project looks");
+                    super::super::widgets::dialog_heading(ui, "Project looks");
                     if self.imported.is_empty() { hint(ui, "Import a .cube file to use it on clips in this project."); }
                     let items = self.imported.clone();
                     egui::Grid::new("project-looks").spacing([8.0, 8.0]).show(ui, |ui| {
@@ -320,8 +317,15 @@ impl LutBrowser {
                         }
                     });
                 });
+                let buttons = super::super::widgets::dialog_buttons(ui, |ui| {
+                    ui.add_enabled_ui(!busy, |ui| {
+                        if ui.button(format!("{}  Import .cube…", icons::DOWNLOAD)).clicked() { self.pick(ctx, editor); }
+                        if ui.button(format!("{}  Import folder…", icons::FOLDER)).on_hover_text("Import every .cube file in a folder").clicked() { self.pick_folder(ctx, editor); }
+                    });
+                }, "Close", None);
+                if buttons.cancel { close = true; }
             });
-        if !open { self.open = false; }
+        if !open || close { self.open = false; }
     }
 
     /// Gives the selected clip a look, keeping the intensity and its animation it had (auditioning looks keeps

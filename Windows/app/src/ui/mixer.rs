@@ -198,6 +198,8 @@ pub fn mixer_panel(ui: &mut Ui, mixer: &mut Mixer, editor: &mut Editor) { mixer.
 impl Mixer {
     /// Esc on the effects window of a strip.
     pub fn close_effects(&mut self) { self.effects_open = None; }
+    /// For the build's screenshot (DESTINOVA_DEMO_SCENE "dlg-mixer-fx").
+    pub fn open_master_effects_for_demo(&mut self) { self.effects_open = Some(MixStrip::Master); }
 
     pub fn ui(&mut self, ui: &mut Ui, editor: &mut Editor) {
         self.automate(editor);
@@ -521,21 +523,24 @@ impl Mixer {
             MixStrip::Master => Some("Master".to_string()),
         };
         let Some(name) = name else { self.effects_open = None; return };
-        let mut open = true;
+        let (mut open, mut close) = (true, false);
         egui::Window::new(format!("{name}: effects"))
             .id(egui::Id::new("mixer effects"))
             .open(&mut open)
             .default_width(300.0)
             .resizable(true)
             .show(ui.ctx(), |ui| {
-                ui.label(RichText::new(match strip {
+                ui.set_min_width(440.0);
+                widgets::dialog_intro(ui, match strip {
                     MixStrip::Master => "After every track and submix, before the master fader.",
                     MixStrip::Submix(_) => "On everything going into this submix, before its fader.",
                     MixStrip::Track(_) => "After the clips' own effects, before the track's fader.",
-                }).color(theme::TEXT_DIM).size(theme::SMALL_SIZE));
-                ui.add_space(4.0);
+                });
+                widgets::dialog_heading(ui, "Effects");
                 egui::ScrollArea::vertical().max_height(420.0).show(ui, |ui| super::audio_effects::strip_ui(ui, editor, strip));
+                if widgets::dialog_buttons(ui, |_| {}, "Close", None).cancel { close = true; }
             });
+        if close || ui.ctx().input(|i| i.key_pressed(egui::Key::Escape)) { open = false; }
         if !open { self.effects_open = None; }
     }
 

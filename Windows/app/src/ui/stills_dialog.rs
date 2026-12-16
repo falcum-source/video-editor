@@ -2,13 +2,12 @@
 //! playhead as a PNG or JPEG, and the timeline (or the part between the in and out marks) as an animated GIF. The
 //! drawing and writing are export/stills.rs's, on a thread of their own.
 
-use super::{theme, widgets};
+use super::widgets;
 use crate::editor::Editor;
 use crate::export::stills;
 use crossbeam_channel::Receiver;
 use editor_core::export_settings::{ExportRange, ExportResolution};
 use editor_core::still_export::{AnimatedColorQuality, AnimatedExportSettings, StillExportSettings, StillImageFormat};
-use egui::{Align, Layout, RichText};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;

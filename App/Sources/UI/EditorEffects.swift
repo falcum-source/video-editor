@@ -112,6 +112,7 @@ struct EditorEffects: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(10)
         }
+        .scrollDismissesKeyboard(.interactively)
         .accessibilityIdentifier(controls ? "editor.clipInspector" : "editor.effectBrowser")
         .sheet(item: $cut) { cut in
             CutPicker(model: model, clipID: cut.id)

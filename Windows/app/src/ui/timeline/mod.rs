@@ -402,11 +402,12 @@ impl Timeline {
         if self.profile.as_mut().is_some_and(|p| p.note(drawing.elapsed())) { std::process::exit(0); }
     }
 
-    /// The wheel scrolls the tracks, Shift+wheel (or a sideways swipe) scrolls through time, Ctrl+wheel zooms
-    /// around the mouse.
+    /// The wheel scrolls the tracks, Shift+wheel (or a sideways swipe) scrolls through time, Ctrl+wheel or
+    /// Alt+wheel (as in Premiere) zooms around the mouse.
     fn wheel(&mut self, ui: &egui::Ui, response: &egui::Response, max_scroll: f32) {
         if !response.contains_pointer() { return; }
-        let (delta, zoom, shift, pointer) = ui.input(|i| (i.smooth_scroll_delta, i.zoom_delta(), i.modifiers.shift, i.pointer.hover_pos()));
+        let (delta, zoom, shift, alt, pointer) = ui.input(|i| (i.smooth_scroll_delta, i.zoom_delta(), i.modifiers.shift, i.modifiers.alt, i.pointer.hover_pos()));
+        let zoom = if alt && zoom == 1.0 { alt_wheel_zoom(delta) } else { zoom };
         if zoom != 1.0 {
             let x = pointer.map_or(self.view.x0, |p| p.x.max(self.view.x0));
             self.view.zoom_around(zoom as f64, x);
@@ -460,6 +461,24 @@ impl Timeline {
     fn row_edge(&self, rows: &[Row], areas: Areas, pos: Pos2) -> Option<Row> {
         if !areas.tracks.contains(pos) { return None; }
         geometry::row_edge_at(rows, pos.y - areas.tracks.min.y + self.scroll_y)
+    }
+
+    /// The cut a transition dragged over `pos` would go on: the clip after the cut (the one that gets `transition_in`)
+    /// and the rectangle of that clip, for a cut within a few pixels of the pointer. None when nothing there can take one.
+    fn cut_target(&self, project: &Project, rows: &[Row], areas: Areas, pos: Pos2) -> Option<(Id, Rect)> {
+        const NEAR: f32 = 16.0;
+        let Hit::Clip { id, .. } = self.hit(project, rows, areas, pos) else { return None };
+        let rect = self.clip_rect(project, rows, areas, id)?;
+        let later = if pos.x - rect.min.x <= NEAR {
+            Some(id)
+        } else if rect.max.x - pos.x <= NEAR {
+            let (t, i) = project.locate(id)?;
+            let end = project.clip(id)?.end();
+            let next = project.tracks[t].clips.get(i + 1).filter(|n| n.start == end)?;
+            Some(next.id)
+        } else { None }?;
+        if !project.can_have_transition(later) { return None; }
+        Some((later, self.clip_rect(project, rows, areas, later)?))
     }
 
     /// A clip's rectangle on screen.
@@ -952,6 +971,39 @@ impl Timeline {
                 }
             }
         }
+        // An effect from the Effects panel goes on the clip under the pointer; a transition on the cut it is nearest.
+        if let Some(drag) = response.dnd_hover_payload::<super::effects::FxDrag>() {
+            if areas.lanes.contains(pos) {
+                let accent = egui::Stroke::new(2.0_f32, theme::ACCENT);
+                let lanes = ui.painter().with_clip_rect(areas.lanes);
+                if let super::effects::FxDrag::Transition(_) = *drag {
+                    if let Some((_, rect)) = self.cut_target(editor.project(), rows, areas, pos) {
+                        lanes.rect_filled(Rect::from_x_y_ranges(rect.min.x - 3.0..=rect.min.x + 3.0, rect.y_range()), 0, theme::ACCENT);
+                        ui.ctx().set_cursor_icon(CursorIcon::Copy);
+                    } else {
+                        ui.ctx().set_cursor_icon(CursorIcon::NotAllowed);
+                    }
+                } else if let Hit::Clip { id, .. } = self.hit(editor.project(), rows, areas, pos) {
+                    if let Some(rect) = self.clip_rect(editor.project(), rows, areas, id) {
+                        lanes.rect_stroke(rect, crate::ui::theme::corner(4), accent, egui::StrokeKind::Inside);
+                    }
+                    ui.ctx().set_cursor_icon(CursorIcon::Copy);
+                } else {
+                    ui.ctx().set_cursor_icon(CursorIcon::NotAllowed);
+                }
+            }
+        }
+        if let Some(drag) = response.dnd_release_payload::<super::effects::FxDrag>() {
+            if areas.lanes.contains(pos) {
+                let target = if let super::effects::FxDrag::Transition(_) = *drag {
+                    self.cut_target(editor.project(), rows, areas, pos).map(|(id, _)| id)
+                } else if let Hit::Clip { id, .. } = self.hit(editor.project(), rows, areas, pos) { Some(id) } else { None };
+                if let Some(id) = target {
+                    multi_select::select_only(editor, id);
+                    super::effects::apply_drag(editor, id, *drag);
+                }
+            }
+        }
         if response.dnd_hover_payload::<super::library::LibraryDrag>().is_some() && areas.lanes.contains(pos) {
             ui.painter().with_clip_rect(areas.lanes).line_segment(
                 [egui::pos2(pos.x, areas.lanes.min.y), egui::pos2(pos.x, areas.lanes.max.y)], egui::Stroke::new(2.0_f32, theme::ACCENT));
@@ -1338,6 +1390,24 @@ fn badge(ui: &mut egui::Ui, name: &str, colour: egui::Color32) -> egui::Response
     ui.painter().galley(rect.center() - galley.size() / 2.0, galley, egui::Color32::WHITE);
     r.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, name));
     r
+}
+
+/// Alt+wheel's zoom: up zooms in, down out; Windows may turn Alt+wheel into a sideways scroll, so either way counts.
+/// One notch (about 50 points) is a step of about 20 %.
+fn alt_wheel_zoom(delta: egui::Vec2) -> f32 {
+    let amount = if delta.y != 0.0 { delta.y } else { delta.x };
+    (amount / 250.0).exp()
+}
+
+#[cfg(test)]
+mod alt_wheel_tests {
+    #[test]
+    fn alt_wheel_up_zooms_in_and_down_zooms_out() {
+        assert!(super::alt_wheel_zoom(egui::vec2(0.0, 50.0)) > 1.1);
+        assert!(super::alt_wheel_zoom(egui::vec2(0.0, -50.0)) < 0.9);
+        assert!(super::alt_wheel_zoom(egui::vec2(50.0, 0.0)) > 1.1);
+        assert_eq!(super::alt_wheel_zoom(egui::Vec2::ZERO), 1.0);
+    }
 }
 
 #[cfg(test)]

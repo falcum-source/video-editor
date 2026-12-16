@@ -36,6 +36,14 @@ struct PanelWorkspace<Content: View>: View {
                 }
             }
             if resizingEnabled {
+                ForEach(arrangement.columns, id: \.self) { top in
+                    if arrangement.column(top).count == 2, let rect = frames[top] {
+                        PanelResizeGrip(split: PanelSplit(direction: .stack(top), layout: layout, panels: arrangement),
+                                        percent: Binding(get: { arrangement.stackPercent(top) },
+                                                         set: { arrangement.setStackPercent($0, for: top) }),
+                                        columnWidth: rect.width)
+                    }
+                }
                 PanelDividers(layout: layout, panels: arrangement, monitorPercent: $monitorPercent,
                               browserPercent: $browserPercent)
             }
@@ -98,12 +106,29 @@ struct PanelWorkspace<Content: View>: View {
         .background { WorkspaceStrip() }
     }
 
+    private struct StackOption {
+        let label: String
+        let result: PanelArrangement
+    }
+
     private func menu(_ pane: EditorPane, dock: PanelDock) -> some View {
         let options = layout.insertions(pane, in: arrangement)
+        let stackPlans = arrangement.columns.compactMap { top -> StackOption? in
+            var next = arrangement
+            guard next.stack(pane, below: top) != nil, let upper = next.active(top) else { return nil }
+            return StackOption(label: upper.rawValue, result: next)
+        }
         return Menu {
             if !options.isEmpty {
                 Menu("Insert") {
                     ForEach(options, id: \.label) { plan in
+                        Button(plan.label) { arrangement = plan.result }
+                    }
+                }
+            }
+            if !stackPlans.isEmpty {
+                Menu("Stack below") {
+                    ForEach(stackPlans, id: \.label) { plan in
                         Button(plan.label) { arrangement = plan.result }
                     }
                 }

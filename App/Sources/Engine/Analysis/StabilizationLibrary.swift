@@ -19,6 +19,13 @@ final class StabilizationLibrary: @unchecked Sendable {
 
     private let lock = NSLock()
     private var analyses: [UUID: MotionAnalysis] = [:]
+    // Explicit saved settings keep opening by analysis ID. Automatic reuse
+    // additionally needs the recording we actually measured in this project.
+    private struct Source: Equatable {
+        let revision: MediaFileIdentity
+        let folder: URL
+    }
+    private var sources: [UUID: Source] = [:]
     /// Folders to look in for an analysis that isn't loaded yet.
     private var folders: [URL] = []
     /// Ids looked for and not found, so a missing file isn't looked for on every frame.
@@ -34,11 +41,12 @@ final class StabilizationLibrary: @unchecked Sendable {
     }
 
     /// Keeps an analysis in memory and writes it to the folder.
-    func save(_ analysis: MotionAnalysis, in folder: URL) throws {
+    func save(_ analysis: MotionAnalysis, in folder: URL, revision: MediaFileIdentity? = nil) throws {
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         try analysis.encoded().write(to: StabilizationLibrary.file(analysis.id, in: folder), options: .atomic)
         lock.withLock {
             analyses[analysis.id] = analysis
+            sources[analysis.id] = revision.map { Source(revision: $0, folder: folder) }
             missing.remove(analysis.id)
             if !folders.contains(folder) { folders.append(folder) }
         }
@@ -61,8 +69,13 @@ final class StabilizationLibrary: @unchecked Sendable {
 
     /// An analysis already made of the same file that covers a stretch of it (so a clip cut from an analysed one
     /// needs no new analysis).
-    func analysis(of mediaID: UUID, covering range: TimeRange) -> MotionAnalysis? {
-        lock.withLock { analyses.values.first { $0.covers(mediaID: mediaID, range) } }
+    func analysis(of mediaID: UUID, covering range: TimeRange, in folder: URL,
+                  revision: MediaFileIdentity?) -> MotionAnalysis? {
+        guard let revision else { return nil }
+        let source = Source(revision: revision, folder: folder)
+        return lock.withLock {
+            analyses.values.first { $0.covers(mediaID: mediaID, range) && sources[$0.id] == source }
+        }
     }
 
     /// The corrections for a clip's stabilisation; nil while its analysis can't be found (the clip is then drawn
@@ -101,7 +114,7 @@ enum AnalysisRenderer {
         let extent = picture.extent
         guard extent.width > 0, extent.height > 0, !extent.isInfinite else { return picture }
         var out = picture
-        for mask in masks where mask.mode != .cut {
+        for mask in masks where mask.needsRedaction(at: sourceTime) {
             // Its coverage: the mask applied, as an ordinary one, to plain white.
             var plain = mask
             plain.mode = .cut

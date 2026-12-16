@@ -236,16 +236,6 @@ extension EditorModel {
         }
     }
 
-    /// The word being said at a timeline time (the last one started by then), for highlighting it while playing.
-    func transcriptWordIndex(at time: Time, in words: [TimelineWord]) -> Int? {
-        var low = 0, high = words.count - 1, found: Int?
-        while low <= high {
-            let mid = (low + high) / 2
-            if words[mid].start <= time { found = mid; low = mid + 1 } else { high = mid - 1 }
-        }
-        return found
-    }
-
     // MARK: Editing from the text
 
     /// Marks in and out around a run of words (one undo step, "Mark words"), as selecting text in Premiere's Text

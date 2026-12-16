@@ -71,6 +71,8 @@ extension EditorModel {
         } else {
             prepared = nil
         }
+        let reviewMotion = Self.checkMotionAfterRelink(mediaID, in: proposal)
+        let chosenRevision = reviewMotion ? await MediaFileIdentity.read(url) : nil
         guard !isDragging, !isGone, !Task.isCancelled, rootProject == before,
               ownsSavedSource(), transcripts.transcript(mediaID) == transcript else {
             message = "The project changed. Choose the file again."
@@ -90,7 +92,22 @@ extension EditorModel {
             library.install(previous, for: mediaID)
             return nil
         }
+        if reviewMotion, chosenRevision == nil || chosenRevision != previous?.fileIdentity {
+            notes.append("Check stabilisation and masks on \(wanted.name). They still use the previous recording’s settings.")
+        }
         return notes
+    }
+
+    /// Keep the user's existing settings for a missing recording. If this is
+    /// a different shot, its movement and faces may be in different places.
+    static func checkMotionAfterRelink(_ mediaID: UUID, in project: Project) -> Bool {
+        func usesMotion(_ track: Track) -> Bool {
+            track.kind == .video && track.clips.contains {
+                $0.mediaID == mediaID && ($0.stabilization != nil || !$0.masks.isEmpty)
+            }
+        }
+        return project.tracks.contains(where: usesMotion)
+            || project.nested.contains { $0.tracks.contains(where: usesMotion) }
     }
 
     /// Waveforms and proxies include the copied filename in their keys. The following caches

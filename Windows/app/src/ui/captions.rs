@@ -332,6 +332,7 @@ pub fn ui(ui: &mut egui::Ui, editor: &mut Editor, state: &mut CaptionsPanel) {
     let project_empty = editor.project().is_empty();
 
     widgets::section(ui, "Auto captions");
+    language_picker(ui);
     hint(ui, &format!("Turns the timeline's speech into editable captions on a new Captions track, heard offline by {}.",
                       crate::analysis::speech::recognizer_name()));
     if state.job.is_running() {
@@ -1117,4 +1118,22 @@ fn import_shifted(p: &mut Project, text: &str, style: &CaptionStyle, offset: Tim
     }
     parsed.retain(|c| c.range.start >= Time::ZERO);
     captions::add_captions(p, &parsed, style).map_err(|e| e.to_string())
+}
+
+/// "Language": detect it from the sound, or one of Whisper's languages; kept in the preferences.
+fn language_picker(ui: &mut egui::Ui) {
+    if crate::analysis::whisper::find().is_none() { return; }
+    let mut prefs = crate::prefs::get();
+    let languages = crate::analysis::whisper::languages();
+    let shown = prefs.caption_language.as_deref().and_then(|c| languages.iter().find(|l| l.0 == c)).map_or("Detect automatically", |l| l.1);
+    let before = prefs.caption_language.clone();
+    widgets::dialog_row(ui, "Language", |ui| {
+        let r = egui::ComboBox::from_id_salt("captions-language").selected_text(shown).width(180.0).height(320.0).show_ui(ui, |ui| {
+            ui.selectable_value(&mut prefs.caption_language, None, "Detect automatically");
+            ui.separator();
+            for (code, name) in &languages { ui.selectable_value(&mut prefs.caption_language, Some(code.to_string()), *name); }
+        });
+        r.response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::ComboBox, true, "Language of the speech"));
+    });
+    if prefs.caption_language != before { let _ = crate::prefs::set(prefs); }
 }

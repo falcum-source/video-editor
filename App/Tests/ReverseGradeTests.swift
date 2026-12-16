@@ -45,8 +45,21 @@ final class ReverseGradeTests: XCTestCase {
         await model.open()
         await model.waitForReversedMedia()
         XCTAssertNotNil(model.library.reversed.entry(item.id)?.video)
+        XCTAssertNil(model.player.player.currentItem)
+        XCTAssertEqual(model.performance.lastBuildMilliseconds, 0)
+        model.performance.onMemoryWarning?()
+        XCTAssertNil(model.loadedRenderCache)
+        XCTAssertNil(model.player.player.currentItem)
         XCTAssertNoThrow(try model.validateExportSources(project, range: clip.range, video: true, audio: false))
         model.library.reversed.forget(item.id)
         XCTAssertThrowsError(try model.validateExportSources(project, range: clip.range, video: true, audio: false))
+
+        let editor = EditorModel(project: project, store: store)
+        await editor.open()
+        await editor.waitForReversedMedia()
+        XCTAssertNotNil(editor.player.player.currentItem)
+        editor.release()
+        editor.rebuildPlayer()
+        XCTAssertNil(editor.player.player.currentItem)
     }
 }

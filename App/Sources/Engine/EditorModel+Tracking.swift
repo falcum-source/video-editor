@@ -67,12 +67,24 @@ extension EditorModel {
         let mediaID = item.id
         let folder = analysisFolder
         let analysis: MotionAnalysis
-        if let known = StabilizationLibrary.shared.analysis(of: mediaID, covering: clip.sourceRange) {
+        if let entry = library.entry(mediaID), let revision = entry.fileIdentity,
+           entry.asset.url.standardizedFileURL == library.url(item).standardizedFileURL,
+           let known = StabilizationLibrary.shared.analysis(of: mediaID, covering: clip.sourceRange,
+                                                            in: folder, revision: revision) {
+            let current = await MediaFileIdentity.read(library.url(item))
+            guard !Task.isCancelled, !isGone else { return false }
+            guard !isDragging, current == revision, library.entry(mediaID)?.asset === entry.asset,
+                  project.clip(clipID) == clip, project.mediaItem(mediaID)?.fileName == item.fileName else {
+                message = "The clip or recording changed. Run Stabilise again."
+                return false
+            }
             analysis = known
         } else {
             guard let made = await analyse(.stabilize, clipID: clipID, work: { (reader, report) -> MotionAnalysis in
                 let measured = try VisionAnalysis.measureMotion(reader, mediaID: mediaID, range: range, progress: report)
-                try StabilizationLibrary.shared.save(measured, in: folder)
+                guard !measured.times.isEmpty else { throw FrameReader.Failure.unreadable }
+                try Task.checkCancellation()
+                try StabilizationLibrary.shared.save(measured, in: folder, revision: reader.revision)
                 return measured
             }) else { return false }
             analysis = made
@@ -129,7 +141,7 @@ extension EditorModel {
     @discardableResult
     func attach(clipID: UUID, toTrackOf targetID: UUID, maskID: UUID? = nil, region: PictureBox? = nil,
                 from time: Time? = nil) async -> Bool {
-        guard let target = project.clip(targetID), project.clip(clipID) != nil, clipID != targetID else {
+        guard let target = project.clip(targetID), let follower = project.clip(clipID), clipID != targetID else {
             message = "Choose a clip to follow and another clip to attach to it."
             return false
         }
@@ -145,6 +157,10 @@ extension EditorModel {
             return false
         }
         guard let path else { return false }
+        guard project.clip(clipID) == follower, project.clip(targetID) == target else {
+            message = "A clip changed. Attach the track again."
+            return false
+        }
         let done = edit("Attach to track") { try $0.attach(clipID, to: path, of: targetID, anchor: anchor) }
         if !done { message = "The two clips don't play at the same time where the track is." }
         return done
@@ -264,8 +280,11 @@ extension EditorModel {
     private func trackedPath(of clipID: UUID, maskID: UUID?, region: PictureBox?, from time: Time?,
                              backwards: Bool) async -> TrackedPath? {
         guard let clip = project.clip(clipID) else { return nil }
-        let at = project.settings.frameRate.snap(time ?? player.time).clamped(clip.start, clip.end)
-        let sourceTime = clip.sourceTime(at: at)
+        guard !clip.freeze, let window = TrackingWindow(clip: clip, at: time ?? player.time) else {
+            message = "Choose a moving video clip to track."
+            return nil
+        }
+        let sourceTime = window.source
         var box: PictureBox
         if let region {
             box = region
@@ -280,10 +299,9 @@ extension EditorModel {
         if let s = clip.stabilization, let solution = StabilizationLibrary.shared.solution(for: s) {
             box = solution.unstabilized(box, at: sourceTime, zoom: s.crop)
         }
-        let range = clip.sourceRange
         let start = box
         guard let path = await analyse(.track, clipID: clipID, work: { reader, report in
-            try VisionAnalysis.track(reader, box: start, at: sourceTime, range: range, backwards: backwards, progress: report)
+            try VisionAnalysis.track(reader, box: start, window: window, backwards: backwards, progress: report)
         }) else { return nil }
         guard path.samples.count > 1 else {
             message = "Couldn't follow it: try a larger box around something with clear edges."
@@ -309,11 +327,20 @@ extension EditorModel {
             return nil
         }
         defer { progress.end() }
-        // The media must be open to be read.
-        await open()
-        guard !progress.isCancelled else { return nil }
         guard let clip = project.clip(clipID), let item = project.mediaItem(clip.mediaID), item.kind == .video else {
             message = "Only video clips can be analysed."
+            return nil
+        }
+        let sequence = timelinePath
+        let source = library.url(item)
+        let changed = "The clip or recording changed. Run the analysis again."
+        // Opening, reading and waiting for a drag can each span a relink or an edit.
+        await open()
+        guard !Task.isCancelled, !progress.isCancelled, !isGone else { return nil }
+        guard timelinePath == sequence, project.clip(clipID) == clip,
+              project.mediaItem(item.id)?.fileName == item.fileName,
+              library.entry(item.id)?.asset.url.standardizedFileURL == source.standardizedFileURL else {
+            message = changed
             return nil
         }
         let reader: FrameReader
@@ -344,7 +371,14 @@ extension EditorModel {
                 do { try await Task.sleep(nanoseconds: 100_000_000) }
                 catch { return nil }
             }
+            let revision = await MediaFileIdentity.read(source)
             guard !Task.isCancelled, !isGone, !progress.isCancelled else { return nil }
+            guard !isDragging, timelinePath == sequence, project.clip(clipID) == clip,
+                  project.mediaItem(item.id)?.fileName == item.fileName,
+                  library.entry(item.id)?.asset === reader.asset, revision == reader.revision else {
+                message = changed
+                return nil
+            }
             return value
         }
     }

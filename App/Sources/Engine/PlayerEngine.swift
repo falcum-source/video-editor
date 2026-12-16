@@ -324,11 +324,18 @@ final class PlayerEngine: ObservableObject {
             if seeks.exactTarget != .zero { discardSeeks() }
             playWhenSeekLands = true
             seek(to: .zero)
-        } else if let latest = seeks.pending {
-            // Play during a fast scrub. Skip decoding the obsolete intermediate picture.
+        } else {
+            playFromSelection()
+        }
+    }
+
+    private func playFromSelection() {
+        if let target = seeks.playbackRetarget {
+            // Don't make Play wait for the last approximate picture and
+            // then a second exact seek. Ignore the obsolete completion.
             discardSeeks()
             playWhenSeekLands = true
-            chase(latest.target)
+            chase(target)
         } else if seeks.inFlight {
             playWhenSeekLands = true
         } else {
@@ -414,7 +421,7 @@ final class PlayerEngine: ObservableObject {
                 guard let self = self, generation == self.seekGeneration else { return }
                 if let next = self.seeks.complete() {
                     // A scrub that had to wait: the finger is moving faster than exact frames come.
-                    self.chase(next.target, near: next.scrubbing && !self.playWhenSeekLands)
+                    self.chase(next.target, near: next.scrubbing && !self.isPlaying)
                 } else if !finished {
                     if retry, self.player.currentItem?.status != .failed {
                         self.chase(target, retry: false)
@@ -462,8 +469,7 @@ final class PlayerEngine: ObservableObject {
         playWhenSeekLands = false
         if rate >= -1 ? item.canPlayReverse : item.canPlayFastReverse {
             setPlaying(true)
-            if seeks.inFlight { playWhenSeekLands = true }
-            else { resumeAtShuttleRate() }
+            playFromSelection()
         } else {
             // The stepper is set first: the player's rate going to 0 must not count as stopping.
             reverseCarry = 0

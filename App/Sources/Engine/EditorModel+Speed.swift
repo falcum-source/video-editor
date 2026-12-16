@@ -181,6 +181,7 @@ extension EditorModel {
         var made = ReversedMedia.Copy(video: reversedVideo, audio: reversedAudio, assets: assets)
         made.audioStreams = reversedStreams
         made.sourceTrackIDs = ids
+        made.hold = await PictureHold.load(reversedVideo)
         return made
     }
 }

@@ -152,58 +152,87 @@ struct EffectStack: View {
         }
     }
 
+    // Three fixed buttons leave only 56 pt for the disclosure in a 208 pt inspector.
+    // Let the name use the full card width when a single line would be squeezed.
+    private func heading(_ effect: Effect, index: Int, folded: Bool) -> some View {
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 0) {
+                actions(effect, index: index)
+                disclosure(effect, folded: folded)
+                removeButton(effect)
+            }
+            VStack(spacing: 0) {
+                disclosure(effect, folded: folded)
+                    .padding(.horizontal, 8)
+                HStack(spacing: 0) {
+                    actions(effect, index: index)
+                    Spacer(minLength: 0)
+                    removeButton(effect)
+                }
+            }
+        }
+    }
+
+    @ViewBuilder private func actions(_ effect: Effect, index: Int) -> some View {
+        if clip.effects.count > 1 {
+            Menu {
+                Button("Move up", systemImage: "arrow.up") { move(effect.id, to: index - 1) }
+                    .disabled(index == 0)
+                Button("Move down", systemImage: "arrow.down") { move(effect.id, to: index + 1) }
+                    .disabled(index + 1 == clip.effects.count)
+            } label: {
+                Image(systemName: "line.3.horizontal").font(.system(size: 16)).frame(width: 44, height: 44)
+            }
+            .draggable(effect.id.uuidString)
+            .accessibilityLabel("Move \(effect.kind.title)")
+            .accessibilityHint("Drag onto another effect or choose a direction.")
+        }
+        Button {
+            model.edit("Toggle effect") { try $0.setEffectEnabled(effect.id, in: clip.id, !effect.enabled) }
+        } label: {
+            Text("ƒx").italic().font(.callout).minimumScaleFactor(0.7).lineLimit(1)
+                .foregroundStyle(effect.enabled ? Studio.sky : Studio.muted)
+                .overlay { if !effect.enabled { Image(systemName: "line.diagonal") } }
+                .frame(width: 44, height: 44)
+        }
+        .accessibilityLabel("\(effect.kind.title), effect \(index + 1)")
+        .accessibilityValue(effect.enabled ? "Enabled" : "Bypassed")
+    }
+
+    private func disclosure(_ effect: Effect, folded: Bool) -> some View {
+        Button {
+            expanded = folded ? effect.id : nil
+        } label: {
+            HStack(spacing: 4) {
+                Image(systemName: folded ? "chevron.right" : "chevron.down").font(.caption2)
+                Text(effect.kind.title)
+                    .font(.caption.bold())
+                    .multilineTextAlignment(.leading)
+            }
+            .frame(minWidth: 44, maxWidth: .infinity, minHeight: 44, alignment: .leading)
+            .contentShape(Rectangle())
+        }
+        .accessibilityLabel(effect.kind.title)
+        .accessibilityValue(folded ? "Collapsed" : "Expanded")
+    }
+
+    private func removeButton(_ effect: Effect) -> some View {
+        Button(role: .destructive) {
+            model.edit("Remove effect") { try $0.removeEffect(effect.id, from: clip.id) }
+        } label: {
+            Image(systemName: "xmark").frame(width: 44, height: 44)
+        }
+        .accessibilityLabel("Remove \(effect.kind.title)")
+        .accessibilityIdentifier("effect.remove.\(effect.kind.rawValue)")
+    }
+
     private func card(_ effect: Effect) -> some View {
         let index = clip.effects.firstIndex { $0.id == effect.id } ?? 0
         let folded = expanded != effect.id
         return VStack(spacing: 0) {
-            HStack(spacing: 0) {
-                if clip.effects.count > 1 {
-                    Menu {
-                        Button("Move up", systemImage: "arrow.up") { move(effect.id, to: index - 1) }
-                            .disabled(index == 0)
-                        Button("Move down", systemImage: "arrow.down") { move(effect.id, to: index + 1) }
-                            .disabled(index + 1 == clip.effects.count)
-                    } label: {
-                        Image(systemName: "line.3.horizontal").frame(width: 44, height: 44)
-                    }
-                    .draggable(effect.id.uuidString)
-                    .accessibilityLabel("Move \(effect.kind.title)")
-                    .accessibilityHint("Drag onto another effect or choose a direction.")
-                }
-                Button {
-                    model.edit("Toggle effect") { try $0.setEffectEnabled(effect.id, in: clip.id, !effect.enabled) }
-                } label: {
-                    Text("ƒx").italic().font(.callout)
-                        .foregroundStyle(effect.enabled ? Studio.sky : Studio.muted)
-                        .overlay { if !effect.enabled { Image(systemName: "line.diagonal") } }
-                        .frame(width: 44, height: 44)
-                }
-                .accessibilityLabel("\(effect.kind.title), effect \(index + 1)")
-                .accessibilityValue(effect.enabled ? "Enabled" : "Bypassed")
-                Button {
-                    expanded = folded ? effect.id : nil
-                } label: {
-                    HStack(spacing: 4) {
-                        Image(systemName: folded ? "chevron.right" : "chevron.down").font(.caption2)
-                        Text(effect.kind.title)
-                            .font(.caption.bold())
-                            .multilineTextAlignment(.leading)
-                    }
-                    .frame(minWidth: 44, maxWidth: .infinity, minHeight: 44, alignment: .leading)
-                    .contentShape(Rectangle())
-                }
-                .accessibilityLabel(effect.kind.title)
-                .accessibilityValue(folded ? "Collapsed" : "Expanded")
-                Button(role: .destructive) {
-                    model.edit("Remove effect") { try $0.removeEffect(effect.id, from: clip.id) }
-                } label: {
-                    Image(systemName: "xmark").frame(width: 44, height: 44)
-                }
-                .accessibilityLabel("Remove \(effect.kind.title)")
-                .accessibilityIdentifier("effect.remove.\(effect.kind.rawValue)")
-            }
-            .buttonStyle(.plain)
-            .background(Studio.header)
+            heading(effect, index: index, folded: folded)
+                .buttonStyle(.plain)
+                .background(Studio.header)
             if !folded {
                 ForEach(effect.kind.parameters, id: \.key) { parameter in
                     Divider()

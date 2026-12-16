@@ -51,6 +51,28 @@ final class ProjectLibraryTests: XCTestCase {
         XCTAssertTrue(exists(store.folder(project.id).appendingPathComponent("summary.json")))
     }
 
+    func testDuplicateSkipsPrivateTakesButCopiesOrdinaryUnusedMedia() throws {
+        let store = makeStore()
+        let project = try store.create(name: "Interview")
+        let journal = VoiceOverRecovery(project: project.id, media: store.mediaFolder(project.id))
+        let active = UUID(), interrupted = UUID(), other = UUID()
+        defer { for id in [active, interrupted] { journal.forget(id) } }
+        for id in [active, interrupted, other] {
+            try Data([1, 2]).write(to: journal.recording(id))
+            if id != other { journal.began(id) }
+        }
+        journal.stopped(interrupted)
+        journal.release(interrupted)
+        let copy = try store.duplicate(project.id)
+        let folder = store.mediaFolder(copy.id)
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: folder.path),
+                       [journal.recording(other).lastPathComponent])
+        XCTAssertTrue(exists(journal.recording(active)))
+        let take = try XCTUnwrap(journal.pending(in: project).first)
+        XCTAssertEqual(take.id, interrupted)
+        try journal.discard(take, in: project)
+    }
+
     func testDuplicateRenameDelete() throws {
         let store = makeStore()
         let project = try store.create(name: "Trip")

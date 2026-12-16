@@ -2,15 +2,15 @@ import Foundation
 import EditorCore
 
 private extension AudioEffect {
-    /// A permanently dry spectral effect would still delay the sound by a
-    /// whole FFT window and drop the end. Keep the delay for automation so
-    /// changing strength through zero never moves the audio clock.
+    /// Skip permanently dry processors, which can reserve delay lines
+    /// or introduce a whole FFT window of latency. Keep the processor for
+    /// automation so a change through zero never moves the audio clock.
     var needsProcessing: Bool {
         guard enabled else { return false }
         let key: String
         switch kind {
         case .enhanceVoice: key = "strength"
-        case .denoise: key = "amount"
+        case .denoise, .mood: key = "amount"
         default: return true
         }
         guard let setting = parameters[key] else { return true }
@@ -41,7 +41,7 @@ struct AudioLaneProgram: Sendable {
         var censors: [(range: TimeRange, word: TimeRange, edit: WordCensor, samples: [Float])] = []
 
         /// Splitting renews effect IDs. A plain cut through one recording
-        /// must not restart the FFT or discard the previous window. Require
+        /// must not restart the FFT, pitch shifter or echoes. Require
         /// identical processing and a continuous source and sample clock.
         func continues(with next: Piece) -> Bool {
             let b = next.clip
@@ -52,7 +52,7 @@ struct AudioLaneProgram: Sendable {
                   clip.volume == b.volume, clip.keyframes.volume == b.keyframes.volume, boost == next.boost,
                   censors.isEmpty, next.censors.isEmpty,
                   effects.count == next.effects.count,
-                  effects.contains(where: { $0.kind == .enhanceVoice || $0.kind == .denoise }) else { return false }
+                  effects.contains(where: { $0.kind == .enhanceVoice || $0.kind == .denoise || $0.kind == .mood }) else { return false }
             for (a, effect) in zip(effects, next.effects) {
                 var other = effect
                 other.id = a.id
@@ -72,10 +72,11 @@ struct AudioLaneProgram: Sendable {
         let gain: Float
         let pan: Double
         /// The strip's slot in `meters` (track and submix strips during playback); nil: not metered here.
-        var meterSlot: Int? = nil
+        var meterSlot: AudioMeterBus.Slot? = nil
 
         var gainAutomation: Animatable? = nil
         var panAutomation: Animatable? = nil
+        var liveStrip: MixStrip? = nil
 
         var doesSomething: Bool {
             effects.contains(where: \.needsProcessing) || gain != 1 || pan != 0 || meterSlot != nil || gainAutomation != nil || panAutomation != nil
@@ -89,7 +90,7 @@ struct AudioLaneProgram: Sendable {
     /// Where the lane's levels go for the meters (`AudioMeterBus`), during playback.
     var meters: AudioMeterBus? = nil
     /// The master meter's slot (the lane's level after everything, with its loudness).
-    var meterSlot: Int? = nil
+    var meterSlot: AudioMeterBus.Slot? = nil
 
     var isEmpty: Bool { pieces.isEmpty }
     /// Whether the lane needs an effects tap at all: effects, gain over 1, a mixer stage that does something, or
@@ -166,8 +167,10 @@ final class AudioLaneRenderer {
     let program: AudioLaneProgram
     let format: AudioFormat
     private let chains: [[AudioEffectUnit]]
+    private var activePiece: Int?
     /// Each mixer stage's effects.
     private let stageChains: [[AudioEffectUnit]]
+    private var previousTouch: MixerMonitor.Value?
     /// Each stage's pan as left and right gains; nil when centred.
     private let stagePans: [(left: Float, right: Float)?]
     /// Pointers into the caller's channels, moved along for each stretch.
@@ -176,7 +179,27 @@ final class AudioLaneRenderer {
     init(_ program: AudioLaneProgram, format: AudioFormat) {
         self.program = program
         self.format = format
-        chains = program.pieces.map { piece in piece.effects.map { AudioEffectUnit($0, format: format) } }
+        // A lane has only one active piece, even during crossfades (each
+        // side gets a lane). Reuse each mood's delay lines across cuts.
+        // Stacked instances, mixer inserts and other lanes stay independent.
+        var moods: [SoundMood: [SoundMoodAudioProcessor]] = [:]
+        chains = program.pieces.map { piece in
+            var seen: [SoundMood: Int] = [:]
+            return piece.effects.map { effect in
+                guard effect.kind == .mood else { return AudioEffectUnit(effect, format: format) }
+                let mood = effect.mood ?? .behindWall
+                let index = seen[mood, default: 0]
+                seen[mood] = index + 1
+                let processor: SoundMoodAudioProcessor
+                if let pool = moods[mood], index < pool.count {
+                    processor = pool[index]
+                } else {
+                    processor = SoundMoodAudioProcessor(format, mood: mood)
+                    moods[mood, default: []].append(processor)
+                }
+                return AudioEffectUnit(effect, format: format, sharedMood: processor)
+            }
+        }
         stageChains = program.stages.map { stage in stage.effects.filter(\.needsProcessing).map { AudioEffectUnit($0, format: format) } }
         stagePans = program.stages.map { stage -> (left: Float, right: Float)? in
             guard stage.pan != 0 else { return nil }
@@ -190,7 +213,11 @@ final class AudioLaneRenderer {
 
     /// Forgets all sound held in the effects (echoes, reverb tails, compressor levels): after a seek.
     func reset() {
-        for chain in chains { for unit in chain { unit.reset() } }
+        previousTouch = nil
+        activePiece = nil
+        // Shared mood state resets once when entering a piece, including
+        // after a seek. Avoid clearing every echo buffer on every seek.
+        for chain in chains { for unit in chain where unit.kind != .mood { unit.reset() } }
         for chain in stageChains { for unit in chain { unit.reset() } }
     }
 
@@ -210,37 +237,97 @@ final class AudioLaneRenderer {
     private func renderStages(_ channels: UnsafePointer<UnsafeMutablePointer<Float>>, count: Int, frames: Int,
                               start: Time, flicksPerSample: Double) {
         let stages = program.stages
+        let current = program.meters?.monitor.read(previous: previousTouch)
+        defer { previousTouch = current }
         for s in stages.indices {
             for unit in stageChains[s] { unit.run(at: start, channels, count: count, frames: frames) }
             let stage = stages[s]
-            if let automation = stage.gainAutomation {
-                var curve = MixCursor(automation)
-                // The tap clock also accounts for playback rate and seeks. Evaluate
-                // each sample so a fade never steps at audio buffer boundaries.
-                for i in 0..<frames {
-                    let flicks = start.flicks + Int64((Double(i) * flicksPerSample).rounded())
-                    let gain = Float(curve.value(at: flicks))
-                    for c in 0..<count { channels[c][i] *= gain }
-                }
-            } else if stage.gain != 1 {
-                for c in 0..<count { VectorOps.scale(channels[c], stage.gain, frames) }
-            }
-            if count >= 2 {
-                if let automation = stage.panAutomation {
-                    var curve = MixCursor(automation)
-                    for i in 0..<frames {
-                        let flicks = start.flicks + Int64((Double(i) * flicksPerSample).rounded())
-                        let pan = Mixer.panGains(curve.value(at: flicks))
-                        channels[0][i] *= Float(pan.left)
-                        channels[1][i] *= Float(pan.right)
-                    }
-                } else if let pan = stagePans[s] {
-                    VectorOps.scale(channels[0], pan.left, frames)
-                    VectorOps.scale(channels[1], pan.right, frames)
-                }
+            if let strip = stage.liveStrip, current?.strip == strip || previousTouch?.strip == strip {
+                renderTouch(stage, from: previousTouch?.strip == strip ? previousTouch : nil,
+                            to: current?.strip == strip ? current : nil, channels: channels,
+                            count: count, frames: frames, start: start, flicksPerSample: flicksPerSample)
+            } else {
+                renderFader(stage, pan: stagePans[s], channels: channels, count: count, frames: frames,
+                            start: start, flicksPerSample: flicksPerSample)
             }
             if let slot = stages[s].meterSlot, let meters = program.meters {
                 meters.add(slot: slot, channels: channels, count: count, frames: frames, momentaryPower: 0)
+            }
+        }
+    }
+
+    /// Existing automation still drives the untouched axis. Ramp the touched
+    /// axis over at most 2 ms, including the return to the stored curve on cancel.
+    private func renderTouch(_ stage: AudioLaneProgram.Stage, from old: MixerMonitor.Value?, to new: MixerMonitor.Value?,
+                             channels: UnsafePointer<UnsafeMutablePointer<Float>>, count: Int, frames: Int,
+                             start: Time, flicksPerSample: Double) {
+        let ramp = min(frames, max(1, Int(format.sampleRate * 0.002)))
+        // Most buffers hold one value. When neither axis follows a moving
+        // curve, only the first 2 ms of a change need individual samples.
+        if stage.gainAutomation == nil, stage.panAutomation == nil {
+            let oldGain = Float(old?.gain ?? Double(stage.gain))
+            let gain = Float(new?.gain ?? Double(stage.gain))
+            let oldPan = Mixer.panGains(old?.pan ?? stage.pan)
+            let pan = Mixer.panGains(new?.pan ?? stage.pan)
+            for c in 0..<count {
+                let a = oldGain * (count < 2 || c > 1 ? 1 : Float(c == 0 ? oldPan.left : oldPan.right))
+                let b = gain * (count < 2 || c > 1 ? 1 : Float(c == 0 ? pan.left : pan.right))
+                let n = a == b ? 0 : ramp
+                for i in 0..<n {
+                    channels[c][i] *= a + (b - a) * Float(i + 1) / Float(n)
+                }
+                if b != 1, frames > n { VectorOps.scale(channels[c] + n, b, frames - n) }
+            }
+            return
+        }
+        var gainCurve = stage.gainAutomation.map(MixCursor.init)
+        var panCurve = stage.panAutomation.map(MixCursor.init)
+        for i in 0..<frames {
+            let t = start.flicks + Int64((Double(i) * flicksPerSample).rounded())
+            let fraction = min(1, Double(i + 1) / Double(ramp))
+            let storedGain = gainCurve?.value(at: t) ?? Double(stage.gain)
+            let a = old?.gain ?? storedGain
+            let b = new?.gain ?? storedGain
+            let gain = Float(a + (b - a) * fraction)
+            for c in 0..<count { channels[c][i] *= gain }
+            if count >= 2 {
+                let storedPan = panCurve?.value(at: t) ?? stage.pan
+                let fromPan = old?.pan ?? storedPan
+                let toPan = new?.pan ?? storedPan
+                let pan = Mixer.panGains(fromPan + (toPan - fromPan) * fraction)
+                channels[0][i] *= Float(pan.left)
+                channels[1][i] *= Float(pan.right)
+            }
+        }
+    }
+
+    private func renderFader(_ stage: AudioLaneProgram.Stage, pan: (left: Float, right: Float)?,
+                             channels: UnsafePointer<UnsafeMutablePointer<Float>>, count: Int, frames: Int,
+                             start: Time, flicksPerSample: Double) {
+        if let automation = stage.gainAutomation {
+            var curve = MixCursor(automation)
+            // The tap clock also accounts for playback rate and seeks. Evaluate
+            // each sample so a fade never steps at audio buffer boundaries.
+            for i in 0..<frames {
+                let flicks = start.flicks + Int64((Double(i) * flicksPerSample).rounded())
+                let gain = Float(curve.value(at: flicks))
+                for c in 0..<count { channels[c][i] *= gain }
+            }
+        } else if stage.gain != 1 {
+            for c in 0..<count { VectorOps.scale(channels[c], stage.gain, frames) }
+        }
+        if count >= 2 {
+            if let automation = stage.panAutomation {
+                var curve = MixCursor(automation)
+                for i in 0..<frames {
+                    let flicks = start.flicks + Int64((Double(i) * flicksPerSample).rounded())
+                    let pan = Mixer.panGains(curve.value(at: flicks))
+                    channels[0][i] *= Float(pan.left)
+                    channels[1][i] *= Float(pan.right)
+                }
+            } else if let pan {
+                VectorOps.scale(channels[0], pan.left, frames)
+                VectorOps.scale(channels[1], pan.right, frames)
             }
         }
     }
@@ -296,6 +383,10 @@ final class AudioLaneRenderer {
             }
             let boost = pieces[p].boost
             if boost != 1 { for c in 0..<count { VectorOps.scale(stretch[c], boost, n) } }
+            if activePiece != p {
+                for unit in chains[p] where unit.kind == .mood { unit.reset() }
+                activePiece = p
+            }
             for unit in chains[p] { unit.run(at: sourceTime, stretch, count: count, frames: n) }
             i += n
         }

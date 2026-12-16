@@ -7,7 +7,7 @@ use super::{theme, widgets};
 use crate::editor::Editor;
 use editor_core::hdr::ProjectDynamicRange;
 use editor_core::{FrameRate, Project};
-use egui::{Align, Layout, RichText};
+use egui::RichText;
 
 #[derive(Default)]
 pub struct ProjectSettingsWindow {

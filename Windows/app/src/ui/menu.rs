@@ -210,6 +210,17 @@ pub fn app_mark(ui: &mut egui::Ui) {
     ui.add_space(10.0);
 }
 
+/// "Projects" at the left of the menu bar: back to the project list (the project is already saved), as the iPad's
+/// Back to projects. File ▸ Close project and Ctrl+Shift+W do the same.
+pub fn projects_button(ui: &mut egui::Ui) -> bool {
+    let text = egui::RichText::new(format!("{}  Projects", crate::ui::icons::FOLDER)).size(theme::TEXT_SIZE);
+    let r = ui.add(egui::Button::new(text).min_size(egui::vec2(0.0, 22.0)))
+        .on_hover_text("Back to your projects (Ctrl+Shift+W). Everything is already saved.");
+    r.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, "Back to projects"));
+    ui.add_space(8.0);
+    r.clicked()
+}
+
 pub fn about_window(ctx: &egui::Context, open: &mut bool) {
     let mut close = false;
     let mut window_open = *open;

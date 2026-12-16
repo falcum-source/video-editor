@@ -1,0 +1,48 @@
+import EditorCore
+
+/// Source ranges stretched for a still and transition handles. A fixed
+/// 1/60 second can contain two or four different high-speed pictures.
+struct PictureHold: Sendable {
+    var track: TimeRange?
+    var minimum: Time?
+    var nominal: Time?
+
+    /// Never increase the previous maximum read, including on unknown files.
+    var limit: Time {
+        var duration = FrameRate.fps60.frame
+        if let minimum, minimum > .zero { duration = min(duration, minimum) }
+        if let nominal, nominal > .zero { duration = min(duration, nominal) }
+        return duration
+    }
+
+    /// Regular tracks can start later than the asset. Only use their frame
+    /// grid when the track's shortest and nominal durations agree. Preserve
+    /// the requested timestamp on variable-rate captures.
+    func source(at time: Time, within bounds: TimeRange) -> TimeRange? {
+        let first = max(bounds.start, track?.start ?? bounds.start)
+        let end = min(bounds.end, track?.end ?? bounds.end)
+        guard first < end else { return nil }
+        var at = max(first, time)
+        if let track, let minimum, minimum > .zero, minimum == nominal {
+            let offset = min(at, end - Time(flicks: 1)) - track.start
+            let ticks = offset.flicks / minimum.flicks * minimum.flicks
+            let start = track.start + Time(flicks: ticks)
+            at = max(first, start)
+            return TimeRange(start: at, duration: min(limit, end - at, minimum - (at - start)))
+        }
+        if at >= end { at = max(first, end - limit) }
+        return TimeRange(start: at, duration: min(limit, end - at))
+    }
+
+    /// Audio uses the same timeline pieces but omits every held interval.
+    func pieces(_ clip: Clip, before: Time, after: Time, length: Time, step: Time) -> [RemapPiece] {
+        var pieces = clip.remapPieces(before: before, after: after, mediaLength: length, step: step, holdFrame: limit)
+        let bounds = TimeRange(start: .zero, duration: length)
+        for i in pieces.indices where pieces[i].hold {
+            let at = clip.freeze ? clip.sourceStart : (pieces[i].source.start == .zero ? .zero : length)
+            guard let selected = source(at: at, within: bounds) else { return [] }
+            pieces[i].source = selected
+        }
+        return pieces
+    }
+}
