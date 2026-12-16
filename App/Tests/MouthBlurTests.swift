@@ -279,4 +279,121 @@ final class MouthBlurTests: XCTestCase {
         XCTAssertEqual(customized.clip(id)?.masks.count, 2)
         XCTAssertEqual(customized.clip(id)?.masks.first, kept)
     }
+
+    private func scan(_ url: URL, reversed: Bool) throws -> (Project, MouthBlur, TrackedPath, MouthMaskCache, MediaFileIdentity) {
+        let revision = try XCTUnwrap(MediaFileIdentity.readOnWorker(url))
+        var (p, word) = try fixture(speed: 1, reversed: reversed, aligned: true)
+        let target = try XCTUnwrap(MouthBlur(project: p, word: word))
+        let rate = FrameRate.fps30
+        let path = try TrackedPath((rate.frameIndex(at: target.source.start)..<rate.frameIndex(at: target.source.end)).map {
+            TrackSample(time: rate.time(ofFrame: $0), box: try mouth(frame: $0))
+        })
+        let id = try target.apply(path, to: &p)
+        var cache = MouthMaskCache()
+        cache.remember(id, target: target, path: path, clip: try XCTUnwrap(p.clip(target.clipID)), url: url, revision: revision)
+        return (p, target, path, cache, revision)
+    }
+
+    func testVerifiedReverseTrimAndFreezeKeepEachDisplayedMouthCovered() throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try Data([1]).write(to: url)
+        defer { try? FileManager.default.removeItem(at: url) }
+        let rate = FrameRate.fps30
+        for reversed in [false, true] {
+            let (p, target, path, cache, revision) = try scan(url, reversed: reversed)
+            let id = target.clipID
+            let before = try XCTUnwrap(p.clip(id))
+            var history = History(p)
+            try history.perform("Reverse") { edit in
+                _ = try edit.setReversed(id, !reversed)
+                XCTAssertEqual(cache.align(from: before, to: id, in: &edit, url: url, revision: revision), 1)
+            }
+            let changed = history.project
+            let video = try XCTUnwrap(changed.clip(id))
+            XCTAssertEqual(before.masks.map(\.id), video.masks.map(\.id))
+            let mask = try XCTUnwrap(video.masks.first)
+            for sample in path.samples {
+                let time = sample.time + (video.reversed ? rate.frame : .zero)
+                XCTAssertEqual(mask.value(.opacity, at: time), 1)
+                XCTAssertEqual(mask.value(.centerX, at: time), sample.box.centerX)
+            }
+            XCTAssertTrue(history.undo())
+            XCTAssertEqual(history.project, p)
+            XCTAssertTrue(history.redo())
+            XCTAssertEqual(history.project, changed)
+
+            var trimmed = p
+            _ = try trimmed.trimStart(id, to: rate.time(ofFrame: 48))
+            let short = try XCTUnwrap(trimmed.clip(id))
+            _ = try trimmed.setReversed(id, !reversed)
+            XCTAssertEqual(cache.align(from: short, to: id, in: &trimmed, url: url, revision: revision), 1)
+            XCTAssertEqual(trimmed.clip(id)?.masks, [mask])
+            let after = try XCTUnwrap(trimmed.clip(id))
+            _ = try trimmed.setReversed(id, reversed)
+            XCTAssertEqual(cache.align(from: after, to: id, in: &trimmed, url: url, revision: revision), 1)
+            XCTAssertEqual(trimmed.clip(id)?.masks, before.masks)
+
+            let backwards = reversed ? before : video
+            var held = reversed ? p : changed
+            let start = backwards.timelineTime(atSource: target.source.end)
+            let still = try held.freezeFrame(at: start, duration: Time(seconds: 2), in: id)
+            XCTAssertEqual(still.sourceStart, target.source.end - rate.frame)
+            let expected = try XCTUnwrap(path.samples.last?.box.centerX)
+            XCTAssertNotEqual(still.masks.first?.value(.centerX, at: still.sourceStart), expected)
+            XCTAssertEqual(cache.align(from: backwards, to: still.id, in: &held, url: url, revision: revision), 1)
+            let fixed = try XCTUnwrap(held.clip(still.id))
+            XCTAssertEqual(fixed.masks.first?.id, still.masks.first?.id)
+            for i in 0..<60 {
+                let source = fixed.sourceTime(at: start + rate.time(ofFrame: Int64(i)))
+                XCTAssertEqual(fixed.masks.first?.value(.centerX, at: source), expected)
+                XCTAssertEqual(fixed.masks.first?.value(.opacity, at: source), 1)
+            }
+        }
+    }
+
+    func testNoAutomaticChangeToUnknownEditedRelinkedOrStaleMouthMasks() throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let alias = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try Data([1]).write(to: url)
+        defer { for file in [url, alias] { try? FileManager.default.removeItem(at: file) } }
+        let (p, target, path, cache, revision) = try scan(url, reversed: false)
+        let id = target.clipID
+        let before = try XCTUnwrap(p.clip(id))
+        let original = try XCTUnwrap(before.masks.first)
+        func unchanged(_ cache: MouthMaskCache, _ source: Project, _ location: URL, _ expected: MediaFileIdentity) throws {
+            var edited = source
+            _ = try edited.setReversed(id, true)
+            let snapshot = edited
+            let old = try XCTUnwrap(source.clip(id))
+            XCTAssertEqual(cache.align(from: old, to: id, in: &edited, url: location, revision: expected), 0)
+            XCTAssertEqual(edited, snapshot)
+        }
+        try unchanged(MouthMaskCache(), p, url, revision)
+        var custom = p
+        try custom.updateMask(original.id, in: id) { $0.feather.value += 0.01 }
+        try unchanged(cache, custom, url, revision)
+        var copy = p
+        let at = try XCTUnwrap(copy.locate(id))
+        var duplicate = original
+        duplicate.id = UUID()
+        copy.tracks[at.track].clips[at.clip].masks.append(duplicate)
+        let prior = try XCTUnwrap(copy.clip(id))
+        _ = try copy.setReversed(id, true)
+        XCTAssertEqual(cache.align(from: prior, to: id, in: &copy, url: url, revision: revision), 1)
+        XCTAssertEqual(copy.clip(id)?.masks.last, duplicate)
+        var evicted = cache
+        for _ in 0..<128 {
+            evicted.remember(UUID(), target: target, path: path, clip: before, url: url, revision: revision)
+        }
+        try unchanged(evicted, p, url, revision)
+        try Data([1]).write(to: alias)
+        try unchanged(cache, p, alias, revision)
+        try Data([2]).write(to: url, options: .atomic)
+        let current = try XCTUnwrap(MediaFileIdentity.readOnWorker(url))
+        XCTAssertNotEqual(current, revision)
+        try unchanged(cache, p, url, revision)
+        try unchanged(cache, p, url, current)
+        try FileManager.default.removeItem(at: url)
+        try unchanged(cache, p, url, revision)
+    }
 }

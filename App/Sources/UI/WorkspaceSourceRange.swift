@@ -12,6 +12,7 @@ struct WorkspaceSourceRange {
     let frames: ClosedRange<Int64>
     private let file: String
     private let duration: EditorCore.Time
+    private let audio: [MediaAudioStream]?
     private let bounds: TimeRange
     private let marks: SourceMarks?
     private(set) var first: Int64
@@ -39,6 +40,7 @@ struct WorkspaceSourceRange {
         self.rate = rate
         file = source.fileName
         duration = source.duration
+        audio = source.audioStreams
         marks = item == id ? project.sourceMarks(of: id) : nil
         frames = low...high
         first = start
@@ -53,9 +55,28 @@ struct WorkspaceSourceRange {
     func matches(_ project: Project, path: [UUID], asset: ObjectIdentifier) -> Bool {
         guard self.path == path, self.asset == asset, project.settings.frameRate == rate,
               let source = project.mediaItem(media), source.fileName == file, source.duration == duration,
-              project.sourceRange(ofItem: item) == bounds else { return false }
+              source.audioStreams == audio, project.sourceRange(ofItem: item) == bounds else { return false }
         if item != media { return project.panel.subclip(item)?.mediaID == media }
         return project.sourceMarks(of: media) == marks
+    }
+
+    /// A successful first video edit may adopt the recording's frame rate.
+    /// Preserve the current source times only across that synchronous change.
+    func afterMatchingFirstVideo(in project: Project) -> Self? {
+        guard path.isEmpty, rate != project.settings.frameRate,
+              let source = project.mediaItem(media), source.kind == .video,
+              source.fileName == file, source.duration == duration, source.audioStreams == audio,
+              var next = Self(item: item, project: project, path: path, asset: asset, targets: targets),
+              next.media == media else { return nil }
+        func index(_ time: EditorCore.Time) -> Int64 {
+            next.rate.frameIndex(at: next.rate.snap(time))
+        }
+        next.seek(index(span.start))
+        next.markIn()
+        next.seek(max(next.first, index(span.end) - 1))
+        next.markOut()
+        next.seek(index(rate.time(ofFrame: cursor)))
+        return next
     }
 
     mutating func seek(_ index: Int64) { cursor = max(frames.lowerBound, min(frames.upperBound, index)) }

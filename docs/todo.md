@@ -21,10 +21,15 @@ replacement samples and blur masks, then calls `Project.autoCensor`. `Clip.censo
 stream numbers. `AutoCensorTests` covers the Core rules. `StreamCensorTests` covers iOS stream changes,
 and `TranscriptPanelTests` checks that the review opens.
 
-After reversing a censored clip, check the mouth blur frame by frame. A mask can be one picture out of
-step because reverse playback shows the preceding source frame at a cut. Select the treatment for the word
-again in Auto censor, enable **Blur mouth** and apply. A single exact match from the rescan is updated in
-place. Changed or ambiguous masks stay in place, so check for an extra mask. Reverse audio may play
+After reversing a censored clip, wait for the reversed copy to finish before checking mouth coverage
+frame by frame. The temporary preview holds pictures for several frames. Reverse and Freeze realign
+recent mouth scans while the project is open, provided the source recording and mask are unchanged.
+The editor remembers up to 128 scans and 4,096 sampled positions. The new keys save with the project.
+
+After reopening, or with edited or copied masks, reversing can put the blur one picture out of step.
+Select the treatment again in Auto censor, enable **Blur mouth** and apply. A single exact match from
+the rescan is updated in place. Changed or ambiguous masks stay in place, so check for an extra mask.
+Inspect frozen frames separately and adjust their masks manually if needed. Reverse audio may play
 forwards. Choose Mute or Bleep for privacy.
 
 ### Remaining checks

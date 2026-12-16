@@ -94,7 +94,7 @@ fn title_content(rng: &mut Rng) -> Value {
         t["shadowOffsetY"] = json!(around(rng, -1.0, 1.0));
         t["uppercase"] = json!(rng.chance(30));
         t["animation"] = json!({
-            "inStyle": rng.pick(&["none", "fade", "pop", "scaleUp", "slideUp", "bounce", "typewriter", "wordPop", "karaoke", "punch"]),
+            "inStyle": rng.pick(&["none", "fade", "pop", "scaleUp", "slideUp", "bounce", "typewriter", "wordPop", "karaoke", "punch", "snap", "wordSnap"]),
             "outStyle": rng.pick(&["none", "fade", "pop", "slideDown"]),
             "inDuration": rng.offset(14), "outDuration": rng.offset(14),
         });
@@ -102,8 +102,12 @@ fn title_content(rng: &mut Rng) -> Value {
                                                                   "emphasis": rng.chance(30)})).collect();
         t["words"] = json!(words);
     }
-    for key in ["outline", "shadow", "highlight", "highlightBackground", "emphasisColor"] {
+    for key in ["outline", "shadow", "highlight", "highlightBackground", "emphasisColor", "extrude", "glow"] {
         if rng.chance(30) { t[key] = rgba(rng); }
+    }
+    // The extrusion's offsets and the glow's spread, past their ranges now and then.
+    for (key, low, high) in [("extrudeOffsetX", -1.0, 1.0), ("extrudeOffsetY", -1.0, 1.0), ("glowRadius", 0.0, 2.0)] {
+        if rng.chance(30) { t[key] = json!(around(rng, low, high)); }
     }
     t
 }
@@ -936,9 +940,22 @@ fn random_caption_style(rng: &mut Rng) -> Value {
         "profanity": rng.pick(&["off", "mask", "hide"]), "extraProfanity": if rng.chance(20) { json!(["great*"]) } else { json!([]) },
         "allowedWords": if rng.chance(20) { json!(["shit"]) } else { json!([]) }});
     if rng.chance(40) {
-        style["speakerStyles"] = json!((0..rng.below(3)).map(|i| json!({"speaker": i as i64, "color": {"red": rng.unit(), "green": 0.5, "blue": 0.2, "alpha": 1.0},
-            "verticalPosition": rng.unit() - 0.5, "horizontalPosition": rng.unit() - 0.5})).collect::<Vec<_>>());
+        style["speakerStyles"] = json!((0..rng.below(3)).map(|i| {
+            let mut s = json!({"speaker": i as i64, "color": {"red": rng.unit(), "green": 0.5, "blue": 0.2, "alpha": 1.0},
+                               "verticalPosition": rng.unit() - 0.5, "horizontalPosition": rng.unit() - 0.5});
+            // The reference style's outline and glow in the speaker's colour, and a head to follow (out of order).
+            if rng.chance(50) { s["outline"] = json!({"red": rng.unit(), "green": 0.1, "blue": 0.9, "alpha": 1.0}); }
+            if rng.chance(30) { s["glow"] = json!({"red": 0.1, "green": rng.unit(), "blue": 0.9, "alpha": 0.8}); }
+            if rng.chance(30) {
+                let samples: Vec<Value> = (0..rng.below(4)).map(|_| json!({"time": rng.time(3), "box": {"centerX": rng.unit() - 0.5,
+                    "centerY": rng.unit() - 0.5, "width": 0.1, "height": 0.2}, "confidence": rng.unit()})).collect();
+                s["followPath"] = json!({"samples": samples});
+            }
+            s
+        }).collect::<Vec<_>>());
     }
+    if rng.chance(30) { style["followSpeaker"] = json!(true); }
+    if rng.chance(30) { style["title"]["extrude"] = json!({"red": 0.0, "green": 0.0, "blue": 0.0, "alpha": 1.0}); }
     style
 }
 

@@ -12,12 +12,17 @@ import Foundation
 /// The opened reversed copies of a project's files (for the timeline builder). Safe from any thread.
 final class ReversedMedia {
     struct Copy {
+        /// A regenerated reverse can have the same URL and track numbers.
+        let loadID = UUID()
         let video: AVAssetTrack?
         let audio: AVAssetTrack?
         /// Kept open: a track doesn't keep its file's asset alive.
         let assets: [AVURLAsset]
         /// The reversed sound of every stream of a file with several (`audio` is the first's), by stream index.
         var audioStreams: [AVAssetTrack?] = []
+        /// Files opened for these streams. A regenerated CAF can have the same path and track ID.
+        var audioFiles: [Int: (url: URL, revision: MediaFileIdentity)] = [:]
+        var hasMissingAudio: Bool { audioStreams.contains { $0 == nil } }
         /// IDs on the original recording. A CAF gets its own unrelated track ID.
         var sourceTrackIDs: [Int] = []
         var sourceRevision: MediaFileIdentity?
@@ -44,7 +49,8 @@ final class ReversedMedia {
     /// can have a different microphone at the same stream index.
     static func audioURL(_ audio: URL, stream: Int, sourceTrackID: Int) -> URL {
         let base = audio.deletingPathExtension().lastPathComponent
-        let name = "\(base)-s\(stream + 1)-track\(sourceTrackID).caf"
+        // Older copies could silently pad a failed decode with zeroes.
+        let name = "\(base)-pcm2-s\(stream + 1)-track\(sourceTrackID).caf"
         return audio.deletingLastPathComponent().appendingPathComponent(name)
     }
 }
@@ -90,85 +96,112 @@ final class ReverseProgress: ObservableObject {
 enum ReverseProxyMaker {
     enum Failure: Error { case cannotRead, cannotWrite }
 
-    /// Most memory spent on decoded frames held at once (they are written out backwards a stretch at a time).
-    static let frameBudget = 192 * 1024 * 1024
+    private typealias Batch = ReverseVideoBatch<CVPixelBuffer>
 
-    /// The reversed picture of a video track: decoded a stretch at a time from the end, each stretch's frames
-    /// written last first. `progress` 0…1.
-    static func reverseVideo(_ asset: AVURLAsset, track: AVAssetTrack, length: Time, to url: URL,
-                             progress: @escaping (Double) -> Void) async throws {
+    /// A file may change cadence at any point. The reader's actual buffer
+    /// sizes bound each batch, independently of nominal frame rate.
+    static func reverseVideo(_ asset: AVURLAsset, track: AVAssetTrack, length: Time, format: ReverseVideoFormat,
+                             to url: URL, progress: @escaping (Double) -> Void) async throws {
         let (size, transform, fps, range) = try await track.load(.naturalSize, .preferredTransform, .nominalFrameRate, .timeRange)
-        let width = Int(abs(size.width).rounded()), height = Int(abs(size.height).rounded())
-        guard width > 0, height > 0 else { throw Failure.cannotRead }
-        let rate = Double(fps > 0 ? fps : 30)
+        let (scale, descriptions) = try await track.load(.naturalTimeScale, .formatDescriptions)
+        guard let width = Int(exactly: abs(size.width).rounded()), let height = Int(exactly: abs(size.height).rounded()),
+              (1...65536).contains(width), (1...65536).contains(height) else { throw Failure.cannotRead }
+        let rate = Double(fps.isFinite && fps > 0 && fps < 1_000_000 ? fps : 30)
         let first = max(.zero, Time(range.start))
         let last = min(Time(range.end), length)
         guard last > first else { throw Failure.cannotRead }
-        // Seconds per stretch, so its decoded frames stay within the budget.
-        let perFrame = Double(width * height) * 1.5
-        let window = Time(seconds: min(2, max(0.2, Double(frameBudget) / perFrame / rate)))
-
-        try? FileManager.default.removeItem(at: url)
+        let nominal = Batch.window(width: width, height: height, fps: rate, tenBit: format.color.isHDR)
+        var window = nominal
+        try Task.checkCancellation()
         let writer = try AVAssetWriter(outputURL: url, fileType: .mov)
-        let bits = Double(width * height) * rate * 0.3
-        var settings: [String: Any] = [
-            AVVideoCodecKey: AVVideoCodecType.hevc, AVVideoWidthKey: width, AVVideoHeightKey: height,
-            AVVideoCompressionPropertiesKey: [AVVideoAverageBitRateKey: bits,
-                                              AVVideoMaxKeyFrameIntervalKey: Int(rate.rounded())] as [String: Any],
-        ]
-        if !writer.canApply(outputSettings: settings, forMediaType: .video) { settings[AVVideoCodecKey] = AVVideoCodecType.h264 }
+        let settings = [true, false].lazy.compactMap {
+            format.settings(width: width, height: height, fps: rate, format: descriptions.first, hevc: $0)
+        }.first { writer.canApply(outputSettings: $0, forMediaType: .video) }
+        guard let settings else { throw Failure.cannotWrite }
         let input = AVAssetWriterInput(mediaType: .video, outputSettings: settings)
         input.expectsMediaDataInRealTime = false
         input.transform = transform
+        if scale > 0 { input.mediaTimeScale = scale }
         let adaptor = AVAssetWriterInputPixelBufferAdaptor(assetWriterInput: input, sourcePixelBufferAttributes: nil)
         guard writer.canAdd(input) else { throw Failure.cannotWrite }
         writer.add(input)
         guard writer.startWriting() else { throw writer.error ?? Failure.cannotWrite }
+        defer { if writer.status == .writing { writer.cancelWriting() } }
         writer.startSession(atSourceTime: .zero)
 
-        // The start of the frame after the stretch being done (already written): the end of the stretch's last frame.
         var after = last
         var end = last
         while end > first {
             try Task.checkCancellation()
             let start = max(first, end - window)
-            let reader = try AVAssetReader(asset: asset)
-            reader.timeRange = CMTimeRange(start: start.cm, end: end.cm)
-            let output = AVAssetReaderTrackOutput(track: track, outputSettings: [
-                kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange,
-            ])
-            output.alwaysCopiesSampleData = false
-            guard reader.canAdd(output) else { throw Failure.cannotRead }
-            reader.add(output)
-            guard reader.startReading() else { throw reader.error ?? Failure.cannotRead }
-            var frames: [(time: Time, buffer: CVPixelBuffer)] = []
-            while let sample = output.copyNextSampleBuffer() {
-                let t = Time(CMSampleBufferGetPresentationTimeStamp(sample))
-                // A reader can hand over a frame from just before its range: each frame belongs to one stretch.
-                guard t >= start, t < end, let buffer = CMSampleBufferGetImageBuffer(sample) else { continue }
-                frames.append((t, buffer))
-            }
-            guard reader.status != .failed else { throw reader.error ?? Failure.cannotRead }
-            frames.sort { $0.time < $1.time }
-            for frame in frames.reversed() {
-                let duration = after - frame.time
-                after = frame.time
-                guard duration > .zero else { continue }
+            var batch = try read(asset, track: track, start: start, end: end, pixelFormat: format.pixelFormat)
+            let resume = batch.resume(before: start)
+            guard resume < end else { throw Failure.cannotRead }
+            while let frame = batch.pop(length: length, after: &after) {
+                try Task.checkCancellation()
                 while !input.isReadyForMoreMediaData {
+                    guard writer.status == .writing else { throw writer.error ?? Failure.cannotWrite }
                     try await Task.sleep(nanoseconds: 2_000_000)
                 }
-                // Shown from the original's (length − end of the frame) on.
-                guard adaptor.append(frame.buffer, withPresentationTime: (length - frame.time - duration).cm) else {
+                guard adaptor.append(frame.picture, withPresentationTime: frame.presentation.cm) else {
                     throw writer.error ?? Failure.cannotWrite
                 }
             }
-            end = start
+            // Adapt after a dense burst so the next reader doesn't decode
+            // and discard the same long prefix over and over.
+            if resume > start { window = max(end - resume, window.scaled(by: 0.5)) }
+            else if window < nominal { window = min(nominal, window.scaled(by: 1.25)) }
+            end = resume
             progress(Double((last - end).flicks) / Double((last - first).flicks))
         }
+        try Task.checkCancellation()
+        guard after < last else { throw Failure.cannotRead }
         input.markAsFinished()
         writer.endSession(atSourceTime: (length - first).cm)
         await writer.finishWriting()
         guard writer.status == .completed else { throw writer.error ?? Failure.cannotWrite }
+    }
+
+    private static func read(_ asset: AVURLAsset, track: AVAssetTrack, start: Time, end: Time,
+                             pixelFormat: OSType) throws -> Batch {
+        let reader = try AVAssetReader(asset: asset)
+        reader.timeRange = CMTimeRange(start: start.cm, end: end.cm)
+        let output = AVAssetReaderTrackOutput(track: track, outputSettings: [
+            kCVPixelBufferPixelFormatTypeKey as String: pixelFormat,
+        ])
+        output.alwaysCopiesSampleData = false
+        guard reader.canAdd(output) else { throw Failure.cannotRead }
+        reader.add(output)
+        guard reader.startReading() else { throw reader.error ?? Failure.cannotRead }
+        defer { if reader.status == .reading { reader.cancelReading() } }
+        var batch = Batch()
+        while let sample = output.copyNextSampleBuffer() {
+            try Task.checkCancellation()
+            let pts = CMSampleBufferGetPresentationTimeStamp(sample)
+            guard pts.isNumeric else { throw Failure.cannotRead }
+            let time = Time(pts)
+            // A sample spanning the start is owned by the earlier batch.
+            guard time >= start, time < end else { continue }
+            guard let buffer = CMSampleBufferGetImageBuffer(sample),
+                  CVPixelBufferGetPixelFormatType(buffer) == pixelFormat else { throw Failure.cannotRead }
+            var padded = 0
+            for plane in 0..<CVPixelBufferGetPlaneCount(buffer) {
+                padded += CVPixelBufferGetBytesPerRowOfPlane(buffer, plane) * CVPixelBufferGetHeightOfPlane(buffer, plane)
+            }
+            let cost = max(padded, CVPixelBufferGetDataSize(buffer))
+            guard batch.append(buffer, time: time, cost: cost) else { throw Failure.cannotRead }
+        }
+        guard reader.status == .completed else { throw reader.error ?? Failure.cannotRead }
+        return batch
+    }
+
+    /// A valid CAF header alone does not tell us that its last samples survived.
+    static func completeAudio(_ url: URL, length: Time) -> Bool {
+        guard let file = try? AVAudioFile(forReading: url), file.fileFormat.commonFormat == .pcmFormatFloat32,
+              let frames = Int64(exactly: (length.seconds * file.fileFormat.sampleRate).rounded(.down)),
+              frames > 0, file.length == frames, file.fileFormat.channelCount > 0,
+              let revision = MediaFileIdentity.readOnWorker(url) else { return false }
+        return revision.byteCount / (Int64(file.fileFormat.channelCount) * 4) >= frames
     }
 
     /// The reversed sound of a track, as 32-bit float samples: decoded forwards into a scratch file, then read back
@@ -181,8 +214,8 @@ enum ReverseProxyMaker {
               basic.mSampleRate > 0 else { throw Failure.cannotRead }
         let sampleRate = basic.mSampleRate
         let channels = Int(max(1, min(basic.mChannelsPerFrame, 8)))
-        let total = Int64((length.seconds * sampleRate).rounded(.down))
-        guard total > 0 else { throw Failure.cannotRead }
+        guard let total = Int64(exactly: (length.seconds * sampleRate).rounded(.down)),
+              total > 0 else { throw Failure.cannotRead }
 
         let reader = try AVAssetReader(asset: asset)
         let output = AVAssetReaderTrackOutput(track: track, outputSettings: [
@@ -201,31 +234,27 @@ enum ReverseProxyMaker {
         defer { try? FileManager.default.removeItem(at: scratch) }
         let out = try FileHandle(forWritingTo: scratch)
         let frameBytes = channels * MemoryLayout<Float>.size
-        var written: Int64 = 0
+        var staging = try ReverseAudioScratch(output: out, total: total, channels: channels)
         while let sample = output.copyNextSampleBuffer() {
             try Task.checkCancellation()
-            let at = Int64((CMSampleBufferGetPresentationTimeStamp(sample).seconds * sampleRate).rounded())
-            if at > written {
-                // A gap (or a late first sample): silence.
-                let gap = min(at, total) - written
-                if gap > 0 { try out.write(contentsOf: Data(count: Int(gap) * frameBytes)); written += gap }
-            }
-            guard let block = CMSampleBufferGetDataBuffer(sample) else { continue }
-            var data = Data(count: CMBlockBufferGetDataLength(block))
+            let frames = CMSampleBufferGetNumSamples(sample)
+            guard frames > 0 else { continue }
+            let time = CMSampleBufferGetPresentationTimeStamp(sample).seconds
+            guard let at = Int64(exactly: (time * sampleRate).rounded()),
+                  let block = CMSampleBufferGetDataBuffer(sample),
+                  frames <= Int.max / frameBytes,
+                  CMBlockBufferGetDataLength(block) == frames * frameBytes else { throw Failure.cannotRead }
+            var data = Data(count: frames * frameBytes)
             let ok = data.withUnsafeMutableBytes { raw in
                 CMBlockBufferCopyDataBytes(block, atOffset: 0, dataLength: raw.count, destination: raw.baseAddress!)
             }
-            guard ok == kCMBlockBufferNoErr else { continue }
-            let skip = max(0, written - at)   // overlapping what is written already
-            let frames = Int64(data.count / frameBytes) - skip
-            let keep = min(frames, total - written)
-            guard keep > 0 else { continue }
-            try out.write(contentsOf: data.subdata(in: Int(skip) * frameBytes ..< Int(skip + keep) * frameBytes))
-            written += keep
-            progress(0.5 * Double(written) / Double(total))
+            guard ok == kCMBlockBufferNoErr else { throw Failure.cannotRead }
+            try staging.append(data, at: at)
+            progress(0.5 * Double(staging.written) / Double(total))
         }
-        guard reader.status != .failed else { throw reader.error ?? Failure.cannotRead }
-        if written < total { try out.write(contentsOf: Data(count: Int(total - written) * frameBytes)); written = total }
+        try Task.checkCancellation()
+        guard reader.status == .completed else { throw reader.error ?? Failure.cannotRead }
+        try staging.finish()
         try out.close()
 
         // Backwards into the copy.
@@ -235,7 +264,7 @@ enum ReverseProxyMaker {
         let file = try AVAudioFile(forWriting: url, settings: format.settings, commonFormat: .pcmFormatFloat32, interleaved: false)
         let input = try FileHandle(forReadingFrom: scratch)
         defer { try? input.close() }
-        let chunk: Int64 = 65_536
+        let chunk = ReverseAudioScratch.chunk
         var end = total
         while end > 0 {
             try Task.checkCancellation()

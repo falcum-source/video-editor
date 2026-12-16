@@ -51,7 +51,7 @@ final class ProjectBarTests: XCTestCase {
         }
         checkBar()
         XCTAssertEqual(home.frame.minX, left, accuracy: 2)
-        let shot = XCTAttachment(screenshot: app.screenshot())
+        let shot = XCTAttachment(screenshot: app.editorScreenshot())
         shot.name = "Fixed project bar above the workspace"
         shot.lifetime = .keepAlways
         add(shot)

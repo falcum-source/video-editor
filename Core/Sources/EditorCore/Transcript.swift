@@ -152,20 +152,59 @@ public struct TimelineWord: Hashable, Sendable, Identifiable {
     public var end: Time { range.end }
 }
 
+/// An earlier long word can end after many later ones. For each complete
+/// block remember the furthest end so far, not just the last word's end.
+/// A 10,800-word recording needs 168 times, shared across all of its cuts.
+private struct TranscriptBlocks {
+    private static let size = 64
+    private var ends: [Time] = []
+
+    init(_ words: [TranscriptWord]) {
+        var latest = Time(flicks: .min)
+        var previous = latest
+        ends.reserveCapacity(words.count / Self.size)
+        for (i, word) in words.enumerated() {
+            let (end, overflow) = word.start.flicks.addingReportingOverflow(word.duration.flicks)
+            // A caller can mutate a transcript after initialization. Keep
+            // the original sequential scan, including its early stop.
+            guard word.start >= previous, word.duration >= .zero, !overflow else {
+                ends = []
+                return
+            }
+            previous = word.start
+            latest = max(latest, Time(flicks: end))
+            if (i + 1).isMultiple(of: Self.size) { ends.append(latest) }
+        }
+    }
+
+    func firstCandidate(at start: Time) -> Int {
+        var lo = 0, hi = ends.count
+        while lo < hi {
+            let mid = lo + (hi - lo) / 2
+            // A zero-duration word exactly at the start must survive.
+            if ends[mid] < start { lo = mid + 1 } else { hi = mid }
+        }
+        return lo * Self.size
+    }
+}
+
 extension Clip {
     /// The words of a transcript this clip plays, timed on the timeline, in the order they are heard. A word counts
     /// when at least half of it (any of it, for a word of no length) is in the clip's piece of the file. None for a
     /// freeze frame.
     public func timelineWords(_ transcript: Transcript, trackID: UUID) -> [TimelineWord] {
-        timelineWords(transcript, trackID: trackID, includeFragments: false)
+        timelineWords(transcript, trackID: trackID, blocks: nil, includeFragments: false)
     }
 
-    /// Censor review must include even a short syllable split onto a neighbouring clip.
-    fileprivate func timelineWords(_ transcript: Transcript, trackID: UUID, includeFragments: Bool) -> [TimelineWord] {
+    /// Censor review also needs a short syllable split onto a neighbouring clip.
+    fileprivate func timelineWords(_ transcript: Transcript, trackID: UUID, blocks: TranscriptBlocks?,
+                                   includeFragments: Bool) -> [TimelineWord] {
         guard !freeze, duration > .zero else { return [] }
         let piece = sourceRange
         var out: [TimelineWord] = []
-        for (i, word) in transcript.words.enumerated() {
+        let first = blocks?.firstCandidate(at: piece.start) ?? 0
+        for i in first..<transcript.words.count {
+            let word = transcript.words[i]
             if word.start >= piece.end { break }
             let from = max(word.start, piece.start), to = min(word.end, piece.end)
             if word.duration > .zero {
@@ -189,11 +228,11 @@ extension Project {
     /// that aren't muted (a picture unlinked from its sound clip is muted, so its words aren't there twice); with
     /// `audibleOnly`, not on muted tracks either.
     public func transcribedClips(audibleOnly: Bool = false) -> [(clip: Clip, trackID: UUID)] {
+        let sources = SpeechSources(self)
         var out: [(clip: Clip, trackID: UUID)] = []
         for track in tracks where !(audibleOnly && track.muted) {
             for clip in track.clips where clip.isEnabled && !clip.muted {
-                guard hasSound(clip) else { continue }
-                if track.kind == .video, !playsOwnSound(clip) { continue }
+                guard sources.plays(clip, on: track.kind) else { continue }
                 out.append((clip, track.id))
             }
         }
@@ -208,11 +247,18 @@ extension Project {
 
     func timelineWords(_ transcripts: [UUID: Transcript], audibleOnly: Bool, includeFragments: Bool) -> [TimelineWord] {
         var out: [TimelineWord] = []
+        var seen = Set<UUID>()
+        var indexes: [UUID: TranscriptBlocks] = [:]
         for (clip, trackID) in transcribedClips(audibleOnly: audibleOnly) {
-            guard let transcript = transcripts[clip.mediaID] else { continue }
-            out += clip.timelineWords(transcript, trackID: trackID, includeFragments: includeFragments)
+            let id = clip.mediaID
+            guard let transcript = transcripts[id] else { continue }
+            if transcript.words.count >= 128, !seen.insert(id).inserted, indexes[id] == nil {
+                indexes[id] = TranscriptBlocks(transcript.words)
+            }
+            out += clip.timelineWords(transcript, trackID: trackID, blocks: indexes[id],
+                                      includeFragments: includeFragments)
         }
-        let order = Dictionary(uniqueKeysWithValues: tracks.enumerated().map { ($1.id, $0) })
+        let order = Dictionary(tracks.enumerated().map { ($1.id, $0) }, uniquingKeysWith: { first, _ in first })
         out.sort { a, b in
             if a.start != b.start { return a.start < b.start }
             if a.trackID != b.trackID { return (order[a.trackID] ?? 0) < (order[b.trackID] ?? 0) }
@@ -224,7 +270,8 @@ extension Project {
     /// The media files on the timeline with speech that have no transcript yet (by media id, in timeline order).
     public func untranscribedMedia(_ transcripts: [UUID: Transcript]) -> [UUID] {
         var out: [UUID] = []
-        for (clip, _) in transcribedClips() where transcripts[clip.mediaID] == nil && !out.contains(clip.mediaID) {
+        var seen = Set<UUID>()
+        for (clip, _) in transcribedClips() where transcripts[clip.mediaID] == nil && seen.insert(clip.mediaID).inserted {
             out.append(clip.mediaID)
         }
         return out

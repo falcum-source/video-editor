@@ -82,6 +82,50 @@ final class VoiceOverPlacementTests: XCTestCase {
         XCTAssertEqual(root.tracks, main)
     }
 
+    func testFadersMustOpenTogetherDuringTheTake() throws {
+        for overlap in [false, true] {
+            var p = Project(name: "Commentary")
+            let first = p.audioTracks[0].id
+            let second = p.addTrack(.audio)
+            let bus = p.addSubmix(name: "Voice")
+            try p.setTrackOutput(first, to: bus.id)
+            let t = Time(seconds: 0.5)
+            let end = Time(seconds: 1)
+            try p.setMixAutomation([(.zero, 1), (overlap ? end : t, 0)], parameter: .volume, strip: .track(first))
+            try p.setMixAutomation([(overlap ? .zero : t, 0), (end, 1)], parameter: .volume, strip: .submix(bus.id))
+            let mix = p.mix
+            let take = take(1)
+            let place = VoiceOverPlacement(start: .zero, sequence: nil)
+            XCTAssertEqual(try place.insert(take, into: &p), .placed)
+            XCTAssertEqual(p.track(overlap ? first : second)?.clips.first?.mediaID, take.id)
+            XCTAssertTrue(p.track(overlap ? second : first)?.clips.isEmpty == true)
+            XCTAssertEqual(p.mix, mix)
+        }
+    }
+
+    func testPreFaderSendCanCarryTheTakeWhenTrackAutomationIsClosed() throws {
+        var p = Project(name: "Commentary")
+        let first = p.audioTracks[0].id
+        let echo = p.addSubmix(name: "Monitors")
+        try p.setMixAutomation([(.zero, 1), (Time(seconds: 1), 0)], parameter: .volume, strip: .track(first))
+        _ = try p.addSend(from: first, to: echo.id, level: 1, preFader: true)
+        let item = take(1)
+        let place = VoiceOverPlacement(start: Time(seconds: 2), sequence: nil)
+        XCTAssertEqual(try place.insert(item, into: &p), .placed)
+        XCTAssertEqual(p.track(first)?.clips.first?.mediaID, item.id)
+    }
+
+    func testMasterOpeningAfterTheTakeStillReportsSilent() throws {
+        var p = Project(name: "Commentary")
+        try p.setMixAutomation([(Time(seconds: 4), 0), (Time(seconds: 5), 1)], parameter: .volume, strip: .master)
+        let mix = p.mix
+        let item = take(1)
+        let place = VoiceOverPlacement(start: Time(seconds: 2), sequence: nil)
+        XCTAssertEqual(try place.insert(item, into: &p), .silentMix)
+        XCTAssertEqual(p.mix, mix)
+        XCTAssertEqual(p.audioTracks.flatMap(\.clips).map(\.mediaID), [item.id])
+    }
+
     func testSilentMasterDoesNotDiscardTheTakeOrChangeTheMix() throws {
         var p = Project(name: "Muted")
         p.masterVolume = 0

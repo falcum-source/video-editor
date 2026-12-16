@@ -9,7 +9,10 @@ final class TimelineClip: UIControl {
     private var compound = false
     private var request = UUID()
     private var images: [Int: UIImage] = [:]
-    private var peaks: (low: [Float], high: [Float])?
+    private var bars: [CGRect] = []
+    private var drawing: TimelineClipDrawing {
+        TimelineClipDrawing(size: bounds.size, audioOnly: audioOnly, hasSound: hasSound)
+    }
     private var peakTask: Task<Void, Never>?
     private var waitingForSound: AnyCancellable?
     private var soundMuted = false
@@ -128,7 +131,7 @@ final class TimelineClip: UIControl {
         waitingForSound = nil
         peakTask?.cancel()
         peakTask = nil
-        peaks = nil
+        bars = []
         images.removeAll()
     }
 
@@ -142,14 +145,14 @@ final class TimelineClip: UIControl {
         }
     }
 
-    private func showPeaks(_ samples: (low: [Float], high: [Float]), token: UUID) {
+    private func showPeaks(_ rects: [CGRect], token: UUID) {
         guard token == request else { return }
-        peaks = samples
+        bars = rects
         peakTask = nil
-        setNeedsDisplay()
+        setNeedsDisplay(drawing.waveform)
     }
 
-    func display(_ clip: Clip, item: MediaItem, track: Track, model: EditorModel, range: TimeRange) {
+    func display(_ clip: Clip, item: MediaItem, track: Track, model: EditorModel, slice: TimelineMediaSlice, hasSound: Bool) {
         invalidateMedia()
         let token = request
         cutTime = clip.start
@@ -160,7 +163,7 @@ final class TimelineClip: UIControl {
             title = words?.isEmpty == true ? "Graphic" : graphic.name
             if words?.isEmpty == true { words = item.name.isEmpty ? graphic.name : item.name }
         } else if words != nil { title = "Title" }
-        hasSound = !clip.freeze && (item.hasAudio || item.kind == .audio) && (audioOnly || model.project.playsOwnSound(clip))
+        self.hasSound = hasSound
         soundMuted = hasSound && (clip.muted || track.muted)
         if hasSound, item.audioStreamCount > 1, clip.audioStreamIndex < item.audioStreamCount {
             let stream = item.audioStream(clip.audioStreamIndex)?.label ?? "Track \(clip.audioStreamIndex + 1)"
@@ -194,32 +197,25 @@ final class TimelineClip: UIControl {
         setNeedsDisplay()
         guard model.isOpen, words == nil else { return }
 
+        let layout = drawing
         if !audioOnly, item.kind == .video || item.kind == .image {
-            let count = max(1, Int(ceil(bounds.width / 72)))
-            Self.thumbnailRuns(in: range, count: count, still: item.kind == .image) { sample, tiles in
-                model.timelineThumbnail(for: item, at: sample) { [weak self] image in
+            Self.thumbnailRuns(in: slice, count: layout.tileCount, still: item.kind == .image) { sample, tiles in
+                model.timelineThumbnail(for: item, at: sample.time, exact: sample.exact) { [weak self] image in
                     guard let self, self.request == token, let image else { return }
                     for index in tiles { self.images[index] = image }
-                    self.setNeedsDisplay()
+                    self.setNeedsDisplay(self.drawing.tiles(tiles).integral)
                 }
             }
         }
         // Never show the first stream while the selected one is unavailable.
         guard hasSound, clip.audioStreamIndex < item.audioStreamCount else { return }
-        let columns = max(1, Int(ceil(bounds.width)))
         let receive: (Waveform?) -> Void = { [weak self] waveform in
             guard let self, let waveform, self.request == token else { return }
             self.peakTask = Task.detached(priority: .utility) { [weak self] in
                 guard !Task.isCancelled else { return }
-                let reverse = range.end < range.start
-                let source = reverse ? TimeRange(start: range.end, end: range.start) : range
-                var samples = waveform.peaks(in: source, count: columns)
-                if reverse {
-                    samples.low.reverse()
-                    samples.high.reverse()
-                }
+                let rects = layout.bars(waveform, in: slice)
                 guard !Task.isCancelled else { return }
-                await self?.showPeaks(samples, token: token)
+                await self?.showPeaks(rects, token: token)
             }
         }
         waitingForSound = model.waveforms.timelineWaveform(for: clip, of: item, receive: receive)
@@ -227,16 +223,15 @@ final class TimelineClip: UIControl {
 
     // A still has one cached picture. At high zoom several consecutive video tiles also
     // share one sample. Ask once per run so each picture needs just one callback.
-    private static func thumbnailRuns(in range: TimeRange, count: Int, still: Bool,
-                                      visit: (Time, Range<Int>) -> Void) {
-        if still {
-            visit(.zero, 0..<count)
+    private static func thumbnailRuns(in slice: TimelineMediaSlice, count: Int, still: Bool,
+                                      visit: (ThumbnailSample, Range<Int>) -> Void) {
+        if still || slice.clip.freeze {
+            visit(ThumbnailSample(still ? .zero : slice.clip.sourceStart, exact: !still), 0..<count)
             return
         }
-        let step = ThumbnailCache.step.flicks
-        func sample(_ index: Int) -> Time {
-            let source = range.start + range.duration.scaled(by: Double(index) / Double(count))
-            return Time(flicks: source.flicks / step * step)
+        let range = slice.clip.sourceRange
+        func sample(_ index: Int) -> ThumbnailSample {
+            ThumbnailSample.tile(at: slice.sample(index, of: count), in: range, reversed: slice.clip.reversed)
         }
         var first = 0
         var current = sample(0)
@@ -251,21 +246,13 @@ final class TimelineClip: UIControl {
     }
 
     override func draw(_ rect: CGRect) {
-        let waveHeight: CGFloat = audioOnly ? max(0, bounds.height - 18) : (hasSound ? 16 : 0)
-        let width = bounds.width / max(1, ceil(bounds.width / 72))
-        for (index, image) in images {
-            image.draw(in: CGRect(x: CGFloat(index) * width, y: 18, width: width,
-                                  height: bounds.height - 18 - waveHeight))
+        let layout = drawing
+        for index in layout.visibleTiles(in: rect) {
+            images[index]?.draw(in: layout.tiles(index..<(index + 1)))
         }
-        if let peaks, let context = UIGraphicsGetCurrentContext() {
-            let half = waveHeight / 2
-            let mid = bounds.height - half
+        if !bars.isEmpty, layout.needsWaveform(in: rect), let context = UIGraphicsGetCurrentContext() {
             context.setFillColor(UIColor(Studio.mint).withAlphaComponent(soundMuted ? 0.35 : 1).cgColor)
-            for column in peaks.low.indices {
-                let top = mid - half * CGFloat(peaks.high[column])
-                let bottom = mid - half * CGFloat(peaks.low[column])
-                context.fill(CGRect(x: CGFloat(column), y: top, width: 1, height: max(1, bottom - top)))
-            }
+            context.fill(bars)
         }
         if let words {
             let frame = CGRect(x: 8, y: 22, width: max(0, bounds.width - 16), height: max(0, bounds.height - 26))
@@ -279,6 +266,7 @@ final class TimelineClip: UIControl {
             UIRectFill(CGRect(x: 0, y: 0, width: 5, height: bounds.height))
             textStart += 5
         }
+        guard rect.minY < 18 else { return }
         if disabledClip {
             UIImage(systemName: "nosign")?.withTintColor(.white, renderingMode: .alwaysOriginal)
                 .draw(in: CGRect(x: textStart, y: 2, width: 14, height: 14))

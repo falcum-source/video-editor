@@ -5,6 +5,46 @@ import XCTest
 
 final class CaptionGapReviewTests: XCTestCase {
     @MainActor
+    func testEmptyListenKeepsActionableTimesWithoutCreatingCaptionsOrPublishingStaleResults() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = ProjectStore(root: root)
+        var project = try store.create(name: "Two passes")
+        let media = MediaItem(name: "Video", kind: .video, fileName: "mic.mov", duration: Time(seconds: 56),
+                              width: 640, height: 360, frameRate: .fps30, hasAudio: true)
+        project.media = [media]
+        try project.insert(media: media.id, inTrack: project.videoTracks[0].id, at: .zero)
+        try store.save(project)
+        let model = EditorModel(project: project, store: store)
+        defer { model.close() }
+        let progress = model.captionProgress
+        let first = TimeRange(start: Time(seconds: 1), duration: Time(seconds: 3))
+        let last = TimeRange(start: Time(seconds: 53), duration: Time(seconds: 3))
+        XCTAssertTrue(progress.begin())
+        model.message = "No words recognised."
+        model.retainRetryGaps([first], for: project, path: [])
+        XCTAssertEqual(progress.reviewGaps, [first])
+        XCTAssertTrue(model.message?.contains("No words recognised.") == true)
+        XCTAssertTrue(model.message?.contains(project.settings.frameRate.timecode(first.start)) == true)
+        progress.end()
+        XCTAssertTrue(progress.begin())
+        var changed = project
+        changed.tracks[0].muted = true
+        model.retainRetryGaps([last], for: changed, path: [])
+        model.retainRetryGaps([last], for: project, path: [UUID()])
+        progress.cancel()
+        model.retainRetryGaps([last], for: project, path: [])
+        progress.end()
+        XCTAssertEqual(progress.reviewGaps, [first])
+        XCTAssertTrue(progress.begin())
+        model.retainRetryGaps([first, last], for: project, path: [])
+        progress.end()
+        XCTAssertEqual(progress.reviewGaps, [first, last])
+        XCTAssertEqual(model.project, project)
+        XCTAssertFalse(model.canUndo)
+    }
+
+    @MainActor
     func testCancelPlacementThenRetryAndUndoSavedSpeech() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
@@ -35,6 +75,38 @@ final class CaptionGapReviewTests: XCTestCase {
         model.undo()
         XCTAssertEqual(model.project, before)
         XCTAssertEqual(model.transcript(of: file.id), transcript)
+    }
+
+    @MainActor
+    func testBackgroundAndRetireCancelPlacementWithoutPublishingLateCaptions() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = ProjectStore(root: root)
+        var project = try store.create(name: "Interrupted")
+        let file = MediaItem(name: "Take", kind: .audio, fileName: "mic.wav", duration: Time(seconds: 2), hasAudio: true)
+        project.media = [file]
+        try project.insert(media: file.id, inTrack: project.audioTracks[0].id, at: .zero)
+        try store.save(project)
+        let model = EditorModel(project: project, store: store)
+        let word = TranscriptWord(text: "Saved.", start: .zero, duration: Time(seconds: 1))
+        let transcript = Transcript(mediaID: file.id, locale: "en", words: [word])
+        try model.transcripts.save(transcript)
+        let before = model.project
+        let progress = model.captionProgress
+        for exiting in [false, true] {
+            let stop = progress.$isPlacing.filter { $0 }.prefix(1).sink { _ in
+                if exiting { model.retire() } else { model.close() }
+            }
+            let added = await model.generateTranscriptCaptions(style: CaptionStyle())
+            stop.cancel()
+            XCTAssertFalse(added)
+            XCTAssertTrue(progress.isCancelled)
+            XCTAssertFalse(progress.isRunning)
+            XCTAssertEqual(model.project, before)
+            XCTAssertEqual(model.transcript(of: file.id), transcript)
+            XCTAssertFalse(model.canUndo)
+            XCTAssertEqual(model.isGone, exiting)
+        }
     }
 
     @MainActor

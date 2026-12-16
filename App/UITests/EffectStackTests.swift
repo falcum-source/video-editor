@@ -22,6 +22,15 @@ final class EffectStackTests: XCTestCase {
         XCTAssertGreaterThanOrEqual(addBlur.frame.width, 44)
         XCTAssertGreaterThanOrEqual(addBlur.frame.height, 44)
         capture("Effects browser", in: app)
+        let category = app.buttons["effect.category"]
+        XCTAssertTrue(category.waitForHittable())
+        category.tap()
+        app.descendants(matching: .any)["Keying"].firstMatch.tap()
+        XCTAssertTrue(app.buttons["effect.add.removeBackground"].waitForHittable())
+        XCTAssertFalse(addBlur.exists)
+        category.tap()
+        app.descendants(matching: .any)["Blur"].firstMatch.tap()
+        XCTAssertTrue(addBlur.waitForHittable())
         addBlur.tap()
         let radius = app.sliders["effect.parameter.gaussianBlur.radius"]
         XCTAssertTrue(radius.appears(within: 3))
@@ -35,6 +44,36 @@ final class EffectStackTests: XCTestCase {
         XCTAssertFalse(radius.exists)
         app.buttons["Undo"].tap()
         XCTAssertTrue(radius.appears(within: 3))
+    }
+
+    @MainActor
+    func testPreviewWithoutSelectionDoesNotAddOrChangePanels() {
+        let app = XCUIApplication()
+        app.launchArguments = ["-demo"]
+        app.launch()
+        XCTAssertTrue(app.buttons["editor.play"].waitForHittable(timeout: 30))
+        let red = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Red,'")).firstMatch
+        XCTAssertTrue(red.waitForHittable())
+        if red.isSelected { red.tap() }
+        let effects = app.buttons["Effects"]
+        XCTAssertTrue(effects.waitForHittable())
+        effects.tap()
+        let tile = app.buttons["effect.preview.motionBlur"]
+        XCTAssertTrue(tile.waitForHittable())
+        XCTAssertEqual(tile.label, "Preview Motion blur")
+        let original = tile.frame
+        let undo = app.buttons["Undo"]
+        let hadUndo = undo.exists && undo.isEnabled
+        tile.tap()
+        let done = app.buttons["effect.preview.done"]
+        XCTAssertTrue(done.waitForHittable())
+        capture("Preview effect without a clip", in: app)
+        done.tap()
+        XCTAssertTrue(tile.waitForHittable())
+        XCTAssertEqual(tile.frame.midX, original.midX, accuracy: 1)
+        XCTAssertEqual(tile.frame.midY, original.midY, accuracy: 1)
+        XCTAssertFalse(app.buttons["effect.remove.motionBlur"].exists)
+        XCTAssertEqual(undo.exists && undo.isEnabled, hadUndo)
     }
 
     @MainActor

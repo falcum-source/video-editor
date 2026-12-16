@@ -143,12 +143,18 @@ extension MaskSourceTests {
         var project = Project(name: "Proxy")
         project.media = [item]
         let clip = try project.insert(media: item.id, inTrack: project.videoTracks[0].id, at: .zero)
+        _ = try project.addEffect(.gaussianBlur, to: clip.id)
         _ = try project.addEffect(.removeBackground, to: clip.id)
         func key(_ source: MediaLibrary.Loaded) throws -> Int {
             let media = MediaResolver.originals(library).preferring { _ in source }
             let built = try XCTUnwrap(CompositionBuilder.build(project, library: library, filler: nil, media: media))
             let instruction = try XCTUnwrap(built.videoComposition.instructions.first as? FrameInstruction)
-            return try XCTUnwrap(instruction.layers.first).maskSource
+            let layer = try XCTUnwrap(instruction.layers.first)
+            let inputs = try XCTUnwrap(layer.maskInputs)
+            let key = inputs.key(at: 1, picture: layer.maskSource, pixelScale: 1, motionScale: nil)
+            XCTAssertNotEqual(key, 0)
+            XCTAssertNotEqual(key, inputs.key(at: 1, picture: layer.maskSource, pixelScale: 2, motionScale: nil))
+            return key
         }
         let first = await manager.openProxy(proxy, for: item.id)
         let video = try XCTUnwrap(first)

@@ -98,21 +98,67 @@ jobs:
         id: build
         working-directory: App
         run: bash Tools/SimulatorTests/run.sh build
-      - name: Check workspaces on iPad
+      - name: Check the iPad layout and controls
         if: env.IPAD_UDID != ''
         working-directory: App
-        run: bash Tools/SimulatorTests/run.sh ipad
-      - name: Keep iPad screenshots
+        run: bash Tools/SimulatorTests/run.sh layout
+      - name: Extract the first iPad screenshots
         if: ${{ !cancelled() && steps.build.outcome == 'success' && env.IPAD_UDID != '' }}
         continue-on-error: true
-        run: xcrun xcresulttool export attachments --path build/iPad.xcresult --output-path build/ipad
+        run: bash App/Tools/SimulatorTests/tablet-results.sh layout
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && env.IPAD_UDID != '' }}
+        with:
+          name: ipad-layout
+          # A failed UI test adds a full-length recording. Keep the
+          # screenshots and the failure report small enough to open.
+          path: |
+            build/layout
+            !build/layout/*.mp4
+            !build/layout/*.mov
+          if-no-files-found: ignore
+      - name: Check the remaining workspaces on iPad
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && env.IPAD_UDID != '' }}
+        working-directory: App
+        run: bash Tools/SimulatorTests/run.sh ipad
+      - name: Keep iPad screenshots and test results
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && env.IPAD_UDID != '' }}
+        continue-on-error: true
+        run: bash App/Tools/SimulatorTests/tablet-results.sh ipad
       - uses: actions/upload-artifact@v4
         if: ${{ !cancelled() && steps.build.outcome == 'success' && env.IPAD_UDID != '' }}
         with:
           name: ipad-screenshots
-          path: build/ipad
+          path: |
+            build/ipad
+            !build/ipad/*.mp4
+            !build/ipad/*.mov
           if-no-files-found: ignore
-      - name: Run all tests on iPhone
+      - name: Keep separate iPad failure recordings
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && env.IPAD_UDID != '' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: ipad-recordings
+          compression-level: 0
+          path: |
+            build/*/*.mp4
+            build/*/*.mov
+          if-no-files-found: ignore
+      - name: Shut down the tablet before starting the phone
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && env.IPAD_UDID != '' }}
+        continue-on-error: true
+        run: xcrun simctl shutdown "$IPAD_UDID" || echo "Tablet already stopped or unavailable"
+      - name: Test the engine on iPhone
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        working-directory: App
+        run: bash Tools/SimulatorTests/run.sh engine
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        with:
+          name: engine-results
+          path: build/xcodebuild.log
+          if-no-files-found: ignore
+      - name: Run all remaining tests on iPhone
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         working-directory: App
         run: bash Tools/SimulatorTests/run.sh iphone

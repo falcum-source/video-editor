@@ -30,17 +30,20 @@ enum CaptionInputs {
     /// The picker chooses timeline strips. The mix then reads streams by
     /// index, so a replacement file with reordered tracks could send a
     /// different microphone to recognition. Check only the routed recordings.
-    static func unverifiedRecording(in listening: Project, matches: (MediaItem) -> Bool) -> MediaItem? {
-        let flat = listening.flattenedForPlayback()
-        let routed = Set(flat.tracks.filter { !flat.mixPaths(for: $0).isEmpty }.map(\.id))
+    static func unverifiedRecording(in listening: Project, include: (MediaItem, Clip) -> Bool = { _, _ in true },
+                                    matches: (MediaItem) -> Bool) -> MediaItem? {
+        var changed: MediaItem?
         var checked = Set<UUID>()
-        for (clip, track) in flat.transcribedClips() where routed.contains(track) {
-            guard clip.volume > 0 || clip.keyframes.volume.contains(where: { $0.value > 0 }),
-                  checked.insert(clip.mediaID).inserted, let item = flat.mediaItem(clip.mediaID),
-                  item.kind == .audio || item.kind == .video else { continue }
-            if !matches(item) { return item }
+        let range = TimeRange(start: .zero, duration: listening.duration)
+        ExportSources.visit(listening, range: range, video: false, audio: true) { item, clip, _, _ in
+            guard changed == nil else { return }
+            if checked.insert(item.id).inserted, !matches(item) {
+                changed = item
+            } else if !include(item, clip) {
+                changed = item
+            }
         }
-        return nil
+        return changed
     }
 
     static func match(_ current: Project, _ snapshot: Project, allowingDiscovery: Bool = false) -> Bool {

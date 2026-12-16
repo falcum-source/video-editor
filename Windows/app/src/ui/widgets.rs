@@ -164,6 +164,24 @@ pub fn submenu<R>(ui: &mut Ui, text: &str, add: impl FnOnce(&mut Ui) -> R) -> Op
     }).inner
 }
 
+/// Makes the plain buttons that follow in a menu look like its rows: words at the rows' gutter, the rows' height,
+/// the blue band under the pointer (for items a library adds after ours).
+pub fn menu_button_style(ui: &mut Ui) {
+    let s = ui.style_mut();
+    s.spacing.button_padding = egui::vec2(MENU_GUTTER, (MENU_ROW - theme::TEXT_SIZE) / 2.0 - 1.0);
+    s.visuals.override_text_color = None;
+    let w = &mut s.visuals.widgets;
+    w.inactive.weak_bg_fill = Color32::TRANSPARENT;
+    w.inactive.bg_stroke = egui::Stroke::NONE;
+    w.inactive.fg_stroke.color = *theme::TEXT;
+    for state in [&mut w.hovered, &mut w.active] {
+        state.weak_bg_fill = *theme::HIGHLIGHT;
+        state.bg_stroke = egui::Stroke::NONE;
+        state.fg_stroke.color = Color32::WHITE;
+        state.corner_radius = egui::CornerRadius::same(theme::RADIUS - 1);
+    }
+}
+
 /// A small grey heading inside a menu, over a group of choices (View > Timeline), lined up with the rows' words.
 pub fn menu_heading(ui: &mut Ui, text: &str) {
     ui.horizontal(|ui| {
@@ -244,11 +262,10 @@ pub fn section(ui: &mut Ui, title: &str) {
     ui.add_space(2.0);
 }
 
-/// A group of tools in a toolbar sitting in a shallow dark tray, like a segmented control.
+/// A group of tools in a toolbar: side by side, close together, with no tray around them (as in Premiere), so it
+/// never grows taller than the toolbar row; the chosen tool shows by its own highlight.
 pub fn tool_group<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
-    egui::Frame::new().fill(*theme::SUNKEN).stroke(egui::Stroke::new(1.0_f32, theme::LINE)).corner_radius(theme::RADIUS + 1)
-        .inner_margin(egui::Margin::same(1))
-        .show(ui, |ui| ui.horizontal(|ui| { ui.spacing_mut().item_spacing.x = 1.0; add(ui) }).inner).inner
+    ui.horizontal(|ui| { ui.spacing_mut().item_spacing.x = 2.0; add(ui) }).inner
 }
 
 /// A thin upright line between groups of tools in a toolbar.

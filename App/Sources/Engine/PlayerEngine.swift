@@ -177,7 +177,7 @@ final class PlayerEngine: ObservableObject {
     /// shorter). nil: nothing to play. Keeps playing if it was playing.
     /// Only an ordinary project edit allows reuse. Explicit media refreshes must reopen even the same URL.
     func load(_ built: BuiltTimeline?, allowingReuse: Bool = false) {
-        let layout = built.map { Self.layout(of: $0.composition) } ?? Layout()
+        let layout = built.map { Self.layout(of: $0) } ?? Layout()
         if allowingReuse, let built, update(built, layout: layout) { return }
 
         let wasPlaying = isPlaying
@@ -229,7 +229,7 @@ final class PlayerEngine: ObservableObject {
     /// nothing changes, when the timeline is laid out differently: `load` it instead.
     @discardableResult
     func update(_ built: BuiltTimeline) -> Bool {
-        update(built, layout: Self.layout(of: built.composition))
+        update(built, layout: Self.layout(of: built))
     }
 
     private func update(_ built: BuiltTimeline, layout: Layout) -> Bool {
@@ -257,11 +257,13 @@ final class PlayerEngine: ObservableObject {
         var values: [Int64] = []
         // Compare the actual source URLs, including the order in which each stream is inserted.
         var sources: [URL] = []
+        var sourceLoads: [UUID] = []
     }
 
     /// The composition's tracks and their pieces (which file, which part of it, where on the timeline), as
     /// numbers. The new drawing and mix point at tracks by their ids, so these must match for `update`.
-    private static func layout(of composition: AVComposition) -> Layout {
+    private static func layout(of built: BuiltTimeline) -> Layout {
+        let composition = built.composition
         var sources: [URL] = []
         var out: [Int64] = []
         for track in composition.tracks {
@@ -282,7 +284,7 @@ final class PlayerEngine: ObservableObject {
             }
             out.append(Int64.min)  // the end of a track
         }
-        return Layout(values: out, sources: sources)
+        return Layout(values: out, sources: sources, sourceLoads: built.sourceLoads)
     }
 
     // Buffering is transient. Only a genuine pause should tear down the display link

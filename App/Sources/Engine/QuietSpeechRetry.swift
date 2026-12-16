@@ -2,16 +2,20 @@ import EditorCore
 import Foundation
 
 extension SpeechPass {
-    /// A quiet stretch before a loud closing phrase can miss the speech-band
-    /// threshold, even if the original request returned the closing words.
-    /// Raise only the temporary local retry copy. Never change the mix.
+    /// Screen an unrecognised interval for local review or retry. Only a
+    /// quiet on-device retry can change the level of the temporary copy.
     static func recoveryAudio(_ samples: [Float], sampleRate: Double, firstPass: SpeechPresence,
-                              onDevice: Bool) -> (samples: [Float], boosted: Bool)? {
+                              onDevice: Bool, finalReply: Bool = false) -> (samples: [Float], boosted: Bool, shortReply: Bool)? {
         guard sampleRate.isFinite, sampleRate >= 8000, sampleRate <= 192000 else { return nil }
         let segment = SpeechPresence.analyze(samples, sampleRate: sampleRate)
-        if firstPass.mayHaveSpeech && segment.mayHaveSpeech { return (samples, false) }
-        guard onDevice, sampleRate == 16_000, segment.seconds >= 4, segment.seconds <= 6,
-              !segment.isSilent, segment.loudestDB < -38, !segment.mayHaveSpeech else { return nil }
+        if firstPass.mayHaveSpeech && segment.mayHaveSpeech { return (samples, false, false) }
+        guard sampleRate == 16_000, segment.seconds <= 6, !segment.isSilent, !segment.mayHaveSpeech else { return nil }
+        // Removing the recognised closing word can leave a reply with
+        // slightly less than a second of active sound. Require a speech-like
+        // first pass AND varied pitch and consonants inside the reply itself.
+        let shortReply = finalReply && firstPass.mayHaveSpeech && segment.seconds >= 2 &&
+            segment.loudestDB >= -38 && segment.speechLikeSeconds >= shortReplyMinimum
+        guard shortReply || (onDevice && segment.seconds >= 4 && segment.loudestDB < -38) else { return nil }
 
         // Look for both voiced and consonant-like sounds in active 20 ms
         // frames. A pulsing note or steady hiss alone is not enough.
@@ -41,20 +45,24 @@ extension SpeechPass {
             }
         }
         guard low >= 15, high >= 2, peak > 0, !repeatingBeat(levels),
-              hasVoicedVariation(samples, loudestDB: segment.loudestDB) else { return nil }
+              hasVoicedVariation(samples, loudestDB: segment.loudestDB, shortReply: shortReply) else { return nil }
+        if shortReply { return (samples, false, true) }
         let gain = min(16, 0.95 / peak)
         let boosted = samples.map { $0 * gain }
-        return SpeechPresence.analyze(boosted, sampleRate: sampleRate).mayHaveSpeech ? (boosted, true) : nil
+        return SpeechPresence.analyze(boosted, sampleRate: sampleRate).mayHaveSpeech ? (boosted, true, false) : nil
     }
 
     /// A changing fan or ringing keystrokes can pass the level and crossing
     /// checks. Look for several voiced periods in the 16 kHz mono retry audio.
-    private static func hasVoicedVariation(_ samples: [Float], loudestDB: Double) -> Bool {
+    private static func hasVoicedVariation(_ samples: [Float], loudestDB: Double, shortReply: Bool) -> Bool {
         let threshold = 640 * pow(10.0, (loudestDB - 20) / 10)
         var frame = [Float](repeating: 0, count: 160)
         var histogram = [Int](repeating: 0, count: 51)
         var voiced = 0
-        for start in stride(from: 0, through: samples.count - 640, by: 640) {
+        // The last reply can be barely a second long. Sample its pitch
+        // every 10 ms so moving a cut by half a frame doesn't decide it.
+        let density = shortReply ? 4 : 1
+        for start in stride(from: 0, through: samples.count - 640, by: 640 / density) {
             if Task.isCancelled { return false }
             // Average down to 4 kHz. Reuse one 40 ms buffer across the clip.
             var energy = 0.0
@@ -88,9 +96,9 @@ extension SpeechPass {
             }
         }
         // At least 480 ms voiced, including 320 ms outside a single pitch band.
-        guard voiced >= 12 else { return false }
+        guard voiced >= 12 * density else { return false }
         return (11...49).allSatisfy { lag in
-            voiced - histogram[lag - 1] - histogram[lag] - histogram[lag + 1] >= 8
+            voiced - histogram[lag - 1] - histogram[lag] - histogram[lag + 1] >= 8 * density
         }
     }
 

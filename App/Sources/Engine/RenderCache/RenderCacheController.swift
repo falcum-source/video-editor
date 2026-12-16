@@ -58,14 +58,14 @@ final class RenderCacheController: ObservableObject {
     static let defaultLimitGB = 5.0
     private static let limitKey = "renderCacheLimitGB"
     /// Changing this throws every file away: raise it whenever the compositor draws differently.
-    static let rendererVersion = "r12"
+    static let rendererVersion = "r13"
 
     private weak var model: EditorModel?
     private let store: RenderCacheStore
     private var onDisk: Set<String> = []
     private var files: [String: RenderedFile] = [:]
     private var opening: [String: UUID] = [:]
-    private var pendingOpen: [String] = []
+    private var pendingOpen = RenderPrefetch()
     private var barNeedsRefresh = false
     /// Units that couldn't be rendered this time the project is open: not tried again until it is reopened.
     private var failed: Set<String> = []
@@ -74,7 +74,10 @@ final class RenderCacheController: ObservableObject {
     private var requested: Set<String> = []
     private let buildQueue = DispatchQueue(label: "editor.render-cache-build", qos: .utility)
     private var preparing: UUID?
-    private var sizeScan: UUID?
+    private let lease: RenderCacheLease
+    private var sizeScan = RenderCacheScan()
+    private var cleanup: RenderCacheBudget?
+    private var protectedFiles: Set<String> = []
     private var job: (unit: RenderUnit, job: RenderUnitJob, task: Task<Void, Never>, format: HDRCacheFormat?)?
     /// The units last worked out (for the builds and for `followed`).
     private var plan: (project: Project, settings: RenderCacheSettings, revisions: PictureRevisions, units: [RenderUnit])?
@@ -117,7 +120,9 @@ final class RenderCacheController: ObservableObject {
     init(model: EditorModel, root: URL = RenderCacheStore.sharedRoot) {
         self.model = model
         store = RenderCacheStore(projectID: model.rootProject.id, root: root)
-        onDisk = store.hashesOnDisk()
+        lease = RenderCacheLease(store.folder)
+        let shared = lease.otherFolders.contains(store.folder.standardizedFileURL.path)
+        onDisk = store.hashesOnDisk(removingPartials: !shared)
         refreshBytes()
         model.player.$isPlaying.removeDuplicates().sink { [weak self] playing in
             guard let self else { return }
@@ -233,6 +238,8 @@ final class RenderCacheController: ObservableObject {
 
     /// Stops rendering what was asked for (and what is rendering now). `whenIdle` starts again by itself.
     func stop() {
+        cleanup = nil
+        sizeScan.cancelPruning()
         activity.interacted(at: ProcessInfo.processInfo.systemUptime)
         requested = []
         cancelJob()
@@ -244,7 +251,7 @@ final class RenderCacheController: ObservableObject {
         requested = []
         cancelJob()
         opening.removeAll()
-        pendingOpen.removeAll()
+        pendingOpen = RenderPrefetch()
         activity.filesApplied()
         waiting = 0
         store.deleteAll()
@@ -282,6 +289,10 @@ final class RenderCacheController: ObservableObject {
         }
         guard let followed else { return }
         if barNeedsRefresh, !busy { refreshBar() }
+        if !busy {
+            openPending()
+            trimBudget()
+        }
 
         let now = ProcessInfo.processInfo.systemUptime
         if activity.takeUpdate(at: now, busy: busy) {
@@ -403,6 +414,7 @@ final class RenderCacheController: ObservableObject {
         let now = ProcessInfo.processInfo.systemUptime
         activity.interacted(at: now)
         let hashes = Set(followedUnits.map(\.hash))
+        protectedFiles = hashes.union(placements.map(\.hash))
         // Changing resolution can remove a placement or reuse an already open file.
         // Neither case produces a file-open callback to refresh the preview.
         if qualityChanged && (!placements.isEmpty || hashes.contains(where: { files[$0] != nil })) {
@@ -411,14 +423,19 @@ final class RenderCacheController: ObservableObject {
         if let job, !hashes.contains(job.unit.hash) { cancelJob() }
         requested.formIntersection(hashes)
         // Bound simultaneous AVAsset metadata reads when reopening a large cached timeline.
-        pendingOpen = Array(hashes.filter { onDisk.contains($0) && files[$0] == nil && opening[$0] == nil })
-        openPending()
+        let wanted = hashes.filter { onDisk.contains($0) && files[$0] == nil && opening[$0] == nil }
+        pendingOpen = RenderPrefetch(followedUnits, playhead: model?.player.time ?? .zero, wanted: wanted)
         refreshBar()
         return true
     }
 
     private func openPending() {
-        while opening.count < 4, let hash = pendingOpen.popLast() {
+        guard !pendingOpen.isEmpty, let model, model.isOpen, !inBackground,
+              !BackgroundWork.shared.isPaused,
+              activity.canPrefetch(at: ProcessInfo.processInfo.systemUptime,
+                                   busy: model.isDragging || model.player.isPlaying || model.exporter.isExporting) else { return }
+        pendingOpen.resume(followedUnits, at: model.player.time)
+        while let hash = pendingOpen.next(opening: opening.count) {
             guard onDisk.contains(hash), files[hash] == nil, opening[hash] == nil else { continue }
             open(hash)
         }
@@ -561,13 +578,9 @@ final class RenderCacheController: ObservableObject {
             }
         } else {
             onDisk.insert(unit.hash)
-            pendingOpen.append(unit.hash)
+            pendingOpen.prioritize(unit.hash)
             openPending()
-            let keep = Set(followedUnits.map(\.hash))
-            let gone = store.evict(limit: RenderCacheController.limitBytes, keep: keep)
-            for hash in gone { onDisk.remove(hash); files[hash] = nil }
-            if !gone.isEmpty { activity.filesChanged(at: ProcessInfo.processInfo.systemUptime) }
-            refreshBytes()
+            refreshBytes(prune: true)
         }
         refreshBar()
         tick()
@@ -591,18 +604,48 @@ final class RenderCacheController: ObservableObject {
         if new != bar { bar = new }
     }
 
-    private func refreshBytes() {
-        let store = self.store, token = UUID()
-        sizeScan = token
+    /// One worker pass for both byte counts and eviction ordering. A burst
+    /// of completions retains at most one scan and a single pending request.
+    private func refreshBytes(prune: Bool = false) {
+        cleanup = nil
+        guard sizeScan.begin(prune: prune) else { return }
+        let store = self.store, keep = protectedFiles, otherFolders = lease.otherFolders
+        let limit = prune ? Self.limitBytes : nil
         DispatchQueue.global(qos: .utility).async { [weak self] in
-            let mine = store.bytes, all = store.totalBytes
+            let report = RenderCacheBudget(folder: store.folder, files: RenderCacheStore.files(in: store.root),
+                                           limit: limit, keep: keep, otherFolders: otherFolders)
             DispatchQueue.main.async { [weak self] in
-                // An older scan can finish after a render or a delete.
-                guard let self, self.sizeScan == token else { return }
-                self.sizeScan = nil
-                if self.bytes != mine { self.bytes = mine }
-                if self.totalBytes != all { self.totalBytes = all }
+                guard let self else { return }
+                if let next = self.sizeScan.finish() {
+                    self.refreshBytes(prune: next)
+                    return
+                }
+                self.cleanup = report.candidates.isEmpty ? nil : report
+                self.publishBytes(report)
             }
         }
+    }
+
+    /// File ownership can change between planning and commit. Recheck only
+    /// a small batch while idle, after follow() has accepted the latest edit.
+    private func trimBudget() {
+        guard var report = cleanup, !BackgroundWork.shared.isPaused,
+              activity.canPrefetch(at: ProcessInfo.processInfo.systemUptime, busy: false) else { return }
+        guard report.limit == Self.limitBytes else { refreshBytes(prune: true); return }
+        let otherFolders = lease.otherFolders
+        for _ in 0..<min(8, report.candidates.count) {
+            if let hash = report.removeNext(keep: protectedFiles, otherFolders: otherFolders) {
+                onDisk.remove(hash)
+                files[hash] = nil
+                opening[hash] = nil
+            }
+        }
+        cleanup = report.candidates.isEmpty ? nil : report
+        publishBytes(report)
+    }
+
+    private func publishBytes(_ report: RenderCacheBudget) {
+        if bytes != report.mine { bytes = report.mine }
+        if totalBytes != report.total { totalBytes = report.total }
     }
 }

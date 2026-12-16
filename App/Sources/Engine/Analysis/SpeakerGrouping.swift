@@ -185,8 +185,28 @@ struct SpeakerReading: Sendable {
         let supported = byMic.filter { $0.value.count >= minimumMicWords }
         let sources = Dictionary(grouping: supported.keys, by: \.mediaID)
         let independent = Set(sources.filter { $0.value.count >= 2 }.keys)
+        // A brief reply may not reach the minimum for grouping by mic.
+        // If all corrections belong to one mic, pitch similarity alone
+        // cannot extend one of those IDs to a different mic.
+        func checked(_ labels: [Int?]) -> [Int?] {
+            guard independent.isEmpty, byMic.count > 1 else { return labels }
+            guard let mic = words.first(where: { $0.speaker != nil })?.reading.microphone else { return labels }
+            var known = Set<Int>()
+            for word in words {
+                guard let id = word.speaker else { continue }
+                guard word.reading.microphone == mic else { return labels }
+                known.insert(id)
+            }
+            var result = labels
+            for (other, indices) in byMic where other != mic {
+                for i in indices where words[i].speaker == nil {
+                    if let id = labels[i], known.contains(id) { result[i] = nil }
+                }
+            }
+            return result
+        }
         if independent.isEmpty && !words.contains(where: { $0.reading.requiresIndependentMic }) {
-            return acousticLabels(words, reserved: reserved)
+            return checked(acousticLabels(words, reserved: reserved))
         }
         var result = words.map(\.speaker)
         let anchors = Dictionary(grouping: result.compactMap { $0 }, by: { $0 })
@@ -214,7 +234,7 @@ struct SpeakerReading: Sendable {
         let protected = reserved.union(covered.compactMap { result[$0] })
         let rest = acousticLabels(remaining.map { words[$0] }, reserved: protected)
         for (i, label) in zip(remaining, rest) { result[i] = label }
-        return result
+        return checked(result)
     }
 
     private static func acousticLabels(_ words: [(reading: Self, speaker: Int?)], reserved: Set<Int>) -> [Int?] {

@@ -2,9 +2,14 @@
 //! one (the likeliest each time) under OpenAI's rules for timestamps, which come in pairs around each stretch of
 //! speech, never go back, and start within the window's first second. The stretches become words with times: each
 //! word gets a share of its stretch by its length, as Whisper's own segments are only timed at their ends.
+//!
+//! As OpenAI's `transcribe` does: a window the model thinks has no speech (its "no speech" chance above 0.6) and
+//! whose words it isn't sure of is left out (game sound and music otherwise come out as made-up words), and a
+//! window whose words are unsure (average log chance under −1) or repeat themselves (text that compresses more
+//! than 2.4 times) is heard again choosing words less strictly (temperature 0.2, 0.4 … 1.0).
 
 use super::mel::{self, CHUNK, SAMPLE_RATE};
-use super::tokens::{self, Tokens, END, FIRST_TIME, NO_TIMESTAMPS, START, TIME_STEP, TRANSCRIBE};
+use super::tokens::{self, Tokens, END, FIRST_TIME, NO_SPEECH, NO_TIMESTAMPS, START, TIME_STEP, TRANSCRIBE};
 use crate::analysis::captions::TranscribedWord;
 use crate::analysis::job::{AnalysisResult, Cancel};
 use editor_core::Time;
@@ -25,11 +30,32 @@ const FIRST_LATEST: u32 = 50;
 /// Quieter windows (root mean square, full scale 1) are skipped.
 const QUIET: f32 = 0.001;
 
+/// The likeliest language among `tokens.languages`, from the scores after the start token.
+pub fn language_of(scores: &[f32], tokens: &Tokens) -> u32 {
+    tokens.languages.iter().map(|l| l.1).filter(|&id| (id as usize) < scores.len())
+        .max_by(|&a, &b| scores[a as usize].total_cmp(&scores[b as usize])).unwrap_or(tokens::FIRST_LANGUAGE)
+}
+
 /// Which language the window is in, among `tokens.languages`.
 pub fn language(model: &mut dyn Model, tokens: &Tokens) -> AnalysisResult<u32> {
-    let scores = model.next(&[START])?;
-    Ok(tokens.languages.iter().map(|l| l.1).filter(|&id| (id as usize) < scores.len())
-        .max_by(|&a, &b| scores[a as usize].total_cmp(&scores[b as usize])).unwrap_or(tokens::FIRST_LANGUAGE))
+    Ok(language_of(&model.next(&[START])?, tokens))
+}
+
+/// The chance of one token among all, from raw scores.
+pub fn chance(scores: &[f32], id: u32) -> f64 {
+    let top = scores.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+    let sum: f64 = scores.iter().map(|&v| ((v - top) as f64).exp()).sum();
+    scores.get(id as usize).map_or(0.0, |&v| ((v - top) as f64).exp() / sum)
+}
+
+/// How much a text shrinks when compressed: repeated words make it shrink a lot.
+pub fn compression_ratio(text: &str) -> f64 {
+    use std::io::Write;
+    if text.is_empty() { return 0.0; }
+    let mut z = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::default());
+    let _ = z.write_all(text.as_bytes());
+    let packed = z.finish().unwrap_or_default();
+    text.len() as f64 / packed.len().max(1) as f64
 }
 
 /// OpenAI's `SuppressTokens`, `SuppressBlank` and `ApplyTimestampRules` on one step's scores; `made` is what the
@@ -71,22 +97,71 @@ pub fn rules(scores: &mut [f32], made: &[u32]) {
     }
 }
 
-/// One window's tokens after its start tokens, likeliest first, until the end token.
-pub fn decode(model: &mut dyn Model, start: &[u32], cancel: &Cancel) -> AnalysisResult<Vec<u32>> {
+/// One window's tokens after its start tokens until the end token: the likeliest each time at temperature 0, else
+/// drawn by chance from the scores softened by `temperature` (`seed` makes the draws repeatable). With the sum of
+/// the chosen tokens' log chances.
+pub fn decode_at(model: &mut dyn Model, start: &[u32], temperature: f32, seed: u64, cancel: &Cancel) -> AnalysisResult<(Vec<u32>, f64)> {
     let mut all = start.to_vec();
     let mut made: Vec<u32> = vec![];
+    let mut logprob = 0.0f64;
+    let mut state = seed | 1;
     while made.len() < MOST {
         cancel.check()?;
         let mut scores = model.next(&all)?;
         rules(&mut scores, &made);
-        let best = (0..scores.len()).max_by(|&a, &b| scores[a].total_cmp(&scores[b])).unwrap_or(END as usize) as u32;
-        if best == END || scores[best as usize] == f32::NEG_INFINITY { break; }
+        let pick = if temperature <= 0.0 {
+            (0..scores.len()).max_by(|&a, &b| scores[a].total_cmp(&scores[b])).unwrap_or(END as usize)
+        } else {
+            let top = scores.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+            let weights: Vec<f64> = scores.iter().map(|&v| (((v - top) / temperature) as f64).exp()).collect();
+            let total: f64 = weights.iter().sum();
+            state ^= state << 13; state ^= state >> 7; state ^= state << 17;
+            let mut at = (state >> 11) as f64 / (1u64 << 53) as f64 * total;
+            weights.iter().position(|&w| { at -= w; at <= 0.0 }).unwrap_or(END as usize)
+        };
+        if scores[pick] == f32::NEG_INFINITY { break; }
+        logprob += chance(&scores, pick as u32).max(1e-30).ln();
+        let best = pick as u32;
+        if best == END { break; }
         made.push(best);
         all.push(best);
         // Stuck saying the same thing: stop the window there.
         if made.len() >= 24 && made[made.len() - 12..] == made[made.len() - 24..made.len() - 12] { break; }
     }
-    Ok(made)
+    Ok((made, logprob))
+}
+
+/// One window's tokens, the likeliest each time.
+pub fn decode(model: &mut dyn Model, start: &[u32], cancel: &Cancel) -> AnalysisResult<Vec<u32>> {
+    Ok(decode_at(model, start, 0.0, 0, cancel)?.0)
+}
+
+/// The temperatures a window is heard at until its words look right.
+const TEMPERATURES: [f32; 6] = [0.0, 0.2, 0.4, 0.6, 0.8, 1.0];
+/// Above this chance of no speech (with unsure words) a window is left out.
+const NO_SPEECH_CHANCE: f64 = 0.6;
+const UNSURE: f64 = -1.0;
+const REPEATS: f64 = 2.4;
+
+/// One window heard: its tokens and the language they are in, or None when nothing is said in it. `language`:
+/// the one to hear in, else the one the window sounds like.
+pub fn hear_window(model: &mut dyn Model, tokens: &Tokens, language: Option<u32>, cancel: &Cancel) -> AnalysisResult<Option<(Vec<u32>, u32)>> {
+    let first = model.next(&[START])?;
+    let silent = chance(&first, NO_SPEECH);
+    let lang = language.unwrap_or_else(|| language_of(&first, tokens));
+    let start = [START, lang, TRANSCRIBE];
+    let mut best: Option<(Vec<u32>, f64)> = None;
+    for (i, &t) in TEMPERATURES.iter().enumerate() {
+        let (made, sum) = decode_at(model, &start, t, 0x9E37_79B9_7F4A_7C15 ^ i as u64, cancel)?;
+        let average = sum / (made.len() + 1) as f64;
+        let repeats = compression_ratio(&tokens.text(&made));
+        let good = repeats <= REPEATS && average >= UNSURE;
+        // Nothing said: no need to try harder.
+        if silent > NO_SPEECH_CHANCE && average < UNSURE { return Ok(None); }
+        if good { return Ok(Some((made, lang))); }
+        if best.as_ref().is_none_or(|b| average > b.1) { best = Some((made, average)); }
+    }
+    Ok(best.map(|b| (b.0, lang)))
 }
 
 /// A stretch of speech in a window: from, to (seconds in the window) and its tokens.
@@ -117,10 +192,24 @@ pub fn stretches(made: &[u32], window: f64) -> (Vec<Stretch>, f64) {
     }
 }
 
+/// Whether a stretch sounds like speech: not a few words spread over a long time (more than 3 s at under half a
+/// word a second), which is how Whisper large-v3-turbo makes words up over music and game sound ("Thank you."),
+/// its own no-speech chance being of no help there.
+pub fn plausible(stretch: &Stretch, tokens: &Tokens) -> bool {
+    let length = stretch.to - stretch.from;
+    length <= 3.0 || word_count(stretch, tokens) as f64 >= 0.5 * length
+}
+
+/// How many words (with a letter or digit) a stretch has.
+fn word_count(stretch: &Stretch, tokens: &Tokens) -> usize {
+    tokens.text(&stretch.ids).split_whitespace().filter(|w| w.chars().any(char::is_alphanumeric)).count()
+}
+
 /// A stretch's words, each timed by its share of the stretch's letters, from `offset` seconds.
 pub fn words(stretch: &Stretch, tokens: &Tokens, offset: f64) -> Vec<TranscribedWord> {
     let text = tokens.text(&stretch.ids);
-    let list: Vec<&str> = text.split_whitespace().collect();
+    // Only words: a stretch of "." or "…" (what silence and noise come out as) is no caption.
+    let list: Vec<&str> = text.split_whitespace().filter(|w| w.chars().any(char::is_alphanumeric)).collect();
     let letters: usize = list.iter().map(|w| w.chars().count() + 1).sum();
     let span = (stretch.to - stretch.from).max(0.0);
     let mut at = stretch.from;
@@ -146,11 +235,19 @@ pub fn transcribe(model: &mut dyn Model, tokens: &Tokens, samples: &[f32], mut l
         let seconds = window.len() as f64 / SAMPLE_RATE as f64;
         if mel::loudness(window) < QUIET { seek += CHUNK; continue; }
         model.hear(&mel::log_mel(window, model.mels()))?;
-        let lang = match language { Some(l) => l, None => { let l = self::language(model, tokens)?; language = Some(l); l } };
-        let made = decode(model, &[START, lang, TRANSCRIBE], cancel)?;
+        let Some((made, lang)) = hear_window(model, tokens, language, cancel)? else { seek += CHUNK; continue };
         let (found, next) = stretches(&made, seconds);
+        // Words spread over most of the window: the speech starts later than the window (its first timestamp must
+        // be within a second), so it is heard again from shortly before where those words can have begun.
+        if let Some(first) = found.first().filter(|s| !plausible(s, tokens)) {
+            let begun = first.to - word_count(first, tokens) as f64 / 1.5 - 2.0;
+            if begun >= 2.0 { seek += (begun * SAMPLE_RATE as f64) as usize; continue; }
+        }
         let offset = seek as f64 / SAMPLE_RATE as f64;
-        for s in &found { out.extend(words(s, tokens, offset)); }
+        let heard: Vec<TranscribedWord> = found.iter().filter(|s| plausible(s, tokens)).flat_map(|s| words(s, tokens, offset)).collect();
+        // The language is heard in each window until one has clearly said something; then it stays.
+        if language.is_none() && heard.len() >= 5 { language = Some(lang); }
+        out.extend(heard);
         // Always on by at least a second, so a window that keeps being cut off can't hold everything up.
         seek += ((next.max(1.0) * SAMPLE_RATE as f64) as usize).min(CHUNK);
     }
@@ -221,6 +318,12 @@ mod tests {
         assert_eq!(w[0].start, Time::seconds(61.0));
         assert_eq!(w[1].start + w[1].duration, Time::seconds(63.0));
         assert!(w[0].duration < w[1].duration + Time::seconds(0.01));
+        // Two words over 16 s: made up, not said. Two words in 2 s, or ten in 16 s: said.
+        assert!(!plausible(&Stretch { from: 0.0, to: 16.0, ids: vec![0, 11] }, &tokens));
+        assert!(plausible(&Stretch { from: 0.0, to: 2.0, ids: vec![0, 11] }, &tokens));
+        assert!(plausible(&Stretch { from: 0.0, to: 16.0, ids: vec![11; 10] }, &tokens));
+        // A stretch with no letters (silence comes out as ".") gives no words.
+        assert!(words(&Stretch { from: 0.0, to: 20.0, ids: vec![12] }, &tokens, 0.0).is_empty());
     }
 
     /// Says "Hello world!" between 0.5 s and 2 s of every window that has sound, in German.

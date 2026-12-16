@@ -37,7 +37,11 @@ extension EditorModel {
     func setReversed(_ on: Bool) -> Bool {
         guard let id = selection else { return false }
         let changed = project.clip(id)?.reversed != on
-        let done = edit(on ? "Reverse" : "Play forwards") { _ = try $0.setReversed(id, on) }
+        let done = edit(on ? "Reverse" : "Play forwards") { p in
+            let previous = p.linkedClips(of: id).filter { !$0.masks.isEmpty && $0.reversed != on }
+            _ = try p.setReversed(id, on)
+            for clip in previous { alignMouthMasks(from: clip, to: clip.id, in: &p) }
+        }
         if done, changed, let warning = MouthBlur.reversalWarning(in: project, clipID: id) {
             message = warning
         }
@@ -53,9 +57,32 @@ extension EditorModel {
             clip.range.contains(project.settings.frameRate.snap(time)) ? clip.id : nil
         }
         var still: UUID?
-        let done = edit("Freeze frame") { still = try $0.freezeFrame(at: time, duration: duration, in: target).id }
-        if done, let still { selection = still }
+        var checkStill = false
+        let done = edit("Freeze frame") { p in
+            let before = p
+            let frame = try p.freezeFrame(at: time, duration: duration, in: target)
+            still = frame.id
+            // Look up the actual source on the chosen track before the split.
+            if let at = p.locate(frame.id),
+               let source = before.track(p.tracks[at.track].id)?.clip(at: frame.start),
+               source.reversed, !source.masks.isEmpty {
+                let aligned = alignMouthMasks(from: source, to: frame.id, in: &p)
+                checkStill = source.masks.filter { $0.hasTrackedRedaction }.count > aligned
+            }
+        }
+        if done, let still {
+            selection = still
+            if checkStill { message = "Check the blur on the frozen frame. A reversed clip can hold a different picture." }
+        }
         return done
+    }
+
+    @discardableResult
+    private func alignMouthMasks(from clip: Clip, to id: UUID, in p: inout Project) -> Int {
+        guard let item = p.mediaItem(clip.mediaID), let entry = library.entry(item.id),
+              let revision = entry.fileIdentity,
+              entry.asset.url.standardizedFileURL == library.url(item).standardizedFileURL else { return 0 }
+        return mouthMasks.align(from: clip, to: id, in: &p, url: entry.asset.url, revision: revision)
     }
 
     /// How the selected clip is drawn where it plays slower than its media's frames.
@@ -69,9 +96,10 @@ extension EditorModel {
 
     /// Starts making the reversed copies the project's reversed clips need and opens those already made. Cheap when
     /// there is nothing to do; called after every change and when the project opens. From the main thread.
-    func prepareReversedMedia() {
+    func prepareReversedMedia(retryMissingAudio: Bool = false) {
         // The open sequence may hide other timelines from the inspector. Exports always
         // include their content. Scan once without building a flattened playback plan on every edit.
+        guard !retired else { return }
         let root = rootProject
         var needed = Set<UUID>()
         func collect(_ tracks: [Track]) {
@@ -81,8 +109,12 @@ extension EditorModel {
         }
         collect(root.tracks)
         for sequence in root.nested { collect(sequence.tracks) }
-        for id in needed where library.reversed.entry(id) == nil && reverseProgress.jobs[id] == nil {
+        for id in needed where reverseProgress.jobs[id] == nil {
             guard let item = root.mediaItem(id), !item.fileName.isEmpty, item.kind == .video || item.kind == .audio else { continue }
+            if let copy = library.reversed.entry(id) {
+                let missing = copy.hasMissingAudio || (item.kind == .video && copy.video == nil)
+                if !retryMissingAudio || !missing { continue }
+            }
             let source = library.url(item)
             guard let entry = library.entry(id), let revision = entry.fileIdentity,
                   entry.length == item.duration, entry.asset.url.standardizedFileURL == source.standardizedFileURL else { continue }
@@ -100,19 +132,31 @@ extension EditorModel {
                     }
                 }
                 do {
-                    let copy = try await Task.detached(priority: .utility) {
+                    try Task.checkCancellation()
+                    let worker = Task.detached(priority: .utility) {
                         try await EditorModel.makeReversedCopy(of: item, source: source, revision: revision, urls: urls) { value in
                             Task { @MainActor in progress.report(id, value) }
                         }
-                    }.value
-                    guard let self, let current = self.rootProject.mediaItem(id), current.fileName == item.fileName else { return }
+                    }
+                    let copy = try await withTaskCancellationHandler {
+                        try await worker.value
+                    } onCancel: {
+                        worker.cancel()
+                    }
+                    try Task.checkCancellation()
+                    guard let self, !self.retired, let current = self.rootProject.mediaItem(id), current.fileName == item.fileName else { return }
                     if !current.matchesAudioTrackIDs(copy.sourceTrackIDs), self.message == nil {
                         self.message = "Reversed audio is muted for “\(item.name)” because its tracks changed. Restore the original recording."
+                    } else if copy.hasMissingAudio, self.message == nil {
+                        self.message = "Some audio tracks in “\(item.name)” couldn’t be reversed. Check the original recording and available storage."
+                    }
+                    if current.kind == .video, copy.video == nil, self.message == nil {
+                        self.message = "Couldn’t prepare the reversed picture for “\(item.name)”. Playback is approximate. Check storage or play forwards before exporting."
                     }
                     if self.library.installReversed(copy, for: current) { self.rebuildPlayer() }
                 } catch is CancellationError {
                 } catch {
-                    guard self?.rootProject.mediaItem(id)?.fileName == item.fileName else { return }
+                    guard !Task.isCancelled, self?.retired == false, self?.rootProject.mediaItem(id)?.fileName == item.fileName else { return }
                     importLog.error("A reversed copy of \(item.name, privacy: .private) couldn't be made: \(error.localizedDescription, privacy: .public)")
                     self?.message = "The reversed clip couldn't be prepared, so it plays as a rough preview."
                 }
@@ -123,7 +167,7 @@ extension EditorModel {
     /// Waits until the reversed copies being made are done (an export waits, so it never has the rough preview).
     @MainActor
     func waitForReversedMedia() async {
-        prepareReversedMedia()
+        prepareReversedMedia(retryMissingAudio: true)
         while let job = reverseProgress.jobs.values.first { await job.value }
     }
 
@@ -151,41 +195,67 @@ extension EditorModel {
         }
         audio = streams.first
         let share = video != nil && audio != nil ? 0.8 : 1.0   // the picture takes most of the time
-        if let video {
-            try await ReverseCacheWriter.shared.prepare(urls.video) { url in
-                try await ReverseProxyMaker.reverseVideo(asset, track: video, length: item.duration, to: url) { done in
-                    progress(done * share)
-                }
-            }
-        }
-        let before = video == nil ? 0 : share
-        for (n, track) in streams.enumerated() {
-            let from = before + (1 - before) * Double(n) / Double(streams.count)
-            let part = (1 - before) / Double(streams.count)
-            try await ReverseCacheWriter.shared.prepare(audioURLs[n]) { url in
-                try await ReverseProxyMaker.reverseAudio(asset, track: track, length: item.duration, to: url) { done in
-                    progress(from + part * done)
-                }
-            }
-        }
         let options = [AVURLAssetPreferPreciseDurationAndTimingKey: true]
         var reversedVideo: AVAssetTrack?, reversedAudio: AVAssetTrack?
         var assets: [AVURLAsset] = []
-        if video != nil {
-            let copy = AVURLAsset(url: urls.video, options: options)
-            reversedVideo = try await copy.loadTracks(withMediaType: .video).first
-            assets.append(copy)
+        if let video, let color = await MediaLibrary.colorInfo(of: video),
+           !item.isHDR || item.color?.transfer == color.transfer {
+            let format = ReverseVideoFormat(color: color)
+            do {
+                try await ReverseCacheWriter.shared.prepare(urls.video, valid: { await format.valid($0) }) { url in
+                    try await ReverseProxyMaker.reverseVideo(asset, track: video, length: item.duration,
+                                                             format: format, to: url) { done in
+                        progress(done * share)
+                    }
+                }
+                let copy = AVURLAsset(url: urls.video, options: options)
+                reversedVideo = try await copy.loadTracks(withMediaType: .video).first
+                assets.append(copy)
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch {
+                // A device without an HDR encoder can still reverse the
+                // microphones. Export checks picture and sound separately.
+                importLog.error("Reverse picture failed: \(error.localizedDescription, privacy: .public)")
+            }
         }
-        var reversedStreams: [AVAssetTrack?] = []
-        for n in streams.indices {
-            let copy = AVURLAsset(url: audioURLs[n], options: options)
-            let track = try await copy.loadTracks(withMediaType: .audio).first
-            if n == 0 { reversedAudio = track }
-            reversedStreams.append(track)
-            assets.append(copy)
+        try Task.checkCancellation()
+        // Keep the stream index even when only one mic fails. The other
+        // tracks and picture remain usable. Exports check the selected ones.
+        let before = video == nil ? 0 : share
+        var reversedStreams = [AVAssetTrack?](repeating: nil, count: streams.count)
+        var audioFiles: [Int: (url: URL, revision: MediaFileIdentity)] = [:]
+        for (n, track) in streams.enumerated() {
+            try Task.checkCancellation()
+            let url = audioURLs[n]
+            let from = before + (1 - before) * Double(n) / Double(streams.count)
+            let part = (1 - before) / Double(streams.count)
+            do {
+                try await ReverseCacheWriter.shared.prepare(url, valid: {
+                    ReverseProxyMaker.completeAudio($0, length: item.duration)
+                }) { draft in
+                    try await ReverseProxyMaker.reverseAudio(asset, track: track, length: item.duration, to: draft) { done in
+                        progress(from + part * done)
+                    }
+                }
+                guard let revision = MediaFileIdentity.readOnWorker(url) else { continue }
+                let copy = AVURLAsset(url: url, options: options)
+                guard let sound = try await copy.loadTracks(withMediaType: .audio).first,
+                      MediaFileIdentity.readOnWorker(url) == revision else { continue }
+                if n == 0 { reversedAudio = sound }
+                reversedStreams[n] = sound
+                audioFiles[n] = (url, revision)
+                assets.append(copy)
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch {
+                // Retry a failed stream on export, not on every timeline edit.
+                continue
+            }
         }
         var made = ReversedMedia.Copy(video: reversedVideo, audio: reversedAudio, assets: assets)
         made.audioStreams = reversedStreams
+        made.audioFiles = audioFiles
         made.sourceTrackIDs = ids
         made.hold = await PictureHold.load(reversedVideo)
         guard MediaFileIdentity.readOnWorker(source) == revision else { throw CocoaError(.fileReadUnknown) }

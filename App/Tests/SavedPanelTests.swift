@@ -2,6 +2,59 @@ import XCTest
 @testable import Editor
 
 final class SavedPanelTests: XCTestCase {
+    func testReopenAppliedWorkspacesAndClosedToolsAtDifferentWindowSizes() throws {
+        let reader = SavedPanelReader()
+        for preset in WorkspacePreset.allCases {
+            var expected = preset.layout
+            if preset == .wide {
+                expected.panels?.closeTool(.captions)
+                expected.panels?.closeTool(.source)
+                expected.panels?.reveal(.mixer)
+            }
+            let data = try expected.panels.map { try JSONEncoder().encode($0) } ?? Data()
+            let snapshot = reader.read(data)
+            let recovered = WorkspaceConfiguration(
+                panels: snapshot.custom, tab: .restored(expected.tab.rawValue, from: snapshot),
+                separate: snapshot.landscapeSplit(requested: expected.separate),
+                monitorPercent: WorkspaceConfiguration.restoredMonitor(expected.monitorPercent),
+                browserPercent: WorkspaceConfiguration.restoredBrowser(expected.browserPercent)
+            )
+            XCTAssertEqual(recovered, expected)
+            for size in [CGSize(width: 1280, height: 916), CGSize(width: 600, height: 890),
+                         CGSize(width: 720, height: 472), CGSize(width: 1024, height: 680)] {
+                guard WorkspaceViewport(size: size, phone: false, pad: true) == .desktop else {
+                    XCTAssertEqual(reader.read(data).custom, expected.panels)
+                    continue
+                }
+                let tiles = recovered.tiles(in: size)
+                for tile in tiles {
+                    XCTAssertTrue(CGRect(origin: .zero, size: size).insetBy(dx: -0.01, dy: -0.01).contains(tile.rect))
+                    XCTAssertGreaterThanOrEqual(tile.rect.width, 132)
+                }
+                if preset == .wide {
+                    XCTAssertTrue(tiles.contains { $0.pane == .mixer })
+                    XCTAssertTrue(tiles.contains { $0.pane == .transcript })
+                    XCTAssertNil(recovered.panels?.dock(of: .source))
+                    XCTAssertNil(recovered.panels?.dock(of: .captions))
+                }
+            }
+        }
+    }
+
+    func testInvalidPreferencesRecoverIndependentlyBeforeLayingOutDividers() {
+        let reader = SavedPanelReader()
+        let standard = reader.read(Data())
+        XCTAssertEqual(WorkspaceSelection.restored(nil, from: standard), .project)
+        XCTAssertEqual(WorkspaceSelection.restored("Missing", from: standard), .project)
+        XCTAssertEqual(WorkspaceSelection.restored("Effects", from: reader.read(Data([0]))), .project)
+        for invalid in [Int.min, -1, 0, 35, 61, 110, Int.max] {
+            XCTAssertEqual(WorkspaceConfiguration.restoredMonitor(invalid), 50)
+            XCTAssertEqual(WorkspaceConfiguration.restoredBrowser(invalid), 42)
+        }
+        for value in 40...60 { XCTAssertEqual(WorkspaceConfiguration.restoredMonitor(value), value) }
+        for value in 36...48 { XCTAssertEqual(WorkspaceConfiguration.restoredBrowser(value), value) }
+    }
+
     func testInvalidLayoutsDoNotEnableThirdColumnOrReusePreviousDock() throws {
         let reader = SavedPanelReader()
         let valid = try JSONEncoder().encode(PanelArrangement())

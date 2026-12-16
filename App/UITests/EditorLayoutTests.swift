@@ -3,6 +3,40 @@ import XCTest
 
 final class EditorLayoutTests: XCTestCase {
     @MainActor
+    func testLargeTypeTabsKeepTheirNamesAndTargetsInLandscape() {
+        continueAfterFailure = false
+        let device = XCUIDevice.shared
+        let original = device.orientation
+        device.orientation = .landscapeLeft
+        defer { device.orientation = original }
+        let app = XCUIApplication()
+        app.launchArguments = ["-demo", "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityM"]
+        app.launch()
+        let play = app.buttons["editor.play"]
+        XCTAssertTrue(play.waitForHittable(timeout: 30))
+        restoreEditorLayout(app)
+        let desktop = UIDevice.current.userInterfaceIdiom == .pad && app.frame.width >= 720
+        let names = [desktop ? "Project" : "Timeline", "Effects", "Effect Controls"]
+        let tabs = names.map { app.buttons[$0] }
+        for tab in tabs {
+            XCTAssertTrue(tab.waitForHittable())
+            assertMinimumTouchTarget(tab)
+        }
+        let before = tabs.map { $0.frame }
+        let monitor = play.frame
+        for (index, tab) in tabs.enumerated() {
+            if index > 0 { XCTAssertLessThanOrEqual(before[index - 1].maxX, before[index].minX + 1) }
+            tab.coordinate(withNormalizedOffset: CGVector(dx: 0.18, dy: 0.75)).tap()
+            XCTAssertTrue(tab.isSelected, names[index])
+            XCTAssertEqual(tabs.filter { $0.isSelected }.count, 1)
+            XCTAssertEqual(tabs.map { $0.frame }, before)
+            XCTAssertEqual(play.frame, monitor)
+            XCTAssertTrue(app.buttons["Back to projects"].isHittable)
+        }
+        tabs[0].tap()
+    }
+
+    @MainActor
     func testDemoEditorLayout() {
         let app = XCUIApplication()
         app.launchArguments = ["-demo"]

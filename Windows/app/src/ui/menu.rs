@@ -219,6 +219,27 @@ pub fn home_button(ui: &mut egui::Ui) -> bool {
     r.clicked()
 }
 
+/// The attribution CC BY 4.0 asks for, for the speaker model (who says what, in automatic captions).
+pub const WESPEAKER_ATTRIBUTION: &str = "Speaker detection uses the WeSpeaker ResNet34 r-vector model (voxceleb_resnet34_LM) by the WeSpeaker \
+project (H. Wang et al., \"WeSpeaker: A research and production oriented speaker embedding learning toolkit\", 2023), \
+licensed CC BY 4.0 (creativecommons.org/licenses/by/4.0), used unchanged; trained on VoxCeleb2 (J. S. Chung, A. Nagrani, \
+A. Zisserman, 2018; CC BY 4.0). WeSpeaker's code is Apache 2.0.";
+
+/// Each model the app can download, once, with its licence (from analysis/model_download).
+pub fn model_credits() -> Vec<(&'static str, &'static str)> {
+    let mut out: Vec<(&'static str, &'static str)> = vec![];
+    for d in crate::analysis::model_download::DOWNLOADS.iter().chain(crate::analysis::model_download::SPEECH.iter()) {
+        // Whisper's word lists come with the model.
+        if d.title.starts_with("Whisper's") { continue; }
+        // The model's name, without what it is for ("SAM 2.1 Tiny (chooses…)", "Whisper …: hearing").
+        let name = d.title.split([':', '(']).next().unwrap_or(d.title).trim();
+        let name = name.strip_suffix(" with DirectML").unwrap_or(name);
+        if out.iter().any(|(t, _)| *t == name) { continue; }
+        out.push((name, d.licence));
+    }
+    out
+}
+
 pub fn about_window(ctx: &egui::Context, open: &mut bool) {
     let mut close = false;
     let mut window_open = *open;
@@ -231,7 +252,25 @@ pub fn about_window(ctx: &egui::Context, open: &mut bool) {
             widgets::dialog_heading(ui, "About");
             widgets::dialog_hint(ui, "A multi-track video editor. Projects open on the iPad and iPhone too.");
             widgets::dialog_row(ui, "Icons", |ui| { ui.label("Lucide (ISC licence)"); });
+            widgets::dialog_heading(ui, "Credits for the optional downloads");
+            for (name, licence) in model_credits() {
+                widgets::dialog_row(ui, name, |ui| { ui.add(egui::Label::new(licence).wrap()); });
+            }
+            widgets::dialog_hint(ui, WESPEAKER_ATTRIBUTION);
             if widgets::dialog_buttons(ui, |_| {}, "Close", None).cancel { close = true; }
         });
     *open = window_open && !close && !ctx.input(|i| i.key_pressed(egui::Key::Escape));
+}
+
+#[cfg(test)]
+mod credit_tests {
+    #[test]
+    fn every_downloaded_model_is_credited_once() {
+        let credits = super::model_credits();
+        assert!(credits.iter().any(|(t, l)| t.contains("WeSpeaker") && l.contains("CC BY 4.0")));
+        assert!(credits.iter().any(|(t, _)| t.starts_with("Whisper")) && !credits.iter().any(|(t, _)| t.starts_with("Whisper's")));
+        assert!(credits.iter().any(|(t, _)| t.starts_with("SAM 2.1")) && credits.iter().any(|(t, _)| t.starts_with("BEN2")));
+        assert_eq!(credits.iter().filter(|(t, _)| t.starts_with("ONNX Runtime")).count(), 1);
+        assert!(super::WESPEAKER_ATTRIBUTION.contains("CC BY 4.0") && super::WESPEAKER_ATTRIBUTION.contains("VoxCeleb2"));
+    }
 }

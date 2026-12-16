@@ -243,14 +243,24 @@ public struct CaptionSpeakerStyle: Hashable, Codable, Sendable {
     public var verticalPosition: Double?
     /// Frame widths right of the centre (the clip's `transform.x`): e.g. −0.25 for someone on the left.
     public var horizontalPosition: Double?
+    /// The outline round this speaker's letters (the title's `outline`); its extrusion is a darker shade of it.
+    public var outline: RGBA?
+    /// A glow round this speaker's letters (the title's `glow`).
+    public var glow: RGBA?
+    /// Where this speaker's head is over time (a tracked box, in sequence time), for captions that follow the
+    /// speaker (`CaptionStyle.followSpeaker`).
+    public var followPath: TrackedPath?
 
     public init(speaker: Int, color: RGBA? = nil, highlight: RGBA? = nil, verticalPosition: Double? = nil,
-                horizontalPosition: Double? = nil) {
+                horizontalPosition: Double? = nil, outline: RGBA? = nil, glow: RGBA? = nil, followPath: TrackedPath? = nil) {
         self.speaker = speaker; self.color = color; self.highlight = highlight
         self.verticalPosition = verticalPosition; self.horizontalPosition = horizontalPosition
+        self.outline = outline; self.glow = glow; self.followPath = followPath
     }
 
-    private enum CodingKeys: String, CodingKey { case speaker, color, highlight, verticalPosition, horizontalPosition }
+    private enum CodingKeys: String, CodingKey {
+        case speaker, color, highlight, verticalPosition, horizontalPosition, outline, glow, followPath
+    }
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -258,7 +268,15 @@ public struct CaptionSpeakerStyle: Hashable, Codable, Sendable {
                   color: try c.decodeIfPresent(RGBA.self, forKey: .color),
                   highlight: try c.decodeIfPresent(RGBA.self, forKey: .highlight),
                   verticalPosition: try c.decodeIfPresent(Double.self, forKey: .verticalPosition),
-                  horizontalPosition: try c.decodeIfPresent(Double.self, forKey: .horizontalPosition))
+                  horizontalPosition: try c.decodeIfPresent(Double.self, forKey: .horizontalPosition),
+                  outline: try c.decodeIfPresent(RGBA.self, forKey: .outline),
+                  glow: try c.decodeIfPresent(RGBA.self, forKey: .glow),
+                  followPath: try c.decodeIfPresent(TrackedPath.self, forKey: .followPath))
+    }
+
+    /// The extrusion's colour for an outline: the same colour, darker.
+    public static func extrusion(of outline: RGBA) -> RGBA {
+        RGBA(outline.red * 0.55, outline.green * 0.55, outline.blue * 0.55, outline.alpha)
     }
 
     /// Colours easy to tell apart on video, for speakers in order (white first: the main voice stays plain).
@@ -287,6 +305,12 @@ extension CaptionStyle {
         if let speaker, let s = speakerStyles.first(where: { $0.speaker == speaker }) {
             if let color = s.color { title.color = color }
             if let highlight = s.highlight { title.highlight = highlight }
+            if let outline = s.outline {
+                title.outline = outline
+                // A title with an extrusion gets it in a darker shade of the speaker's outline.
+                if title.extrude != nil { title.extrude = CaptionSpeakerStyle.extrusion(of: outline) }
+            }
+            if let glow = s.glow { title.glow = glow }
             if let v = s.verticalPosition, v.isFinite { y = v }
             if let h = s.horizontalPosition, h.isFinite { x = h }
         }

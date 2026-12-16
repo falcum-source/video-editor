@@ -177,28 +177,25 @@ enum MediaOptimizer {
         guard writer.startWriting() else { throw ProxyFailure.cantWrite }
         writer.startSession(atSourceTime: min(.zero, range.start))
 
-        let lock = NSLock()
-        let failure = JobState<Error?>(nil)
-        let fail: @Sendable (Error) -> Void = { e in lock.withLock { if failure.value == nil { failure.value = e } } }
-        let hasFailed: @Sendable () -> Bool = { flag.isCancelled || lock.withLock { failure.value != nil } }
-        let group = DispatchGroup()
+        let inputs = MediaWriterInputs(count: 1 + audioPairs.count)
+        let queues = (0...audioPairs.count).map { DispatchQueue(label: "editor.optimise.input.\($0)", qos: .utility) }
 
         // The picture: source frames in order, each written at the copy's frames that show it.
-        group.enter()
         let sourceIndex = JobState(0)
         let pending = JobState<[(CVPixelBuffer, CMTime)]>([])
         let total = max(1, map.count)
-        videoIn.requestMediaDataWhenReady(on: DispatchQueue(label: "editor.optimise.video", qos: .utility)) {
-            while videoIn.isReadyForMoreMediaData {
+        videoIn.requestMediaDataWhenReady(on: queues[0]) {
+            while inputs.isOpen(0), videoIn.isReadyForMoreMediaData {
+                if flag.isCancelled { inputs.fail(ProxyFailure.cancelled); return }
                 // A held frame can cover thousands of output frames. Stop before
                 // draining that backlog and avoid shifting the array on each write.
-                if !hasFailed(), let (buffer, time) = pending.value.popLast() {
-                    if !adaptor.append(buffer, withPresentationTime: time) { fail(writer.error ?? ProxyFailure.cantWrite) }
+                if let (buffer, time) = pending.value.popLast() {
+                    if !adaptor.append(buffer, withPresentationTime: time) { inputs.fail(writer.error ?? ProxyFailure.cantWrite); return }
                     continue
                 }
-                guard !hasFailed(), let sample = videoOut.copyNextSampleBuffer() else {
-                    videoIn.markAsFinished()
-                    group.leave()
+                guard let sample = videoOut.copyNextSampleBuffer() else {
+                    if inputs.isOpen(0), writer.status == .writing { videoIn.markAsFinished() }
+                    inputs.finish(0)
                     return
                 }
                 guard let frame = CMSampleBufferGetImageBuffer(sample) else { continue }
@@ -213,28 +210,24 @@ enum MediaOptimizer {
         }
         // The sound, copied as it is, each track on a queue of its own.
         for (n, (audioIn, audioOut)) in audioPairs.enumerated() {
-            group.enter()
-            audioIn.requestMediaDataWhenReady(on: DispatchQueue(label: "editor.optimise.audio.\(n)", qos: .utility)) {
-                while audioIn.isReadyForMoreMediaData {
-                    guard !hasFailed(), let sample = audioOut.copyNextSampleBuffer() else {
-                        audioIn.markAsFinished()
-                        group.leave()
+            let index = n + 1
+            audioIn.requestMediaDataWhenReady(on: queues[index]) {
+                while inputs.isOpen(index), audioIn.isReadyForMoreMediaData {
+                    if flag.isCancelled { inputs.fail(ProxyFailure.cancelled); return }
+                    guard let sample = audioOut.copyNextSampleBuffer() else {
+                        if inputs.isOpen(index), writer.status == .writing { audioIn.markAsFinished() }
+                        inputs.finish(index)
                         return
                     }
-                    if !audioIn.append(sample) { fail(writer.error ?? ProxyFailure.cantWrite) }
+                    guard inputs.isOpen(index) else { return }
+                    guard audioIn.append(sample) else {
+                        inputs.fail(writer.error ?? ProxyFailure.cantWrite)
+                        return
+                    }
                 }
             }
         }
-        group.wait()
-        if flag.isCancelled { fail(ProxyFailure.cancelled) }
-        var problem = lock.withLock { failure.value }
-        if problem == nil, reader.status != .completed { problem = ProxyFailure.cantRead }
-        if let failed = problem {
-            reader.cancelReading()
-            writer.cancelWriting()
-            try? FileManager.default.removeItem(at: url)
-            throw failed
-        }
+        try inputs.wait(reader: reader, writer: writer, flag: flag, queues: queues, output: url)
         // Keep a microphone that outlasts the picture. Only the writer session
         // extends into the tail, never the constant-rate frame map above.
         writer.endSession(atSourceTime: max(range.end, audioEnd.cm))

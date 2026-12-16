@@ -103,7 +103,9 @@ struct VoiceOverPanel: View {
             }
             Button("Delete this recording", role: .destructive) {
                 if model.discardVoiceOver(take) { takes.removeAll { $0.id == take.id }; issue = nil }
-                else { issue = "The recording changed or is in use. Nothing was deleted." }
+                else if model.voiceOverInExport(take) {
+                    issue = "Recording kept. Finish or cancel its exports and retry any failed queue save."
+                } else { issue = "The recording changed or is in use. Nothing was deleted." }
             }
             Button("Later", role: .cancel) {}
         } message: { take in

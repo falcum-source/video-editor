@@ -43,7 +43,7 @@ struct ProjectVersions: View {
                 .padding(12)
             }
             .safeAreaInset(edge: .bottom) {
-                if let notice {
+                if let notice = keeper.writeWarning ?? notice {
                     Text(notice)
                         .font(.footnote.weight(.medium))
                         .foregroundStyle(Self.sky)

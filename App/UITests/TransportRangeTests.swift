@@ -5,6 +5,7 @@ final class TransportRangeTests: XCTestCase {
     @MainActor
     func testWideTabletStepsAndTimelineActions() throws {
         try XCTSkipUnless(UIDevice.current.userInterfaceIdiom == .pad)
+        continueAfterFailure = false
         let device = XCUIDevice.shared
         let before = device.orientation
         device.orientation = .landscapeLeft
@@ -17,7 +18,11 @@ final class TransportRangeTests: XCTestCase {
         restoreEditorLayout(app)
         let timeline = app.scrollViews["editor.timeline"]
         XCTAssertTrue(timeline.waitForExistence(timeout: 5))
-        let width = timeline.frame.width + app.buttons["Trim tool"].frame.width + app.buttons["Add marker"].frame.width
+        let trim = app.buttons["Trim tool"]
+        let marker = app.buttons["Add marker"]
+        XCTAssertTrue(trim.waitForHittable())
+        XCTAssertTrue(marker.waitForHittable())
+        let width = timeline.frame.width + trim.frame.width + marker.frame.width
         try XCTSkipUnless(width >= 1130, "Requires a wide iPad timeline")
         let split = app.buttons["Split at playhead"]
         let export = app.buttons["Export video"]
@@ -28,7 +33,6 @@ final class TransportRangeTests: XCTestCase {
             assertMinimumTouchTarget(item, name: name)
             XCTAssertEqual(item.frame.midY, split.frame.midY, accuracy: 1, name)
         }
-        let trim = app.buttons["Trim tool"]
         let select = app.buttons["timeline.tool.Select"]
         let ripple = app.buttons["timeline.tool.Ripple"]
         XCTAssertTrue(select.waitForHittable())
@@ -62,11 +66,17 @@ final class TransportRangeTests: XCTestCase {
         let one = NSPredicate(format: "value == '00:00:00:01'")
         XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: one, object: clock)], timeout: 4), .completed)
         let fixed = export.frame
-        let clip = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Red,'")).firstMatch
+        let clip = app.buttons.matching(NSPredicate(
+            format: "identifier BEGINSWITH 'editor.clip.' AND label BEGINSWITH 'Red,'"
+        )).firstMatch
         XCTAssertTrue(clip.waitForHittable())
-        clip.tap()
+        if clip.isSelected { clip.tap() }
+        XCTAssertFalse(clip.isSelected)
         XCTAssertEqual(export.frame, fixed)
-        let shot = XCTAttachment(screenshot: app.screenshot())
+        clip.tap()
+        XCTAssertTrue(clip.isSelected)
+        XCTAssertEqual(export.frame, fixed)
+        let shot = XCTAttachment(screenshot: app.editorScreenshot())
         shot.name = "Wide iPad transport and single-row timeline tools"
         shot.lifetime = .keepAlways
         add(shot)
@@ -96,7 +106,7 @@ final class TransportRangeTests: XCTestCase {
         let end = app.buttons["Go to Out"]
         XCTAssertEqual(first.value as? String, "00:00:00:00")
         XCTAssertEqual(end.value as? String, "00:00:00:02")
-        let shot = XCTAttachment(screenshot: app.screenshot())
+        let shot = XCTAttachment(screenshot: app.editorScreenshot())
         shot.name = "Frame stepping and timeline marks"
         shot.lifetime = .keepAlways
         add(shot)
@@ -115,7 +125,9 @@ final class TransportRangeTests: XCTestCase {
         XCTAssertFalse(first.isEnabled)
         XCTAssertFalse(end.isEnabled)
         app.buttons["Close"].tap()
-        app.buttons["Undo"].tap()
+        let undo = app.buttons["editor.undo"]
+        XCTAssertTrue(undo.waitForHittable())
+        undo.tap()
         XCTAssertEqual(panel.value as? String, "Marked")
     }
 }

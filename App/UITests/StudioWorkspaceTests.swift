@@ -57,7 +57,7 @@ final class StudioWorkspaceTests: XCTestCase {
             XCTAssertTrue(tab.isSelected)
             XCTAssertTrue(clip.isSelected)
             checkDock()
-            let standard = XCTAttachment(screenshot: app.screenshot())
+            let standard = XCTAttachment(screenshot: app.editorScreenshot())
             standard.name = "Standard workspace with " + name
             standard.lifetime = .keepAlways
             add(standard)
@@ -83,7 +83,7 @@ final class StudioWorkspaceTests: XCTestCase {
         XCTAssertLessThan(play.frame.maxX, slider.frame.minX)
         app.buttons["Add Shutter angle keyframe"].tap()
         XCTAssertTrue(app.buttons["Remove Shutter angle keyframe"].waitForExistence(timeout: 4))
-        let shot = XCTAttachment(screenshot: app.screenshot())
+        let shot = XCTAttachment(screenshot: app.editorScreenshot())
         shot.name = "Effects, Program and Effect Controls"
         shot.lifetime = .keepAlways
         add(shot)
@@ -103,7 +103,7 @@ final class StudioWorkspaceTests: XCTestCase {
         XCTAssertTrue(mode.appears(within: 4))
         mode.tap()
         app.descendants(matching: .any)["Four ways"].firstMatch.tap()
-        let gaming = XCTAttachment(screenshot: app.screenshot())
+        let gaming = XCTAttachment(screenshot: app.editorScreenshot())
         gaming.name = "Mirror mode choices in the compact inspector"
         gaming.lifetime = .keepAlways
         add(gaming)
@@ -193,6 +193,24 @@ final class StudioWorkspaceTests: XCTestCase {
             }
             frames.append(button.frame)
         }
+
+        // Browse beside a stack tall enough that the newest effect starts
+        // outside the inspector. Only that inspector should move.
+        let motion = app.buttons["effect.add.motionBlur"]
+        let origin = motion.frame
+        let program = app.buttons["editor.play"].frame
+        let crop = app.buttons["effect.add.crop"]
+        for count in 3...8 {
+            crop.tap()
+            XCTAssertTrue(panel.buttons["Crop, effect \(count)"].waitForExistence(timeout: 4))
+        }
+        motion.tap()
+        let shutter = panel.sliders["effect.parameter.motionBlur.shutterAngle"].firstMatch
+        XCTAssertTrue(shutter.waitForHittable(within: panel.frame))
+        XCTAssertTrue(panel.buttons["Motion blur, effect 9"].waitForHittable(within: panel.frame))
+        XCTAssertEqual(motion.frame.minY, origin.minY, accuracy: 1)
+        XCTAssertEqual(motion.frame.minX, origin.minX, accuracy: 1)
+        XCTAssertEqual(app.buttons["editor.play"].frame.midX, program.midX, accuracy: 1)
         restoreEditorLayout(app)
     }
 

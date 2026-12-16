@@ -1,0 +1,153 @@
+import EditorCore
+import XCTest
+@testable import Editor
+
+final class VoiceCutTests: XCTestCase {
+    private let cut = Time(seconds: 0.25)
+
+    // Voiced harmonics, changing pitch and level, including sound on both sides of the edit.
+    private func phrase(_ rate: Int) -> [Float] {
+        (0..<(rate / 2)).map { i in
+            let t = Double(i) / Double(rate)
+            let phase = Double.pi * 2 * t * (137 + 11 * t)
+            let tone = sin(phase) + 0.5 * sin(phase * 3) + 0.25 * sin(phase * 9)
+            return Float((0.2 + 0.08 * cos(13 * t)) * tone)
+        }
+    }
+
+    private func render(_ renderer: AudioLaneRenderer, _ input: [Float], from start: Time = .zero) -> [Float] {
+        let step = Double(Time.perSecond) / renderer.format.sampleRate
+        let block = renderer.format.maxFrames
+        var output = input
+        output.withUnsafeMutableBufferPointer { data in
+            // Keep the tap's original block boundaries after a cut inside a
+            // block. Strength glides in substeps within each delivered buffer.
+            let offset = Int((Double(start.flicks) / step).rounded())
+            var i = 0
+            while i < data.count {
+                let frames = min(block - (offset + i) % block, data.count - i)
+                renderer.render([data.baseAddress! + i], count: 1, frames: frames,
+                                start: start + Time(flicks: Int64((Double(i) * step).rounded())), flicksPerSample: step)
+                i += frames
+            }
+        }
+        return output
+    }
+
+    private func strengthChange(from a: Double, to b: Double) -> AudioEffect {
+        var voice = AudioEffect(voiceMic: .headset, strength: a)
+        voice.parameters["strength"] = Animatable(value: a, keyframes: [
+            Keyframe(time: .zero, value: a, easing: .hold), Keyframe(time: cut, value: b)
+        ])
+        return voice
+    }
+
+    func testStrengthEditOnSameRecordingSoundsLikeAnUncutStrengthKey() {
+        var first = Clip(mediaID: UUID(), start: .zero, duration: cut)
+        var second = Clip(mediaID: first.mediaID, start: cut, duration: cut, sourceStart: cut)
+        first.audioEffects = [AudioEffect(voiceMic: .headset, strength: 0.35)]
+        second.audioEffects = [AudioEffect(voiceMic: .headset, strength: 0.85)]
+        var slices = AudioLaneProgram(), whole = AudioLaneProgram()
+        slices.add(first)
+        slices.add(second)
+        XCTAssertEqual(slices.pieces.count, 2)
+        first.duration = cut + cut
+        first.audioEffects = [strengthChange(from: 0.35, to: 0.85)]
+        whole.add(first)
+        for rate in [44_100, 48_000, 96_000] {
+            let input = phrase(rate)
+            let split = rate / 4
+            for block in [127, 512] {
+                let format = AudioFormat(sampleRate: Double(rate), channels: 1, maxFrames: block)
+                let reference = AudioLaneRenderer(whole, format: format)
+                // Apply the held key at exactly the same sample as the physical cut.
+                _ = render(reference, Array(input[..<split]))
+                let expected = render(reference, Array(input[split...]), from: cut)
+                let output = render(AudioLaneRenderer(slices, format: format), input)
+                let error = zip(expected, output.dropFirst(split)).map { abs($0 - $1) }.max() ?? 1
+                XCTAssertLessThan(error, 0.00001, "\(rate) Hz, \(block) frames")
+            }
+        }
+    }
+
+    func testChangedRecordingStreamProfileOrFadeCannotCarrySpeechAcrossTheCut() {
+        let format = AudioFormat(sampleRate: 48_000, channels: 1, maxFrames: 127)
+        var first = Clip(mediaID: UUID(), start: .zero, duration: cut)
+        first.audioEffects = [AudioEffect(voiceMic: .headset, strength: 0.6)]
+        let half = 12_000
+        let input = Array(phrase(48_000).prefix(half)) + [Float](repeating: 0, count: half)
+        for change in 0..<6 {
+            var next = Clip(mediaID: first.mediaID, start: cut, duration: cut, sourceStart: cut)
+            next.audioEffects = [AudioEffect(voiceMic: .headset, strength: 0.8)]
+            var stream = 0
+            switch change {
+            case 0: next.mediaID = UUID()
+            case 1: stream = 1
+            case 2: next.sourceStart = .zero
+            case 3: next.audioEffects[0].voiceMic = .phone
+            case 4: next.fadeIn = Time(seconds: 0.05)
+            default:
+                next.audioEffects[0].noiseProfile = NoiseProfile(sampleRate: 48_000, frameSize: 1024,
+                                                                  power: Array(repeating: 0.0001, count: 513))
+            }
+            var lane = AudioLaneProgram()
+            lane.add(first)
+            lane.add(next, stream: stream)
+            let output = render(AudioLaneRenderer(lane, format: format), input)
+            XCTAssertTrue(output.suffix(half).allSatisfy { $0 == 0 }, "Unrelated cut \(change)")
+        }
+    }
+
+    func testSeekingToDryStrengthCannotInheritThePreviousWetControl() {
+        let rate = 48_000
+        let format = AudioFormat(sampleRate: Double(rate), channels: 1, maxFrames: 127)
+        let input = phrase(rate)
+        let latency = SpectralFrames.size(sampleRate: format.sampleRate)
+        for mixer in [false, true] {
+            var lane = AudioLaneProgram()
+            let effect = strengthChange(from: 1, to: 0)
+            if mixer {
+                lane.stages = [.init(effects: [effect], gain: 1, pan: 0)]
+            } else {
+                var clip = Clip(mediaID: UUID(), start: .zero, duration: cut + cut)
+                clip.audioEffects = [effect]
+                lane.add(clip)
+            }
+            let renderer = AudioLaneRenderer(lane, format: format)
+            _ = render(renderer, Array(input.prefix(rate / 4)))
+            renderer.reset()
+            let dry = Array(input.suffix(rate / 4))
+            let output = render(renderer, dry, from: cut)
+            XCTAssertTrue(output.prefix(latency).allSatisfy { $0 == 0 })
+            XCTAssertTrue(output.dropFirst(latency).elementsEqual(dry.dropLast(latency)), "Mixer \(mixer)")
+        }
+    }
+
+    func testFlatZeroAutomationMatchesBypassWithoutDiscardingTheEnd() {
+        let format = AudioFormat(sampleRate: 48_000, channels: 1, maxFrames: 127)
+        var voice = strengthChange(from: 0, to: 0)
+        voice.parameters["strength"]?.value = 0.7
+        var noise = AudioEffect(kind: .denoise)
+        noise.parameters["amount"] = voice.parameters["strength"]
+        var clip = Clip(mediaID: UUID(), start: .zero, duration: cut + cut)
+        clip.audioEffects = [voice, noise]
+        var lane = AudioLaneProgram()
+        lane.add(clip)
+        lane.stages = [.init(effects: clip.audioEffects, gain: 1, pan: 0)]
+        XCTAssertFalse(lane.needsTap)
+        let input = phrase(48_000)
+        let output = render(AudioLaneRenderer(lane, format: format), input)
+        XCTAssertTrue(output.elementsEqual(input))
+
+        // Zero endpoints can still enclose an audible peak when a graph handle rises.
+        let curve = Animatable(value: 0, keyframes: [
+            Keyframe(time: .zero, value: 0, temporal: KeyframeTemporal(outgoing: .bezier, outHandle: .init(speed: 4))),
+            Keyframe(time: cut, value: 0, temporal: KeyframeTemporal(incoming: .bezier))
+        ])
+        XCTAssertGreaterThan(curve.value(at: Time(seconds: 0.125)), 0)
+        voice.parameters["strength"] = curve
+        clip.audioEffects = [voice]
+        lane.add(clip)
+        XCTAssertTrue(lane.needsTap)
+    }
+}

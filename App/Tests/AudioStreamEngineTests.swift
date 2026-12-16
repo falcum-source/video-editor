@@ -205,7 +205,7 @@ final class AudioStreamEngineTests: XCTestCase {
     }
 
     @MainActor
-    func testQueuedSnapshotRejectsReorderedEmbeddedTracksWithTheSameCount() async throws {
+    func testLiveAndQueuedExportsRejectReorderedEmbeddedTracksWithTheSameCount() async throws {
         let store = ProjectStore(root: root.appendingPathComponent("Projects"))
         var project = try store.create(name: "Queued match")
         let model = EditorModel(project: project, store: store, exportOnly: true)
@@ -229,12 +229,24 @@ final class AudioStreamEngineTests: XCTestCase {
         XCTAssertThrowsError(try model.validateExportSources(snapshot, range: clip.range, video: true, audio: true))
         XCTAssertNoThrow(try model.validateExportSources(snapshot, range: clip.range, video: true, audio: false))
 
+        let live = EditorModel(project: project, store: store)
+        defer { live.release() }
+        live.library.install(changed, for: item.id)
+        for video in [true, false] {
+            XCTAssertThrowsError(try live.validateExportSources(project, range: clip.range, video: video, audio: true))
+        }
+        var silent = project
+        for track in silent.audioTracks { try silent.setTrackMuted(track.id, true) }
+        XCTAssertNoThrow(try live.validateExportSources(silent, range: clip.range, video: true, audio: true))
+
         // Old snapshots without track IDs still use the original index rules.
         var legacy = snapshot
         legacy.media[0].audioStreams = nil
         XCTAssertNoThrow(try model.validateExportSources(legacy, range: clip.range, video: true, audio: true))
+        XCTAssertNoThrow(try live.validateExportSources(legacy, range: clip.range, video: true, audio: true))
         legacy.media[0].audioStreams = [.init(index: 0), .init(index: 1)]
         XCTAssertNoThrow(try model.validateExportSources(legacy, range: clip.range, video: true, audio: true))
+        XCTAssertNoThrow(try live.validateExportSources(legacy, range: clip.range, video: true, audio: true))
         changed.audioTracks.removeLast()
         model.library.install(changed, for: item.id)
         XCTAssertThrowsError(try model.validateExportSources(legacy, range: clip.range, video: true, audio: true))
@@ -452,6 +464,22 @@ final class AudioStreamEngineTests: XCTestCase {
     }
 
     @MainActor
+    func testOptimizationRejectsAReplacedSourceWithIdenticalTrackIDs() async throws {
+        let (_, library, item) = try await importGame()
+        let url = library.url(item)
+        let bytes = try Data(contentsOf: url)
+        let original = try XCTUnwrap(library.entry(item.id)?.fileIdentity)
+        try bytes.write(to: url, options: .atomic)
+        XCTAssertNotEqual(original, MediaFileIdentity.readOnWorker(url))
+        let manager = MediaManager(library: library, projectFolder: root)
+        let before = try FileManager.default.contentsOfDirectory(atPath: library.folder.path).sorted()
+        let rejected = await manager.makeOptimized(item)
+        XCTAssertNil(rejected)
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: library.folder.path).sorted(), before)
+        XCTAssertEqual(try Data(contentsOf: url), bytes)
+    }
+
+    @MainActor
     func testOptimisedCopyKeepsEverySoundTrack() async throws {
         let (_, library, item) = try await importGame()
         let entry = try XCTUnwrap(library.entry(item.id))
@@ -660,6 +688,43 @@ final class AudioStreamEngineTests: XCTestCase {
 
 extension AudioStreamEngineTests {
     @MainActor
+    func testUnavailableFirstReverseStreamKeepsSecondMicAtItsIndexAndCanRetry() async throws {
+        let store = ProjectStore(root: root.appendingPathComponent("Projects"))
+        var project = try store.create(name: "Partial reverse")
+        let library = MediaLibrary(folder: store.mediaFolder(project.id))
+        let source = try await gameRecording(micSeconds: 1)
+        let item = try await library.importFile(at: source)
+        project.media = [item]
+        let clip = try project.insert(media: item.id, inTrack: project.audioTracks[0].id, at: .zero, streams: .merged)
+        try project.setAudioStream(clip.id, to: 1)
+        _ = try project.setReversed(clip.id, true)
+        let revision = try XCTUnwrap(library.entry(item.id)?.fileIdentity)
+        let base = MediaDerivativeKey.reversed(item, revision: revision, mediaFolder: library.folder).audio
+        let gameID = try XCTUnwrap(item.audioStreams?.first?.trackID)
+        let blocked = ReversedMedia.audioURL(base, stream: 0, sourceTrackID: gameID)
+        try FileManager.default.createDirectory(at: blocked, withIntermediateDirectories: true)
+        let model = EditorModel(project: project, store: store, exportOnly: true)
+        defer { model.release() }
+        await model.open()
+        await model.waitForReversedMedia()
+        let partial = try XCTUnwrap(model.library.reversed.entry(item.id))
+        XCTAssertNotNil(partial.video)
+        XCTAssertNil(partial.audio(stream: 0))
+        XCTAssertNotNil(partial.audio(stream: 1))
+        let good = try XCTUnwrap(partial.audioFiles[1])
+        XCTAssertTrue(ReverseProxyMaker.completeAudio(good.url, length: item.duration))
+        try await model.validateExportSources(project, range: clip.range, video: false, audio: true).verify()
+        try project.setAudioStream(clip.id, to: 0)
+        XCTAssertThrowsError(try model.validateExportSources(project, range: clip.range, video: false, audio: true))
+        try FileManager.default.removeItem(at: blocked)
+        await model.waitForReversedMedia()
+        let complete = try XCTUnwrap(model.library.reversed.entry(item.id))
+        XCTAssertNotNil(complete.audio(stream: 0))
+        XCTAssertEqual(complete.audioFiles[1]?.revision, good.revision)
+        try await model.validateExportSources(project, range: clip.range, video: false, audio: true).verify()
+    }
+
+    @MainActor
     func testAnalysisStopsAtLastPictureWhenSecondTrackRunsOver() async throws {
         let movie = try await gameRecording(micSeconds: 2.7)
         let library = MediaLibrary(folder: root.appendingPathComponent("Media", isDirectory: true))
@@ -728,7 +793,7 @@ extension AudioStreamEngineTests {
     }
 
     @MainActor
-    func testCensorTreatmentsReachTheMeteredMixAndExportAfterStreamEdits() async throws {
+    private func censoredRecording() async throws -> (ProjectStore, Project, Clip, URL) {
         let mic = root.appendingPathComponent("steps.m4a")
         try steppedMic(at: mic)
         let recording = try await gameRecording(micSource: mic)
@@ -776,12 +841,20 @@ extension AudioStreamEngineTests {
         let applied = await model.autoCensor(choices, cleanup: cleanup, pitch: 800, level: 0.35, blur: false,
                                              custom: [custom.id: chime.id], removing: [], reviewed: model.project,
                                              reviewedFiles: files, sourceStreams: routes)
-        guard applied else { return XCTFail(model.message ?? "Could not apply audio replacements") }
+        XCTAssertTrue(applied, model.message ?? "Could not apply audio replacements")
         XCTAssertTrue(model.edit("Trim") { _ = try $0.trimStart(picture.id, to: Time(seconds: 0.1)) })
+        return (store, model.project, picture, recording)
+    }
+
+    @MainActor
+    func testCensorTreatmentsReachTheMeteredMixAndExportAfterStreamEdits() async throws {
+        let (store, project, picture, _) = try await censoredRecording()
+        let model = EditorModel(project: project, store: store, exportOnly: true)
+        defer { model.release() }
+        await model.open()
         XCTAssertEqual(model.audioStream(of: picture.id), 0)
         XCTAssertTrue(model.setAudioStream(1, clipID: picture.id))
         XCTAssertEqual(model.audioStream(of: picture.id), 1)
-        let range = TimeRange(start: Time(seconds: 0.1), end: Time(seconds: 1.9))
         for state in ["swapped", "merged", "separated", "muted"] {
             if state == "merged" { XCTAssertTrue(model.mergeAudioStreams(clipID: picture.id)) }
             if state == "separated" { XCTAssertTrue(model.separateAudioStreams(clipID: picture.id)) }
@@ -791,23 +864,91 @@ extension AudioStreamEngineTests {
             }
             let edit = model.project
             XCTAssertEqual(edit.audioTracks.flatMap(\.clips).count, state == "merged" ? 1 : 2)
-            try model.validateExportSources(edit, range: range, video: false, audio: true)
-            // Fresh stateful taps per pass. Render the player's metered mix
-            // offline too, so the test never needs speakers or a microphone.
-            for preview in [true, false] {
-                let built = try XCTUnwrap(CompositionBuilder.build(
-                    edit, library: model.library, filler: nil,
-                    media: preview ? MediaResolver.originals(model.library) : nil,
-                    meters: preview ? AudioMeterBus() : nil))
-                let name = state + (preview ? "-preview" : "-export")
-                let output = root.appendingPathComponent(name + ".wav")
-                try await ExportRenderer(ExportFormats.audioRequest(built, .wav, range: range, to: output)).run()
-                try verifyCensoredMix(at: output, offset: range.start.seconds, micMuted: state == "muted")
-            }
+            try await renderCensorComparison(edit, model: model, name: state, micMuted: state == "muted")
         }
     }
 
-    private func verifyCensoredMix(at url: URL, offset: Double, micMuted: Bool) throws {
+    @MainActor
+    func testReviewedRelinkAndReopenKeepAllTreatmentsAndFadeOnlyAtWordEdges() async throws {
+        let (store, project, picture, original) = try await censoredRecording()
+        try store.save(project)
+        let item = try XCTUnwrap(project.mediaItem(picture.mediaID))
+        let folder = store.mediaFolder(project.id)
+        try FileManager.default.removeItem(at: folder.appendingPathComponent(item.fileName))
+        let editor = EditorModel(project: project, store: store)
+        let notes = await editor.relink(mediaID: item.id, to: original) { warnings in
+            XCTAssertTrue(warnings.contains { $0.contains("Auto censor") })
+            return true
+        }
+        XCTAssertNotNil(notes, editor.message ?? "Failed to locate original recording")
+        XCTAssertNotEqual(editor.rootProject.mediaItem(item.id)?.fileName, item.fileName)
+        // This cut must not fade speech back into the middle of the second mute.
+        XCTAssertTrue(editor.edit("Cut inside word") { _ = try $0.split(picture.id, at: Time(seconds: 0.8)) })
+        XCTAssertTrue(editor.saveNow())
+        editor.close()
+        editor.release()
+        let disk = ProjectStore(root: store.root)
+        let reopened = try disk.open(project.id)
+        let model = EditorModel(project: reopened, store: disk, exportOnly: true)
+        defer { model.release() }
+        await model.open()
+        try await renderCensorComparison(reopened, model: model, name: "relinked")
+        var isolated = reopened
+        let game = try XCTUnwrap(isolated.audioTracks.first { $0.clips.first?.audioStreamIndex == 0 })
+        try isolated.setTrackMuted(game.id, true)
+        try await renderCensorComparison(isolated, model: model, name: "mic", micOnly: true)
+    }
+
+    @MainActor
+    private func renderCensorComparison(_ edit: Project, model: EditorModel, name: String,
+                                        micMuted: Bool = false, micOnly: Bool = false) async throws {
+        let range = TimeRange(start: Time(seconds: 0.1), end: Time(seconds: 1.9))
+        let sources = try model.validateExportSources(edit, range: range, video: false, audio: true)
+        // Fresh stateful taps per pass. Render the player's metered mix
+        // offline too, so the test never needs speakers or a microphone.
+        for preview in [true, false] {
+            let built = try XCTUnwrap(CompositionBuilder.build(
+                edit, library: model.library, filler: nil,
+                media: preview ? MediaResolver.originals(model.library) : nil,
+                meters: preview ? AudioMeterBus() : nil, exportAudio: preview ? nil : sources))
+            let output = root.appendingPathComponent(name + (preview ? "-preview.wav" : "-export.wav"))
+            try await ExportRenderer(ExportFormats.audioRequest(built, .wav, range: range, to: output)).run()
+            try verifyCensoredMix(at: output, offset: range.start.seconds, micMuted: micMuted, micOnly: micOnly)
+        }
+    }
+
+    /// Inspect the samples themselves. A brief click or a single leaked packet can
+    /// be almost invisible to a 100 ms spectral probe.
+    private func verifyMicEdges(_ samples: UnsafeBufferPointer<Float>, offset: Double, label: String) {
+        func index(_ t: Double) -> Int { Int(((t - offset) * 48_000).rounded()) }
+        guard index(0.29) >= 0, index(1.76) <= samples.count else { return XCTFail("Incomplete \(label)") }
+        // One full 1 kHz cycle per bin. The outer and inner milliseconds of
+        // the three-ms fade should have different energy in either direction.
+        func rms(_ t: Double) -> Double {
+            let start = index(t)
+            let energy = samples[start..<(start + 48)].reduce(0.0) { $0 + Double($1) * Double($1) }
+            return sqrt(energy / 48)
+        }
+        for (clean, outer, inner) in [(0.645, 0.650, 0.652), (0.905, 0.899, 0.897)] {
+            let reference = rms(clean)
+            XCTAssertGreaterThan(reference, 0.05, label)
+            XCTAssertEqual(rms(outer) / reference, 0.84, accuracy: 0.18, label)
+            XCTAssertEqual(rms(inner) / reference, 0.19, accuracy: 0.13, label)
+        }
+        let silence = samples[index(0.654)..<index(0.896)]
+        XCTAssertLessThan(silence.map { abs($0) }.max() ?? 1, 0.001, label)
+        // A click has a large second difference compared with these band-limited tones.
+        let limit = Float(rms(0.645) * 0.35)
+        for edge in [0.3, 0.55, 0.65, 0.9, 1.0, 1.4, 1.5, 1.75] {
+            var largest: Float = 0
+            for i in index(edge - 0.005)..<index(edge + 0.005) {
+                largest = max(largest, abs(samples[i - 1] - 2 * samples[i] + samples[i + 1]))
+            }
+            XCTAssertLessThan(largest, limit, "\(label) at \(edge) s")
+        }
+    }
+
+    private func verifyCensoredMix(at url: URL, offset: Double, micMuted: Bool, micOnly: Bool) throws {
         let file = try AVAudioFile(forReading: url, commonFormat: .pcmFormatFloat32, interleaved: false)
         XCTAssertEqual(file.processingFormat.sampleRate, 48_000)
         XCTAssertEqual(file.processingFormat.channelCount, 2)
@@ -834,25 +975,160 @@ extension AudioStreamEngineTests {
                 return hypot(real, imaginary) * 2 / Double(count)
             }
             let game = amplitude(440, at: 0.15)
-            XCTAssertGreaterThan(game, 0.1)
+            let reference = micOnly ? amplitude(1000, at: 0.15) : game
+            XCTAssertGreaterThan(reference, 0.1)
+            if micOnly {
+                XCTAssertLessThan(game, reference * 0.025)
+                verifyMicEdges(UnsafeBufferPointer(start: samples, count: Int(buffer.frameLength)),
+                               offset: offset, label: "\(url.lastPathComponent) channel \(channel)")
+            }
             // A 25 ms probe isolates the join of two muted words. Both
             // game and mic still have an exact number of cycles here.
-            XCTAssertLessThan(amplitude(1000, at: 0.7375, count: 1200), game * 0.025, url.lastPathComponent)
+            XCTAssertLessThan(amplitude(1000, at: 0.7375, count: 1200), reference * 0.025, url.lastPathComponent)
             let probes: [(Double, Double?)] = [(0.15, 1000), (0.35, 800), (0.7, nil), (1.05, 1400),
                                                (1.25, 1000), (1.55, 1600), (1.78, 1000)]
             for (time, wanted) in probes {
                 let label = "\(url.lastPathComponent), channel \(channel), \(time) s"
-                XCTAssertEqual(amplitude(440, at: time), game, accuracy: game * 0.15, label)
+                XCTAssertEqual(amplitude(440, at: time), micOnly ? 0 : game, accuracy: reference * (micOnly ? 0.025 : 0.15), label)
                 for tone in [800.0, 1000, 1400, 1600] {
                     let strength = amplitude(tone, at: time)
                     // Track mute must silence the replacements as well as untreated speech.
                     if !micMuted && wanted == tone {
-                        XCTAssertGreaterThan(strength, game * 0.08, "Missing \(tone) Hz in \(label)")
+                        XCTAssertGreaterThan(strength, reference * 0.08, "Missing \(tone) Hz in \(label)")
                     } else {
-                        XCTAssertLessThan(strength, game * 0.025, "Unexpected \(tone) Hz in \(label)")
+                        XCTAssertLessThan(strength, reference * 0.025, "Unexpected \(tone) Hz in \(label)")
                     }
                 }
             }
         }
+    }
+}
+
+extension AudioStreamEngineTests {
+    @MainActor
+    func testExportUsesTheSelectedReverseMicAndChecksOnlyItsCopy() async throws {
+        let store = ProjectStore(root: root.appendingPathComponent("Projects"))
+        var project = try store.create(name: "Reverse mic")
+        let library = MediaLibrary(folder: store.mediaFolder(project.id))
+        let mic = root.appendingPathComponent("steps.m4a")
+        try steppedMic(at: mic)
+        let recording = try await gameRecording(micSource: mic)
+        let item = try await library.importFile(at: recording)
+        project.media = [item]
+        let lane = project.audioTracks[0].id
+        let first = try project.insert(media: item.id, inTrack: lane, at: .zero, streams: .merged)
+        let second = try project.insert(media: item.id, inTrack: lane, at: first.range.end, streams: .merged)
+        try project.setAudioStream(first.id, to: 0)
+        try project.setAudioStream(second.id, to: 1)
+        _ = try project.setReversed(second.id, true)
+        let model = EditorModel(project: project, store: store, exportOnly: true)
+        defer { model.release() }
+        await model.open()
+        await model.waitForReversedMedia()
+        let copy = try XCTUnwrap(model.library.reversed.entry(item.id))
+        XCTAssertEqual(copy.audioFiles.count, 2)
+        let range = TimeRange(start: .zero, duration: project.duration)
+        let mix = try model.validateExportSources(project, range: range, video: false, audio: true)
+        let built = try XCTUnwrap(CompositionBuilder.build(project, library: model.library, filler: nil, exportAudio: mix))
+        let output = root.appendingPathComponent("two-mics.wav")
+        let request = ExportFormats.audioRequest(built, .wav, range: range, to: output)
+        XCTAssertEqual(request.audioSources?.inputs.count, 2)
+
+        // The game is heard forwards. Replacing only the unused game CAF is immaterial.
+        let gameCopy = try XCTUnwrap(copy.audioFiles[0]).url
+        try Data(contentsOf: gameCopy).write(to: gameCopy, options: .atomic)
+        try await ExportRenderer(request).run()
+        let file = try AVAudioFile(forReading: output, commonFormat: .pcmFormatFloat32, interleaved: false)
+        XCTAssertEqual(file.processingFormat.sampleRate, 48_000)
+        func amplitude(_ hz: Double, at time: Double) throws -> Double {
+            let buffer = try XCTUnwrap(AVAudioPCMBuffer(pcmFormat: file.processingFormat, frameCapacity: 4800))
+            file.framePosition = AVAudioFramePosition((time * 48_000).rounded())
+            try file.read(into: buffer)
+            XCTAssertEqual(buffer.frameLength, 4800)
+            let data = try XCTUnwrap(buffer.floatChannelData)[0]
+            var x = 0.0, y = 0.0
+            for i in 0..<Int(buffer.frameLength) {
+                let phase = Double(i) * hz * 2 * Double.pi / 48_000
+                x += Double(data[i]) * cos(phase)
+                y += Double(data[i]) * sin(phase)
+            }
+            return hypot(x, y) / 2400
+        }
+        let reversedStep = second.start.seconds + item.duration.seconds - 1.35
+        XCTAssertGreaterThan(try amplitude(440, at: 0.3), 0.1)
+        // The short 1.4 kHz step is at 1.2–1.4 seconds in the original mic.
+        XCTAssertGreaterThan(try amplitude(1400, at: reversedStep), 0.08)
+        XCTAssertLessThan(try amplitude(1000, at: reversedStep), 0.02)
+        XCTAssertLessThan(try amplitude(440, at: reversedStep), 0.02)
+
+        let micCopy = try XCTUnwrap(copy.audioFiles[1]).url
+        try Data(contentsOf: micCopy).write(to: micCopy, options: .atomic)
+        do {
+            try await mix.verify()
+            XCTFail("Replacement of the selected microphone CAF went unnoticed")
+        } catch { XCTAssertTrue(error is ExportError) }
+        let forwards = try model.validateExportSources(project, range: first.range, video: false, audio: true)
+        try await forwards.verify()
+        let fresh = await model.library.prepare(item)
+        model.library.install(fresh, for: item.id)
+        XCTAssertNil(CompositionBuilder.build(project, library: model.library, filler: nil, exportAudio: forwards))
+        XCTAssertNotNil(CompositionBuilder.build(project, library: model.library, filler: nil))
+    }
+
+    @MainActor
+    func testSamePathReplacementDuringRenderDiscardsTheFile() async throws {
+        let store = ProjectStore(root: root.appendingPathComponent("Projects"))
+        var project = try store.create(name: "Interrupted")
+        let model = EditorModel(project: project, store: store)
+        defer { model.release() }
+        let tone = root.appendingPathComponent("mic.m4a")
+        try SampleMedia.makeTone(at: tone, seconds: 2)
+        let item = try await model.library.importFile(at: tone)
+        project.media = [item]
+        let clip = try project.insert(media: item.id, inTrack: project.audioTracks[0].id, at: .zero)
+        let sources = try model.validateExportSources(project, range: clip.range, video: false, audio: true)
+        let built = try XCTUnwrap(CompositionBuilder.build(project, library: model.library, filler: nil, exportAudio: sources))
+        let url = model.library.url(item)
+        let bytes = try Data(contentsOf: url)
+        let first = try XCTUnwrap(MediaFileIdentity.readOnWorker(url))
+        let output = root.appendingPathComponent("partial.wav")
+        let renderer = ExportRenderer(ExportFormats.audioRequest(built, .wav, range: clip.range, to: output))
+        renderer.onProgress = { fraction in
+            if fraction < 1, MediaFileIdentity.readOnWorker(url) == first {
+                try? bytes.write(to: url, options: .atomic)
+            }
+        }
+        do {
+            try await renderer.run()
+            XCTFail("Published a file after its source changed")
+        } catch {
+            XCTAssertNotEqual(MediaFileIdentity.readOnWorker(url), first)
+            XCTAssertFalse(FileManager.default.fileExists(atPath: output.path))
+        }
+    }
+
+    func testExportRequiresEveryRemapPieceInTheChosenRangeExceptHolds() async throws {
+        let url = root.appendingPathComponent("mic.m4a")
+        try SampleMedia.makeTone(at: url, seconds: 2)
+        let asset = AVURLAsset(url: url)
+        let tracks = try await asset.loadTracks(withMediaType: .audio)
+        let track = try XCTUnwrap(tracks.first)
+        let first = TimeRange(start: .zero, duration: Time(seconds: 0.5))
+        let missing = TimeRange(start: first.end, duration: first.duration)
+        let pieces = [RemapPiece(timeline: first, source: first, hold: false, reversedFile: false),
+                      RemapPiece(timeline: missing, source: missing, hold: false, reversedFile: true)]
+        func inserted(required: TimeRange?, hold: Bool = false) throws -> Bool {
+            let composition = AVMutableComposition()
+            let lane = try XCTUnwrap(composition.addMutableTrack(withMediaType: .audio,
+                                                                  preferredTrackID: kCMPersistentTrackID_Invalid))
+            var edited = pieces
+            edited[1].hold = hold
+            return TimeRemapRenderer.insert(edited, from: track, reversedFrom: nil, into: lane,
+                                            video: false, requiredRange: required)
+        }
+        XCTAssertFalse(try inserted(required: missing))
+        XCTAssertTrue(try inserted(required: first))
+        XCTAssertTrue(try inserted(required: missing, hold: true))
+        XCTAssertTrue(try inserted(required: nil))
     }
 }

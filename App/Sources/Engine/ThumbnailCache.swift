@@ -4,8 +4,8 @@ import EditorCore
 
 /// Small pictures of media files for the timeline's clips. Used from the main thread.
 final class ThumbnailCache {
-    /// Thumbnails are made at whole multiples of this, so zooming and scrolling reuse them.
-    static let step = Time(flicks: Time.perSecond / 2)
+    /// Interior thumbnails use whole multiples of this, so zooming and scrolling reuse them.
+    static let step = ThumbnailSample.step
 
     private static let height: CGFloat = 240
 
@@ -13,7 +13,11 @@ final class ThumbnailCache {
     private let cache = NSCache<NSString, CGImage>()
     private let queue = DispatchQueue(label: "editor.thumbnails", qos: .utility)
     // Only touched on the main thread.
-    private var generators: [UUID: AVAssetImageGenerator] = [:]
+    private struct GeneratorKey: Hashable {
+        let id: UUID
+        let exact: Bool
+    }
+    private var generators: [GeneratorKey: (source: UUID?, name: String, generator: AVAssetImageGenerator)] = [:]
     private var generation = 0
     /// Who is waiting for each picture being made, so it is made once however often it is asked for.
     private var waiting: [String: [(CGImage?) -> Void]] = [:]
@@ -29,18 +33,18 @@ final class ThumbnailCache {
     /// already made; otherwise nil, and `completion` is called later on the main queue (nil if it can't be made).
     /// `completion` is not called when the picture is returned at once.
     @discardableResult
-    func image(for item: MediaItem, at time: Time, completion: @escaping (CGImage?) -> Void) -> CGImage? {
+    func image(for item: MediaItem, at time: Time, exact: Bool = false, completion: @escaping (CGImage?) -> Void) -> CGImage? {
         // Sound, titles, adjustment layers and nested sequences have no picture here (a title's clip shows its words).
         if item.kind != .video && item.kind != .image {
             DispatchQueue.main.async { completion(nil) }
             return nil
         }
-        let index: Int64 = item.kind == .image ? 0 : max(0, time.flicks / ThumbnailCache.step.flicks)
-        let key = item.id.uuidString + "#" + String(index) + "#" + String(generation) + "#" + item.fileName
+        let sample = item.kind == .image ? ThumbnailSample(.zero, exact: false) : ThumbnailSample(time, exact: exact)
+        let source = item.kind == .video ? library.entry(item.id)?.loadID : nil
+        let key = "\(item.id.uuidString)#\(sample.time.flicks)#\(sample.exact)#\(generation)#\(source?.uuidString ?? "")#\(item.fileName)"
         if let made = cache.object(forKey: key as NSString) { return made }
-        if var others = waiting[key] {
-            others.append(completion)
-            waiting[key] = others
+        if waiting[key] != nil {
+            waiting[key]?.append(completion)
             return nil
         }
         waiting[key] = [completion]
@@ -48,38 +52,49 @@ final class ThumbnailCache {
         // While the device is hot, pictures are made once it has cooled down (PerformanceMonitor.swift).
         BackgroundWork.shared.whenAllowed { [weak self] in
             if Thread.isMainThread {
-                self?.make(item, index: index, key: key)
+                self?.make(item, sample: sample, key: key, source: source)
             } else {
-                DispatchQueue.main.async { self?.make(item, index: index, key: key) }
+                DispatchQueue.main.async { self?.make(item, sample: sample, key: key, source: source) }
             }
         }
         return nil
     }
 
-    private func make(_ item: MediaItem, index: Int64, key: String) {
+    private func make(_ item: MediaItem, sample: ThumbnailSample, key: String, source: UUID?) {
         guard waiting[key] != nil else { return }
         if item.kind == .image {
             let url = library.url(item)
             let animated = item.animation?.isAnimated == true
             queue.async { [weak self] in
                 let picture = StillImage.decode(url, side: Int(ThumbnailCache.height * 2), animated: animated)
-                DispatchQueue.main.async { self?.finish(key, picture) }
+                DispatchQueue.main.async { [weak self] in self?.finish(key, picture) }
             }
             return
         }
 
-        var at = Time(flicks: index * ThumbnailCache.step.flicks)
+        var at = sample.time
         // The step past the last frame has nothing to show: the file's last moment instead.
         if item.duration > .zero, at >= item.duration {
-            at = max(.zero, item.duration - Time(flicks: Time.perSecond / 100))
+            at = max(.zero, item.duration - Time(flicks: 1))
         }
-        generator(for: item).generateCGImageAsynchronously(for: at.cm) { [weak self] picture, _, _ in
-            DispatchQueue.main.async { self?.finish(key, picture) }
+        // A deferred request can resume after relink or Undo. Never decode
+        // a different recording under the requested file's cache key.
+        let entry = library.entry(item.id)
+        guard entry?.loadID == source,
+              entry == nil || entry?.asset.url.standardizedFileURL == library.url(item).standardizedFileURL else {
+            finish(key, nil)
+            return
+        }
+        generator(for: item, entry: entry, exact: sample.exact).generateCGImageAsynchronously(for: at.cm) { [weak self] picture, _, _ in
+            DispatchQueue.main.async {
+                guard let self else { return }
+                self.finish(key, self.library.entry(item.id)?.loadID == source ? picture : nil)
+            }
         }
     }
 
     func removeAll() {
-        for generator in generators.values { generator.cancelAllCGImageGeneration() }
+        for slot in generators.values { slot.generator.cancelAllCGImageGeneration() }
         generators.removeAll()
         cache.removeAllObjects()
         generation &+= 1
@@ -93,24 +108,29 @@ final class ThumbnailCache {
     func trim() {
         cache.removeAllObjects()
         let busy = Set(waiting.keys.compactMap { $0.split(separator: "#").first.map(String.init) })
-        for (id, generator) in generators where !busy.contains(id.uuidString) {
-            generator.cancelAllCGImageGeneration()
-            generators[id] = nil
+        for (key, slot) in generators where !busy.contains(key.id.uuidString) {
+            slot.generator.cancelAllCGImageGeneration()
+            generators[key] = nil
         }
     }
 
-    private func generator(for item: MediaItem) -> AVAssetImageGenerator {
-        if let made = generators[item.id] { return made }
+    private func generator(for item: MediaItem, entry: MediaLibrary.Loaded?, exact: Bool) -> AVAssetImageGenerator {
+        // Never change tolerance on a generator with outstanding requests.
+        let key = GeneratorKey(id: item.id, exact: exact)
+        if let made = generators[key] {
+            if made.name == item.fileName && made.source == entry?.loadID { return made.generator }
+            made.generator.cancelAllCGImageGeneration()
+        }
         // The file the library already opened, when it has: no second reading of its tracks.
-        let asset: AVAsset = library.entry(item.id)?.asset ?? AVURLAsset(url: library.url(item))
+        let asset: AVAsset = entry?.asset ?? AVURLAsset(url: library.url(item))
         let generator = AVAssetImageGenerator(asset: asset)
         generator.appliesPreferredTrackTransform = true
         // Wide enough that only the height ever limits it.
         generator.maximumSize = CGSize(width: ThumbnailCache.height * 4, height: ThumbnailCache.height)
         // Room to use a key frame nearby: far quicker than decoding up to the exact frame.
-        generator.requestedTimeToleranceBefore = ThumbnailCache.step.cm
-        generator.requestedTimeToleranceAfter = ThumbnailCache.step.cm
-        generators[item.id] = generator
+        generator.requestedTimeToleranceBefore = exact ? .zero : ThumbnailCache.step.cm
+        generator.requestedTimeToleranceAfter = exact ? .zero : ThumbnailCache.step.cm
+        generators[key] = (entry?.loadID, item.fileName, generator)
         return generator
     }
 
