@@ -614,10 +614,12 @@ impl EditorScreen {
             self.timeline_tab = None;
             let style = dock::style(ui.style());
             let mut viewer = Viewer { s: self, ctx, frames, waveforms, out: &mut viewer_out };
+            // Panels close as Premiere's: a faint × on each tab and "Close panel" in its right-click menu (the
+            // Timeline and the Program monitor stay, see is_closeable); the Window menu brings one back where it
+            // belongs, and Reset layout brings them all back.
+            dock.translations.tab_context_menu.close_button = "Close panel".to_string();
             DockArea::new(&mut dock).id(egui::Id::new("workspace")).style(style)
-                // As Premiere: no cross on every tab; right-click a tab to close it, eject it into a window or
-                // maximise it, and the Window menu brings it back.
-                .show_close_buttons(false).show_leaf_collapse_buttons(false).show_leaf_close_all_buttons(false)
+                .show_close_buttons(true).show_leaf_collapse_buttons(false).show_leaf_close_all_buttons(false)
                 .show_inside(ui, &mut viewer);
             *self.workspaces.live_mut() = dock;
             // Floating windows and a maximised panel keep the sequence tabs in a row of their own.
@@ -2018,6 +2020,10 @@ impl egui_dock::TabViewer for Viewer<'_> {
 
     fn id(&mut self, tab: &mut Panel) -> egui::Id { egui::Id::new(("panel", *tab)) }
 
+    /// Every panel closes but the two an editor can't work without: closing either by a stray click would leave an
+    /// empty hole (they come back from the Window menu all the same).
+    fn is_closeable(&self, tab: &Panel) -> bool { !matches!(tab, Panel::Timeline | Panel::Program) }
+
     /// Where the Timeline's own tab is, so its sequence tabs can sit beside it in the same row.
     fn on_tab_button(&mut self, tab: &mut Panel, response: &egui::Response) {
         if *tab == Panel::Timeline && self.s.timeline_alone { self.s.timeline_tab = Some(response.rect); }
@@ -2036,6 +2042,8 @@ impl egui_dock::TabViewer for Viewer<'_> {
             self.out.pop_out = Some(*tab);
             ui.close();
         }
+        // The dock adds its own items after these (Eject, Close panel) as plain buttons: give them the menu rows' look.
+        widgets::menu_button_style(ui);
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, tab: &mut Panel) {
