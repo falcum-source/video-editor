@@ -46,9 +46,11 @@ final class ColourGradingTests: XCTestCase {
         app.buttons["HSL secondary"].tap()
         let mask = app.switches["Show HSL mask"].firstMatch
         XCTAssertTrue(mask.waitForExistence(timeout: 4))
+        scrollInspectorTo(mask, in: app)
         mask.tap()
         XCTAssertTrue(app.buttons["Hide HSL mask"].waitForExistence(timeout: 4))
         capture("HSL selection", app)
+        scrollInspectorTo(mask, in: app)
         mask.tap()
         scrollInspectorTo(tool, in: app)
         tool.tap()
@@ -81,6 +83,7 @@ final class ColourGradingTests: XCTestCase {
         app.buttons["Vectorscope"].tap()
         capture("Colour scopes", app)
         app.buttons["Scopes"].tap()
+        scrollInspectorTo(app.buttons["Reset grade"], in: app)
         app.buttons["Reset grade"].tap()
         XCTAssertFalse(app.buttons["Reset grade"].isEnabled)
     }
