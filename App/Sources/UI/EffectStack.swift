@@ -411,22 +411,35 @@ private struct EffectParameterSlider: View {
             .disabled(outside || model.isDragging || value == parameter.defaultValue)
         } input: {
             if let choices {
-                Picker(parameter.title, selection: Binding(
-                    get: { Int(value.rounded()) },
-                    set: {
-                        guard !model.isDragging else { return }
-                        player.pause()
-                        setValue(Double($0))
+                let index = Int(value.rounded())
+                let choice = choices.indices.contains(index) ? choices[index] : parameter.title
+                Menu {
+                    Picker(parameter.title, selection: Binding(
+                        get: { index },
+                        set: {
+                            guard !model.isDragging, model.selection == clip.id else { return }
+                            player.pause()
+                            setValue(Double($0))
+                        }
+                    )) {
+                        ForEach(choices.indices, id: \.self) { option in
+                            Text(choices[option]).tag(option)
+                        }
                     }
-                )) {
-                    ForEach(choices.indices, id: \.self) { index in
-                        Text(choices[index]).tag(index)
+                    .pickerStyle(.inline)
+                } label: {
+                    HStack(spacing: 4) {
+                        Text(choice).fixedSize(horizontal: false, vertical: true)
+                        Image(systemName: "chevron.down").font(.system(size: 11))
                     }
+                    .frame(minWidth: 44, maxWidth: .infinity, minHeight: 44)
+                    .contentShape(Rectangle())
                 }
-                .pickerStyle(.menu)
-                .labelsHidden()
-                .frame(minWidth: 44, minHeight: 44)
+                .buttonStyle(.plain)
+                .foregroundStyle(Studio.sky)
                 .accessibilityLabel(parameter.title)
+                .accessibilityValue(choice)
+                .accessibilityIdentifier("effect.parameter.\(effect.kind.rawValue).\(parameter.key)")
                 .disabled(outside || model.isDragging)
             } else {
                 InspectorSlider(model: model, label: parameter.title, reading: label, value: binding,
