@@ -423,8 +423,8 @@ pub fn effect_cost(effect: &Value) -> f64 {
 }
 
 /// The other kinds the iPad knows: light. One it doesn't know costs nothing.
-const KNOWN_LIGHT: [&str; 10] = ["sharpen", "vignette", "pixelate", "cameraShake", "zoomPunch", "flash", "mirror",
-                                  "posterize", "invert", "letterbox"];
+const KNOWN_LIGHT: [&str; 11] = ["sharpen", "vignette", "pixelate", "cameraShake", "zoomPunch", "flash", "mirror",
+                                  "posterize", "invert", "letterbox", "crop"];
 
 /// The highest value an animatable setting (`{"value", "keyframes"}`) reaches.
 fn highest(a: &Value) -> Option<f64> {
