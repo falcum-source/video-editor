@@ -588,7 +588,7 @@ impl Timeline {
 
     /// "00:00:04:12  +00:00:00:05": the edge's timecode and how far it moved from where the drag began.
     fn edge_readout(&self, rate: editor_core::FrameRate, edge: Time) -> String {
-        format!("{}  {}", rate.timecode(edge), signed_timecode(rate, edge - self.trim_base))
+        format!("{}  {}", crate::ui::widgets::time_text(rate, edge), signed_timecode(rate, edge - self.trim_base))
     }
 
     fn continue_drag(&mut self, drag: &Drag, editor: &mut Editor, rows: &[Row], areas: Areas, pos: Pos2) {
@@ -602,7 +602,7 @@ impl Timeline {
                 let wanted = (at - *grab).max(Time::ZERO);
                 let (start, snapped) = geometry::snap_move(wanted, *length, points, tolerance);
                 self.snap_line = snapped;
-                self.readout = Some(format!("{}  {}", rate.timecode(start.max(Time::ZERO)), signed_timecode(rate, start.max(Time::ZERO) - *from)));
+                self.readout = Some(format!("{}  {}", crate::ui::widgets::time_text(rate, start.max(Time::ZERO)), signed_timecode(rate, start.max(Time::ZERO) - *from)));
                 let project = editor.project();
                 let target = geometry::row_at(rows, pos.y - areas.tracks.min.y + self.scroll_y)
                     .map(|r| &project.tracks[r.track])
@@ -679,7 +679,7 @@ impl Timeline {
                 let fade = if out { c.end() - t } else { t - c.start };
                 let fade = Time(fade.0.clamp(0, c.duration.0));
                 let _ = editor.drag_update(|p| p.adjust(id, |c| if out { c.fade_out = fade } else { c.fade_in = fade }));
-                self.readout = Some(format!("Fade {} {}", if out { "out" } else { "in" }, rate.timecode(fade)));
+                self.readout = Some(format!("Fade {} {}", if out { "out" } else { "in" }, crate::ui::widgets::time_text(rate, fade)));
             }
             Drag::Key { clip, property, at, easing } => {
                 if let Some(rect) = self.clip_rect(editor.project(), rows, areas, *clip) {

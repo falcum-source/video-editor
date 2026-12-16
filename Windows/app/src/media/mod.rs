@@ -414,6 +414,9 @@ impl AudioPlayer {
     pub fn reset_peak_hold(&self) { self.inner.reset_peak_hold() }
 }
 
+/// Speakers were chosen in Preferences: the player opens them when playback next starts.
+pub fn output_device_changed() { imp::output_changed() }
+
 #[cfg(test)]
 mod tests {
     use super::*;

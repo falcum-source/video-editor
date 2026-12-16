@@ -63,6 +63,7 @@ pub struct EditorScreen {
     picked: Option<Receiver<Picked>>,
     export: ExportDialog,
     export_queue: super::export_queue::ExportQueue,
+    project_settings: super::project_settings::ProjectSettingsWindow,
     archive: super::archive_dialog::ArchiveDialog,
     versions: super::archive_dialog::VersionsWindow,
     reframe_copy: super::reframe_copy::ReframeCopy,
@@ -146,7 +147,7 @@ impl EditorScreen {
         let saved_workspaces = workspaces.to_json();
         EditorScreen {
             editor, timeline: Timeline::default(), preview: Preview::default(), bin: MediaBin::default(),
-            inspector: Inspector::default(), voice: Default::default(), color: Default::default(), name, picked: None, export: ExportDialog::default(), export_queue: Default::default(), archive: Default::default(), versions: Default::default(), reframe_copy: Default::default(), caches: Default::default(), voice_toggle: false, stills: Default::default(), exchange: Default::default(), ducking: Default::default(), noise: Default::default(), masker: Default::default(), markers_panel: Default::default(), templates: Default::default(), library: Default::default(), title_edit: Default::default(),
+            inspector: Inspector::default(), voice: Default::default(), color: Default::default(), name, picked: None, export: ExportDialog::default(), export_queue: Default::default(), project_settings: Default::default(), archive: Default::default(), versions: Default::default(), reframe_copy: Default::default(), caches: Default::default(), voice_toggle: false, stills: Default::default(), exchange: Default::default(), ducking: Default::default(), noise: Default::default(), masker: Default::default(), markers_panel: Default::default(), templates: Default::default(), library: Default::default(), title_edit: Default::default(),
             layout, saved_layout: layout, workspaces, saved_workspaces, remember: true, maximized: None, panel_rects: HashMap::new(),
             new_workspace: None, speed: None, show_about: false,
             clipboard: Default::default(), shuttle: 0.0, go: None, analysis: Default::default(), source: Default::default(), clip_tools: Default::default(), relink: Default::default(),
@@ -268,6 +269,13 @@ impl EditorScreen {
                 crate::prefs::use_for_now(crate::prefs::Prefs { ui_scale: 1.2, high_contrast: true, ..crate::prefs::get() });
                 self.preferences.open_on_appearance();
             }
+            "project-settings" => {
+                let p = self.editor.project().clone();
+                self.project_settings.open(&p);
+                // A new frame rate and size, so the window shows what each does to this project.
+                self.project_settings.preview(&p, (1080, 1920), editor_core::FrameRate::FPS25);
+            }
+            "preferences-audio" => self.preferences.open_on_audio(),
             "history" => {
                 // A few changes, the last one undone, so the History panel has done and undone steps to show.
                 self.editor.add_marker();
@@ -380,6 +388,7 @@ impl EditorScreen {
         }
         self.export_queue.tick(ctx);
         self.export_queue.ui(ctx);
+        self.project_settings.ui(ctx, &mut self.editor);
         self.archive.ui(ctx, &mut self.editor);
         self.stills.ui(ctx, &mut self.editor);
         self.exchange.ui(ctx, &mut self.editor);
@@ -968,7 +977,7 @@ impl EditorScreen {
             RemoveAttributes => unlocked,
             ReplaceClip => unlocked && clip.is_some_and(|c| p.media_item(c.media_id).is_some_and(|m| m.kind != editor_core::MediaKind::Title)),
             MarkClip => clip.is_some(),
-            PlayPause | ShuttleForward => p.duration() > Time::ZERO,
+            PlayPause | ShuttleForward | PlayAround => p.duration() > Time::ZERO,
             a if super::analysis_panels::ACTIONS.contains(&a) => self.analysis.can(a, &self.editor),
             Nest => super::nesting::can_nest(&self.editor),
             Unnest => super::nesting::can_unnest(&self.editor),
@@ -1021,6 +1030,13 @@ impl EditorScreen {
             Export => self.open_export(),
             ArchiveProject => self.archive.open(),
             ExportQueue => self.export_queue.open = !self.export_queue.open,
+            ProjectSettings => { let p = self.editor.project().clone(); self.project_settings.open(&p); }
+            PlayAround => {
+                if self.source.is_playing() { let p = self.editor.project().clone(); self.source.pause(&p); }
+                self.shuttle = 0.0;
+                let prefs = crate::prefs::get();
+                self.editor.play_around(Time::seconds(prefs.pre_roll_seconds), Time::seconds(prefs.post_roll_seconds));
+            }
             ExportFrame => self.stills.open_frame(),
             ExportGif => self.stills.open_gif(&self.editor),
             ExportForEditors => self.exchange.open_editors(),

@@ -46,6 +46,8 @@ pub struct Editor {
     audio: AudioPlayer,
     /// The mix the player was given last, so it's only told again when the sound really changed.
     sound_given: media::SoundMix,
+    /// "Play around": where to stop, and where the playhead goes back to.
+    play_around: Option<(Time, Time)>,
     message: Option<Message>,
     /// When the oldest change not yet written happened.
     unsaved_since: Option<Instant>,
@@ -78,7 +80,7 @@ impl Editor {
         crate::autosave::mark_open(&folder);
         Editor {
             history: History::new(project), folder, selection: None, extra_selection: vec![], extra_for: None, playhead: Time::ZERO, playing: false, audio,
-            sound_given: Default::default(), message: None, unsaved_since: None, saver, imports_tx, imports_rx, importing: 0,
+            sound_given: Default::default(), play_around: None, message: None, unsaved_since: None, saver, imports_tx, imports_rx, importing: 0,
             waiting_media: vec![], drag_origin: None, waker, sequence_path: vec![], sequence_times: vec![], view: None,
             backups: Default::default(),
         }
@@ -445,11 +447,26 @@ impl Editor {
     }
 
     pub fn pause(&mut self) {
+        self.play_around = None;
         if !self.playing { return; }
         self.audio.stop();
         self.playing = false;
         // Stops on a whole frame, so stepping and splitting work from a frame the picture shows.
         self.playhead = self.project().settings.frame_rate.floor(self.playhead);
+    }
+
+    /// Plays from `pre` before the playhead to `post` after it, then stops with the playhead back where it was.
+    pub fn play_around(&mut self, pre: Time, post: Time) {
+        let end = self.project().duration();
+        if end <= Time::ZERO { return; }
+        let rate = self.project().settings.frame_rate;
+        let back = self.playhead;
+        let stop = rate.floor((back + post.max(Time::ZERO)).min(end));
+        let start = rate.floor((back - pre.max(Time::ZERO)).max(Time::ZERO));
+        self.pause();
+        self.playhead = start;
+        self.play();
+        self.play_around = (self.playing && stop > start).then_some((stop, back));
     }
 
     pub fn toggle_play(&mut self) { if self.playing { self.pause() } else { self.play() } }
@@ -498,7 +515,11 @@ impl Editor {
                 None => self.playing = false,
             }
             let end = self.project().duration();
-            if self.playhead >= end {
+            if let Some((stop, back)) = self.play_around.filter(|(stop, _)| self.playhead >= *stop) {
+                let _ = stop;
+                self.pause();
+                self.playhead = back;
+            } else if self.playhead >= end {
                 self.pause();
                 self.playhead = end;
             }
@@ -936,6 +957,27 @@ mod tests {
     fn temp_editor(project: Project) -> Editor {
         let folder = std::env::temp_dir().join(format!("destinova-editor-test-{}", Id::new()));
         Editor::new(folder, project, AudioPlayer::new(), Arc::new(|| {}))
+    }
+
+    #[test]
+    fn play_around_starts_before_the_playhead_and_pausing_forgets_it() {
+        let mut p = Project::new("x");
+        p.media.push(item(MediaKind::Video, 20, false));
+        let m = p.media[0].id;
+        p.place_all(&[p.media[0].clone()], Time::ZERO);
+        let _ = m;
+        let mut e = temp_editor(p);
+        e.seek(Time::seconds(10.0));
+        e.play_around(Time::seconds(2.0), Time::seconds(3.0));
+        assert_eq!(e.playhead(), Time::seconds(8.0));
+        assert!(e.is_playing());
+        assert_eq!(e.play_around, Some((Time::seconds(13.0), Time::seconds(10.0))));
+        e.pause();
+        assert_eq!(e.play_around, None);
+        // Near the start the pre-roll stops at zero.
+        e.seek(Time::seconds(1.0));
+        e.play_around(Time::seconds(5.0), Time::seconds(1.0));
+        assert_eq!(e.playhead(), Time::ZERO);
     }
 
     #[test]

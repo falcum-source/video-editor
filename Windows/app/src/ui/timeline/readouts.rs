@@ -6,24 +6,24 @@ use editor_core::{Clip, FrameRate, Time};
 
 /// "+00:00:01:00", "-00:00:00:05", "00:00:00:00".
 pub fn signed(rate: FrameRate, delta: Time) -> String {
-    let code = rate.timecode(Time(delta.0.abs()));
+    let code = crate::ui::widgets::time_text(rate, Time(delta.0.abs()));
     match delta.0 { 0 => code, d if d > 0 => format!("+{code}"), _ => format!("-{code}") }
 }
 
 /// Moving: where the clip starts now, and how far it went.
 pub fn moving(rate: FrameRate, start: Time, from: Time) -> String {
-    format!("{}  {}", rate.timecode(start), signed(rate, start - from))
+    format!("{}  {}", crate::ui::widgets::time_text(rate, start), signed(rate, start - from))
 }
 
 /// Slipping: how far the media moved under the clip, and the part of the media it plays now.
 pub fn slipping(rate: FrameRate, moved: Time, clip: &Clip) -> String {
     let r = clip.source_range();
-    format!("Slip {}   In {}   Out {}", signed(rate, moved), rate.timecode(r.start), rate.timecode(r.end()))
+    format!("Slip {}   In {}   Out {}", signed(rate, moved), crate::ui::widgets::time_text(rate, r.start), crate::ui::widgets::time_text(rate, r.end()))
 }
 
 /// Sliding: how far the clip moved between its neighbours, and where it starts now.
 pub fn sliding(rate: FrameRate, moved: Time, clip: &Clip) -> String {
-    format!("Slide {}   Start {}", signed(rate, moved), rate.timecode(clip.start))
+    format!("Slide {}   Start {}", signed(rate, moved), crate::ui::widgets::time_text(rate, clip.start))
 }
 
 /// The shuttle's speed over the Program monitor: "▶▶ 4×", "◀ 1×"; None when not shuttling.
