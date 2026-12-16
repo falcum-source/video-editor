@@ -105,6 +105,18 @@ final class TranscriptStore: ObservableObject {
     // Keep one copy-on-write snapshot so the picker needn't remap every playback tick.
     private var cachedTimelineNames: (project: Project, track: UUID?, names: [Int: String])?
 
+    // Use the same accepted UUID spellings for import, initial preview and
+    // disclosure. Two conflicting files for one ID cannot establish a name.
+    static func captionFiles(in folder: URL) throws -> [UUID: URL] {
+        var result: [UUID: URL] = [:]
+        for entry in try FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil) {
+            guard let id = StoredTranscript.fileID(entry.lastPathComponent) else { continue }
+            guard result[id] == nil else { throw CocoaError(.fileReadCorruptFile) }
+            result[id] = entry
+        }
+        return result
+    }
+
     // A copy-on-write snapshot for a subtitle worker. No observable store or
     // mutable editor state crosses the task boundary.
     struct CaptionSources: Sendable {
@@ -113,6 +125,7 @@ final class TranscriptStore: ObservableObject {
         let sources: [UUID: String]
         let routes: [UUID: [Int]]
         let confirmed: Set<UUID>
+        let reviews: [UUID: SpeakerReviewReceipt]
 
         func names(in project: Project, track: UUID, range: ExportRange) -> [Int: String] {
             guard !all.isEmpty, let window = range.resolve(in: project) else { return [:] }
@@ -121,19 +134,26 @@ final class TranscriptStore: ObservableObject {
                                                       passages: passages)
             guard !names.isEmpty, !Task.isCancelled else { return [:] }
             do {
+                let files = try TranscriptStore.captionFiles(in: folder)
                 var ids = Set(passages.map { $0.first.mediaID })
                 if TranscriptStore.usesDetachedNames(in: project, all: all) {
                     // A second window can also add a conflicting standalone dictionary.
-                    let files = try FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)
-                    let saved = Set(files.filter { $0.pathExtension == "json" }.compactMap {
-                        UUID(uuidString: $0.deletingPathExtension().lastPathComponent)
-                    })
+                    let saved = Set(files.keys)
                     guard saved == Set(all.keys) else { return [:] }
                     ids.formUnion(saved)
                 }
                 for id in ids {
                     try Task.checkCancellation()
-                    let url = folder.appendingPathComponent(id.uuidString + ".json")
+                    guard let url = files[id] else {
+                        if all[id] != nil { return [:] }
+                        continue
+                    }
+                    if let review = reviews[id] {
+                        // Exact file and recording stamps for the loaded words.
+                        // Avoid decoding the podcast a second time on export.
+                        guard review.current else { return [:] }
+                        continue
+                    }
                     _ = try TranscriptStore.checkedOriginal(at: url, expected: all[id], source: sources[id],
                                                            streams: routes[id], confirmed: confirmed.contains(id))
                 }
@@ -143,7 +163,7 @@ final class TranscriptStore: ObservableObject {
     }
 
     var captionSources: CaptionSources {
-        CaptionSources(folder: folder, all: all, sources: sources, routes: routes, confirmed: confirmed)
+        CaptionSources(folder: folder, all: all, sources: sources, routes: routes, confirmed: confirmed, reviews: reviews)
     }
 
     func captionSpeakerNames(in project: Project, track: UUID? = nil) -> [Int: String] {
@@ -360,10 +380,10 @@ final class TranscriptStore: ObservableObject {
         var found: [UUID: Transcript] = [:]
         for file in files {
             guard let id = StoredTranscript.fileID(file.lastPathComponent),
-                  MediaFileIdentity.readOnWorker(file) != nil,
+                  let owner = MediaFileIdentity.readOnWorker(file),
                   let data = try? Data(contentsOf: file),
                   let record = try? JSONDecoder().decode(StoredTranscript.self, from: data),
-                  record.value.mediaID == id else { continue }
+                  record.value.mediaID == id, MediaFileIdentity.readOnWorker(file) == owner else { continue }
             // A legacy lowercase UUID is valid. Prefer the canonical entry
             // deterministically if the volume supports both spellings.
             if found[id] != nil, file.lastPathComponent != id.uuidString + ".json" { continue }

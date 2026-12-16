@@ -39,19 +39,21 @@ struct SubtitlePreview: Sendable {
         let folder: URL
         let files: [String: MediaFileIdentity]
 
-        init?(_ folder: URL) {
-            guard let urls = try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)
-            else { return nil }
+        let reviews: [UUID: SpeakerReviewReceipt]
+
+        init?(_ folder: URL, reviews: [UUID: SpeakerReviewReceipt]) {
+            guard reviews.values.allSatisfy(\.current), let urls = try? TranscriptStore.captionFiles(in: folder) else { return nil }
             var files: [String: MediaFileIdentity] = [:]
-            for url in urls where url.pathExtension == "json" {
+            for url in urls.values {
                 guard let stamp = MediaFileIdentity.readOnWorker(url) else { return nil }
                 files[url.lastPathComponent] = stamp
             }
             self.folder = folder
             self.files = files
+            self.reviews = reviews
         }
 
-        var isCurrent: Bool { Revisions(folder)?.files == files }
+        var isCurrent: Bool { Revisions(folder, reviews: reviews)?.files == files }
     }
 
     struct Request: Sendable {
@@ -86,7 +88,7 @@ struct SubtitlePreview: Sendable {
                 if let id, let saved = try? DialogueSpeakerNames(folder: folder, sequence: nil, track: id) {
                     aliases = saved
                     local.merge(saved.values) { _, chosen in chosen }
-                    revisions = Revisions(sources.folder)
+                    revisions = Revisions(sources.folder, reviews: sources.reviews)
                     if revisions != nil {
                         names = sources.names(in: project, track: id, range: range).mapValues {
                             $0.components(separatedBy: .newlines).joined(separator: " ")

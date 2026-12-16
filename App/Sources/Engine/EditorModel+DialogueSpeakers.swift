@@ -33,6 +33,18 @@ struct DialogueSpeakerNames: Sendable {
             && value.rangeOfCharacter(from: .newlines) == nil
     }
 
+    /// Only re-read on an explicit action, never during menu layout.
+    var current: Bool { (try? Self.read(file)) == values }
+
+    /// The number stays stable when names look alike or a corrected word
+    /// no longer matches the recording. Never write this label to WebVTT.
+    static func choice(_ id: Int, names: [Int: String]) -> String {
+        guard (0..<64).contains(id) else { return "Unknown" }
+        let number = "Speaker \(id + 1)"
+        guard let name = names[id], name != number else { return number }
+        return "\(name) · \(number)"
+    }
+
     /// The caller commits the colour edit only if this last step succeeds.
     /// Two windows can be editing the same names at the same time.
     func replacing(_ id: Int, with name: String) throws {

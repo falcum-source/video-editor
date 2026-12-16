@@ -8,6 +8,7 @@ struct CaptionSpeakerPicker: View {
     @State private var expanded = false
     @State private var editing: DialogueSpeakerDraft?
     @State private var failed = false
+    @State private var staleNames = false
     @State private var revision = 0
 
     private struct Request: Equatable {
@@ -36,6 +37,11 @@ struct CaptionSpeakerPicker: View {
                 } catch {
                     if !Task.isCancelled { failed = true; list = nil }
                 }
+            }
+            .alert("Speaker names changed", isPresented: $staleNames) {
+                Button("OK") {}
+            } message: {
+                Text("Check the updated names before assigning this caption.")
             }
             .sheet(item: $editing, onDismiss: { revision += 1 }) { draft in
                 DialogueSpeakerEditor(draft: draft) { name, color in
@@ -134,19 +140,19 @@ struct CaptionSpeakerPicker: View {
         let words = clip.title?.words ?? []
         let assigned = Set(words.map(\.speaker))
         let current = assigned.count == 1 ? words.first?.speaker : nil
-        let label = current.map { name($0, names: names) } ?? (assigned.count > 1 ? "Mixed" : "Unassigned")
         let indices = Set(0..<6).union(names.keys).union(list.voices.keys).filter { (0..<64).contains($0) }.sorted()
-        let counts = Dictionary(grouping: indices) { name($0, names: names) }
+        let label = current.map { DialogueSpeakerNames.choice($0, names: names) } ?? (assigned.count > 1 ? "Mixed" : "Unassigned")
         return Menu {
-            ForEach(indices, id: \.self) { speaker in
-                let base = name(speaker, names: names)
-                let title = counts[base]?.count == 1 ? base : "\(base) · Speaker \(speaker + 1)"
-                Button {
-                    assign(speaker, to: clip, in: list)
-                } label: {
-                    Label(title, systemImage: current == speaker ? "checkmark" : "person")
+            Section("Recording names need matching words. Track names stay.") {
+                ForEach(indices, id: \.self) { speaker in
+                    Button {
+                        assignChoice(speaker, to: clip, in: list, shown: names)
+                    } label: {
+                        Label(DialogueSpeakerNames.choice(speaker, names: names),
+                              systemImage: current == speaker ? "checkmark" : "person")
+                    }
+                    .accessibilityIdentifier("caption.speaker.\(speaker)")
                 }
-                .accessibilityIdentifier("caption.speaker.\(speaker)")
             }
             Divider()
             Button("Clear speaker") { assign(nil, to: clip, in: list) }
@@ -193,6 +199,17 @@ struct CaptionSpeakerPicker: View {
     private func name(_ speaker: Int, names: [Int: String]) -> String {
         guard (0..<64).contains(speaker) else { return "Unknown" }
         return names[speaker] ?? "Speaker \(speaker + 1)"
+    }
+
+    private func assignChoice(_ id: Int, to clip: Clip, in list: DialogueSpeakers, shown: [Int: String]) {
+        let names = model.captionSpeakerNames(on: trackID).merging(list.aliases.values) { _, chosen in chosen }
+        guard list.aliases.current, names == shown else {
+            self.list = nil
+            revision += 1
+            staleNames = true
+            return
+        }
+        assign(id, to: clip, in: list)
     }
 
     private func assign(_ id: Int?, to clip: Clip, in list: DialogueSpeakers) {
