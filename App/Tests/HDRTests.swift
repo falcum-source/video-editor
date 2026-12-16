@@ -95,6 +95,19 @@ final class HDRTests: XCTestCase {
         XCTAssertEqual(sdrColor[AVVideoTransferFunctionKey] as? String, AVVideoTransferFunction_ITU_R_709_2)
     }
 
+    func testOnlyMissingVideoEncoderBlocksFurtherPreviewWrites() {
+        func av(_ code: AVError.Code) -> NSError {
+            NSError(domain: AVFoundationErrorDomain, code: code.rawValue)
+        }
+        typealias Failure = ExportRenderer.Failure
+        XCTAssertTrue(RenderUnitJob.missingEncoder(Failure.writing(av(.encoderNotFound))))
+        XCTAssertFalse(RenderUnitJob.missingEncoder(Failure.reading(av(.encoderNotFound))))
+        XCTAssertFalse(RenderUnitJob.missingEncoder(Failure.cannotAdd(.video)))
+        XCTAssertFalse(RenderUnitJob.missingEncoder(Failure.writing(av(.encoderTemporarilyUnavailable))))
+        XCTAssertFalse(RenderUnitJob.missingEncoder(Failure.writing(av(.diskFull))))
+        XCTAssertFalse(RenderUnitJob.missingEncoder(CancellationError()))
+    }
+
     /// The kernels give what the core's reference maths gives (one pixel through Core Image, in floating point).
     func testKernelsMatchTheReference() throws {
         let context = CIContext(options: [.workingColorSpace: HDRRenderer.linear2020,
