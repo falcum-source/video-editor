@@ -365,7 +365,8 @@ impl FrameCache {
         self.clock += 1;
         // A picture on the card counts as its NV12 bytes: card memory is limited too.
         let card = frame.card.as_ref().map_or(0, |_| frame.width as usize * frame.height as usize * 3 / 2);
-        let bytes = frame.rgba.len() + card + 64;
+        let deep = frame.deep.as_ref().map_or(0, |d| d.len() * 2);
+        let bytes = frame.rgba.len() + card + deep + 64;
         let entry = Cached { size_key, duration: duration.0.max(1), used: self.clock, bytes, frame };
         let t = entry.frame.time.0;
         let file = self.files.entry(path.to_path_buf()).or_default();
@@ -807,12 +808,17 @@ impl Voice {
 }
 
 /// Each track's loudest sample (left, right) in the blocks mixed since the last reading, by the track's place in
-/// the project. Fixed size, so the sound thread never allocates; tracks past the end aren't metered.
-pub struct TrackPeaks(pub [[f32; 2]; MAX_METERED_TRACKS]);
+/// the project; then each submix's, by its place in the mixer (from `SUBMIX_METERS`). Fixed size, so the sound
+/// thread never allocates; tracks and submixes past the end aren't metered.
+pub struct TrackPeaks(pub [[f32; 2]; METER_SLOTS]);
 pub const MAX_METERED_TRACKS: usize = 64;
+pub const MAX_METERED_SUBMIXES: usize = 16;
+/// The slot of the first submix's meter.
+pub const SUBMIX_METERS: usize = MAX_METERED_TRACKS;
+const METER_SLOTS: usize = MAX_METERED_TRACKS + MAX_METERED_SUBMIXES;
 
 impl TrackPeaks {
-    pub fn new() -> TrackPeaks { TrackPeaks([[0.0; 2]; MAX_METERED_TRACKS]) }
+    pub fn new() -> TrackPeaks { TrackPeaks([[0.0; 2]; METER_SLOTS]) }
 }
 
 impl Default for TrackPeaks {
@@ -933,6 +939,7 @@ impl MeterAccumulator {
                 .then(|| super::audio_fx::meter::lufs(taken.momentary_power).max(AudioLevels::FLOOR)),
             tracks: taken.tracks.0.iter().take(track_count.min(MAX_METERED_TRACKS))
                 .map(|p| [db(p[0] as f64), db(p[1] as f64)]).collect(),
+            submixes: taken.tracks.0[SUBMIX_METERS..].iter().map(|p| [db(p[0] as f64), db(p[1] as f64)]).collect(),
         }
     }
 }
@@ -1078,7 +1085,7 @@ mod tests {
     }
 
     fn frame(t: f64, w: u32) -> Arc<Frame> {
-        Arc::new(Frame { width: w, height: 1, rgba: vec![0; (w * 4) as usize], card: None, time: Time::seconds(t) })
+        Arc::new(Frame { width: w, height: 1, rgba: vec![0; (w * 4) as usize], card: None, deep: None, time: Time::seconds(t) })
     }
 
     #[test]

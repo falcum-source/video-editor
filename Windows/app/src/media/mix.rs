@@ -5,8 +5,9 @@
 
 use super::audio_fx::{AudioEffect, EffectChain, Loudness, TruePeakLimiter, VolumeCurve};
 use super::lanes::{LaneMixer, LanePlan, RoutingPlan, StagePlan};
+use super::maths::{MAX_METERED_SUBMIXES, SUBMIX_METERS};
 use editor_core::mix::{MixRole, MixStrip};
-use editor_core::{Clip, Project, Time, TimeRange, Track, TrackKind};
+use editor_core::{Clip, Id, Project, Time, TimeRange, Track, TrackKind};
 use std::path::{Path, PathBuf};
 
 /// The mix's sample rate.
@@ -165,6 +166,7 @@ pub fn is_routed(project: &Project) -> bool { project.mix_store.as_ref().is_some
 pub fn routing_plan(played: &Played) -> Option<RoutingPlan> {
     let project = &played.project;
     if !is_routed(project) { return None; }
+    let submixes: Vec<Id> = project.mix().submixes.iter().map(|s| s.id).collect();
     let lanes = project
         .tracks
         .iter()
@@ -186,8 +188,15 @@ pub fn routing_plan(played: &Played) -> Option<RoutingPlan> {
                                 .collect(),
                             gain: if stage.gain.is_finite() { stage.gain.max(0.0) as f32 } else { 1.0 },
                             pan: stage.pan,
-                            // The track's own stage on its own output: sends don't count twice on its meter.
-                            track_meter: stage.metered && matches!(stage.role, MixRole::Strip(MixStrip::Track(_))),
+                            // A track on its own output only (sends don't count twice on its meter); a submix on
+                            // every path into it.
+                            meter: match stage.role {
+                                _ if !stage.metered => None,
+                                MixRole::Strip(MixStrip::Track(_)) => Some(played.meter(ti)),
+                                MixRole::Strip(MixStrip::Submix(id)) => submixes.iter().position(|s| *s == id)
+                                    .filter(|&k| k < MAX_METERED_SUBMIXES).map(|k| SUBMIX_METERS + k),
+                                _ => None,
+                            },
                         })
                         .collect()
                 })
@@ -680,6 +689,18 @@ mod tests {
         let mut out = vec![];
         mix.render(0, 48_000, &mut out);
         assert!((out[2000] - 0.25).abs() < 1e-6 && out[2001].abs() < 1e-6, "{:?}", &out[2000..2002]);
+    }
+
+    #[test]
+    fn tracks_and_submixes_each_have_a_meter_slot() {
+        let mut p = project(&[(0.0, 2.0), (0.0, 2.0)]);
+        let (_, second) = (p.add_submix(Some("A")).id, p.add_submix(Some("B")).id);
+        p.set_track_output(p.tracks[1].id, Some(second)).unwrap();
+        let plan = routing_plan(&Played::of(&p)).unwrap();
+        let lane = plan.lanes.iter().find(|l| l.track == 1).unwrap();
+        let meters: Vec<Option<usize>> = lane.paths[0].iter().map(|s| s.meter).collect();
+        // Its own stage on its track's meter, then the second submix's slot; the master has its own meter.
+        assert_eq!(meters, vec![Some(1), Some(SUBMIX_METERS + 1), None]);
     }
 
     #[test]

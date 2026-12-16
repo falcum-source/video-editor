@@ -37,14 +37,14 @@ The lead assigns items here (claims made on a branch aren't seen by the others u
 piece done, merge origin/main into your branch so it merges cleanly; the lead only merges clean branches.
 Done: 1 detection screens; 2, 9, 17 (win-screens); 3, 5, 12, 13, 16 (win-analysis-ui); 6 (win-core-analysis); 7, 20
 (win-docking); 14, 15 (win-parity); 18 (win-gpu-render); 22 (win-design); 24 (win-e2e).
-- win-parity: stereo width effect in both cores (with the comparison) for Essential Sound; then a Remix-free 'fit music to length' only if MusicRemix isn't ported yet.
-- win-screens: frames/timecode display in every remaining clock (curve editor, multicam, etc.); then a Help > Keyboard shortcuts editor polish pass and search in menus (Ctrl+Space command search over every action).
+- win-parity: Premiere's Morph Cut-like 'smooth jump cut' is out of scope; instead: Paste attributes (Ctrl+Alt+V, pick which: motion, opacity, effects, colour, speed, audio) and Remove attributes.
+- win-screens: startup time (cold start to start page under 1 s on CI; open a 100-clip project), self-test numbers.
 - win-analysis-ui: 16 done; a titler with motion presets, then background rendering of in-to-out while idle.
-- win-docking: markers panel and timeline marker polish (ranges, colours, notes, list with search, Shift+M next marker), and ripple delete of a range between In and Out across targeted tracks.
+- win-docking: Timeline panel polish: track header height drag, audio track meters in headers, show/hide video/audio track groups, solo/mute/lock/sync-lock icons consistent, clip name/label colour display options.
 - win-core-analysis: Swift Core ports: caption tracks/rules, keyframe graph (with win-curves), MusicRemix; then connect Remove background to Windows/cutout (SAM 2.1 + BEN2).
 - win-design: a consistency pass over every window (no new features).
-- win-gpu-decode: smooth reverse and speed-ramp playback; smart rendering (copy untouched segments on export).
-- win-gpu-render: draw the Lumetri fields (tone, creative, vignette) on the GPU and CPU paths matching Swift; Remove background on the GPU; 10-bit HDR preview.
+- win-gpu-decode: hardware (D3D11) decode for preview with no CPU copy where possible, CPU and late-frame numbers for 4K; then HEVC joining in smart rendering.
+- win-gpu-render: move every effect/look/transition that still falls back to the CPU in preview onto the card (owner: preview lags with a filter); self-test late-frame number; sample keyframed grade fields.
 - win-e2e: self-test checks for what landed since: auto reframe sequence, Library import, saved export presets and the export queue, moods/voice enhancer/limiter, HDR10 export tags, sequence tabs and multicam source, trim mode; then a check that a big project (500 clips) opens, scrolls and exports in a set time.
 - win-mixer-nesting-ui: submix meters; then mixer automation (Read/Write/Touch/Latch: fader and pan moves while playing become keyframes); then the MusicRemix UI once win-core-analysis ports it.
 - win-core-edits: Swift Core ports (Reframe, Highlights, pure rules); also port Windows-only rules to Swift: close_gaps (groups.rs), new_sequence and duplicate_sequence (nesting.rs), with session ops and comparison.

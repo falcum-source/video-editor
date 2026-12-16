@@ -98,9 +98,41 @@ pub fn tag(p: &Painter, at: Pos2, text: &str, left: bool) {
     p.galley(rect.min + Vec2::new(5.0, 2.0), galley, Color32::WHITE);
 }
 
+/// A position typed into a monitor's clock: a timecode ("00:01:02:03", "1:02:03"), seconds with a point ("12.5"),
+/// or a frame number ("300", or "300f"); "+10" and "-10" move that many frames from `now`. On the project's frames,
+/// never before the start. None when it isn't one.
+pub fn parse_position(text: &str, rate: editor_core::FrameRate, now: editor_core::Time) -> Option<editor_core::Time> {
+    use editor_core::Time;
+    let t = text.trim();
+    if t.is_empty() { return None; }
+    let frame = rate.frame();
+    let frames = |n: i64| Time(frame.0 * n);
+    if let Some(rest) = t.strip_prefix('+') { return rest.trim().parse::<i64>().ok().map(|n| rate.snap(now) + frames(n)); }
+    if let Some(rest) = t.strip_prefix('-') { return rest.trim().parse::<i64>().ok().map(|n| (rate.snap(now) - frames(n)).max(Time::ZERO)); }
+    if t.contains([':', ';']) || t.contains('.') { return super::multicam::parse_timecode(t, rate); }
+    let digits = t.strip_suffix(['f', 'F']).unwrap_or(t).trim();
+    digits.parse::<i64>().ok().filter(|n| *n >= 0).map(frames)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn typed_positions() {
+        use editor_core::{FrameRate, Time};
+        let r = FrameRate::FPS30;
+        let f = |n: i64| Time(r.frame().0 * n);
+        assert_eq!(parse_position("00:00:01:15", r, Time::ZERO), Some(f(45)));
+        assert_eq!(parse_position("1:00:00", r, Time::ZERO), Some(f(1800)));
+        assert_eq!(parse_position("300", r, Time::ZERO), Some(f(300)));
+        assert_eq!(parse_position("12f", r, Time::ZERO), Some(f(12)));
+        assert_eq!(parse_position("2.5", r, Time::ZERO), Some(f(75)));
+        assert_eq!(parse_position("+10", r, f(5)), Some(f(15)));
+        assert_eq!(parse_position("-10", r, f(5)), Some(Time::ZERO));
+        assert_eq!(parse_position("soon", r, Time::ZERO), None);
+        assert_eq!(parse_position("", r, Time::ZERO), None);
+    }
 
     #[test]
     fn the_frame_fits_or_takes_its_zoom() {

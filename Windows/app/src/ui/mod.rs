@@ -20,6 +20,7 @@ mod icons;
 mod inspector;
 mod keyframes;
 mod keys_window;
+pub(crate) mod marker_extras;
 mod markers;
 pub mod layout;
 mod look_worker;

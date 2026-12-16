@@ -73,10 +73,10 @@ pub fn bar(ui: &mut egui::Ui, s: &MenuState) -> Option<Chosen> {
             Some(RippleTrimNext), None, Some(Speed), Some(Duplicate), None, Some(DetachAudio), Some(Unlink), None,
             Some(AddTransition), Some(AddAudioTransition), Some(AddTitle), None, Some(Nest), Some(Unnest), Some(OpenCompound),
             Some(AddAdjustmentLayer), Some(CreateMulticam), None, Some(DetectBeats), Some(ClearBeats), Some(SplitAtScenes), Some(RemoveSilences), Some(AutoDuck), Some(ReduceNoise), Some(PrepareRemoveBackground), None, Some(AutoCaptions), Some(Stabilize),
-            Some(TrackObject), Some(ReverseClip), None, Some(InsertSource), Some(OverwriteSource), None, Some(Group), Some(Ungroup),
+            Some(TrackObject), Some(ReverseClip), None, Some(InsertSource), Some(OverwriteSource), Some(MakeSubclip), None, Some(Group), Some(Ungroup),
             Some(PipLayout), Some(ReplaceClip)], o));
         ui.menu_button("Sequence", |ui| {
-            items(ui, s, &[Some(AddVideoTrack), Some(AddAudioTrack), Some(AddMarker), None, Some(MarkIn), Some(MarkOut), Some(MarkClip),
+            items(ui, s, &[Some(AddVideoTrack), Some(AddAudioTrack), Some(AddMarker), Some(AddRangeMarker), None, Some(MarkIn), Some(MarkOut), Some(MarkClip),
                 Some(GoToIn), Some(GoToOut), Some(ClearIn), Some(ClearOut), Some(ClearInOut), Some(RemoveMarker), Some(SelectClipAtPlayhead), Some(Lift), Some(Extract), None, Some(VoiceOver), Some(MatchFrame), Some(RevealInBin), None, Some(TrimMode), None, Some(ReframeSequence), None, Some(RenderInToOut), Some(RenderAll), Some(DeleteRenderFiles), None, Some(NextEdit), Some(PreviousEdit), Some(NextMarker), Some(PreviousMarker), None, Some(NudgeClipBack), Some(NudgeClipForward), Some(NudgeClipBackFive), Some(NudgeClipForwardFive), Some(CloseGaps), None], o);
             ui.menu_button("Timeline follows playhead", |ui| items(ui, s, &[Some(FollowPage), Some(FollowSmooth), Some(FollowNone)], o));
             ui.menu_button("Playback", |ui| items(ui, s, &[Some(PlayPause), Some(PlayAround), Some(Stop), Some(ShuttleBack), Some(ShuttleForward),

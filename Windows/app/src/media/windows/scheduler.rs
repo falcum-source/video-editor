@@ -936,7 +936,7 @@ mod tests {
         }
         fn picture(&self, s: &FakeSample) -> Result<Frame, ()> {
             self.log.pictures.fetch_add(1, Ordering::Relaxed);
-            Ok(Frame { width: 2, height: 1, rgba: vec![0; 8], card: None, time: s.time() })
+            Ok(Frame { width: 2, height: 1, rgba: vec![0; 8], card: None, deep: None, time: s.time() })
         }
         fn hardware(&self) -> bool { self.hardware }
     }
@@ -1266,7 +1266,7 @@ mod tests {
     #[test]
     fn scrubbing_shows_a_nearer_thumbnail_until_the_picture_comes() {
         let s = Time::seconds;
-        let pic = |t: f64, w: u32| Arc::new(Frame { width: w, height: 1, rgba: vec![0; w as usize * 4], card: None, time: s(t) });
+        let pic = |t: f64, w: u32| Arc::new(Frame { width: w, height: 1, rgba: vec![0; w as usize * 4], card: None, deep: None, time: s(t) });
         // The preview's picture is close: it stays.
         assert_eq!(scrub_stand_in(Some(pic(9.8, 1920)), Some(pic(10.0, 160)), s(10.0)).unwrap().width, 1920);
         // Far from the asked time: a thumbnail of the right moment instead.

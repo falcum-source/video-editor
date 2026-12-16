@@ -106,6 +106,9 @@ pub struct Frame {
     pub rgba: Vec<u8>,
     /// The picture on the graphics card, nothing copied to the processor (zero-copy decoding).
     pub card: Option<CardFrame>,
+    /// An HDR video's picture in 10 bits, so its PQ or HLG steps don't band: RGBA, 16 bits a channel, opaque, in
+    /// the file's own coding, `width` × `height` (as `export::Picture::deep`). `rgba` holds its 8-bit copy.
+    pub deep: Option<Arc<Vec<u16>>>,
     /// The media time this picture shows.
     pub time: Time,
 }
@@ -346,13 +349,15 @@ pub struct AudioLevels {
     pub channels: [ChannelLevel; 2],
     pub momentary: Option<f64>,
     pub tracks: Vec<[f64; 2]>,
+    /// Each submix's, by its place in the mixer (dBFS, left and right).
+    pub submixes: Vec<[f64; 2]>,
 }
 
 impl AudioLevels {
     pub const FLOOR: f64 = -90.0;
     pub fn silent() -> AudioLevels {
         let c = ChannelLevel { peak: Self::FLOOR, rms: Self::FLOOR };
-        AudioLevels { channels: [c, c], momentary: None, tracks: vec![] }
+        AudioLevels { channels: [c, c], momentary: None, tracks: vec![], submixes: vec![] }
     }
 }
 
