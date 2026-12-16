@@ -883,7 +883,7 @@ struct EditorView: View {
                     }
                 }
                 .frame(width: 52)
-                .overlay(alignment: .trailing) { Divider() }
+                .overlay(alignment: .trailing) { Rectangle().fill(Studio.line).frame(width: 1).allowsHitTesting(false) }
             } else {
                 HStack(spacing: 0) {
                     mediaSources(rail: false)
