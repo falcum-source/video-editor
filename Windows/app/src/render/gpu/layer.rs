@@ -205,9 +205,15 @@ fn effect(e: &mut Engine, t: Tex, effect: &Effect, ps: f32, st: Time, subject: O
             let Some(matte) = subject.and_then(|m| m.at(st)) else { return t };
             let (mw, mh) = (matte.width, matte.height);
             if mw == 0 || mh == 0 || matte.values.len() < (mw * mh) as usize { return t; }
-            // The saved matte is 16-bit; eight bits are plenty for the stretch and the mix.
-            let mask: Vec<u8> = matte.values.iter().map(|&v| (v >> 8) as u8).collect();
-            let small = e.upload((mw, mh), wgpu::TextureFormat::R8Unorm, &mask[..(mw * mh) as usize], mw);
+            // The saved matte is 16-bit: sent as it is where the card takes 16-bit textures, else rounded to 8 bits.
+            let n = (mw * mh) as usize;
+            let small = if e.device.features().contains(wgpu::Features::TEXTURE_FORMAT_16BIT_NORM) {
+                let bytes: Vec<u8> = matte.values[..n].iter().flat_map(|v| v.to_le_bytes()).collect();
+                e.upload((mw, mh), wgpu::TextureFormat::R16Unorm, &bytes, mw * 2)
+            } else {
+                let mask: Vec<u8> = matte.values[..n].iter().map(|&v| ((v as u32 + 128) / 257) as u8).collect();
+                e.upload((mw, mh), wgpu::TextureFormat::R8Unorm, &mask, mw)
+            };
             let mut m = e.run("subject_stretch", None, Some(small), (wu, hu), Params::new());
             e.release(small);
             let feather = px("feather");

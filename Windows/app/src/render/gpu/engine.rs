@@ -106,7 +106,7 @@ const IDLE_BUDGET: u64 = 512 << 20;
 fn slot_bytes(s: &Slot) -> u64 {
     let per = match s.format {
         wgpu::TextureFormat::Rgba16Float | wgpu::TextureFormat::Rgba16Unorm => 8, wgpu::TextureFormat::Rgba32Float => 16,
-        wgpu::TextureFormat::R8Unorm => 1, wgpu::TextureFormat::Rg8Unorm => 2, _ => 4,
+        wgpu::TextureFormat::R8Unorm => 1, wgpu::TextureFormat::Rg8Unorm | wgpu::TextureFormat::R16Unorm => 2, _ => 4,
     };
     s.size.0 as u64 * s.size.1 as u64 * per
 }
