@@ -81,6 +81,69 @@ final class TimelineEdgeScrollTests: XCTestCase {
         }
     }
 
+    func testLongTimelineAtFractionalAndHighFrameRatesStaysWithinSnapOrHalfAFrame() throws {
+        for rate in [FrameRate.ntsc24, .ntsc30, .fps60, FrameRate(120)] {
+            var project = Project(name: "Long edit", settings: ProjectSettings(frameRate: rate))
+            let clip = Clip(mediaID: UUID(), start: rate.snap(Time(seconds: 12000)),
+                            duration: rate.snap(Time(seconds: 15000)))
+            project.tracks = [Track(kind: .video, name: "V1", clips: [clip])]
+            for zoom: CGFloat in [0.125, 4, 72, 2048] {
+                let scale = TimelineScale(rate: rate, duration: project.duration, pointsPerSecond: zoom)
+                let start = CGPoint(x: scale.x(clip.start), y: 0)
+                let grab = CGPoint(x: compact.midX, y: compact.midY)
+                for mode in [TimelineDrag.Mode.move, .start, .end] {
+                    let base = mode == .end ? clip.end : clip.start
+                    let head = rate.snap(base + Time(seconds: Double(132 / zoom)))
+                    var drag = try XCTUnwrap(TimelineDrag(mode: mode, id: clip.id, origin: grab,
+                                                          project: project, scale: scale, playhead: head))
+                    _ = drag.prepare(in: project, selected: [], playhead: head, beats: false)
+                    var edit = TimelineEdgeScroll(viewport: compact,
+                                                  content: CGSize(width: compact.width + scale.x(project.duration),
+                                                                  height: compact.height),
+                                                  offset: start, grab: grab, allowsRows: false)
+                    var snapped = false
+                    for x in [compact.maxX - 4, compact.minX + 4] {
+                        edit.aim(at: CGPoint(x: x, y: grab.y))
+                        for _ in 0..<120 {
+                            edit.advance(seconds: 1.0 / 120)
+                            let displayed = CGPoint(x: (edit.offset.x * 2).rounded() / 2, y: 0)
+                            let time = drag.target(at: edit.dragX(at: x, displayed: displayed))
+                            snapped = snapped || time == head
+                            XCTAssertEqual(rate.snap(time), time)
+                            let actual = grab.x + scale.x(time - base) - (displayed.x - start.x)
+                            XCTAssertEqual(actual, x, accuracy: max(8, scale.x(rate.frame) / 2) + 0.001)
+                        }
+                    }
+                    XCTAssertTrue(snapped)
+                }
+            }
+        }
+    }
+
+    func testAudioCannotCrossIntoVideoOrLockedLanesAtTheEdge() throws {
+        var project = Project(name: "Lanes")
+        let clip = Clip(mediaID: UUID(), start: Time(seconds: 3), duration: Time(seconds: 1))
+        let lane = Track(kind: .audio, name: "Mic", clips: [clip])
+        var locked = Track(kind: .audio, name: "Music")
+        locked.locked = true
+        let rows = [Track(kind: .video, name: "Video"), lane, locked]
+        project.tracks = rows
+        let scale = TimelineScale(rate: .fps30, duration: project.duration)
+        let grab = CGPoint(x: compact.midX, y: compact.midY)
+        let drag = try XCTUnwrap(TimelineDrag(mode: .move, id: clip.id, origin: grab,
+                                              project: project, scale: scale, playhead: .zero))
+        let placement = try XCTUnwrap(TimelinePlacement(drag: drag, ids: [clip.id], rows: rows, copying: true))
+        var edit = gesture(compact, grab: grab, rows: true)
+        for row in [0, 2] {
+            let finger = CGPoint(x: compact.maxX - 6, y: row == 0 ? compact.minY + 4 : compact.maxY - 4)
+            edit.aim(at: finger)
+            for _ in 0..<30 { edit.advance(seconds: 1.0 / 60) }
+            let x = edit.dragX(at: finger.x, displayed: edit.offset)
+            XCTAssertFalse(drag.preview(at: x, destination: rows[row]).valid)
+            XCTAssertFalse(placement.landing(drag: drag, x: x, row: row, rows: rows).valid)
+        }
+    }
+
     func testSpeedRampsAndDelayedCallbacksCannotJump() {
         let view = CGRect(x: 94, y: 44, width: 800, height: 300)
         let start = CGPoint(x: view.midX, y: view.midY)
