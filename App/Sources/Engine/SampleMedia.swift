@@ -22,6 +22,21 @@ enum SampleMedia {
     /// TOP edge from left to right once over its length, so the middle and the bottom always show the plain colour.
     static func makeVideo(at url: URL, width: Int, height: Int, seconds: Double, fps: Int32 = 30,
                           color: RGB, marker: Bool = true) async throws {
+        let side = min(width, max(1, height / 4))
+        try await writeVideo(at: url, width: width, height: height, seconds: seconds, fps: fps) { buffer, index, frames in
+            var square: Range<Int>?
+            if marker {
+                let progress = frames > 1 ? Double(index) / Double(frames - 1) : 0
+                let left = Int((Double(width - side) * progress).rounded())
+                square = left..<(left + side)
+            }
+            return fill(buffer, color: color, square: square, squareRows: side)
+        }
+    }
+
+    /// The callback paints a pooled BGRA frame and must not retain the buffer.
+    static func writeVideo(at url: URL, width: Int, height: Int, seconds: Double, fps: Int32,
+                           draw: @Sendable (CVPixelBuffer, Int, Int) -> Bool) async throws {
         guard width > 0, height > 0, seconds > 0, fps > 0 else { throw Failure.badSize }
         try? FileManager.default.removeItem(at: url)
 
@@ -54,7 +69,6 @@ enum SampleMedia {
 
         do {
             let frames = max(1, Int((seconds * Double(fps)).rounded()))
-            let side = min(width, max(1, height / 4))
             for index in 0..<frames {
                 while !input.isReadyForMoreMediaData {
                     if writer.status != .writing { throw writer.error ?? Failure.cannotWrite }
@@ -66,13 +80,7 @@ enum SampleMedia {
                 guard CVPixelBufferPoolCreatePixelBuffer(nil, pool, &made) == kCVReturnSuccess, let buffer = made else {
                     throw Failure.cannotWrite
                 }
-                var square: Range<Int>?
-                if marker {
-                    let progress = frames > 1 ? Double(index) / Double(frames - 1) : 0
-                    let left = Int((Double(width - side) * progress).rounded())
-                    square = left..<(left + side)
-                }
-                guard fill(buffer, color: color, square: square, squareRows: side) else { throw Failure.cannotWrite }
+                guard draw(buffer, index, frames) else { throw Failure.cannotWrite }
                 let at = CMTime(value: CMTimeValue(index), timescale: fps)
                 guard adaptor.append(buffer, withPresentationTime: at) else {
                     throw writer.error ?? Failure.cannotWrite

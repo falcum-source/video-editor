@@ -31,9 +31,14 @@ enum GameDialogueDemo {
         let scratch = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: scratch, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: scratch) }
-        let sky = scratch.appendingPathComponent("Lookout.png")
+        let subjects = ProcessInfo.processInfo.arguments.contains("-demoDialogueSubjects")
+        let sky = scratch.appendingPathComponent(subjects ? "Lookout.mov" : "Lookout.png")
         let tone = scratch.appendingPathComponent("Signal.m4a")
-        try landscape().write(to: sky)
+        if subjects {
+            try await DialogueDemoSubjects.make(at: sky, landscape: landscape())
+        } else {
+            try landscape().write(to: sky)
+        }
         try SampleMedia.makeTone(at: tone, seconds: 9, frequency: 110)
         let image = try await library.importFile(at: sky, name: "Lookout")
         let signal = try await library.importFile(at: tone, name: "Signal")
@@ -50,6 +55,14 @@ enum GameDialogueDemo {
         let lines = GameDialogue.lines(words, style: style, frameRate: rate)
         let track = try project.addCaptions(timed: lines, style: style)
         GameDialogue.finish(in: &project, trackID: track, style: style)
+        if subjects, let first = project.track(track)?.clips.first {
+            // Only the opening line has manual motion. Tracking it must ask
+            // before replacing these keys. Keep the initial view bottom-centred.
+            for (time, x, y) in [(first.start, -0.04, 0.28), (rate.time(ofFrame: 44), 0.0, 0.30)] {
+                try project.setKeyframe(.x, of: first.id, at: time, value: x)
+                try project.setKeyframe(.y, of: first.id, at: time, value: y)
+            }
+        }
         try store.save(project)
         let transcripts = TranscriptStore(folder: store.folder(project.id).appendingPathComponent("Transcripts"),
                                           media: project.media)
