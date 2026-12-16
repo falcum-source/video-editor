@@ -67,7 +67,7 @@ final class SpeakerAudition: ObservableObject {
                           model.library.reviewedAudio(item, streams: passage.streams)?.asset === entry.asset
                     else { throw SpeakerPassage.Failure.changed }
                     try model.transcripts.checkCurrent([id])
-                    self.play(audio, token: token)
+                    self.play(audio, duration: passage.range.duration, token: token)
                 } catch {
                     guard let self, self.generation == token else { return }
                     self.finish(.failed(error.localizedDescription))
@@ -99,10 +99,10 @@ final class SpeakerAudition: ObservableObject {
         }
     }
 
-    private func play(_ audio: AVComposition, token: UUID) {
+    private func play(_ audio: AVComposition, duration: Time, token: UUID) {
         preparation = nil
         let item = AVPlayerItem(asset: audio)
-        item.forwardPlaybackEndTime = audio.duration
+        item.forwardPlaybackEndTime = min(audio.duration, duration.cm)
         let player = AVPlayer(playerItem: item)
         player.actionAtItemEnd = .pause
         transport = player

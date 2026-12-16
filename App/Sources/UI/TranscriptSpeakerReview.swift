@@ -1,20 +1,22 @@
 import EditorCore
 import SwiftUI
 
-/// The timeline player owns the sound. Observe its clock only while auditioning.
+/// A source passage plays independently of the timeline mix and its playhead.
 struct TranscriptSpeakerReview: View {
     let model: EditorModel
     let document: TranscriptDocument
     @Binding var selection: ClosedRange<Int>?
     @Binding var missingOnly: Bool
+    let source: UUID?
     let close: () -> Void
-    @State private var end: Time?
-    @State private var playedToEnd = false
 
     var body: some View {
         let count = document.unlabelled.count
         HStack(spacing: 2) {
-            Button(action: close) {
+            Button {
+                model.speakerAudition.stop()
+                close()
+            } label: {
                 Image(systemName: "chevron.left").frame(width: 44, height: 44)
             }.accessibilityLabel("Close speaker review")
             Button {
@@ -40,46 +42,53 @@ struct TranscriptSpeakerReview: View {
                 .accessibilityLabel(forward ? "Next speaker passage" : "Previous speaker passage")
                 .disabled(missingOnly && count == 0)
             }
-            Button {
-                if end != nil { stop() }
-                else if let selection, let span = model.project.timelineRange(of: document.timeline, selection) {
-                    model.player.pause()
-                    model.player.seek(to: span.start)
-                    playedToEnd = false
-                    end = span.end
-                    model.player.play()
-                }
-            } label: {
-                Image(systemName: end == nil ? "play.fill" : "pause.fill").frame(width: 44, height: 44)
+            PassageButton(audition: model.speakerAudition, enabled: selection != nil) {
+                guard let selection else { return }
+                model.speakerAudition.start(model: model, source: source, timeline: document.timeline,
+                                            selection: selection)
             }
-            .accessibilityLabel(end == nil ? "Play speaker passage" : "Pause speaker passage")
-            .accessibilityValue(playedToEnd ? "Passage finished" : "")
-            .disabled(selection == nil)
         }
         .font(.footnote.weight(.semibold))
-        .background {
-            if let end {
-                Color.clear.onReceive(model.player.clock.$time) { time in
-                    if self.end == end, time >= end { stop(completed: true) }
-                }
-                .onReceive(model.player.$isPlaying) { playing in
-                    if !playing { self.end = nil }
-                }
-            }
-        }
-        .onChange(of: selection) { _, _ in stop() }
-        .onDisappear { stop() }
+        .onChange(of: selection) { _, _ in model.speakerAudition.stop() }
+        .onChange(of: document.id) { _, _ in model.speakerAudition.stop() }
+        .onChange(of: source) { _, _ in model.speakerAudition.stop() }
+        .onDisappear { model.speakerAudition.stop() }
     }
 
     private func navigate(forward: Bool, reset: Bool) {
-        stop()
+        model.speakerAudition.stop()
         selection = document.speakerPassage(from: reset ? nil : selection, forward: forward, missingOnly: missingOnly)
-        if let selection { model.editorSeek(document.words[selection.lowerBound].start) }
+        if source == nil, let selection { model.editorSeek(document.words[selection.lowerBound].start) }
     }
 
-    private func stop(completed: Bool = false) {
-        playedToEnd = completed
-        end = nil
-        model.player.pause()
+    private struct PassageButton: View {
+        @ObservedObject var audition: SpeakerAudition
+        let enabled: Bool
+        let play: () -> Void
+
+        var body: some View {
+            let error: String? = {
+                if case .failed(let message) = audition.state { return message }
+                return nil
+            }()
+            Button {
+                if audition.active { audition.stop() }
+                else { play() }
+            } label: {
+                ZStack {
+                    if audition.state == .preparing { ProgressView() }
+                    else { Image(systemName: audition.active ? "pause.fill" : "play.fill") }
+                }.frame(width: 44, height: 44)
+            }
+            .accessibilityLabel(audition.active ? "Pause speaker passage" : "Play speaker passage")
+            .accessibilityHint("Plays only the selected recording’s microphone tracks.")
+            .accessibilityValue(audition.state == .finished ? "Passage finished" : "")
+            .disabled(!enabled && !audition.active)
+            .alert("Can’t play passage", isPresented: Binding(get: { error != nil }, set: { shown in
+                if !shown, case .failed = audition.state { audition.stop() }
+            })) {
+                Button("OK", role: .cancel) {}
+            } message: { Text(error ?? "") }
+        }
     }
 }
