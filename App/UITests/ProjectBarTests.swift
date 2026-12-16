@@ -20,15 +20,13 @@ final class ProjectBarTests: XCTestCase {
         func checkBar() {
             for control in [home, captions, layout] {
                 XCTAssertTrue(control.isHittable)
-                XCTAssertGreaterThanOrEqual(control.frame.width, 44)
-                XCTAssertGreaterThanOrEqual(control.frame.height, 44)
+                assertMinimumTouchTarget(control)
                 XCTAssertEqual(control.frame.midY, home.frame.midY, accuracy: 2)
             }
             XCTAssertLessThan(home.frame.maxX, captions.frame.minX)
         }
 
-        layout.tap()
-        app.buttons["Restore layout"].tap()
+        restoreEditorLayout(app)
         checkBar()
         app.buttons["Show media browser"].tap()
         XCTAssertTrue(app.buttons["Project media"].waitForExistence(timeout: 4))
@@ -57,7 +55,6 @@ final class ProjectBarTests: XCTestCase {
         shot.name = "Fixed project bar above the workspace"
         shot.lifetime = .keepAlways
         add(shot)
-        layout.tap()
-        app.buttons["Restore layout"].tap()
+        restoreEditorLayout(app)
     }
 }
