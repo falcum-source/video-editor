@@ -112,11 +112,11 @@ fn slot_bytes(s: &Slot) -> u64 {
 }
 
 /// Every pass, for `warm_up` and the background compile.
-const ENTRIES: [&str; 54] = [
+const ENTRIES: [&str; 55] = [
     "in_rgba8", "in_rgba16", "in_nv12", "copy", "scale", "gauss", "box_blur", "comb_line", "comb_zoom", "spin", "grow", "bloom", "sharpen",
     "vignette", "chroma_key", "grain", "pixelate", "warp", "rgb_split", "glitch", "rgb_apart", "vhs", "flash", "whiten",
     "mirror", "kaleidoscope", "lens", "posterize", "invert", "letterbox", "crop", "pad", "colourise", "outline_under",
-    "outline_over", "hdr_in", "colour", "mask_cut", "mask_redact", "subject_stretch", "subject_mix", "grade_vignette", "grade_detail", "enlarge", "halve", "place", "light_leak", "luma_fade", "finish",
+    "outline_over", "hdr_in", "colour", "mask_cut", "mask_redact", "subject_stretch", "subject_mix", "grade_vignette", "grade_detail", "enlarge", "nv12_pitched", "halve", "place", "light_leak", "luma_fade", "finish",
     "blend", "fill", "encode", "nv12", "p010",
 ];
 
@@ -209,7 +209,7 @@ impl Engine {
         let (out_module, out_layout) = (self.out_module.clone(), self.out_pipeline_layout.clone());
         let started = std::thread::Builder::new().name("render pipelines".into()).spawn(move || {
             for entry in missing {
-                let output = matches!(entry, "encode" | "nv12" | "p010");
+                let output = matches!(entry, "encode" | "nv12" | "p010" | "nv12_pitched");
                 let (module, layout) = if output { (&out_module, &out_layout) } else { (&module, &layout) };
                 let p = make_pipeline(&device, module, layout, entry);
                 if send.send((entry, p)).is_err() { return; }
@@ -219,7 +219,7 @@ impl Engine {
     }
 
     fn pipeline(&mut self, entry: &'static str) -> &wgpu::ComputePipeline {
-        let output = matches!(entry, "encode" | "nv12" | "p010");
+        let output = matches!(entry, "encode" | "nv12" | "p010" | "nv12_pitched");
         let (module, layout) = if output { (&self.out_module, &self.out_pipeline_layout) } else { (&self.module, &self.pipeline_layout) };
         if let Some(compiled) = &self.compiled {
             for (name, p) in compiled.try_iter() { self.pipelines.entry(name).or_insert(p); }
@@ -593,6 +593,17 @@ impl Engine {
         PendingRead { staging, bytes: bytes as usize, submission }
     }
 
+    /// The frame as NV12 into `buffer`, rows `pitch` bytes apart and the colour plane from byte `chroma` (a layout a
+    /// texture copy takes: `export::windows_card_out`). Sent to the card, not waited for.
+    pub fn nv12_into(&mut self, frame8: &wgpu::Texture, buffer: &wgpu::Buffer, pitch: u32, chroma: u32) {
+        let (w, h) = (frame8.width(), frame8.height());
+        let words = (buffer.size() / 4) as u32;
+        let groups = words.div_ceil(64);
+        let (gx, gy) = (groups.min(65535), groups.div_ceil(65535));
+        let params = Params::new().u(0, w).u(1, h).u(2, pitch).u(3, words).u(4, chroma);
+        self.output_pass("nv12_pitched", frame8.create_view(&Default::default()), None, Some(buffer), params, (gx, gy));
+    }
+
     /// Waits for a read `nv12_start` began (only for its own submission, not frames sent since) and gives its bytes.
     pub fn finish_read(&mut self, p: PendingRead, out: &mut Vec<u8>) {
         trace(|| "waiting for the card".into());
@@ -628,6 +639,9 @@ impl Engine {
         out.clear();
         out.extend(read.as_chunks::<2>().0.iter().take(values).map(|b| u16::from_le_bytes(*b)));
     }
+
+    #[cfg(test)]
+    pub fn read_buffer_now(&self, src: &wgpu::Buffer, size: u64) -> Vec<u8> { self.read_buffer(src, size) }
 
     fn read_buffer(&self, src: &wgpu::Buffer, size: u64) -> Vec<u8> {
         let staging = self.device.create_buffer(&wgpu::BufferDescriptor {

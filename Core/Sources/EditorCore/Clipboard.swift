@@ -209,6 +209,9 @@ extension Project {
                 view.repairLinks()
                 seq.tracks = view.tracks
             }
+            // Its clips may still be in this project under the same ids (the nest that made it was undone, or it
+            // was unnested): new ones, so no clip is in two timelines.
+            seq.renewClipIDs()
             nested.append(seq)
             addedSequence = true
         }
@@ -278,6 +281,8 @@ extension Project {
         put(items)
         if !sameRate { repairLinks() }
         pruneGroups()
+        // A compound clip copied before its sequence got shorter inside plays past its end: its media lengthens.
+        if items.contains(where: { mediaItem($0.clip.mediaID)?.kind == .sequence }) { refreshNestedMedia() }
         let placed = Set(items.map(\.clip.id))
         return tracks.flatMap(\.clips).map(\.id).filter { placed.contains($0) }
     }
@@ -305,5 +310,22 @@ extension Project {
     /// Where the latest of these clips (with their links and groups) ends: where Duplicate puts the copies.
     public func end(ofClips clipIDs: [UUID]) -> Time? {
         selectionClosure(clipIDs).compactMap { clip($0)?.end }.max()
+    }
+}
+
+extension NestedSequence {
+    /// New ids for its clips, their effects, and the links and groups among them.
+    mutating func renewClipIDs() {
+        var links: [UUID: UUID] = [:], groups: [UUID: UUID] = [:]
+        for t in tracks.indices {
+            for c in tracks[t].clips.indices {
+                var clip = tracks[t].clips[c]
+                clip.id = UUID()
+                clip.renewEffectIDs()
+                clip.linkID = clip.linkID.map { l in links[l] ?? { let n = UUID(); links[l] = n; return n }() }
+                clip.groupID = clip.groupID.map { g in groups[g] ?? { let n = UUID(); groups[g] = n; return n }() }
+                tracks[t].clips[c] = clip
+            }
+        }
     }
 }

@@ -116,6 +116,21 @@ fn curve_points(rng: &mut Rng, y_high: f64) -> Value {
     json!({"points": points})
 }
 
+/// A frame's colours for Auto: a cast and a brightness, with tones spread round them and noise; now and then
+/// nothing, all black or values past 0…1.
+fn frame_colors(rng: &mut Rng) -> Value {
+    if rng.chance(5) { return json!([]); }
+    let cast = [0.8 + rng.unit() * 0.4, 0.8 + rng.unit() * 0.4, 0.8 + rng.unit() * 0.4];
+    let (level, spread) = (rng.unit() * 1.4, rng.unit());
+    let n = 10 + rng.below(150);
+    let colors: Vec<Value> = (0..n).map(|_| {
+        if rng.chance(3) { return json!([rng.unit() * 1.4 - 0.2, rng.unit(), rng.unit() * 1.3]); }
+        let t = level * (1.0 - spread / 2.0 + spread * rng.unit());
+        json!(cast.map(|c| c * t + (rng.unit() - 0.5) * 0.04))
+    }).collect();
+    json!(colors)
+}
+
 fn wheel(rng: &mut Rng) -> Value {
     json!({"red": around(rng, -1.0, 1.0), "green": around(rng, -1.0, 1.0), "blue": around(rng, -1.0, 1.0), "luma": around(rng, -1.0, 1.0)})
 }
@@ -235,6 +250,8 @@ enum Target {
     /// Compound clips, multicam clips and nested sequences' media items only, so that the edits made for them
     /// meet them often enough.
     Compound(usize), Multicam(usize), SequenceMedia(usize), MulticamMedia(usize),
+    /// A compound clip as a list of one (for `copy` and `cut`).
+    Compounds(usize),
     /// The Project panel: bins, smart bins, subclips, and items (media items, then subclips); several items by bit.
     Bin(usize), SmartBin(usize), Subclip(usize), Item(usize), Items(u32),
     /// Graphic clips, and the first shape of one.
@@ -286,6 +303,7 @@ fn resolve(project: &Project, target: Target) -> Value {
                 .filter(|m| !multicam || project.nested_sequence(m.id).is_some_and(|s| s.multicam.is_some())).collect();
             items.get(i % items.len().max(1)).map(|m| m.id)
         }
+        Target::Compounds(i) => return json!(resolve(project, Target::Compound(i)).as_str().map(|id| vec![id]).unwrap_or_default()),
         Target::Sequence(i) => project.nested.get(i % project.nested.len().max(1)).map(|s| s.id),
         Target::Bin(i) => { let p = project.panel(); p.bins.get(i % p.bins.len().max(1)).map(|b| b.id) }
         Target::SmartBin(i) => { let p = project.panel(); p.smart_bins.get(i % p.smart_bins.len().max(1)).map(|b| b.id) }
@@ -742,6 +760,16 @@ fn random_request(rng: &mut Rng, dragging: bool) -> (Value, Vec<(&'static str, T
                 if ["tone", "creative", "vignette", "curves", "secondary"].iter().any(|k| g.get(k).is_some()) { break g }
             };
             if rng.chance(30) {
+                // Auto: a frame measured on each side, or statistics given straight (odd ones too).
+                let mut request = json!({"op": "autoTone", "colors": frame_colors(rng)});
+                if rng.chance(25) {
+                    let histogram: Vec<f64> = (0..rng.below(300)).map(|_| if rng.chance(70) { 0.0 } else { (rng.unit() * 50.0).floor() - 2.0 }).collect();
+                    let grey = |rng: &mut Rng| json!([rng.unit(), rng.unit(), rng.unit()]);
+                    request["colorStats"] = json!({"lumaHistogram": histogram, "shadows": grey(rng), "midtones": grey(rng), "highlights": grey(rng)});
+                }
+                return (request, vec![]);
+            }
+            if rng.chance(30) {
                 // The eyedropper: a few colours sampled from the picture, some grey, now and then none.
                 let colors: Vec<Value> = (0..rng.below(6)).map(|_| if rng.chance(20) {
                     let v = rng.unit(); json!([v, v, v])
@@ -815,6 +843,11 @@ fn random_request(rng: &mut Rng, dragging: bool) -> (Value, Vec<(&'static str, T
         }
         // Colour keyframes, and what the colour is at a time.
         115..=118 => {
+            if rng.chance(15) {
+                let mut request = json!({"op": "applyAutoTone", "colors": frame_colors(rng)});
+                if rng.chance(70) { at(rng, &mut request); }
+                return (request, vec![("clipID", if rng.chance(30) { Target::Clip(rng.below(6)) } else { clip })]);
+            }
             let mut request = match rng.below(9) {
                 0..=2 => json!({"op": "setColorValue", "value": around(rng, -3.0, 3.0)}),
                 3 | 4 => json!({"op": "setColorKeyframing", "on": rng.chance(70)}),
@@ -1107,7 +1140,7 @@ fn random_newer_request(rng: &mut Rng) -> (Value, Vec<(&'static str, Target)>) {
     let modes = ["nearestFree", "ripple", "overwrite"];
     let bits = |rng: &mut Rng| if rng.chance(10) { 0 } else { (rng.next() as u32) & (rng.next() as u32) };
     let tracks = |rng: &mut Rng| rng.below(3) as i64 - 1;
-    match rng.below(58) {
+    match rng.below(59) {
         // Close gaps, and sequences of their own (new, or a copy of one).
         51 => (json!({"op": "closeGaps"}), vec![("trackID", Target::Track(rng.below(8)))]),
         52 => {
@@ -1314,6 +1347,10 @@ fn random_newer_request(rng: &mut Rng) -> (Value, Vec<(&'static str, Target)>) {
         55 => (json!({"op": "setClipLabel"}), vec![("clipID", clip)]),
         // Split edits: one edge of a linked clip alone.
         56 | 57 => (json!({"op": "trimEdgeAlone", "atStart": rng.chance(50), "time": rng.time(30)}), vec![("clipID", clip)]),
+        // A compound clip on the clipboard: pasted after the nest that made it is undone, or with its sequence
+        // open or edited shorter since, its sequence comes back with new clip ids and lengthens to what it plays.
+        58 => (if rng.chance(50) { json!({"op": "copy"}) } else { json!({"op": "cut", "ripple": rng.chance(30)}) },
+               vec![("clipIDs", Target::Compounds(rng.below(4)))]),
         // Sound tracks of a file.
         36 => {
             let mut request = json!({"op": rng.pick(&["setAudioStream", "setAudioStream", "mergeAudioStreams", "separateAudioStreams"])});
@@ -1810,4 +1847,57 @@ fn the_action_list_is_swifts() {
     let (mut a, mut b) = (HashMap::new(), HashMap::new());
     assert!(canonical(&answer["actions"], &mut a) == canonical(&mine, &mut b),
             "ActionList.swift changed: write Windows/core/src/actions.json again (how: the top of actions.rs)");
+}
+
+/// Pasting a compound clip whose nested sequence went away or got shorter since it was copied: steps the random
+/// edits seldom take in this order. Each step is done on both sides and the projects compared after it.
+#[test]
+fn pasting_a_compound_clip_brings_its_sequence_back_as_swift_does() {
+    let Some(mut swift) = Swift::start() else { return };
+    let s = Time::PER_SECOND;
+    let nest = (json!({"op": "nest"}), vec![("clipIDs", Target::Clips(1))]);
+    let copy = (json!({"op": "copy"}), vec![("clipIDs", Target::Compounds(0))]);
+    let undo = (json!({"op": "undo"}), vec![]);
+    let paste = |time: i64| (json!({"op": "paste", "time": time, "mode": "overwrite"}), vec![]);
+    let scripts: Vec<(&str, Vec<(Value, Vec<(&str, Target)>)>)> = vec![
+        // The nest undone: the sequence comes back while its clips are on the timeline again.
+        ("after an undone nest", vec![nest.clone(), copy.clone(), undo.clone(), paste(20 * s)]),
+        // The same into another sequence, open.
+        ("into an open sequence", vec![nest.clone(), copy.clone(), undo.clone(), (json!({"op": "newSequence"}), vec![]),
+            (json!({"op": "openSequence"}), vec![("sequenceID", Target::Sequence(0))]), paste(0), (json!({"op": "closeSequence"}), vec![])]),
+        // Cut, its sequence made shorter inside, then pasted: it plays past where the sequence now ends.
+        ("after the sequence got shorter", vec![nest.clone(),
+            (json!({"op": "cut", "ripple": false}), vec![("clipIDs", Target::Compounds(0))]),
+            (json!({"op": "openSequence"}), vec![("sequenceID", Target::Sequence(0))]),
+            (json!({"op": "trimEnd", "time": 2 * s}), vec![("clipID", Target::Clip(0))]),
+            (json!({"op": "closeSequence"}), vec![]), paste(20 * s)]),
+    ];
+    for (name, steps) in scripts {
+        let mut rust = Session::default();
+        let mut swift_project = Project::new("x");
+        for request in [json!({"op": "new", "name": "Paste"}), json!({"op": "addMedia", "media": media(None, false), "time": 0})] {
+            rust.handle(&request.to_string());
+            swift_project = serde_json::from_value(swift.send(&request)["state"]["project"].clone()).unwrap();
+        }
+        let (mut rust_open, mut swift_open): (Option<Id>, Option<Id>) = (None, None);
+        let on = |p: &Project, open: Option<Id>| open.and_then(|id| p.focused(id)).unwrap_or_else(|| p.clone());
+        for (step, (template, targets)) in steps.iter().enumerate() {
+            let rust_request = concrete(template, targets, &on(rust.project(), rust_open));
+            let swift_request = concrete(template, targets, &on(&swift_project, swift_open));
+            let rust_answer: Value = serde_json::from_str(&rust.handle(&rust_request.to_string())).unwrap();
+            let swift_answer = swift.send(&swift_request);
+            let context = format!("{name}, step {step}: {rust_request}");
+            assert_eq!(rust_answer["ok"], true, "{context}: {rust_answer:.300}");
+            assert_eq!(swift_answer["ok"], true, "{context}: {swift_answer:.300}");
+            if let Some(state) = swift_answer.get("state") {
+                swift_project = serde_json::from_value(state["project"].clone()).unwrap();
+                rust_open = serde_json::from_value(rust_answer["state"]["open"].clone()).unwrap();
+                swift_open = serde_json::from_value(state["open"].clone()).unwrap();
+            }
+            assert!(same(&comparable(rust.project()), &comparable(&swift_project)), "the projects differ: {context}");
+            assert_eq!(rust.project().problems(), Vec::<String>::new(), "{context}");
+            let checked = swift.send(&json!({"op": "problems"}));
+            assert_eq!(checked["ok"], true, "the Swift core finds problems: {}\n{context}", checked["error"]);
+        }
+    }
 }
