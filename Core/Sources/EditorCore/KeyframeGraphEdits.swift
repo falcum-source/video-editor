@@ -359,7 +359,18 @@ extension Project {
         guard delta.isFinite else { throw EditError.outOfRange }
         let step = settings.frameRate.snap(offset)
         let at = try located(clipID)
-        let path = tracks[at.track].clips[at.clip].keyframes.followsMotionPath
+        let original = tracks[at.track].clips[at.clip]
+        // In slow motion the inverse of a rounded source time can land a few flicks outside
+        // the trim. Resolve only exact source endpoints, leaving a freeze at its usual start.
+        let first = original.sourceTime(at: original.start), last = original.sourceTime(at: original.end)
+        func timeline(_ source: Time) -> Time {
+            if first != last {
+                if source == first { return original.start }
+                if source == last { return original.end }
+            }
+            return original.timelineTime(atSource: source)
+        }
+        let path = original.keyframes.followsMotionPath
         let isPathPosition = path && (property == .clip(.x) || property == .clip(.y))
         if isPathPosition, property == .clip(.x), delta != 0 { throw EditError.outOfRange }
         var moved: [Time] = []
@@ -369,7 +380,7 @@ extension Project {
             guard !picked.isEmpty else { return }
             var out = keys
             for i in picked {
-                let t = clip.timelineTime(atSource: keys[i].time) + step
+                let t = timeline(keys[i].time) + step
                 guard t >= clip.start, t <= clip.end else { throw EditError.outOfRange }
                 out[i].time = clip.sourceTime(at: t)
                 out[i].value += delta
@@ -381,7 +392,7 @@ extension Project {
             // Order kept: nothing passes another.
             guard zip(out, out.dropFirst()).allSatisfy({ $0.time < $1.time }) else { throw EditError.outOfRange }
             keys = out
-            moved = picked.map { clip.timelineTime(atSource: out[$0].time) }
+            moved = picked.map { timeline(out[$0].time) }
         }
         if isPathPosition {
             // The times on the path's distance keys (moves X and Y), the value on Y.
@@ -399,7 +410,7 @@ extension Project {
                 }
             } else {
                 let clip = tracks[at.track].clips[at.clip]
-                moved = keyframeIndices(clip.keyframes.x, of: clip, at: times).map { clip.timelineTime(atSource: clip.keyframes.x[$0].time) }
+                moved = keyframeIndices(clip.keyframes.x, of: clip, at: times).map { timeline(clip.keyframes.x[$0].time) }
             }
             self = copy
             return moved
