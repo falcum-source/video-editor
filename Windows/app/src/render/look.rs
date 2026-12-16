@@ -432,6 +432,25 @@ pub struct ClipLook {
     pub title_word_count: usize,
     /// For a clip of an HDR file: how its picture is read (render/hdr.rs). Set by `with_hdr`; `read` leaves it out.
     pub hdr: Option<super::hdr::HdrSource>,
+    /// Remove background's masks for the clip's media, when made. Set by `read_for`; `read` leaves them out.
+    pub subject: Option<SubjectRef>,
+}
+
+/// Masks shared between looks; two looks are alike when they hold the same masks.
+#[derive(Clone)]
+pub struct SubjectRef(pub std::sync::Arc<crate::analysis::subject_masks::SubjectMasks>);
+impl PartialEq for SubjectRef {
+    fn eq(&self, other: &Self) -> bool { std::sync::Arc::ptr_eq(&self.0, &other.0) }
+}
+impl SubjectRef {
+    /// The made masks for a clip with a switched-on Remove background (its subject choice as first set).
+    pub fn for_clip(clip: &Clip) -> Option<SubjectRef> {
+        let effect = clip.effects.iter().filter_map(Effect::read).find(|e| e.enabled && e.kind == EffectKind::RemoveBackground)?;
+        crate::analysis::subject_masks::MaskLibrary::shared().get(clip.media_id, effect.value("subject", Time::ZERO) >= 0.5).map(SubjectRef)
+    }
+}
+impl std::fmt::Debug for SubjectRef {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { write!(f, "SubjectMasks({} frames)", self.0.frames.len()) }
 }
 
 impl ClipLook {
@@ -445,12 +464,14 @@ impl ClipLook {
             title_animation: TitleAnimation::read(clip.title.as_ref()),
             title_word_count: clip.title.as_ref().and_then(|t| t.get("words")).and_then(Value::as_array).map_or(0, Vec::len),
             hdr: None,
+            subject: None,
         }
     }
 
     /// `read`, with the clip's HDR picture brought into a project or export drawn in `output`.
     pub fn read_for(project: &editor_core::Project, clip: &Clip, output: editor_core::hdr::ProjectDynamicRange) -> ClipLook {
-        ClipLook { hdr: super::hdr::HdrSource::for_clip(project, clip, output), ..ClipLook::read(clip) }
+        let look = ClipLook::read(clip);
+        ClipLook { hdr: super::hdr::HdrSource::for_clip(project, clip, output), subject: SubjectRef::for_clip(clip), ..look }
     }
 
     /// The first switched-on motion blur's shutter angle (degrees) at a source time; 0 for none.

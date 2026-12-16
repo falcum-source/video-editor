@@ -412,7 +412,8 @@ impl GpuRenderer {
     fn process(&mut self, t: Tex, l: &LayerInput) -> Tex {
         let look = l.look;
         if super::changes_nothing(look) { return t; }
-        if needs_cpu(&look.effects) {
+        // Remove background with its masks is drawn on the processor (the masks are there).
+        if needs_cpu(&look.effects) || look.subject.is_some() {
             let mut img = match &l.source {
                 LayerSource::Linear(img) => (*img).clone(),
                 LayerSource::Rgba8 { size, pixels, bgra: false, premultiplied: false } =>
