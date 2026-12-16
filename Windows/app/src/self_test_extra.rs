@@ -78,6 +78,19 @@ pub fn run_checks(folder: &Path, report: &mut Report, made: &Made) {
     report.step("easing curves", |r| easing_check(r, folder, made));
     report.step("exchange", |r| exchange_check(r, folder, made));
 
+    report.group("library, saved export presets, reframe, new audio effects, multicam, HDR");
+    report.step("library", |r| library_check(r, folder, made));
+    report.step("saved export presets", |r| saved_presets_check(r, folder));
+    report.step("auto reframe", |r| reframe_check(r, folder, made));
+    report.step("limiter, mood, voice enhance", |r| new_audio_effects_check(r, folder, made));
+    report.step("multicam export", |r| multicam_export_check(r, folder, made));
+    if !crate::export::available_encoders().iter().any(|e| e.codec == crate::export::Codec::Hevc && e.ten_bit) {
+        report.skip("HDR10 export tags", "no 10-bit HEVC encoder on this computer");
+    }
+
+    report.group("scale: 500 clips");
+    report.step("500 clips", |r| scale_check(r, folder, made));
+
     report.group("render cache in the preview path");
     report.step("preview cache", |r| preview_cache_check(r, folder, made));
 
@@ -1273,5 +1286,208 @@ fn exchange_check(r: &mut Report, folder: &Path, made: &Made) -> Result<(), Stri
             Err(e) => { r.check(&format!("exchange {name}: read back"), false, format!("{e:?}")); }
         }
     }
+    Ok(())
+}
+
+// MARK: Library, saved presets, reframe, new audio effects, multicam, scale
+
+/// A folder of sounds listed, searched and dragged into a project at a track and a time.
+fn library_check(r: &mut Report, folder: &Path, made: &Made) -> Result<(), String> {
+    use crate::editor::Editor;
+    use crate::ui::library;
+    let root = folder.join("library");
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(root.join("Music")).map_err(|e| e.to_string())?;
+    std::fs::create_dir_all(root.join("Effects")).map_err(|e| e.to_string())?;
+    mono_wav16(&root.join("Music").join("Sunny Day.wav"), 44_100, &click_track(44_100, 3.0, 120.0))?;
+    mono_wav16(&root.join("Effects").join("Whoosh.wav"), 44_100, &click_track(44_100, 1.0, 60.0))?;
+    std::fs::write(root.join("notes.txt"), "not a sound").map_err(|e| e.to_string())?;
+    let entries = library::scan(&root);
+    r.check("library: sounds are listed, other files not", entries.len() == 2 && entries.iter().any(|e| e.name == "Sunny Day" && e.folder == "Music"), format!("{:?}", entries.iter().map(|e| (&e.name, &e.folder)).collect::<Vec<_>>()));
+    let lengths: Vec<f64> = entries.iter().filter_map(|e| e.length).map(|l| l.as_seconds()).collect();
+    r.check("library: each file's length is read", lengths.len() == 2 && lengths.iter().any(|l| (l - 3.0).abs() < 0.05) && lengths.iter().any(|l| (l - 1.0).abs() < 0.05), format!("{lengths:?}"));
+    r.check("library: the search finds by name and folder", library::matching(&entries, "sunny").len() == 1 && library::matching(&entries, "effects whoosh").len() == 1 && library::matching(&entries, "nothing").is_empty(), "");
+    // Dragged in: imported into the project and placed on the audio track at the drop time.
+    let project_folder = folder.join("library-project");
+    let _ = std::fs::remove_dir_all(&project_folder);
+    std::fs::create_dir_all(crate::store::media_folder(&project_folder)).map_err(|e| e.to_string())?;
+    let mut p = Project::new("Library");
+    p.settings = made.project.settings.clone();
+    let a2 = p.add_track(TrackKind::Audio);
+    let mut editor = Editor::new(project_folder.clone(), p, media::AudioPlayer::new(), Arc::new(|| {}));
+    let sunny = entries.iter().find(|e| e.name == "Sunny Day").map(|e| e.path.clone()).ok_or("no entry")?;
+    editor.import_at(vec![sunny], Some((Some(a2), secs(2.0))));
+    let t = Instant::now();
+    loop {
+        editor.tick();
+        if editor.importing() == 0 && editor.project().tracks.iter().any(|t| !t.clips.is_empty()) { break; }
+        if t.elapsed() > Duration::from_secs(30) { break; }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let placed = editor.project().tracks.iter().find(|t| t.id == a2).and_then(|t| t.clips.first()).map(|c| (c.start.as_seconds(), c.duration.as_seconds()));
+    r.check("library: dropped on the audio track at the drop time", placed.is_some_and(|(s, d)| (s - 2.0).abs() < 0.04 && (d - 3.0).abs() < 0.05) && editor.project().problems().is_empty(), format!("{placed:?}, {:?}", editor.project().problems()));
+    let copied = crate::store::media_folder(&project_folder).join("Sunny Day.wav").is_file();
+    r.check("library: the file is copied into the project's media", copied, "");
+    editor.close();
+    Ok(())
+}
+
+/// Presets saved for later: kept, replaced by name, listed, removed, and in a file that reads back.
+fn saved_presets_check(r: &mut Report, _folder: &Path) -> Result<(), String> {
+    use crate::ui::export_presets::{add, list, remove, UserPreset};
+    let make = |name: &str, mbps: Option<f64>| UserPreset { name: name.into(), size: "vertical".into(), quality: "high".into(), codec: "h264".into(),
+        container: "mp4".into(), rate: Some((30, 1)), mbps, keyframe_seconds: 2.0, ten_bit: false, hardware: false, captions: true, burn_timecode: false };
+    let name = "Self-test preset";
+    remove(name);
+    add(make(name, Some(12.0)));
+    r.check("saved presets: kept and listed", list().iter().any(|p| p.name == name && p.mbps == Some(12.0)), format!("{} presets", list().len()));
+    add(make(name, Some(20.0)));
+    let same: Vec<_> = list().into_iter().filter(|p| p.name == name).collect();
+    r.check("saved presets: the same name is replaced, not doubled", same.len() == 1 && same[0].mbps == Some(20.0), format!("{same:?}"));
+    let file = dirs::config_dir().map(|d| d.join("Destinova Studio").join("export-presets.json"));
+    let text = file.as_ref().and_then(|f| std::fs::read_to_string(f).ok()).unwrap_or_default();
+    r.check("saved presets: the file holds it in plain words", text.contains(name) && text.contains("vertical") && serde_json::from_str::<serde_json::Value>(&text).is_ok(), format!("{} bytes", text.len()));
+    remove(name);
+    r.check("saved presets: removed", !list().iter().any(|p| p.name == name), "");
+    Ok(())
+}
+
+/// Auto reframe on a real clip: the picture fills a vertical frame and pans along the moving square.
+fn reframe_check(r: &mut Report, folder: &Path, made: &Made) -> Result<(), String> {
+    use crate::analysis::reframe;
+    let (mut p, ids) = pattern_project(made, "Reframe", 1)?;
+    let c = ids[0];
+    p.trim_end(c, secs(4.0), false).map_err(|e| format!("trim: {e:?}"))?;
+    p.change_settings(Some((360, 640)), None).map_err(|e| format!("settings: {e:?}"))?;
+    let job = reframe::reframe_job(&p, c, made.files.video.clone()).map_err(|e| format!("{e:?}"))?;
+    let path = job.wait().map_err(|e| format!("{e:?}"))?;
+    r.check("reframe: something is followed", !path.is_empty(), "");
+    reframe::apply(&mut p, &path, c).map_err(|e| format!("apply: {e}"))?;
+    let clip = p.clip(c).cloned().ok_or("lost the clip")?;
+    let keys = crate::editor::looks::clip_keys(&clip, crate::editor::looks::ClipProperty::X).len();
+    r.check("reframe: the clip fills the frame and has position keyframes", reframe::is_on(&clip) && keys >= 2 && p.problems().is_empty(), format!("{keys} keyframes on X, {:?}", p.problems()));
+    let out = folder.join("export-reframe.mp4");
+    run_export(r, "reframe export", ExportJob::start(p.clone(), made.media.clone(), out.clone(), ExportSettings::for_project(&p)))?;
+    let probe = media::probe(&out)?;
+    r.check("reframe: the export is vertical", (probe.width, probe.height) == (360, 640), format!("{}×{}", probe.width, probe.height));
+    let server = FrameServer::new();
+    // The white square is what is followed: it stays near the middle of the frame while the picture pans past.
+    let mut off = vec![];
+    for t in [0.5, 1.5, 2.5, 3.5] {
+        let f = exact_frame(&server, &out, t, 360, SRC_FPS)?;
+        let (mut sum, mut n) = (0.0, 0.0);
+        for y in 0..f.height { for x in 0..f.width { let q = pixel(&f, x, y); if q[0] > 240 && q[1] > 240 && q[2] > 240 && y > f.height / 2 { sum += x as f64; n += 1.0; } } }
+        off.push(if n > 20.0 { (sum / n) / f.width as f64 - 0.5 } else { f64::NAN });
+    }
+    r.check("reframe: the followed square stays near the middle", off.iter().all(|o| o.is_finite() && o.abs() < 0.3), format!("{off:?} (frame widths from the middle)"));
+    Ok(())
+}
+
+/// The limiter keeps the peak under its ceiling; the sound mood and voice enhancer change the sound.
+fn new_audio_effects_check(r: &mut Report, folder: &Path, made: &Made) -> Result<(), String> {
+    let e = |what: &'static str| move |err: editor_core::EditError| format!("{what}: {err:?}");
+    let render = |r: &mut Report, name: &str, add: &dyn Fn(&mut Project, editor_core::Id) -> Result<(), String>| -> Result<(Vec<f32>, u32), String> {
+        let mut p = Project::new(name);
+        p.settings = made.project.settings.clone();
+        let video = super::win::item("pattern", &made.files.video, &made.video);
+        let vid = video.id;
+        p.media.push(video);
+        let v1 = p.tracks[0].id;
+        let c = p.insert(vid, v1, Time::ZERO, PlaceMode::NearestFree, true).map_err(|x| format!("place: {x:?}"))?;
+        p.trim_end(c.id, secs(2.0), false).map_err(|x| format!("trim: {x:?}"))?;
+        let sound = p.linked_clips(c.id).into_iter().find(|x| x.id != c.id).map(|x| x.id).ok_or("no linked sound")?;
+        add(&mut p, sound)?;
+        let out = folder.join(format!("export-fx2-{}.mp4", name.replace(' ', "-")));
+        run_export(r, &format!("{name} export"), ExportJob::start(p.clone(), made.media.clone(), out.clone(), ExportSettings::for_project(&p)))?;
+        read_sound(&out)
+    };
+    let (plain, rate) = render(r, "plain", &|_, _| Ok(()))?;
+    let peak = |s: &[f32], a: f64, b: f64| s[(a * rate as f64) as usize * 2..((b * rate as f64) as usize * 2).min(s.len())].iter().fold(0f32, |m, v| m.max(v.abs()));
+    let different = |s: &[f32]| { let n = s.len().min(plain.len()); let (a, b) = ((0.5 * rate as f64) as usize * 2, (1.8 * rate as f64) as usize * 2); (a..b.min(n)).map(|i| ((s[i] - plain[i]) as f64).powi(2)).sum::<f64>().sqrt() / ((b - a) as f64).sqrt() };
+    let (limited, _) = render(r, "limiter", &|p, id| {
+        let fx = p.add_audio_effect("limiter", id).map_err(e("add"))?.id;
+        p.set_audio_effect_parameter("gain", fx, id, 12.0, None).map_err(e("gain"))?;
+        p.set_audio_effect_parameter("ceiling", fx, id, -6.0, None).map_err(e("ceiling"))
+    })?;
+    let (pp, lp) = (peak(&plain, 0.5, 1.8), peak(&limited, 0.5, 1.8));
+    r.check("limiter: +12 dB in, ceiling −6 dB: the peak stays under it", lp <= 0.52 && lp > 0.3, format!("peak {lp:.3} (plain {pp:.3}; ceiling is 0.501)"));
+    for kind in ["mood", "enhanceVoice"] {
+        let (s, _) = render(r, kind, &|p, id| { p.add_audio_effect(kind, id).map_err(e("add"))?; Ok(()) })?;
+        let d = different(&s);
+        let ok = s.len() >= plain.len() / 2 && d > 0.005;
+        r.check(&format!("{kind}: changes the sound"), ok, format!("RMS difference from plain {d:.4}, peak {:.3}", peak(&s, 0.5, 1.8)));
+    }
+    Ok(())
+}
+
+/// Two angles lined up by their timecode: the multicam clip shows the first angle, and the second one's file time
+/// is offset.
+fn multicam_export_check(r: &mut Report, folder: &Path, made: &Made) -> Result<(), String> {
+    use editor_core::MulticamSync;
+    let mut p = Project::new("Multicam");
+    p.settings = made.project.settings.clone();
+    let (a, b) = (super::win::item("angle a", &made.files.video, &made.video), super::win::item("angle b", &made.files.video, &made.video));
+    let (ida, idb) = (a.id, b.id);
+    p.media.extend([a, b]);
+    let seq = p.create_multicam(&[ida, idb], &MulticamSync::Timecode(vec![Time::ZERO, secs(1.0)]), None).map_err(|e| format!("{e:?}"))?;
+    r.check("multicam: made with two angles", p.problems().is_empty() && p.clip(seq).is_some(), format!("{:?}", p.problems()));
+    let out = folder.join("export-multicam.mp4");
+    run_export(r, "multicam export", ExportJob::start(p.clone(), made.media.clone(), out.clone(), ExportSettings::for_project(&p)))?;
+    let server = FrameServer::new();
+    match exact_frame(&server, &out, 1.5, SRC_W, SRC_FPS) { Ok(f) => check_pattern(r, "multicam: the first angle at 1.5 s", &f, 45, 1.5, 40.0), Err(e) => { r.check("multicam: frame", false, e); } }
+    Ok(())
+}
+
+/// 500 clips on 10 tracks: made, checked, saved and opened, edited, and exported, each within a set time.
+fn scale_check(r: &mut Report, folder: &Path, made: &Made) -> Result<(), String> {
+    use crate::editor::Editor;
+    let t = Instant::now();
+    let mut p = Project::new("Five hundred clips");
+    p.settings = made.project.settings.clone();
+    let video = super::win::item("pattern", &made.files.video, &made.video);
+    let vid = video.id;
+    p.media.push(video);
+    let mut tracks = vec![p.tracks[0].id];
+    for _ in 1..10 { tracks.push(p.add_track(TrackKind::Video)); }
+    for (ti, &track) in tracks.iter().enumerate() {
+        for n in 0..50u32 {
+            let start = secs(n as f64 * 0.2);
+            let c = p.insert(vid, track, start, PlaceMode::NearestFree, false).map_err(|e| format!("place: {e:?}"))?.id;
+            p.trim_end(c, secs(n as f64 * 0.2 + 0.2), false).map_err(|e| format!("trim: {e:?}"))?;
+            p.slip_to_source_start(c, secs(((n as usize + ti * 7) % 15) as f64 * 0.2)).map_err(|e| format!("slip: {e:?}"))?;
+        }
+    }
+    let built = t.elapsed().as_secs_f64();
+    let clips: usize = p.tracks.iter().map(|t| t.clips.len()).sum();
+    let t = Instant::now();
+    let problems = p.problems();
+    let checked = t.elapsed().as_secs_f64();
+    r.check("scale: 500 clips built, no problems", clips == 500 && problems.is_empty(), format!("{clips} clips in {built:.1} s, checked in {checked:.2} s, {problems:?}"));
+    r.check("scale: built within 60 s, checked within 2 s", built < 60.0 && checked < 2.0, format!("{built:.1} s and {checked:.2} s"));
+    // Saved and opened.
+    let f = folder.join("scale-project");
+    let _ = std::fs::remove_dir_all(&f);
+    std::fs::create_dir_all(&f).map_err(|e| e.to_string())?;
+    let t = Instant::now();
+    crate::store::save(&f, &p)?;
+    let back = crate::store::open(&f)?;
+    let roundtrip = t.elapsed().as_secs_f64();
+    r.check("scale: saved and opened again within 5 s", back.encode() == p.encode() && roundtrip < 5.0, format!("{roundtrip:.2} s, {} bytes", p.encode().len()));
+    // Editing: split a clip in the middle through the editor, undo it, many times.
+    let mut editor = Editor::new(f.clone(), p.clone(), media::AudioPlayer::new(), Arc::new(|| {}));
+    let ids: Vec<_> = editor.project().tracks[4].clips.iter().map(|c| c.id).take(20).collect();
+    let t = Instant::now();
+    for id in &ids { let at = editor.project().clip(*id).map(|c| c.start + secs(0.1)).unwrap_or(Time::ZERO); editor.edit("Split", |q| q.split(*id, at).map(|_| ())); }
+    for _ in &ids { editor.undo(); }
+    let per_edit = t.elapsed().as_secs_f64() / 40.0;
+    r.check("scale: an edit or an undo takes under 100 ms on average", per_edit < 0.1 && clips == editor.project().tracks.iter().map(|t| t.clips.len()).sum::<usize>(), format!("{:.1} ms each", per_edit * 1000.0));
+    editor.close();
+    // Exported: 10 s with up to ten layers.
+    let out = folder.join("export-scale.mp4");
+    let t = Instant::now();
+    run_export(r, "500-clip export", ExportJob::start(p.clone(), made.media.clone(), out.clone(), ExportSettings::for_project(&p)))?;
+    let took = t.elapsed().as_secs_f64();
+    let probe = media::probe(&out)?;
+    r.check("scale: the export is 10 s long and made within 3 minutes", (probe.duration.as_seconds() - 10.0).abs() < 0.1 && took < 180.0, format!("{:.2} s of video in {took:.1} s", probe.duration.as_seconds()));
     Ok(())
 }
