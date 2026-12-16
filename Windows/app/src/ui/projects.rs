@@ -12,7 +12,7 @@ use crossbeam_channel::Receiver;
 use editor_core::{FrameRate, Time};
 use egui::{Align, Layout, RichText, Sense};
 use std::path::PathBuf;
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime};
 
 /// A project in the table: what the list says, and what reading its file adds.
 #[derive(Clone)]
@@ -73,6 +73,9 @@ pub struct ProjectsScreen {
     thumbs: std::collections::HashMap<PathBuf, Option<egui::TextureHandle>>,
     /// File → Open archive…
     opener: super::archive_dialog::ArchiveOpener,
+    /// The list being read on a thread of its own (`new_lazy`): reading every project file and measuring every project
+    /// folder takes seconds on a PC with many big projects, and the start page shouldn't wait for it.
+    loading: Option<Receiver<(RecentPrefs, Vec<Entry>)>>,
 }
 
 /// What the start page offers after a crash.
@@ -100,6 +103,16 @@ pub(super) const SIZES: [(i64, i64, &str); 6] = [
     (1080, 1080, "Square 1080"), (1080, 1350, "Portrait 4:5"),
 ];
 
+/// The remembered pins and removals, and every project of the store as a table row: pinned ones first, each group
+/// newest first. Slow with many projects (it reads each one), so the start page runs it on a thread.
+fn load_all(store: &Store) -> (RecentPrefs, Vec<Entry>) {
+    let prefs = RecentPrefs::load(store);
+    let mut all: Vec<ProjectSummary> = store.list().into_iter().filter(|s| !prefs.is_removed(&s.folder)).collect();
+    all.sort_by_key(|s| !prefs.is_pinned(&s.folder));
+    let projects = all.into_iter().map(Entry::read).collect();
+    (prefs, projects)
+}
+
 impl ProjectsScreen {
     pub fn new(store: &Store) -> ProjectsScreen {
         let mut s = ProjectsScreen::empty();
@@ -108,10 +121,35 @@ impl ProjectsScreen {
         s
     }
 
+    /// The start page at once, its list filled in from a thread when that has read the projects.
+    pub fn new_lazy(store: &Store) -> ProjectsScreen {
+        let mut s = ProjectsScreen::empty();
+        let (tx, rx) = crossbeam_channel::bounded(1);
+        let root = store.root.clone();
+        std::thread::spawn(move || { let _ = tx.send(load_all(&Store { root })); });
+        s.loading = Some(rx);
+        s
+    }
+
+    /// Takes the list when the thread has it (draws again soon until then).
+    fn take_loaded(&mut self, ctx: &egui::Context) {
+        let Some(rx) = &self.loading else { return };
+        match rx.try_recv() {
+            Ok((prefs, projects)) => {
+                self.loading = None;
+                self.prefs = prefs;
+                self.projects = projects;
+                if self.selected.is_none() { self.selected = self.projects.first().map(|e| e.summary.folder.clone()); }
+            }
+            Err(crossbeam_channel::TryRecvError::Empty) => ctx.request_repaint_after(Duration::from_millis(30)),
+            Err(_) => self.loading = None,
+        }
+    }
+
     /// A placeholder while the screens change over.
     pub fn empty() -> ProjectsScreen {
         ProjectsScreen { projects: vec![], selected: None, renaming: None, deleting: None, settings: None, error: None,
-            picked: None, show_about: false, prefs: RecentPrefs::default(), recovery: None, crash_log: None, thumbs: Default::default(), opener: Default::default() }
+            picked: None, show_about: false, prefs: RecentPrefs::default(), recovery: None, crash_log: None, thumbs: Default::default(), opener: Default::default(), loading: None }
     }
 
     /// After a crash: offers to reopen the project that was open, or to go back to its newest backup copy.
@@ -193,12 +231,9 @@ impl ProjectsScreen {
 
     /// Reads the list again: projects taken off it are left out, pinned ones come first (each group newest first).
     fn reload(&mut self, store: &Store) {
-        self.prefs = RecentPrefs::load(store);
         self.thumbs.clear();
-        let prefs = &self.prefs;
-        let mut all: Vec<ProjectSummary> = store.list().into_iter().filter(|s| !prefs.is_removed(&s.folder)).collect();
-        all.sort_by_key(|s| !prefs.is_pinned(&s.folder));
-        self.projects = all.into_iter().map(Entry::read).collect();
+        self.loading = None;
+        (self.prefs, self.projects) = load_all(store);
     }
 
     fn pin(&mut self, store: &Store, folder: &std::path::Path, pinned: bool) {
@@ -209,6 +244,7 @@ impl ProjectsScreen {
 
     pub fn ui(&mut self, ctx: &egui::Context, store: &Store, blocked: bool) -> Go {
         let mut go = Go::Stay;
+        self.take_loaded(ctx);
         if let Some(rx) = &self.picked {
             if let Ok(answer) = rx.try_recv() {
                 self.picked = None;
@@ -353,6 +389,10 @@ impl ProjectsScreen {
             }
         });
         ui.add_space(10.0);
+        if self.projects.is_empty() && self.loading.is_some() {
+            ui.label(RichText::new("Looking for your projects…").color(theme::TEXT_DIM));
+            return go;
+        }
         if self.projects.is_empty() {
             egui::Frame::new().fill(theme::PANEL).stroke(egui::Stroke::new(1.0_f32, theme::LINE)).corner_radius(theme::PANEL_RADIUS).show(ui, |ui| {
                 ui.set_min_size(egui::vec2(ui.available_width(), 220.0_f32.min(ui.available_height())));

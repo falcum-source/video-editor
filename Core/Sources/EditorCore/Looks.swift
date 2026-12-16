@@ -39,9 +39,13 @@ public struct ColorAdjustment: Hashable, Codable, Sendable {
     public var lut: LUTReference? = nil
     /// Lumetri-style grading after the look: curves, colour wheels, HSL secondary (ColorGrade.swift).
     public var grade: ColorGrade = .identity
+    /// Keyframes of the numbers that are animated (ColorKeyframes.swift), in source time; none is an empty list.
+    public var keyframes: [ColorParameter: [Keyframe]] = [:]
 
     public init(exposure: Double = 0, contrast: Double = 1, saturation: Double = 1, temperature: Double = 0,
-                tint: Double = 0, lut: LUTReference? = nil, grade: ColorGrade = .identity) {
+                tint: Double = 0, lut: LUTReference? = nil, grade: ColorGrade = .identity,
+                keyframes: [ColorParameter: [Keyframe]] = [:]) {
+        self.keyframes = keyframes
         self.exposure = exposure; self.contrast = contrast; self.saturation = saturation
         self.temperature = temperature; self.tint = tint; self.lut = lut; self.grade = grade
     }
@@ -51,7 +55,7 @@ public struct ColorAdjustment: Hashable, Codable, Sendable {
     public var isBasicOnly: Bool { lut == nil && grade.isIdentity }
 
     // Files saved before looks and grading have neither; files saved with them leave out what isn't set.
-    private enum CodingKeys: String, CodingKey { case exposure, contrast, saturation, temperature, tint, lut, grade }
+    private enum CodingKeys: String, CodingKey { case exposure, contrast, saturation, temperature, tint, lut, grade, keyframes }
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -62,6 +66,9 @@ public struct ColorAdjustment: Hashable, Codable, Sendable {
         tint = try c.decodeIfPresent(Double.self, forKey: .tint) ?? 0
         lut = try c.decodeIfPresent(LUTReference.self, forKey: .lut)
         grade = try c.decodeIfPresent(ColorGrade.self, forKey: .grade) ?? .identity
+        // By name; a number this version doesn't know (from a newer app) is dropped.
+        let named = try c.decodeIfPresent([String: [Keyframe]].self, forKey: .keyframes) ?? [:]
+        for (name, keys) in named { if let p = ColorParameter(rawValue: name) { keyframes[p] = keys } }
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -73,6 +80,9 @@ public struct ColorAdjustment: Hashable, Codable, Sendable {
         try c.encode(tint, forKey: .tint)
         try c.encodeIfPresent(lut, forKey: .lut)
         if grade != .identity { try c.encode(grade, forKey: .grade) }
+        if !keyframes.isEmpty {
+            try c.encode(Dictionary(uniqueKeysWithValues: keyframes.map { ($0.key.rawValue, $0.value) }), forKey: .keyframes)
+        }
     }
 
     func clamped() -> ColorAdjustment {
@@ -81,7 +91,8 @@ public struct ColorAdjustment: Hashable, Codable, Sendable {
         }
         return ColorAdjustment(exposure: c(exposure, -3, 3, 0), contrast: c(contrast, 0, 2, 1),
                                saturation: c(saturation, 0, 2, 1), temperature: c(temperature, -1, 1, 0),
-                               tint: c(tint, -1, 1, 0), lut: lut?.clamped(), grade: grade.clamped())
+                               tint: c(tint, -1, 1, 0), lut: lut?.clamped(), grade: grade.clamped(),
+                               keyframes: ColorAdjustment.clampedKeyframes(keyframes))
     }
 }
 

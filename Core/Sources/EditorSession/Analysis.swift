@@ -27,6 +27,10 @@ extension EditorSession {
         var step: Time?
         var silenceSettings: SilenceSettings?
         var frameRate: FrameRate?
+        /// For "musicRemix": the length wanted, the grid to use (found when none) and the settings.
+        var target: Time?
+        var grid: BeatGrid?
+        var remixSettings: MusicRemixSettings?
     }
 
     struct AnalysisAnswer: Encodable {
@@ -41,6 +45,8 @@ extension EditorSession {
         var flash: [Float]?
         var cuts: [SceneCut]?
         var ranges: [TimeRange]?
+        var plan: MusicRemixPlan?
+        var remixError: String?
     }
 
     func analysis(_ r: AnalysisRequest) throws -> AnalysisAnswer {
@@ -69,6 +75,13 @@ extension EditorSession {
                                                   step: r.step ?? Time(seconds: 0.01),
                                                   settings: r.silenceSettings ?? SilenceSettings(),
                                                   frameRate: r.frameRate ?? .fps30)
+        case "musicRemix":
+            do {
+                out.plan = try MusicRemixer.plan(signal, grid: r.grid, target: r.target ?? .zero,
+                                                 settings: r.remixSettings ?? MusicRemixSettings())
+            } catch {
+                out.remixError = "\(error)"
+            }
         default:
             throw Unknown.op("analyze \(r.kind)")
         }

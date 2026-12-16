@@ -76,7 +76,7 @@ struct MediaSearch: View {
             .searchable(text: $filter.text, placement: .navigationBarDrawer(displayMode: .always),
                         prompt: "Name, notes or codec")
             // Keep Save search available while the search field is active on compact screens.
-            .searchPresentationToolbarBehavior(.avoidHidingContent)
+            .keepMediaSearchActionsVisible()
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("Close") { dismiss() } }
                 ToolbarItem(placement: .primaryAction) {
@@ -222,5 +222,16 @@ struct MediaSearch: View {
         Stepper("At least \(filter.minRating) stars", value: $filter.minRating, in: 0...5)
         Toggle("Include subclips", isOn: $filter.includeSubclips)
         Button("Reset filters") { filter = MediaFilter(text: filter.text); sort = MediaSort() }
+    }
+}
+
+private extension View {
+    @ViewBuilder
+    func keepMediaSearchActionsVisible() -> some View {
+        if #available(iOS 17.1, *) {
+            searchPresentationToolbarBehavior(.avoidHidingContent)
+        } else {
+            self
+        }
     }
 }

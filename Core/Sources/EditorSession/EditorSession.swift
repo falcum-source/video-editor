@@ -221,6 +221,9 @@ public final class EditorSession {
         var influence: Double?
         var breakHandles: Bool?
         var point: PointRequest?
+        /// For `applyMusicRemix`: the plan worked out and how its joins are crossfaded.
+        var plan: MusicRemixPlan?
+        var crossfade: MusicRemixCrossfade?
         var spatial: SpatialInterpolation?
         /// For `lumetri`: a colour (three numbers 0…1) and the frame's width over its height (with `point`, the place
         /// in the frame from its centre).
@@ -254,6 +257,9 @@ public final class EditorSession {
                 return .mask(id, p)
             case "lutIntensity":
                 return .lutIntensity
+            case "color":
+                guard let p = parameter.flatMap(ColorParameter.init(rawValue:)) else { throw Unknown.missing }
+                return .color(p)
             default:
                 throw Unknown.op("keyframed \(kind)")
             }
@@ -671,6 +677,26 @@ public final class EditorSession {
         case "removeLUTIntensityKeyframe":
             let id = try need(r.clipID), time = try need(r.time)
             try perform("Remove keyframe") { try $0.removeLUTIntensityKeyframe(of: id, at: time) }
+
+        // Colour keyframes (ColorKeyframes.swift).
+        case "setColorValue":
+            let id = try need(r.clipID), value = try need(r.value), p = try colorParameter(r.parameter)
+            try perform(p.title) { try $0.setColorValue(p, value, of: id, at: r.time) }
+        case "setColorKeyframing":
+            let id = try need(r.clipID), on = try need(r.on), time = try need(r.time), p = try colorParameter(r.parameter)
+            try perform("Keyframes") { try $0.setColorKeyframing(p, on, of: id, at: time) }
+        case "setColorKeyframeEasing":
+            let id = try need(r.clipID), easing = try need(r.easing), time = try need(r.time), p = try colorParameter(r.parameter)
+            try perform("Keyframe easing") { try $0.setColorKeyframeEasing(p, easing, of: id, at: time) }
+        case "removeColorKeyframe":
+            let id = try need(r.clipID), time = try need(r.time), p = try colorParameter(r.parameter)
+            try perform("Remove keyframe") { try $0.removeColorKeyframe(p, of: id, at: time) }
+        case "colorAt":
+            let id = try need(r.clipID), time = try need(r.time)
+            guard let clip = view.clip(id) else { throw EditError.noSuchClip }
+            let color = clip.color.at(clip.sourceTime(at: time))
+            out.values = ColorParameter.allCases.map { $0.value(in: color) }
+            changes = false
         case "setGrade":
             let id = try need(r.clipID), grade = try need(r.grade)
             try perform("Grade") { try $0.setGrade(grade, of: id) }
@@ -717,6 +743,9 @@ public final class EditorSession {
                 let board = try p.copyKeyframes(property, of: id, at: times)
                 _ = try p.pasteKeyframes(board, into: target, of: id, at: time)
             }
+        case "applyMusicRemix":
+            let id = try need(r.clipID), plan = try need(r.plan)
+            try perform("Remix") { _ = try $0.applyMusicRemix(plan, to: id, at: r.time, crossfade: r.crossfade ?? .short) }
         case "setMotionPath":
             let id = try need(r.clipID), on = try need(r.on)
             try perform(on ? "Motion path" : "Remove motion path") { try $0.setMotionPath(on, of: id) }
@@ -1181,6 +1210,12 @@ public final class EditorSession {
         let name = try need(name)
         guard let property = ClipProperty(rawValue: name) else { throw Unknown.op("property \(name)") }
         return property
+    }
+
+    private func colorParameter(_ name: String?) throws -> ColorParameter {
+        let name = try need(name)
+        guard let parameter = ColorParameter(rawValue: name) else { throw Unknown.op("parameter \(name)") }
+        return parameter
     }
 
     private func maskParameter(_ name: String?) throws -> MaskParameter {
