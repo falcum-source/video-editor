@@ -119,4 +119,67 @@ final class ProjectDeletionTests: XCTestCase {
         XCTAssertNil(editing.current)
         XCTAssertNil(editing.lastProjectID)
     }
+
+    @MainActor
+    func testQueueProtectsPausedAndRenderingProjectsUntilTheLastReaderFinishes() async throws {
+        let store = ProjectStore(root: root)
+        let gallery = session(store)
+        let project = try store.create(name: "Movie")
+        let review = try gallery.reviewDeletion(project.id, name: project.name)
+        let item = ExportQueueItem(projectID: project.id, projectName: project.name, title: "Legacy",
+                                   settings: ExportSettings(), duration: Time(seconds: 3))
+        var queue = ExportQueue(items: [item], isPaused: true)
+        store.exportSources.saved(queue, rendering: nil)
+        XCTAssertThrowsError(try gallery.deleteProject(review))
+        XCTAssertFalse(gallery.deleteProject(project.id))
+        let unrelated = try store.create(name: "Other")
+        XCTAssertTrue(gallery.deleteProject(unrelated.id))
+
+        queue.cancel(item.id)
+        store.exportSources.saved(queue, rendering: project)
+        XCTAssertThrowsError(try gallery.reviewDeletion(project.id, name: project.name))
+        store.exportSources.saved(queue, rendering: nil)
+        try gallery.deleteProject(review)
+        XCTAssertFalse(store.contains(project.id))
+    }
+
+    @MainActor
+    func testFailedQueueWritesProtectBothVersionsUntilRetrySaveSucceeds() async throws {
+        let store = ProjectStore(root: root)
+        let gallery = session(store)
+        let saved = try store.create(name: "Saved")
+        let live = try store.create(name: "Waiting")
+        func item(_ project: Project) -> ExportQueueItem {
+            ExportQueueItem(projectID: project.id, projectName: project.name, title: "Master",
+                            settings: ExportSettings(), snapshot: project, duration: Time(seconds: 2))
+        }
+        let older = item(saved), newer = item(live)
+        store.exportSources.saved(ExportQueue(items: [older]), rendering: nil)
+        var current = ExportQueue(items: [newer])
+        store.exportSources.deferCleanup(queue: current)
+        XCTAssertFalse(gallery.deleteProject(saved.id))
+        XCTAssertFalse(gallery.deleteProject(live.id))
+        current.cancel(newer.id)
+        store.exportSources.saved(current, rendering: nil)
+        XCTAssertTrue(gallery.deleteProject(saved.id))
+        XCTAssertTrue(gallery.deleteProject(live.id))
+    }
+
+    @MainActor
+    func testFinishedAndFailedHistoryDoesNotBlockCleanupOrLoseExports() async throws {
+        let store = ProjectStore(root: root)
+        let gallery = session(store)
+        let project = try store.create(name: "Master")
+        let output = root.appendingPathComponent("Rendered.mov")
+        try Data([3, 4]).write(to: output)
+        let items = [ExportQueueStatus.finished(fileName: output.lastPathComponent), .failed("No space")].map { status in
+            var item = ExportQueueItem(projectID: project.id, projectName: project.name, title: "Video",
+                                       settings: ExportSettings(), snapshot: project, duration: Time(seconds: 2))
+            item.status = status
+            return item
+        }
+        store.exportSources.saved(ExportQueue(items: items), rendering: nil)
+        XCTAssertTrue(gallery.deleteProject(project.id))
+        XCTAssertEqual(try Data(contentsOf: output), Data([3, 4]))
+    }
 }

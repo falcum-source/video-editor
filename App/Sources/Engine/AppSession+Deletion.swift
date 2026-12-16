@@ -10,13 +10,14 @@ struct ProjectDeletion: Equatable {
     let damaged: Bool
 
     enum Failure: LocalizedError {
-        case open, newer, recording, damaged, failed
+        case open, newer, recording, exporting, damaged, failed
 
         var errorDescription: String? {
             switch self {
             case .open: return "Close this project in the other window before deleting it."
             case .newer: return "A newer version of the app saved this project. Update the app to manage it."
             case .recording: return "This project has an unfinished voice-over. Recover or discard the take before deleting it."
+            case .exporting: return "An export needs this project. Wait for it to finish or cancel it in Export queue. If the queue couldn’t save, tap Retry save there."
             case .damaged: return "Confirm deletion of the damaged project and its media first."
             case .failed: return "Couldn’t delete this project."
             }
@@ -28,6 +29,7 @@ extension AppSession {
     @MainActor
     func reviewDeletion(_ id: UUID, name: String, excluding owner: EditorModel? = nil) throws -> ProjectDeletion {
         guard !store.isEditing(id, excluding: owner) else { throw ProjectDeletion.Failure.open }
+        guard !store.exportSources.needsProject(id) else { throw ProjectDeletion.Failure.exporting }
         let folder = store.folder(id)
         let file = folder.appendingPathComponent("project.json")
         let type = try FileManager.default.attributesOfItem(atPath: folder.path)[.type] as? FileAttributeType
