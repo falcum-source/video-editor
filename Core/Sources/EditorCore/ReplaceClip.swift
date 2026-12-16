@@ -71,6 +71,7 @@ extension Clip {
             }
         }
         if color.lut != nil { color.lut!.intensityKeyframes = moved(color.lut!.intensityKeyframes) }
+        color.keyframes = color.keyframes.mapValues { moved($0) }
     }
 }
 

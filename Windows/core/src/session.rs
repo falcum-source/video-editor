@@ -2,6 +2,7 @@
 //! Used by tests/agrees_with_swift.rs to send the same edits to both and compare what comes out.
 
 use crate::color::{ColorGrade, ColorMatch, LutReference};
+use crate::color_keyframes::ColorParameter;
 use crate::easing::Easing;
 use crate::keyframes::ClipProperty;
 use crate::masks::{BlendMode, Mask, MaskParameter, MaskShape};
@@ -146,7 +147,8 @@ struct Request {
     on: Option<bool>,
     easing: Option<Easing>,
     property: Option<ClipProperty>,
-    parameter: Option<MaskParameter>,
+    /// A mask's or the colour's parameter, by name (each op reads it as its own kind).
+    parameter: Option<String>,
     shape: Option<MaskShape>,
     blend_mode: Option<BlendMode>,
     mask: Option<Mask>,
@@ -613,24 +615,24 @@ impl Session {
                 edit(perform(h, open, "Mask", |p| p.update_mask(m, c, |mask| *mask = new.clone())))?;
             }
             "setMaskParameter" => {
-                let (c, m, param, v) = (need(r.clip_id)?, need(r.mask_id)?, need(r.parameter)?, need(r.value)?);
+                let (c, m, param, v) = (need(r.clip_id)?, need(r.mask_id)?, mask_parameter(&r.parameter)?, need(r.value)?);
                 edit(perform(h, open, "Mask", |p| p.set_mask_parameter(param, m, c, v, r.time)))?;
             }
             "setMaskKeyframe" => {
-                let (c, m, param, t, v) = (need(r.clip_id)?, need(r.mask_id)?, need(r.parameter)?, need(r.time)?, need(r.value)?);
+                let (c, m, param, t, v) = (need(r.clip_id)?, need(r.mask_id)?, mask_parameter(&r.parameter)?, need(r.time)?, need(r.value)?);
                 let easing = r.easing.unwrap_or(Easing::Linear);
                 edit(perform(h, open, "Keyframe", |p| p.set_mask_keyframe(param, m, c, t, v, easing)))?;
             }
             "setMaskKeyframeEasing" => {
-                let (c, m, param, t, easing) = (need(r.clip_id)?, need(r.mask_id)?, need(r.parameter)?, need(r.time)?, need(r.easing)?);
+                let (c, m, param, t, easing) = (need(r.clip_id)?, need(r.mask_id)?, mask_parameter(&r.parameter)?, need(r.time)?, need(r.easing)?);
                 edit(perform(h, open, "Keyframe easing", |p| p.set_mask_keyframe_easing(easing, param, m, c, t)))?;
             }
             "removeMaskKeyframe" => {
-                let (c, m, param, t) = (need(r.clip_id)?, need(r.mask_id)?, need(r.parameter)?, need(r.time)?);
+                let (c, m, param, t) = (need(r.clip_id)?, need(r.mask_id)?, mask_parameter(&r.parameter)?, need(r.time)?);
                 edit(perform(h, open, "Remove keyframe", |p| p.remove_mask_keyframe(param, m, c, t)))?;
             }
             "clearMaskKeyframes" => {
-                let (c, m, param) = (need(r.clip_id)?, need(r.mask_id)?, need(r.parameter)?);
+                let (c, m, param) = (need(r.clip_id)?, need(r.mask_id)?, mask_parameter(&r.parameter)?);
                 edit(perform(h, open, "Clear keyframes", |p| p.clear_mask_keyframes(param, m, c)))?;
             }
 
@@ -668,6 +670,31 @@ impl Session {
             "removeLUTIntensityKeyframe" => {
                 let (c, t) = (need(r.clip_id)?, need(r.time)?);
                 edit(perform(h, open, "Remove keyframe", |p| p.remove_lut_intensity_keyframe(c, t)))?;
+            }
+            // Colour keyframes (color_keyframes.rs).
+            "setColorValue" => {
+                let (c, v, p) = (need(r.clip_id)?, need(r.value)?, color_parameter(&r.parameter)?);
+                edit(perform(h, open, p.title(), |pr| pr.set_color_value(p, v, c, r.time)))?;
+            }
+            "setColorKeyframing" => {
+                let (c, on, t, p) = (need(r.clip_id)?, need(r.on)?, need(r.time)?, color_parameter(&r.parameter)?);
+                edit(perform(h, open, "Keyframes", |pr| pr.set_color_keyframing(p, on, c, t)))?;
+            }
+            "setColorKeyframeEasing" => {
+                let (c, easing, t, p) = (need(r.clip_id)?, need(r.easing)?, need(r.time)?, color_parameter(&r.parameter)?);
+                edit(perform(h, open, "Keyframe easing", |pr| pr.set_color_keyframe_easing(p, easing, c, t)))?;
+            }
+            "removeColorKeyframe" => {
+                let (c, t, p) = (need(r.clip_id)?, need(r.time)?, color_parameter(&r.parameter)?);
+                edit(perform(h, open, "Remove keyframe", |pr| pr.remove_color_keyframe(p, c, t)))?;
+            }
+            "colorAt" => {
+                let (c, t) = (need(r.clip_id)?, need(r.time)?);
+                let project = view(h, open);
+                let clip = project.clip(c).ok_or_else(|| EditError::NoSuchClip.to_string())?;
+                let color = clip.color_adjustment().at(clip.source_time(t));
+                out["values"] = json!(ColorParameter::ALL.map(|p| p.value(&color)));
+                changes = false;
             }
             "setGrade" => {
                 let (c, grade) = (need(r.clip_id)?, need(r.grade)?);
@@ -1148,3 +1175,10 @@ impl Session {
         Ok(out)
     }
 }
+
+fn named<T: serde::de::DeserializeOwned>(name: &Option<String>) -> Result<T, String> {
+    let name = name.clone().ok_or("missing parameter")?;
+    serde_json::from_value(Value::String(name.clone())).map_err(|_| format!("unknown parameter {name}"))
+}
+fn color_parameter(name: &Option<String>) -> Result<ColorParameter, String> { named(name) }
+fn mask_parameter(name: &Option<String>) -> Result<MaskParameter, String> { named(name) }
