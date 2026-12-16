@@ -322,7 +322,11 @@ fn sides(easing: Easing, seconds: f64, delta: f64) -> (TemporalSide, TemporalHan
 pub(crate) fn easing_of(s: &CurveSegment) -> Easing {
     if s.hold { return Easing::Hold; }
     let d = s.v1 - s.v0;
-    if d == 0.0 || !d.is_finite() { return named(ControlPoints { x1: s.x1, y1: 0.0, x2: s.x2, y2: 1.0 }); }
+    // No change worth the name (rounding noise, e.g. two path points in the same place): its shape would be noise
+    // divided by noise.
+    if !d.is_finite() || !(d.abs() > 1e-9 * 1f64.max(s.v0.abs()).max(s.v1.abs())) {
+        return named(ControlPoints { x1: s.x1, y1: 0.0, x2: s.x2, y2: 1.0 });
+    }
     named(ControlPoints { x1: s.x1, y1: (s.c1 - s.v0) / d, x2: s.x2, y2: (s.c2 - s.v0) / d })
 }
 
