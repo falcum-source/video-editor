@@ -289,15 +289,16 @@ impl ColorAdjustment {
 /// are the core's (`editor_core::effects::EFFECT_KINDS`), so the two can't drift apart.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum EffectKind {
-    MotionBlur, GaussianBlur, DirectionalBlur, Sharpen, Vignette, Glow, ChromaKey, FilmGrain, Pixelate,
+    MotionBlur, GaussianBlur, DirectionalBlur, Sharpen, Vignette, Glow, RadiantGlow, ChromaKey, FilmGrain, Pixelate,
     CameraShake, RgbSplit, Glitch, ZoomPunch, Flash, Vhs, RadialBlur, Mirror, Kaleidoscope, OutlineGlow,
     LensDistortion, Posterize, Invert, Letterbox, Crop, RemoveBackground,
 }
 
-const KINDS: [(&str, EffectKind); 25] = [
+const KINDS: [(&str, EffectKind); 26] = [
     ("motionBlur", EffectKind::MotionBlur), ("gaussianBlur", EffectKind::GaussianBlur),
     ("directionalBlur", EffectKind::DirectionalBlur), ("sharpen", EffectKind::Sharpen),
-    ("vignette", EffectKind::Vignette), ("glow", EffectKind::Glow), ("chromaKey", EffectKind::ChromaKey),
+    ("vignette", EffectKind::Vignette), ("glow", EffectKind::Glow), ("radiantGlow", EffectKind::RadiantGlow),
+    ("chromaKey", EffectKind::ChromaKey),
     ("filmGrain", EffectKind::FilmGrain), ("pixelate", EffectKind::Pixelate),
     ("cameraShake", EffectKind::CameraShake), ("rgbSplit", EffectKind::RgbSplit), ("glitch", EffectKind::Glitch),
     ("zoomPunch", EffectKind::ZoomPunch), ("flash", EffectKind::Flash), ("vhs", EffectKind::Vhs),

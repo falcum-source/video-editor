@@ -37,7 +37,7 @@ public struct Animatable: Hashable, Codable, Sendable {
 }
 
 public enum EffectKind: String, Codable, CaseIterable, Sendable {
-    case motionBlur, gaussianBlur, directionalBlur, sharpen, vignette, glow, chromaKey, filmGrain, pixelate
+    case motionBlur, gaussianBlur, directionalBlur, sharpen, vignette, glow, radiantGlow, chromaKey, filmGrain, pixelate
     // + the gaming kinds and `unsupported`: see "Gaming effects, transitions and background removal"
     public static let allCases: [EffectKind]      // every kind that can be added (not `unsupported`)
     public var title: String
@@ -73,6 +73,11 @@ Parameters (key: range, default, unit):
 - sharpen: amount 0...2, 0.4, ""
 - vignette: intensity 0...2, 0.8, ""; radius 0...2, 1, ""
 - glow: intensity 0...2, 0.6, ""; radius 0...100, 20, "px"
+- radiantGlow ("Radiant glow"): radius 1...1000, 150, "px"; exposure -4...4, 0, "" (stops); threshold 0...1, 0.6, "";
+  smoothness ("Threshold smoothness") 0...1, 0.25, ""; falloff 0...1, 0.5, ""; tintHue ("Tint colour") 0...360, 30, "°";
+  tintAmount 0...1, 0, ""; saturation 0...2, 1, ""; chromatic ("Chromatic aberration") 0...1, 0, "";
+  luminanceOnly 0...1, 0 (options Off/On); glowOnly 0...1, 0 (Off/On); blend 0...1, 0 (Add/Screen); quality 4...12, 9, ""
+  (how many sizes). How to draw it: "Radiant glow" below.
 - chromaKey: hue 0...360, 120, "°" (120 green, 240 blue); tolerance 0...1, 0.25, ""; softness 0...1, 0.1, ""; spill 0...1, 0.5, ""
 - filmGrain: amount 0...1, 0.3, ""; size 0.5...4, 1, ""
 - pixelate: size 1...200, 20, "px"
@@ -113,6 +118,51 @@ EditorModel (App/Sources/Engine/EditorModel+Keyframes.swift), each one undo step
 can't be done: `setKeyframeEasing(_:_:of:at:)`, `setMaskKeyframeEasing(_:_:of:in:at:)`,
 `setEffectKeyframeEasing(_:parameter:of:in:at:)`, `setAudioEffectKeyframeEasing(_:parameter:of:in:at:)` (same
 arguments as the Project edits).
+
+## Radiant glow (Core: RadiantGlow.swift; Windows: render/radiant_glow.rs, render/gpu/layer.rs `radiant_glow`)
+
+A very wide, physically based glow from the bright parts of the picture, like light scattering in a lens: it reaches
+far yet stays strong near the light. `EffectKind.radiantGlow`, offered after `glow` (in Stylize). Every setting is an
+ordinary effect number, so it keyframes like any other; a file saved with only some of them opens with the rest at
+their defaults. Pickers: `luminanceOnly` and `glowOnly` (`options`: Off, On) and `blend` (Add, Screen), read as on when
+≥ 0.5.
+
+Draw it exactly like this, so the iPad and Windows match (Windows' processor and graphics card agree within a few
+levels of 255). Everything is in **linear light, premultiplied alpha**, on the clip's picture before its transform,
+in effect order. Positions are pixel middles at whole numbers; a read outside the picture takes the nearest edge
+pixel; "bilinear" is the usual 4-pixel mix. `s` is the picture's pixels per pixel of a 1080-high frame.
+
+1. **Settings at the source time.** `R = max(1, radius × s)` (pixels); `gain = 2^exposure`; `t = threshold`;
+   `k = smoothness × t`; `q = 2^(−2 × falloff)`; `N = round(quality)` (4…12); `tint` = the hue `tintHue` at full
+   saturation and brightness (hue 0 red, 60 yellow, 120 green…), as linear RGB.
+2. **Bright part** of a pixel (straight colour `c` = rgb ÷ a): `b = max(c.r, c.g, c.b)` (with luminance only:
+   `b = 0.2126 r + 0.7152 g + 0.0722 b`). If `b ≤ 0.00001` it is 0. Else `soft = clamp(b − t + k, 0, 2k)² ÷ 4k`
+   (0 when `k = 0`), `kept = max(soft, b − t) ÷ b`, and the bright part is `max(c, 0) × kept` (luminance only: grey
+   `b × kept`), × `a`; its alpha is 0.
+3. **Halvings.** `last` = how many times the picture halves while its shorter side is still ≥ 4 before halving (at
+   least 1; 1920 × 1080 gives 9). Level `j` (1, 2, …) is `max(1, ⌊w/2⌋) × max(1, ⌊h/2⌋)` of level `j − 1` (level 0
+   is the picture). Each destination pixel `(x, y)` reads around the source point
+   `cx = (x + 0.5) × sw ÷ dw − 0.5` (and `cy` alike) 13 bilinear reads, offsets in source pixels and weights:
+   `(0,0)` 0.125; `(±1,±1)` 0.125 each; `(±2,±2)` 0.03125 each; `(0,±2)` and `(±2,0)` 0.0625 each (they add up to 1).
+   Level 1 reads the picture and takes the bright part (step 2) of each of its 13 reads; the others read the level
+   before as it is.
+4. **Which levels, which weights.** The widest `J = clamp(round(log2 R), 1, last)`; the narrowest
+   `j0 = max(1, J − N + 1)`. Weight `w_j = q^(j − j0)` for `j0 ≤ j ≤ J`, divided by their sum (so the glow holds as
+   much light as the bright part, whatever its size); levels below `j0` weigh 0. Only levels 1…J are made.
+5. **Back up.** `U_J = w_J × level J`; for `j = J − 1` down to 1: `U_j(x, y) = up(U_(j+1)) + w_j × level j(x, y)`,
+   where `up` reads the smaller picture around the source point of `(x, y)` (as in step 3) with a 3 × 3 tent: 9
+   bilinear reads one source pixel apart, weights (¼ ½ ¼) × (¼ ½ ¼).
+6. **The glow at a full-size pixel** `(x, y)`: `U_1` read bilinearly at its source point, × `gain`. With chromatic aberration
+   `ca > 0`, each channel is read on its own at the point `m + (p − m) × f` (`m` the picture's middle,
+   `((w − 1)/2, (h − 1)/2)`; `f` = `1 − 0.05 ca` for red, 1 for green, `1 + 0.05 ca` for blue), and that point's source
+   point in `U_1` is `(p + 0.5) × U_1 size ÷ picture size − 0.5`.
+7. **Its colour.** `y = luma(g)`; `g = y + (g − y) × saturation`; then, when `tintAmount > 0`,
+   `g += (y × tint ÷ luma(tint) − g) × tintAmount`; finally `g = max(g, 0)`.
+8. **Over the picture** `p` (premultiplied): glow only → `(g, 1)` (the glow over black). Otherwise alpha
+   `max(p.a, min(1, max(g.r, g.g, g.b)))`, colour `p + g` (add) or `p + g × (1 − min(p, 1))` per channel (screen).
+
+On Windows the halvings run on the graphics card in compute passes `rg_down`, `rg_scale`, `rg_up` and `rg_compose`
+(render/gpu/shaders/passes.wgsl); the largest one is a quarter of the picture's pixels, so 1440p stays quick.
 
 ## Keyframe graph: temporal and spatial interpolation (Core: KeyframeGraph.swift, KeyframeGraphEdits.swift; engine: EditorModel+KeyframeGraph.swift)
 
