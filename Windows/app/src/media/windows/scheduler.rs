@@ -803,7 +803,7 @@ impl<O: Open> FileDecoder<O> {
 
     /// Playing backwards, `stride` pictures a frame: the pictures before the playhead are decoded forwards in
     /// stretches (from the key frame before each stretch) and kept, then shown from the cache as the playhead goes
-    /// back over them. A stretch is as many pictures as reading ahead keeps.
+    /// back over them. A stretch is half of what reading ahead keeps.
     fn decode_backwards(&mut self, req: Request, rx: &Receiver<Request>, stride: i64) -> Step {
         let Some(counted) = self.decoder.as_mut() else { return Step::Done };
         let dec = &mut counted.d;
@@ -816,12 +816,15 @@ impl<O: Open> FileDecoder<O> {
         note_late(&mut self.late_until, shared, path, &req, frame_len);
         let have = ready_stride(&mut shared.cache.lock(), path, req.t, req.max_width, -step, ahead_frames);
         stats.buffered.store(have, Ordering::Relaxed);
-        // A new stretch once half of the one before has been played back over (so each costs one seek).
-        if have > ahead_frames / 2 { return Step::Done; }
-        // The latest picture missing below the playhead, and a whole stretch down from it.
+        // Half of what reading ahead keeps is one stretch, decoded while the other half is played back over: the
+        // picture shown next in a stretch is the last one decoded in it, so a stretch must be ready before the one
+        // above it runs out. (A whole stretch, started with half left, needed twice the decoding speed.)
+        let stretch = (ahead_frames / 2).max(2);
+        if have > ahead_frames - stretch { return Step::Done; }
+        // The latest picture missing below the playhead, and a stretch down from it.
         let top = req.t - Time(step.0 * have as i64);
         if top < Time::ZERO { return Step::Done; }
-        let bottom = (top - Time(step.0 * ahead_frames as i64 - frame_len.0)).max(Time::ZERO);
+        let bottom = (top - Time(step.0 * stretch as i64 - frame_len.0)).max(Time::ZERO);
         if dec.seek(bottom).is_err() { return self.lost(req); }
         stats.seeks.fetch_add(1, Ordering::Relaxed);
         loop {
@@ -1059,7 +1062,7 @@ mod tests {
             assert!(r.cached(f), "frame {f} not ready when shown");
         }
         // One seek per stretch, not one per frame.
-        let stretches = (150 / ahead) as usize + 2;
+        let stretches = (150 / (ahead / 2)) as usize + 2;
         assert!(r.n(&r.log.seeks) <= stretches + 1, "{} seeks for {stretches} stretches", r.n(&r.log.seeks));
         // Each shown picture copied out once, plus what the first request read ahead (the direction shows from the
         // second) and the last stretch's pictures below where the test stops.
