@@ -27,7 +27,22 @@ final class ExportQueueRunner: ObservableObject {
     @Published private(set) var job: ExportJob?
 
     @Published private(set) var persistenceWarning: String?
-    @Published private(set) var destinationWarning: String?
+    // Remember why Studio paused, even after the device reclaims the
+    // process. Never display an arbitrary error string from queue metadata.
+    private enum PauseReason: String {
+        case folders, storage, saving
+
+        var message: String {
+            switch self {
+            case .folders: return "Check storage and move any file named Exports out of the Studio folder in Files, then resume."
+            case .storage: return "Storage ran out. Free up space, then resume the queue."
+            case .saving: return "Couldn’t record the export. Check storage, then resume the queue."
+            }
+        }
+    }
+
+    @Published private var pauseReason: PauseReason?
+    var destinationWarning: String? { pauseReason?.message }
     let store: ProjectStore
     /// Where the queue's file is kept.
     let folder: URL
@@ -127,6 +142,9 @@ final class ExportQueueRunner: ObservableObject {
             // If the first rewrite fails, the previous queue is still on disk.
             store.exportSources.saved(saved, rendering: nil)
             queue = saved
+            if saved.isPaused, saved.hasPending {
+                pauseReason = archive.pauseReason.flatMap(PauseReason.init(rawValue:))
+            }
             save()
         } catch CocoaError.fileReadNoSuchFile {
             store.exportSources.saved(queue, rendering: nil)
@@ -207,7 +225,7 @@ final class ExportQueueRunner: ObservableObject {
     func cancel(_ id: UUID) {
         let wasRunning = runningID == id
         queue.cancel(id)
-        if !queue.hasPending { destinationWarning = nil }
+        if !queue.hasPending { pauseReason = nil }
         save()
         if wasRunning { job?.cancel() }
     }
@@ -222,7 +240,7 @@ final class ExportQueueRunner: ObservableObject {
         if deleteFile, let file = fileURL(for: item) { _ = unlink(file.path) }
         queue.remove(id)
         retries[id] = nil
-        if !queue.hasPending { destinationWarning = nil }
+        if !queue.hasPending { pauseReason = nil }
         save()
     }
 
@@ -262,6 +280,7 @@ final class ExportQueueRunner: ObservableObject {
     func resume() {
         loadQueue()
         queue.isPaused = false
+        pauseReason = nil
         save()
         userStarted = true
         pump()
@@ -314,11 +333,11 @@ final class ExportQueueRunner: ObservableObject {
             do {
                 try prepareDirectory(outputFolder)
                 try prepareDirectory(renderingFolder)
-                if !queue.isPaused { destinationWarning = nil }
+                if !queue.isPaused { pauseReason = nil }
             } catch {
                 queue.isPaused = true
+                pauseReason = .folders
                 save()
-                destinationWarning = "Can’t prepare export folders. Check storage and move any file named Exports out of the Studio folder in Files, then resume."
                 background.end(success: false)
                 return
             }
@@ -455,7 +474,7 @@ final class ExportQueueRunner: ObservableObject {
                 bindings[id]?.publishing = .init(name: name, token: identity.renderToken)
                 guard save() else {
                     bindings[id]?.publishing = nil
-                    return pauseForStorage(id, warning: "Couldn’t record the export. Check storage, then resume the queue.")
+                    return pauseForStorage(id, reason: .saving)
                 }
                 defer { bindings[id]?.publishing = nil }
                 guard MediaFileIdentity.readOnWorker(handle) == identity,
@@ -491,13 +510,13 @@ final class ExportQueueRunner: ObservableObject {
     private func failed(_ id: UUID, error: Error, message: String? = nil, suspended: Bool = false) {
         guard queue.item(id)?.status == .running, !stoppedBySystem else { return finishRun(id, failure: nil) }
         if ExportError.isStorageFull(error) {
-            return pauseForStorage(id, warning: "Not enough storage. Free up space, then resume the queue.")
+            return pauseForStorage(id, reason: .storage)
         }
         finishRun(id, failure: message ?? ExportError.message(for: error),
                   interrupted: suspended && ExportError.canRestartAfterSuspension(error))
     }
 
-    private func pauseForStorage(_ id: UUID, warning: String) {
+    private func pauseForStorage(_ id: UUID, reason: PauseReason) {
         guard let index = queue.items.firstIndex(where: { $0.id == id }) else { return endRun() }
         // Keep this snapshot (including any corrected size pass) and every
         // following job waiting, with their source files held for Resume.
@@ -505,8 +524,8 @@ final class ExportQueueRunner: ObservableObject {
         queue.items[index].progress = 0
         queue.items[index].attempts = max(0, queue.items[index].attempts - 1)
         queue.isPaused = true
-        destinationWarning = warning
-        ExportNotifications.post(title: "Export queue paused", body: warning, id: id.uuidString)
+        pauseReason = reason
+        ExportNotifications.post(title: "Export queue paused", body: reason.message, id: id.uuidString)
         endRun()
     }
 
@@ -562,7 +581,8 @@ final class ExportQueueRunner: ObservableObject {
             let ids = Set(queue.items.map(\.id))
             bindings = bindings.filter { ids.contains($0.key) }
             let removed = runningWork.flatMap { ids.contains($0.id) ? nil : $0 }
-            let archive = ExportQueueArchive(queue: queue, files: bindings, removedWork: removed)
+            let archive = ExportQueueArchive(queue: queue, files: bindings, removedWork: removed,
+                                             pauseReason: pauseReason?.rawValue)
             try archive.data().write(to: queueFile, options: .atomic)
             store.exportSources.saved(queue, rendering: runningModel?.rootProject)
             if persistenceWarning != nil {

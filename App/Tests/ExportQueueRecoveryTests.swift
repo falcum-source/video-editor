@@ -400,6 +400,7 @@ final class ExportQueueRecoveryTests: XCTestCase {
         let reopened = f.runner()
         reopened.startIfNeeded()
         XCTAssertTrue(reopened.queue.isPaused)
+        XCTAssertEqual(reopened.destinationWarning, runner.destinationWarning)
         let saved = try XCTUnwrap(reopened.queue.item(first.id))
         XCTAssertEqual(saved.presetID, "master")
         let export = try saved.settings.resolved(for: XCTUnwrap(saved.snapshot))
@@ -412,8 +413,15 @@ final class ExportQueueRecoveryTests: XCTestCase {
         XCTAssertEqual(preview.dynamicRange, .sdr)
         XCTAssertEqual(preview.audio, .none)
         reopened.resume()
+        XCTAssertNil(reopened.destinationWarning)
         try await f.settle(reopened)
         XCTAssertEqual(f.launched, [master, master])
+        reopened.cancel(first.id)
+        reopened.cancel(second.id)
+        let paused = f.runner()
+        paused.startIfNeeded()
+        XCTAssertTrue(paused.queue.isPaused)
+        XCTAssertNil(paused.destinationWarning)
     }
 
     func testUnsavedQueueWaitsForSuccessfulWrite() async throws {
