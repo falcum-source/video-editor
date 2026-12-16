@@ -270,7 +270,7 @@ fn render_cache_check(r: &mut Report, folder: &Path, made: &Made) -> Result<(), 
     let heavy = units.iter().filter(|u| u.needs_render()).count();
     r.check("render cache: a heavy unit is found", heavy >= 1, format!("{} units, {heavy} heavy: {:?}", units.len(), units.iter().map(|u| (u.range.start.as_seconds(), u.range.duration.as_seconds(), u.cost)).collect::<Vec<_>>()));
     if heavy == 0 { return Ok(()); }
-    let queued = cache.render(&p, made.media.clone(), &units, Time::ZERO, None, false);
+    let queued = cache.render(&p, made.media.clone(), &units, Time::ZERO, None, crate::render_cache::Which::Heavy);
     r.check("render cache: queued", queued >= 1, format!("{queued}"));
     let t = Instant::now();
     while cache.is_rendering() {

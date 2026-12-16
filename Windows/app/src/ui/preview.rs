@@ -30,6 +30,9 @@ fn canvas_for(project: &Project, playing: bool, width: u32) -> super::program::C
     super::program::Canvas { width: cw, height: ch, frame: project.frame() }
 }
 
+/// A project as the program monitor draws it: its copy, its timeline, and a number that changes with it.
+type ProgramTimeline = (Arc<Project>, Arc<crate::export::plan::Timeline>, u64);
+
 #[derive(Default)]
 pub struct Preview {
     /// One texture, updated in place with each new picture.
@@ -78,6 +81,9 @@ pub struct Preview {
     pub proxies: std::collections::HashMap<editor_core::Id, PathBuf>,
     /// The render cache's file for the playhead's time, played instead of drawing the layers (set each frame).
     pub cached: Option<crate::render_cache::Cached>,
+    /// A rendered file as a timeline of its own (one clip over its stretch), for drawing its pictures that stay on
+    /// the graphics card: made once per file.
+    cached_timeline: Option<(PathBuf, ProgramTimeline)>,
     /// The picture on screen is the playhead's own frame (not one repeated while the right one is drawn).
     on_time: bool,
     /// `DESTINOVA_PROFILE_PLAYBACK=<seconds>`: plays from the start, prints the readout and quits.
@@ -351,10 +357,18 @@ impl Preview {
         let width = self.max_width(project.settings.width, area.width() * ui.ctx().pixels_per_point());
         // A rendered stretch plays its file as one plain picture; until its picture is decoded, the layers are drawn.
         if let Some(cached) = self.cached.clone() {
-            // A rendered file's picture left on the graphics card can't be uploaded: the layers are drawn instead.
-            if let Some(frame) = frames.frame(&cached.file, cached.offset, playing, width).filter(|f| f.card.is_none()) {
+            if let Some(frame) = frames.frame(&cached.file, cached.offset, playing, width) {
                 self.waiting = None;
-                self.show_whole(ui, painter, area, frame);
+                if frame.card.is_none() {
+                    self.show_whole(ui, painter, area, frame);
+                } else {
+                    // Its picture stays on the graphics card (the window can't upload it): drawn by the program
+                    // monitor's renderer as one plain clip of the file, on the card.
+                    let timeline = self.cached_timeline(project, &cached);
+                    let mut fetch = |path: &std::path::Path, source: Time, _: MediaKind| frames.frame(path, source, playing, width);
+                    let layers = super::program::build_layers(&timeline.0, &timeline.1, t, std::path::Path::new(""), false, &mut fetch);
+                    self.draw_full(ui, painter, area, editor, t, layers, timeline, width);
+                }
                 if !cfg!(windows) {
                     for title in layers_at(project, t).titles { draw_title(painter, area, title, clip_alpha(title, t)); }
                 }
@@ -406,6 +420,29 @@ impl Preview {
         if !titles_inside {
             for title in layers_at(project, t).titles { draw_title(painter, area, title, clip_alpha(title, t)); }
         }
+    }
+
+    /// A rendered file as a project of its own: the project's size and rate, one clip of the file over the stretch
+    /// it was rendered for (so the file's time is the stretch's).
+    fn cached_timeline(&mut self, project: &Project, cached: &crate::render_cache::Cached) -> ProgramTimeline {
+        if let Some((file, made)) = &self.cached_timeline {
+            if *file == cached.file && made.0.settings == project.settings {
+                return made.clone();
+            }
+        }
+        let mut p = Project::new("Rendered");
+        p.settings = project.settings;
+        let mut item = editor_core::MediaItem::new("rendered", MediaKind::Video, &cached.file.to_string_lossy(), cached.unit.duration);
+        (item.width, item.height) = (project.settings.width, project.settings.height);
+        let clip = editor_core::Clip::new(item.id, cached.unit.start, cached.unit.duration);
+        p.tracks[0].clips.push(clip);
+        p.media.push(item);
+        let timeline = Arc::new(crate::export::plan::Timeline::new(&p));
+        // Not a number the editor's project changes give (they count up from 0).
+        let change = u64::MAX - (cached.unit.start.0 as u64 & 0xffff_ffff);
+        let made = (Arc::new(p), timeline, change);
+        self.cached_timeline = Some((cached.file.clone(), made.clone()));
+        made
     }
 
     /// Several layers, a transition, a blend mode or a turn: the whole frame drawn as the export draws it, on its

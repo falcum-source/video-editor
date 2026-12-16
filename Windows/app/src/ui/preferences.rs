@@ -306,6 +306,10 @@ impl PreferencesWindow {
                 ui.label(RichText::new("at most; the least used files go first").color(theme::TEXT_DIM));
             });
             ui.end_row();
+            ui.label("Background rendering");
+            let r = ui.checkbox(&mut self.draft.render_while_idle, "Render heavy (red) stretches while the app is idle");
+            r.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::Checkbox, true, self.draft.render_while_idle, "Render while idle"));
+            ui.end_row();
             ui.label("");
             if widgets::plain_button(ui, &format!("{} Clean cache", icons::TRASH), "Delete every rendered preview file now", true).clicked() {
                 clean = true;
