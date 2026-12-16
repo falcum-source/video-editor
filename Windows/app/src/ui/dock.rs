@@ -95,11 +95,12 @@ impl BuiltIn {
                 let [top, _] = s.split_below(main, 0.64, vec![Timeline]);
                 s.split_left(top, 0.36, vec![Scopes, Project]);
             }
-            // The mixer big, beside the program monitor, above the timeline.
+            // As Premiere's Audio workspace: the mixer the whole height at the left, beside the program monitor and
+            // the timeline (tall faders, every strip in view), Effect Controls (with its sound cards) at the right.
             BuiltIn::Audio => {
-                let [top, _] = s.split_below(NodeIndex::root(), 0.55, vec![Timeline]);
-                let [program, _] = s.split_left(top, 0.5, vec![Mixer, Project]);
-                s.split_right(program, 0.6, vec![EffectControls, Captions]);
+                let [right, _] = s.split_left(NodeIndex::root(), 0.36, vec![Mixer, Project]);
+                let [top, _] = s.split_below(right, 0.5, vec![Timeline]);
+                s.split_right(top, 0.6, vec![EffectControls, Captions, Transcript]);
             }
             // Effect Controls next to the monitor, the Effects browser at the right.
             BuiltIn::Effects => {

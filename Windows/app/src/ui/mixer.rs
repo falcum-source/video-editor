@@ -315,9 +315,10 @@ impl Mixer {
         ui.painter().rect(rect, CornerRadius::same(theme::RADIUS), fill,
             if picked { Stroke::new(2.0_f32, theme::ACCENT) } else { Stroke::new(1.0_f32, theme::LINE) }, egui::StrokeKind::Inside);
         let p = editor.project();
+        let heard = media::mix::with_solo_safe(p);
         let (name, volume, pan, muted, solo, audible) = match strip {
-            MixStrip::Track(id) => match p.track(id) {
-                Some(t) => (t.name.clone(), t.volume, t.pan, t.muted, t.solo, p.is_audible(t)),
+            MixStrip::Track(id) => match heard.track(id) {
+                Some(t) => (t.name.clone(), t.volume, t.pan, t.muted, p.track(id).is_some_and(|t| t.solo), heard.is_audible(t)),
                 None => return,
             },
             MixStrip::Submix(id) => match p.submix(id) {
@@ -330,6 +331,15 @@ impl Mixer {
         // While playing the controls show what is heard: what is being written, else the automation.
         let volume = self.shown(editor, strip, MixAutomation::Volume, volume);
         let pan = if master { pan } else { self.shown(editor, strip, MixAutomation::Pan, pan) };
+        // The track's colour across the top, as its header on the timeline.
+        if let MixStrip::Track(id) = strip {
+            if let Some(index) = p.tracks.iter().position(|t| t.id == id) {
+                let band = Rect::from_min_size(rect.min + Vec2::new(1.0, 1.0), Vec2::new(rect.width() - 2.0, 4.0));
+                ui.painter().rect_filled(band, CornerRadius { nw: theme::RADIUS, ne: theme::RADIUS, sw: 0, se: 0 },
+                    super::timeline::track_colour(p, index).gamma_multiply(if audible { 1.0 } else { 0.4 }));
+            }
+        }
+        let safe = match strip { MixStrip::Track(id) => p.track(id).is_some_and(media::mix::solo_safe), _ => false };
         let inner = rect.shrink2(Vec2::new(5.0, 5.0));
         let mut y = inner.top();
 
@@ -356,7 +366,22 @@ impl Mixer {
                     MixStrip::Master => {}
                 }
             }
-            let r = letter_button(ui, s, "S", solo, ACCENT_SOLO, &format!("Solo {name} (Ctrl-click: solo only this one)"));
+            let tip = if safe { format!("Solo {name} (Ctrl-click: solo only this one). Solo safe: heard when others are soloed (right-click to change)") }
+                else { format!("Solo {name} (Ctrl-click: solo only this one; right-click: solo safe)") };
+            let r = letter_button(ui, s, "S", solo, ACCENT_SOLO, &tip);
+            if safe {
+                // Solo safe: a second outline inside the button.
+                ui.painter().rect_stroke(s.shrink(2.5), CornerRadius::same(1), Stroke::new(1.0_f32, ACCENT_SOLO), egui::StrokeKind::Inside);
+            }
+            if let MixStrip::Track(id) = strip {
+                r.context_menu(|ui| {
+                    if widgets::menu_check(ui, "Solo safe", "", safe) {
+                        editor.edit(if safe { "Solo safe off" } else { "Solo safe" }, |p| media::mix::set_solo_safe(p, id, !safe));
+                        ui.close();
+                    }
+                    ui.label(RichText::new("Stays heard when other tracks are soloed").size(theme::SMALL_SIZE).color(theme::TEXT_DIM));
+                });
+            }
             if r.clicked() {
                 let exclusive = ui.input(|i| i.modifiers.command);
                 let what = if solo { "Unsolo" } else { "Solo" };
