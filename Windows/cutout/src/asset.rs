@@ -75,6 +75,9 @@ pub struct SubjectSeed {
     pub time: Time,
     pub x: f64,
     pub y: f64,
+    /// A point that isn't the subject (Alt-click). Left out when false, so older readers see only the others.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub exclude: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

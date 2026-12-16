@@ -3,9 +3,10 @@
 //! A key set puts Premiere Pro's (or Final Cut Pro's) keys back for every command; Export and Import write and read a
 //! key map file to take to another PC. Changes are used at once and saved.
 
+use super::keyboard_map as kb;
 use super::shortcuts::{self, Action, Binding, Keys, Mods};
 use super::{theme, widgets};
-use egui::{Event, RichText};
+use egui::{Color32, Event, RichText};
 
 #[derive(Default)]
 pub struct KeysWindow {
@@ -15,17 +16,34 @@ pub struct KeysWindow {
     /// A key that another action has, waiting for "Use it here" or Cancel.
     clash: Option<Clash>,
     filter: String,
+    tab: Tab,
+    /// The modifier keys the drawn keyboard shows the commands of.
+    layer: Mods,
+    /// The key clicked on the drawn keyboard.
+    selected: Option<egui::Key>,
+    /// Choosing a command for a key: the key, and the words typed to find it.
+    assigning: Option<(Keys, String)>,
     /// Saving failed.
     error: Option<String>,
     /// A key map file being chosen in Windows' Open or Save window (on a thread of its own).
     picking: Option<(crossbeam_channel::Receiver<Option<std::path::PathBuf>>, bool)>,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum Tab { #[default] Keyboard, List }
+
 #[derive(Clone, Copy)]
 struct Clash { action: Action, keys: Keys, replacing: Option<Keys>, owner: Action }
 
 impl KeysWindow {
     pub fn show(&mut self) { self.open = true; }
+
+    /// For the build's screenshot ("shortcuts-key"): Z with Ctrl held, chosen.
+    pub fn set_up_key_demo(&mut self) {
+        self.open = true;
+        self.layer = Mods { ctrl: true, ..Default::default() };
+        self.selected = Some(egui::Key::Z);
+    }
 
     /// While it is open, keys are for it (and its search field), not the editor.
     pub fn is_open(&self) -> bool { self.open }
@@ -35,7 +53,7 @@ impl KeysWindow {
         self.listen(ctx);
         let mut open = self.open;
         egui::Window::new("Keyboard shortcuts").open(&mut open).collapsible(false).resizable(true)
-            .default_size([600.0, 620.0]).show(ctx, |ui| self.contents(ui));
+            .default_size([960.0, 700.0]).show(ctx, |ui| self.contents(ui));
         self.open = open;
     }
 
@@ -72,7 +90,7 @@ impl KeysWindow {
 
     fn contents(&mut self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
-            let search = ui.add(egui::TextEdit::singleline(&mut self.filter).hint_text("Search commands or keys").desired_width(220.0));
+            let search = ui.add(egui::TextEdit::singleline(&mut self.filter).hint_text("Search commands or keys").desired_width(240.0));
             search.widget_info(|| egui::WidgetInfo::text_edit(true, self.filter.clone(), "", "Search shortcuts"));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 let free = self.picking.is_none();
@@ -92,7 +110,7 @@ impl KeysWindow {
                             ui.close();
                         }
                     }
-                }).response.on_hover_text("Premiere Pro's or Final Cut Pro's keys for every command");
+                }).response.on_hover_text("Destinova's own keys, or Premiere Pro's, Final Cut Pro's or DaVinci Resolve's, for every command");
             });
         });
         self.picked();
@@ -111,6 +129,22 @@ impl KeysWindow {
         }
         if let Some(e) = &self.error { ui.label(RichText::new(e).color(theme::AMBER).size(theme::SMALL_SIZE)); }
         ui.add_space(4.0);
+        ui.horizontal(|ui| {
+            for (tab, name) in [(Tab::Keyboard, "Keyboard"), (Tab::List, "List")] {
+                let r = ui.add(egui::Button::new(name).selected(self.tab == tab).min_size(egui::vec2(100.0, theme::CONTROL)));
+                r.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::SelectableLabel, true, self.tab == tab, name));
+                if r.clicked() { self.tab = tab; }
+            }
+        });
+        ui.add_space(4.0);
+        match self.tab {
+            Tab::Keyboard => self.keyboard(ui),
+            Tab::List => self.list(ui),
+        }
+    }
+
+    /// Every command with its keys, as a list.
+    fn list(&mut self, ui: &mut egui::Ui) {
         let map = shortcuts::current();
         let filter = self.filter.trim().to_lowercase();
         egui::ScrollArea::vertical().auto_shrink([false, false]).max_height(ui.available_height() - 40.0).show(ui, |ui| {
@@ -209,4 +243,169 @@ fn pick_file(ctx: &egui::Context, saving: bool) -> crossbeam_channel::Receiver<O
         ctx.request_repaint();
     });
     rx
+}
+
+// MARK: The drawn keyboard
+
+impl KeysWindow {
+    fn keyboard(&mut self, ui: &mut egui::Ui) {
+        let map = shortcuts::current();
+        let filter = self.filter.trim().to_lowercase();
+        // The commands the search finds, and the keys they are on (whatever is held with them).
+        let found: Vec<Binding> = if filter.is_empty() { vec![] } else {
+            map.iter().filter(|b| b.action.title().to_lowercase().contains(&filter) || b.keys.text().to_lowercase().contains(&filter)).copied().collect()
+        };
+        let shared = kb::conflicts(&map);
+        // The modifier keys: which layer of commands is drawn.
+        ui.horizontal(|ui| {
+            ui.label(RichText::new("Show the keys with").size(theme::SMALL_SIZE).color(theme::TEXT_DIM));
+            for (name, which) in [("Ctrl", 0), ("Shift", 1), ("Alt", 2)] {
+                let on = match which { 0 => self.layer.ctrl, 1 => self.layer.shift, _ => self.layer.alt };
+                let r = ui.add(egui::Button::new(name).selected(on).min_size(egui::vec2(56.0, theme::CONTROL - 4.0)));
+                r.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::Checkbox, true, on, format!("Show the keys used with {name}")));
+                if r.on_hover_text("Show what the keys do with this held down").clicked() {
+                    match which { 0 => self.layer.ctrl = !on, 1 => self.layer.shift = !on, _ => self.layer.alt = !on }
+                }
+            }
+            if !shared.is_empty() {
+                ui.label(RichText::new(format!("{} key{} with two commands (red)", shared.len(), if shared.len() == 1 { "" } else { "s" })).color(theme::DANGER).size(theme::SMALL_SIZE));
+            }
+        });
+        let width = ui.available_width().min(940.0);
+        let unit = (width / kb::WIDTH_UNITS).floor().max(24.0);
+        let (area, _) = ui.allocate_exact_size(egui::vec2(unit * kb::WIDTH_UNITS, unit * kb::HEIGHT_UNITS), egui::Sense::hover());
+        let mut clicked: Option<egui::Key> = None;
+        for cap in kb::layout() {
+            let rect = kb::cap_rect(area, &cap);
+            let Some(key) = cap.key else {
+                // A key that can't have a command, or a modifier: drawn dim.
+                let held = matches!(cap.label, "Ctrl") && self.layer.ctrl || matches!(cap.label, "Shift") && self.layer.shift || matches!(cap.label, "Alt") && self.layer.alt;
+                ui.painter().rect_filled(rect, 4, if held { theme::ACCENT_DIM } else { Color32Ext::dim() });
+                ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, cap.label, egui::FontId::proportional(theme::SMALL_SIZE), theme::TEXT_FAINT);
+                continue;
+            };
+            let id = ui.id().with(("keycap", cap.label, cap.x as i32, cap.y as i32));
+            let r = ui.interact(rect, id, egui::Sense::click());
+            let here = kb::action_on(&map, self.layer, key);
+            let sharing = shared.iter().any(|(k, _)| k.key == key && k.mods == self.layer);
+            let lit = found.iter().any(|b| b.keys.key == key);
+            let selected = self.selected == Some(key);
+            let fill = match here { Some(a) => kb::group_colour(a.group()).gamma_multiply(if r.hovered() { 0.75 } else { 0.55 }), None => if r.hovered() { theme::HOVER } else { Color32Ext::free() } };
+            let p = ui.painter();
+            p.rect_filled(rect, 4, fill);
+            if sharing { p.rect_stroke(rect, 4, egui::Stroke::new(2.0_f32, theme::DANGER), egui::StrokeKind::Inside); }
+            else if selected { p.rect_stroke(rect, 4, egui::Stroke::new(2.0_f32, theme::ACCENT), egui::StrokeKind::Inside); }
+            else if lit { p.rect_stroke(rect, 4, egui::Stroke::new(2.0_f32, theme::AMBER), egui::StrokeKind::Inside); }
+            p.text(rect.left_top() + egui::vec2(4.0, 2.0), egui::Align2::LEFT_TOP, cap.label, egui::FontId::proportional(theme::SMALL_SIZE), theme::TEXT);
+            if let Some(a) = here {
+                // Room for about one letter per 6 points on two lines.
+                let letters = ((rect.width() - 6.0) / 5.5).floor().max(4.0) as usize;
+                let title = kb::short_title(a, letters * 2);
+                let mut job = egui::text::LayoutJob::simple(title, egui::FontId::proportional(9.0), Color32Ext::cap_text(), rect.width() - 6.0);
+                job.wrap.max_rows = 2;
+                let g = p.layout_job(job);
+                p.galley(egui::pos2(rect.min.x + 3.0, rect.max.y - g.size().y - 2.0), g, Color32Ext::cap_text());
+            }
+            let layers: Vec<String> = kb::on_key(&map, key).iter().map(|b| format!("{}  {}", b.keys.text(), b.action.title())).collect();
+            r.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, format!("Key {}: {}", cap.label,
+                if layers.is_empty() { "no commands".to_string() } else { layers.join(", ") })));
+            let tip = if layers.is_empty() { format!("{}: no command. Click to give it one.", cap.label) } else { format!("{}\nClick to change them.", layers.join("\n")) };
+            let r = r.on_hover_text(tip);
+            widgets::focus_ring(ui, &r, rect);
+            if r.clicked() { clicked = Some(key); }
+        }
+        if let Some(key) = clicked {
+            self.selected = Some(key);
+            self.assigning = None;
+        }
+        // The legend.
+        ui.horizontal_wrapped(|ui| {
+            for g in kb::GROUPS {
+                let (rect, _) = ui.allocate_exact_size(egui::vec2(12.0, 12.0), egui::Sense::hover());
+                ui.painter().rect_filled(rect, 3, kb::group_colour(g).gamma_multiply(0.7));
+                ui.label(RichText::new(g).size(theme::SMALL_SIZE).color(theme::TEXT_DIM));
+                ui.add_space(6.0);
+            }
+        });
+        ui.add_space(4.0);
+        if !filter.is_empty() && self.selected.is_none() {
+            ui.label(RichText::new(format!("{} found: lit in amber on the keyboard. Click a key to see them.", found.len())).size(theme::SMALL_SIZE).color(theme::TEXT_DIM));
+        }
+        if let Some(key) = self.selected { self.key_detail(ui, key, &map); }
+        else { ui.label(RichText::new("Click a key to see what it does with Ctrl, Shift and Alt, and to change it.").size(theme::SMALL_SIZE).color(theme::TEXT_DIM)); }
+    }
+
+    /// What one key does in every combination, each to change or free.
+    fn key_detail(&mut self, ui: &mut egui::Ui, key: egui::Key, map: &[Binding]) {
+        widgets::card().show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.label(RichText::new(format!("Key {}", shortcuts::key_label(key))).strong().color(theme::ACCENT));
+                if widgets::plain_button(ui, "Close", "Stop showing this key", true).clicked() { self.selected = None; self.assigning = None; }
+            });
+            for mods in all_mods() {
+                let keys = Keys { mods, key };
+                if !shortcuts::assignable(keys) { continue; }
+                let owner = shortcuts::action_of(map, keys);
+                ui.horizontal(|ui| {
+                    ui.add_sized([150.0, 18.0], egui::Label::new(RichText::new(keys.text()).monospace().color(if mods == self.layer { theme::TEXT } else { theme::TEXT_DIM })));
+                    match owner {
+                        Some(a) => {
+                            ui.label(RichText::new(a.title()).color(kb::group_colour(a.group())));
+                            ui.label(RichText::new(a.group()).size(theme::SMALL_SIZE).color(theme::TEXT_DIM));
+                        }
+                        None => { ui.label(RichText::new("free").color(theme::TEXT_FAINT)); }
+                    }
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if owner.is_some() && ui.small_button("×").on_hover_text("Take this key off its command").clicked() {
+                            self.change(|m| m.retain(|b| b.keys != keys));
+                        }
+                        let choosing = self.assigning.as_ref().is_some_and(|(k, _)| *k == keys);
+                        if ui.small_button(if owner.is_some() { "Change…" } else { "Assign…" }).on_hover_text("Choose the command for this key").clicked() {
+                            self.assigning = if choosing { None } else { Some((keys, String::new())) };
+                        }
+                    });
+                });
+                if self.assigning.as_ref().is_some_and(|(k, _)| *k == keys) { self.choose_command(ui, keys); }
+            }
+        });
+    }
+
+    /// The search field and the matches for the command to give `keys`.
+    fn choose_command(&mut self, ui: &mut egui::Ui, keys: Keys) {
+        let Some((_, words)) = &mut self.assigning else { return };
+        let field = ui.add(egui::TextEdit::singleline(words).hint_text("Find the command").desired_width(260.0));
+        field.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::TextEdit, true, "Find the command for this key"));
+        if !field.has_focus() && words.is_empty() { field.request_focus(); }
+        let matches: Vec<Action> = super::command_palette::matches(words).into_iter().take(8).collect();
+        let mut pick = None;
+        ui.horizontal_wrapped(|ui| {
+            for a in &matches {
+                let r = ui.add(egui::Button::new(RichText::new(a.title()).size(theme::SMALL_SIZE)).min_size(egui::vec2(0.0, 22.0)));
+                if r.on_hover_text(a.group()).clicked() { pick = Some(*a); }
+            }
+        });
+        if let Some(action) = pick {
+            self.assigning = None;
+            let map = shortcuts::current();
+            match shortcuts::action_of(&map, keys) {
+                Some(owner) if owner != action => self.clash = Some(Clash { action, keys, replacing: None, owner }),
+                _ => self.change(|m| shortcuts::assign(m, action, keys, None)),
+            }
+        }
+    }
+}
+
+/// The eight combinations of Ctrl, Shift and Alt, plainest first.
+fn all_mods() -> [Mods; 8] {
+    let m = |ctrl, shift, alt| Mods { ctrl, shift, alt };
+    [m(false, false, false), m(true, false, false), m(false, true, false), m(false, false, true), m(true, true, false), m(true, false, true),
+     m(false, true, true), m(true, true, true)]
+}
+
+/// The few colours the drawing uses besides the theme's.
+struct Color32Ext;
+impl Color32Ext {
+    fn dim() -> Color32 { Color32::from_rgb(28, 33, 45) }
+    fn free() -> Color32 { Color32::from_rgb(38, 45, 62) }
+    fn cap_text() -> Color32 { Color32::from_rgb(235, 240, 250) }
 }
