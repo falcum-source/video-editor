@@ -30,6 +30,8 @@ final class DialogueTrackingVisionTests: XCTestCase {
         XCTAssertEqual(output.total, 2)
         XCTAssertEqual(output.followed, 0)
         XCTAssertEqual(output.project, project)
+        XCTAssertTrue(output.sources.isEmpty)
+        try await output.validate(in: library)
         let cancelled = Task {
             withUnsafeCurrentTask { $0?.cancel() }
             return try await DialogueTracking.follow(project: project, trackID: id, library: library)
@@ -38,11 +40,37 @@ final class DialogueTrackingVisionTests: XCTestCase {
             _ = try await cancelled.value
             XCTFail("A cancelled pass must not return a project")
         } catch is CancellationError {}
+
+        // Simulate a completed match waiting for a drag to finish. Keep a
+        // real source stamp without requiring a particular face detector.
+        func pending() throws -> DialogueTracking.Result {
+            let entry = try XCTUnwrap(library.entry(item.id))
+            let source = DialogueTracking.Source(id: item.id, loadID: entry.loadID,
+                                                 revision: try XCTUnwrap(entry.fileIdentity))
+            return DialogueTracking.Result(project: project, followed: 1, total: 2, samples: 3,
+                                           limited: false, sources: [source])
+        }
+        let beforeOpen = try pending()
+        try await beforeOpen.validate(in: library)
+        let another = await library.prepare(item)
+        library.install(another, for: item.id)
+        do {
+            try await beforeOpen.validate(in: library)
+            XCTFail("Reopening the same URL must invalidate a pending placement")
+        } catch DialogueTracking.Failure.changed {}
+        let beforeSwap = try pending()
+        try await beforeSwap.validate(in: library)
         do {
             _ = try await DialogueTracking.follow(project: project, trackID: id, library: library) { fraction in
                 if fraction == 0 { try? Data([1, 2, 3]).write(to: file, options: .atomic) }
             }
             XCTFail("A replacement during analysis must invalidate the prepared project")
         } catch DialogueTracking.Failure.changed {}
+        do {
+            try await beforeSwap.validate(in: library)
+            XCTFail("The old library entry must not hide an on-disk replacement")
+        } catch DialogueTracking.Failure.changed {}
+        // A bottom-centre fallback created no source-dependent keys.
+        try await output.validate(in: library)
     }
 }

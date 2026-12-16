@@ -4,6 +4,44 @@ import Foundation
 import Vision
 
 extension DialogueTracking {
+    struct Result: Sendable {
+        let project: Project
+        let followed: Int
+        let total: Int
+        let samples: Int
+        let limited: Bool
+        let sources: [Source]
+
+        /// A pending drag or transcript check can outlive tracking. Recheck
+        /// just the recordings used by the new position keys before publish.
+        func validate(in library: MediaLibrary) async throws {
+            try await DialogueTracking.validate(sources, in: library)
+        }
+    }
+
+    /// No image generators, face boxes or retained media assets survive
+    /// the tracking pass. The load ID changes even on a same-path reopen.
+    struct Source: Sendable {
+        let id: UUID
+        let loadID: UUID
+        let revision: MediaFileIdentity
+    }
+
+    private static func validate(_ sources: [Source], in library: MediaLibrary) async throws {
+        try Task.checkCancellation()
+        for source in sources {
+            guard let current = library.entry(source.id), current.loadID == source.loadID else { throw Failure.changed }
+            let revision = await MediaFileIdentity.read(current.asset.url)
+            try Task.checkCancellation()
+            guard revision == source.revision else { throw Failure.changed }
+        }
+        // A relink can finish while a different file's stat is pending.
+        for source in sources {
+            guard let current = library.entry(source.id), current.loadID == source.loadID,
+                  current.fileIdentity == source.revision else { throw Failure.changed }
+        }
+    }
+
     enum Failure: LocalizedError {
         case changed
 
@@ -71,27 +109,17 @@ extension DialogueTracking {
         let deadline = clock.now.advanced(by: .seconds(30))
         let plan = try plan(project, trackID: trackID)
         var sources: [UUID: MediaLibrary.Loaded] = [:]
+        var snapshots: [Source] = []
         for id in Set(plan.probes.compactMap { $0.target?.mediaID }) {
             guard let item = project.mediaItem(id), let entry = library.entry(id),
-                  entry.video != nil, entry.fileIdentity != nil else { continue }
+                  entry.video != nil, let revision = entry.fileIdentity else { continue }
             guard entry.asset.url.standardizedFileURL == library.url(item).standardizedFileURL else {
                 throw Failure.changed
             }
             sources[id] = entry
+            snapshots.append(Source(id: id, loadID: entry.loadID, revision: revision))
         }
-        func validate() async throws {
-            for entry in sources.values {
-                try Task.checkCancellation()
-                let revision = await MediaFileIdentity.read(entry.asset.url)
-                try Task.checkCancellation()
-                guard revision == entry.fileIdentity else { throw Failure.changed }
-            }
-            for (id, entry) in sources {
-                guard let current = library.entry(id), current.asset === entry.asset,
-                      current.fileIdentity == entry.fileIdentity else { throw Failure.changed }
-            }
-        }
-        try await validate()
+        try await validate(snapshots, in: library)
         var limited = plan.limited
         var detections: [SourceFrame: Detection] = [:]
         var heads = [PictureBox?](repeating: nil, count: plan.probes.count)
@@ -129,10 +157,11 @@ extension DialogueTracking {
         let output = try apply(plan, to: project, observations: heads) {
             GameDialogue.estimatedWidth(of: $0, in: project.settings)
         }
-        try await validate()
+        try await validate(snapshots, in: library)
         try Task.checkCancellation()
         progress(1)
         return Result(project: output.project, followed: output.followed, total: project.tracks[plan.track].clips.count,
-                      samples: detections.count, limited: limited)
+                      samples: detections.count, limited: limited,
+                      sources: snapshots.filter { output.sourceIDs.contains($0.id) })
     }
 }

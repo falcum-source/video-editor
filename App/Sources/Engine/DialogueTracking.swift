@@ -6,14 +6,6 @@ import Foundation
 enum DialogueTracking {
     static let thumbnailSide = 512.0
 
-    struct Result: Sendable {
-        let project: Project
-        let followed: Int
-        let total: Int
-        let samples: Int
-        let limited: Bool
-    }
-
     struct Probe: Sendable {
         let caption: Int
         let time: Time
@@ -162,7 +154,7 @@ extension DialogueTracking {
     /// keys. Like Project.attach, store positions on the title's source clock.
     /// Preserve the words, colours, all other animation and speaker labels.
     static func apply(_ plan: Plan, to project: Project, observations: [PictureBox?],
-                      width: (TitleContent) -> Double) throws -> (project: Project, followed: Int) {
+                      width: (TitleContent) -> Double) throws -> (project: Project, followed: Int, sourceIDs: Set<UUID>) {
         try Task.checkCancellation()
         let probes = plan.probes
         let clips = project.tracks[plan.track].clips
@@ -222,6 +214,7 @@ extension DialogueTracking {
             guard keys.allSatisfy({ $0.easing == .linear }) else { return keys }
             return KeyframeReducer.reduce(keys.map { ($0.time, $0.value) }, tolerance: 0.001)
         }
+        var sourceIDs = Set<UUID>()
         var updated = project
         var followed = 0
         var i = 0
@@ -257,9 +250,12 @@ extension DialogueTracking {
             // Do not overwrite an existing custom or non-injective time map.
             guard zip(xs, xs.dropFirst()).allSatisfy({ $0.time < $1.time }) else { continue }
             if hasSubject { followed += 1 }
+            for j in first..<i where smooth[j] != nil {
+                if let mediaID = probes[j].target?.mediaID { sourceIDs.insert(mediaID) }
+            }
             updated.tracks[plan.track].clips[index].keyframes.x = reduced(xs)
             updated.tracks[plan.track].clips[index].keyframes.y = reduced(ys)
         }
-        return (updated, followed)
+        return (updated, followed, sourceIDs)
     }
 }

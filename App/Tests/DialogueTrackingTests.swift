@@ -45,6 +45,7 @@ final class DialogueTrackingTests: XCTestCase {
         }
         let output = try Follow.apply(plan, to: p, observations: seen) { _ in 0.25 }
         XCTAssertEqual(output.followed, 1)
+        XCTAssertEqual(output.sourceIDs, [p.media[0].id])
         let cue = try XCTUnwrap(output.project.track(id)?.clips.first)
         XCTAssertEqual(cue.title, p.track(id)?.clips.first?.title)
         XCTAssertEqual(cue.title?.words.first?.speaker, 1)
@@ -151,6 +152,7 @@ final class DialogueTrackingTests: XCTestCase {
         XCTAssertTrue(ambiguous.probes.allSatisfy { $0.target == nil })
         let bottom = try Follow.apply(ambiguous, to: p, observations: observations) { _ in 0.4 }
         XCTAssertEqual(bottom.project, p)
+        XCTAssertTrue(bottom.sourceIDs.isEmpty)
     }
 
     func testWidthChangesEaseBeforeTheCaptionCutAndNeverCrossAPortraitEdge() throws {
