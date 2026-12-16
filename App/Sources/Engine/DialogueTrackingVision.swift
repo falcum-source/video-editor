@@ -64,18 +64,18 @@ extension DialogueTracking {
             generator.requestedTimeToleranceAfter = .zero
         }
 
-        func detect(at time: Time) async throws -> PictureBox? {
+        func detect(at time: Time) async throws -> Detection {
             let image = await withTaskCancellationHandler(operation: {
                 try? await generator.image(at: time.cm).image
             }, onCancel: { generator.cancelAllCGImageGeneration() })
             try Task.checkCancellation()
-            guard let image else { return nil }
+            guard let image else { return .blocked }
             return autoreleasepool {
                 let faces = VNDetectFaceRectanglesRequest()
                 let bodies = VNDetectHumanRectanglesRequest()
                 bodies.upperBodyOnly = true
                 let handler = VNImageRequestHandler(cgImage: image, options: [:])
-                guard (try? handler.perform([faces, bodies])) != nil else { return nil }
+                guard (try? handler.perform([faces, bodies])) != nil else { return .blocked }
                 func box(_ item: VNDetectedObjectObservation) -> PictureBox {
                     let rect = item.boundingBox
                     return PictureBox(lowerLeftX: Double(rect.minX), y: Double(rect.minY),
@@ -84,8 +84,11 @@ extension DialogueTracking {
                 let heads = faces.results ?? []
                 let people = bodies.results ?? []
                 guard heads.allSatisfy({ $0.confidence >= 0.5 }),
-                      people.allSatisfy({ $0.confidence >= 0.5 }) else { return nil }
-                return DialogueTracking.subject(faces: heads.map { box($0) }, people: people.map { box($0) })
+                      people.allSatisfy({ $0.confidence >= 0.5 }) else { return .blocked }
+                if heads.isEmpty && people.isEmpty { return .empty }
+                guard let head = DialogueTracking.subject(faces: heads.map { box($0) },
+                                                          people: people.map { box($0) }) else { return .blocked }
+                return .head(head)
             }
         }
     }
@@ -95,16 +98,10 @@ extension DialogueTracking {
         let time: Time
     }
 
-    /// A missing detection is reusable too. Keep only raw boxes for this
-    /// pass, never decoded frames or a clip's fitted/stabilised position.
-    private struct Detection {
-        let head: PictureBox?
-    }
-
     /// Call on the prepared caption track, before committing the edit.
     /// Missing pictures keep the generated position. A changed recording or
     /// cancellation invalidates the whole result, including earlier shots.
-    static func follow(project: Project, trackID: UUID, library: MediaLibrary,
+    static func follow(project: Project, trackID: UUID, library: MediaLibrary, style: CaptionStyle? = nil,
                        progress: @escaping @Sendable (Double) -> Void = { _ in }) async throws -> Result {
         let clock = ContinuousClock()
         let deadline = clock.now.advanced(by: .seconds(30))
@@ -123,7 +120,7 @@ extension DialogueTracking {
         try await validate(snapshots, in: library)
         var limited = plan.limited
         var detections: [SourceFrame: Detection] = [:]
-        var heads = [PictureBox?](repeating: nil, count: plan.probes.count)
+        var observations = [Detection](repeating: .blocked, count: plan.probes.count)
         var reader: Reader?
         var current: UUID?
         var lastProgress = -1
@@ -139,23 +136,42 @@ extension DialogueTracking {
             guard let clip = probe.target, let time = probe.source, let entry = sources[clip.mediaID],
                   time >= .zero, time < entry.length, let media = project.mediaItem(clip.mediaID),
                   time < media.duration else { continue }
-            let key = SourceFrame(media: clip.mediaID, time: time)
-            if detections[key] == nil {
-                if current != clip.mediaID {
-                    reader = Reader(entry.asset)
-                    current = clip.mediaID
+            let cue = project.tracks[plan.track].clips[probe.caption]
+            let path = suppliedPath(for: cue, style: style)
+            var head: PictureBox
+            if let path {
+                let previous = i > 0 ? plan.probes[i - 1] : nil
+                let next = i + 1 < plan.probes.count ? plan.probes[i + 1] : nil
+                guard let box = suppliedHead(path, at: probe, previous: previous, next: next) else {
+                    observations[i] = .supplied(nil)
+                    continue
                 }
-                detections[key] = Detection(head: try await reader?.detect(at: time))
+                head = box
+            } else {
+                let key = SourceFrame(media: clip.mediaID, time: time)
+                if detections[key] == nil {
+                    if current != clip.mediaID {
+                        reader = Reader(entry.asset)
+                        current = clip.mediaID
+                    }
+                    detections[key] = try await reader?.detect(at: time)
+                }
+                let detection = detections[key] ?? .blocked
+                guard case .head(let box) = detection else {
+                    observations[i] = detection
+                    continue
+                }
+                head = box
             }
-            guard var head = detections[key]?.head else { continue }
             if let setting = clip.stabilization {
                 guard let solution = StabilizationLibrary.shared.solution(for: setting) else { continue }
                 head = solution.stabilized(head, at: clip.sourceTime(at: probe.time), zoom: setting.crop)
             }
-            heads[i] = head
+            observations[i] = path == nil ? .head(head) : .supplied(head)
         }
         try Task.checkCancellation()
-        let output = try apply(plan, to: project, observations: heads) {
+        let output = try apply(plan, to: project, observations: heads(observations, plan: plan),
+                               carryAfterLoss: false) {
             GameDialogue.estimatedWidth(of: $0, in: project.settings)
         }
         try await validate(snapshots, in: library)

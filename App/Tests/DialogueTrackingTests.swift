@@ -261,4 +261,89 @@ final class DialogueTrackingTests: XCTestCase {
         let clear = try Follow.apply(plan, to: p, observations: plan.probes.map { _ in small }) { _ in 0.25 }
         XCTAssertEqual(clear.followed, 1)
     }
+
+    func testPartialOverlayStaysHomeUntilItsLastDisplayedFrame() throws {
+        var (p, id) = try sample(starts: [0], duration: 3)
+        let overlay = Clip(mediaID: p.media[0].id, start: Time(seconds: 1), duration: Time(seconds: 1))
+        p.tracks.append(Track(kind: .video, name: "V2", clips: [overlay]))
+        let plan = try Follow.plan(p, trackID: id)
+        let result = try Follow.apply(plan, to: p, observations: plan.probes.map { _ in face }) { _ in 0.2 }
+        let cue = try XCTUnwrap(result.project.track(id)?.clips.first)
+        for frame in 30..<60 {
+            let pose = cue.transform(at: Time(seconds: Double(frame) / 30))
+            XCTAssertEqual(pose.x, 0)
+            XCTAssertEqual(pose.y, 0.30)
+        }
+        XCTAssertEqual(cue.transform(at: overlay.end).x, face.centerX, accuracy: 0.001)
+    }
+
+    func testManualTrackingCannotBorrowAHeadAtStartOfPartlyTrackedLine() throws {
+        let (p, id) = try sample(starts: [1, 2])
+        let plan = try Follow.plan(p, trackID: id)
+        let seen = plan.probes.map { $0.time == Time(seconds: 2) ? nil : face }
+        let output = try Follow.apply(plan, to: p, observations: seen, carryAfterLoss: false) { _ in 0.25 }
+        let cue = try XCTUnwrap(output.project.track(id)?.clips.last)
+        XCTAssertEqual(output.followed, 2)
+        XCTAssertEqual(cue.transform(at: cue.start).y, 0.30)
+        XCTAssertEqual(cue.transform(at: cue.end).x, face.centerX, accuracy: 0.001)
+    }
+
+    func testDetectorBlinkNeedsSameSubjectOnBothSidesAndNeverBridgesACrossing() throws {
+        let (p, id) = try sample()
+        let plan = try Follow.plan(p, trackID: id)
+        let mid = plan.probes.count / 2
+        var input = plan.probes.map { _ in Follow.Detection.head(face) }
+        input[mid] = .empty
+        let repaired = Follow.heads(input, plan: plan)
+        XCTAssertTrue(repaired.allSatisfy { $0 == face })
+        let output = try Follow.apply(plan, to: p, observations: repaired) { _ in 0.25 }
+        let cue = try XCTUnwrap(output.project.track(id)?.clips.first)
+        XCTAssertTrue(cue.keyframes.y.allSatisfy { $0.value < 0 })
+        input[mid] = .blocked
+        XCTAssertTrue(Follow.heads(input, plan: plan)[mid...].allSatisfy { $0 == nil })
+        var other = face
+        other.centerX = 0.22
+        for i in mid..<input.count { input[i] = .head(other) }
+        XCTAssertTrue(Follow.heads(input, plan: plan)[mid...].allSatisfy { $0 == nil })
+        input[mid] = .empty
+        XCTAssertTrue(Follow.heads(input, plan: plan)[mid...].allSatisfy { $0 == nil })
+    }
+
+    func testSavedPathUsesOnlyReliableSameSpeakerSamplesOnSequenceClock() throws {
+        var (p, id) = try sample()
+        p.tracks[0].clips[0].reversed = true
+        let plan = try Follow.plan(p, trackID: id)
+        let cue = try XCTUnwrap(p.track(id)?.clips.first)
+        let probes = plan.probes
+        let probe = probes[2]
+        let step = Time(seconds: 0.1)
+        let a = TrackSample(time: probe.time - step, box: face)
+        var b = TrackSample(time: probe.time + step, box: face)
+        b.box.centerX += 0.04
+        let path = TrackedPath([a, b])
+        var style = CaptionStyle(speakerStyles: [CaptionSpeakerStyle(speaker: 1, followPath: path)], followSpeaker: true)
+        XCTAssertEqual(Follow.suppliedPath(for: cue, style: style), path)
+        XCTAssertNotEqual(probe.source, probe.time)
+        XCTAssertEqual(try XCTUnwrap(Follow.suppliedHead(path, at: probe)).centerX, -0.18, accuracy: 0.001)
+        XCTAssertNil(Follow.suppliedHead(path, at: probes[0]))
+        XCTAssertNil(Follow.suppliedHead(path, at: try XCTUnwrap(probes.last)))
+        b.confidence = 0.1
+        XCTAssertNil(Follow.suppliedHead(TrackedPath([a, b]), at: probe))
+        b.confidence = 1
+        b.time = probe.time + Time(seconds: 1)
+        XCTAssertNil(Follow.suppliedHead(TrackedPath([a, b]), at: probe))
+        let next = probes[3]
+        let hidden = TrackedPath([TrackSample(time: probe.time, box: face),
+                                  TrackSample(time: probe.time + Time(seconds: 0.03), box: face, confidence: 0),
+                                  TrackSample(time: next.time, box: face)])
+        XCTAssertNil(Follow.suppliedHead(hidden, at: probe, next: next))
+        XCTAssertNil(Follow.suppliedHead(hidden, at: next, previous: probe))
+        style.followSpeaker = false
+        XCTAssertNil(Follow.suppliedPath(for: cue, style: style))
+        style.followSpeaker = true
+        style.speakerStyles[0].speaker = 0
+        XCTAssertNil(Follow.suppliedPath(for: cue, style: style))
+        p.tracks[plan.track].clips[0].title?.words[0].speaker = nil
+        XCTAssertTrue(try Follow.plan(p, trackID: id).probes.isEmpty)
+    }
 }

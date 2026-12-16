@@ -45,7 +45,7 @@ enum DialogueTracking {
             if let selected, !selected.contains(cue.id) { continue }
             guard cue.isEnabled, let title = cue.title, !title.text.isEmpty, !cue.isRemapped,
                   cue.keyframes.x.isEmpty, cue.keyframes.y.isEmpty, cue.keyframes.motionPath == nil,
-                  Set(title.words.compactMap(\.speaker)).count <= 1 else { continue }
+                  Set(title.words.map(\.speaker)).count <= 1 else { continue }
             while segmentIndex < segments.count, segments[segmentIndex].range.end <= cue.start { segmentIndex += 1 }
             var i = segmentIndex
             let first = result.probes.count
@@ -266,8 +266,9 @@ extension DialogueTracking {
             while i < probes.count, probes[i].caption == index { i += 1 }
             guard let title = cue.title else { continue }
             let hasSubject = smooth[first..<i].contains { $0 != nil }
-            let carry = continuous(first, first - 1) && smooth[first - 1] != nil && smooth[first] == nil && i - first > 1
-            guard hasSubject || (carry && carryAfterLoss) else { continue }
+            let carry = carryAfterLoss && continuous(first, first - 1) && smooth[first - 1] != nil
+                && smooth[first] == nil && i - first > 1
+            guard hasSubject || carry else { continue }
             if carry { room[first] = max(0, 0.46 - (widths[index] ?? width(title)) * 0.53) }
             let home = Point(x: cue.transform.x, y: cue.transform.y)
             var xs: [Keyframe] = [], ys: [Keyframe] = []
@@ -276,8 +277,12 @@ extension DialogueTracking {
                 let p = here ?? home
                 let at = cue.sourceTime(at: probes[j].time)
                 let easing: Easing
-                if j + 1 < i, let here, let next = smooth[j + 1],
-                   !continuous(j, j + 1) || !nearby(here, next) {
+                // A stacked picture or transition can occupy an entire
+                // segment with only one home probe. Never ease through it
+                // toward a subject that is not yet visible.
+                if j + 1 < i, !continuous(j, j + 1) {
+                    easing = .hold
+                } else if j + 1 < i, let here, let next = smooth[j + 1], !nearby(here, next) {
                     easing = .hold
                 } else if j + 1 < i, (here == nil) != (smooth[j + 1] == nil) {
                     easing = .easeInOut

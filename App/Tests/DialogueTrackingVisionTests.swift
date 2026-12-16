@@ -32,6 +32,28 @@ final class DialogueTrackingVisionTests: XCTestCase {
         XCTAssertEqual(output.project, project)
         XCTAssertTrue(output.sources.isEmpty)
         try await output.validate(in: library)
+        // A supplied path is on the sequence clock. Repeated use of the
+        // same video must not borrow the first line's box or rerun Vision.
+        var named = project
+        for i in named.tracks[plan.track].clips.indices {
+            let clip = named.tracks[plan.track].clips[i]
+            let title = try XCTUnwrap(clip.title)
+            named.tracks[plan.track].clips[i].title?.words = [
+                TitleWord(text: title.text, start: .zero, duration: clip.duration, speaker: 0)
+            ]
+        }
+        let box = PictureBox(centerX: 0.18, centerY: 0, width: 0.1, height: 0.2)
+        let path = TrackedPath(plan.probes.filter { $0.caption == 0 }.map {
+            TrackSample(time: $0.time, box: box)
+        })
+        let style = CaptionStyle(speakerStyles: [CaptionSpeakerStyle(speaker: 0, followPath: path)], followSpeaker: true)
+        let saved = try JSONDecoder().decode(CaptionStyle.self, from: JSONEncoder().encode(style))
+        let pinned = try await DialogueTracking.follow(project: named, trackID: id, library: library, style: saved)
+        XCTAssertEqual(pinned.samples, 0)
+        XCTAssertEqual(pinned.followed, 1)
+        XCTAssertFalse(pinned.project.tracks[plan.track].clips[0].keyframes.x.isEmpty)
+        XCTAssertEqual(pinned.project.tracks[plan.track].clips[1], named.tracks[plan.track].clips[1])
+
         let cancelled = Task {
             withUnsafeCurrentTask { $0?.cancel() }
             return try await DialogueTracking.follow(project: project, trackID: id, library: library)
