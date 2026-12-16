@@ -122,8 +122,7 @@ enum CompositionBuilder {
                             if let to = audioLanes[k][l], piece.insert(source.track, reversed: reversedFrom, into: to, freezeEdges: false),
                                let mix = mixes2[k][l] {
                                 let boost = Volume.shape(mix, clip: clip, in: into?.window, out: outOf?.window, gain: paths[k].rampGain)
-                                programs[k][l]?.add(clip, before: before, after: after, boost: boost, stream: source.stream,
-                                                    rise: into?.window, fall: outOf?.window)
+                                programs[k][l]?.add(clip, boost: boost, stream: source.stream, into: into, outOf: outOf)
                             }
                         }
                     }

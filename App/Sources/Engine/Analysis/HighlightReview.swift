@@ -8,8 +8,8 @@ struct HighlightOptions: Equatable, Sendable {
     var keywords = HighlightKeywords.standard
     /// A part of the picture to watch (the kill feed): reads the frames. nil: none.
     var region: HighlightRegion? = nil
-    /// The sound stream with the player's voice (0 = the first). nil: the last one when the file has several,
-    /// else the voice is listened for in the one sound there is.
+    /// The sound stream with the player's voice (0 = the first). Automatic
+    /// prefers a known mic, falling back to the last track of unlabelled files.
     var voiceStream: Int? = nil
     /// Reads the frames for motion even without a region (every frame is decoded: slow on hours of video). A file
     /// read for scene detection has its motion already.
@@ -42,14 +42,42 @@ extension HighlightOptions {
     }
 }
 
+/// Trimming the pads, changing Count or moving Threshold does not change any
+/// cue. Keep one score per scan so long transcripts need no re-tokenisation.
+struct HighlightRanking: Sendable {
+    private let weights: HighlightWeights
+    private let keywords: HighlightKeywords
+    private let region: HighlightRegion?
+    let scores: HighlightScores
+    let duration: Time
+
+    init(_ signals: HighlightSignals, words: [TranscriptWord], options: HighlightOptions) {
+        weights = options.weights
+        keywords = options.keywords
+        region = options.region
+        duration = signals.duration
+        scores = options.score(signals, words: words)
+    }
+
+    func matches(_ options: HighlightOptions) -> Bool {
+        weights == options.weights && keywords == options.keywords && region == options.region
+    }
+}
+
 struct HighlightReview: Sendable {
+    let id = UUID()
     let items: [Highlight]
     let bars: [Double]
 
     init(signals: HighlightSignals, words: [TranscriptWord], options: HighlightOptions,
          range: TimeRange, rate: FrameRate) {
-        let scores = options.score(signals, words: words)
-        items = HighlightFinder.find(scores, duration: signals.duration, settings: options.settings,
+        self.init(ranking: HighlightRanking(signals, words: words, options: options),
+                  settings: options.settings, range: range, rate: rate)
+    }
+
+    init(ranking: HighlightRanking, settings: HighlightSettings, range: TimeRange, rate: FrameRate) {
+        let scores = ranking.scores
+        items = HighlightFinder.find(scores, duration: ranking.duration, settings: settings,
                                      within: range, frameRate: rate)
         let first = max(0, Int(range.start.seconds.rounded(.down)))
         let end = min(scores.seconds.count, Int(range.end.seconds.rounded(.up)))

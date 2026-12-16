@@ -24,14 +24,19 @@ final class ProjectStore: ObservableObject {
 
     /// Each project as it is on disk, for the projects this store has read or written: an open project is only
     /// written when it differs.
-    private var onDisk: [UUID: Project] = [:]
+    private var onDisk: [UUID: (project: Project, identity: MediaFileIdentity)] = [:]
+
+    private func cache(_ project: Project) {
+        onDisk[project.id] = MediaFileIdentity.readOnWorker(file(project.id)).map { (project, $0) }
+    }
 
     enum Failure: LocalizedError {
-        case noSuchProject, noName
+        case noSuchProject, noName, changed
 
         var errorDescription: String? {
             switch self {
             case .noSuchProject: return "That project is no longer on this device."
+            case .changed: return "The project changed or was removed. Open it again from Projects."
             case .noName: return "A project needs a name."
             }
         }
@@ -77,7 +82,7 @@ final class ProjectStore: ObservableObject {
         found.sort { $0.modified > $1.modified }
         summaries = found
         if keepsFullProjects {
-            projects = found.compactMap { onDisk[$0.id] ?? readProject($0.id) }
+            projects = found.compactMap { onDisk[$0.id]?.project ?? readProject($0.id) }
         } else if !projects.isEmpty {
             projects = []
         }
@@ -92,18 +97,17 @@ final class ProjectStore: ObservableObject {
     /// Reads a whole project to open it.
     func open(_ id: UUID) throws -> Project {
         guard contains(id) else { throw Failure.noSuchProject }
-        let data: Data
-        do { data = try Data(contentsOf: file(id)) } catch { throw Failure.noSuchProject }
-        let project = try ProjectFile.decode(data)
-        guard project.id == id else { throw Failure.noSuchProject }
-        onDisk[id] = project
-        return project
+        return try verifiedProject(id)
     }
 
-    /// The project as this store last read or wrote it, which is how it is on disk; nil if it isn't in the list.
+    /// Files can restore or replace a project without going through this store.
+    /// One stat of local project.json keeps a stale cache out of autosave and
+    /// relink checks, even for a replacement with the same length and date.
     func savedProject(_ id: UUID) -> Project? {
         guard contains(id) else { return nil }
-        if let known = onDisk[id] { return known }
+        if let known = onDisk[id], MediaFileIdentity.readOnWorker(file(id)) == known.identity {
+            return known.project
+        }
         return readProject(id)
     }
 
@@ -138,9 +142,16 @@ final class ProjectStore: ObservableObject {
     }
 
     private func readProject(_ id: UUID) -> Project? {
-        guard let data = try? Data(contentsOf: file(id)), let project = try? ProjectFile.decode(data),
-              project.id == id else { return nil }
-        onDisk[id] = project
+        try? verifiedProject(id)
+    }
+
+    private func verifiedProject(_ id: UUID) throws -> Project {
+        let url = file(id)
+        guard let before = MediaFileIdentity.readOnWorker(url),
+              let data = try? Data(contentsOf: url) else { throw Failure.noSuchProject }
+        let project = try ProjectFile.decode(data)
+        guard project.id == id, MediaFileIdentity.readOnWorker(url) == before else { throw Failure.noSuchProject }
+        onDisk[id] = (project, before)
         return project
     }
 
@@ -179,7 +190,7 @@ final class ProjectStore: ObservableObject {
         let data = try ProjectFile.encode(project)
         try FileManager.default.createDirectory(at: folder(project.id), withIntermediateDirectories: true)
         try ProjectStore.write(data, to: file(project.id))
-        onDisk[project.id] = project
+        cache(project)
         let now = Date()
         var fresh = ProjectSummary(project: project, created: summary(project.id)?.created ?? now, modified: now)
         // The summary is only a quicker way to read the list: without it the next launch reads the project itself.
@@ -219,7 +230,7 @@ final class ProjectStore: ObservableObject {
             try ProjectStore.write(SummaryFile.encode(summary),
                                    to: making.appendingPathComponent("summary.json", isDirectory: false))
             try files.moveItem(at: making, to: folder(newID))
-            onDisk[newID] = project
+            cache(project)
             guard let listed = readSummary(newID) else { throw Failure.noSuchProject }
             summaries.insert(listed, at: 0)
             if keepsFullProjects { projects.insert(project, at: 0) }

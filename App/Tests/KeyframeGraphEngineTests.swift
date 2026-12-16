@@ -49,6 +49,43 @@ final class KeyframeGraphEngineTests: XCTestCase {
         XCTAssertEqual(model.project.problems(), [])
     }
 
+    @MainActor
+    func testOneDragIsOneUndoAndCancelRestoresRemappedKey() throws {
+        var project = Project(name: "Retimed graph")
+        let item = MediaItem(name: "Interview", kind: .video, fileName: "interview.mov", duration: Time(seconds: 10))
+        project.media = [item]
+        let id = try project.insert(media: item.id, inTrack: project.videoTracks[0].id, at: .zero).id
+        try project.setKeyframe(.opacity, of: id, at: Time(seconds: 3), value: 0.4)
+        try project.setReversed(id, true)
+        try project.setSpeedRamp(id, [SpeedKey(time: .zero, speed: 1), SpeedKey(time: Time(seconds: 4), speed: 2)])
+        let store = ProjectStore(root: root.appendingPathComponent("Projects"))
+        let model = EditorModel(project: project, store: store, exportOnly: true)
+        defer { model.release() }
+        let channel = KeyframedProperty.clip(.opacity)
+        let first = try XCTUnwrap(model.allKeyframeTimes(channel, of: id).first)
+        let frame = project.settings.frameRate.frame
+        var time = first
+        model.beginDrag()
+        for _ in 0..<4 {
+            time = try XCTUnwrap(model.moveKeyframes(channel, of: id, at: [time], by: frame, valueBy: 0.2)?.first)
+        }
+        model.endDrag("Move keyframes")
+        let changed = model.project
+        XCTAssertEqual(changed.clip(id)?.keyframes.opacity.first?.value, 1)
+        XCTAssertEqual(model.undoName, "Move keyframes")
+        model.undo()
+        XCTAssertEqual(model.project, project)
+        XCTAssertFalse(model.canUndo)
+        model.redo()
+        XCTAssertEqual(model.project, changed)
+        model.beginDrag()
+        XCTAssertNotNil(model.moveKeyframes(channel, of: id, at: [time], by: -frame, valueBy: -0.4))
+        model.cancelDrag()
+        XCTAssertEqual(model.project, changed)
+        model.undo()
+        XCTAssertEqual(model.project, project)
+    }
+
     func testGraphEditsAreUndoSteps() async throws {
         let store = ProjectStore(root: root.appendingPathComponent("Projects", isDirectory: true))
         let project = try await SampleMedia.makeDemoProject(in: store)

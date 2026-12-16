@@ -95,7 +95,7 @@ final class AppSession: ObservableObject {
         if let current, current.project.id == id { return current }
         let project = try store.open(id)
         guard closeProject() else { throw SessionError.unsaved }
-        let model = EditorModel(project: project, store: store)
+        let model = try EditorModel(opening: project, store: store)
         current = model
         defaults.set(id.uuidString, forKey: AppSession.lastProjectKey)
         return model

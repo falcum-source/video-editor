@@ -1,0 +1,92 @@
+import EditorCore
+import XCTest
+@testable import Editor
+
+final class KeyframeGraphWindowTests: XCTestCase {
+    private func project() throws -> (Project, UUID) {
+        var project = Project(name: "Graph")
+        project.settings.frameRate = .fps30
+        let media = MediaItem(name: "Source", kind: .video, fileName: "Source.mov", duration: Time(seconds: 12),
+                              width: 640, height: 360, frameRate: .fps30)
+        project.media = [media]
+        let clip = try project.insert(media: media.id, inTrack: project.videoTracks[0].id, at: Time(seconds: 3))
+        return (project, clip.id)
+    }
+
+    func testTwoHourTimelineResolvesConsecutiveFramesAtEveryPanelWidth() {
+        let rate = FrameRate.ntsc60
+        let clip = TimeRange(start: Time(seconds: 30), duration: Time(seconds: 7200))
+        let center = clip.start + rate.time(ofFrame: 123456) + Time(flicks: 121)
+        let detail = KeyframeGraphWindow.focus(center, duration: .zero, in: clip, rate: rate)
+        XCTAssertEqual(detail.start, center - rate.frame)
+        XCTAssertEqual(detail.end, center + rate.frame)
+        for width in [220, 320, 500, 1024] {
+            let axes = GraphAxes(size: CGSize(width: width, height: 160), range: detail, bounds: -3...3)
+            XCTAssertGreaterThan(axes.x(center) - axes.x(center - rate.frame), 44)
+            for instant in [detail.start, center, detail.end] {
+                let point = axes.point(instant, 1.3)
+                XCTAssertEqual(axes.time(point.x), instant)
+                XCTAssertEqual(axes.value(point.y), 1.3, accuracy: 1e-10)
+            }
+        }
+        XCTAssertEqual(KeyframeGraphWindow.focus(clip.end, duration: .zero, in: clip, rate: rate).end, clip.end)
+        XCTAssertEqual(KeyframeGraphWindow.focus(clip.start, duration: .zero, in: clip, rate: rate).start, clip.start)
+        let single = TimeRange(start: clip.start, duration: rate.frame)
+        XCTAssertEqual(KeyframeGraphWindow.focus(center, duration: .zero, in: single, rate: rate), single)
+    }
+
+    func testSubframeDragSnapsOnlyOffsetWithoutEscapingWindow() {
+        let rate = FrameRate.fps30
+        let key = Time(seconds: 3) + rate.frame.scaled(by: 0.65)
+        let window = TimeRange(start: Time(seconds: 3), duration: rate.time(ofFrame: 4))
+        XCTAssertEqual(KeyframeGraphWindow.offset(from: key, to: window.start, in: window, rate: rate), .zero)
+        XCTAssertEqual(KeyframeGraphWindow.offset(from: key, to: window.end, in: window, rate: rate), rate.time(ofFrame: 3))
+        XCTAssertEqual(KeyframeGraphWindow.offset(from: key, to: key + rate.frame, in: window, rate: rate), rate.frame)
+    }
+
+    func testTrimReverseAndRampMatchActualSourceAtEverySample() throws {
+        var (p, id) = try project()
+        for (time, value) in [(3.0, 0.0), (6.0, 0.2), (9.0, 0.75), (15.0, 1.0)] {
+            try p.setKeyframe(.opacity, of: id, at: Time(seconds: time), value: value)
+        }
+        try p.trimStart(id, to: Time(seconds: 4))
+        try p.trimEnd(id, to: Time(seconds: 13))
+        try p.setReversed(id, true)
+        try p.setSpeedRamp(id, [SpeedKey(time: .zero, speed: 0.75), SpeedKey(time: Time(seconds: 4), speed: 2)])
+        let clip = try XCTUnwrap(p.clip(id))
+        let graph = try p.graphSamples(property: .clip(.opacity), clip: id, range: clip.range, count: 65)
+        let keys = KeyframeGraphWindow.visible(graph, clip: clip)
+        XCTAssertEqual(keys.map(\.sourceTime), [Time(seconds: 6), Time(seconds: 3)])
+        let key = try XCTUnwrap(keys.first)
+        XCTAssertNotEqual(key.time, p.settings.frameRate.snap(key.time))
+        XCTAssertEqual(clip.sourceTime(at: key.time).flicks, key.sourceTime.flicks, accuracy: 1)
+        let range = KeyframeGraphWindow.focus(key.time, duration: .zero, in: clip.range, rate: p.settings.frameRate)
+        let zoomed = try p.graphSamples(property: .clip(.opacity), clip: id, range: range, count: 100)
+        XCTAssertTrue(zoomed.samples.contains { $0.time == key.time })
+        for sample in zoomed.samples {
+            XCTAssertEqual(sample.value, clip.value(of: .opacity, at: sample.time), accuracy: 1e-8)
+            XCTAssertLessThanOrEqual(sample.speed, 0)
+        }
+        let step = p.settings.frameRate.frame
+        let moved = try p.moveKeyframes(.clip(.opacity), of: id, at: [key.time], by: step, valueBy: 0.5)
+        XCTAssertEqual(try XCTUnwrap(moved.first).flicks, (key.time + step).flicks, accuracy: 1)
+        XCTAssertEqual(p.clip(id)?.keyframes.opacity.first { $0.value == 1 }?.time, clip.sourceTime(at: key.time + step))
+    }
+
+    func testFlatParameterHasUsableRangeAndOffscreenHandlesDoNotFlattenZoom() throws {
+        var (p, id) = try project()
+        let a = Time(seconds: 5), b = Time(seconds: 8)
+        try p.setKeyframe(.volume, of: id, at: a, value: 0)
+        let flat = try p.graphSamples(property: .clip(.volume), clip: id, range: try XCTUnwrap(p.clip(id)).range, count: 10)
+        let full = try XCTUnwrap(p.clip(id)).range
+        let bounds = KeyframeGraphWindow.bounds(flat, range: full, selection: a, property: .clip(.volume), limits: 0...4)
+        XCTAssertEqual(bounds, 0...4)
+        try p.setKeyframe(.volume, of: id, at: b, value: 1)
+        try p.setKeyframeHandle(.clip(.volume), of: id, at: a, side: .outgoing, speed: 1000, influence: 0.5)
+        let narrow = KeyframeGraphWindow.focus(b, duration: .zero, in: full, rate: p.settings.frameRate)
+        let local = try p.graphSamples(property: .clip(.volume), clip: id, range: narrow, count: 100)
+        XCTAssertGreaterThan(local.valueBounds.upperBound, 100)
+        let zoom = KeyframeGraphWindow.bounds(local, range: narrow, selection: b, property: .clip(.volume), limits: 0...4)
+        XCTAssertLessThanOrEqual(zoom.upperBound, 4)
+    }
+}

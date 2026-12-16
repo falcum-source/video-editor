@@ -39,11 +39,50 @@ enum ExportError: LocalizedError {
         }
     }
 
+    /// The preflight, AVAssetWriter and final Files move can all report low
+    /// storage differently. Only retry after the user has made room.
+    static func isStorageFull(_ error: Error) -> Bool {
+        if case ExportError.notEnoughSpace = error { return true }
+        var cause: Error? = error
+        if let failure = error as? ExportRenderer.Failure {
+            switch failure {
+            case .reading(let inner), .writing(let inner): cause = inner
+            default: return false
+            }
+        }
+        for _ in 0..<8 {
+            guard let underlying = cause else { break }
+            let ns = underlying as NSError
+            if ns.domain == NSCocoaErrorDomain && ns.code == CocoaError.fileWriteOutOfSpace.rawValue
+                || ns.domain == NSPOSIXErrorDomain && ns.code == Int(ENOSPC)
+                || ns.domain == AVFoundationErrorDomain && ns.code == AVError.Code.diskFull.rawValue { return true }
+            cause = ns.userInfo[NSUnderlyingErrorKey] as? Error
+        }
+        return false
+    }
+
+    /// Leaving the app doesn't make an offline clip or an unsupported preset
+    /// transient. Only the renderer can fail because its resources were suspended.
+    static func canRestartAfterSuspension(_ error: Error) -> Bool {
+        if case ExportError.interruptedInBackground = error { return true }
+        guard let failure = error as? ExportRenderer.Failure, !isStorageFull(error) else { return false }
+        switch failure {
+        case .reading: return true
+        case .writing(let cause):
+            guard let ns = cause as NSError?, ns.domain == AVFoundationErrorDomain else { return true }
+            return ns.code != AVError.Code.encoderNotFound.rawValue
+        default: return false
+        }
+    }
+
     /// Any error from an export, as a sentence for the user.
     static func message(for error: Error, wasInBackground: Bool = false) -> String {
         if let known = error as? LocalizedError, let text = known.errorDescription,
            error is ExportError || error is ExportSettingsError || error is EditorModel.Failure {
             return text
+        }
+        if isStorageFull(error) {
+            return "The device ran out of space while exporting. Free up some space and try again."
         }
         if let failure = error as? ExportRenderer.Failure {
             switch failure {
@@ -59,7 +98,6 @@ enum ExportError: LocalizedError {
             case .writing(let underlying):
                 if let av = underlying.map({ $0 as NSError }), av.domain == AVFoundationErrorDomain {
                     switch AVError.Code(rawValue: av.code) {
-                    case .diskFull?: return "The device ran out of space while exporting. Free up some space and try again."
                     case .encoderNotFound?: return "This device has no encoder for these settings. Try H.264 or a smaller size."
                     case .encoderTemporarilyUnavailable?, .mediaServicesWereReset?:
                         return wasInBackground ? ExportError.interruptedInBackground.errorDescription!

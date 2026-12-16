@@ -110,7 +110,7 @@ struct MusicLengthPanel: View {
                 .pickerStyle(.segmented)
                 .frame(minHeight: 44)
                 .disabled(running)
-                Text("Remix uses the whole recording and replaces the clip with grouped cuts. Keyframes won’t carry over.")
+                Text("Remix uses the whole recording and replaces the clip with grouped cuts. Remove clip keyframes first.")
                     .font(.footnote).foregroundStyle(.secondary)
                 if let issue { Text(issue).font(.footnote).foregroundStyle(.orange) }
                 if running {
@@ -162,7 +162,7 @@ struct MusicLengthPanel: View {
 }
 
 struct HighlightPanel: View {
-    let model: EditorModel
+    @ObservedObject var model: EditorModel
     let clip: Clip
     @ObservedObject var progress: HighlightProgress
     let close: () -> Void
@@ -175,35 +175,43 @@ struct HighlightPanel: View {
     @State private var showCues = false
     @State private var fade: Double = 0.5
     @State private var scanID = UUID()
+    @State private var prepared = false
 
     private struct Request: Equatable {
         let options: HighlightOptions
         let scanID: UUID
     }
-    @State private var running = false
+    @State private var scan: Task<Void, Never>?
+    @State private var applying: Task<Void, Never>?
+    @State private var context: HighlightContext?
+    @State private var identity: MediaFileIdentity?
+    @State private var ranking: HighlightRanking?
+    @State private var error: String?
+    private var running: Bool { scan != nil }
+    private var current: Bool {
+        guard let context, let identity, context.clip == clip, model.acceptsHighlights(context),
+              model.library.entry(clip.mediaID)?.fileIdentity == identity else { return false }
+        return true
+    }
 
     var body: some View {
         ScrollView {
             VStack(spacing: 6) {
-                controls.disabled(running)
+                controls.disabled(running || applying != nil)
+                if let error { Text(error).foregroundStyle(.orange) }
                 if running {
                     ProgressView(progress.phase?.title ?? "Reading clip", value: progress.fraction)
-                    Button("Cancel") { model.cancelHighlights() }.frame(minHeight: 44)
+                    Button("Cancel") { scan?.cancel() }.frame(minHeight: 44)
                 } else if signals != nil {
-                    if scored == options, let review {
-                        results(review)
+                    if let review {
+                        results(review).disabled(scored != options)
                     } else { ProgressView("Ranking moments") }
                 } else {
-                    Button {
-                        running = true
-                        Task { @MainActor in
-                            model.player.pause()
-                            signals = await model.highlightSignals(of: clip.mediaID, options: options)
-                            scanID = UUID()
-                            running = false
-                            if signals == nil, model.message != nil { close() }
-                        }
-                    } label: {
+                    if options.readPicture || options.region != nil {
+                        Text("Scans the whole video for motion. Only moments inside this clip are shown.")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
+                    Button { analyse() } label: {
                         Text("Analyse clip").frame(maxWidth: .infinity, minHeight: 44)
                     }
                     .buttonStyle(.borderedProminent).disabled(progress.isRunning)
@@ -217,29 +225,88 @@ struct HighlightPanel: View {
         .toolbar(.visible, for: .navigationBar)
         .navigationBarBackButtonHidden(running)
         .interactiveDismissDisabled(running)
+        .onAppear {
+            guard !prepared else { return }
+            prepared = true
+            if let item = model.project.mediaItem(clip.mediaID), item.kind == .video && !item.hasAudio {
+                options.readPicture = true
+            }
+        }
+        .onDisappear {
+            scan?.cancel()
+            applying?.cancel()
+        }
         .onChange(of: options) { previous, next in
             if previous.region != next.region || previous.voiceStream != next.voiceStream ||
                 previous.readPicture != next.readPicture {
                 signals = nil
+                ranking = nil
                 review = nil
+                context = nil
+                omitted.removeAll()
                 scored = nil
             }
         }
         .task(id: Request(options: options, scanID: scanID)) {
-            guard let signals else { return }
-            try? await Task.sleep(for: .milliseconds(160))
-            guard !Task.isCancelled else { return }
-            let words = model.transcript(of: clip.mediaID)?.words ?? []
-            let rate = model.project.settings.frameRate
+            guard let signals, let context else { return }
             let settings = options
-            let range = clip.sourceRange
-            let result = await Task.detached(priority: .userInitiated) {
-                HighlightReview(signals: signals, words: words, options: settings, range: range, rate: rate)
+            let cached = ranking.flatMap { $0.matches(settings) ? $0 : nil }
+            if cached == nil && ranking != nil { try? await Task.sleep(for: .milliseconds(120)) }
+            guard !Task.isCancelled else { return }
+            let resultPair = await Task.detached(priority: .userInitiated) {
+                let next = cached ?? HighlightRanking(signals, words: context.transcript?.words ?? [], options: settings)
+                return (next, HighlightReview(ranking: next, settings: settings.settings,
+                                              range: context.clip.sourceRange, rate: context.rate))
             }.value
             guard !Task.isCancelled else { return }
+            let (next, result) = resultPair
+            ranking = next
             omitted.formIntersection(result.items.map(\.peak))
             review = result
             scored = settings
+        }
+    }
+
+    private func analyse() {
+        guard !running, !progress.isRunning, let snapshot = model.highlightContext(clip) else { return }
+        error = nil
+        review = nil
+        ranking = nil
+        scored = nil
+        model.player.pause()
+        var settings = options
+        if settings.voiceStream == nil { settings.voiceStream = model.suggestedHighlightVoice(for: clip) }
+        scan = Task { @MainActor in
+            defer { scan = nil }
+            guard !Task.isCancelled,
+                  let found = await model.highlightSignals(of: clip.mediaID, options: settings) else {
+                if !Task.isCancelled {
+                    error = model.message ?? "Couldn’t read this recording."
+                    model.message = nil
+                }
+                return
+            }
+            guard !Task.isCancelled else { return }
+            context = snapshot
+            identity = model.library.entry(clip.mediaID)?.fileIdentity
+            signals = found
+            scanID = UUID()
+        }
+    }
+
+    private func apply(_ result: HighlightReview, _ edit: @escaping () -> Void) {
+        guard applying == nil, let entry = model.library.entry(clip.mediaID) else { return }
+        let excluded = omitted
+        applying = Task { @MainActor in
+            defer { applying = nil }
+            let file = await MediaFileIdentity.read(entry.asset.url)
+            guard !Task.isCancelled else { return }
+            guard current, file == identity, excluded == omitted, review?.id == result.id, scored == options else {
+                error = "The clip or picks changed. Review them again."
+                return
+            }
+            edit()
+            close()
         }
     }
 
@@ -257,12 +324,27 @@ struct HighlightPanel: View {
         }
         let streams = model.audioStreams(of: clip.mediaID)
         if streams.count > 1 {
-            Picker("Voice track", selection: $options.voiceStream) {
-                Text("Automatic (last track)").tag(nil as Int?)
-                ForEach(streams, id: \.index) { stream in
-                    Text(stream.label).tag(Optional(stream.index))
+            let auto = model.suggestedHighlightVoice(for: clip)
+            let suggestion = streams.first { $0.index == auto }?.label ?? "Last track"
+            let chosen = streams.first { $0.index == options.voiceStream }?.label ?? "Auto · " + suggestion
+            Menu {
+                Picker("Voice track", selection: $options.voiceStream) {
+                    Text("Auto · " + suggestion).tag(nil as Int?)
+                    ForEach(streams, id: \.index) { stream in
+                        Text(stream.label).tag(Optional(stream.index))
+                    }
+                }.pickerStyle(.inline)
+            } label: {
+                HStack {
+                    Text("Voice track").foregroundStyle(.primary)
+                    Spacer(minLength: 4)
+                    Text(chosen).multilineTextAlignment(.trailing)
+                    Image(systemName: "chevron.up.chevron.down").font(.caption)
                 }
-            }.frame(minHeight: 44)
+                .frame(minHeight: 46).contentShape(Rectangle())
+            }
+            .accessibilityLabel("Voice track")
+            .accessibilityValue(chosen)
         }
         let settings = options.settings
         slider("Count", Double(settings.maxCount ?? 10), 1...50) { options.settings.maxCount = Int($0) }
@@ -317,7 +399,7 @@ struct HighlightPanel: View {
     @ViewBuilder private func results(_ result: HighlightReview) -> some View {
         let items = result.items.filter { !omitted.contains($0.peak) }
         let rate = model.project.settings.frameRate
-        let valid = model.project.clip(clip.id) == clip
+        let valid = current
         Canvas { context, size in
             let step = size.width / CGFloat(max(1, result.bars.count))
             for (index, score) in result.bars.enumerated() {
@@ -334,6 +416,10 @@ struct HighlightPanel: View {
         } else if result.items.isEmpty {
             Text("No highlights. Lower the threshold to try again.")
         } else {
+            if clip.reversed || clip.speed != 1 || clip.speedRamp != nil {
+                Text("Jumps and markers follow this edit. Subclips and sequences use the original recording in source order.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
             Picker("Sequence crossfade", selection: $fade) {
                 Text("Cut").tag(0.0)
                 Text("0.5 s").tag(0.5)
@@ -341,21 +427,18 @@ struct HighlightPanel: View {
             }.pickerStyle(.segmented).frame(minHeight: 44)
             Menu {
                 Button("Add markers") {
-                    model.addHighlightMarkers(items, mediaID: clip.mediaID, clipID: clip.id)
-                    close()
+                    apply(result) { model.addHighlightMarkers(items, mediaID: clip.mediaID, clipID: clip.id) }
                 }
                 Button("Make subclips") {
-                    model.makeHighlightSubclips(items, mediaID: clip.mediaID)
-                    close()
+                    apply(result) { model.makeHighlightSubclips(items, mediaID: clip.mediaID) }
                 }
                 Button("Assemble new sequence") {
-                    model.assembleHighlights(items, mediaID: clip.mediaID, crossfade: Time(seconds: fade), open: true)
-                    close()
+                    apply(result) { model.assembleHighlights(items, mediaID: clip.mediaID, crossfade: Time(seconds: fade), open: true) }
                 }
             } label: {
                 Label("Use \(items.count) highlights", systemImage: "chevron.down")
                     .frame(maxWidth: .infinity, minHeight: 44)
-            }.buttonStyle(.borderedProminent).disabled(items.isEmpty)
+            }.buttonStyle(.borderedProminent).disabled(items.isEmpty || applying != nil)
             ForEach(result.items, id: \.peak) { item in
                 Divider()
                 HStack {
@@ -369,11 +452,14 @@ struct HighlightPanel: View {
                     .accessibilityLabel(included ? "Exclude highlight" : "Include highlight")
                     let time = HighlightReview.jump(item, clip: clip, rate: rate)
                     Button {
+                        guard current, review?.id == result.id else { return }
                         model.player.pause()
                         model.player.seek(to: time)
                     } label: {
                         VStack(alignment: .leading) {
                             Text(rate.timecode(time)).monospacedDigit()
+                            Text("\(item.range.duration.seconds, specifier: "%.1f") s of source")
+                                .font(.caption).foregroundStyle(.secondary)
                             Text(item.summary).font(.caption).foregroundStyle(.secondary)
                         }
                         .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)

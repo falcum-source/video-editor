@@ -11,6 +11,7 @@ struct KeyframeGraphSheet: View {
     @State private var selection: EditorCore.Time?
     @State private var feedback = ""
     @State private var seekTime: EditorCore.Time?
+    @State private var window: EditorCore.TimeRange?
 
     private let sky = Color(red: 0.53, green: 0.78, blue: 1)
 
@@ -18,8 +19,9 @@ struct KeyframeGraphSheet: View {
         VStack(spacing: 4) {
             header
             if let clip = model.project.clip(clipID) {
-                if let graph = model.keyframeGraph(property, of: clipID, range: clip.range) {
-                    editor(graph, range: clip.range)
+                let range = window ?? clip.range
+                if let graph = model.keyframeGraph(property, of: clipID, range: range) {
+                    editor(graph, clip: clip, range: range)
                 } else {
                     unavailable("This setting is no longer available.")
                 }
@@ -34,6 +36,11 @@ struct KeyframeGraphSheet: View {
         .buttonStyle(.plain)
         .preferredColorScheme(.dark)
         .presentationDetents([.medium, .large])
+        .onChange(of: model.project.clip(clipID)?.range) { _, _ in
+            window = nil
+            selection = nil
+            seekTime = nil
+        }
         .task(id: feedback) {
             guard !feedback.isEmpty else { return }
             try? await Task.sleep(for: .seconds(3))
@@ -60,7 +67,7 @@ struct KeyframeGraphSheet: View {
                 mode(false)
                 mode(true)
             }
-            .background(.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 6))
+            .background(.white.opacity(0.06))
             Button { dismiss() } label: {
                 Image(systemName: "xmark").frame(width: 44, height: 44).contentShape(Rectangle())
             }
@@ -75,27 +82,29 @@ struct KeyframeGraphSheet: View {
                 .font(.caption.bold())
                 .foregroundStyle(active ? sky : .white)
                 .frame(minWidth: 56, minHeight: 44)
-                .background(sky.opacity(active ? 0.19 : 0), in: RoundedRectangle(cornerRadius: 5))
+                .background(sky.opacity(active ? 0.19 : 0))
                 .contentShape(Rectangle())
         }
         .accessibilityIdentifier(showSpeed ? "keyframe.graph.speed" : "keyframe.graph.value")
         .accessibilityAddTraits(active ? .isSelected : [])
     }
 
-    private func editor(_ graph: KeyframeGraph, range: EditorCore.TimeRange) -> some View {
-        // Trimmed and reversed clips can have hidden keys or keys in reverse timeline order.
-        let keys = graph.keyframes.filter { (range.start...range.end).contains($0.time) }.sorted { $0.time < $1.time }
+    private func editor(_ sampled: KeyframeGraph, clip: Clip, range: EditorCore.TimeRange) -> some View {
+        let keys = KeyframeGraphWindow.visible(sampled, clip: clip)
+        let graph = displayGraph(sampled, keys: keys)
         let key = keys.first { $0.time == selection }
         let cursor = key?.time ?? seekTime ?? model.player.time
         return VStack(spacing: 4) {
+            graphTools(clip, range: range, cursor: cursor)
             KeyframeGraphPlot(model: model, clipID: clipID, property: property, range: range,
-                              graph: graph, speed: speed, selection: $selection, seekTime: $seekTime)
-                .frame(maxWidth: .infinity, minHeight: 130, maxHeight: .infinity)
-                .background(.black.opacity(0.26), in: RoundedRectangle(cornerRadius: 6))
+                              graph: graph, speed: speed, limits: model.keyframeValueLimits(property, of: clipID),
+                              selection: $selection, seekTime: $seekTime)
+                .frame(maxWidth: .infinity, minHeight: 100, maxHeight: .infinity)
+                .background(.black.opacity(0.26))
             readout(graph, key: key)
             HStack(spacing: 0) {
-                arrow(keys.last { $0.time < cursor }, forward: false)
-                arrow(keys.first { $0.time > cursor }, forward: true)
+                arrow(keys.last { $0.time < cursor }, forward: false, clip: clip)
+                arrow(keys.first { $0.time > cursor }, forward: true, clip: clip)
                 interpolation(key)
                 Button {
                     guard let key else { return }
@@ -108,7 +117,8 @@ struct KeyframeGraphSheet: View {
                 .disabled(key == nil)
                 Button {
                     if let time = model.pasteKeyframes(into: property, of: clipID, at: model.player.time)?.first {
-                        selection = time
+                        let actual = clip.timelineTime(atSource: clip.sourceTime(at: time))
+                        reveal(actual, in: clip)
                         feedback = "Pasted at the playhead."
                     } else {
                         feedback = "Couldn’t paste. Tap inside the clip and check the track lock."
@@ -121,11 +131,107 @@ struct KeyframeGraphSheet: View {
                 .disabled(!model.canPasteKeyframes)
             }
             .foregroundStyle(sky)
+            .disabled(model.isDragging)
         }
         .onAppear {
             let time = model.player.time
             selection = keys.min { abs(($0.time - time).flicks) < abs(($1.time - time).flicks) }?.time
         }
+    }
+
+    private func displayGraph(_ graph: KeyframeGraph, keys: [KeyframeGraphKey]) -> KeyframeGraph {
+        var visible = graph
+        visible.keyframes = keys
+        return visible
+    }
+
+    private func reveal(_ time: Time, in clip: Clip) {
+        selection = time
+        seekTime = time
+        feedback = ""
+        if let window, !(window.start...window.end).contains(time) {
+            zoom(window.duration, around: time, in: clip)
+        }
+        model.player.pause()
+        model.editorSeek(time)
+    }
+
+    private func zoom(_ duration: Time, around cursor: Time, in clip: Clip) {
+        guard !model.isDragging else { return }
+        let next = KeyframeGraphWindow.focus(cursor, duration: duration, in: clip.range,
+                                             rate: model.project.settings.frameRate)
+        window = next == clip.range ? nil : next
+        feedback = ""
+    }
+
+    // An unrelated undo could remove this sheet's clip or effect and strand Redo.
+    private func graphEdit(_ name: String?) -> Bool {
+        guard let name else { return false }
+        return ["Move keyframes", "Keyframe handle", "Keyframe interpolation", "Paste keyframes"].contains(name)
+    }
+
+    private func history(redo: Bool, cursor: Time) {
+        guard !model.isDragging else { return }
+        // Moving a key preserves its order. After an undo across a long
+        // interval the nearest key by time can be its neighbour instead.
+        let move = (redo ? model.redoName : model.undoName) == "Move keyframes"
+        let index = move ? model.allKeyframeTimes(property, of: clipID).firstIndex(of: cursor) : nil
+        if redo { model.redo() } else { model.undo() }
+        guard let clip = model.project.clip(clipID) else { return }
+        let times = model.allKeyframeTimes(property, of: clipID)
+        let visible = clip.start...clip.end
+        if let index, times.indices.contains(index), visible.contains(times[index]) {
+            reveal(times[index], in: clip)
+        } else if let closest = times.filter(visible.contains).min(by: { abs(($0 - cursor).flicks) < abs(($1 - cursor).flicks) }) {
+            reveal(closest, in: clip)
+        } else {
+            selection = nil
+            feedback = ""
+        }
+    }
+
+    private func graphTools(_ clip: Clip, range: EditorCore.TimeRange, cursor: Time) -> some View {
+        let rate = model.project.settings.frameRate
+        let frames = max(1, rate.frameIndex(at: rate.ceil(range.duration)))
+        let detail = rate.frame.scaled(by: 2)
+        return HStack(spacing: 0) {
+            Button { history(redo: false, cursor: cursor) } label: { icon("arrow.uturn.backward") }
+                .disabled(!model.canUndo || !graphEdit(model.undoName))
+                .accessibilityLabel("Undo " + (model.undoName ?? ""))
+                .accessibilityIdentifier("keyframe.graph.undo")
+            Button { history(redo: true, cursor: cursor) } label: { icon("arrow.uturn.forward") }
+                .disabled(!model.canRedo || !graphEdit(model.redoName))
+                .accessibilityLabel("Redo " + (model.redoName ?? ""))
+                .accessibilityIdentifier("keyframe.graph.redo")
+            Spacer(minLength: 0)
+            Button { zoom(range.duration.scaled(by: 2), around: cursor, in: clip) } label: {
+                icon("minus.magnifyingglass")
+            }
+            .accessibilityLabel("Zoom graph out")
+            .disabled(window == nil)
+            Menu {
+                Button("Fit clip") { zoom(clip.duration, around: cursor, in: clip) }
+                Button("One second") { zoom(Time(seconds: 1), around: cursor, in: clip) }
+                Button("Frame detail") { zoom(detail, around: cursor, in: clip) }
+            } label: {
+                HStack(spacing: 4) {
+                    Text(window == nil ? "Fit" : "\(frames)f").lineLimit(1).minimumScaleFactor(0.65)
+                    Image(systemName: "chevron.down")
+                }
+                .font(.caption.monospacedDigit())
+                .frame(minWidth: 44, minHeight: 44)
+            }
+            .accessibilityLabel("Graph zoom")
+            .accessibilityValue("\(frames) frames")
+            .accessibilityIdentifier("keyframe.graph.zoom")
+            Button { zoom(range.duration.scaled(by: 0.5), around: cursor, in: clip) } label: {
+                icon("plus.magnifyingglass")
+            }
+            .accessibilityLabel("Zoom graph in")
+            .disabled(range.duration <= detail)
+        }
+        .foregroundStyle(sky)
+        .disabled(model.isDragging)
     }
 
     private func readout(_ graph: KeyframeGraph, key: KeyframeGraphKey?) -> some View {
@@ -146,15 +252,14 @@ struct KeyframeGraphSheet: View {
             }
         }
         .font(.caption.monospacedDigit())
+        .lineLimit(2)
         .frame(minHeight: 22)
     }
 
-    private func arrow(_ key: KeyframeGraphKey?, forward: Bool) -> some View {
+    private func arrow(_ key: KeyframeGraphKey?, forward: Bool, clip: Clip) -> some View {
         Button {
             guard let key else { return }
-            selection = key.time
-            model.editorSeek(model.project.settings.frameRate.snap(key.time))
-            feedback = ""
+            reveal(key.time, in: clip)
         } label: {
             icon(forward ? "chevron.right" : "chevron.left")
         }
@@ -189,7 +294,7 @@ struct KeyframeGraphSheet: View {
             }
             .font(.caption.bold())
             .frame(maxWidth: .infinity, minHeight: 44)
-            .background(sky.opacity(0.12), in: RoundedRectangle(cornerRadius: 5))
+            .background(sky.opacity(0.12))
         }
         .accessibilityLabel("Interpolation")
         .accessibilityValue(title)

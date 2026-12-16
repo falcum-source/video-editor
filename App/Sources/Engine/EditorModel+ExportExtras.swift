@@ -198,11 +198,7 @@ extension EditorModel {
             throw ExportError.failed("There are no captions to export. Add captions first, or choose another track.")
         }
         let text = SubtitleWriter.text(cues, format: format)
-        let folder = try EditorModel.freshFolder("Subtitles")
-        let url = folder.appendingPathComponent(EditorModel.fileName(for: rootProject.name))
-            .appendingPathExtension(format.fileExtension)
-        try text.write(to: url, atomically: true, encoding: .utf8)
-        return url
+        return try CaptionExport.write(text, name: EditorModel.fileName(for: rootProject.name), format: format)
     }
 
     // MARK: Chapters

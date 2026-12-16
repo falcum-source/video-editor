@@ -36,6 +36,7 @@ extension EditorModel {
         let selected = selectedClipIDs
         var survivors: [RecordingGroup: UUID] = [:]
         let label = layout == .merged ? "Merge audio tracks" : "Separate audio tracks"
+        var refusal: StreamLayoutSafety?
         let done = proEdit(label) { timeline in
             var handled = Set<RecordingGroup>()
             for id in clips {
@@ -70,9 +71,16 @@ extension EditorModel {
                     }
                     targets = try timeline.separateAudioStreams(id).map(\.id)
                 }
+                do {
+                    try StreamLayoutSafety.check(siblings, targets: targets, from: before, in: &timeline)
+                } catch let error as StreamLayoutSafety {
+                    refusal = error
+                    throw error
+                }
                 try Self.routeCensors(siblings, to: targets, in: &timeline)
             }
         }
+        if let refusal { message = refusal.message }
         guard done, !survivors.isEmpty else { return done }
 
         // The selected stream can disappear on merge. Keep its picture selected if it was the primary

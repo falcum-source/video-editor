@@ -810,7 +810,15 @@ struct EditorView: View {
     }
 
     private var mediaList: some View {
-        browserContent.modifier(MediaDropTarget(model: model))
+        // A short Program row can leave just three points below both media bars.
+        // Keep one thumbnail row reachable without remounting a selection on resize.
+        GeometryReader { area in
+            let height = max(area.size.height, 194)
+            ScrollView(height > area.size.height ? .vertical : [], showsIndicators: false) {
+                browserContent.frame(width: area.size.width, height: height)
+            }
+        }
+        .modifier(MediaDropTarget(model: model))
     }
 
     private func mediaTab(photos: Bool) -> some View {
@@ -818,6 +826,7 @@ struct EditorView: View {
         return ViewThatFits(in: .horizontal) {
             Text(photos ? "Gallery" : "Project media").fixedSize()
             Image(systemName: photos ? "photo.on.rectangle" : "film.stack")
+                .font(.system(size: 16))
         }
         .font(.caption.weight(.medium))
         .foregroundStyle(selected ? Color.white : Studio.muted)

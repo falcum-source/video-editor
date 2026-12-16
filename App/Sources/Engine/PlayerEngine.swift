@@ -118,7 +118,9 @@ final class PlayerEngine: ObservableObject {
         player.automaticallyWaitsToMinimizeStalling = true
         // Sound plays with the silent switch on, as in any video app. Not being able to set it is no reason to stop.
         let session = AVAudioSession.sharedInstance()
-        try? session.setCategory(.playback, mode: .default, options: [])
+        VoiceOverSession.shared.whenIdle {
+            try? session.setCategory(.playback, mode: .default, options: [])
+        }
         // AVPlayer can already be paused while a replay or a timeline replacement is
         // seeking. There may be no rate change to cancel the deferred Play in that case.
         let center = NotificationCenter.default

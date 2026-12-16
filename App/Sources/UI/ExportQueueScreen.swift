@@ -10,7 +10,19 @@ struct ExportQueueScreen: View {
         List {
             Section {
                 if let warning = runner.persistenceWarning ?? runner.destinationWarning {
-                    Label(warning, systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
+                    VStack(alignment: .leading, spacing: 4) {
+                        Label(warning, systemImage: "exclamationmark.triangle")
+                            .font(.subheadline)
+                            .foregroundStyle(.orange)
+                        if runner.canRetrySave {
+                            Button { runner.retrySave() } label: {
+                                Label("Retry save", systemImage: "arrow.clockwise")
+                                    .frame(minHeight: 44)
+                                    .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.borderless)
+                        }
+                    }
                 }
                 if runner.queue.isPaused || runner.queue.items.contains(where: { $0.status.isPending }) {
                     VStack(alignment: .leading, spacing: 8) {
