@@ -75,6 +75,14 @@ impl FrameServer {
 
     pub fn cached(&self, path: &Path, t: Time, max_width: u32) -> Option<Arc<Frame>> { self.previews.cached(path, t, max_width) }
 
+    /// As `send_to_card` with a device, with why not when the pictures can't stay on it.
+    pub fn send_to_card_or_why(&self, device: &wgpu::Device) -> Result<(), String> {
+        com::ensure();
+        let share = CardShare::try_new(device).map(Arc::new)?;
+        *self.card.lock() = Some(share);
+        Ok(())
+    }
+
     pub fn send_to_card(&self, device: Option<&wgpu::Device>) -> bool {
         com::ensure();
         let share = device.and_then(CardShare::new).map(Arc::new);

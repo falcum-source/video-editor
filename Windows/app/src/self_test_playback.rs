@@ -210,7 +210,11 @@ impl Decoding {
 /// A Direct3D 12 device for pictures kept on the card, made once (as the window's would be).
 fn card_device() -> Option<&'static wgpu::Device> {
     static DEVICE: std::sync::OnceLock<Option<wgpu::Device>> = std::sync::OnceLock::new();
-    DEVICE.get_or_init(|| crate::render::gpu::headless(true).ok().map(|r| r.device().clone())).as_ref()
+    DEVICE.get_or_init(|| {
+        let r = crate::render::gpu::headless(true).ok()?;
+        log(&format!("note: the device for pictures kept on the card: {:?}", r.adapter));
+        Some(r.device().clone())
+    }).as_ref()
 }
 
 /// Processor time this process has used, in seconds (all its threads).
@@ -234,8 +238,8 @@ fn play_check(r: &mut Report, path: &Path, speed: f64, frames_in_file: u32, how:
             r.skip(&name, "no graphics device for the pictures here");
             return;
         };
-        if !server.send_to_card(Some(device)) {
-            r.skip(&name, "pictures can't stay on this graphics card (not Direct3D 12 with NV12 textures, or another chip than the decoder's)");
+        if let Err(why) = server.send_to_card_or_why(device) {
+            r.skip(&name, format!("pictures can't stay on this graphics card: {why}"));
             return;
         }
     }

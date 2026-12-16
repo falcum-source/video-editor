@@ -15,6 +15,7 @@ pub struct FrameServer;
 impl FrameServer {
     pub fn new() -> Self { FrameServer }
     pub fn send_to_card(&self, _: Option<&wgpu::Device>) -> bool { false }
+    pub fn send_to_card_or_why(&self, _: &wgpu::Device) -> Result<(), String> { Err("only on Windows".into()) }
     pub fn frame(&self, _: &Path, _: Time, _: bool, _: u32) -> Option<Arc<Frame>> { None }
     pub fn thumbnail(&self, _: &Path, _: Time, _: u32) -> Option<Arc<Frame>> { None }
     pub fn take_news(&self) -> bool { false }

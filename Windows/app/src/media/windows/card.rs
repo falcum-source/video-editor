@@ -52,12 +52,15 @@ fn bytes(size: (u32, u32)) -> usize { size.0 as usize * size.1 as usize * 3 / 2 
 
 impl CardShare {
     /// For `device` when it is Direct3D 12 on the same graphics chip as the decoders and takes NV12 textures.
-    pub fn new(device: &wgpu::Device) -> Option<CardShare> {
-        if !device.features().contains(wgpu::Features::TEXTURE_FORMAT_NV12) { return None; }
-        let d11 = super::com::gpu_device()?;
+    pub fn new(device: &wgpu::Device) -> Option<CardShare> { Self::try_new(device).ok() }
+
+    /// As `new`, with why not in words (for the self-test and the readout).
+    pub fn try_new(device: &wgpu::Device) -> Result<CardShare, String> {
+        if !device.features().contains(wgpu::Features::TEXTURE_FORMAT_NV12) { return Err("the graphics device has no NV12 textures".into()); }
+        let d11 = super::com::gpu_device().ok_or("no Direct3D 11 device for the decoders")?;
         // SAFETY: the hal device lives while `hal` does; its D3D12 device is AddRef'd (cloned) before use.
         let d12 = unsafe {
-            let hal = device.as_hal::<wgpu::hal::api::Dx12>()?;
+            let hal = device.as_hal::<wgpu::hal::api::Dx12>().ok_or("the graphics device isn't Direct3D 12")?;
             // The same COM pointer under the app's version of the interface; not released here (ManuallyDrop),
             // the clone holds its own reference.
             let borrowed: ManuallyDrop<ID3D12Device> = ManuallyDrop::new(std::mem::transmute_copy(hal.raw_device()));
@@ -65,12 +68,16 @@ impl CardShare {
         };
         // SAFETY: plain queries on live devices.
         unsafe {
-            let adapter = d11.cast::<IDXGIDevice>().ok()?.GetAdapter().ok()?;
-            let a = adapter.GetDesc().ok()?.AdapterLuid;
+            let adapter = d11.cast::<IDXGIDevice>().and_then(|d| d.GetAdapter()).map_err(|e| e.message())?;
+            let desc = adapter.GetDesc().map_err(|e| e.message())?;
+            let a = desc.AdapterLuid;
             let b = d12.GetAdapterLuid();
-            if (a.LowPart, a.HighPart) != (b.LowPart, b.HighPart) { return None; }
-            let context = d11.GetImmediateContext().ok()?;
-            Some(CardShare { d11, context, d12, device: device.clone(), pool: Mutex::new(vec![]) })
+            if (a.LowPart, a.HighPart) != (b.LowPart, b.HighPart) {
+                let name = String::from_utf16_lossy(&desc.Description).trim_end_matches('\0').to_string();
+                return Err(format!("the decoders are on another graphics chip ({name})"));
+            }
+            let context = d11.GetImmediateContext().map_err(|e| e.message())?;
+            Ok(CardShare { d11, context, d12, device: device.clone(), pool: Mutex::new(vec![]) })
         }
     }
 
