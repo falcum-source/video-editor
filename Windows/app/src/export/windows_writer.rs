@@ -248,14 +248,14 @@ impl Writer {
             MFCreateAttributes(&mut params, 4).map_err(step("video encoder settings"))?;
             let params = params.ok_or("Couldn't start the video file.")?;
             params.SetUINT32(&CODECAPI_AVEncMPVDefaultBPictureCount, 0).map_err(step("video encoder settings"))?;
-            // The bitrate asked for is a limit the encoder keeps to: without a rate-control mode Windows' encoder
-            // works to a quality and ignores it (the self-test saw a 1.4 Mbps request come out at 14 Mbps on noise).
-            // Peak-constrained VBR keeps the average at the bitrate, with room for hard scenes, and a simple picture
-            // still comes out smaller.
-            let bitrate = plan.bitrate(a.codec);
-            let _ = params.SetUINT32(&CODECAPI_AVEncCommonRateControlMode, eAVEncCommonRateControlMode_PeakConstrainedVBR.0 as u32);
-            let _ = params.SetUINT32(&CODECAPI_AVEncCommonMeanBitRate, bitrate);
-            let _ = params.SetUINT32(&CODECAPI_AVEncCommonMaxBitRate, bitrate.saturating_add(bitrate / 2));
+            // A bitrate that was asked for is kept to: without a rate-control mode Windows' encoder works to a quality
+            // and ignores it (the self-test saw a 1.4 Mbps request come out ten times larger). Constant bitrate lands
+            // within a few per cent of it. The automatic bitrate is left to the encoder, as before.
+            if plan.explicit_bitrate {
+                let bitrate = plan.bitrate(a.codec);
+                let _ = params.SetUINT32(&CODECAPI_AVEncCommonRateControlMode, eAVEncCommonRateControlMode_CBR.0 as u32);
+                let _ = params.SetUINT32(&CODECAPI_AVEncCommonMeanBitRate, bitrate);
+            }
             sink.SetInputMediaType(video, &input, &params).map_err(step("video encoder"))?;
 
             let audio = match plan.audio_bytes_per_second {

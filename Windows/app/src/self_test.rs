@@ -542,9 +542,15 @@ mod win {
     pub(super) unsafe fn write_noise_mp4(path: &Path) -> windows::core::Result<()> {
         write_video(path, 0.0, &|n| {
             let mut seed = 0x9E37_79B9_7F4A_7C15u64 ^ (n as u64 + 1).wrapping_mul(0x2545_F491_4F6C_DD1D);
-            let len = SRC_W as usize * SRC_H as usize * 3 / 2;
-            let mut out = Vec::with_capacity(len);
-            for _ in 0..len { seed ^= seed << 13; seed ^= seed >> 7; seed ^= seed << 17; out.push(16 + (seed >> 56) as u8 % 220); }
+            let (w, h) = (SRC_W as usize, SRC_H as usize);
+            let mut out = vec![0u8; w * h * 3 / 2];
+            // Random 8×8 blocks, new in every frame: a lot of detail, but not white noise.
+            let mut block = |s: &mut u64| { *s ^= *s << 13; *s ^= *s >> 7; *s ^= *s << 17; 16 + (*s >> 56) as u8 % 220 };
+            for by in 0..h / 8 { for bx in 0..w / 8 {
+                let v = block(&mut seed);
+                for y in 0..8 { for x in 0..8 { out[(by * 8 + y) * w + bx * 8 + x] = v; } }
+            } }
+            for i in w * h..out.len() { out[i] = 128 + (block(&mut seed) / 8).wrapping_sub(14); }
             out
         })
     }

@@ -156,6 +156,8 @@ pub struct EncodePlan {
     pub container: Container,
     /// Bits per second for each codec (auto bitrates depend on it).
     bitrates: [u32; 3],
+    /// A bitrate was asked for (not the automatic one): the encoder keeps to it (constant bitrate).
+    pub explicit_bitrate: bool,
     pub keyframe_frames: Option<u32>,
     pub colour: ColourTags,
     /// Bytes per second of AAC; None: no sound track.
@@ -261,7 +263,7 @@ impl EncodeOptions {
             VideoSound::Aac(rate) => Some(rate.bytes_per_second()),
             VideoSound::Off => None,
         };
-        Ok(EncodePlan { attempts, container: self.container, bitrates, keyframe_frames, colour: self.colour, audio_bytes_per_second, notes })
+        Ok(EncodePlan { attempts, container: self.container, bitrates, explicit_bitrate: matches!(self.bitrate, VideoBitrate::Mbps(_)), keyframe_frames, colour: self.colour, audio_bytes_per_second, notes })
     }
 }
 
