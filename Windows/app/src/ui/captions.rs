@@ -544,25 +544,43 @@ fn cutting(ui: &mut egui::Ui, c: &mut Custom, now: &CaptionStyle) {
     }).response.on_hover_text("In the captions only: the sound is not changed");
 }
 
+/// The ready-made looks as tiles: as many to a row as the panel's width takes (each at least `MIN_TILE` wide, the
+/// row filled edge to edge), two rows at first with "All styles" for the rest, so a tile is never cut in half.
 fn preset_grid(ui: &mut egui::Ui, chosen: &mut &'static str, lit: bool) -> bool {
+    const MIN_TILE: f32 = 104.0;
+    const FIRST_ROWS: usize = 2;
     let mut clicked = false;
     let presets = captions::presets();
-    let columns = 3;
-    let gap = ui.spacing().item_spacing.x;
-    let width = ((ui.available_width() - gap * (columns as f32 - 1.0)) / columns as f32).max(60.0);
-    for row in presets.chunks(columns) {
+    let gap = 6.0;
+    let room = ui.available_width();
+    let columns = (((room + gap) / (MIN_TILE + gap)).floor() as usize).clamp(2, 6);
+    let width = ((room - gap * (columns as f32 - 1.0)) / columns as f32).floor();
+    let all_id = ui.make_persistent_id("caption-styles-all");
+    let all = ui.data(|d| d.get_temp::<bool>(all_id)).unwrap_or(false);
+    let rows: Vec<_> = presets.chunks(columns).collect();
+    // The chosen look always shows, even while folded.
+    let chosen_row = rows.iter().position(|r| r.iter().any(|p| p.id == *chosen)).unwrap_or(0);
+    let shown = if all { rows.len() } else { FIRST_ROWS.max(chosen_row + 1).min(rows.len()) };
+    ui.spacing_mut().item_spacing.y = gap;
+    for row in &rows[..shown] {
         ui.horizontal(|ui| {
-            for preset in row {
+            ui.spacing_mut().item_spacing.x = gap;
+            for preset in *row {
                 let on = lit && *chosen == preset.id;
                 if preset_tile(ui, preset, on, width).clicked() { *chosen = preset.id; clicked = true; }
             }
         });
     }
+    if rows.len() > FIRST_ROWS {
+        let text = if all { format!("{} Fewer styles", icons::UP) } else { format!("{} All {} styles", icons::DOWN, presets.len()) };
+        let r = ui.add(egui::Button::new(RichText::new(text).size(theme::SMALL_SIZE).color(*theme::TEXT_DIM)).frame_when_inactive(false));
+        if r.clicked() { ui.data_mut(|d| d.insert_temp(all_id, !all)); }
+    }
     clicked
 }
 
 fn preset_tile(ui: &mut egui::Ui, preset: &CaptionPreset, on: bool, width: f32) -> egui::Response {
-    let (rect, r) = ui.allocate_exact_size(egui::vec2(width, 40.0), egui::Sense::click());
+    let (rect, r) = ui.allocate_exact_size(egui::vec2(width, 42.0), egui::Sense::click());
     let p = ui.painter();
     let fill = if on { theme::ACCENT_DIM } else if r.hovered() { theme::HOVER } else { theme::RAISED };
     p.rect_filled(rect, theme::RADIUS, fill);

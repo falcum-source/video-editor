@@ -305,6 +305,16 @@ impl Preview {
             (Some(l), r)
         } else { (None, room) };
         let ppp = ui.ctx().pixels_per_point();
+        // The wheel over the picture zooms around the pointer (out past the fitted size is the fit again).
+        if let Some(pointer) = ui.input(|i| i.pointer.hover_pos()).filter(|p| screen.contains(*p) && ui.rect_contains_pointer(screen)) {
+            let wheel = ui.input(|i| i.raw_scroll_delta.y);
+            if wheel != 0.0 {
+                let (zoom, pan) = view::zoom_at(frame_px, room, self.zoom, ppp, self.pan, pointer, (wheel / 400.0).exp());
+                self.zoom = zoom;
+                self.pan = pan;
+                ui.ctx().request_repaint();
+            }
+        }
         // Zoomed in, the middle button pans (as the hand in Premiere's monitor).
         if self.zoom.is_some() {
             let pan_drag = ui.interact(screen, ui.id().with("monitor-pan"), egui::Sense::drag());
@@ -331,6 +341,18 @@ impl Preview {
         }
         if self.safe_margins { view::draw_safe_margins(&painter, area); }
         if self.guides { view::draw_guides(&painter, area); }
+        // While zoomed: the zoom in the top left corner; double-click it (or the middle button) to fit again.
+        if let Some(z) = self.zoom {
+            let text = format!("{:.0}%", z * 100.0);
+            let galley = painter.layout_no_wrap(text, theme::timecode(theme::SMALL_SIZE), *theme::TEXT);
+            let chip = Rect::from_min_size(screen.min + egui::vec2(8.0, 8.0), galley.size() + egui::vec2(12.0, 6.0));
+            let r = ui.interact(chip, ui.id().with("monitor-zoom-chip"), egui::Sense::click());
+            painter.rect_filled(chip, theme::RADIUS, Color32::from_black_alpha(if r.hovered() { 220 } else { 160 }));
+            painter.galley(chip.min + egui::vec2(6.0, 3.0), galley, *theme::TEXT);
+            let r = r.on_hover_text("Zoom: the wheel over the picture zooms, the middle button pans. Double-click here to fit");
+            let middle = ui.input(|i| i.pointer.button_double_clicked(egui::PointerButton::Middle)) && ui.rect_contains_pointer(screen);
+            if r.double_clicked() || middle { self.zoom = None; self.pan = egui::Vec2::ZERO; }
+        }
         let frame = editor.project().frame();
         self.stats.update(editor.is_playing(), editor.playhead(), frame, new_picture, Instant::now());
         if editor.is_playing() { self.stats.note_on_time(editor.playhead(), frame, self.on_time); }

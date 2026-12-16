@@ -68,6 +68,29 @@ pub fn frame_rect(frame: Vec2, room: Rect, zoom: Option<f32>, ppp: f32, pan: Vec
     Rect::from_center_size(room.center() + pan, size.max(Vec2::splat(1.0)))
 }
 
+/// The zoom the picture is drawn at now: its own `zoom`, or the fitted size's share of its pixels.
+pub fn shown_zoom(frame: Vec2, room: Rect, zoom: Option<f32>, ppp: f32) -> f32 {
+    zoom.unwrap_or_else(|| fit(frame, room).width() * ppp / frame.x.max(1.0))
+}
+
+/// The smallest and largest zoom the wheel reaches.
+pub const WHEEL_ZOOM: (f32, f32) = (0.1, 8.0);
+
+/// The wheel's zoom by `factor` around the point under the pointer (that point of the picture stays under it): the
+/// new zoom and pan. Zooming out past the fitted size goes back to fit.
+pub fn zoom_at(frame: Vec2, room: Rect, zoom: Option<f32>, ppp: f32, pan: Vec2, pointer: Pos2, factor: f32) -> (Option<f32>, Vec2) {
+    let now = shown_zoom(frame, room, zoom, ppp);
+    let fitted = shown_zoom(frame, room, None, ppp);
+    let new = (now * factor).clamp(WHEEL_ZOOM.0, WHEEL_ZOOM.1);
+    if factor < 1.0 && new <= fitted * 1.001 {
+        return (None, Vec2::ZERO);
+    }
+    let centre = room.center() + pan;
+    let from_centre = (pointer - centre) * (new / now);
+    let pan = pointer - from_centre - room.center();
+    (Some(new), pan)
+}
+
 /// `size` as large as fits in `room`, its shape kept, centred.
 pub fn fit(size: Vec2, room: Rect) -> Rect {
     let aspect = size.x.max(1.0) / size.y.max(1.0);
@@ -170,6 +193,27 @@ pub fn parse_position(text: &str, rate: editor_core::FrameRate, now: editor_core
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_wheel_zooms_around_the_pointer_and_back_to_fit() {
+        let frame = Vec2::new(1920.0, 1080.0);
+        let room = Rect::from_min_size(Pos2::ZERO, Vec2::new(960.0, 540.0));
+        let pointer = Pos2::new(700.0, 400.0);
+        // The picture's pixel under the pointer, before and after.
+        let pixel = |zoom: Option<f32>, pan: Vec2| {
+            let r = frame_rect(frame, room, zoom, 1.0, pan);
+            (pointer - r.min) / r.width() * frame.x
+        };
+        let before = pixel(None, Vec2::ZERO);
+        let (zoom, pan) = zoom_at(frame, room, None, 1.0, Vec2::ZERO, pointer, 2.0);
+        assert!((zoom.unwrap() - 1.0).abs() < 1e-4, "fit is 50 %, twice that is 100 %");
+        let after = pixel(zoom, pan);
+        assert!((before - after).length() < 0.01, "{before:?} {after:?}");
+        // Zooming back out past the fit is the fit.
+        assert_eq!(zoom_at(frame, room, zoom, 1.0, pan, pointer, 0.4), (None, Vec2::ZERO));
+        // Never past 800 %.
+        assert_eq!(zoom_at(frame, room, Some(6.0), 1.0, Vec2::ZERO, pointer, 4.0).0, Some(WHEEL_ZOOM.1));
+    }
 
     #[test]
     fn the_split_line_stays_inside_the_frame_and_follows_the_drag() {

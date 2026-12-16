@@ -854,13 +854,21 @@ impl EditorScreen {
             ui.add_space(2.0);
             widgets::tool_divider(ui);
             let mut pressed = None;
-            let tools: [(Action, &str, Option<egui::Color32>); 6] = [
+            let tools: [(Action, &str, Option<egui::Color32>); 7] = [
                 (Action::Import, icons::SQUARE_PLUS, None), (Action::AddTitle, icons::TYPE, None), (Action::Split, icons::SCISSORS, None),
+                (Action::PrepareRemoveBackground, icons::SQUARE_USER, None),
                 (Action::Delete, icons::TRASH, None), (Action::RippleDelete, icons::RIPPLE, None), (Action::AddMarker, icons::BOOKMARK_PLUS, None),
             ];
             for (action, icon, colour) in tools {
                 let label = shortcuts::tip(action.title(), action);
-                if widgets::flat_tool(ui, icon, "", &label, self.can(action), false, colour).clicked() { pressed = Some(action); }
+                let mut r = widgets::flat_tool(ui, icon, "", &label, self.can(action), false, colour);
+                // The cutout says why it can't run, as in the clip's right-click menu.
+                if action == Action::PrepareRemoveBackground {
+                    let why = if self.masker.is_running() { Some("A cutout is being made") }
+                        else { super::subject_masker::SubjectMasker::cutout_blocked(&self.editor, self.editor.selection) };
+                    if let Some(why) = why { r = r.on_disabled_hover_text(why); }
+                }
+                if r.clicked() { pressed = Some(action); }
             }
             let button = egui::Button::new(RichText::new(icons::LAYERS).size(theme::TEXT_SIZE)).frame_when_inactive(false).min_size(egui::vec2(theme::CONTROL, theme::CONTROL));
             let (r, _) = egui::containers::menu::MenuButton::from_button(button).ui(ui, |ui| {
