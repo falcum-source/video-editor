@@ -41,6 +41,13 @@ impl Clipboard {
         self.paste_with(p, start, track, PlaceMode::Overwrite)
     }
 
+    /// Puts the copy in on the given tracks (the targeted ones): copied video from `video` up, copied sound from
+    /// `audio` down; None for a kind: the tracks they were copied from.
+    pub fn paste_on(&self, p: &mut Project, start: Time, video: Option<Id>, audio: Option<Id>, mode: PlaceMode) -> Result<Vec<Id>, EditError> {
+        let board = self.board.as_ref().ok_or(EditError::NothingToPaste)?;
+        p.paste(board, start, video, audio, mode)
+    }
+
     /// As `paste_many`, in the way asked: over what is there, or pushing everything after it later (Paste insert).
     pub fn paste_with(&self, p: &mut Project, start: Time, track: Option<Id>, mode: PlaceMode) -> Result<Vec<Id>, EditError> {
         let board = self.board.as_ref().ok_or(EditError::NothingToPaste)?;

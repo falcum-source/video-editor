@@ -31,7 +31,9 @@ private struct EditorKeyTarget: UIViewRepresentable {
     func updateUIView(_ view: EditorKeyResponder, context: Context) {
         view.model = model
         view.run = enabled ? run : nil
-        if view.bindings != shortcuts.map {
+        let singleClip = model.selectedClipIDs.count == 1
+        if view.bindings != shortcuts.map || view.singleClip != singleClip {
+            view.singleClip = singleClip
             view.bindings = shortcuts.map
             UIMenuSystem.main.setNeedsRebuild()
         }
@@ -44,12 +46,32 @@ private struct EditorKeyTarget: UIViewRepresentable {
     }
 }
 
+// Shift-E is a contextual editor command outside the shared action catalogue.
+// A user binding takes precedence, even if UIKit still has an old command.
+@MainActor
+enum ClipEnableShortcut {
+    static let key = KeyShortcut("e", .shift)
+
+    static func available(in model: EditorModel, bindings: ShortcutMap) -> Bool {
+        model.selection != nil && model.selectedClipIDs.count == 1 && !model.isDragging &&
+            !model.isRecordingVoiceOver && !model.isImporting && !model.exporter.isExporting &&
+            bindings.action(for: key) == nil
+    }
+
+    @discardableResult
+    static func perform(in model: EditorModel, bindings: ShortcutMap) -> Bool {
+        guard available(in: model, bindings: bindings), let clip = model.selectedClip else { return false }
+        return model.setClipEnabled(clip.id, to: !clip.isEnabled)
+    }
+}
+
 // A sibling of the editor controls, never an ancestor of a text field. When a
 // field takes focus this view leaves the responder chain, including for Space.
 private final class EditorKeyResponder: UIView {
     weak var model: EditorModel?
     var run: ((String) -> Void)?
     var bindings: ShortcutMap?
+    var singleClip = false
     private var waitingForFocus = false
 
     override func didMoveToWindow() {
@@ -153,7 +175,20 @@ private final class EditorKeyResponder: UIView {
             // The engine cannot run a parameterised action until the palette collects its argument.
             if CommandPalette.available(action, in: model) { command.attributes.remove(.disabled) }
         }
-        return model.shortcuts.conflicts.isEmpty ? keys : keys.filter { currentID($0) != nil }
+        var commands = model.shortcuts.conflicts.isEmpty ? keys : keys.filter { currentID($0) != nil }
+        if ClipEnableShortcut.available(in: model, bindings: model.shortcuts.map) {
+            let key = ClipEnableShortcut.key
+            let command = UIKeyCommand(input: key.keyCommandInput, modifierFlags: key.keyCommandModifiers,
+                                       action: #selector(toggleClip(_:)))
+            command.discoverabilityTitle = "Enable or disable clip"
+            commands.append(command)
+        }
+        return commands
+    }
+
+    @objc private func toggleClip(_ command: UIKeyCommand) {
+        guard isFirstResponder, canBecomeFirstResponder, let model else { return }
+        ClipEnableShortcut.perform(in: model, bindings: model.shortcuts.map)
     }
 
     // Resetting one binding can expose a conflict with a custom key. Use the

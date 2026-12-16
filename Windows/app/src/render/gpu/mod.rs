@@ -17,6 +17,7 @@
 
 pub(crate) mod bench;
 mod engine;
+pub mod flow;
 pub mod probe;
 mod layer;
 #[cfg(test)]
@@ -229,6 +230,13 @@ impl GpuRenderer {
 
     pub fn device(&self) -> &wgpu::Device { &self.engine.device }
 
+    /// Waits until the card has finished everything sent to it (for timing).
+    pub fn wait(&mut self) {
+        self.engine.flush();
+        let _ = self.engine.device.poll(wgpu::PollType::wait_indefinitely());
+    }
+    pub fn queue(&self) -> &wgpu::Queue { &self.engine.queue }
+
     /// A picture file's or a title's picture on the card, to keep and pass each frame as
     /// `LayerSource::Texture { encoding: Encoding::Linear }` instead of sending it again.
     pub fn upload_still(&mut self, img: &Image) -> wgpu::Texture {
@@ -329,6 +337,7 @@ impl GpuRenderer {
 
     /// The layers over `canvas`, lowest first (`Drawer::draw`); returns the new canvas.
     fn draw(&mut self, layers: &[LayerInput], mut canvas: Tex, size: (u32, u32)) -> Tex {
+        self.engine.fast = self.shrink_before_effects;
         for l in layers {
             if l.strength <= 0.001 { continue; }
             let Some(mut src) = self.source(l, canvas, size) else { continue };

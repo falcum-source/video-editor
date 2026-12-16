@@ -290,6 +290,10 @@ final class EditorModel: ObservableObject {
                 root.absorb(view)
             }
         } catch {
+            // Ripple delete and speed changes also use the plain edit path.
+            if !isDragging, error as? EditError == .syncLockedClipInTheWay {
+                message = EditorModel.describe(error)
+            }
             return false
         }
         // An edit that leaves everything as it was is no undo step, and nobody needs to hear of it.
@@ -459,7 +463,8 @@ final class EditorModel: ObservableObject {
         // The whole project, also while a nested sequence is open.
         // HDR as the project only where the codec carries it (HEVC); H.264 is SDR, tone mapped.
         let color = rootProject.colorPipeline(output: quality == .hevc ? nil : .sdr)
-        guard let built = CompositionBuilder.build(rootProject, library: library, filler: filler, color: color) else {
+        guard let built = CompositionBuilder.build(rootProject.withoutGradePreviews(), library: library,
+                                                   filler: filler, color: color) else {
             throw Failure.nothingToExport
         }
         // The preview doesn't keep playing (and decoding the same files) under the export.

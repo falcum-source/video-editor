@@ -25,17 +25,25 @@ pub const CANCELLED: &str = "The export was cancelled.";
 pub trait VideoSource {
     /// Moves on to the frame showing at this time of the file. Times only grow; past the end the last frame stays.
     fn advance(&mut self, source_time: Time);
+    /// Moves on to what `clip` shows at timeline time `t` (a slowed clip's in-between frame, `tween`).
+    fn advance_for(&mut self, clip: &Clip, t: Time) { self.advance(clip.source_time(t)); }
     /// The current frame, upright. None before anything could be decoded.
     fn picture(&self) -> Option<&Picture>;
     /// The current frame when it stays on the graphics card (zero-copy decoding): drawn by the GPU renderer in
     /// preference to `picture`, which may then be None.
     fn card(&self) -> Option<&crate::media::CardFrame> { None }
+    /// The current frame as decoded (straight RGBA, and its 10 bits for an HDR file), when the source has it: the
+    /// card renderer takes it as it is, so `picture` (converted on the processor) isn't needed for the card.
+    fn frame(&self) -> Option<&crate::media::Frame> { None }
 }
 
 /// Opens what the export reads.
 pub trait Media {
     /// A video file's pictures from `from` on (one seek, then decoded in order).
     fn video(&mut self, path: &Path, from: Time) -> Result<Box<dyn VideoSource>, String>;
+    /// The same, decoded into memory (for a slowed clip's in-between frames, `tween`). None where this media
+    /// can't (the clip's frames are then shown as they are).
+    fn video_in_memory(&mut self, _path: &Path, _from: Time) -> Option<Result<Box<dyn VideoSource>, String>> { None }
     /// A picture file, upright, no larger than needed for `max_side` pixels.
     fn still(&mut self, path: &Path, max_side: u32) -> Result<Picture, String>;
     /// A title the size of the frame, transparent around its words.
@@ -103,6 +111,8 @@ struct Drawer<'a> {
     used_stills: HashSet<usize>,
     /// Still titles by their look and the frame's size, so one is drawn (and sent to the card) once.
     titles: HashMap<u64, Arc<Image>>,
+    /// Slow motion's optical flow on the export's card, once it draws there.
+    flow_gpu: Option<Arc<crate::render::gpu::flow::FlowGpu>>,
 }
 
 /// What the preview keeps from one frame to the next (`draw_frame`, `draw_frame_gpu`): picture files and still
@@ -122,7 +132,7 @@ impl<'a> Drawer<'a> {
     fn with_luts(project: &'a Project, folder: &'a Path, width: u32, height: u32, frame: Time, luts: Arc<LutLibrary>) -> Drawer<'a> {
         Drawer { project, folder, size: (width as usize, height as usize), output: crate::render::hdr::screen_range(project), frame, luts,
                  visuals: HashMap::new(), stills: HashMap::new(), nested: HashMap::new(), used: HashSet::new(),
-                 missing: HashSet::new(), gpu_stills: HashMap::new(), used_stills: HashSet::new(), titles: HashMap::new() }
+                 missing: HashSet::new(), gpu_stills: HashMap::new(), used_stills: HashSet::new(), titles: HashMap::new(), flow_gpu: None }
     }
 
     /// Takes over what an earlier frame kept; `give_back` returns it (with what this frame added).
@@ -226,7 +236,7 @@ impl<'a> Drawer<'a> {
         self.open_visual(clip, item, t, media);
         match self.visuals.get_mut(&clip.id)? {
             Visual::Video(v) => {
-                v.advance(clip.source_time(t));
+                v.advance_for(clip, t);
                 let p = v.picture()?;
                 Some(match &p.deep {
                     Some(deep) => Image::from_rgba16(p.width as usize, p.height as usize, deep),
@@ -245,7 +255,17 @@ impl<'a> Drawer<'a> {
         let path = self.folder.join(&item.file_name);
         if !self.visuals.contains_key(&clip.id) {
             let opened = match item.kind {
-                MediaKind::Video => media.video(&path, clip.source_time(t).max(Time::ZERO)).map(Visual::Video),
+                MediaKind::Video => {
+                    let from = clip.source_time(t).max(Time::ZERO);
+                    let media_frame = item.frame_rate.map_or(self.project.frame(), |r| r.frame());
+                    // A slowed clip mixing its frames reads them into memory, from the frame before.
+                    let tweened = super::tween::wanted(clip).and_then(|flow| {
+                        let opened = media.video_in_memory(&path, Time(from.0 - from.0.rem_euclid(media_frame.0.max(1))))?;
+                        let gpu = self.flow_gpu.clone();
+                        Some(opened.map(|v| Box::new(super::tween::Tweened::new(v, media_frame, flow, gpu)) as Box<dyn VideoSource>))
+                    });
+                    tweened.unwrap_or_else(|| media.video(&path, from)).map(Visual::Video)
+                }
                 MediaKind::Image => match self.stills.get(&path) {
                     Some(p) => Ok(Visual::Still(p.clone())),
                     None => media.still(&path, w.max(h) * 2).map(|p| {
@@ -354,6 +374,9 @@ impl<'a> Drawer<'a> {
     fn gpu_frame(&mut self, gpu: &mut GpuRenderer, timeline: &Timeline, t: Time, media: &mut dyn Media) -> wgpu::Texture {
         self.used.clear();
         self.used_stills.clear();
+        if self.flow_gpu.is_none() && self.project.tracks.iter().flat_map(|t| &t.clips).any(|c| super::tween::wanted(c) == Some(true)) {
+            self.flow_gpu = crate::render::gpu::flow::FlowGpu::new(gpu.device().clone(), gpu.queue().clone()).map(Arc::new);
+        }
         let project = self.project;
         let prepared = self.prepare(gpu, project, timeline, t, media);
         let layers = self.inputs(&prepared, t);
@@ -405,8 +428,9 @@ impl<'a> Drawer<'a> {
                    -> Option<(GpuPicture, (u32, u32))> {
         match self.visuals.get_mut(&clip.id)? {
             Visual::Video(v) => {
-                v.advance(clip.source_time(t));
+                v.advance_for(clip, t);
                 if let Some(c) = v.card() { return Some((GpuPicture::Video(clip.id), (c.texture.width(), c.texture.height()))); }
+                if let Some(f) = v.frame() { return Some((GpuPicture::Video(clip.id), (f.width, f.height))); }
                 let p = v.picture()?;
                 Some((GpuPicture::Video(clip.id), (p.width, p.height)))
             }
@@ -445,6 +469,11 @@ impl<'a> Drawer<'a> {
                     Some(Visual::Video(v)) => {
                         if let Some(c) = v.card() {
                             LayerSource::Nv12Texture { texture: &c.texture, yuv: Default::default() }
+                        } else if let Some(f) = v.frame() {
+                            match &f.deep {
+                                Some(deep) => LayerSource::Rgba16 { size: (f.width, f.height), pixels: deep },
+                                None => LayerSource::Rgba8 { size: (f.width, f.height), pixels: &f.rgba, bgra: false, premultiplied: false },
+                            }
                         } else {
                             let pic = v.picture()?;
                             match &pic.deep {
@@ -858,12 +887,15 @@ pub(crate) mod tests {
     }
 
     #[derive(Default)]
-    pub(crate) struct FakeMedia { opened: Vec<(String, Time)>, sine: bool, sounds_opened: usize }
+    pub(crate) struct FakeMedia { opened: Vec<(String, Time)>, sine: bool, sounds_opened: usize, in_memory: bool }
     impl Media for FakeMedia {
         fn video(&mut self, path: &Path, from: Time) -> Result<Box<dyn VideoSource>, String> {
             if path.ends_with("missing.mp4") { return Err("no file".into()); }
             self.opened.push((path.file_name().unwrap().to_string_lossy().into(), from));
             Ok(Box::new(Counting { frame: None, picture: Picture::new(16, 8) }))
+        }
+        fn video_in_memory(&mut self, path: &Path, from: Time) -> Option<Result<Box<dyn VideoSource>, String>> {
+            self.in_memory.then(|| self.video(path, from))
         }
         fn still(&mut self, _: &Path, _: u32) -> Result<Picture, String> { Err("none".into()) }
         fn title(&mut self, _: &TitleLook, w: u32, h: u32) -> Result<Picture, String> { Ok(Picture::new(w, h)) }
@@ -1089,6 +1121,26 @@ pub(crate) mod tests {
         let f = drawn(&p, Time::seconds(1.0));
         // The wipe shows the incoming clip from the left, half way.
         assert!(f.at(1, 3)[2] < 0.01 && f.at(14, 3)[2] > 0.5);
+    }
+
+    #[test]
+    fn a_slowed_clip_mixes_its_frames_when_asked() {
+        let mut p = project(&["a.mp4"]);
+        p.media[0].frame_rate = Some(FrameRate::new(10, 1));
+        p.tracks[0].clips[0].speed = 0.5;
+        let blue_at = |p: &Project, t: f64| {
+            let mut media = FakeMedia { in_memory: true, ..Default::default() };
+            let timeline = Timeline::new(p);
+            let mut drawer = Drawer::new(p, Path::new("media"), 16, 8, p.settings.frame_rate.frame());
+            let mut canvas = Image::new(16, 8);
+            drawer.frame(&timeline, Time::seconds(t), &mut canvas, &mut media);
+            canvas.px[0][2]
+        };
+        // 0.08 s at half speed is 0.04 s of the media: frame 0 (blue 0), 40 % of the way to frame 1 (blue 20).
+        assert_eq!(blue_at(&p, 0.08), 0.0);
+        p.tracks[0].clips[0].slow_motion_quality = editor_core::SlowMotionQuality::FrameBlending;
+        let mixed = blue_at(&p, 0.08);
+        assert!((mixed - crate::render::color::to_linear(8.0 / 255.0)).abs() < 1e-3, "{mixed}");
     }
 
     #[test]
