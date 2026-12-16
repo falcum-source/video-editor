@@ -131,6 +131,15 @@ final class PreviewSpeedTests: XCTestCase {
         }
         let mid = Time(seconds: 2)
         XCTAssertNotNil(Compositor.plainLayer(instruction([clip]), at: mid))
+        var selected = clip
+        selected.color.grade.secondary = HSLSecondary(hue: 125)
+        XCTAssertNotNil(Compositor.plainLayer(instruction([selected]), at: mid))
+        selected.color.grade.secondary?.showMask = true
+        XCTAssertNil(Compositor.plainLayer(instruction([selected]), at: mid))
+        selected.color.grade.off = [.secondary]
+        XCTAssertNotNil(Compositor.plainLayer(instruction([selected]), at: mid))
+        selected.color.exposure = 0.5
+        XCTAssertNil(Compositor.plainLayer(instruction([selected]), at: mid))
         var fill = clip
         fill.transform.fit = .fill
         XCTAssertNotNil(Compositor.plainLayer(instruction([fill]), at: mid), "a fit mode alone only sizes it")

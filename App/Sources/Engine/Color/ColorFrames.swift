@@ -16,6 +16,11 @@ enum ColorFrames {
     /// The longest side the picture is read at before it is shrunk to `ScopeTap.width`.
     static let readSide: CGFloat = 512
 
+    static func sampleTime(_ source: Time, duration: Time, reversed: Bool) -> Time {
+        let tick = Time(flicks: 1)
+        return max(.zero, min(duration - tick, reversed ? source - tick : source))
+    }
+
     /// nil for a title or sound, or a file that can't be read.
     static func pixels(of clip: Clip, in project: Project, library: MediaLibrary, at time: Time,
                        color: ColorAdjustment) async -> FramePixels? {
@@ -30,7 +35,11 @@ enum ColorFrames {
             generator.maximumSize = CGSize(width: readSide, height: readSide)
             generator.requestedTimeToleranceBefore = .zero
             generator.requestedTimeToleranceAfter = .zero
-            if let frame = try? await generator.image(at: sourceTime.cm).image { picture = CIImage(cgImage: frame) }
+            // A reverse copy displays [start, end) in the original as (start, end].
+            // Read just inside that interval, even for variable-rate footage. Keep the
+            // exact clip clock below for LUT keyframes, as the compositor does.
+            let sample = sampleTime(sourceTime, duration: item.duration, reversed: clip.reversed && !clip.freeze)
+            if let frame = try? await generator.image(at: sample.cm).image { picture = CIImage(cgImage: frame) }
         case .image:
             picture = StillCache.shared.image(library.url(item), maxSide: readSide)
         default:
