@@ -80,6 +80,35 @@ final class SpeakerRescanTests: XCTestCase {
         XCTAssertNil(store.inferredSpeakerWords[id])
     }
 
+    func testVersionSwapKeepsIdenticalWordsConfirmedOnlyOnTheirRecording() throws {
+        var original = Project(name: "Original")
+        original.media = ["a.wav", "b.wav"].map {
+            MediaItem(name: $0, kind: .audio, fileName: $0, duration: Time(seconds: 1))
+        }
+        var swapped = original
+        swapped.media[0].fileName = "b.wav"
+        swapped.media[1].fileName = "a.wav"
+        let store = TranscriptStore(folder: folder, media: original.media)
+        let first = original.media[0].id, second = original.media[1].id
+        let word = TranscriptWord(text: "yes", start: .zero, duration: Time(seconds: 1), speaker: 0)
+        func detectAndConfirm(_ id: UUID) throws {
+            for source in [first, second] {
+                let t = Transcript(mediaID: source, locale: "en", words: [word])
+                try store.saveDetected([source: t], streams: [source: [0]], inferred: true)
+                if source == id { try store.saveDetected([source: t], editedSpeakers: [source: [0]]) }
+            }
+        }
+        try detectAndConfirm(first)
+        try store.followRelinkHistory(from: original, to: swapped)
+        XCTAssertTrue(store.all.isEmpty)
+        XCTAssertTrue(store.inferredSpeakerWords.isEmpty)
+        try detectAndConfirm(second)
+        try store.followRelinkHistory(from: swapped, to: original)
+        XCTAssertEqual(store.inferredSpeakerWords, [second: [0]])
+        try store.followRelinkHistory(from: original, to: swapped)
+        XCTAssertEqual(store.inferredSpeakerWords, [first: [0]])
+    }
+
     func testGuessesFollowOnlyTheSameRecordingThroughOptimizationAndRelink() throws {
         let store = TranscriptStore(folder: folder)
         let id = UUID()
