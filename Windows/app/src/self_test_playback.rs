@@ -392,9 +392,12 @@ fn smart_mixed_check(r: &mut Report, folder: &Path) -> Result<(), String> {
     // Copied: the export's first second (encoded) is a's first second; then a's copy from the key frame; then b.
     let server = FrameServer::new();
     let copied = (1.0, a.duration.as_seconds());
-    let (mut n, mut copies, mut encodes) = (0.0, (0, 0u8), (0, 0.0f64));
-    while n < total - 0.05 {
-        let source_at = if n < a.duration.as_seconds() { a_from.as_seconds() + n } else { b_from.as_seconds() + n - a.duration.as_seconds() };
+    let (mut copies, mut encodes) = ((0, 0u8), (0, 0.0f64));
+    // Counted in whole frames: a sum of fractions lands a hair before a join and asks past the file's end.
+    let a_frames = (a.duration.as_seconds() * FPS as f64).round() as u32;
+    for f in (0..(total * FPS as f64).round() as u32).step_by(5) {
+        let n = f as f64 / FPS as f64;
+        let source_at = if f < a_frames { a_from.as_seconds() + n } else { b_from.as_seconds() + (f - a_frames) as f64 / FPS as f64 };
         let out = super::win::exact_frame(&server, &output, n, probe.width as u32, FPS)?;
         let src = super::win::exact_frame(&server, &source, source_at, probe.width as u32, FPS)?;
         if (out.width, out.height) != (src.width, src.height) { return Err(format!("sizes differ at {n:.2} s")); }
@@ -406,7 +409,6 @@ fn smart_mixed_check(r: &mut Report, folder: &Path) -> Result<(), String> {
             let mean = diffs().map(f64::from).sum::<f64>() / out.rgba.len().max(1) as f64;
             encodes = (encodes.0 + 1, encodes.1.max(mean));
         }
-        n += 5.0 / FPS as f64;
     }
     r.check("smart mixed: the copied pictures are the source's own", copies.0 > 5 && copies.1 <= 2,
             format!("{} pictures compared, largest difference {} (of 255)", copies.0, copies.1));
