@@ -57,7 +57,6 @@ impl CardShare {
     /// As `new`, with why not in words (for the self-test and the readout).
     pub fn try_new(device: &wgpu::Device) -> Result<CardShare, String> {
         if !device.features().contains(wgpu::Features::TEXTURE_FORMAT_NV12) { return Err("the graphics device has no NV12 textures".into()); }
-        let d11 = super::com::gpu_device().ok_or("no Direct3D 11 device for the decoders")?;
         // SAFETY: the hal device lives while `hal` does; its D3D12 device is AddRef'd (cloned) before use.
         let d12 = unsafe {
             let hal = device.as_hal::<wgpu::hal::api::Dx12>().ok_or("the graphics device isn't Direct3D 12")?;
@@ -66,6 +65,10 @@ impl CardShare {
             let borrowed: ManuallyDrop<ID3D12Device> = ManuallyDrop::new(std::mem::transmute_copy(hal.raw_device()));
             (*borrowed).clone()
         };
+        // The decoders on the drawing device's graphics chip.
+        // SAFETY: a plain query on a live device.
+        let luid = unsafe { d12.GetAdapterLuid() };
+        let d11 = super::com::gpu_device_on(luid).ok_or("no Direct3D 11 video device on the drawing device's graphics chip")?;
         // SAFETY: plain queries on live devices.
         unsafe {
             let adapter = d11.cast::<IDXGIDevice>().and_then(|d| d.GetAdapter()).map_err(|e| e.message())?;
@@ -113,6 +116,8 @@ impl CardShare {
             dxgi.GetResource(&ID3D11Texture2D::IID, &mut raw).ok()?;
             if raw.is_null() { return None; }
             let source = ID3D11Texture2D::from_raw(raw);
+            // Decoded on another device (a decoder opened before the decoders moved to this chip): not shareable.
+            if source.GetDevice().ok().is_none_or(|d| d.as_raw() != self.d11.as_raw()) { return None; }
             let index = dxgi.GetSubresourceIndex().ok()?;
             let target = self.target((w, h))?;
             let area = D3D11_BOX { left: crop.x & !1, top: crop.y & !1, front: 0, right: (crop.x & !1) + w,

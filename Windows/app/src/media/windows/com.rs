@@ -3,9 +3,12 @@
 
 use std::cell::Cell;
 use std::path::Path;
-use std::sync::{Once, OnceLock};
+use parking_lot::Mutex;
+use std::sync::{Arc, Once};
 use windows::core::{Interface, GUID, PCWSTR};
-use windows::Win32::Graphics::Direct3D::D3D_DRIVER_TYPE_HARDWARE;
+use windows::Win32::Foundation::LUID;
+use windows::Win32::Graphics::Direct3D::{D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_UNKNOWN};
+use windows::Win32::Graphics::Dxgi::{CreateDXGIFactory1, IDXGIAdapter, IDXGIDevice, IDXGIFactory4};
 use windows::Win32::Graphics::Direct3D11::{
     D3D11CreateDevice, ID3D11Device, ID3D11Multithread, D3D11_CREATE_DEVICE_BGRA_SUPPORT,
     D3D11_CREATE_DEVICE_VIDEO_SUPPORT, D3D11_SDK_VERSION,
@@ -103,48 +106,74 @@ struct Gpu {
 unsafe impl Send for Gpu {}
 unsafe impl Sync for Gpu {}
 
-static GPU: OnceLock<Option<Gpu>> = OnceLock::new();
+/// The decoders' device: not made yet (None), or made (Some, itself None when there is no usable graphics chip).
+/// Replaced when the app's drawing device is on another graphics chip (`gpu_device_on`).
+static GPU: Mutex<Option<Option<Arc<Gpu>>>> = Mutex::new(None);
 
-/// The shared video decoding device, or None when there is no usable graphics chip (then decoding is in software).
-pub fn gpu_manager() -> Option<IMFDXGIDeviceManager> {
-    GPU.get_or_init(|| {
-        ensure();
-        // SAFETY: standard D3D11 device creation; every out-parameter is checked.
-        unsafe {
-            let mut device: Option<ID3D11Device> = None;
-            D3D11CreateDevice(
-                None,
-                D3D_DRIVER_TYPE_HARDWARE,
-                Default::default(),
-                D3D11_CREATE_DEVICE_VIDEO_SUPPORT | D3D11_CREATE_DEVICE_BGRA_SUPPORT,
-                None,
-                D3D11_SDK_VERSION,
-                Some(&mut device),
-                None,
-                None,
-            )
-            .ok()?;
-            let device = device?;
-            // Several decoders on several threads share this device.
-            if let Ok(mt) = device.cast::<ID3D11Multithread>() {
-                let _ = mt.SetMultithreadProtected(true);
-            }
-            let mut token = 0u32;
-            let mut manager: Option<IMFDXGIDeviceManager> = None;
-            MFCreateDXGIDeviceManager(&mut token, &mut manager).ok()?;
-            let manager = manager?;
-            manager.ResetDevice(&device, token).ok()?;
-            Some(Gpu { manager, device })
+/// A decoding device on `adapter` (None: Windows' default graphics chip).
+fn make_gpu(adapter: Option<&IDXGIAdapter>) -> Option<Gpu> {
+    ensure();
+    // SAFETY: standard D3D11 device creation; every out-parameter is checked.
+    unsafe {
+        let mut device: Option<ID3D11Device> = None;
+        // A given adapter needs the "unknown" driver type; the default one, "hardware".
+        let driver = if adapter.is_some() { D3D_DRIVER_TYPE_UNKNOWN } else { D3D_DRIVER_TYPE_HARDWARE };
+        D3D11CreateDevice(
+            adapter,
+            driver,
+            Default::default(),
+            D3D11_CREATE_DEVICE_VIDEO_SUPPORT | D3D11_CREATE_DEVICE_BGRA_SUPPORT,
+            None,
+            D3D11_SDK_VERSION,
+            Some(&mut device),
+            None,
+            None,
+        )
+        .ok()?;
+        let device = device?;
+        // Several decoders on several threads share this device.
+        if let Ok(mt) = device.cast::<ID3D11Multithread>() {
+            let _ = mt.SetMultithreadProtected(true);
         }
-    })
-    .as_ref()
-    .map(|g| g.manager.clone())
+        let mut token = 0u32;
+        let mut manager: Option<IMFDXGIDeviceManager> = None;
+        MFCreateDXGIDeviceManager(&mut token, &mut manager).ok()?;
+        let manager = manager?;
+        manager.ResetDevice(&device, token).ok()?;
+        Some(Gpu { manager, device })
+    }
 }
 
+fn gpu() -> Option<Arc<Gpu>> {
+    GPU.lock().get_or_insert_with(|| make_gpu(None).map(Arc::new)).clone()
+}
+
+/// The shared video decoding device, or None when there is no usable graphics chip (then decoding is in software).
+pub fn gpu_manager() -> Option<IMFDXGIDeviceManager> { gpu().map(|g| g.manager.clone()) }
+
 /// The decoders' Direct3D 11 device (for sharing their pictures with the app's graphics device, card.rs).
-pub fn gpu_device() -> Option<ID3D11Device> {
-    gpu_manager()?;
-    GPU.get().and_then(|g| g.as_ref()).map(|g| g.device.clone())
+pub fn gpu_device() -> Option<ID3D11Device> { gpu().map(|g| g.device.clone()) }
+
+/// The adapter a device is on.
+fn luid_of(device: &ID3D11Device) -> Option<LUID> {
+    // SAFETY: plain queries on a live device.
+    unsafe { Some(device.cast::<IDXGIDevice>().ok()?.GetAdapter().ok()?.GetDesc().ok()?.AdapterLuid) }
+}
+
+/// The decoders' device on the graphics chip `luid` (the app's drawing device's), so their pictures can be handed
+/// to it without a copy: Windows' default chip isn't always the one drawing (a laptop with two). From now on, new
+/// decoders use it; those already open keep theirs.
+pub fn gpu_device_on(luid: LUID) -> Option<ID3D11Device> {
+    let same = |l: LUID| (l.LowPart, l.HighPart) == (luid.LowPart, luid.HighPart);
+    if let Some(d) = gpu_device() {
+        if luid_of(&d).is_some_and(same) { return Some(d); }
+    }
+    // SAFETY: a DXGI factory, asked for the adapter with this LUID.
+    let adapter: IDXGIAdapter = unsafe { CreateDXGIFactory1::<IDXGIFactory4>().ok()?.EnumAdapterByLuid(luid).ok()? };
+    let made = Arc::new(make_gpu(Some(&adapter))?);
+    let device = made.device.clone();
+    *GPU.lock() = Some(Some(made));
+    Some(device)
 }
 
 /// Opens a file with Media Foundation's source reader. `video` asks for colour conversion and scaling to be done
