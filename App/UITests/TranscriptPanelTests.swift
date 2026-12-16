@@ -52,7 +52,18 @@ final class TranscriptPanelTests: XCTestCase {
         app.buttons["Auto censor"].tap()
         XCTAssertTrue(app.buttons["Apply"].waitForExistence(timeout: 5))
         capture(app, "Auto censor review")
-        app.buttons["censor.close"].tap()
+        let include = app.textFields["censor.include"]
+        XCTAssertTrue(include.waitForHittable())
+        include.tap()
+        include.typeText("demo")
+        let hide = app.buttons["censor.hideKeyboard"]
+        XCTAssertTrue(hide.waitForHittable())
+        hide.tap()
+        XCTAssertTrue(hide.waitForNonExistence(timeout: 3))
+        XCTAssertEqual((include.value as? String)?.lowercased(), "demo")
+        let close = app.buttons["censor.close"]
+        XCTAssertTrue(close.waitForHittable())
+        close.tap()
         app.buttons["Transcript source"].tap()
         app.buttons["Tone"].tap()
         XCTAssertTrue(app.staticTexts["Choose a passage to insert"].waitForExistence(timeout: 5))

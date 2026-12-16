@@ -111,7 +111,6 @@ struct TranscriptPanel: View {
                     .disabled(progress.isRunning)
                     .popover(isPresented: $censor) {
                         AutoCensorPanel(model: model, store: store)
-                            .presentationCompactAdaptation(.popover)
                     }
                 }
                 ToolbarItem(placement: .primaryAction) {
