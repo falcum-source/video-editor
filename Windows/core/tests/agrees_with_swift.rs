@@ -768,6 +768,8 @@ fn random_request(rng: &mut Rng, dragging: bool) -> (Value, Vec<(&'static str, T
         99..=110 => random_graph_request(rng),
         // Remix: a plan of a few pieces of the clip's file (shares of its length, made into times on each side).
         123..=127 => random_caption_request(rng),
+        // Sync lock: on and off, so ripples meet sync-locked tracks.
+        119 | 120 => (json!({"op": "setTrack", "syncLocked": rng.chance(70)}), vec![("trackID", Target::Track(rng.below(8)))]),
         111..=114 => {
             let pieces: Vec<(f64, f64)> = (0..1 + rng.below(4)).map(|_| { let a = rng.unit() * 0.8; (a, (a + 0.05 + rng.unit() * 0.4).min(1.05)) }).collect();
             let mut r = json!({"op": "applyMusicRemix", "remixPieces": pieces,

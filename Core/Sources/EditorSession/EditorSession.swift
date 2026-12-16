@@ -93,6 +93,7 @@ public final class EditorSession {
         var muted: Bool?
         var hidden: Bool?
         var locked: Bool?
+        var syncLocked: Bool?
         var by: Int?
         var color: MarkerColor?
         var transition: Transition?
@@ -434,6 +435,7 @@ public final class EditorSession {
                 if let muted = r.muted { project.tracks[index].muted = muted }
                 if let hidden = r.hidden { project.tracks[index].hidden = hidden }
                 if let locked = r.locked { project.tracks[index].locked = locked }
+                if let syncLocked = r.syncLocked { project.tracks[index].syncLocked = syncLocked }
                 if let name = r.name, !name.isEmpty { project.tracks[index].name = name }
             }
 
@@ -1416,6 +1418,7 @@ public final class EditorSession {
         case .noSuchEffect: return "That effect is no longer there."
         case .noSuchMask: return "That mask is no longer there."
         case .linkedClipInTheWay: return "A linked clip is in the way."
+        case .syncLockedClipInTheWay: return "A clip on a sync-locked track is in the way."
         case .notLinkable: return "Only clips at the same place and length, on different tracks, can be linked."
         case .noRoom: return "There's no room to go further that way."
         case .noEditPoint: return "A roll needs a clip that touches the next one."

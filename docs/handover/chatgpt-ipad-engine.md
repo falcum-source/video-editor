@@ -50,6 +50,15 @@ What the engine already does: `RenderPlan.videoSegments` leaves a switched-off c
 add: an Enable/Disable clip button (Shift+E on a keyboard) that shows switched-off clips dimmed, Rename in the clip's
 menu, a label picker, and the clip's own `name` (when set) instead of its media's name on the timeline.
 
+## New track setting: sync lock
+`Track.syncLocked` (off by default; written to the file only when on) is in `Core/` and on Windows. When it is
+on, a ripple edit on other tracks (ripple insert, ripple delete, extract, ripple trim, a speed change that
+ripples) moves that track's later clips by the same amount, as Premiere's sync lock does. A locked track never
+moves. If a clip on a sync-locked track sits across the stretch being closed, the edit is refused with
+`EditError.syncLockedClipInTheWay` ("A clip on a sync-locked track is in the way."). The engine needs nothing
+new for it (the rules are in `Project.rippleShift`). Interface side: a sync-lock toggle on each track header
+(Windows uses the `refresh-cw` icon, between lock and hide/mute), and a message for the new error.
+
 ## iPad grading status
 Tone, creative adjustments, vignette and the six section switches are implemented in the inspector and
 renderer. Preview and export use `grade.active` and follow the [drawing order](../effects-and-keyframes.md#looks-luts)
