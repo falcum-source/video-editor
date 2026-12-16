@@ -11,6 +11,7 @@ final class CaptionProgress: ObservableObject {
     @Published private(set) var fraction: Double = 0
     /// Captions are being made (from the permission question until they are on the timeline or it failed).
     @Published private(set) var isRunning = false
+    @Published private(set) var isPlacing = false
 
     /// Keep only time ranges while the editor is open. A cancelled or duplicate
     /// retry leaves the earlier review available. An edit or sequence switch
@@ -45,7 +46,8 @@ final class CaptionProgress: ObservableObject {
         return true
     }
 
-    func attach<T>(_ job: Task<T, Error>) {
+    func attach<T>(_ job: Task<T, Error>, placing: Bool = false) {
+        isPlacing = placing
         cancelJob = { job.cancel() }
         if isCancelled { job.cancel() }
     }
@@ -70,6 +72,7 @@ final class CaptionProgress: ObservableObject {
 
     func end() {
         cancelJob = nil
+        isPlacing = false
         isRunning = false
         fraction = 0
     }

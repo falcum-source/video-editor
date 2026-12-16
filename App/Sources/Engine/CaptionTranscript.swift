@@ -64,6 +64,18 @@ enum CaptionTranscript {
         return result
     }
 
+    /// Microphone options need membership only. Collapsing overlap in words()
+    /// never removes the last occurrence of a recording, so one passage suffices.
+    static func spokenRecordings(_ project: Project, files: [UUID: Transcript]) -> Set<UUID> {
+        var result = Set<UUID>()
+        for passage in passages(in: project) {
+            let id = passage.first.mediaID
+            guard !result.contains(id), let file = files[id], !passage.words(file).isEmpty else { continue }
+            result.insert(id)
+        }
+        return result
+    }
+
     private struct SourceWord: Hashable {
         let mediaID: UUID
         let index: Int
