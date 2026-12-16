@@ -166,6 +166,67 @@ final class ClipboardEngineTests: XCTestCase {
     }
 
     @MainActor
+    func testRetryAfterLockedPasteOpensOnlyTheSurvivingRecordingAndKeepsWords() async throws {
+        let store = makeStore()
+        var source = try store.create(name: "Source")
+        let audio = MediaItem(name: "Interview", kind: .audio, fileName: "voice.m4a",
+                              duration: Time(seconds: 1), hasAudio: true)
+        source.media = [audio]
+        try SampleMedia.makeTone(at: store.mediaFolder(source.id).appendingPathComponent(audio.fileName), seconds: 1)
+        let selected = try source.insert(media: audio.id, inTrack: source.audioTracks[0].id, at: .zero)
+        let board = try source.copy(clips: [selected.id])
+        var target = try store.create(name: "Target")
+        let index = try XCTUnwrap(target.tracks.firstIndex { $0.kind == .audio })
+        target.tracks[index].locked = true
+        try store.save(target)
+        let model = try EditorModel(opening: target, store: store)
+        defer { model.release() }
+        let failed = await model.pasteClips(board, at: .zero)
+        XCTAssertFalse(failed)
+        XCTAssertNil(model.library.entry(audio.id))
+        XCTAssertFalse(model.canUndo)
+        XCTAssertTrue(model.edit("Unlock") { $0.tracks[index].locked = false })
+        let pasted = await model.pasteClips(board, at: .zero)
+        XCTAssertTrue(pasted)
+        let item = try XCTUnwrap(model.rootProject.mediaItem(audio.id))
+        let expected = await MediaFileIdentity.read(model.library.url(item))
+        XCTAssertNotNil(expected)
+        XCTAssertEqual(model.library.entry(audio.id)?.fileIdentity, expected)
+        let word = TranscriptWord(text: "Updated", start: .zero, duration: audio.duration, speaker: 0)
+        let transcript = Transcript(mediaID: audio.id, locale: "en", words: [word], speakers: ["Kai"])
+        try model.transcripts.save(transcript, streams: [0])
+        model.undo()
+        XCTAssertNil(model.rootProject.mediaItem(audio.id))
+        model.redo()
+        XCTAssertEqual(model.rootProject.mediaItem(audio.id), item)
+        XCTAssertEqual(model.transcripts.transcript(audio.id), transcript)
+        XCTAssertEqual(model.transcripts.sourceStreams(audio.id), [0])
+    }
+
+    @MainActor
+    func testPasteProviderCannotOverwriteANewPlayheadPosition() async throws {
+        let model = try await openDemo(makeStore())
+        defer { model.close() }
+        let before = model.rootProject
+        let first = try XCTUnwrap(before.videoTracks.first?.clips.first)
+        let data = try before.copy(clips: [first.id]).encoded()
+        model.player.seek(to: .zero)
+        let newTime = Time(seconds: 1)
+        let provider = NSItemProvider()
+        provider.registerDataRepresentation(forTypeIdentifier: ClipClipboard.typeIdentifier, visibility: .ownProcess) { done in
+            Task { @MainActor in
+                model.player.seek(to: newTime)
+                done(data, nil)
+            }
+            return nil
+        }
+        _ = await model.pasteMedia([provider])
+        XCTAssertEqual(model.player.time, newTime)
+        XCTAssertEqual(model.rootProject, before)
+        XCTAssertTrue(model.message?.contains("timeline changed") == true)
+    }
+
+    @MainActor
     func testWindowDropCannotLandInSequenceOpenedDuringProviderRead() async throws {
         let store = makeStore()
         var source = try store.create(name: "From")
