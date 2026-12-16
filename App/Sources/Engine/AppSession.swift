@@ -53,10 +53,18 @@ final class AppSession: ObservableObject {
         // Not the user's own: their last project is neither read nor changed.
         let session = AppSession(store: store, defaults: UserDefaults(suiteName: "demo-session") ?? .standard)
         do {
-            let project = try await SampleMedia.makeDemoProject(in: store)
+            let project: Project
+            #if DEBUG
+            let dialogue = ProcessInfo.processInfo.arguments.contains("-demoGameDialogue")
+            if dialogue { project = try await GameDialogueDemo.make(in: store) }
+            else { project = try await SampleMedia.makeDemoProject(in: store) }
+            #else
+            project = try await SampleMedia.makeDemoProject(in: store)
+            #endif
             store.reload()
             try session.openProject(project.id)
             #if DEBUG
+            if dialogue, let model = session.current { await GameDialogueDemo.selectOpeningLine(in: model) }
             if ProcessInfo.processInfo.arguments.contains("-demoSaveConflict"), let model = session.current {
                 model.renameProject("My edit")
                 try store.rename(project.id, to: "Other edit")
