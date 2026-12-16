@@ -436,7 +436,7 @@ fn random_request(rng: &mut Rng, dragging: bool) -> (Value, Vec<(&'static str, T
     let at = |rng: &mut Rng, request: &mut Value| {
         if rng.chance(85) { request["at"] = json!(rng.unit() * 1.1 - 0.05) } else { request["time"] = json!(rng.time(30)) }
     };
-    match rng.below(130) {
+    match rng.below(128) {
         // Media past the first four are adjustment layers and nested sequences.
         0 | 1 => {
             let media = match rng.below(8) {
