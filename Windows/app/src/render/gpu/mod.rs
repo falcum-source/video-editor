@@ -25,9 +25,10 @@ mod tests;
 
 #[allow(unused_imports)] // for the hooks' callers
 pub use engine::PendingRead;
-pub use layer::needs_cpu;
-/// Waits for a wgpu future (device requests) without an async runtime.
+/// Used by the Windows decoders' own device (media/windows/card.rs); nothing else outside needs it.
+#[cfg(windows)]
 pub(crate) use engine::pollster_free_wait;
+pub use layer::needs_cpu;
 
 use super::look::{BlendMode, ClipLook};
 use super::lut::LutLibrary;
@@ -235,7 +236,6 @@ impl GpuRenderer {
         self.engine.flush();
         let _ = self.engine.device.poll(wgpu::PollType::wait_indefinitely());
     }
-    pub fn queue(&self) -> &wgpu::Queue { &self.engine.queue }
 
     /// A picture file's or a title's picture on the card, to keep and pass each frame as
     /// `LayerSource::Texture { encoding: Encoding::Linear }` instead of sending it again.
@@ -332,6 +332,16 @@ impl GpuRenderer {
     }
 
     pub fn finish_read(&mut self, pending: PendingRead, out: &mut Vec<u8>) { self.engine.finish_read(pending, out); }
+
+    /// The frame as NV12 into a buffer of the caller's with rows `pitch` bytes apart and the colour plane from byte
+    /// `chroma` (for a copy into an encoder's texture on the card, `export::windows_card_out`). Sent, not waited for.
+    pub fn nv12_into(&mut self, frame: &wgpu::Texture, buffer: &wgpu::Buffer, pitch: u32, chroma: u32) {
+        self.engine.flush();
+        self.engine.nv12_into(frame, buffer, pitch, chroma);
+    }
+
+    /// The renderer's queue (for work of the caller's own that must follow the renderer's on the card).
+    pub fn queue(&self) -> &wgpu::Queue { &self.engine.queue }
 
     // MARK: Drawing
 

@@ -199,6 +199,8 @@ struct Request {
     rgb: Option<Vec<f64>>,
     /// Colours sampled in the picture (pickSecondary), each red, green, blue.
     colors: Option<Vec<Vec<f64>>>,
+    /// A frame's statistics for Auto (autoTone), in place of measuring `colors`.
+    color_stats: Option<crate::auto_tone::FrameColorStats>,
     aspect: Option<f64>,
     // Project settings (settings_change.rs).
     width: Option<i64>,
@@ -839,9 +841,25 @@ impl Session {
                 out["values"] = json!(values);
                 changes = false;
             }
+            // Auto in the Basic correction (auto_tone.rs).
+            "autoTone" => {
+                use crate::auto_tone::{AutoTone, FrameColorStats};
+                let stats = match r.color_stats.clone() { Some(s) => s, None => FrameColorStats::measure(&sampled(&need(r.colors.clone())?)) };
+                let t = AutoTone::suggest(&stats, 0.42);
+                let mut values = vec![t.exposure, t.contrast, t.whites, t.blacks, t.temperature, t.tint];
+                for c in [stats.shadows, stats.midtones, stats.highlights] { values.extend(c); }
+                values.extend([0.005, 0.1, 0.5, 0.9, 0.995].map(|s| stats.luma_at_share(s).unwrap_or(-1.0)));
+                out["values"] = json!(values);
+                changes = false;
+            }
+            "applyAutoTone" => {
+                use crate::auto_tone::{AutoTone, FrameColorStats};
+                let c = need(r.clip_id)?;
+                let t = AutoTone::suggest(&FrameColorStats::measure(&sampled(&need(r.colors.clone())?)), 0.42);
+                edit(perform(h, open, "Auto colour", |p| p.apply_auto_tone(&t, c, r.time)))?;
+            }
             "pickSecondary" => {
-                let samples: Vec<[f64; 3]> = need(r.colors.clone())?.iter()
-                    .map(|c| [0, 1, 2].map(|i| c.get(i).copied().unwrap_or(0.0))).collect();
+                let samples = sampled(&need(r.colors.clone())?);
                 let base = r.grade.as_ref().and_then(|g| g.secondary).unwrap_or_default();
                 out["values"] = match base.picked(&samples) {
                     Some(s) => json!([s.hue, s.hue_range, s.saturation_low, s.saturation_high, s.luma_low, s.luma_high]),
@@ -1361,3 +1379,6 @@ fn caption_request(h: &mut History, open: Option<Id>, r: &Request) -> Result<(),
     }
     Ok(())
 }
+
+/// Colours given as lists of red, green, blue (missing channels 0).
+fn sampled(colors: &[Vec<f64>]) -> Vec<[f64; 3]> { colors.iter().map(|c| [0, 1, 2].map(|i| c.get(i).copied().unwrap_or(0.0))).collect() }
