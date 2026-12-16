@@ -39,7 +39,9 @@ struct TranscriptPanel: View {
     @State private var namingTask: Task<Void, Never>?
     @State private var reviewingSpeakers = false
     @State private var reviewFilter = TranscriptDocument.ReviewFilter.all
-    @State private var lastConfirmation: (token: TranscriptStore.Confirmation, run: ClosedRange<Int>)?
+    @State private var savingSpeaker: Task<Void, Never>?
+    @State private var showSavingSpeaker = false
+    @State private var lastConfirmation: (token: TranscriptStore.Confirmation, run: ClosedRange<Int>, before: TranscriptDocument)?
     @State private var reviewSpeakers: [UUID: Set<Int>] = [:]
     @State private var resumeReview: (input: Input, selection: ClosedRange<Int>)?
 
@@ -91,7 +93,12 @@ struct TranscriptPanel: View {
                 .scrollBounceBehavior(.basedOnSize)
                 .accessibilityIdentifier("transcript.panel")
             }
-            .disabled(starting && !progress.isRunning)
+            .disabled((starting && !progress.isRunning) || savingSpeaker != nil)
+            .overlay {
+                if showSavingSpeaker && savingSpeaker != nil {
+                    ProgressView("Saving speaker").padding().background(.regularMaterial, in: .rect(cornerRadius: 8))
+                }
+            }
             .padding(.horizontal, 12)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .background(Color(red: 0.106, green: 0.118, blue: 0.149))
@@ -99,7 +106,7 @@ struct TranscriptPanel: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("Close") { dismiss() }.disabled(starting || progress.isRunning)
+                    Button("Close") { savingSpeaker?.cancel(); dismiss() }.disabled(starting || progress.isRunning)
                 }
                 if searching {
                     ToolbarItem(placement: .principal) {
@@ -118,7 +125,7 @@ struct TranscriptPanel: View {
                         Image(systemName: "speaker.slash").frame(width: 44, height: 44)
                     }
                     .accessibilityLabel("Auto censor")
-                    .disabled(progress.isRunning)
+                    .disabled(progress.isRunning || savingSpeaker != nil)
                     .popover(isPresented: $censor) {
                         AutoCensorPanel(model: model, store: store)
                     }
@@ -132,7 +139,7 @@ struct TranscriptPanel: View {
                         Image(systemName: "scissors").frame(width: 44, height: 44)
                     }
                     .accessibilityLabel("Remove fillers and pauses")
-                    .disabled(progress.isRunning || model.project.isEmpty)
+                    .disabled(progress.isRunning || savingSpeaker != nil || model.project.isEmpty)
                 }
             }
         }
@@ -185,6 +192,12 @@ struct TranscriptPanel: View {
         .interactiveDismissDisabled(starting || progress.isRunning)
         .tint(sky)
         .task(id: input) { await reload() }
+        .task(id: savingSpeaker != nil) {
+            showSavingSpeaker = false
+            guard savingSpeaker != nil else { return }
+            try? await Task.sleep(for: .milliseconds(180))
+            if !Task.isCancelled { showSavingSpeaker = true }
+        }
         .onChange(of: source) { _, _ in
             accepting?.cancel()
             quietReplacement?.discard()
@@ -220,6 +233,7 @@ struct TranscriptPanel: View {
         .onDisappear {
             model.speakerAudition.stop()
             namingTask?.cancel()
+            savingSpeaker?.cancel()
             accepting?.cancel()
             quietReplacement?.discard()
             quietReplacement = nil
@@ -601,7 +615,7 @@ struct TranscriptPanel: View {
 
     private func updateConfirmation(in doc: TranscriptDocument, from run: ClosedRange<Int>, undo: Bool) {
         var next = doc
-        next.updateDetected(store.inferredSpeakerWords)
+        if !undo { next.confirmDetected(run) }
         document = next
         documentInput = input
         if (!reviewFilter.isVoice && reviewFilter != .overlap) || next.position(of: run, in: reviewFilter) == nil {
@@ -667,7 +681,7 @@ struct TranscriptPanel: View {
                             error = "Couldn’t save this confirmation. Reopen the project and check the transcript."
                             return
                         }
-                        lastConfirmation = (token, run)
+                        lastConfirmation = (token, run, doc)
                         updateConfirmation(in: doc, from: run, undo: false)
                     }
                     .accessibilityLabel("Confirm \(label)")
@@ -680,12 +694,12 @@ struct TranscriptPanel: View {
                     Button {
                         guard canEdit(run, in: doc) else { return }
                         model.speakerAudition.stop()
-                        guard store.undoConfirmation(lastConfirmation.token) else {
+                        guard lastConfirmation.before.id == doc.id, store.undoConfirmation(lastConfirmation.token) else {
                             error = "Couldn’t undo this confirmation. Reopen the project and check the transcript."
                             return
                         }
                         self.lastConfirmation = nil
-                        updateConfirmation(in: doc, from: lastConfirmation.run, undo: true)
+                        updateConfirmation(in: lastConfirmation.before, from: lastConfirmation.run, undo: true)
                     } label: {
                         Label("Undo", systemImage: "arrow.uturn.backward")
                     }.accessibilityLabel("Undo speaker confirmation")
@@ -891,26 +905,30 @@ struct TranscriptPanel: View {
     private func applySpeaker(_ change: SpeakerChange) {
         guard let doc = document, doc.id == change.documentID, canEdit(change.run, in: doc) else { return }
         let name = change.asksForName ? replacement : change.name
-        let saved: Bool
-        if let source {
-            saved = model.assignTranscriptSpeaker(mediaID: source, words: change.run, speaker: change.index,
-                                                  name: change.newIn.contains(source) ? name : nil)
-        } else {
-            saved = model.assignTimelineSpeaker(change.run, speaker: change.index, name: name, naming: change.newIn)
-        }
-        guard saved else {
-            showError()
-            return
-        }
-        error = nil
-        if reviewingSpeakers && documentInput != input {
-            lastConfirmation = nil
-            reviewSpeakers.merge(doc.usedByFile) { $0.union($1) }
-            resumeReview = (input, change.run)
+        guard savingSpeaker == nil else { return }
+        savingSpeaker = Task { @MainActor in
+            defer { savingSpeaker = nil }
+            do {
+                try await model.assignReviewedSpeaker(doc.sourceWords(in: change.run), speaker: change.index,
+                                                      name: name, naming: change.newIn) {
+                    canEdit(change.run, in: doc)
+                }
+                error = nil
+                if reviewingSpeakers && documentInput != input {
+                    lastConfirmation = nil
+                    reviewSpeakers.merge(doc.usedByFile) { $0.union($1) }
+                    resumeReview = (input, change.run)
+                }
+            } catch is CancellationError {
+                return
+            } catch {
+                if !Task.isCancelled { self.error = error.localizedDescription }
+            }
         }
     }
 
-    // The engine resolves word indices against the live timeline, even for an already open menu.
+    // Exact snapshot equality includes timeline edits, nested path, speaker
+    // decisions, source and the document used to present the selection.
     private func canEdit(_ run: ClosedRange<Int>, in doc: TranscriptDocument) -> Bool {
         model.isOpen && !model.isDragging && !progress.isRunning &&
             selection == run && document?.id == doc.id && documentInput == input
