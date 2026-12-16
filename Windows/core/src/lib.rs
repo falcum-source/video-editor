@@ -8,6 +8,7 @@ pub mod archive;
 pub mod attributes;
 pub mod audio_effects;
 pub mod audio_streams;
+pub mod split_edit;
 pub mod clip_appearance;
 pub mod audio_sync;
 pub mod beats;

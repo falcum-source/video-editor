@@ -62,9 +62,14 @@ pub struct Preview {
     pub compare: super::monitor_view::Compare,
     pub safe_margins: bool,
     pub guides: bool,
+    /// A tall site whose covered areas are shaded over the picture.
+    pub safe_site: Option<editor_core::platform_presets::SocialPlatform>,
     /// The selected clip's picture without its look, for "before", and its texture.
     before: Option<(Arc<Frame>, TextureHandle)>,
     stats: PlaybackStats,
+    /// Automatic quality made adaptive (editor_core::adaptive_preview): a level down while playing drops frames, back
+    /// up after a calm stretch.
+    adaptive: Adaptive,
     /// Files played instead of the originals: ready proxies (set by the editor screen each frame).
     pub proxies: std::collections::HashMap<editor_core::Id, PathBuf>,
     /// The render cache's file for the playhead's time, played instead of drawing the layers (set each frame).
@@ -146,6 +151,36 @@ impl PlaybackStats {
     pub fn playing(&self) -> bool { self.since.is_some() }
 }
 
+/// The adaptive preview's policy and when it was last told how playing went.
+#[derive(Default)]
+struct Adaptive {
+    policy: editor_core::adaptive_preview::AdaptivePreviewPolicy,
+    clock: Option<Instant>,
+    last: Option<Instant>,
+    playing: bool,
+}
+
+impl Adaptive {
+    /// Called every draw: playing starting and stopping, and once a second while playing a measurement.
+    fn update(&mut self, stats: &PlaybackStats, playing: bool, rate: f64, now: Instant) {
+        let seconds = now.duration_since(*self.clock.get_or_insert(now)).as_secs_f64();
+        match (playing, self.playing) {
+            (true, false) => { self.policy.playback_started(seconds); self.last = Some(now); }
+            (false, true) => self.policy.playback_stopped(),
+            _ => {}
+        }
+        self.playing = playing;
+        if !playing || self.last.is_some_and(|l| now.duration_since(l) < Duration::from_secs(1)) { return; }
+        self.last = Some(now);
+        // No drawing times are measured here: frames skipped and the pictures a second decide.
+        let sample = editor_core::adaptive_preview::PlaybackSample {
+            frames_per_second: stats.fps(), target_frames_per_second: rate, average_render_milliseconds: 0.0,
+            slowest_render_milliseconds: 0.0, dropped_frames: stats.dropped as i64, frames_drawn: stats.count as i64,
+        };
+        self.policy.observe(&sample, seconds);
+    }
+}
+
 /// What the preview shows at a time: the topmost picture (video or still) and the titles above it, lowest first.
 pub struct Layers<'a> {
     pub picture: Option<&'a Clip>,
@@ -186,6 +221,14 @@ pub fn place_picture(area: Rect, w: f32, h: f32, transform: &editor_core::ClipTr
 }
 
 impl Preview {
+    /// The widest picture to ask for: the quality's, and for Automatic smaller while playing struggles.
+    fn max_width(&self, project_width: i64, shown: f32) -> u32 {
+        let width = self.quality.max_width(project_width, shown);
+        if self.quality != PreviewQuality::Automatic { return width; }
+        ((width as f64 * self.adaptive.policy.scale()).round() as u32).max(64)
+    }
+
+
     /// The picture on screen (for the Color panel's scopes).
     pub fn shown_frame(&self) -> Option<Arc<Frame>> { self.shown.clone().filter(|f| f.card.is_none() && !f.rgba.is_empty()) }
 
@@ -223,11 +266,16 @@ impl Preview {
         let new_picture = on_screen(self) != before;
         // Before and after, then the overlays, over the picture.
         self.draw_before(ui, &painter, area, before_room, editor, frames);
+        if let Some(site) = self.safe_site {
+            let size = (editor.project().settings.width, editor.project().settings.height);
+            view::draw_site_zones(&painter, area, site, size);
+        }
         if self.safe_margins { view::draw_safe_margins(&painter, area); }
         if self.guides { view::draw_guides(&painter, area); }
         let frame = editor.project().frame();
         self.stats.update(editor.is_playing(), editor.playhead(), frame, new_picture, Instant::now());
         if editor.is_playing() { self.stats.note_on_time(editor.playhead(), frame, self.on_time); }
+        self.adaptive.update(&self.stats, editor.is_playing(), editor.project().settings.frame_rate.per_second(), Instant::now());
         if self.show_stats { self.stats_overlay(&painter, screen, editor); }
         let transport = Rect::from_min_max(egui::pos2(full.min.x, screen.max.y), full.max);
         ui.painter().rect_filled(transport, 0, theme::SURFACE);
@@ -248,7 +296,7 @@ impl Preview {
             return;
         }
         let playing = editor.is_playing();
-        let width = self.quality.max_width(project.settings.width, area.width() * ui.ctx().pixels_per_point());
+        let width = self.max_width(project.settings.width, area.width() * ui.ctx().pixels_per_point());
         // A rendered stretch plays its file as one plain picture; until its picture is decoded, the layers are drawn.
         if let Some(cached) = self.cached.clone() {
             // A rendered file's picture left on the graphics card can't be uploaded: the layers are drawn instead.
@@ -427,7 +475,7 @@ impl Preview {
         let p = editor.project();
         let Some(item) = p.media_item(clip.media_id) else { return };
         let path = self.proxies.get(&item.id).cloned().unwrap_or_else(|| editor.media_path(item));
-        let width = self.quality.max_width(p.settings.width, area.width() * ui.ctx().pixels_per_point());
+        let width = self.max_width(p.settings.width, area.width() * ui.ctx().pixels_per_point());
         let t = clip.source_time(editor.playhead());
         if let Some(frame) = frames.frame(&path, t, editor.is_playing(), width).filter(|f| f.card.is_none() && !f.rgba.is_empty()) {
             if !self.before.as_ref().is_some_and(|(f, _)| Arc::ptr_eq(f, &frame)) {
@@ -493,7 +541,7 @@ impl Preview {
             return;
         }
         let source = clip.source_time(t);
-        let width = self.quality.max_width(project.settings.width, area.width() * ui.ctx().pixels_per_point());
+        let width = self.max_width(project.settings.width, area.width() * ui.ctx().pixels_per_point());
         // (A picture on the graphics card has no bytes to upload; with those on, this path isn't taken.)
         let frame = frames.frame(&path, source, editor.is_playing(), width).filter(|f| f.card.is_none());
         if editor.is_playing() { prefetch_next(project, editor, frames, clip, t, width); }
@@ -610,7 +658,10 @@ impl Preview {
         } else {
             "Paused\nplay to measure".to_string()
         };
-        let size = self.shown.as_ref().map(|f| format!("\n{}×{} · {}", f.width, f.height, self.quality.title())).unwrap_or_default();
+        // Automatic stepped down while playing struggled: how far.
+        let scale = self.adaptive.policy.scale();
+        let quality = if self.quality == PreviewQuality::Automatic && scale < 1.0 { format!("Automatic at {:.0} %", scale * 100.0) } else { self.quality.title().to_string() };
+        let size = self.shown.as_ref().map(|f| format!("\n{}×{} · {quality}", f.width, f.height)).unwrap_or_default();
         let galley = painter.layout(format!("{lines}{size}"), FontId::monospace(10.5), theme::TEXT, 320.0);
         let at = screen.min + egui::vec2(8.0, 8.0);
         painter.rect_filled(Rect::from_min_size(at, galley.size()).expand(5.0), 3, Color32::from_black_alpha(170));
@@ -673,14 +724,19 @@ impl TransportFit {
 
     fn controls_width(&self) -> f32 {
         let n = if self.frame_steps { 6.0 } else { 4.0 };
-        n * self.button + PLAY_SIZE + n * self.gap
+        n * self.drawn_button() + PLAY_SIZE + n * self.gap
     }
 
-    fn right_width(&self) -> f32 { 2.0 * self.button + self.gap + 8.0 + METER_WIDTH }
+    /// A button's real width: at least the icon and the theme's button padding on both sides.
+    fn drawn_button(&self) -> f32 { self.button.max(theme::ICON_SIZE + 1.0 + 16.0) }
+
+    /// Undo, Redo, the sound meter and the room around them (the strip's padding and the space before the meter).
+    fn right_width(&self) -> f32 { 2.0 * self.drawn_button() + 2.0 * self.gap + 6.0 + 10.0 + METER_WIDTH }
 
     /// Where the controls start, if this fits in `width` with a timecode `left` wide.
     fn place(&self, width: f32, left: f32) -> Option<f32> {
-        let margin = 8.0;
+        // Room either side of the controls, so they never touch the timecode or Undo.
+        let margin = 16.0;
         let controls = self.controls_width();
         let right = self.right_width();
         if self.centred {

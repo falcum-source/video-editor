@@ -1025,7 +1025,7 @@ fn mask_redact(@builtin(global_invocation_id) id: vec3<u32>) {
 
 // MARK: Remove background (render/effects.rs `remove_background`)
 
-// The subject mask (B, one channel, 255 the subject) stretched over the picture as `SubjectMasks::sample` does,
+// The subject mask (B, one channel, 255 the subject) stretched over the picture as `cutout::Matte::sample` does,
 // in every channel.
 @compute @workgroup_size(8, 8)
 fn subject_stretch(@builtin(global_invocation_id) id: vec3<u32>) {

@@ -360,11 +360,11 @@ impl ProjectsScreen {
                 .on_hover_text(shortcuts::tip("Open a project file", Action::OpenProject)).clicked() {
                 self.ask_for_project(ctx, store);
             }
-            if big_action(ui, w, icons::SQUARE_PLUS, "Import project…", "From Final Cut Pro, Premiere or an EDL", false)
+            if big_action(ui, w, icons::SQUARE_PLUS, "Import project…", "Final Cut Pro, Premiere or EDL", false)
                 .on_hover_text("Bring in a timeline from Final Cut Pro (FCPXML), Premiere (XML) or an EDL as a new project").clicked() {
                 go = Some(Go::ImportProject);
             }
-            if big_action(ui, w, icons::FOLDER, "Open archive…", "A .destinova file from another computer or an iPad", false)
+            if big_action(ui, w, icons::FOLDER, "Open archive…", "A .destinova file from elsewhere", false)
                 .on_hover_text("Open a .destinova project file (from another computer or an iPad) as a new project").clicked()
                 && !self.opener.is_busy() {
                 self.opener.ask(ctx);

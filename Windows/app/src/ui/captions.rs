@@ -96,6 +96,16 @@ pub struct Custom {
     outline: Option<Option<Color32>>,
     outline_width: Option<f64>,
     background: Option<Option<Color32>>,
+    /// How the words are cut into captions, and the cleaning of the words (None: the look's own).
+    mode: Option<captions::CaptionMode>,
+    /// 0: no limit.
+    max_words: Option<usize>,
+    close_gaps: Option<f64>,
+    keep_together: Option<bool>,
+    remove_fillers: Option<bool>,
+    profanity: Option<editor_core::censor::ProfanityFilter>,
+    /// A colour from the palette for this many speakers.
+    speaker_colours: Option<usize>,
 }
 
 /// How the word-by-word look comes in, in the order of the menu.
@@ -110,6 +120,13 @@ fn json_colour(c: Color32) -> Value {
 impl Custom {
     /// `base` with these changes on top.
     pub fn apply(&self, mut base: CaptionStyle) -> CaptionStyle {
+        if let Some(mode) = self.mode { base = base.with_mode(mode); }
+        if let Some(n) = self.max_words { base.max_words_per_caption = n; }
+        if let Some(s) = self.close_gaps { base.close_gaps_under = Time::seconds(s); }
+        if let Some(k) = self.keep_together { base.keep_names_and_numbers_together = k; }
+        if let Some(f) = self.remove_fillers { base.cleanup.remove_fillers = f; }
+        if let Some(p) = self.profanity { base.cleanup.profanity = p; }
+        if let Some(n) = self.speaker_colours { base = base.with_speaker_colors(n); }
         if let Some(s) = self.size { base.title["size"] = serde_json::json!(s); }
         if let Some(u) = self.uppercase { base.title["uppercase"] = serde_json::json!(u); }
         if let Some(p) = self.position { base.vertical_position = p; }
@@ -291,7 +308,26 @@ pub fn ui(ui: &mut egui::Ui, editor: &mut Editor, state: &mut CaptionsPanel) {
                 editor.apply_change("Caption style", |p| captions::restyle_captions(p, track, &style).map_err(|e| e.to_string()));
             }
         }
+        let r = widgets::plain_button(ui, "Cut again", "Cut the track's captions again with these rules", track.is_some())
+            .on_hover_text("The words and their timing stay (and any fixes you typed); the captions are cut again by the rules under Customise > Cutting");
+        if r.clicked() {
+            if let Some(track) = track {
+                let style = state.style();
+                editor.apply_change("Cut captions again", |p| captions::resegment_captions(p, track, &style, true).map_err(|e| e.to_string()));
+            }
+        }
     });
+    if let Some(track) = track {
+        let speakers = speaker_count(editor.project(), track);
+        if speakers > 0 {
+            ui.horizontal(|ui| {
+                let on = state.custom.speaker_colours.is_some_and(|n| n >= speakers);
+                if ui.checkbox(&mut on.clone(), format!("A colour for each of the {speakers} speakers")).on_hover_text("Each speaker's captions get their own colour when the style is applied").clicked() {
+                    state.custom.speaker_colours = if on { None } else { Some(speakers) };
+                }
+            });
+        }
+    }
 
     widgets::section(ui, "Subtitle files");
     ui.horizontal_wrapped(|ui| {
@@ -413,6 +449,7 @@ fn customise(ui: &mut egui::Ui, state: &mut CaptionsPanel) {
         egui::ComboBox::from_label("Comes in").selected_text(shown).show_ui(ui, |ui| {
             for (key, name) in WORD_EFFECTS { if ui.selectable_label(current == key, name).clicked() { c.word_effect = Some(key); } }
         });
+        cutting(ui, c, &now);
         if *c != Custom::default() && ui.button("Back to the look's own").clicked() { *c = Custom::default(); }
     });
     let _ = base;
@@ -420,6 +457,37 @@ fn customise(ui: &mut egui::Ui, state: &mut CaptionsPanel) {
 
 /// The ready-made looks, three to a row, each with a small sample; the chosen one lit.
 /// Gives true when a look was clicked.
+/// How the words are cut into captions and cleaned: a mode, a word limit, closing small gaps, names and numbers
+/// kept together, filler sounds and swear words. They count for new captions and for "Cut again".
+fn cutting(ui: &mut egui::Ui, c: &mut Custom, now: &CaptionStyle) {
+    ui.add_space(4.0);
+    ui.label(RichText::new("Cutting and cleaning").size(theme::SMALL_SIZE).color(theme::TEXT_DIM));
+    egui::ComboBox::from_label("Show").selected_text(now.mode.title()).show_ui(ui, |ui| {
+        for m in captions::CaptionMode::ALL { if ui.selectable_label(now.mode == m, m.title()).clicked() { c.mode = Some(m); } }
+    });
+    let mut words = now.max_words_per_caption as i64;
+    ui.horizontal(|ui| {
+        if ui.add(egui::DragValue::new(&mut words).range(0..=12).speed(0.1)).on_hover_text("0: no limit").changed() { c.max_words = Some(words.max(0) as usize); }
+        ui.label(if words == 0 { "words at most per caption (no limit)" } else { "words at most per caption" });
+    });
+    let mut gap = now.close_gaps_under.as_seconds();
+    ui.horizontal(|ui| {
+        if ui.add(egui::DragValue::new(&mut gap).range(0.0..=1.0).speed(0.01).suffix(" s").max_decimals(2)).changed() { c.close_gaps = Some(gap); }
+        ui.label("gaps shorter than this are closed");
+    });
+    let mut keep = now.keep_names_and_numbers_together;
+    if ui.checkbox(&mut keep, "Keep names and numbers together").on_hover_text("Never break inside a number or a name, and avoid ending a caption on \"the\"").changed() { c.keep_together = Some(keep); }
+    let mut fillers = now.cleanup.remove_fillers;
+    if ui.checkbox(&mut fillers, "Leave out filler sounds (um, uh)").changed() { c.remove_fillers = Some(fillers); }
+    use editor_core::censor::ProfanityFilter as P;
+    let shown = match now.cleanup.profanity { P::Off => "Off", P::Mask => "First letter kept (f***)", P::Hide => "All stars (****)" };
+    egui::ComboBox::from_label("Swear words").selected_text(shown).show_ui(ui, |ui| {
+        for (p, name) in [(P::Off, "Off"), (P::Mask, "First letter kept (f***)"), (P::Hide, "All stars (****)")] {
+            if ui.selectable_label(now.cleanup.profanity == p, name).clicked() { c.profanity = Some(p); }
+        }
+    }).response.on_hover_text("In the captions only: the sound is not changed");
+}
+
 fn preset_grid(ui: &mut egui::Ui, chosen: &mut &'static str, lit: bool) -> bool {
     let mut clicked = false;
     let presets = captions::presets();
@@ -476,6 +544,16 @@ fn colour_of(v: Option<&Value>) -> Option<Color32> {
 
 /// The track's caption lines: number (click to go there), start, end and words, each typed and kept on leaving the
 /// field.
+/// Who says a caption: its first timed word's speaker.
+fn caption_speaker(clip: &editor_core::Clip) -> Option<i64> {
+    clip.title.as_ref()?.get("words")?.as_array()?.iter().find_map(|w| w.get("speaker").and_then(Value::as_i64))
+}
+
+/// How many speakers the track's captions have (the highest speaker's number plus one; 0 when none is known).
+fn speaker_count(p: &Project, track: Id) -> usize {
+    p.track(track).map(|t| t.clips.iter().filter_map(caption_speaker).max().map_or(0, |m| m as usize + 1)).unwrap_or(0)
+}
+
 fn lines_ui(ui: &mut egui::Ui, editor: &mut Editor, state: &mut CaptionsPanel, track: Option<Id>) {
     let tracks = captions::caption_tracks(editor.project());
     widgets::section(ui, "Caption lines");
@@ -503,6 +581,9 @@ fn lines_ui(ui: &mut egui::Ui, editor: &mut Editor, state: &mut CaptionsPanel, t
         let text = c.title.as_ref()?.get("text")?.as_str()?.to_string();
         Some((c.id, c.start, c.end(), text))
     }).collect()).unwrap_or_default();
+    let speakers = speaker_count(editor.project(), track);
+    let speaker_of: std::collections::HashMap<Id, Option<i64>> = editor.project().track(track).map(|t| t.clips.iter().map(|c| (c.id, caption_speaker(c))).collect()).unwrap_or_default();
+    let mut set_speaker: Option<(Id, Option<i64>)> = None;
     let playhead = editor.playhead();
     let mut commit: Option<(Id, Field, String)> = None;
     let mut go: Option<(Id, Time)> = None;
@@ -531,11 +612,25 @@ fn lines_ui(ui: &mut egui::Ui, editor: &mut Editor, state: &mut CaptionsPanel, t
                         });
                         let width = ui.available_width();
                         if let Some(t) = field(ui, &mut state.editing, *id, Field::Text, text, width, true, !locked, &format!("Caption {} words", i + 1)) { commit = Some((*id, Field::Text, t)); }
+                        let who = speaker_of.get(id).copied().flatten();
+                        let shown = who.map_or("No speaker".to_string(), |s| format!("Speaker {}", s + 1));
+                        let r = ui.add_enabled_ui(!locked, |ui| egui::ComboBox::from_id_salt(("caption-speaker", *id)).selected_text(shown).width(110.0).show_ui(ui, |ui| {
+                            if ui.selectable_label(who.is_none(), "No speaker").clicked() { set_speaker = Some((*id, None)); }
+                            // The speakers heard so far, and one more.
+                            for s in 0..(speakers as i64 + 1).min(9) {
+                                if ui.selectable_label(who == Some(s), format!("Speaker {}", s + 1)).clicked() { set_speaker = Some((*id, Some(s))); }
+                            }
+                        }));
+                        r.inner.response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::ComboBox, true, format!("Caption {} speaker", i + 1)));
                     });
                 });
             });
         }
     });
+    if let Some((id, speaker)) = set_speaker {
+        let style = state.style();
+        let _ = editor.apply_change("Set speaker", |p| captions::set_caption_speaker(p, id, speaker, Some(&style)).map_err(|e| e.to_string()));
+    }
     if let Some((id, start)) = go {
         editor.selection = Some(id);
         editor.seek(start);
@@ -804,5 +899,42 @@ mod tests {
         assert_eq!(read_user_styles(&file), list);
         let _ = std::fs::remove_file(&file);
         assert!(read_user_styles(&file).is_empty());
+    }
+
+    #[test]
+    fn cutting_choices_go_on_top_of_the_look() {
+        let base = CaptionStyle::default();
+        let custom = Custom { mode: Some(captions::CaptionMode::ShortPhrases), max_words: Some(4), close_gaps: Some(0.4), keep_together: Some(false),
+            remove_fillers: Some(true), profanity: Some(editor_core::censor::ProfanityFilter::Mask), speaker_colours: Some(2), ..Default::default() };
+        let s = custom.apply(base.clone());
+        assert_eq!((s.mode, s.max_lines, s.max_words_per_caption), (captions::CaptionMode::ShortPhrases, 1, 4));
+        assert_eq!(s.close_gaps_under, Time::seconds(0.4));
+        assert!(!s.keep_names_and_numbers_together && s.cleanup.remove_fillers);
+        assert_eq!(s.cleanup.profanity, editor_core::censor::ProfanityFilter::Mask);
+        assert_eq!(s.speaker_styles.len(), 2);
+        // Nothing chosen: the look as it was.
+        assert_eq!(Custom::default().apply(base.clone()), base);
+    }
+
+    #[test]
+    fn cutting_again_and_naming_a_speaker_are_one_undo_step_each() {
+        let (p, track, ids) = captioned();
+        let mut e = crate::editor::Editor::new(std::env::temp_dir().join(format!("destinova-cap-{}", Id::new())), p, crate::media::AudioPlayer::new(), std::sync::Arc::new(|| {}));
+        let before = e.project().clone();
+        let style = Custom { mode: Some(captions::CaptionMode::SingleWord), ..Default::default() }.apply(CaptionStyle::default());
+        assert!(e.apply_change("Cut captions again", |p| captions::resegment_captions(p, track, &style, true).map_err(|e| e.to_string())).is_some());
+        let words_after = e.project().track(track).unwrap().clips.len();
+        assert!(words_after >= ids.len(), "single words make at least as many captions");
+        assert!(e.project().problems().is_empty());
+        e.undo();
+        assert_eq!(e.project().track(track).unwrap().clips.len(), before.track(track).unwrap().clips.len());
+        let first = e.project().track(track).unwrap().clips[0].id;
+        assert!(e.apply_change("Set speaker", |p| captions::set_caption_speaker(p, first, Some(1), Some(&CaptionStyle::default().with_speaker_colors(2))).map_err(|e| e.to_string())).is_some());
+        let c = e.project().track(track).unwrap().clips.iter().find(|c| c.id == first).unwrap().clone();
+        assert_eq!(caption_speaker(&c), Some(1));
+        assert_eq!(speaker_count(e.project(), track), 2);
+        e.undo();
+        let c = e.project().track(track).unwrap().clips.iter().find(|c| c.id == first).unwrap().clone();
+        assert_eq!(caption_speaker(&c), None);
     }
 }
