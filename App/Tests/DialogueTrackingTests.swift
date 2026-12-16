@@ -208,6 +208,35 @@ final class DialogueTrackingTests: XCTestCase {
         }
     }
 
+    func testMovingHeadAttachmentPreservesHeadroomUnderRotationAndRetime() throws {
+        var (project, id) = try sample(duration: 2, rate: .ntsc30)
+        project.tracks[0].clips[0].transform.rotation = 18
+        project.tracks[0].clips[0].transform.scale = 1.15
+        project.tracks[0].clips[0].speed = 2
+        project.tracks[0].clips[0].reversed = true
+        let plan = try Follow.plan(project, trackID: id)
+        let heads = plan.probes.indices.map { index in
+            PictureBox(centerX: -0.07 + Double(index) * 0.01, centerY: 0.1, width: 0.09, height: 0.15)
+        }
+        let result = try Follow.apply(plan, to: project, observations: heads) { _ in 0.25 }
+        let cue = try XCTUnwrap(result.project.track(id)?.clips.first)
+        XCTAssertEqual(cue.transform.y, 0.30)
+        XCTAssertEqual(cue.transform.x, 0)
+        XCTAssertEqual(result.followed, 1)
+        let mapped = try plan.probes.indices.map { i in
+            try XCTUnwrap(Follow.point(heads[i], probe: plan.probes[i], project: project))
+        }
+        for i in mapped.indices {
+            let prev = mapped[max(0, i - 1)], next = mapped[min(i + 1, mapped.count - 1)]
+            let weight = i == 0 || i + 1 == mapped.count ? 3.0 : 4.0
+            let target = cue.transform(at: plan.probes[i].time)
+            let expectedX = (prev.x + next.x + (weight - 2) * mapped[i].x) / weight
+            let expectedY = (prev.y + next.y + (weight - 2) * mapped[i].y) / weight
+            XCTAssertEqual(target.x, expectedX, accuracy: 0.0005)
+            XCTAssertEqual(target.y, expectedY, accuracy: 0.0005)
+        }
+    }
+
     func testTwoFrameShotCannotBorrowConfirmationFromADifferentVoice() throws {
         var (p, id) = try sample(starts: [1, 2])
         let track = try XCTUnwrap(p.tracks.firstIndex { $0.id == id })

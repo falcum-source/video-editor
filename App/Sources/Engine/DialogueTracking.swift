@@ -150,6 +150,45 @@ enum DialogueTracking {
 }
 
 extension DialogueTracking {
+    /// A continuous shot can use the normal tracking attachment. Vision
+    /// reports centres in the source picture. The eased label and its safe
+    /// area are in the output frame. Project the smoothed path back into the
+    /// picture, retaining the measured box and the initial headroom.
+    private static func attach(_ probes: ArraySlice<Probe>, heads: [PictureBox?], xs: [Keyframe], ys: [Keyframe],
+                               track: Int, in project: inout Project) throws -> Bool {
+        guard let first = probes.first, let target = first.target, !target.freeze,
+              project.clip(target.id) == target, let head = heads[probes.startIndex],
+              xs.allSatisfy({ $0.easing == .linear }) else { return false }
+        let centre = project.framePoint(of: target, pictureX: head.centerX, pictureY: head.centerY, at: first.time)
+        let dx = xs[0].value - centre.x, dy = ys[0].value - centre.y
+        let size = project.pictureSize(of: target), fit = project.fitScale(of: target)
+        var samples = [TrackSample]()
+        for i in probes.indices {
+            let probe = probes[i], n = i - probes.startIndex
+            let source = target.sourceTime(at: probe.time)
+            guard target.id == probe.target?.id, var box = heads[i],
+                  target.timelineTime(atSource: source) == probe.time else { return false }
+            let pose = target.transform(at: probe.time)
+            guard pose.scale > 0 else { return false }
+            let angle = pose.rotation * .pi / 180
+            let x = (xs[n].value - dx - pose.x) * Double(project.settings.width)
+            let y = (ys[n].value - dy - pose.y) * Double(project.settings.height)
+            box.centerX = (x * cos(angle) + y * sin(angle)) / (size.width * fit.x * pose.scale)
+            box.centerY = (y * cos(angle) - x * sin(angle)) / (size.height * fit.y * pose.scale)
+            guard box.centerX.isFinite, box.centerY.isFinite else { return false }
+            samples.append(TrackSample(time: source, box: box))
+        }
+        let index = first.caption
+        let cue = project.tracks[track].clips[index]
+        // The attachment reads this position to set its anchor offset. Keep
+        // bottom centre as the base position if the editor clears the keys.
+        project.tracks[track].clips[index].transform.x = xs[0].value
+        project.tracks[track].clips[index].transform.y = ys[0].value
+        defer { project.tracks[track].clips[index].transform = cue.transform }
+        try project.attach(cue.id, to: TrackedPath(samples), of: target.id, anchor: first.time)
+        return true
+    }
+
     /// An attachment with intervening losses needs explicit bottom-centre
     /// keys. Like Project.attach, store positions on the title's source clock.
     /// Preserve the words, colours, all other animation and speaker labels.
@@ -212,7 +251,7 @@ extension DialogueTracking {
         // keys either side of any eased return or hard camera cut.
         func reduced(_ keys: [Keyframe]) -> [Keyframe] {
             guard keys.allSatisfy({ $0.easing == .linear }) else { return keys }
-            return KeyframeReducer.reduce(keys.map { ($0.time, $0.value) }, tolerance: 0.001)
+            return KeyframeReducer.reduce(keys.map { ($0.time, $0.value) }, tolerance: Project.trackTolerance / 2)
         }
         var sourceIDs = Set<UUID>()
         var updated = project
@@ -253,6 +292,12 @@ extension DialogueTracking {
             for j in first..<i where smooth[j] != nil {
                 if let mediaID = probes[j].target?.mediaID { sourceIDs.insert(mediaID) }
             }
+            if smooth[first..<i].allSatisfy({ $0 != nil }),
+               try attach(probes[first..<i], heads: observations, xs: xs, ys: ys, track: plan.track, in: &updated) {
+                continue
+            }
+            // A camera cut, lost subject or a non-invertible retime needs
+            // explicit holds or eased returns on the caption's own clock.
             updated.tracks[plan.track].clips[index].keyframes.x = reduced(xs)
             updated.tracks[plan.track].clips[index].keyframes.y = reduced(ys)
         }
