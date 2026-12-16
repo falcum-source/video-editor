@@ -286,6 +286,12 @@ struct SpeakerReading: Sendable {
             if !group.anchors.isEmpty {
                 let matching = group.indices.filter { words[$0].speaker == id }.count
                 guard matching == assigned.filter({ $0 == id }).count else { continue }
+                // A competing correction can fall just outside the peak's two-semitone
+                // window. Require repeated support before extending a number across
+                // similar voices, even when the competitor never forms its own peak.
+                if matching < 3, labelled.contains(where: {
+                    words[$0].speaker != id && abs(words[$0].reading.pitch - group.pitch) < separation
+                }) { continue }
             }
             used.insert(id)
             for i in group.indices where out[i] == nil { out[i] = id }

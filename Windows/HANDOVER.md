@@ -77,7 +77,7 @@ Done: 1 detection screens; 2, 9, 17 (win-screens); 3, 5, 12, 13, 16 (win-analysi
   mapping; win-parity speaker names and shot review; win-design effect/transition preview tiles.
 - Comparison slots: top-level 119|120 sync lock, 121|122 win-core-analysis (HDR), 123..=127 captions, below(128);
   random_newer_request 51..=53 sequences, 54|55 clip appearance, 56|57 split edit, 58 compound copy, 59|60
-  win-mixer-nesting-ui, below(61). Ask the lead for the next numbers.
+  win-core-analysis (auto reframe), below(61). Ask the lead for the next numbers.
 
 - Dec 16 05:20 jobs: win-parity facecam layouts; win-core-analysis cutout re-tracking from a later frame and a
   matte check view; win-design the timeline's clip look; win-mixer-nesting-ui copy/paste strip effect chains, send
@@ -86,6 +86,12 @@ Done: 1 detection screens; 2, 9, 17 (win-screens); 3, 5, 12, 13, 16 (win-analysi
 - Dec 16 05:40 jobs: win-parity face model (YuNet/UltraFace only if code and weights are permissive; via the models
   dialog, off until the owner agrees); win-core-analysis brush corrections and backward re-tracking; win-design the
   Inspector/Effect Controls look; win-screens Start page, New Project presets, autosave recovery.
+
+- Dec 16 06:00 jobs: win-mixer-nesting-ui track colours and solo-safe on mixer strips, then a Mixer workspace
+  preset; win-gpu-decode 4K60 HEVC playback with three layers without drops (dropped-frame count in the self-test);
+  win-design menus, toolbar and title bar pass, then the Preferences window; win-core-analysis Auto reframe to 9:16
+  following the tracked subject (both cores, comparison slots 59|60 of random_newer_request); win-parity embedded
+  subtitle track and marker chapters in the Windows MP4/MOV writer.
 
 Still unassigned (ask the lead first): ideas welcome.
 
