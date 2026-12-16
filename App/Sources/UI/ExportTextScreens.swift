@@ -23,10 +23,18 @@ struct SubtitleExportScreen: View {
                     Picker("Track", selection: Binding(get: { track.id }, set: { trackID = $0 })) {
                         ForEach(tracks) { Text($0.name).tag($0.id) }
                     }
-                    Picker("Format", selection: $format) {
-                        ForEach(SubtitleFormat.allCases) { Text($0.title).tag($0) }
+                    Menu {
+                        Picker("Format", selection: $format) {
+                            ForEach(SubtitleFormat.allCases) { Text($0.title).tag($0) }
+                        }
+                        .pickerStyle(.inline)
+                    } label: {
+                        LabeledContent("Format", value: format.title)
+                            .frame(maxWidth: .infinity, minHeight: 44)
+                            .contentShape(Rectangle())
                     }
-                    .pickerStyle(.menu)
+                    .accessibilityLabel("Subtitle format")
+                    .accessibilityValue(format.title)
                     .accessibilityIdentifier("subtitle.format")
                     if format != .plainText {
                         Toggle("Keep styling", isOn: $styled)
