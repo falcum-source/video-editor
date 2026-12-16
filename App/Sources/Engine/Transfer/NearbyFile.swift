@@ -132,6 +132,7 @@ extension NearbyLink {
         defer { try? handle.close() }
         guard MediaFileIdentity.readOnWorker(handle) == source.identity else { throw NearbyError.sourceChanged }
         var meter = NearbyProgress.Meter(size: plan.file.size, resumedChunks: start)
+        checkingPrefix(meter.retained)
         if let initial = meter.sample(0) { await progress(plan.file, initial) }
         var hashes = SHA256()
         for i in 0..<plan.count {
@@ -268,6 +269,7 @@ extension NearbyLink {
         // updates, and later files in the batch. Only our own writes may change it.
         guard var identity = MediaFileIdentity.readOnWorker(output) else { throw TransferPlan.Failure.integrity }
         var meter = NearbyProgress.Meter(size: plan.file.size, resumedChunks: start)
+        checkingPrefix(meter.retained)
         if let initial = meter.sample(0) { await progress(plan.file, initial) }
         var hashes = SHA256()
         for i in 0..<plan.count {
