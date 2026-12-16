@@ -5,6 +5,7 @@ struct AudioEffectStack: View {
     @ObservedObject var model: EditorModel
     let clip: Clip
     @State private var expanded: UUID?
+    @State private var advancedMood: UUID?
 
     var body: some View {
         VStack(spacing: 6) {
@@ -28,27 +29,12 @@ struct AudioEffectStack: View {
             }
             .buttonStyle(StudioButton())
             AudioRepairControls(model: model, progress: model.loudnessProgress, clip: clip, expanded: $expanded)
-            HStack(spacing: 5) {
-                Menu {
-                    moods(nil)
-                } label: {
-                    Label("Sound moods", systemImage: "waveform")
-                        .frame(maxWidth: .infinity, minHeight: 44)
-                }
-                .accessibilityIdentifier("audio.moods")
-                Menu {
-                    ForEach(AudioEffectKind.allCases.filter { $0 != .mood && $0 != .enhanceVoice }, id: \.self) { kind in
-                        Button(kind.title) {
-                            model.player.pause()
-                            model.edit("Add \(kind.title)") { _ = try $0.addAudioEffect(kind, to: clip.id) }
-                        }
-                    }
-                } label: {
-                    Label("Add", systemImage: "plus").frame(minWidth: 54, minHeight: 44)
-                }
-                .accessibilityLabel("Add audio effect")
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 5) { additions }
+                VStack(spacing: 5) { additions }
             }
-            .buttonStyle(StudioButton())
+            .buttonStyle(.plain)
+            .font(.caption.weight(.medium))
             ForEach(clip.audioEffects) { effect in
                 card(effect)
             }
@@ -59,59 +45,120 @@ struct AudioEffectStack: View {
         }
     }
 
-    private func moods(_ effect: AudioEffect?) -> some View {
-        ForEach(SoundMood.Group.allCases, id: \.self) { group in
-            Menu(group.title) {
-                ForEach(SoundMood.allCases.filter { $0.group == group }, id: \.self) { mood in
-                    Button {
-                        model.player.pause()
-                        if let effect {
-                            model.setSoundMood(mood, of: effect.id, in: clip.id)
-                        } else {
-                            model.addSoundMood(mood, to: clip.id)
-                        }
-                    } label: {
-                        Label(mood.title, systemImage: mood.symbol)
-                        Text(mood.summary)
-                    }
-                    .disabled(effect?.mood == mood)
+    @ViewBuilder private var additions: some View {
+        SoundMoodPicker(current: nil) { mood in
+            model.player.pause()
+            model.addSoundMood(mood, to: clip.id)
+        }
+        .padding(.horizontal, 6)
+        .background(Studio.card)
+        Menu {
+            ForEach(AudioEffectKind.allCases.filter { $0 != .mood && $0 != .enhanceVoice }, id: \.self) { kind in
+                Button(kind.title) {
+                    model.player.pause()
+                    model.edit("Add \(kind.title)") { _ = try $0.addAudioEffect(kind, to: clip.id) }
                 }
             }
+        } label: {
+            Label("Add", systemImage: "plus")
+                .padding(.horizontal, 6)
+                .frame(minWidth: 54, maxWidth: .infinity, minHeight: 44)
+                .background(Studio.card)
+                .contentShape(Rectangle())
         }
+        .accessibilityLabel("Add audio effect")
+    }
+
+    private func toggle(_ effect: AudioEffect) -> some View {
+        let action = effect.enabled ? "Bypass" : "Enable"
+        return Button {
+            model.edit("\(action) \(effect.title)") {
+                try $0.setAudioEffectEnabled(effect.id, in: clip.id, !effect.enabled)
+            }
+        } label: {
+            Group {
+                if effect.kind == .mood {
+                    ViewThatFits(in: .horizontal) {
+                        Label(action, systemImage: "power")
+                        Text(action).fixedSize(horizontal: false, vertical: true)
+                    }
+                    .font(.caption.weight(.medium))
+                } else {
+                    Image(systemName: "power").font(.system(size: 15))
+                }
+            }
+            .padding(.horizontal, 6)
+            .foregroundStyle(effect.enabled ? Studio.sky : Studio.muted)
+            .frame(minWidth: 44, minHeight: 44)
+            .contentShape(Rectangle())
+        }
+        .accessibilityLabel("\(action) \(effect.title)")
+        .accessibilityValue(effect.enabled ? "Enabled" : "Bypassed")
+        .accessibilityHint("Only changes this effect. Tap again or use Undo to switch back.")
+    }
+
+    private func disclosure(_ effect: AudioEffect, open: Bool) -> some View {
+        Button { expanded = open ? nil : effect.id } label: {
+            HStack(spacing: 4) {
+                Image(systemName: open ? "chevron.down" : "chevron.right").font(.system(size: 11))
+                Text(effect.title).font(.caption.bold()).multilineTextAlignment(.leading)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .padding(.horizontal, 5)
+            .frame(minWidth: 44, maxWidth: .infinity, minHeight: 44, alignment: .leading)
+            .contentShape(Rectangle())
+        }
+        .accessibilityLabel(effect.title)
+        .accessibilityValue(open ? "Expanded" : "Collapsed")
+    }
+
+    private func remove(_ effect: AudioEffect) -> some View {
+        Button(role: .destructive) {
+            model.edit("Remove audio effect") { try $0.removeAudioEffect(effect.id, from: clip.id) }
+        } label: {
+            Image(systemName: "xmark").frame(width: 44, height: 44).contentShape(Rectangle())
+        }
+        .accessibilityLabel("Remove \(effect.title)")
     }
 
     private func card(_ effect: AudioEffect) -> some View {
         let open = expanded == effect.id
         return VStack(spacing: 0) {
-            HStack(spacing: 0) {
-                Button {
-                    model.edit("Toggle audio effect") { try $0.setAudioEffectEnabled(effect.id, in: clip.id, !effect.enabled) }
-                } label: {
-                    Image(systemName: "power").foregroundStyle(effect.enabled ? Studio.sky : Studio.muted)
-                        .frame(width: 44, height: 44)
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 0) {
+                    toggle(effect)
+                    disclosure(effect, open: open)
+                    remove(effect)
                 }
-                .accessibilityLabel("\(effect.enabled ? "Bypass" : "Enable") \(effect.title)")
-                Button { expanded = open ? nil : effect.id } label: {
-                    Label(effect.title, systemImage: open ? "chevron.down" : "chevron.right")
-                        .font(.caption.bold()).frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
-                        .contentShape(Rectangle())
+                VStack(spacing: 0) {
+                    disclosure(effect, open: open)
+                    HStack(spacing: 0) {
+                        toggle(effect)
+                        Spacer(minLength: 0)
+                        remove(effect)
+                    }
                 }
-                Button(role: .destructive) {
-                    model.edit("Remove audio effect") { try $0.removeAudioEffect(effect.id, from: clip.id) }
-                } label: {
-                    Image(systemName: "xmark").frame(width: 44, height: 44)
-                }
-                .accessibilityLabel("Remove \(effect.title)")
             }
             .buttonStyle(.plain)
             .background(Studio.header)
             if open {
                 if let mood = effect.mood {
-                    Menu { moods(effect) } label: {
-                        Label("Change mood", systemImage: mood.symbol)
-                            .frame(maxWidth: .infinity, minHeight: 44)
+                    SoundMoodPicker(current: mood) { choice in
+                        model.player.pause()
+                        model.setSoundMood(choice, of: effect.id, in: clip.id)
                     }
-                    Text(mood.summary).foregroundStyle(Studio.muted).padding(.horizontal, 8)
+                    .buttonStyle(.plain)
+                    .foregroundStyle(Studio.sky)
+                    Text(mood == .earRinging ? "Muffled sound with a high ring." : mood.summary)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .foregroundStyle(Studio.muted).padding(.horizontal, 8)
+                    Text(effect.enabled ? "Bypass to compare without this mood. Undo switches it back."
+                                        : "This mood is off. Enable it to hear it again.")
+                        .font(.caption).foregroundStyle(effect.enabled ? Studio.muted : Studio.gold)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.horizontal, 8).padding(.top, 4)
                 }
                 if effect.kind == .enhanceVoice {
                     VoiceMicPicker(model: model, clipID: clip.id, effect: effect)
@@ -119,25 +166,26 @@ struct AudioEffectStack: View {
                 let params = effect.kind.parameters
                 if effect.kind == .mood {
                     sliders(params.filter { $0.key == "amount" }, effect)
-                    DisclosureGroup {
-                        sliders(params.filter { $0.key != "amount" }, effect)
-                    } label: {
-                        Text("More").frame(minHeight: 44)
+                    let advanced = advancedMood == effect.id
+                    Button { advancedMood = advanced ? nil : effect.id } label: {
+                        Label("More settings", systemImage: advanced ? "chevron.up" : "chevron.down")
+                            .frame(maxWidth: .infinity, minHeight: 44)
+                            .contentShape(Rectangle())
                     }
-                    .padding(.horizontal, 8)
+                    .accessibilityValue(advanced ? "Expanded" : "Collapsed")
+                    .accessibilityIdentifier("audio.mood.more")
+                    if advanced { sliders(params.filter { $0.key != "amount" }, effect) }
                 } else {
                     sliders(params, effect)
                 }
             }
         }
-        .background(Studio.card, in: .rect(cornerRadius: 6))
-        .clipShape(.rect(cornerRadius: 6))
+        .background(Studio.card)
     }
 
     private func sliders(_ parameters: [EffectParameter], _ effect: AudioEffect) -> some View {
         ForEach(parameters, id: \.key) { parameter in
             AudioParameterControl(model: model, clip: clip, effect: effect, parameter: parameter)
-                .padding(.horizontal, 8)
         }
     }
 }
@@ -163,12 +211,21 @@ private struct AudioParameterControl: View {
                                                        at: animated ? model.player.time : nil)
                     }
                 })
-                LabeledContent(parameter.title, value: label)
+                ViewThatFits(in: .horizontal) {
+                    LabeledContent(parameter.title, value: label)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(parameter.title)
+                        Text(label).foregroundStyle(Studio.muted)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .accessibilityHidden(true)
                 InspectorSlider(model: model, label: parameter.title, reading: label, value: binding,
                                 limits: parameter.range, action: action,
                                 identifier: "audio.\(effect.kind.rawValue).\(parameter.key)")
                     .disabled(animated && !(clip.start...clip.end).contains(time))
             }
+            .padding(.horizontal, 8)
             KeyframeControls(model: model, player: model.player, clip: clip, track: track, name: parameter.title)
         }
         .padding(.top, 6)
