@@ -305,7 +305,8 @@ impl FrameCache {
         self.clock += 1;
         // A picture on the card counts as its NV12 bytes: card memory is limited too.
         let card = frame.card.as_ref().map_or(0, |_| frame.width as usize * frame.height as usize * 3 / 2);
-        let bytes = frame.rgba.len() + card + 64;
+        let deep = frame.deep.as_ref().map_or(0, |d| d.len() * 2);
+        let bytes = frame.rgba.len() + card + deep + 64;
         let entry = Cached { size_key, duration: duration.0.max(1), used: self.clock, bytes, frame };
         let t = entry.frame.time.0;
         let file = self.files.entry(path.to_path_buf()).or_default();
