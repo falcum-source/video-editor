@@ -5,6 +5,78 @@ import XCTest
 
 final class CaptionGapReviewTests: XCTestCase {
     @MainActor
+    func testActiveWindowUsesAbsoluteTimeAndRejectsCancelledOrReplacedRuns() async {
+        let progress = CaptionProgress()
+        let window = SpeechPass.Window(range: TimeRange(start: Time(seconds: 299), duration: Time(seconds: 15)),
+                                       checking: false)
+        let retry = SpeechPass.Window(range: TimeRange(start: Time(seconds: 304), duration: Time(seconds: 6)),
+                                      checking: true)
+        func flush() async {
+            await withCheckedContinuation { done in DispatchQueue.main.async { done.resume() } }
+        }
+        XCTAssertTrue(progress.begin())
+        let first = progress.windowReporter()
+        first(window)
+        await flush()
+        XCTAssertEqual(progress.listeningWindow, window)
+        first(retry)
+        await flush()
+        XCTAssertEqual(progress.listeningWindow, retry)
+        first(window)
+        progress.cancel()
+        await flush()
+        XCTAssertEqual(progress.listeningWindow, retry)
+        progress.end()
+        XCTAssertNil(progress.listeningWindow)
+        XCTAssertTrue(progress.begin())
+        first(window)
+        await flush()
+        XCTAssertNil(progress.listeningWindow)
+        let current = progress.windowReporter()
+        current(retry)
+        let job = Task<Void, Error> { try Task.checkCancellation() }
+        progress.attach(job, placing: true)
+        await flush()
+        XCTAssertNil(progress.listeningWindow)
+        progress.end()
+    }
+
+    @MainActor
+    func testListenFollowsThePlayheadAndStopsOnlyTheCurrentRange() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = ProjectStore(root: root)
+        let project = try await SampleMedia.makeDemoProject(in: store)
+        let model = EditorModel(project: project, store: store)
+        defer { model.close() }
+        let playback = CaptionReviewPlayback()
+        let first = TimeRange(start: Time(seconds: 1), end: Time(seconds: 3))
+        let next = TimeRange(start: Time(seconds: 5), end: Time(seconds: 7))
+        playback.toggle(first, in: model)
+        XCTAssertNotNil(playback.problem)
+        XCTAssertNil(playback.playing)
+        await model.open()
+        playback.toggle(first, in: model)
+        XCTAssertTrue(model.player.isPlaying)
+        XCTAssertEqual(model.player.time, first.start)
+        XCTAssertEqual(playback.playing, first)
+        // Move to the exact boundary without waiting for a real-time decoder.
+        model.player.seek(to: first.end)
+        playback.toggle(next, in: model)
+        XCTAssertEqual(model.player.time, next.start)
+        XCTAssertEqual(playback.playing, next)
+        XCTAssertNil(playback.problem)
+        let stopped = expectation(description: "Review ended when the playhead reached the out point")
+        let token = playback.$playing.first { $0 == nil }.sink { _ in stopped.fulfill() }
+        model.player.seek(to: next.end)
+        await fulfillment(of: [stopped], timeout: 3)
+        token.cancel()
+        XCTAssertFalse(model.player.isPlaying)
+        XCTAssertNil(playback.playing)
+        XCTAssertFalse(model.canUndo)
+    }
+
+    @MainActor
     func testEmptyListenKeepsActionableTimesWithoutCreatingCaptionsOrPublishingStaleResults() throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
@@ -40,6 +112,16 @@ final class CaptionGapReviewTests: XCTestCase {
         model.retainRetryGaps([first, last], for: project, path: [])
         progress.end()
         XCTAssertEqual(progress.reviewGaps, [first, last])
+        progress.checkedGap(TimeRange(start: first.start, end: last.end))
+        XCTAssertEqual(progress.reviewGaps, [first, last])
+        XCTAssertTrue(progress.begin())
+        progress.checkedGap(first)
+        XCTAssertEqual(progress.reviewGaps, [first, last])
+        progress.end()
+        progress.checkedGap(first)
+        XCTAssertEqual(progress.reviewGaps, [last])
+        progress.checkedGap(last)
+        XCTAssertEqual(progress.reviewCount, 0)
         XCTAssertEqual(model.project, project)
         XCTAssertFalse(model.canUndo)
     }

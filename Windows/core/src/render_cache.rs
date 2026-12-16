@@ -423,6 +423,7 @@ pub fn effect_cost(effect: &Value) -> f64 {
             if q < 1.5 { 1.5 } else if q < 2.5 { 4.0 } else { 8.0 }
         }
         "radialBlur" | "glow" | "outlineGlow" => 1.5,
+        "radiantGlow" => 2.5,
         "gaussianBlur" | "directionalBlur" | "lensDistortion" | "kaleidoscope" => 1.0,
         "chromaKey" | "glitch" | "vhs" | "rgbSplit" => 0.8,
         "filmGrain" => 0.5,

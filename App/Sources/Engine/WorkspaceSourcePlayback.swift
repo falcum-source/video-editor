@@ -3,7 +3,24 @@ import Combine
 import EditorCore
 import UIKit
 
+extension MediaLibrary.Loaded {
+    // Use the loaded recording, including for projects imported before
+    // portrait dimensions were stored upright in the Project bin.
+    var sourcePixels: CGSize? {
+        let t = preferredTransform
+        guard video != nil,
+              let size = ImportGeometry.upright(width: naturalSize.width, height: naturalSize.height,
+                                                a: t.a, b: t.b, c: t.c, d: t.d) else { return nil }
+        return CGSize(width: size.width, height: size.height)
+    }
+}
+
 extension EditorModel {
+    func sourcePixels(_ media: UUID, asset: ObjectIdentifier) -> CGSize? {
+        guard let entry = library.entry(media), ObjectIdentifier(entry.asset) == asset else { return nil }
+        return entry.sourcePixels
+    }
+
     /// UI holds a weak identity, never a player item or an extra decoder.
     func sourceRecording(_ media: UUID) -> AnyObject? {
         guard let item = rootProject.mediaItem(media), let loaded = library.entry(media),

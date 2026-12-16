@@ -107,8 +107,10 @@ final class ConflictDrafts: ObservableObject {
                 let url = file(project, id)
                 guard let revision = MediaFileIdentity.readOnWorker(url) else { continue }
                 let date = try? url.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate
-                // Damaged drafts can still be explicitly discarded.
-                let title = try? Self.title(at: url)
+                // A transient file protection error must not offer a healthy draft as discard-only.
+                let title: String?
+                do { title = try Self.title(at: url) }
+                catch { continue }
                 entries.append(Entry(id: id, project: project, name: title, date: date ?? .distantPast, revision: revision))
             }
         }
@@ -119,12 +121,13 @@ final class ConflictDrafts: ObservableObject {
         let file = try FileHandle(forReadingFrom: url)
         defer { try? file.close() }
         guard let bytes = try file.read(upToCount: 1024), let end = bytes.firstIndex(of: 10) else { return nil }
-        return try JSONDecoder().decode(String.self, from: bytes[..<end])
+        return try? JSONDecoder().decode(String.self, from: bytes[..<end])
     }
 
     func discard(_ entry: Entry) throws {
         let url = file(entry.project, entry.id)
         guard !recovering.contains(entry.id), active[entry.id]?.owner == nil,
+              MediaFileIdentity.readOnWorker(url) == entry.revision, try Self.title(at: url) == entry.name,
               MediaFileIdentity.readOnWorker(url) == entry.revision else { throw ProjectStore.Failure.changed }
         try FileManager.default.removeItem(at: url)
         available.removeAll { $0.id == entry.id }
@@ -161,9 +164,15 @@ final class ConflictDrafts: ObservableObject {
         guard !files.fileExists(atPath: destination.path) else { throw Failure.alreadyRecovered }
         let folder = root.appendingPathComponent(copy.id.uuidString)
         let media = folder.appendingPathComponent("Media")
-        let readable = [folder, media].allSatisfy {
-            (try? files.attributesOfItem(atPath: $0.path)[.type] as? FileAttributeType) == .typeDirectory
+        // Only confirmed absence or a different file should make a recording
+        // offline. Losing access during recovery must preserve the draft for retry.
+        func type(at url: URL) throws -> FileAttributeType? {
+            do { return try files.attributesOfItem(atPath: url.path)[.type] as? FileAttributeType }
+            catch let error as CocoaError where error.code == .fileNoSuchFile || error.code == .fileReadNoSuchFile {
+                return nil
+            }
         }
+        let readable = try [folder, media].allSatisfy { try type(at: $0) == .typeDirectory }
         let scratch = try files.url(for: .itemReplacementDirectory, in: .userDomainMask, appropriateFor: root, create: true)
         defer { try? files.removeItem(at: scratch) }
         let staged = scratch.appendingPathComponent("Recovered")
@@ -175,7 +184,12 @@ final class ConflictDrafts: ObservableObject {
             let item = copy.media[i], name = item.fileName
             let source = media.appendingPathComponent(name)
             guard readable, !name.isEmpty, name != ".", name != "..", !name.contains("/"), !name.contains("\0"),
-                  let token = draft.sources[item.id], MediaFileIdentity.readOnWorker(source)?.renderToken == token else {
+                  let token = draft.sources[item.id], try type(at: source) == .typeRegular else {
+                copy.media[i].fileName = ""
+                continue
+            }
+            guard let identity = MediaFileIdentity.readOnWorker(source) else { throw ProjectStore.Failure.changed }
+            guard identity.renderToken == token else {
                 copy.media[i].fileName = ""
                 continue
             }

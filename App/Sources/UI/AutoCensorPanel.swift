@@ -142,10 +142,11 @@ struct AutoCensorPanel: View {
                     Text("Play checks the current mix. Review uses the transcribed microphones. Automatic checks likely voice tracks and skips unknown layouts. Listen to all tracks before sharing.")
                         .font(.caption).foregroundStyle(.secondary)
                     if changes.values.contains(.custom) || changes.values.contains(.reverse) ||
+                        visible.previous.contains(where: { $0.sound == .reverse }) ||
                         visible.hits.contains(where: { hit in
                             visible.routes[hit.id]?.edits.contains { $0.sound == .reverse } == true
                         }) {
-                        Text("Short mono samples are saved in the project. Reversed speech can be recovered. On a reversed clip, Reverse plays the word forwards. Choose Mute or Bleep to hide it.")
+                        Text("Short sound samples are saved in the project. Reverse is recoverable. Changing clip direction later leaves the saved word as it was.")
                             .font(.caption).foregroundStyle(.secondary)
                     }
                     if request.project.tracks.contains(where: { $0.clips.contains { $0.isEnabled && $0.censors != nil } }) {
@@ -305,6 +306,12 @@ struct AutoCensorPanel: View {
                                minHeight: 44, alignment: typeSize.isAccessibilitySize ? .leading : .trailing)
                 }.accessibilityLabel("Treatment for \(hit.text), \(context)")
                     .accessibilityValue(treatment(hit))
+            }
+            if decisions.choices[hit.id] == .reverse, route?.reversed == true {
+                Text("This saves the word forwards. Choose Mute or Bleep to hide it.")
+                    .font(.caption).foregroundStyle(.orange)
+            } else if decisions.choices[hit.id] == nil, route?.edits.contains(where: { $0.sound == .reverse }) == true {
+                Text(ReverseSpeech.notice).font(.caption).foregroundStyle(.orange)
             }
             if let warning = route?.warning {
                 Text(warning).font(.caption).foregroundStyle(.orange)

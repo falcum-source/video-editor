@@ -122,6 +122,94 @@ final class EffectStackTests: XCTestCase {
     }
 
     @MainActor
+    func testRadiantGlowSearchGroupsSwitchesAndKeyedQuality() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["-demo"]
+        app.launch()
+        XCTAssertTrue(app.buttons["editor.play"].waitForHittable(timeout: 30))
+        restoreEditorLayout(app)
+        let red = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Red,'")).firstMatch
+        XCTAssertTrue(red.waitForHittable())
+        if !red.isSelected { red.tap() }
+        app.buttons["Effects"].tap()
+        let search = app.buttons["effect.search"]
+        XCTAssertTrue(search.waitForHittable())
+        search.tap()
+        let query = app.textFields["effect.query"]
+        XCTAssertTrue(query.waitForHittable())
+        query.tap()
+        query.typeText("wide glow\n")
+        let tile = app.buttons["effect.add.radiantGlow"]
+        XCTAssertTrue(tile.waitForHittable())
+        assertMinimumTouchTarget(tile)
+        XCTAssertEqual(tile.label, "Add Radiant glow")
+        XCTAssertFalse(app.buttons["effect.add.glow"].exists)
+        tile.tap()
+        let prefix = "effect.parameter.radiantGlow."
+        let radius = app.sliders[prefix + "radius"]
+        scrollInspectorTo(radius, in: app)
+        assertMinimumTouchTarget(radius)
+        XCTAssertEqual(radius.value as? String, "150px")
+        capture("Radiant glow light controls", in: app)
+
+        func show(_ title: String) {
+            let menu = app.descendants(matching: .any)["effect.radiantGlow.sections"].firstMatch
+            let id = "effect.radiantGlow.section." + title.lowercased()
+            if menu.exists {
+                scrollInspectorTo(menu, in: app)
+                assertMinimumTouchTarget(menu)
+                menu.tap()
+                let choice = NSPredicate(format: "identifier == %@ OR label == %@", id, title)
+                let button = app.descendants(matching: .any).matching(choice).firstMatch
+                XCTAssertTrue(button.waitForHittable())
+                button.tap()
+            } else {
+                let button = app.buttons[id]
+                scrollInspectorTo(button, in: app)
+                assertMinimumTouchTarget(button)
+                button.tap()
+            }
+        }
+
+        func choose(_ key: String, from initial: String, to update: String) {
+            let menu = app.descendants(matching: .any)[prefix + key].firstMatch
+            scrollInspectorTo(menu, in: app)
+            assertMinimumTouchTarget(menu)
+            XCTAssertEqual(menu.value as? String, initial)
+            menu.tap()
+            let option = app.descendants(matching: .any)[update].firstMatch
+            XCTAssertTrue(option.waitForHittable())
+            option.tap()
+            XCTAssertEqual(menu.value as? String, update)
+        }
+
+        show("Colour")
+        choose("luminanceOnly", from: "Off", to: "On")
+        show("Output")
+        let quality = app.sliders[prefix + "quality"]
+        scrollInspectorTo(quality, in: app)
+        assertMinimumTouchTarget(quality)
+        XCTAssertEqual(quality.value as? String, "9")
+        let key = app.buttons["Add Quality keyframe"]
+        scrollInspectorTo(key, in: app)
+        assertMinimumTouchTarget(key)
+        key.tap()
+        XCTAssertTrue(app.buttons["Remove Quality keyframe"].appears(within: 3))
+        dragInspectorSlider(quality, in: app, from: 0.625, to: 0)
+        XCTAssertEqual(quality.value as? String, "4")
+        undoInspectorEdit(app)
+        XCTAssertEqual(quality.value as? String, "9")
+        choose("blend", from: "Add", to: "Screen")
+        choose("glowOnly", from: "Off", to: "On")
+        capture("Radiant glow output controls", in: app)
+        show("Light")
+        XCTAssertTrue(radius.appears(within: 3))
+        show("Output")
+        XCTAssertTrue(app.buttons["Remove Quality keyframe"].appears(within: 3))
+    }
+
+    @MainActor
     private func capture(_ name: String, in app: XCUIApplication) {
         let shot = XCTAttachment(screenshot: app.screenshot())
         shot.name = name

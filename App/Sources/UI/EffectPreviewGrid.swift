@@ -57,7 +57,7 @@ enum EffectPreviewCategory: String, CaseIterable {
         case .video: return EffectPreviewGrid.kinds
         case .blur: return [.motionBlur, .gaussianBlur, .directionalBlur, .radialBlur]
         case .colour: return [.glow, .flash, .vignette, .posterize, .invert]
-        case .stylize: return [.glitch, .vhs, .rgbSplit, .filmGrain, .pixelate, .outlineGlow, .sharpen]
+        case .stylize: return [.glitch, .vhs, .rgbSplit, .filmGrain, .pixelate, .outlineGlow, .radiantGlow, .sharpen]
         case .transform: return [.crop, .mirror, .kaleidoscope, .lensDistortion, .cameraShake, .zoomPunch, .letterbox]
         case .keying: return [.chromaKey, .removeBackground]
         case .all: return Self.alphabetical
@@ -79,6 +79,7 @@ extension EffectPreviewCategory {
         if section == .stylize { words.append("stylise") }
         if EffectKind.gaming.contains(kind) { words.append("gaming") }
         if kind == .chromaKey { words.append("green screen") }
+        if kind == .radiantGlow { words.append("wide bloom linear light highlights") }
         return (kind, words.joined(separator: " ").lowercased())
     }
 

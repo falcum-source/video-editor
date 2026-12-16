@@ -1,4 +1,5 @@
 import AVFoundation
+import CoreImage
 import EditorCore
 import XCTest
 @testable import Editor
@@ -33,7 +34,22 @@ final class WorkspaceSourcePlaybackTests: XCTestCase {
             let original = try XCTUnwrap(video ? entry.video : entry.audio(stream: 0))
             XCTAssertEqual(segment.sourceTrackID, original.trackID)
             XCTAssertEqual(segment.timeMapping.source.duration.seconds, plan.range.duration.cm.seconds, accuracy: 0.001)
-            if !video {
+            if video {
+                let rotated = CGAffineTransform(a: 0, b: 1, c: -1, d: 0, tx: 96, ty: 0)
+                let portrait = MediaLibrary.Loaded(asset: entry.asset, video: original, audio: nil,
+                                                   naturalSize: entry.naturalSize, preferredTransform: rotated,
+                                                   length: entry.length, fileIdentity: entry.fileIdentity)
+                let preview = try await WorkspaceSourcePlayback.composition(plan, from: portrait, video: true)
+                let tracks = try await preview.asset.load(.tracks)
+                let picture = try XCTUnwrap(tracks.first)
+                let transform = try await picture.load(.preferredTransform)
+                let reader = try FrameReader(asset: entry.asset, track: original, naturalSize: entry.naturalSize,
+                                             preferredTransform: rotated, longSide: 640, context: CIContext())
+                XCTAssertEqual(transform, rotated)
+                XCTAssertEqual(portrait.sourcePixels, CGSize(width: 96, height: 128))
+                XCTAssertEqual(reader.uprightSize, portrait.sourcePixels)
+            } else {
+                XCTAssertNil(entry.sourcePixels)
                 XCTAssertGreaterThanOrEqual(segment.timeMapping.source.start, plan.range.start.cm)
                 XCTAssertLessThanOrEqual(segment.timeMapping.source.end, plan.range.end.cm)
             }

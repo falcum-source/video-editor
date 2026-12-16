@@ -17,10 +17,12 @@ final class GalleryImportProgress: ObservableObject {
     @Published private(set) var current = 0
     @Published private(set) var total = 0
 
+    @Published private(set) var checking: (index: Int, count: Int)?
     private(set) var isFiles = false
     /// Coordination and volume clones do not report byte counts. Animate
     /// while waiting for the provider instead of showing a stuck zero bar.
     var displayedFraction: Double? {
+        if checking != nil { return nil }
         let completed = Double(max(0, current - 1)) / Double(max(1, total))
         return isFiles && fraction <= completed ? nil : fraction
     }
@@ -56,6 +58,10 @@ final class GalleryImportProgress: ObservableObject {
         set(Double(index) / Double(max(total, 1)))
     }
 
+    func checkingItem(_ index: Int, count: Int) {
+        checking = (index + 1, count)
+    }
+
     /// One item's own progress, 0…1.
     func within(_ index: Int, _ part: Double, generation expected: UUID? = nil) {
         // A report that arrives late, after the next item started or the import ended, is dropped.
@@ -65,6 +71,7 @@ final class GalleryImportProgress: ObservableObject {
 
     func end() {
         finishCopying()
+        checking = nil
         isRunning = false; fraction = 1
     }
 
@@ -120,7 +127,10 @@ extension EditorModel {
             imports -= 1
         }
         let job = Task { @MainActor in
-            var staged: [MediaLibrary.Staged] = []
+            var batch: MediaImportBatch
+            do { batch = try MediaImportBatch(root: self.store.root) }
+            catch { self.message = "Couldn’t prepare the import. Check available storage."; return }
+            defer { batch.cleanUp() }
             var report = PhotoImportReport()
             for index in 0..<count {
                 guard !Task.isCancelled, !self.isGone else { break }
@@ -132,8 +142,7 @@ extension EditorModel {
                     defer { file.remove() }
                     try Task.checkCancellation()
                     guard !self.isGone else { break }
-                    let media = try await self.library.stageImport(at: file.url, name: file.name, moving: true)
-                    staged.append(media)
+                    try await batch.add(file.url, index: index, name: file.name, moving: true)
                 } catch {
                     if Task.isCancelled { break }
                     report.record(error, item: index + 1)
@@ -142,10 +151,12 @@ extension EditorModel {
                     if EditorModel.isOutOfSpace(error) { break }
                 }
             }
+            let staged = await self.prepareImports(batch, progress: progress) { index, error in
+                report.record(error, item: index + 1)
+            }
             progress.finishCopying()
             if Task.isCancelled || self.isGone {
-                // Only fresh UUID files from this batch. The project has not seen them yet.
-                for media in staged { self.library.discard(media) }
+                self.discard(staged)
                 return
             }
             if let summary = report.message(added: staged.count, total: count) { self.message = summary }

@@ -12,6 +12,17 @@ extension EditorModel {
         return SplitStereo.stream(item, streams: streams, trackIDs: entry.streams.map { Int($0.trackID) }) != nil
     }
 
+    @MainActor
+    private func speakerSelection(_ snapshot: Project, files: [UUID: Transcript]) async throws -> SpeakerSelection {
+        let job = Task.detached(priority: .userInitiated) {
+            try SpeakerSelection(project: snapshot, files: files)
+        }
+        transcriptProgress.attach(job)
+        return try await withTaskCancellationHandler {
+            try await job.value
+        } onCancel: { job.cancel() }
+    }
+
     /// Keep every intermediate transcript private until all the files are done. Cancelling must not leave
     /// half a timeline labelled or replace any corrections made during the scan.
     @MainActor
@@ -65,12 +76,16 @@ extension EditorModel {
             // another window changing a transcript must never redirect a scan in progress.
             // A word spanning several short cuts can belong to no single clip. Use the
             // caption mapping for both source validation and measurement.
-            let savedWords = CaptionTranscript.words(snapshot, files: original)
-            let recorded = Set(missing).union(savedWords.map(\.mediaID))
-            guard splitStereo.isSubset(of: recorded) else { throw SpeakerMicrophones.Failure.changed }
-            let saved = Dictionary(uniqueKeysWithValues: recorded.compactMap { id in
+            let saved = Dictionary(uniqueKeysWithValues: recordings.compactMap { id in
                 transcripts.sourceStreams(id).map { (id, $0) }
             })
+            let prior = try await speakerSelection(snapshot, files: original)
+            guard !progress.isCancelled, !Task.isCancelled, !isGone else { return false }
+            let recorded = Set(missing).union(prior.ids)
+            guard splitStereo.isSubset(of: recorded), CaptionInputs.match(project, snapshot),
+                  transcripts.all == original, transcripts.inferredSpeakerWords == inferredSpeakerWords,
+                  recorded.allSatisfy({ transcripts.sourceStreams($0) == saved[$0] })
+            else { throw SpeakerMicrophones.Failure.changed }
             var sources: [UUID: (entry: MediaLibrary.Loaded, streams: [Int])] = [:]
             let scanShare = gameDialogue && !missing.isEmpty ? 0.08 : 0.0
             for (position, id) in recorded.enumerated() {
@@ -154,10 +169,9 @@ extension EditorModel {
                 }
             }
             let start = missing.isEmpty ? 0.0 : 0.6
-            let timeline = missing.isEmpty ? savedWords : CaptionTranscript.words(snapshot, files: working)
-            let grouped = Dictionary(grouping: timeline, by: \.mediaID)
-            var seen = Set<UUID>()
-            let ids = timeline.map(\.mediaID).filter { seen.insert($0).inserted }
+            let timeline = missing.isEmpty ? prior : try await speakerSelection(snapshot, files: working)
+            guard !progress.isCancelled, !Task.isCancelled, !isGone else { return false }
+            let ids = timeline.ids
             var observations: [(reading: SpeakerReading, speaker: Int?)] = []
             var positions: [(id: UUID, start: Int, indices: [Int])] = []
             var routes: [UUID: (tracks: [MediaAudioStream], identity: MediaFileIdentity)] = [:]
@@ -166,7 +180,7 @@ extension EditorModel {
                 guard let source = sources[id], let item = snapshot.mediaItem(id), let t = working[id] else {
                     throw TimelineTranscriber.Failure.noSound
                 }
-                let indices = Set((grouped[id] ?? []).map(\.index)).sorted()
+                let indices = timeline.indices[id] ?? []
                 let job = Task.detached(priority: .userInitiated) {
                     try await source.entry.requireCurrentSpeechSource()
                     return try await Self.readSpeakers(source.entry, item: item, streams: source.streams,
@@ -209,7 +223,7 @@ extension EditorModel {
                 }
                 let labels = SpeakerReading.labels(observations, reserved: reserved, inferred: inferred)
                 try Task.checkCancellation()
-                var hasSpeaker = timeline.contains { $0.speaker != nil }
+                var hasSpeaker = timeline.hasSpeaker
                 var offers: [UUID: [Int: IsolatedSpeaker]] = [:]
                 var changes = working.filter { original[$0.key] == nil }
                 for (id, start, indices) in positions {

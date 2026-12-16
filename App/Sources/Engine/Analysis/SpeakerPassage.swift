@@ -8,6 +8,25 @@ struct SpeakerPassage: Equatable, Sendable {
     let range: TimeRange
     let streams: [Int]
 
+    /// A one-play subset of the saved transcript route. Bind the menu choice to
+    /// the recording and the entire saved route, not just an index or mic name.
+    struct Solo: Equatable, Sendable {
+        private let mediaID: UUID
+        private let fileName: String
+        private let route: [MediaAudioStream]
+        let stream: MediaAudioStream
+
+        static func choices(item: MediaItem, saved: [Int]?) -> [Solo] {
+            guard let saved, saved.count > 1, Set(saved).count == saved.count,
+                  !item.fileName.isEmpty, item.hasFile, item.hasAudio else { return [] }
+            let tracks = saved.sorted().compactMap { item.audioStream($0) }
+            guard tracks.count == saved.count, Set(tracks.map(\.trackID)).count == tracks.count,
+                  tracks.allSatisfy({ (0..<item.audioStreamCount).contains($0.index) && $0.trackID != 0 })
+            else { return [] }
+            return tracks.map { Solo(mediaID: item.id, fileName: item.fileName, route: tracks, stream: $0) }
+        }
+    }
+
     enum Failure: LocalizedError {
         case selection, changed, missingRoute, censored, unavailable
 
@@ -23,7 +42,7 @@ struct SpeakerPassage: Equatable, Sendable {
     }
 
     init(root: Project, project: Project, transcript: Transcript, source: UUID?, timeline: [TimelineWord],
-         selection: ClosedRange<Int>, saved: [Int]?, trackIDs: [Int]) throws {
+         selection: ClosedRange<Int>, saved: [Int]?, trackIDs: [Int], solo: Solo? = nil) throws {
         let id = transcript.mediaID
         guard let item = root.mediaItem(id), item.hasAudio, item.hasFile, !item.fileName.isEmpty,
               item == project.mediaItem(id), !trackIDs.isEmpty else { throw Failure.changed }
@@ -74,6 +93,11 @@ struct SpeakerPassage: Equatable, Sendable {
         }
         self.mediaID = id
         self.range = range
-        streams = route.sorted()
+        if let solo {
+            guard Solo.choices(item: item, saved: saved).contains(solo) else { throw Failure.changed }
+            streams = [solo.stream.index]
+        } else {
+            streams = route.sorted()
+        }
     }
 }

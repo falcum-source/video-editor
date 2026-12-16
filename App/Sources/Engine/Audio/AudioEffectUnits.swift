@@ -14,11 +14,11 @@ final class AudioEffectUnit {
     private let values: SampleBuffer<Double>
 
     /// Only one piece plays on each lane at a time. Prepare enough delay
-    /// lines for the largest simultaneous stack, independent of cut count.
+    /// lines and fixed-profile denoisers for the largest simultaneous stack.
     /// The clip's settings, including automation, still belong to its own unit.
     struct ClipPool {
         private enum Slot: Hashable {
-            case echo, reverb, pitch, mood(SoundMood)
+            case echo, reverb, pitch, mood(SoundMood), denoise(NoiseProfile)
 
             init?(_ effect: AudioEffect) {
                 switch effect.kind {
@@ -26,6 +26,12 @@ final class AudioEffectUnit {
                 case .reverb: self = .reverb
                 case .pitch: self = .pitch
                 case .mood: self = .mood(effect.mood ?? .behindWall)
+                case .denoise:
+                    // reset() retains the followed noise floor. Only a valid
+                    // fixed profile completely replaces it. Enhance Voice
+                    // also learns hum and long-term level, even with a profile.
+                    guard let profile = effect.noiseProfile, profile.isSound else { return nil }
+                    self = .denoise(profile)
                 default: return nil
                 }
             }
@@ -34,7 +40,19 @@ final class AudioEffectUnit {
         private let format: AudioFormat
         private var processors: [Slot: [AudioProcessor]] = [:]
 
+        private(set) var repairTransform: SpectralTransform?
+
         init(_ format: AudioFormat) { self.format = format }
+
+        /// One lane runs its effects in series. The FFT plan and scratch can
+        /// serve all of them while every adaptive processor owns its history.
+        /// Keep this local to the renderer since other taps can run in parallel.
+        mutating func independentUnit(_ effect: AudioEffect) -> AudioEffectUnit {
+            if repairTransform == nil, effect.kind == .denoise || effect.kind == .enhanceVoice {
+                repairTransform = format.makeRepairTransform()
+            }
+            return AudioEffectUnit(effect, format: format, sharing: nil, transform: repairTransform)
+        }
 
         mutating func chain(_ effects: [AudioEffect], continuing prefix: ArraySlice<AudioEffectUnit>) -> [AudioEffectUnit] {
             var seen: [Slot: Int] = [:]
@@ -45,13 +63,13 @@ final class AudioEffectUnit {
                     if let slot = Slot(effect) { seen[slot, default: 0] += 1 }
                     return AudioEffectUnit(effect, format: format, sharing: prefix[prefix.startIndex + position].processor)
                 }
-                guard let slot = Slot(effect) else { return AudioEffectUnit(effect, format: format) }
+                guard let slot = Slot(effect) else { return independentUnit(effect) }
                 let index = seen[slot, default: 0]
                 seen[slot] = index + 1
                 if let pool = processors[slot], index < pool.count {
                     return AudioEffectUnit(effect, format: format, sharing: pool[index])
                 }
-                let unit = AudioEffectUnit(effect, format: format)
+                let unit = independentUnit(effect)
                 processors[slot, default: []].append(unit.processor)
                 return unit
             }
@@ -62,7 +80,7 @@ final class AudioEffectUnit {
         self.init(effect, format: format, sharing: nil)
     }
 
-    private init(_ effect: AudioEffect, format: AudioFormat, sharing: AudioProcessor?) {
+    private init(_ effect: AudioEffect, format: AudioFormat, sharing: AudioProcessor?, transform: SpectralTransform? = nil) {
         kind = effect.kind
         let parameters = effect.kind.parameters
         settings = parameters.map { effect.parameters[$0.key] ?? Animatable(value: $0.defaultValue) }
@@ -84,9 +102,11 @@ final class AudioEffectUnit {
         case .delay: processor = DelayProcessor(format)
         case .pitch: processor = PitchProcessor(format)
         case .voiceEnhance: processor = VoiceEnhanceProcessor(format)
-        case .enhanceVoice: processor = SpeechCleanupProcessor(format, effect: effect)
+        case .enhanceVoice:
+            processor = SpeechCleanupProcessor(format, effect: effect, transform: transform ?? format.makeRepairTransform())
         // Noise reduction, de-esser and hum removal: the core's DSP (AudioRepair.swift).
-        case .denoise: processor = DenoiseProcessor(format, profile: effect.noiseProfile)
+        case .denoise:
+            processor = DenoiseProcessor(format, profile: effect.noiseProfile, transform: transform ?? format.makeRepairTransform())
         case .deEss: processor = DeEssProcessor(format)
         case .deHum: processor = DeHumProcessor(format)
         case .limiter: processor = LimiterProcessor(format)

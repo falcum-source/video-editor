@@ -3,6 +3,7 @@ import SwiftUI
 
 struct ProjectsView: View {
     @ObservedObject var session: AppSession
+    @Environment(\.scenePhase) private var phase
     @State private var recovering: ProjectRecovery?
     @ObservedObject private var drafts: ConflictDrafts
     @State private var restoringDraft: ConflictDrafts.Entry?
@@ -19,6 +20,7 @@ struct ProjectsView: View {
     @State private var name = ""
     @State private var problem: String?
     @State private var copying: UUID?
+    @State private var opening: UUID?
 
     init(session: AppSession) {
         self.session = session
@@ -87,12 +89,15 @@ struct ProjectsView: View {
                 }
             }
         }
-        .disabled(restoringDraft != nil)
+        .disabled(restoringDraft != nil || opening != nil)
         .overlay {
-            if restoringDraft != nil {
+            if restoringDraft != nil || opening != nil {
                 VStack {
-                    ProgressView("Recovering timeline…")
-                    Button("Cancel") { restoringDraft = nil }.frame(minHeight: 44)
+                    ProgressView(opening != nil ? "Opening project…" : "Recovering timeline…")
+                    Button("Cancel") {
+                        restoringDraft = nil
+                        opening = nil
+                    }.frame(minHeight: 44)
                 }
                 .padding()
                 .background(.regularMaterial, in: .rect(cornerRadius: 8))
@@ -120,7 +125,20 @@ struct ProjectsView: View {
         .onAppear { ProjectRecoveryCard.previewIfRequested(in: session) }
         #endif
         .disabled(copying != nil || recovering != nil)
-        .onAppear { drafts.refresh() }
+        .onChange(of: phase, initial: true) { _, value in
+            if value == .active { drafts.refresh() }
+            if value == .background { opening = nil }
+        }
+        .onDisappear { opening = nil }
+        .task(id: opening) {
+            guard let opening else { return }
+            defer { if !Task.isCancelled, self.opening == opening { self.opening = nil } }
+            do {
+                try await session.openFromLibrary(opening) { self.opening == opening && phase != .background }
+            } catch {
+                if !Task.isCancelled, self.opening == opening { problem = error.localizedDescription }
+            }
+        }
         .task(id: restoringDraft) {
             guard let entry = restoringDraft else { return }
             defer { if !Task.isCancelled, restoringDraft == entry { restoringDraft = nil } }
@@ -214,8 +232,7 @@ struct ProjectsView: View {
     }
 
     private func open(_ id: UUID) {
-        do { try session.openProject(id) }
-        catch { problem = error.localizedDescription }
+        if phase != .background, session.current == nil { opening = id }
     }
 
     private func relink(_ id: UUID) {

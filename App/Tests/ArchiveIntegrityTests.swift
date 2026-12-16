@@ -152,4 +152,158 @@ final class ArchiveIntegrityTests: XCTestCase {
         XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: projects.path), [id.uuidString])
         XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: destination.path), [])
     }
+
+    func testQueuedArchiveReplacedBeforeOrDuringExtractionIsNotPublished() async throws {
+        let made = try await ProjectArchiver.export(fixture(), from: source, to: target, options: ArchiveOptions())
+        let original = try XCTUnwrap(MediaFileIdentity.readOnWorker(made.url))
+        let bytes = try Data(contentsOf: made.url)
+        try bytes.write(to: made.url, options: .atomic)
+        XCTAssertThrowsError(try ProjectArchiver.unpack(made.url, intoProjectsFolder: projects, expected: original)) {
+            XCTAssertEqual($0 as? ArchiveFailure, .archiveChanged)
+        }
+        let selected = try XCTUnwrap(MediaFileIdentity.readOnWorker(made.url))
+        do {
+            _ = try ProjectArchiver.unpack(made.url, intoProjectsFolder: projects, expected: selected) { fraction in
+                if fraction > 0, fraction < 1, MediaFileIdentity.readOnWorker(made.url) == selected {
+                    do { try bytes.write(to: made.url, options: .atomic) }
+                    catch { XCTFail(error.localizedDescription) }
+                }
+            }
+            XCTFail("Selection changed before publication")
+        } catch ArchiveFailure.archiveChanged {}
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: projects.path), [])
+        let explicitRetry = try ProjectArchiver.unpack(made.url, intoProjectsFolder: projects,
+                                                       expected: MediaFileIdentity.readOnWorker(made.url))
+        XCTAssertEqual(explicitRetry.name, "Cut")
+    }
+
+    func testProjectOnlyAndUnusedFilesCannotInstallStrayMedia() throws {
+        let project = try fixture()
+        for mode in [ArchiveMediaMode.none, .all] {
+            let archive = root.appendingPathComponent(mode.rawValue + ".destinova")
+            let writer = try ZipWriter(url: archive, codec: CompressionZipCodec())
+            let manifest = ArchiveManifest(creator: "Studio", project: project, mediaMode: mode, media: [])
+            try writer.add(path: ProjectArchive.manifestPath, data: manifest.encoded())
+            try writer.add(path: ProjectArchive.projectPath, data: ProjectFile.encode(project))
+            try writer.add(path: "Media/clip.mov", data: Data([1]))
+            try writer.add(path: "Media/unpublished.m4a", data: Data([2]))
+            try writer.add(path: "TimelineDrafts/edit.json", data: Data([3]))
+            try writer.add(path: "ExportQueue/queue.json", data: Data([4]))
+            try writer.finish()
+            let result = try ProjectArchiver.unpack(archive, intoProjectsFolder: projects)
+            let imported = projects.appendingPathComponent(result.projectID.uuidString)
+            let files = FileManager.default
+            let names = try files.contentsOfDirectory(atPath: imported.appendingPathComponent("Media").path)
+            XCTAssertEqual(names, mode == .none ? [] : ["clip.mov"])
+            XCTAssertEqual(result.unlinked.count, mode == .none ? 1 : 0)
+            XCTAssertFalse(files.fileExists(atPath: imported.appendingPathComponent("TimelineDrafts").path))
+            XCTAssertFalse(files.fileExists(atPath: imported.appendingPathComponent("ExportQueue").path))
+        }
+    }
+
+    func testLockedRecordingOrWordsCannotSilentlyReplaceACompleteArchive() async throws {
+        let project = try fixture()
+        let folder = source.appendingPathComponent("Transcripts")
+        let files = FileManager.default
+        try files.createDirectory(at: folder, withIntermediateDirectories: false)
+        let item = project.media[0]
+        let word = TranscriptWord(text: "Edited", start: .zero, duration: Time(seconds: 0.5))
+        let words = Transcript(mediaID: item.id, locale: "en", words: [word])
+        let sidecar = folder.appendingPathComponent(item.id.uuidString + ".json")
+        try StoredTranscript(words, streams: [0], confirmed: true, source: item.fileName).encoded().write(to: sidecar)
+        let good = Data("prior save".utf8)
+        try good.write(to: target)
+        for locked in [media, folder] {
+            try files.setAttributes([.posixPermissions: 0], ofItemAtPath: locked.path)
+            defer { try? files.setAttributes([.posixPermissions: 0o700], ofItemAtPath: locked.path) }
+            try XCTSkipIf(files.isReadableFile(atPath: locked.path), "This volume ignores permissions")
+            do {
+                _ = try await ProjectArchiver.export(project, from: source, to: target, options: ArchiveOptions())
+                XCTFail("Published an incomplete archive")
+            } catch {}
+            XCTAssertEqual(try Data(contentsOf: target), good)
+        }
+        _ = try await ProjectArchiver.export(project, from: source, to: target, options: ArchiveOptions())
+        let result = try ProjectArchiver.unpack(target, intoProjectsFolder: projects)
+        XCTAssertTrue(result.unlinked.isEmpty)
+        let copy = projects.appendingPathComponent(result.projectID.uuidString + "/Transcripts/" + sidecar.lastPathComponent)
+        XCTAssertEqual(try Data(contentsOf: copy), try Data(contentsOf: sidecar))
+    }
+
+    func testReplacingAnotherFileDuringTrimDoesNotMixRevisions() async throws {
+        var project = Project(name: "Interview")
+        let one = MediaItem(name: "Cut", kind: .audio, fileName: "cut.m4a", duration: Time(seconds: 4), hasAudio: true)
+        let two = MediaItem(name: "Whole", kind: .audio, fileName: "whole.m4a", duration: Time(seconds: 4), hasAudio: true)
+        project.media = [one, two]
+        let full = media.appendingPathComponent(two.fileName)
+        try SampleMedia.makeTone(at: media.appendingPathComponent(one.fileName), seconds: 4)
+        try SampleMedia.makeTone(at: full, seconds: 4)
+        let track = try XCTUnwrap(project.audioTracks.first).id
+        let first = try project.insert(media: one.id, inTrack: track, at: .zero)
+        _ = try project.insert(media: two.id, inTrack: track, at: Time(seconds: 4))
+        try project.trimStart(first.id, to: Time(seconds: 1))
+        do {
+            _ = try await ProjectArchiver.export(project, from: source, to: target,
+                                                options: ArchiveOptions(media: .trimmed, handle: .zero)) { value in
+                if value == 0.3 {
+                    do { try Data([1, 2, 3]).write(to: full, options: .atomic) }
+                    catch { XCTFail(error.localizedDescription) }
+                }
+            }
+            XCTFail("An unrelated replacement was included")
+        } catch ArchiveFailure.recordingChanged {}
+        XCTAssertFalse(FileManager.default.fileExists(atPath: target.path))
+    }
+
+    func testCorrectionsMadeDuringBackupStayInTheirProject() async throws {
+        let project = try fixture()
+        let item = try XCTUnwrap(project.media.first)
+        let words = source.appendingPathComponent("Transcripts")
+        try FileManager.default.createDirectory(at: words, withIntermediateDirectories: false)
+        let active = words.appendingPathComponent(item.id.uuidString + ".json")
+        func transcript(_ text: String) throws -> Data {
+            let word = TranscriptWord(text: text, start: .zero, duration: Time(seconds: 0.5))
+            let value = Transcript(mediaID: item.id, locale: "en", words: [word])
+            return try StoredTranscript(value, streams: [0], confirmed: true, source: item.fileName).encoded()
+        }
+        try transcript("Before").write(to: active)
+        let latest = try transcript("Edited")
+        do {
+            _ = try await ProjectArchiver.export(project, from: source, to: target, options: ArchiveOptions()) { value in
+                guard value > 0 && value < 1 else { return }
+                do { try latest.write(to: active, options: .atomic) }
+                catch { XCTFail(error.localizedDescription) }
+            }
+            XCTFail("Published stale corrections")
+        } catch ArchiveFailure.projectUnavailable {}
+        XCTAssertEqual(try Data(contentsOf: active), latest)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: target.path))
+    }
+
+    func testMovedProjectStopsProjectOnlyArchiveDuringLUTCopy() async throws {
+        let project = try fixture()
+        let files = FileManager.default
+        let original = source
+        let moved = root.appendingPathComponent("Moved")
+        let luts = source.appendingPathComponent("LUTs")
+        try files.createDirectory(at: luts, withIntermediateDirectories: false)
+        try Data(repeating: 4, count: 5 << 20).write(to: luts.appendingPathComponent("grade.cube"))
+        let saved = try ProjectFile.encode(project)
+        try saved.write(to: original.appendingPathComponent(ProjectArchive.projectPath))
+        do {
+            _ = try await ProjectArchiver.export(project, from: source, to: target,
+                                                options: ArchiveOptions(media: .none)) { value in
+                guard value < 1, !files.fileExists(atPath: moved.path) else { return }
+                do {
+                    try files.moveItem(at: original, to: moved)
+                    try files.createDirectory(at: original, withIntermediateDirectories: false)
+                    try saved.write(to: original.appendingPathComponent(ProjectArchive.projectPath))
+                } catch { XCTFail(error.localizedDescription) }
+            }
+            XCTFail("Saved an archive after a project switch")
+        } catch ArchiveFailure.projectUnavailable {}
+        XCTAssertFalse(files.fileExists(atPath: target.path))
+        XCTAssertEqual(try Data(contentsOf: moved.appendingPathComponent(ProjectArchive.projectPath)), saved)
+        XCTAssertEqual(try Data(contentsOf: original.appendingPathComponent(ProjectArchive.projectPath)), saved)
+    }
 }

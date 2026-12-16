@@ -5,15 +5,21 @@ import Foundation
 // (SpectralDenoise.swift, DeEssHum.swift), shared with other ports; here it is wrapped as `AudioProcessor`s,
 // made with their memory before playback. Noise reduction uses Accelerate's FFT.
 
+extension AudioFormat {
+    func makeRepairTransform() -> SpectralTransform {
+        let size = SpectralFrames.size(sampleRate: sampleRate)
+        let fft: SpectralTransform? = AccelerateFFT(size: size)
+        return fft ?? RadixTwoFFT(size: size)
+    }
+}
+
 /// Setting: amount. The sound comes out one frame late (`SpectralDenoiser.latency`, about 21 ms at 48 kHz): an
 /// effects tap can't read ahead, so this delay isn't made up for (well under a video frame at 30 fps).
 final class DenoiseProcessor: AudioProcessor {
     let denoiser: SpectralDenoiser
 
-    init(_ format: AudioFormat, profile: NoiseProfile?) {
-        let size = SpectralFrames.size(sampleRate: format.sampleRate)
-        denoiser = SpectralDenoiser(sampleRate: format.sampleRate, channels: format.channels,
-                                    transform: AccelerateFFT(size: size))
+    init(_ format: AudioFormat, profile: NoiseProfile?, transform: SpectralTransform) {
+        denoiser = SpectralDenoiser(sampleRate: format.sampleRate, channels: format.channels, transform: transform)
         denoiser.setProfile(profile)
     }
 
@@ -61,10 +67,9 @@ final class SpeechCleanupProcessor: AudioProcessor {
     private let enhancer: VoiceEnhancer
     private var pendingReset = false
 
-    init(_ format: AudioFormat, effect: AudioEffect) {
-        let size = SpectralFrames.size(sampleRate: format.sampleRate)
+    init(_ format: AudioFormat, effect: AudioEffect, transform: SpectralTransform) {
         enhancer = VoiceEnhancer(mic: effect.voiceMic ?? .general, sampleRate: format.sampleRate,
-                                 channels: format.channels, transform: AccelerateFFT(size: size))
+                                 channels: format.channels, transform: transform)
         enhancer.setProfile(effect.noiseProfile)
     }
 

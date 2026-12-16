@@ -98,7 +98,8 @@ Scan the first 60% of measured observations, then the whole clip. Compare treati
 the first scan's labels as corrections with requiring each new assignment to agree
 when those guesses are withheld. Both passes preserve existing numbers. Score
 only new assignments, excluding supplied examples and the first scan's labels.
-This safeguard lasts while the editor is open. Saved transcripts lack provenance.
+Local review receipts now preserve pending guesses across reopening. Without
+a matching receipt, saved labels remain visible but need confirmation.
 
 At `9acf7bf3`, the same recordings and probes with 12 correlated starts gave these pooled counts.
 
@@ -122,6 +123,41 @@ from 256 to 224 on first scans and from 125 to 107 on guarded rescans. Correct
 counts stayed at 141 and 88. Overlap labels fell from 149 to 131 and 88 to 74.
 Only two meetings (`tst00` and `trn00`) improved. These correlated probes do
 not establish accuracy on new recordings.
+
+## Corrections at the start or end of a conversation
+
+On a single mix, when a speaker has just one example at either end of
+the corrected voices, extending that number across another corrected voice
+requires a pitch match within 1.5 semitones of the example. A broader match
+to the group alone stays unlabelled. Existing assignments are never removed.
+
+```bash
+BOUNDARY=1 "$tool" "$audio" 7c193c3a
+BOUNDARY=1 "$tool" "$audio"
+```
+
+Use trn00–05 for development and the remaining eight clips for validation.
+They have disjoint annotated speakers. No variant was selected on the
+validation split for this change, but earlier experiments used the same files.
+Try nonoverlapping windows of 170, 200, 260, 320, 410 and 500 ms, shifting
+their start by 0, 17, 43 and 79 percent of a window. Keep measurable windows
+touching speech, with at least two speakers providing solo examples per trial.
+Rotate one correction per voice through eight starts, wrapping shorter lists
+and preserving playback order. Exclude supplied examples from scoring.
+
+| Split | Solo probes | Correct reuse | Wrong reuse | Anonymous solo | Multiple voices, any label |
+|---|---:|---:|---:|---:|---:|
+| Development | 6,688 | 172 → 166 | 769 → 551 | 192 | 152 → 128 of 1,008 |
+| Validation | 11,160 | 602 → 584 | 547 → 447 | 645 | 630 → 614 of 3,912 |
+
+Multiple voices include both handoffs and simultaneous speech. On validation,
+correct reuse among numbered matches rose from 52.4% to 56.6%, with 18 fewer
+correct matches. These short clips, reused windows and simulated corrections
+do not measure long-session accuracy. Review the remaining guesses by ear.
+
+On the original turn-based `CORRECTIONS=12` check with one example per voice,
+wrong matches fell from 224 to 167 with 141 correct retained. Adding
+`RESCAN=1` gave 107 → 85 wrong with 88 correct retained in the guarded pass.
 
 ## Fixed windows and microphone interference
 
@@ -309,3 +345,37 @@ after. With the first measurable clean token per speaker as an anchor,
 neither version assigned a speaker to an overlap in these clips. The check
 demonstrates safer evidence selection. It cannot establish higher recognition
 accuracy or detect simultaneous speech omitted by the transcript.
+
+### A quiet reply during a long take on another microphone
+
+This is a simulated two-mic test using solo speech from the same meeting
+fixtures. It measures whether `SpeakerCapture.resolve` accepts a lead as
+evidence, before grouping or applying corrections. Compare with `a79aac8d`.
+Keep trn00–05 for development and the remaining eight files for validation.
+The two sets share no annotated speaker IDs. Freeze the rule before validation.
+
+Decode mono at 48 kHz. In recording ID and RTTM row order, start at each
+turn onset and step by 400 ms for leads of 2040, 2400, 3200, 4800 and 8000 ms.
+For replies use 180 ms at 120 ms steps. Only use complete windows without
+any other annotated speaker. Keep leads measurable after scaling to 0.06 RMS
+and replies measurable before scaling. For each lead index `i` within a
+duration (before filtering for measurability), exclude its speaker from the
+reply pool. Center a reply at 10%, 50%, 85% and the loudest sample, clamping
+it inside the lead. For each position `k` and `j` from 0 to 2, pick reply
+`(19*i + 13*k + 5*j) % pool.count` with zero-based indices. Scale to 2.5%
+and 4% of lead RMS and zero-pad the rest of the second mic.
+
+For each position substitute gated copies delayed 0/5/10/20 ms, compressed
+inverted echoes at −20/5/20/35/50 ms (all at 0.0024 RMS), 50/60/120 Hz hum,
+noise and noise with a click. Also test full-length inverted bleed with and
+without an echo at 0/5/10/20/30/40/50 ms.
+
+| Split | Leads | Accepted during reply before → after | Accepted controls in both |
+|---|---:|---:|---:|
+| Development | 117 | 2,804 → 1,921 of 2,808 | 8,172 of 8,190 |
+| Validation | 18 | 432 → 312 of 432 | 1,260 of 1,260 |
+
+The 120 additional withheld readings span four lead speakers, ten reply
+speakers and 66 distinct reply windows. Most simultaneous replies still
+pass. Windows overlap and the validation leads only reached 2.4 s. These
+counts do not establish final speaker accuracy on live microphone pairs.

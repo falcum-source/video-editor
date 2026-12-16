@@ -5,8 +5,41 @@ import Foundation
 /// hypothesis replaces the overlapping suffix, never a disjoint earlier phrase.
 /// Only used within one audio file. The serial recognizer queue owns this state.
 struct SpeechPass {
+    /// Absolute timeline time. Progress fractions also include overlap,
+    /// mixing and alternate routes, so cannot be converted to timecodes.
+    struct Window: Equatable, Sendable {
+        let range: TimeRange
+        let checking: Bool
+    }
+
     static func chunks(for duration: Time) -> [TranscriptionChunk] {
         Project.transcriptionChunks(duration: duration, maxLength: Time(seconds: 15), overlap: Time(seconds: 2))
+    }
+
+    /// Music can look like speech. Stop after six unsuccessful local
+    /// retries, but allow one more screened window after a fully silent
+    /// request separates that music from a later conversation.
+    struct RetryBudget {
+        private var available = 6
+        private var usedRestart = false
+        private var stalled = false
+        var canRetry: Bool { !stalled && available > 0 }
+
+        mutating func observeSilence(_ presence: SpeechPresence) {
+            guard presence.isSilent, presence.seconds >= 10, available == 0,
+                  !stalled, !usedRestart else { return }
+            available = 1
+            usedRestart = true
+        }
+
+        mutating func beginRetry() -> Bool {
+            guard canRetry else { return false }
+            available -= 1
+            return true
+        }
+
+        mutating func heardWords() { available = 6 }
+        mutating func timedOut() { stalled = true }
     }
 
     /// Even a successful task can omit whole phrases. Check the spaces between

@@ -55,6 +55,45 @@ final class CaptionTranscriptTests: XCTestCase {
         XCTAssertEqual(words.map(\.start), [.zero, t(1.8), t(4), t(5.8)])
     }
 
+    func testRepeatedSpeedCutsPreserveSpeakerWordsAndOnlyMeasureEachSourceIndexOnce() throws {
+        var project = Project(name: "Long interview")
+        let item = MediaItem(name: "Interview", kind: .audio, fileName: "talk.wav", duration: t(600), hasAudio: true)
+        let guest = MediaItem(name: "Other", kind: .audio, fileName: "room.wav", duration: t(2), hasAudio: true)
+        project.media = [item, guest]
+        let words = (0..<1_200).map { i in
+            TranscriptWord(text: "Speech", start: t(Double(i) * 0.5), duration: t(0.3), speaker: i / 3 % 2)
+        }
+        let files = [item.id: Transcript(mediaID: item.id, locale: "en", words: words, speakers: ["A", "B"]),
+                     guest.id: Transcript(mediaID: guest.id, locale: "en", words: [words[0]])]
+        var clips = [Clip(mediaID: guest.id, start: .zero, duration: t(1))]
+        var expected = [0]
+        for i in 0..<120 {
+            let speed = [0.5, 1, 2][i % 3]
+            let first = i % 60 * 20
+            var clip = Clip(mediaID: item.id, start: t(1 + Double(i) * 5), duration: t(2 / speed),
+                            sourceStart: t(Double(first) * 0.5), speed: speed)
+            clip.reversed = i % 2 == 1
+            clips.append(clip)
+            let indices = Array(first..<(first + 4))
+            expected += clip.reversed ? Array(indices.reversed()) : indices
+        }
+        // A word split into three fragments still counts exactly once.
+        clips += [0, 1, 2].map { index in
+            let offset = Double(index) * 0.1
+            return Clip(mediaID: item.id, start: t(601 + offset), duration: t(0.1), sourceStart: t(590 + offset))
+        }
+        expected.append(1_180)
+        project.tracks = [Track(kind: .audio, name: "Interview", clips: clips)]
+        let mapped = CaptionTranscript.words(project, files: files)
+        XCTAssertEqual(mapped.map(\.index), expected)
+        XCTAssertEqual(mapped.map(\.speaker), expected.map { words[$0].speaker })
+        let scan = try SpeakerSelection(project: project, files: files)
+        XCTAssertEqual(scan.ids, [guest.id, item.id])
+        XCTAssertEqual(scan.indices[item.id], Set(expected.dropFirst()).sorted())
+        XCTAssertEqual(scan.indices[guest.id], [0])
+        XCTAssertTrue(scan.hasSpeaker)
+    }
+
     func testWordEndpointsFollowDifferentPlaybackSpeeds() throws {
         var (project, media, files) = fixture()
         let track = try XCTUnwrap(project.tracks.firstIndex { $0.kind == .audio })

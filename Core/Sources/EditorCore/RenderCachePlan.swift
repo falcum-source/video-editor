@@ -243,6 +243,7 @@ public enum RenderCachePlan {
             default: return 8
             }
         case .radialBlur, .glow, .outlineGlow: return 1.5
+        case .radiantGlow: return 2.5
         case .gaussianBlur, .directionalBlur, .lensDistortion, .kaleidoscope: return 1
         case .chromaKey, .glitch, .vhs, .rgbSplit: return 0.8
         case .filmGrain: return 0.5

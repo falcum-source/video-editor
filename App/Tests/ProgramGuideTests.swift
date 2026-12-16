@@ -1,3 +1,4 @@
+import EditorCore
 import XCTest
 @testable import Editor
 
@@ -5,7 +6,8 @@ final class ProgramGuideTests: XCTestCase {
     func testSafeAreasFollowTheFittedPictureWithoutPanelPadding() {
         for size in [CGSize(width: 1920, height: 1080), CGSize(width: 113.25, height: 201.5),
                      CGSize(width: 201, height: 201)] {
-            for (guide, fraction) in [(ProgramGuide.action, CGFloat(0.9)), (.title, 0.8)] {
+            for (guide, fraction) in [(ProgramGuide.action, CGFloat(SafeZones.actionSafeArea.width)),
+                                      (.title, CGFloat(SafeZones.titleSafeArea.width)), (.inset, 0.8)] {
                 let lines = guide.lines(in: size)
                 XCTAssertEqual(lines.count, 1)
                 let box = lines[0]
@@ -16,6 +18,27 @@ final class ProgramGuideTests: XCTestCase {
                 XCTAssertEqual(box[0].y + box[2].y, size.height, accuracy: 1e-8)
             }
         }
+    }
+
+    func testSocialAreasMatchExportAfterZoomingAndDisappearOnWideOrSquareSequences() {
+        let pixels = CGSize(width: 1080, height: 1920)
+        for platform in SocialPlatform.allCases {
+            let expected = SafeZones.zones(for: platform, width: 1080, height: 1920).covered
+            for size in [CGSize(width: 129, height: 230), CGSize(width: 4320, height: 7680)] {
+                let drawn = ProgramCoverage.rectangles(for: platform, pixels: pixels, in: size)
+                XCTAssertEqual(drawn.count, expected.count)
+                for (rect, area) in zip(drawn, expected) {
+                    XCTAssertEqual(rect.minX / size.width, area.rect.x, accuracy: 1e-8)
+                    XCTAssertEqual(rect.maxY / size.height, area.rect.maxY, accuracy: 1e-8)
+                    XCTAssertEqual(rect.maxX / size.width, area.rect.maxX, accuracy: 1e-8)
+                    XCTAssertEqual(rect.minY / size.height, area.rect.y, accuracy: 1e-8)
+                }
+                for other in [CGSize(width: 1920, height: 1080), CGSize(width: 729, height: 729), .zero] {
+                    XCTAssertTrue(ProgramCoverage.rectangles(for: platform, pixels: other, in: size).isEmpty)
+                }
+            }
+        }
+        XCTAssertTrue(ProgramCoverage.rectangles(for: nil, pixels: pixels, in: pixels).isEmpty)
     }
 
     func testThirdsAndCentreAreIndependentSegments() {

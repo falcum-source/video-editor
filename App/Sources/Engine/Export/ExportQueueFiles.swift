@@ -82,12 +82,13 @@ struct ExportQueueArchive: Encodable {
         var name: String { id.uuidString + "." + type.fileExtension }
     }
     var removedWork: Work? = nil
+    var pauseReason: String? = nil
 
     func encode(to encoder: Encoder) throws {
         var copy = queue
         copy.format = ExportQueue.currentFormat
         try copy.encode(to: encoder)
-        try Metadata(iosFiles: files, iosRemovedWork: removedWork).encode(to: encoder)
+        try Metadata(iosFiles: files, iosRemovedWork: removedWork, iosPauseReason: pauseReason).encode(to: encoder)
     }
 
     func data() throws -> Data {
@@ -100,11 +101,13 @@ struct ExportQueueArchive: Encodable {
     static func decode(_ data: Data) throws -> Self {
         let queue = try ExportQueue.decode(data)
         let metadata = try JSONDecoder().decode(Metadata.self, from: data)
-        return Self(queue: queue, files: metadata.iosFiles ?? [:], removedWork: metadata.iosRemovedWork)
+        return Self(queue: queue, files: metadata.iosFiles ?? [:], removedWork: metadata.iosRemovedWork,
+                    pauseReason: metadata.iosPauseReason)
     }
 
     private struct Metadata: Codable {
         var iosFiles: [UUID: ExportQueueFiles]?
         var iosRemovedWork: Work?
+        var iosPauseReason: String?
     }
 }

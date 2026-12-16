@@ -53,6 +53,8 @@ impl EffectKind {
             ("mirror", "mode") => Some(&["Left to right", "Right to left", "Top to bottom", "Bottom to top", "Four ways"]),
             ("removeBackground", "subject") => Some(&["People", "Any subject"]),
             ("removeBackground", "background") => Some(&["See-through", "Blur", "Colour"]),
+            ("radiantGlow", "luminanceOnly") | ("radiantGlow", "glowOnly") => Some(&["Off", "On"]),
+            ("radiantGlow", "blend") => Some(&["Add", "Screen"]),
             _ => None,
         }
     }
@@ -80,6 +82,14 @@ effect_tables! {
     "sharpen" "Sharpen" [("amount", "Amount", 0.0, 2.0, 0.4, "")]
     "vignette" "Vignette" [("intensity", "Intensity", 0.0, 2.0, 0.8, ""), ("radius", "Radius", 0.0, 2.0, 1.0, "")]
     "glow" "Glow" [("intensity", "Intensity", 0.0, 2.0, 0.6, ""), ("radius", "Radius", 0.0, 100.0, 20.0, "px")]
+    // A very wide glow from the bright parts in linear light (docs/effects-and-keyframes.md, "Radiant glow").
+    "radiantGlow" "Radiant glow" [("radius", "Radius", 1.0, 1000.0, 150.0, "px"), ("exposure", "Exposure", -4.0, 4.0, 0.0, ""),
+                                  ("threshold", "Threshold", 0.0, 1.0, 0.6, ""), ("smoothness", "Threshold smoothness", 0.0, 1.0, 0.25, ""),
+                                  ("falloff", "Falloff", 0.0, 1.0, 0.5, ""), ("tintHue", "Tint colour", 0.0, 360.0, 30.0, "°"),
+                                  ("tintAmount", "Tint amount", 0.0, 1.0, 0.0, ""), ("saturation", "Saturation", 0.0, 2.0, 1.0, ""),
+                                  ("chromatic", "Chromatic aberration", 0.0, 1.0, 0.0, ""), ("luminanceOnly", "Luminance only", 0.0, 1.0, 0.0, ""),
+                                  ("glowOnly", "Glow only", 0.0, 1.0, 0.0, ""), ("blend", "Blend", 0.0, 1.0, 0.0, ""),
+                                  ("quality", "Quality", 4.0, 12.0, 9.0, "")]
     // Hue 120 is green, 240 blue.
     "chromaKey" "Chroma key" [("hue", "Key colour", 0.0, 360.0, 120.0, "°"), ("tolerance", "Tolerance", 0.0, 1.0, 0.25, ""),
                               ("softness", "Softness", 0.0, 1.0, 0.1, ""), ("spill", "Spill", 0.0, 1.0, 0.5, "")]

@@ -23,6 +23,60 @@ final class QuietSpeechRetryTests: XCTestCase {
         return samples
     }
 
+    func testOneLocalRestartAfterLongSilenceCanHearTheReplyBeforeTheFinalWord() throws {
+        let silence = SpeechPresence.analyze([Float](repeating: 0, count: 240_000), sampleRate: rate)
+        let voice = phrase(level: 0.15)
+        for seconds in [56.0, 316.0] {
+            let chunks = SpeechPass.chunks(for: Time(seconds: seconds))
+            var budget = SpeechPass.RetryBudget()
+            // Two unsuccessful 15 s windows, then whole requests of
+            // verified silence. The reply starts after two seconds of overlap.
+            for chunk in chunks.prefix(2) {
+                for _ in SpeechPass.recoveryChunks(duration: chunk.range.duration, words: [], onDevice: true) {
+                    XCTAssertTrue(budget.beginRetry())
+                }
+            }
+            XCTAssertFalse(budget.canRetry)
+            for _ in chunks.dropFirst(2).dropLast(2) { budget.observeSilence(silence) }
+            let reply = chunks[chunks.count - 2]
+            var samples = [Float](repeating: 0, count: 240_000)
+            samples.replaceSubrange(32_000..<128_000, with: voice)
+            let presence = SpeechPresence.analyze(samples, sampleRate: rate)
+            let retry = try XCTUnwrap(SpeechPass.recoveryChunks(duration: reply.range.duration, words: [], onDevice: true).first)
+            XCTAssertNotNil(SpeechPass.recoveryAudio(Array(samples.prefix(96_000)), sampleRate: rate,
+                                                       firstPass: presence, onDevice: true))
+            XCTAssertTrue(budget.beginRetry())
+            let answer = TranscribedWord(text: "Bienvenido.", start: Time(seconds: 2.3), duration: Time(seconds: 0.3))
+            let recovered = SpeechPass.recovered([(retry, [answer])], retaining: [], duration: reply.range.duration)
+            let final = TranscribedWord(text: "完了", start: Time(seconds: 3.7), duration: Time(seconds: 0.3))
+            let joined = SpeechPass.join([(reply, recovered), (try XCTUnwrap(chunks.last), [final])])
+            XCTAssertEqual(joined.map(\.text), ["Bienvenido.", "完了"])
+            XCTAssertEqual(joined.first?.start, Time(seconds: seconds - 14.7))
+            XCTAssertEqual(joined.last?.end, Time(seconds: seconds))
+        }
+    }
+
+    func testSilenceNeverRestartsStalledServiceOrRepeatedlyRearmsRetries() {
+        let silence = SpeechPresence(seconds: 15)
+        var budget = SpeechPass.RetryBudget()
+        for _ in 0..<6 { XCTAssertTrue(budget.beginRetry()) }
+        budget.observeSilence(SpeechPresence(loudestDB: -59, seconds: 15))
+        budget.observeSilence(SpeechPresence(seconds: 1))
+        XCTAssertFalse(budget.beginRetry())
+        budget.observeSilence(silence)
+        XCTAssertTrue(budget.beginRetry())
+        for _ in 0..<100 {
+            budget.observeSilence(silence)
+            XCTAssertFalse(budget.beginRetry())
+        }
+        budget.heardWords()
+        XCTAssertTrue(budget.beginRetry())
+        budget.timedOut()
+        budget.heardWords()
+        budget.observeSilence(silence)
+        XCTAssertFalse(budget.beginRetry())
+    }
+
     func testLastPartialChunkCanRecoverSpeechBeyondOverlapBeforeTheFinalWord() throws {
         let chunks = SpeechPass.chunks(for: Time(seconds: 56.67))
         let last = try XCTUnwrap(chunks.last)

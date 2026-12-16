@@ -284,22 +284,41 @@ struct SourceFrame: View {
     let model: EditorModel
     let mediaID: UUID
     let time: EditorCore.Time
-    @State private var image: UIImage?
+    var asset: ObjectIdentifier?
+    var pixels: CGSize?
+    var inspecting = false
+    var limited = false
+    @State private var displayed: (request: SourceStillRequest, image: UIImage)?
 
     var body: some View {
-        Color.black.aspectRatio(16.0 / 9, contentMode: .fit)
+        let request = SourceStillRequest(media: mediaID, asset: asset, time: time, pixels: pixels,
+                                         inspecting: inspecting, limited: limited)
+        Color.black.aspectRatio(pixels.map { $0.width / $0.height } ?? 16.0 / 9, contentMode: .fit)
             .overlay {
-                if let image { Image(uiImage: image).resizable().scaledToFit() }
-                else { Image(systemName: "film").foregroundStyle(.secondary) }
+                if let displayed, request.sameFrame(as: displayed.request) {
+                    // The reader rounds both raster dimensions to even pixels.
+                    // Scale back to the exact upright aspect of the player.
+                    if pixels != nil { Image(uiImage: displayed.image).resizable() }
+                    else { Image(uiImage: displayed.image).resizable().scaledToFit() }
+                } else if pixels == nil { Image(systemName: "film").foregroundStyle(.secondary) }
             }
             .clipped()
-            .task(id: time) {
-                image = nil
+            .task(id: request) {
+                if let previous = displayed?.request, request.sameFrame(as: previous) {
+                    if previous.longSide == request.longSide || (previous.longSide > request.longSide && !limited) { return }
+                    if limited { displayed = nil }
+                } else { displayed = nil }
                 try? await Task.sleep(for: .milliseconds(140))
-                guard !Task.isCancelled, let media = model.rootProject.mediaItem(mediaID) else { return }
+                guard !Task.isCancelled, let media = model.rootProject.mediaItem(mediaID), matchesAsset else { return }
                 let clip = Clip(mediaID: media.id, start: .zero, duration: media.duration)
-                let frame = await model.trackingFrame(of: clip, at: time)
-                if !Task.isCancelled { image = frame }
+                let frame = await model.trackingFrame(of: clip, at: time, longSide: request.longSide)
+                if !Task.isCancelled, matchesAsset, let frame { displayed = (request, frame) }
             }
+    }
+
+    private var matchesAsset: Bool {
+        guard let asset else { return true }
+        guard let loaded = model.sourceRecording(mediaID) else { return false }
+        return ObjectIdentifier(loaded) == asset
     }
 }

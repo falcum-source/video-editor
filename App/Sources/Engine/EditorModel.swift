@@ -1,4 +1,5 @@
 import Combine
+import Darwin
 import EditorCore
 import Foundation
 import os
@@ -159,6 +160,7 @@ final class EditorModel: ObservableObject {
     var isGone: Bool { retired || (saveBase != nil && saved == nil) }
     private var pendingSave: DispatchWorkItem?
     private var exporting = false
+    var pendingImports: [MediaImportReceipt] = []
     /// How many imports are going on (the photo picker, the Files app and the gallery can overlap).
     var imports = 0 {
         didSet { if isImporting != (imports > 0) { isImporting = imports > 0 } }
@@ -202,13 +204,15 @@ final class EditorModel: ObservableObject {
     /// The picker can hold a project while another window replaces a recording.
     /// Check before creating TranscriptStore: opening a stale source could switch
     /// the other editor's words back before the first autosave even runs.
-    convenience init(opening project: Project, store: ProjectStore) throws {
+    convenience init(opening project: Project, store: ProjectStore,
+                     preparedTranscripts: TranscriptStore.Preparation? = nil) throws {
         guard store.savedProject(project.id) == project else { throw ProjectStore.Failure.changed }
-        self.init(project: project, store: store)
+        self.init(project: project, store: store, preparedTranscripts: preparedTranscripts)
         saveBase = project
     }
 
-    init(project: Project, store: ProjectStore = .shared, exportOnly: Bool = false) {
+    init(project: Project, store: ProjectStore = .shared, exportOnly: Bool = false,
+         preparedTranscripts: TranscriptStore.Preparation? = nil) {
         self.store = store
         self.exportOnly = exportOnly
         let library = MediaLibrary(folder: store.mediaFolder(project.id))
@@ -221,7 +225,7 @@ final class EditorModel: ObservableObject {
         waveforms = WaveformCache(library: library, folder: waveformFolder)
         mediaManager = MediaManager(library: library, projectFolder: store.folder(project.id))
         transcripts = TranscriptStore(folder: store.folder(project.id).appendingPathComponent("Transcripts", isDirectory: true),
-                                      media: exportOnly ? [] : project.media)
+                                      media: exportOnly ? [] : project.media, prepared: preparedTranscripts)
         history = History(project)
         versionKeeper = VersionKeeper(projectFolder: store.folder(project.id))
         // So the compositor finds the project's stabilisation analyses.
@@ -587,6 +591,9 @@ final class EditorModel: ObservableObject {
         projectChanged()
         prepareReversedMedia()
         warnAboutMutedCensors()
+        if !exportOnly, message == nil, ReverseSpeech.first(in: rootProject) != nil {
+            message = ReverseSpeech.notice
+        }
         isOpen = true
         // Dates and codecs for the Project panel, for media from before they were kept (EditorModel+Bins.swift),
         // and the sound tracks of files from before those were noted (EditorModel+AudioStreams.swift).
@@ -613,17 +620,22 @@ final class EditorModel: ObservableObject {
     private func runImport(files urls: [URL], at time: Time, path: [UUID]) async {
         let progress = galleryImport
         let generation = progress.generation
-        var staged: [MediaLibrary.Staged] = []
+        var batch: MediaImportBatch
+        do { batch = try MediaImportBatch(root: store.root) }
+        catch { message = "Couldn’t prepare the import. Check available storage."; return }
+        defer { batch.cleanUp() }
         var problem: String?
+        let originals = await MediaImportStorage.selections(urls)
+        guard !Task.isCancelled, originals.count == urls.count else { return }
         for (index, url) in urls.enumerated() {
             if isGone || Task.isCancelled { break }
             progress.item(index)
             let scoped = url.startAccessingSecurityScopedResource()
             defer { if scoped { url.stopAccessingSecurityScopedResource() } }
             do {
-                staged.append(try await library.stageImport(at: url) { part in
+                try await batch.add(url, index: index, expected: originals[index]) { part in
                     Task { @MainActor in progress.within(index, part, generation: generation) }
-                })
+                }
             } catch {
                 if Task.isCancelled { break }
                 importLog.error("Files import failed: \(String(describing: error), privacy: .private)")
@@ -634,9 +646,16 @@ final class EditorModel: ObservableObject {
                 if problem == nil { problem = "Couldn't open \(url.lastPathComponent): \(error.localizedDescription)" }
             }
         }
+        let staged = await prepareImports(batch, progress: progress) { index, error in
+            if EditorModel.isOutOfSpace(error) {
+                problem = "Storage is full. Free up space before importing more media."
+            } else if problem == nil {
+                problem = "Couldn't open \(urls[index].lastPathComponent): \(error.localizedDescription)"
+            }
+        }
         progress.finishCopying()
         if Task.isCancelled || isGone {
-            if !staged.isEmpty { discard(staged) }
+            discard(staged)
             return
         }
         if let problem {
@@ -685,7 +704,7 @@ final class EditorModel: ObservableObject {
     }
 
     /// Removes what an import copied in for a project that was deleted meanwhile.
-    private func discard(_ staged: [MediaLibrary.Staged]) {
+    func discard(_ staged: [MediaLibrary.Staged]) {
         let files = FileManager.default
         for media in staged { library.discard(media) }
         guard isGone else { return }
@@ -693,7 +712,9 @@ final class EditorModel: ObservableObject {
         let folder = store.folder(project.id), media = store.mediaFolder(project.id)
         if (try? files.contentsOfDirectory(atPath: folder.path)) == [media.lastPathComponent],
            (try? files.contentsOfDirectory(atPath: media.path))?.isEmpty == true {
-            try? files.removeItem(at: folder)
+            // Another process can restore files after enumeration. Never
+            // recursively remove a directory while cleaning up a cancelled batch.
+            if rmdir(media.path) == 0 { _ = rmdir(folder.path) }
         }
     }
 
@@ -966,6 +987,10 @@ final class EditorModel: ObservableObject {
                     : "Couldn't save the project."
                 return false
             }
+        }
+        if !pendingImports.isEmpty, snapshot == saveBase {
+            let folder = library.folder
+            pendingImports.removeAll { $0.retire(saved: snapshot, media: folder) }
         }
         clearConflictDraft()
         if saveConflict != nil { saveConflict = nil }

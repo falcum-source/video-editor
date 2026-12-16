@@ -147,6 +147,19 @@ final class WorkspacePresetUITests: XCTestCase {
                 let next = app.buttons["Next source frame"]
                 XCTAssertTrue(next.waitForHittable())
                 XCTAssertEqual(choose.value as? String, "Blue")
+                let zoom = app.buttons["Source zoom"]
+                XCTAssertTrue(zoom.waitForHittable())
+                assertMinimumTouchTarget(zoom)
+                zoom.tap()
+                let detail = app.buttons["source.zoom.200%"]
+                XCTAssertTrue(detail.waitForHittable())
+                detail.tap()
+                let hand = app.buttons["Inspect source picture"]
+                XCTAssertTrue(hand.waitForHittable())
+                hand.swipeLeft()
+                XCTAssertEqual(zoom.value as? String, "200%")
+                XCTAssertEqual(clock.value as? String, position)
+                XCTAssertFalse(app.buttons["editor.undo"].isEnabled)
 
                 // Opening a recording from Project should reveal Source, not place it
                 // on the timeline or move the Program playhead.
@@ -162,6 +175,7 @@ final class WorkspacePresetUITests: XCTestCase {
                 XCTAssertTrue(app.buttons[selected].waitForHittable())
                 XCTAssertTrue(next.waitForHittable())
                 XCTAssertEqual(choose.value as? String, "Red")
+                XCTAssertEqual(zoom.value as? String, "Fit")
                 XCTAssertFalse(app.buttons["editor.undo"].isEnabled)
                 XCTAssertEqual(clock.value as? String, position)
                 next.tap()

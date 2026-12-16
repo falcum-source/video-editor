@@ -15,6 +15,7 @@ struct TranscriptSpeakerReview: View {
     private enum Slot { case selection, pinned, previous }
     @State private var playing = Slot.selection
     @State private var issue: String?
+    @State private var soloToken: UUID? = UUID()
     private struct Search: Equatable, Sendable {
         let documentID: UUID
         let source: UUID?
@@ -75,6 +76,7 @@ struct TranscriptSpeakerReview: View {
                 header
                 controls(reference)
             }
+            soloControl
             if let reference {
                 HStack(spacing: 2) {
                     let pair = stacked ? AnyLayout(VStackLayout(spacing: 2)) : AnyLayout(HStackLayout(spacing: 2))
@@ -105,7 +107,7 @@ struct TranscriptSpeakerReview: View {
         )) {
             Button("OK", role: .cancel) {}
         } message: { Text(issue ?? "") }
-        .onChange(of: selection) { _, _ in issue = nil; model.speakerAudition.stop() }
+        .onChange(of: selection) { _, _ in soloToken = UUID(); issue = nil; model.speakerAudition.stop() }
         .onChange(of: second) { _, value in
             if value == nil {
                 if playing == .previous { model.speakerAudition.stop(); playing = .selection }
@@ -115,9 +117,10 @@ struct TranscriptSpeakerReview: View {
         .onChange(of: reference) { _, value in
             if value == nil { clearExample() }
         }
-        .onChange(of: document.id) { _, _ in found = nil; issue = nil; clearExample() }
-        .onChange(of: source) { _, _ in found = nil; issue = nil; clearExample() }
-        .onDisappear { found = nil; issue = nil; clearExample() }
+        .onChange(of: document.id) { _, _ in soloToken = UUID(); found = nil; issue = nil; clearExample() }
+        .onChange(of: source) { _, _ in soloToken = UUID(); found = nil; issue = nil; clearExample() }
+        .onAppear { if soloToken == nil { soloToken = UUID() } }
+        .onDisappear { soloToken = nil; found = nil; issue = nil; clearExample() }
     }
 
     private func pin(_ choice: SpeakerExample) {
@@ -187,6 +190,59 @@ struct TranscriptSpeakerReview: View {
 
     private func preview(_ run: ClosedRange<Int>) {
         model.speakerAudition.start(model: model, source: source, timeline: document.timeline, selection: run)
+    }
+
+    /// A menu can stay open across an edit. Reject a stale tap even when the
+    /// selected indices survive a new transcript, a relink or a different cut.
+    @ViewBuilder private var soloControl: some View {
+        if let run = selection, document.words.indices.contains(run.lowerBound),
+           document.words.indices.contains(run.upperBound),
+           let token = soloToken {
+            let id = document.words[run.lowerBound].mediaID
+            if id == document.words[run.upperBound].mediaID,
+               let tracks = model.speakerPlaybackTracks(for: id) {
+                SoloMenu(audition: model.speakerAudition, tracks: tracks.choices) { choice in
+                    guard token == soloToken, selection == run,
+                          model.speakerPlaybackTracks(for: id) == tracks else {
+                        model.speakerAudition.stop()
+                        return
+                    }
+                    playing = .selection
+                    model.speakerAudition.start(model: model, source: source, timeline: document.timeline,
+                                                selection: run, solo: choice)
+                }
+                .onReceive(model.speakerPlaybackChanges) { _ in soloToken = UUID() }
+            }
+        }
+    }
+
+    private struct SoloMenu: View {
+        @ObservedObject var audition: SpeakerAudition
+        let tracks: [SpeakerPassage.Solo]
+        let play: (SpeakerPassage.Solo) -> Void
+
+        var body: some View {
+            let label = audition.solo.map { "Solo · " + $0.label } ?? "Play one track"
+            Menu {
+                Section("This passage only") {
+                    ForEach(tracks, id: \.stream.index) { choice in
+                        Button { play(choice) } label: { Label(choice.stream.label, systemImage: "play.fill") }
+                    }
+                }
+            } label: {
+                HStack(spacing: 6) {
+                    Image(systemName: "headphones")
+                    Text(label).lineLimit(2).multilineTextAlignment(.leading)
+                    Image(systemName: "chevron.down").font(.caption2)
+                }
+                .padding(.horizontal, 8)
+                .frame(maxWidth: .infinity, minHeight: 44)
+                .background(Studio.sky.opacity(audition.solo == nil ? 0.06 : 0.18), in: .rect(cornerRadius: 5))
+            }
+            .accessibilityLabel("Play one track")
+            .accessibilityValue(audition.solo.map { "Solo · " + $0.label } ?? "Saved tracks")
+            .accessibilityHint("Plays the selection once on a saved track. Keeps all microphone choices.")
+        }
     }
 
     private var header: some View {
@@ -352,6 +408,11 @@ struct TranscriptSpeakerReview: View {
                 if current, case .failed(let message) = audition.state { return message }
                 return nil
             }()
+            let status: String = {
+                if active, !isExample, let solo = audition.solo { return "Solo · " + solo.label + ". " + summary }
+                if current, audition.state == .finished { return isExample ? "Example finished" : "Passage finished" }
+                return summary
+            }()
             Button {
                 if active { audition.stop() }
                 else {
@@ -386,7 +447,7 @@ struct TranscriptSpeakerReview: View {
                                           : isExample ? (active ? "Stop voice example" : "Play voice example")
                                           : (active ? "Pause speaker passage" : "Play speaker passage"))
             .accessibilityHint(isExample ? "Leaves the selection unchanged." : "Plays only the selected recording’s microphone tracks.")
-            .accessibilityValue(current && audition.state == .finished ? (isExample ? "Example finished" : "Passage finished") : summary)
+            .accessibilityValue(status)
             .disabled(!enabled && !active)
             .alert("Can’t play passage", isPresented: Binding(get: { error != nil }, set: { shown in
                 if !shown, case .failed = audition.state { audition.stop() }

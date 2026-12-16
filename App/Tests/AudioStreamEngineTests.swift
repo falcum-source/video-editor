@@ -568,6 +568,35 @@ final class AudioStreamEngineTests: XCTestCase {
         XCTAssertEqual(output.compactMap(\.name), MediaOptimizer.trackNames(made.streams))
     }
 
+    @MainActor
+    func testCaptionListeningCompositionExcludesUnchosenNestedMicrophones() async throws {
+        let (initial, library, match) = try await importGame()
+        var project = initial
+        let file = root.appendingPathComponent("interviewer.m4a")
+        try SampleMedia.makeTone(at: file, seconds: 2, frequency: 660)
+        let interviewer = try await library.importFile(at: file)
+        project.media.append(interviewer)
+        await library.open(project.media)
+        let picture = try project.insert(media: match.id, inTrack: project.videoTracks[0].id, at: .zero,
+                                         streams: .separate)
+        _ = try project.nest(clipIDs: [picture.id])
+        let game = try XCTUnwrap(project.nested[0].tracks.firstIndex { $0.kind == .audio && $0.clips.first?.audioStreamIndex == 0 })
+        project.nested[0].tracks[game].muted = true
+        let host = try XCTUnwrap(project.transcribedClips().first?.trackID)
+        let other = project.addTrack(.audio)
+        try project.insert(media: interviewer.id, inTrack: other, at: .zero)
+        for (track, item, stream) in [(host, match, 1), (other, interviewer, 0)] {
+            let listening = CaptionInputs.speechMix(project.captionListening(.tracks([track])))
+            let pinned = try CaptionAudioGuard(project, library: library).capture(listening)
+            let built = try XCTUnwrap(CompositionBuilder.build(listening, library: library, filler: nil,
+                                                                exportAudio: pinned))
+            let segments = built.composition.tracks(withMediaType: .audio).flatMap(\.segments).filter { !$0.isEmpty }
+            let entry = try XCTUnwrap(library.entry(item.id))
+            XCTAssertEqual(segments.map(\.sourceTrackID), [entry.streams[stream].trackID])
+            XCTAssertEqual(segments.compactMap { $0.sourceURL?.lastPathComponent }, [item.fileName])
+        }
+    }
+
     func testCaptionListeningBuildsTheVoiceOnly() async throws {
         var (project, library, item) = try await importGame()
         // Named as a recorder would: game in stereo, microphone on its own (the names are what count here).

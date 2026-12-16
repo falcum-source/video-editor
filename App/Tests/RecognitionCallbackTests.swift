@@ -154,6 +154,46 @@ final class RecognitionCallbackTests: XCTestCase {
         XCTAssertTrue(resolved.review.isEmpty)
     }
 
+    func testWithdrawnRetryUsesBothOffsetsButCannotOverrideLaterConfirmedWords() async throws {
+        for seconds in [56.0, 316.0] {
+            let duration = Time(seconds: seconds)
+            let chunks = SpeechPass.chunks(for: duration)
+            let primary = chunks[chunks.count - 2]
+            let attempts = SpeechPass.recoveryChunks(duration: primary.range.duration, words: [], onDevice: true)
+            let retry = try XCTUnwrap(attempts.last)
+            XCTAssertGreaterThan(retry.range.start, .zero)
+            let run = RunningRecognition()
+            let blank: RunningRecognition.BlankFinal
+            do {
+                _ = try await recognize(run) {
+                    run.receive([word("Bonjour.", 0.2), word("مرحبا!", 0.8), word("再见", 3.2),
+                                 word("outside", 4.99, 0.5)], final: false)
+                    run.receive([], final: true)
+                    run.receive([word("stale", 0.1)], final: true)
+                    return {}
+                }
+                return XCTFail("A retry draft was promoted to a final answer")
+            } catch let withdrawn as RunningRecognition.BlankFinal { blank = withdrawn }
+            let draft = blank.draft(in: retry, offset: primary.range.start)
+            let base = primary.range.start + retry.range.start
+            XCTAssertEqual(draft.chunk.range.start, base)
+            XCTAssertEqual(draft.chunk.owned.start, primary.range.start + retry.owned.start)
+            let final = try XCTUnwrap(chunks.last)
+            let lastWords = [word("晚安", 0.2), word("Final.", 3.7, 0.3)]
+            let confirmed = SpeechPass.join([(final, lastWords)])
+            // The next successful request owns the overlapping answer. An
+            // older draft for this stretch must not duplicate the short retry.
+            let earlier = RunningRecognition.BlankFinal(words: [word("Bonjour.", retry.range.start.seconds + 0.2)])
+            let result = SpeechPass.reviewed(confirmed: confirmed, provisional: [earlier.draft(in: primary), draft],
+                                             duration: duration)
+            XCTAssertEqual(result.words.map(\.text), ["Bonjour.", "مرحبا!", "晚安", "Final."])
+            XCTAssertEqual(result.words.first?.start, base + Time(seconds: 0.2))
+            XCTAssertEqual(result.words.last?.end, duration)
+            XCTAssertEqual(result.review.map(\.start), [base + Time(seconds: 0.2), base + Time(seconds: 0.8)])
+            XCTAssertFalse(result.review.contains { $0.contains(confirmed[0].start) })
+        }
+    }
+
     func testProvisionalReviewGroupsRapidSpeechButNeverCrossesConfirmedReplies() throws {
         let duration = Time(seconds: 15)
         let chunk = try XCTUnwrap(SpeechPass.chunks(for: duration).first)

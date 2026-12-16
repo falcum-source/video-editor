@@ -8,19 +8,20 @@ import Foundation
 enum GamingEffectRenderer {
     static func apply(_ effect: Effect, to image: CIImage, _ c: EffectRenderer.Context) -> CIImage {
         let extent = image.extent
-        func v(_ key: String) -> Double { effect.value(key, at: c.sourceTime) }
+        let v = EffectSample(effect, at: c.sourceTime)
         func px(_ key: String) -> CGFloat { CGFloat(v(key)) * c.pixelScale }
-        let extentVector = CIVector(x: extent.minX, y: extent.minY, z: extent.width, w: extent.height)
+        var extentVector: CIVector { CIVector(x: extent.minX, y: extent.minY, z: extent.width, w: extent.height) }
 
         switch effect.kind {
         case .cameraShake:
             let amount = v("amount")
             guard amount > 0.01 else { return image }
+            let rotation = v("rotation")
             let shake = EffectMotion.shake(at: c.sourceTime, amount: amount, frequency: v("frequency"),
-                                           rotation: v("rotation"), seed: v("seed"))
+                                           rotation: rotation, seed: v("seed"))
             // Zoomed just enough (for the most the shake can reach, so it doesn't breathe) that no edge shows.
             let reach = CGFloat(amount) * c.pixelScale
-            let turn = CGFloat(v("rotation")) * .pi / 180
+            let turn = CGFloat(rotation) * .pi / 180
             let smallest = min(extent.width, extent.height)
             let cover = 1 + 2 * reach / smallest + abs(sin(turn)) * (extent.width + extent.height) / smallest
             let centre = CGPoint(x: extent.midX, y: extent.midY)
@@ -46,16 +47,16 @@ enum GamingEffectRenderer {
             guard intensity > 0.001, let kernel = glitchKernel else { return image }
             let step = EffectMotion.glitchStep(at: c.sourceTime, rate: v("rate"), seed: v("seed"))
             let seed = Double(step % 100_003) / 100
-            let reach = max(px("blockShift"), px("sliceShift")) + px("colorJitter") + 2
+            let block = px("blockShift"), slice = px("sliceShift"), jitter = px("colorJitter")
+            let reach = max(block, slice) + jitter + 2
             return kernel.apply(extent: extent, roiCallback: { _, rect in rect.insetBy(dx: -reach, dy: -reach) },
                                 arguments: [image.clampedToExtent(), seed, intensity, max(px("blockSize"), 2),
-                                            px("blockShift") * CGFloat(intensity), px("sliceShift") * CGFloat(intensity),
-                                            px("colorJitter"), extentVector])?.cropped(to: extent) ?? image
+                                            block * CGFloat(intensity), slice * CGFloat(intensity),
+                                            jitter, extentVector])?.cropped(to: extent) ?? image
 
         case .zoomPunch:
             func scale(at t: Time) -> Double {
-                1 + effect.value("amount", at: t) * EffectMotion.pulse(at: t, rate: effect.value("rate", at: t),
-                                                                       decay: effect.value("decay", at: t))
+                1 + v("amount", at: t) * EffectMotion.pulse(at: t, rate: v("rate", at: t), decay: v("decay", at: t))
             }
             let now = scale(at: c.sourceTime)
             guard now > 1.0005 else { return image }
@@ -65,9 +66,11 @@ enum GamingEffectRenderer {
                 .concatenating(CGAffineTransform(translationX: centre.x, y: centre.y))
             var out = image.clampedToExtent().transformed(by: zoom)
             // Blurred along the zoom by how fast it changes (over a sixtieth of a second).
+            let amount = v("blur")
+            guard amount > 0 else { return out.cropped(to: extent) }
             let before = scale(at: c.sourceTime - Time(seconds: 1.0 / 60))
             let speed = abs(now - before)
-            let blur = min(CGFloat(v("blur") * speed) * 0.5 * hypot(extent.width, extent.height), 150 * c.pixelScale)
+            let blur = min(CGFloat(amount * speed) * 0.5 * hypot(extent.width, extent.height), 150 * c.pixelScale)
             if blur >= 1 {
                 out = out.applyingFilter("CIZoomBlur", parameters: [
                     kCIInputCenterKey: CIVector(x: centre.x, y: centre.y), kCIInputAmountKey: blur,
@@ -91,13 +94,13 @@ enum GamingEffectRenderer {
             guard let kernel = vhsKernel else { return image }
             // The tracking band and the noise move on with the media's time: 30 changes a second.
             let seed = Double(c.sourceTime.flicks / (Time.perSecond / 30) % 100_000)
-            let bleed = px("bleed")
+            let bleed = px("bleed"), amount = v("amount")
             let reach = bleed + 24 * c.pixelScale
             var out = kernel.apply(extent: extent, roiCallback: { _, rect in rect.insetBy(dx: -reach, dy: -2) },
-                                   arguments: [image.clampedToExtent(), seed, v("amount"), v("scanlines"), v("lines"),
+                                   arguments: [image.clampedToExtent(), seed, amount, v("scanlines"), v("lines"),
                                                bleed, v("noise"), extentVector])?.cropped(to: extent) ?? image
             // A little softness, as tape had.
-            let soft = 0.8 * c.pixelScale * CGFloat(v("amount"))
+            let soft = 0.8 * c.pixelScale * CGFloat(amount)
             if soft >= 0.3 { out = out.clampedToExtent().applyingGaussianBlur(sigma: Double(soft)).cropped(to: extent) }
             return out
 
@@ -152,7 +155,7 @@ enum GamingEffectRenderer {
             return kernel.apply(extent: extent, arguments: [image, CIVector(x: bottom, y: bottom + height), opacity]) ?? image
 
         case .crop:
-            let left = v("left"), right = v("right"), top = v("top"), bottom = v("bottom"), feather = v("feather")
+            let left = v("left"), right = v("right"), top = v("top"), bottom = v("bottom")
             guard left > 0.0005 || right > 0.0005 || top > 0.0005 || bottom > 0.0005 else { return image }
             // Keep the original frame even when opposite sides meet. A smaller or empty
             // extent would reposition the surviving pixels when the clip is placed.
@@ -164,7 +167,7 @@ enum GamingEffectRenderer {
             let y0 = extent.minY + extent.height * CGFloat(bottom)
             let y1 = extent.maxY - extent.height * CGFloat(top)
             let bounds = CIVector(x: x0, y: y0, z: x1, w: y1)
-            let soft = CGFloat(feather) * extent.height
+            let soft = CGFloat(v("feather")) * extent.height
             if let cropped = cropKernel?.apply(extent: extent, arguments: [image, bounds, soft]) {
                 return cropped
             }

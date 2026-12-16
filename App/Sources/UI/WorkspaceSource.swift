@@ -1,6 +1,7 @@
 import Combine
 import EditorCore
 import SwiftUI
+import UIKit
 
 struct OpenInSource {
     let open: @MainActor (UUID) -> Void
@@ -41,6 +42,7 @@ struct SourceOpenButton: View {
     @Published var draft: WorkspaceSourceRange?
     @Published var listen: Int?
     let playback = WorkspaceSourcePlayback()
+    let inspection = ProgramInspection()
     private weak var owner: EditorModel?
     private weak var recording: AnyObject?
 
@@ -59,6 +61,7 @@ struct SourceOpenButton: View {
             return false
         }
         playback.stop()
+        if draft?.item != next.item || recording !== original { inspection.choose(nil) }
         if targets == nil {
             listen = item.audioStreamCount == 1 && !project.censoredMediaIDs.contains(media) ? 0 : nil
         }
@@ -83,6 +86,8 @@ struct WorkspaceSource: View {
     @StateObject private var verification = WorkspaceSourceVerification()
     @Environment(\.scenePhase) private var phase
     @State private var choosing = false
+    @State private var programPlaying = false
+    @State private var lowMemory = false
 
     init(model: EditorModel, session: WorkspaceSourceSession) {
         self.model = model
@@ -116,17 +121,19 @@ struct WorkspaceSource: View {
                     if draft.media != draft.item {
                         Text(media.name).foregroundStyle(.secondary).lineLimit(2).truncationMode(.middle)
                     }
-                    if media.kind == .video {
-                        if let preview = playback.preview {
-                            Color.black.aspectRatio(16.0 / 9, contentMode: .fit)
-                                .overlay { preview.allowsHitTesting(false) }
-                        } else if playback.active {
-                            Color.black.aspectRatio(16.0 / 9, contentMode: .fit).overlay { ProgressView() }
-                        } else {
-                            SourcePicture(model: model, draft: draft).id(draft.asset)
-                        }
+                    let pixels = media.kind == .video ? model.sourcePixels(media.id, asset: draft.asset) : nil
+                    let paused = programPlaying || model.player.isPlaying || phase != .active || model.isRecordingVoiceOver
+                    if let pixels {
+                        Color.black.aspectRatio(16.0 / 9, contentMode: .fit)
+                            .overlay {
+                                if paused { Text("Preview paused").foregroundStyle(.secondary) }
+                                else if playback.active && playback.preview == nil { ProgressView() }
+                                else { picture(draft, pixels: pixels) }
+                            }
+                    } else if media.kind == .video {
+                        Text("Source picture unavailable").foregroundStyle(.secondary)
                     }
-                    transport(draft, media: media)
+                    transport(media: media, video: pixels != nil, paused: paused)
                     scrub(draft)
                     marks(draft)
                     Divider()
@@ -152,6 +159,10 @@ struct WorkspaceSource: View {
             .disabled(!ProjectItemTransfer.ready(model))
         }
         .accessibilityIdentifier("workspace.source")
+        .onReceive(model.player.$isPlaying.removeDuplicates()) { programPlaying = $0 }
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.didReceiveMemoryWarningNotification)) { _ in
+            lowMemory = true
+        }
         .onChange(of: available) { _, ready in if !ready { playback.stop() } }
         .task(id: selected?.asset) {
             guard let selected else { verification.clear(); return }
@@ -178,9 +189,22 @@ struct WorkspaceSource: View {
         model.panel.subclip(draft.item)?.name ?? model.rootProject.mediaItem(draft.media)?.name ?? "Choose source"
     }
 
-    private func transport(_ draft: WorkspaceSourceRange, media: MediaItem) -> some View {
+    private func picture(_ draft: WorkspaceSourceRange, pixels: CGSize) -> some View {
+        ProgramPicture(view: session.inspection, pixels: pixels, guides: [], source: true) {
+            if let preview = playback.preview {
+                preview.allowsHitTesting(false)
+            } else {
+                let conditions = model.performanceState
+                SourceFrame(model: model, mediaID: draft.media, time: draft.rate.time(ofFrame: draft.cursor),
+                            asset: draft.asset, pixels: pixels, inspecting: session.inspection.zoom != nil,
+                            limited: lowMemory || conditions.backgroundWorkPaused || conditions.reason == .memory)
+                    .id(draft.asset)
+            }
+        } handles: { EmptyView() }
+    }
+
+    private func transport(media: MediaItem, video: Bool, paused: Bool) -> some View {
         let streams = model.audioStreams(of: media.id)
-        let label = streams.first { $0.index == session.listen }?.label ?? "Off"
         return VStack(spacing: 0) {
             HStack(spacing: 0) {
                 control(playback.active ? "Pause source" : "Play source", playback.active ? "pause.fill" : "play.fill") {
@@ -191,22 +215,19 @@ struct WorkspaceSource: View {
                         session?.draft?.seek(frame)
                     }
                 }
-                if !streams.isEmpty {
-                    Menu {
-                        Section("Preview only · Edits use project audio settings") {
-                            Button("Off") { listen(nil) }
-                            ForEach(streams, id: \.index) { stream in
-                                Button(stream.label) { listen(stream.index) }
-                            }
+                .frame(width: video && !streams.isEmpty ? 44 : nil)
+                if streams.isEmpty {
+                    if video { ProgramZoomMenu(view: session.inspection, source: true).disabled(paused) }
+                } else if video {
+                    ViewThatFits(in: .horizontal) {
+                        HStack(spacing: 0) {
+                            listenMenu(streams, nested: false, paused: paused).frame(minWidth: 80)
+                            ProgramZoomMenu(view: session.inspection, source: true).disabled(paused)
                         }
-                    } label: {
-                        VStack(spacing: 1) {
-                            Text("Listen ▾")
-                            Text(label).lineLimit(2).truncationMode(.tail)
-                        }.frame(minWidth: 44, maxWidth: .infinity, minHeight: 44).contentShape(Rectangle())
+                        listenMenu(streams, nested: true, paused: paused)
                     }
-                    .accessibilityLabel("Listen to source").accessibilityValue(label)
-                    .help("Choose a preview track. Edits use project audio settings.")
+                } else {
+                    listenMenu(streams, nested: false, paused: paused)
                 }
             }
             if case .failed(let reason) = playback.state {
@@ -217,6 +238,28 @@ struct WorkspaceSource: View {
                 Text("Choose a track to listen.").foregroundStyle(.secondary)
             }
         }
+    }
+
+    private func listenMenu(_ streams: [MediaAudioStream], nested: Bool, paused: Bool) -> some View {
+        let label = streams.first { $0.index == session.listen }?.label ?? "Off"
+        return Menu {
+            if nested {
+                ProgramZoomMenu(view: session.inspection, nested: true, source: true).disabled(paused)
+            }
+            Section("Preview only · Edits use project audio settings") {
+                Button("Off") { listen(nil) }
+                ForEach(streams, id: \.index) { stream in
+                    Button(stream.label) { listen(stream.index) }
+                }
+            }
+        } label: {
+            VStack(spacing: 1) {
+                Text(nested ? "View & listen ▾" : "Listen ▾")
+                Text(label).lineLimit(2).truncationMode(.tail)
+            }.frame(minWidth: 44, maxWidth: .infinity, minHeight: 44).contentShape(Rectangle())
+        }
+        .accessibilityLabel(nested ? "Source zoom and audio" : "Listen to source").accessibilityValue(label)
+        .help("Choose a preview track. Edits use project audio settings.")
     }
 
     private func listen(_ index: Int?) {
@@ -418,25 +461,6 @@ private struct SourceScrubber: View {
                 .accessibilityLabel("Source frame")
                 .accessibilityValue(timecode)
         }
-    }
-}
-
-private struct SourcePicture: View {
-    let model: EditorModel
-    let draft: WorkspaceSourceRange
-    @Environment(\.scenePhase) private var phase
-    @State private var playing = false
-
-    var body: some View {
-        Group {
-            if phase == .active && !playing && !model.player.isPlaying && !model.isRecordingVoiceOver {
-                SourceFrame(model: model, mediaID: draft.media, time: draft.rate.time(ofFrame: draft.cursor))
-            } else {
-                Color.black.aspectRatio(16.0 / 9, contentMode: .fit)
-                    .overlay { Text("Preview paused").foregroundStyle(.secondary) }
-            }
-        }
-        .onReceive(model.player.$isPlaying.removeDuplicates()) { playing = $0 }
     }
 }
 

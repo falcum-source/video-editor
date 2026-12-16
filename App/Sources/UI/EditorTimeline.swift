@@ -18,6 +18,7 @@ extension EnvironmentValues {
 struct EditorTimeline: UIViewRepresentable {
     @ObservedObject var model: EditorModel
     @Binding var duckingTrack: Track?
+    @SceneStorage("timeline.directTrackButtons") private var directTrackButtons = true
 
     @EnvironmentObject private var zoom: TimelineZoom
     let openCut: (UUID) -> Void
@@ -27,6 +28,7 @@ struct EditorTimeline: UIViewRepresentable {
         view.attach(zoom)
         view.openCut = openCut
         view.duckingTrack = $duckingTrack
+        view.setTrackButtons($directTrackButtons)
         view.update(model)
         view.extendingSelection = context.environment.extendingClipSelection
     }
@@ -40,6 +42,11 @@ final class TimelineSurface: UIView, UIScrollViewDelegate {
     private var windows: [UUID: [TimeRange]] = [:]
     private let scroll = TimelineScroll()
     private let headers = UIView()
+    private var trackButtons: Binding<Bool>?
+    private var directTrackButtons = true
+    private var headerMode: TrackHeaderMode?
+    private var headerStates: [TrackHeaderState] = []
+    private var headersChanged = true
     private let dropGuide = TimelineDropGuide()
     private var effectHover: (point: CGPoint, selection: UUID?, target: TimelineEffectTarget?)?
     private lazy var effectOutline: UIView = {
@@ -58,7 +65,7 @@ final class TimelineSurface: UIView, UIScrollViewDelegate {
     private let renderStrip = TimelineRenderStrip()
     private let addMarker = UIButton(type: .system)
     private let markers = MarkerRibbon()
-    private let playhead = UIView()
+    private let playhead = TimelinePlayhead()
     private var rowHeight: CGFloat { traitCollection.userInterfaceIdiom == .pad ? 70 : 92 }
     private var scale = TimelineScale(rate: .fps30, duration: .zero)
     private var rows: [Track] = []
@@ -173,7 +180,8 @@ final class TimelineSurface: UIView, UIScrollViewDelegate {
         trimMenu.accessibilityLabel = "Trim tool"
         addSubview(trimMenu)
         chooseTool(.select)
-        playhead.backgroundColor = .systemBlue
+        playhead.isOpaque = false
+        playhead.contentMode = .redraw
         playhead.isUserInteractionEnabled = false
         [scroll, headers, ruler, playhead, startHandle, endHandle, bodyHandle, fadeIn, fadeOut, trimReadout]
             .forEach { addSubview($0) }
@@ -291,10 +299,9 @@ final class TimelineSurface: UIView, UIScrollViewDelegate {
                 }
             }
             recycle(Set(visible.keys))
-            headers.subviews.forEach { $0.removeFromSuperview() }
+            headersChanged = true
             windows.removeAll(keepingCapacity: true)
-            for (index, track) in rows.enumerated() {
-                headers.addSubview(header(at: index))
+            for track in rows {
                 for transition in model.playedTransitions(onTrack: track.id) {
                     windows[transition.outgoing.id, default: []].append(transition.window)
                     windows[transition.incoming.id, default: []].append(transition.window)
@@ -307,13 +314,43 @@ final class TimelineSurface: UIView, UIScrollViewDelegate {
         positionHandles()
     }
 
-    private func header(at index: Int) -> UIView {
+    func setTrackButtons(_ preference: Binding<Bool>) {
+        trackButtons = preference
+        if directTrackButtons != preference.wrappedValue {
+            directTrackButtons = preference.wrappedValue
+            setNeedsLayout()
+        }
+    }
+
+    private func updateHeaders(mode: TrackHeaderMode) {
+        guard headersChanged || mode != headerMode else { return }
+        let next = headersChanged ? rows.indices.map { TrackHeaderState(rows, at: $0) } : headerStates
+        if headerMode != mode {
+            addMarker.setTitle(mode == .expanded ? " Marker" : nil, for: .normal)
+            addMarker.titleLabel?.font = UIFont.systemFont(ofSize: 13, weight: .medium)
+        }
+        let previous = headers.subviews
+        for extra in previous.dropFirst(rows.count) { extra.removeFromSuperview() }
+        for index in rows.indices {
+            if previous.indices.contains(index) {
+                if headerMode == mode && headerStates[index] == next[index] { continue }
+                previous[index].removeFromSuperview()
+            }
+            headers.insertSubview(header(at: index, state: next[index], mode: mode), at: index)
+        }
+        headerStates = next
+        headerMode = mode
+        headersChanged = false
+    }
+
+    private func header(at index: Int, state: TrackHeaderState, mode: TrackHeaderMode) -> UIView {
         let track = rows[index]
-        let button = TimelineTrackButton(track: track, sync: false)
+        let button = TimelineTrackButton(track: track, role: .menu)
         func toggle(_ name: String, _ key: WritableKeyPath<Track, Bool>) -> UIAction {
             let id = track.id
             return UIAction(title: name, state: track[keyPath: key] ? .on : .off) { [weak self] _ in
-                guard let model = self?.model, !model.isDragging else { return }
+                guard let self, let model = self.model, model.isOpen, !model.retired,
+                      !model.isDragging, !model.isRecordingVoiceOver, self.zoomStart == nil else { return }
                 model.edit(name) { project in
                     guard let index = project.tracks.firstIndex(where: { $0.id == id }) else { return }
                     project.tracks[index][keyPath: key].toggle()
@@ -333,7 +370,7 @@ final class TimelineSurface: UIView, UIScrollViewDelegate {
         }
         let trackID = track.id
         let close = UIAction(title: "Close gaps on \(track.name)", image: UIImage(systemName: "arrow.left.to.line"),
-                             attributes: track.locked || track.timelineGapCount == 0 ? .disabled : []) { [weak self] _ in
+                             attributes: state.closeGaps ? [] : .disabled) { [weak self] _ in
             guard let model = self?.model, model.isOpen else { return }
             model.closeGaps(on: trackID)
         }
@@ -345,7 +382,7 @@ final class TimelineSurface: UIView, UIScrollViewDelegate {
         else { actions.insert(close, at: 0) }
         // The rows are already grouped by kind. Only adjacent tracks
         // can swap, so don't scan every row again for each menu.
-        for direction in [-1, 1] where rows.indices.contains(index + direction) && rows[index + direction].kind == track.kind {
+        for direction in [-1, 1] where (direction == -1 ? state.moveUp : state.moveDown) {
             let name = direction == -1 ? "Move track up" : "Move track down"
             let offset = track.kind == .video ? -direction : direction
             actions.append(UIAction(title: name) { [weak self] _ in
@@ -353,21 +390,36 @@ final class TimelineSurface: UIView, UIScrollViewDelegate {
                 model.edit(name) { try $0.moveTrack(trackID, by: offset) }
             })
         }
+        if mode != .compact {
+            let expanded = mode == .expanded
+            let title = expanded ? "Compact track headers" : "Show track buttons"
+            actions.append(UIAction(title: title, image: UIImage(systemName: "rectangle.split.3x1")) { [weak self] _ in
+                guard let self, self.headerMode == mode, self.canRefreshMedia else { return }
+                self.trackButtons?.wrappedValue = !expanded
+            })
+        }
         button.menu = UIMenu(title: track.name.count > 2 ? track.name : "", children: actions)
         let on = track.syncLocked
-        let sync = TimelineTrackButton(track: track, sync: true)
+        let sync = TimelineTrackButton(track: track, role: .sync)
         sync.addAction(UIAction { [weak self] _ in
             self?.model?.setTrackSyncLocked(trackID, !on)
         }, for: .touchUpInside)
-        let row = UIStackView(arrangedSubviews: [button, sync])
-        row.distribution = .fillEqually
-        return row
+        guard mode == .expanded else { return TimelineTrackRow([button, sync]) }
+        let output = TimelineTrackButton(track: track, role: .output)
+        let lock = TimelineTrackButton(track: track, role: .lock)
+        let visibility = track.kind == .video ? toggle("Hide", \.hidden) : toggle("Mute", \.muted)
+        output.addAction(visibility, for: .touchUpInside)
+        lock.addAction(toggle("Lock", \.locked), for: .touchUpInside)
+        return TimelineTrackRow([button, sync, output, lock])
     }
 
     override func layoutSubviews() {
         super.layoutSubviews()
         updating = true
-        let gutter = TrackStripLayout.gutter(width: bounds.width)
+        let mode = TrackHeaderMode(width: bounds.width, pad: traitCollection.userInterfaceIdiom == .pad,
+                                   direct: directTrackButtons)
+        updateHeaders(mode: mode)
+        let gutter = mode.gutter(width: bounds.width)
         let height = max(0, bounds.height - 44)
         trimMenu.frame = CGRect(x: 0, y: 0, width: 44, height: 44)
         addMarker.frame = CGRect(x: 44, y: 0, width: gutter - 44, height: 44)
@@ -377,9 +429,8 @@ final class TimelineSurface: UIView, UIScrollViewDelegate {
         ruler.frame = CGRect(x: gutter, y: 0, width: scroll.bounds.width, height: 44)
         renderStrip.frame = CGRect(x: 0, y: ruler.bounds.height - 4, width: ruler.bounds.width, height: 4)
         markers.frame = ruler.bounds
-        playhead.frame = CGRect(x: scroll.frame.midX - 1, y: 0, width: 2, height: bounds.height)
+        playhead.frame = CGRect(x: scroll.frame.midX - 6, y: 0, width: 12, height: bounds.height)
         for (i, header) in headers.subviews.enumerated() {
-            // Keep both header targets at least 44 pt without taking any width from the timeline.
             header.frame = CGRect(x: 0, y: CGFloat(i) * rowHeight, width: gutter, height: rowHeight - 2)
         }
         if let zoom, zoom.hasRequests, let model {
@@ -583,7 +634,7 @@ final class TimelineSurface: UIView, UIScrollViewDelegate {
                 view.showKeyframes(clip, scale: scale, left: start, selected: selectedIDs.contains(clip.id))
                 if zoomStart == nil {
                     let slice = TimelineMediaSlice(clip: clip, left: start, right: end, scale: scale,
-                                                   transitions: windows[clip.id] ?? [])
+                                                   transitions: windows[clip.id] ?? [], mediaLength: item.duration)
                     view.display(clip, item: item, track: row, model: model, slice: slice,
                                  hasSound: sound.playsOwnSound(clip, on: row.kind, item: item))
                 }
@@ -1327,19 +1378,42 @@ private final class TimelineTickLabels: UIView {
     }
 
     override func draw(_ rect: CGRect) {
-        let step = scale.tickFrames
-        let first = scale.rate.frameIndex(at: scale.time(left)) / step * step
-        let last = scale.rate.frameIndex(at: scale.time(left + bounds.width))
-        for index in stride(from: first, through: last, by: Int(step)) {
-            let time = scale.rate.time(ofFrame: index)
-            let x = scale.x(time) - left
-            (scale.rate.timecode(time) as NSString).draw(at: CGPoint(x: x + 3, y: 3), withAttributes: [
-                .font: UIFont.monospacedDigitSystemFont(ofSize: 11, weight: .medium),
-                .foregroundColor: UIColor.secondaryLabel
-            ])
-            UIColor.secondaryLabel.setFill()
-            UIRectFill(CGRect(x: x, y: 19, width: 1, height: 6))
+        let attributes: [NSAttributedString.Key: Any] = [
+            .font: UIFont.monospacedDigitSystemFont(ofSize: 11, weight: .medium),
+            .foregroundColor: UIColor(Studio.muted)
+        ]
+        let strong = UIColor(Studio.muted)
+        let subtle = strong.withAlphaComponent(0.55)
+        TimelineTickPlan(scale).draw(scale: scale, left: left, width: bounds.width) { x, height, label in
+            if let label {
+                (label as NSString).draw(at: CGPoint(x: x + 3, y: 2), withAttributes: attributes)
+            }
+            (height == 3 ? subtle : strong).setFill()
+            UIRectFill(CGRect(x: x, y: 25 - height, width: 1, height: height))
         }
+    }
+}
+
+/// Keep the two-point cursor visible on sky, white and black thumbnails.
+/// Its pointer sits above the marker ribbon, which starts at y = 26.
+private final class TimelinePlayhead: UIView {
+    override func draw(_ rect: CGRect) {
+        let x = bounds.midX
+        let contrast = UIColor(Studio.canvas)
+        contrast.setFill()
+        UIRectFill(CGRect(x: x - 2, y: 20, width: 4, height: max(0, bounds.height - 20)))
+        UIColor(Studio.sky).setFill()
+        UIRectFill(CGRect(x: x - 1, y: 20, width: 2, height: max(0, bounds.height - 20)))
+        let pointer = UIBezierPath()
+        pointer.move(to: CGPoint(x: x - 5, y: 17))
+        pointer.addLine(to: CGPoint(x: x + 5, y: 17))
+        pointer.addLine(to: CGPoint(x: x + 5, y: 20))
+        pointer.addLine(to: CGPoint(x: x, y: 25))
+        pointer.addLine(to: CGPoint(x: x - 5, y: 20))
+        pointer.close()
+        pointer.fill()
+        contrast.setStroke()
+        pointer.stroke()
     }
 }
 

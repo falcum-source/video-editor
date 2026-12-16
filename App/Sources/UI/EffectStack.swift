@@ -108,6 +108,7 @@ struct EffectBrowser: View {
         let title = EffectPreviewGrid.title(kind)
         let latest = target?.clip.effects.last?.kind
         let browsing = target == nil || state.previewFirst
+        let hint = browsing ? "Shows a larger sample." : addHint
         let button = Button {
             if browsing {
                 guard model.selection == target?.selectionID else { return }
@@ -140,7 +141,7 @@ struct EffectBrowser: View {
         .help(session == nil ? (browsing ? "Preview \(title)" : "Add \(title) · Hold for a larger preview")
               : "Drag \(title) onto a visible video clip or into Effect Controls.")
         .accessibilityLabel(browsing ? "Preview \(title)" : "Add \(title)")
-        .accessibilityHint(browsing ? "Shows a larger sample." : addHint)
+        .accessibilityHint(kind == .radiantGlow ? RadiantGlowSection.light.hint + " " + hint : hint)
         .accessibilityIdentifier((browsing ? "effect.preview." : "effect.add.") + kind.rawValue)
         .disabled(model.isDragging)
         .popover(isPresented: Binding(
@@ -201,6 +202,9 @@ struct EffectBrowser: View {
                     Image(sample.kind.previewAsset).resizable().aspectRatio(16.0 / 9, contentMode: .fit)
                         .accessibilityHidden(true)
                     Text(title).font(.headline)
+                    if sample.kind == .radiantGlow {
+                        Text(RadiantGlowSection.light.hint).font(.footnote)
+                    }
                     if let count = sample.target?.group?.clips.count {
                         Text("Add to \(count) video clips").font(.footnote).foregroundStyle(.secondary)
                     } else {
@@ -339,10 +343,7 @@ struct EffectStack: View {
                 .buttonStyle(.plain)
                 .background { WorkspaceStrip() }
             if !folded {
-                ForEach(effect.kind.parameters, id: \.key) { parameter in
-                    Divider()
-                    EffectParameterSlider(model: model, player: model.player, clip: clip, effect: effect, parameter: parameter)
-                }
+                EffectParameterList(model: model, clip: clip, effect: effect)
             }
         }
         .background(WorkspaceStrip.surface)
@@ -401,17 +402,14 @@ struct EffectParameterSlider: View {
         let outside = shared.map { !$0.editable(parameter.key, at: playhead) }
             ?? (animated && !(clip.start...clip.end).contains(playhead))
         let source = clip.sourceTime(at: playhead)
-        let isQuality = effect.kind == .motionBlur && parameter.key == "quality"
-        let choices = effect.kind.options(parameter.key)
+        let display = EffectParameterDisplay(effect.kind, parameter.key)
         let current = effect.value(parameter.key, at: source)
-        let value = isQuality ? current.rounded() : current
-        let label = effect.kind == .crop
-            ? value.formatted(.percent.precision(.fractionLength(0...1)))
-            : value.formatted(.number.precision(.fractionLength(0...2))) + parameter.unit
+        let value = display.value(current)
+        let label = display.reading(value, unit: parameter.unit)
         let binding = Binding<Double>(get: { value }, set: setValue)
         let reading = mixed ? "—" : label
-        InspectorParameterRow(title: parameter.title, reading: choices == nil ? reading : nil,
-                              detail: detail(outside: outside, mixed: mixed, quality: isQuality, value: value)) {
+        InspectorParameterRow(title: parameter.title, reading: display.choices == nil ? reading : nil,
+                              detail: detail(outside: outside, fallback: mixed ? nil : display.detail(value))) {
             Button {
                 guard !model.isDragging else { return }
                 player.pause()
@@ -420,10 +418,10 @@ struct EffectParameterSlider: View {
                 Image(systemName: "arrow.counterclockwise").frame(width: 44, height: 44).contentShape(Rectangle())
             }
             .accessibilityLabel("Reset \(parameter.title)")
-            .disabled(outside || model.isDragging || (!mixed && value == parameter.defaultValue))
+            .disabled(outside || model.isDragging || (!mixed && current == parameter.defaultValue))
         } input: {
-            if let choices {
-                let index = Int(value.rounded())
+            if let choices = display.choices {
+                let index = Int(value)
                 let choice = mixed ? "—" : (choices.indices.contains(index) ? choices[index] : parameter.title)
                 Menu {
                     if mixed {
@@ -465,7 +463,7 @@ struct EffectParameterSlider: View {
                 .disabled(outside || model.isDragging)
             } else {
                 InspectorSlider(model: model, label: parameter.title, reading: mixed ? "Mixed" : label, value: binding,
-                                limits: parameter.range, step: isQuality ? 1 : nil,
+                                limits: parameter.range, step: display.step,
                                 action: shared == nil ? "Adjust effect" : "Adjust effects",
                                 identifier: "effect.parameter.\(effect.kind.rawValue).\(parameter.key)")
                     .disabled(outside)
@@ -481,19 +479,11 @@ struct EffectParameterSlider: View {
 
     private var animated: Bool { effect.parameters[parameter.key]?.keyframes.isEmpty == false }
 
-    private func detail(outside: Bool, mixed: Bool, quality: Bool, value: Double) -> String? {
+    private func detail(outside: Bool, fallback: String?) -> String? {
         if shared?.animatedClip(parameter.key) != nil {
             return outside ? "Move inside all keyed clips or select one clip." : "Updates animated clips at the playhead."
         }
-        return quality && !mixed ? qualityHint(value) : nil
-    }
-
-    private func qualityHint(_ value: Double) -> String {
-        switch value {
-        case 1: return "Clip transforms only"
-        case 2: return "Optical flow at quarter resolution"
-        default: return "Optical flow at half resolution"
-        }
+        return fallback
     }
 
     private func setValue(_ value: Double) {

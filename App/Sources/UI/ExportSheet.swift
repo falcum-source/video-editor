@@ -12,6 +12,14 @@ struct ExportSheet: View {
     @State private var platform: PlatformPreset?
     @State private var showQueue = false
     @State private var queueError: String?
+    private struct SpeechReview {
+        let project: Project
+        let time: Time
+        let queue: Bool
+        let run: @MainActor () -> Void
+    }
+    @State private var speechReview: SpeechReview?
+    @State private var reviewWords = false
     @State private var recordingReviews: [RecordingReview] = []
     @State private var job: ExportJob?
     @State private var burnIn = true
@@ -76,6 +84,33 @@ struct ExportSheet: View {
                     set: { if !$0 { queueError = nil } })) {
                     Button("OK") {}
                 } message: { Text(queueError ?? "") }
+                .alert("Reverse can leave speech audible", isPresented: Binding(
+                    get: { speechReview != nil }, set: { if !$0 { speechReview = nil } }
+                ), presenting: speechReview) { check in
+                    if model.timelinePath.isEmpty {
+                        Button("Review in Auto censor") {
+                            model.player.pause()
+                            model.player.seek(to: check.time)
+                            reviewWords = true
+                        }
+                    } else {
+                        Button("Return to editor") { dismiss() }
+                    }
+                    Button(check.queue ? "Queue anyway" : "Export anyway", role: .destructive) {
+                        guard check.project == model.rootProject, !model.isGone else {
+                            queueError = "The timeline changed. Check the words and try again."
+                            return
+                        }
+                        check.run()
+                    }
+                    Button("Cancel", role: .cancel) {}
+                } message: { check in
+                    let stamp = check.project.settings.frameRate.timecode(check.time)
+                    Text("Check the main timeline near \(stamp). \(ReverseSpeech.notice)")
+                }
+                .sheet(isPresented: $reviewWords) {
+                    AutoCensorPanel(model: model, store: model.transcripts)
+                }
                 .navigationTitle("Export")
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar {
@@ -331,6 +366,17 @@ struct ExportSheet: View {
         }
     }
 
+    @MainActor
+    private func checkSpeech(queue: Bool, run: @escaping @MainActor () -> Void) {
+        guard job == nil, !showQueue, speechReview == nil else { return }
+        let project = model.rootProject
+        if let time = ReverseSpeech.first(in: project, range: range, audio: audioOnly || draft.audio != .none) {
+            speechReview = SpeechReview(project: project, time: time, queue: queue, run: run)
+        } else {
+            run()
+        }
+    }
+
     private func start(bytes: Int64, queued: ExportSettings? = nil, action: @escaping @MainActor () -> ExportJob) -> some View {
         let size = ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file)
         return Group {
@@ -343,12 +389,13 @@ struct ExportSheet: View {
             HStack(spacing: 10) {
                 if let queued {
                     Button {
-                        guard job == nil, !showQueue else { return }
-                        do {
-                            let name = platform?.title ?? queued.codec.title
-                            try model.queueExport(settings: queued, title: name, presetID: platform?.id)
-                            showQueue = true
-                        } catch { queueError = error.localizedDescription }
+                        checkSpeech(queue: true) {
+                            do {
+                                let name = platform?.title ?? queued.codec.title
+                                try model.queueExport(settings: queued, title: name, presetID: platform?.id)
+                                showQueue = true
+                            } catch { queueError = error.localizedDescription }
+                        }
                     } label: {
                         Label("Add to queue", systemImage: "text.badge.plus")
                             .frame(maxWidth: .infinity, minHeight: 44)
@@ -356,8 +403,7 @@ struct ExportSheet: View {
                     .buttonStyle(.bordered)
                 }
                 Button {
-                    guard job == nil else { return }
-                    job = action()
+                    checkSpeech(queue: false) { job = action() }
                 } label: {
                     Label("Start export", systemImage: audioOnly ? "waveform" : "film")
                         .frame(maxWidth: .infinity, minHeight: 44)

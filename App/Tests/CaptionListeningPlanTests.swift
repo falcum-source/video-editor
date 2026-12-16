@@ -3,6 +3,19 @@ import XCTest
 @testable import Editor
 
 final class CaptionListeningPlanTests: XCTestCase {
+    func testReviewedNestedTranscriptDoesNotTriggerRecognitionWhenChangingStyles() {
+        for dialogue in [false, true] {
+            for listen in [CaptionAudioChoice.automatic, .everything, .tracks([UUID()])] {
+                let plan = CaptionListeningPlan(source: .nested, listening: listen, dialogue: dialogue)
+                XCTAssertEqual(plan.source, .nested)
+                XCTAssertTrue(plan.source.saved)
+                XCTAssertEqual(plan.follow, dialogue)
+                XCTAssertFalse(plan.needsSpeech(missing: true))
+                XCTAssertFalse(plan.needsSpeech(missing: false))
+            }
+        }
+    }
+
     func testAutomaticUsesOneLocalDetectionPassAndSkipsRecognitionForSavedWords() {
         let plan = CaptionListeningPlan(source: .audio, listening: .automatic, dialogue: true)
         XCTAssertEqual(plan.source, .detect)

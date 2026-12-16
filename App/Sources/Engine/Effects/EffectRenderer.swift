@@ -52,9 +52,7 @@ enum EffectRenderer {
     /// Whether the clip's motion blur may measure movement in its picture somewhere (quality 2 or 3, keyframes
     /// included): such a clip gets a track that plays it a frame behind (`TimeRemapRenderer.previousFrameTrack`).
     static func measuresFlow(_ effects: [Effect]) -> Bool {
-        guard let blur = effects.first(where: { $0.enabled && $0.kind == .motionBlur }) else { return false }
-        guard let quality = blur.parameters["quality"] else { return true }   // the default, 2
-        return quality.value.rounded() >= 2 || quality.keyframes.contains { $0.value.rounded() >= 2 }
+        MotionBlurSampling.needsPrevious(effects)
     }
 
     /// The optical-flow quality the clip's motion blur wants (2 or 3), or nil when it blurs only the clip's own
@@ -117,6 +115,9 @@ enum EffectRenderer {
                 kCIInputRadiusKey: r,
                 kCIInputIntensityKey: intensity,
             ]).cropped(to: extent)
+
+        case .radiantGlow:
+            return RadiantGlowRenderer.draw(effect, on: image, at: c.sourceTime, pixelScale: c.pixelScale)
 
         case .chromaKey:
             guard let kernel = chromaKernel else { return image }

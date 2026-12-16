@@ -12,6 +12,56 @@ final class SpeakerRescanTests: XCTestCase {
         super.tearDown()
     }
 
+    func testPreparedReviewKeepsFreshConfirmationsAndWordsAcrossWindows() async throws {
+        let id = UUID()
+        let word = TranscriptWord(text: "Hi", start: .zero, duration: Time(seconds: 0.3), speaker: 0)
+        let first = Transcript(mediaID: id, locale: "en", words: [word], speakers: ["Alex"])
+        let owner = TranscriptStore(folder: folder)
+        try owner.saveDetected([id: first], streams: [id: [0, 1]], chosen: [id], inferred: true)
+        let prepared = try await TranscriptStore.prepare(folder: folder)
+        let initial = TranscriptStore(folder: folder, prepared: prepared)
+        XCTAssertEqual(initial.inferredSpeakerWords[id], [0])
+        XCTAssertEqual(initial.confirmedMicrophones[id], [0, 1])
+
+        let undo = try XCTUnwrap(owner.confirmSpeaker(0, in: id, words: [0]))
+        let confirmed = TranscriptStore(folder: folder, prepared: prepared)
+        XCTAssertNil(confirmed.inferredSpeakerWords[id])
+        let reviewed = try await TranscriptStore.prepare(folder: folder)
+        XCTAssertTrue(owner.undoConfirmation(undo))
+        XCTAssertEqual(TranscriptStore(folder: folder, prepared: reviewed).inferredSpeakerWords[id], [0])
+
+        var second = first
+        second.words[0].text = "No"
+        second.speakers = ["Sam"]
+        try owner.saveDetected([id: second], streams: [id: [1]], chosen: [id])
+        let current = TranscriptStore(folder: folder, prepared: reviewed)
+        XCTAssertEqual(current.transcript(id), second)
+        XCTAssertEqual(current.confirmedMicrophones[id], [1])
+        XCTAssertThrowsError(try initial.checkCurrent([id]))
+    }
+
+    func testPreparationCannotReviveADeletedFileOrCrossProjects() async throws {
+        let id = UUID()
+        let file = Transcript(mediaID: id, locale: "en", words: [
+            TranscriptWord(text: "Test", start: .zero, duration: Time(seconds: 0.4), speaker: 0)
+        ])
+        try TranscriptStore(folder: folder).save(file, streams: [0])
+        let prepared = try await TranscriptStore.prepare(folder: folder)
+        let other = root.appendingPathComponent("Other")
+        XCTAssertNil(TranscriptStore(folder: other, prepared: prepared).transcript(id))
+        try FileManager.default.removeItem(at: folder.appendingPathComponent(id.uuidString + ".json"))
+        XCTAssertNil(TranscriptStore(folder: folder, prepared: prepared).transcript(id))
+
+        let cancelled = Task {
+            withUnsafeCurrentTask { $0?.cancel() }
+            return try await TranscriptStore.prepare(folder: folder)
+        }
+        do {
+            _ = try await cancelled.value
+            XCTFail("Cancelled loading still delivered an open request")
+        } catch is CancellationError {}
+    }
+
     func testSecondScanCannotTeachItselfAnAmbiguousWord() {
         typealias Observation = (reading: SpeakerReading, speaker: Int?)
         func sample(_ pitch: Double, _ brightness: Double = -13, _ id: Int? = nil) -> Observation {

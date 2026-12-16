@@ -194,4 +194,35 @@ final class WorkspaceSourceTests: XCTestCase {
         p.media[0].fileName = "replacement.mov"
         XCTAssertNil(draft.afterMatchingFirstVideo(in: p))
     }
+
+    func testInspectionReadsOnlyOneDetailLevelAndKeepsTheMarkedRange() throws {
+        let media = fixture()
+        var draft = try open(media)
+        draft.seek(11)
+        draft.markIn()
+        let before = draft.span
+        let pixels = CGSize(width: 2160, height: 3840)
+        func request(_ zoom: CGFloat?, limited: Bool = false) -> SourceStillRequest {
+            SourceStillRequest(media: draft.media, asset: draft.asset, time: rate.time(ofFrame: draft.cursor),
+                               pixels: pixels, inspecting: zoom != nil, limited: limited)
+        }
+        let detail = request(1)
+        XCTAssertEqual(detail.longSide, 2048)
+        XCTAssertEqual(request(nil).longSide, 640)
+        XCTAssertEqual(request(4, limited: true).longSide, 640)
+        for zoom in ProgramPosition.steps {
+            let frame = ProgramFraming(room: CGSize(width: 133, height: 75), pixels: pixels, displayScale: 2,
+                                       position: ProgramPosition(zoom: zoom))
+            let moved = frame.moved(from: .zero, to: CGPoint(x: 100, y: -100))
+            XCTAssertEqual(request(moved.zoom), detail)
+            XCTAssertEqual(frame.picture.width / frame.picture.height, 9.0 / 16, accuracy: 0.0001)
+        }
+        XCTAssertEqual(draft.span, before)
+        draft.seek(12)
+        XCTAssertFalse(detail.sameFrame(as: request(1)))
+        let replacement = NSObject()
+        let stale = SourceStillRequest(media: detail.media, asset: ObjectIdentifier(replacement), time: detail.time,
+                                       pixels: pixels, inspecting: true, limited: false)
+        XCTAssertFalse(detail.sameFrame(as: stale))
+    }
 }

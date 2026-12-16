@@ -20,13 +20,14 @@ enum CloudArchives {
     }
 
     enum Failure: LocalizedError {
-        case unavailable, downloadTimedOut, alreadyExists, conflict, notCurrent
+        case unavailable, downloadTimedOut, alreadyExists, conflict, notCurrent, publicationChanged
 
         var errorDescription: String? {
             switch self {
             case .unavailable: return "iCloud Drive isn't available. Check that you're signed in to iCloud and iCloud Drive is on."
             case .downloadTimedOut: return "The file couldn't be downloaded from iCloud. Try again with a better connection."
             case .conflict: return "This archive has conflicting versions. Resolve them in Files before opening it."
+            case .publicationChanged: return "The archive moved or changed while saving. Check iCloud Drive in Files before trying again."
             case .notCurrent: return "The latest archive isn’t downloaded. Check iCloud Drive and try again."
             case .alreadyExists: return "An archive with this name already exists in iCloud Drive. Save a copy with another name in Files."
             }
@@ -58,7 +59,9 @@ enum CloudArchives {
         let scratch = try stagingFolder(for: folder, name: archive.lastPathComponent)
         defer { try? FileManager.default.removeItem(at: scratch) }
         let staged = scratch.appendingPathComponent(archive.lastPathComponent)
-        try FileManager.default.copyItem(at: archive, to: staged)
+        guard let source = MediaFileIdentity.readOnWorker(archive) else { throw ArchiveFailure.archiveChanged }
+        _ = try VerifiedShare.copy(archive, token: source.renderToken, to: staged,
+                                   limit: .max, copyOnWrite: VerifiedShare.clone)
         return try await publish(staged, in: folder).url
     }
 
@@ -91,7 +94,7 @@ enum CloudArchives {
         }
     }
 
-    private static func publish(_ staged: URL, in folder: URL) async throws -> (url: URL, token: String?) {
+    private static func publish(_ staged: URL, in folder: URL) async throws -> (url: URL, token: String) {
         try Task.checkCancellation()
         let target = folder.appendingPathComponent(staged.lastPathComponent, isDirectory: false)
         return try await ArchiveFileAccess.withFile(at: target, mode: .publish) { url in
@@ -100,13 +103,18 @@ enum CloudArchives {
             // Capture the file we moved, even if a later sync reuses the path.
             let handle = try FileHandle(forReadingFrom: staged)
             defer { try? handle.close() }
+            guard let before = MediaFileIdentity.readOnWorker(handle),
+                  MediaFileIdentity.readOnWorker(staged) == before else { throw ArchiveFailure.archiveChanged }
             // A competing writer can arrive after a file-exists check. Let the filesystem arbitrate.
             guard renamex_np(staged.path, url.path, UInt32(RENAME_EXCL)) == 0 else {
                 let code = errno
                 if code == EEXIST { throw Failure.alreadyExists }
                 throw NSError(domain: NSPOSIXErrorDomain, code: Int(code))
             }
-            return (url, MediaFileIdentity.readOnWorker(handle)?.renderToken)
+            guard let after = before.publishedIdentity(handle: handle, at: url) else {
+                throw Failure.publicationChanged
+            }
+            return (url, after.renderToken)
         }
     }
 

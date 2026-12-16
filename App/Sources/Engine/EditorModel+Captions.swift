@@ -56,17 +56,18 @@ extension EditorModel {
         var tries: [Project] = [timeline.captionListening(choice)]
         if choice == .automatic, tries[0] != timeline { tries.append(timeline) }
         let rate = timeline.settings.frameRate
-        let report = progress.reporter()
+        let report = progress.reporter(), onWindow = progress.windowReporter()
         var words: [TranscribedWord] = []
         var gaps: [TimeRange] = []
         var failure: Error?
         var provisional: [TimeRange] = []
-        for (n, listening) in tries.enumerated() {
+        for (n, routed) in tries.enumerated() {
             guard !progress.isCancelled, !Task.isCancelled, !isGone else { return false }
             guard timelinePath == reviewedPath, CaptionInputs.match(project, timeline) else {
                 message = "The timeline changed during recognition. Generate captions again."
                 return false
             }
+            let listening = CaptionInputs.speechMix(routed)
             guard await prepareCaptionAudio(listening) else { return false }
             guard timelinePath == reviewedPath, CaptionInputs.match(project, timeline) else {
                 message = "The audio changed. Choose what to listen to again."
@@ -96,7 +97,7 @@ extension EditorModel {
             let from = Double(n) / Double(tries.count), part = 1 / Double(tries.count)
             let job = Task {
                 try await TimelineTranscriber.listen(built, locale: locale, onDeviceOnly: onDeviceOnly || dialogue,
-                                                      watchPrivacy: true, gameDialogue: dialogue) {
+                                                      watchPrivacy: true, gameDialogue: dialogue, onWindow: onWindow) {
                     report((from + part * $0) * (tracking ? 0.75 : 1))
                 }
             }
@@ -287,13 +288,16 @@ extension EditorModel {
     /// The panel and command both run the expensive placement off the main actor.
     @MainActor
     func generateTranscriptCaptions(style: CaptionStyle, allowPartial: Bool = false,
-                                    hiding previous: [Track] = [], followSpeaker: Bool? = nil) async -> Bool {
+                                    hiding previous: [Track] = [], followSpeaker: Bool? = nil, nested: Bool = false) async -> Bool {
         guard !isGone, !Task.isCancelled, captionProgress.begin() else { return false }
         defer { captionProgress.end() }
         var style = style
         style.followSpeaker = GameDialogue.matches(style.title) && (followSpeaker ?? style.followSpeaker)
+        let routes = nested ? Dictionary(uniqueKeysWithValues: transcripts.all.keys.compactMap { id in
+            transcripts.sourceStreams(id).map { (id, $0) }
+        }) : nil
         let request = CaptionGeneration(project: project, path: timelinePath, style: style, previous: previous,
-                                        files: transcripts.all)
+                                        files: transcripts.all, nestedRoutes: routes)
         return await prepareCaptions(request, allowPartial: allowPartial)
     }
 
@@ -368,6 +372,14 @@ extension EditorModel {
             for id in result.recordings {
                 guard !isGone, !progress.isCancelled, !Task.isCancelled else { return false }
                 try await transcripts.checkForAudition(id)
+                if let routes = request.nestedRoutes {
+                    guard let route = routes[id], let item = request.project.mediaItem(id),
+                          let tracks = item.audioStreams, !tracks.isEmpty, tracks.allSatisfy({ $0.trackID > 0 }),
+                          let entry = library.reviewedAudio(item, streams: route), entry.matchesCensorTracks(of: item),
+                          let revision = entry.fileIdentity,
+                          transcripts.reviewedNestedSource(id, url: library.url(item), revision: revision, route: route)
+                    else { throw NestedCaptionInput.Issue.changed }
+                }
             }
             try await tracked?.validate(in: library)
             if let sources, !(await sources.isCurrent()) { throw CaptionAudioGuard.Changed() }

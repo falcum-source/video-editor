@@ -2,26 +2,6 @@ import EditorCore
 import SwiftUI
 import UIKit
 
-/// Track and Sync each occupy half the existing gutter. The separator is
-/// inside Sync, so even an 88-point phone gutter has two full 44-point hits.
-struct TrackStripLayout {
-    static func gutter(width: CGFloat) -> CGFloat { width < 460 ? 88 : 94 }
-
-    let badge: CGRect
-    let icons: [CGRect]
-
-    init(size: CGSize, badge: Bool, count: Int) {
-        let width = min(size.width - 6, badge ? 34 : size.width)
-        self.badge = CGRect(x: floor((size.width - width) / 2), y: size.height / 2 + 1, width: width, height: 22)
-        let side = min(19, floor((size.width - 4) / CGFloat(count)) - 1)
-        let left = floor((size.width - CGFloat(count) * (side + 1) + 1) / 2)
-        icons = (0..<count).map { index in
-            CGRect(x: left + CGFloat(index) * (side + 1), y: floor(size.height / 2 - 12 - side / 2),
-                   width: side, height: side)
-        }
-    }
-}
-
 /// A plain UIButton configuration still acquires pill-shaped chrome on iOS
 /// 26. Draw the label and symbols inside a custom button, keeping the system
 /// menu, accessibility and touch tracking on the full rectangular control.
@@ -31,18 +11,32 @@ final class TimelineTrackButton: UIButton {
     private let separator = UIView()
     private let badge: Bool
 
-    init(track: Track, sync: Bool) {
+    enum Role { case menu, sync, output, lock }
+
+    init(track: Track, role: Role) {
         let video = track.kind == .video
-        let on = sync && track.syncLocked
+        let on: Bool
+        switch role {
+        case .menu: on = false
+        case .sync: on = track.syncLocked
+        case .output: on = video ? track.hidden : track.muted
+        case .lock: on = track.locked
+        }
         let accent = UIColor(video ? Studio.sky : Studio.mint)
-        badge = !sync
+        badge = role == .menu
         super.init(frame: .zero)
         clipsToBounds = true
         isAccessibilityElement = true
         backgroundColor = UIColor(on ? Studio.header : Studio.card)
         let symbols: [String]
         let symbolColor: UIColor
-        if sync {
+        if !badge {
+            separator.backgroundColor = UIColor(Studio.canvas)
+            separator.isUserInteractionEnabled = false
+            addSubview(separator)
+        }
+        switch role {
+        case .sync:
             accessibilityIdentifier = "timeline.syncLock.\(track.id)"
             accessibilityLabel = "\(track.name) sync lock"
             accessibilityValue = on ? "On" : "Off"
@@ -52,10 +46,23 @@ final class TimelineTrackButton: UIButton {
             symbolColor = on ? accent : UIColor(Studio.muted)
             caption.text = "Sync"
             caption.textColor = symbolColor
-            separator.backgroundColor = UIColor(Studio.canvas)
-            separator.isUserInteractionEnabled = false
-            addSubview(separator)
-        } else {
+        case .output, .lock:
+            let locking = role == .lock
+            let action = locking ? "Lock" : video ? "Hide" : "Mute"
+            let id = locking ? "lock" : video ? "hide" : "mute"
+            let state = locking ? (on ? "Locked" : "Unlocked") :
+                video ? (on ? "Hidden" : "Visible") : (on ? "Muted" : "Unmuted")
+            accessibilityIdentifier = "timeline.\(id).\(track.id)"
+            accessibilityLabel = "\(track.name) " + (locking ? "track lock" : video ? "visibility" : "mute")
+            accessibilityValue = state
+            accessibilityHint = locking ? "Prevents edits on this track." :
+                video ? "Show or hide the picture." : "Mute or unmute the track."
+            symbols = [locking ? (on ? "lock.fill" : "lock.open") :
+                video ? (on ? "eye.slash.fill" : "eye") : (on ? "speaker.slash.fill" : "speaker.wave.2")]
+            symbolColor = UIColor(on ? Studio.gold : Studio.muted)
+            caption.text = action
+            caption.textColor = symbolColor
+        case .menu:
             // Keep simultaneous states visible. A lock must not obscure a mute.
             var states: [(name: String, symbol: String)] = []
             if track.muted { states.append(("Muted", "speaker.slash.fill")) }
@@ -75,7 +82,7 @@ final class TimelineTrackButton: UIButton {
         caption.textAlignment = .center
         caption.lineBreakMode = .byTruncatingTail
         caption.font = UIFontMetrics(forTextStyle: .caption1).scaledFont(
-            for: .systemFont(ofSize: sync ? 11 : 12, weight: .semibold), maximumPointSize: 14)
+            for: .systemFont(ofSize: badge ? 12 : 11, weight: .semibold), maximumPointSize: 14)
         caption.adjustsFontForContentSizeCategory = true
         caption.isAccessibilityElement = false
         addSubview(caption)
@@ -89,7 +96,7 @@ final class TimelineTrackButton: UIButton {
         }
     }
 
-    required init?(coder: NSCoder) { fatalError("Use init(track:sync:)") }
+    required init?(coder: NSCoder) { fatalError("Use init(track:role:)") }
 
     override var isHighlighted: Bool {
         didSet { alpha = isHighlighted ? 0.65 : 1 }
@@ -102,5 +109,27 @@ final class TimelineTrackButton: UIButton {
         caption.frame = layout.badge
         for (mark, frame) in zip(marks, layout.icons) { mark.frame = frame }
         separator.frame = CGRect(x: 0, y: 0, width: 1, height: bounds.height)
+    }
+}
+
+/// Manual frames keep the four equal touch targets independent of font size,
+/// without adding stack constraints for every track in a large sequence.
+final class TimelineTrackRow: UIView {
+    private let buttons: [TimelineTrackButton]
+
+    init(_ buttons: [TimelineTrackButton]) {
+        self.buttons = buttons
+        super.init(frame: .zero)
+        buttons.forEach { addSubview($0) }
+    }
+
+    required init?(coder: NSCoder) { fatalError("Use init(_:)") }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        let width = bounds.width / CGFloat(buttons.count)
+        for (i, button) in buttons.enumerated() {
+            button.frame = CGRect(x: CGFloat(i) * width, y: 0, width: width, height: bounds.height)
+        }
     }
 }

@@ -884,3 +884,27 @@ fn a_grey_ramp_keeps_its_values_on_every_path() {
         compare(&format!("processor, colour {}", !look.color.is_identity()), &cpu_frame(&[layer(&img, look, &luts, (w, h))], (w, h)));
     }
 }
+
+/// Radiant glow on the card draws what the processor draws: a few bright spots and a gradient, with each of its
+/// switches.
+#[test]
+fn radiant_glow_is_drawn_alike() {
+    let luts = LutLibrary::new(None);
+    let img = Image::generate(160, 90, |x, y| {
+        let spot = [(40, 30), (120, 60), (80, 45)].iter().any(|&(sx, sy): &(usize, usize)| x.abs_diff(sx) <= 1 && y.abs_diff(sy) <= 1);
+        let v = if spot { 6.0 } else { x as f32 / 160.0 * 0.8 };
+        [v, v * 0.7, v * 0.4, 1.0]
+    });
+    for params in [
+        json!({}),
+        json!({"radius": 400, "exposure": 1.5, "falloff": 0.2, "quality": 12}),
+        json!({"threshold": 0.3, "smoothness": 1.0, "tintAmount": 0.7, "tintHue": 200, "saturation": 1.6, "chromatic": 0.8}),
+        json!({"luminanceOnly": 1, "blend": 1, "radius": 20, "quality": 4}),
+        json!({"glowOnly": 1, "radius": 60}),
+    ] {
+        let look = ClipLook::read(&clip_with(vec![effect("radiantGlow", params.clone())], json!({}), vec![], "normal"));
+        let mut l = layer(&img, &look, &luts, (160, 90));
+        l.pixel_scale = 0.2;
+        check(&format!("radiant glow {params}"), &[l], (160, 90), 0.01);
+    }
+}

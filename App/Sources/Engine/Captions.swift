@@ -14,6 +14,7 @@ final class CaptionProgress: ObservableObject {
     @Published private(set) var isPlacing = false
     @Published private(set) var isFollowing = false
     @Published var isPreparingAudio = false
+    @Published private(set) var listeningWindow: SpeechPass.Window?
 
     /// Keep only time ranges while the editor is open. A cancelled or duplicate
     /// retry leaves the earlier review available. An edit or sequence switch
@@ -38,6 +39,14 @@ final class CaptionProgress: ObservableObject {
             }
     }
 
+    /// Dismiss only this reminder. Do not acknowledge any unconfirmed
+    /// wording, change a transcript, or change the underlying timeline.
+    func checkedGap(_ gap: TimeRange) {
+        guard !isRunning, let i = reviewGaps.firstIndex(of: gap) else { return }
+        reviewGaps.remove(at: i)
+        if reviewCount == 0 { invalidateReview = nil }
+    }
+
     /// Cancels the job going on.
     private var cancelJob: (() -> Void)?
     /// Cancelled before its job had started (during the permission question).
@@ -58,6 +67,7 @@ final class CaptionProgress: ObservableObject {
     func attach<T>(_ job: Task<T, Error>, placing: Bool = false, following: Bool = false) {
         isPlacing = placing
         isFollowing = following
+        listeningWindow = nil
         cancelJob = { job.cancel() }
         if isCancelled { job.cancel() }
     }
@@ -74,6 +84,16 @@ final class CaptionProgress: ObservableObject {
         }
     }
 
+    func windowReporter() -> (SpeechPass.Window) -> Void {
+        let run = self.run
+        return { [weak self] window in
+            DispatchQueue.main.async {
+                guard let self, self.isRunning, !self.isCancelled, !self.isPlacing, self.run == run else { return }
+                self.listeningWindow = window
+            }
+        }
+    }
+
     func cancel() {
         guard isRunning else { return }
         isCancelled = true
@@ -82,6 +102,7 @@ final class CaptionProgress: ObservableObject {
 
     func end() {
         cancelJob = nil
+        listeningWindow = nil
         isPlacing = false
         isFollowing = false
         isPreparingAudio = false
@@ -289,6 +310,7 @@ enum TimelineTranscriber {
     /// with `notOnDevice`).
     static func listen(_ built: BuiltTimeline, locale: Locale, onDeviceOnly: Bool = false,
                        watchPrivacy: Bool = false, gameDialogue: Bool = false, detectMixedSpeakers: Bool = true,
+                       onWindow: @escaping (SpeechPass.Window) -> Void = { _ in },
                        progress: @escaping (Double) -> Void) async throws -> Outcome {
         guard built.composition.tracks.contains(where: { $0.mediaType == .audio }) else { throw Failure.noSound }
         guard let found = makeRecognizer(for: locale) else { throw Failure.unsupportedLanguage }
@@ -335,14 +357,14 @@ enum TimelineTranscriber {
         var heard: [SpeechPresence] = []
         var gaps: [TimeRange] = []
         var quietGaps: [TimeRange] = []
-        var emptyRetries = 0
-        var retryTimedOut = false
+        var budget = SpeechPass.RetryBudget()
         #if compiler(>=6.2)
         var localRecovery = LocalSpeechRecovery()
         #endif
         var done = 0.0
         for (i, chunk) in chunks.enumerated() {
             try Task.checkCancellation()
+            onWindow(.init(range: chunk.range, checking: false))
             let share = Double(chunk.range.duration.flicks) / total
             let url = folder.appendingPathComponent("piece-\(i).wav")
             // A quarter of a piece's share for mixing it down, the rest for listening to it.
@@ -353,6 +375,7 @@ enum TimelineTranscriber {
             let presence = SpeechPresence.analyze(samples, sampleRate: listenRate)
             heard.append(presence)
             if presence.isSilent {
+                budget.observeSilence(presence)
                 // Nothing to hear: not worth the recogniser's time (and it would only say "no speech").
                 pieces.append((chunk: chunk, words: []))
             } else {
@@ -364,10 +387,11 @@ enum TimelineTranscriber {
                     // Retry the missing speech locally first. Never upload it
                     // because of a blank result or let a draft override a final.
                     try Task.checkCancellation()
-                    let draft = gameDialogue
-                        ? GameDialogueSpeech.filter(blank.words, samples: samples, sampleRate: listenRate)
-                        : blank.words
-                    if !draft.isEmpty { provisional.append((chunk, draft)) }
+                    var draft = blank.draft(in: chunk)
+                    if gameDialogue {
+                        draft.words = GameDialogueSpeech.filter(draft.words, samples: samples, sampleRate: listenRate)
+                    }
+                    if !draft.words.isEmpty { provisional.append(draft) }
                     pieces.append((chunk, []))
                 } catch Failure.timedOut {
                     // A missing callback is not a reason to upload the recording.
@@ -398,7 +422,7 @@ enum TimelineTranscriber {
             }
             // Recovery reuses the already mixed PCM. Never send extra requests to a server.
             if presence.mayHaveSpeech || (onDevice && !presence.isSilent), let first = pieces.last?.words {
-                if !first.isEmpty { emptyRetries = 0 }
+                if !first.isEmpty { budget.heardWords() }
                 let overlap = i > 0 ? chunks[i - 1].range.end - chunk.range.start : .zero
                 // Only the window immediately before the first new phrase
                 // of the final request can qualify as a short reply.
@@ -413,12 +437,13 @@ enum TimelineTranscriber {
                     #if compiler(>=6.2)
                     // No shorter dictation request is possible. An installed
                     // second engine can listen once to the same local WAV.
-                    if #available(iOS 26.0, *), !retryTimedOut, emptyRetries < 6 {
+                    if #available(iOS 26.0, *), budget.canRetry {
                         pieces[i].words = try await localRecovery.shortFinal(
                             chunk.range.duration, last: i == chunks.count - 1,
                             onDevice: onDevice, presence: presence
                         ) {
-                            try await InstalledSpeech.recognize(url, locale: used, duration: chunk.range.duration)
+                            onWindow(.init(range: chunk.range, checking: true))
+                            return try await InstalledSpeech.recognize(url, locale: used, duration: chunk.range.duration)
                         }
                     }
                     #endif
@@ -437,9 +462,9 @@ enum TimelineTranscriber {
                                                            shortReply: audio.shortReply)
                     if audio.boosted { quietGaps += possible } else { gaps += possible }
                     // Bound extra work on music or game audio that resembles speech.
-                    guard onDevice, !retryTimedOut, emptyRetries < 6 else { continue }
+                    guard onDevice, budget.beginRetry() else { continue }
                     try Task.checkCancellation()
-                    emptyRetries += 1
+                    onWindow(.init(range: window, checking: true))
                     let retry = folder.appendingPathComponent("retry-\(i)-\(index).wav")
                     defer { try? FileManager.default.removeItem(at: retry) }
                     do {
@@ -459,13 +484,23 @@ enum TimelineTranscriber {
                             try Task.checkCancellation()
                             answer = try await recognize(retry, with: recognizer, onDevice: true)
                         }
-                        if !answer.isEmpty { emptyRetries = 0 }
+                        if !answer.isEmpty { budget.heardWords() }
                         retries.append((attempt, answer))
+                    } catch let blank as RunningRecognition.BlankFinal {
+                        try Task.checkCancellation()
+                        // A retry can also withdraw its final answer. Keep
+                        // only draft evidence, never count it as a successful
+                        // retry or let it hide a gap or a confirmed word.
+                        var draft = blank.draft(in: attempt, offset: chunk.range.start)
+                        if gameDialogue {
+                            draft.words = GameDialogueSpeech.filter(draft.words, samples: audio.samples, sampleRate: listenRate)
+                        }
+                        if !draft.words.isEmpty { provisional.append(draft) }
                     } catch Failure.timedOut {
                         // Keep collecting review windows without repeatedly
                         // waiting for a stalled optional recognition service.
                         try Task.checkCancellation()
-                        retryTimedOut = true
+                        budget.timedOut()
                     } catch {
                         try Task.checkCancellation()
                         // The first pass completed. Preserve it and flag unresolved gaps below.
@@ -670,6 +705,17 @@ final class RunningRecognition {
 
     struct BlankFinal: Error {
         let words: [TranscribedWord]
+
+        /// A retry's WAV and its word times are relative to the missing
+        /// window. Shift only that window into the recording. The join adds
+        /// its start to each word once, after checking the local bounds.
+        func draft(in request: TranscriptionChunk, offset: Time = .zero)
+            -> (chunk: TranscriptionChunk, words: [TranscribedWord]) {
+            var chunk = request
+            chunk.range.start += offset
+            chunk.owned.start += offset
+            return (chunk, words)
+        }
     }
 
     func receive(_ words: [TranscribedWord], final: Bool) {

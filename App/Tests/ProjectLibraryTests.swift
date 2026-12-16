@@ -134,6 +134,41 @@ final class ProjectLibraryTests: XCTestCase {
     }
 
     @MainActor
+    func testLibraryOpenHonoursCancellationBeforePublishingAProject() async throws {
+        let store = makeStore()
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let session = AppSession(store: store, defaults: defaults)
+        let project = try store.create(name: "Interview")
+        let path = store.folder(project.id).appendingPathComponent("Transcripts")
+        let saved = Transcript(mediaID: UUID(), locale: "en", words: [
+            TranscriptWord(text: "Still here", start: .zero, duration: Time(seconds: 1))
+        ])
+        try TranscriptStore(folder: path).save(saved, streams: [0])
+
+        var checks = 0
+        try await session.openFromLibrary(project.id) {
+            checks += 1
+            return checks == 1
+        }
+        XCTAssertNil(session.current)
+        XCTAssertNil(session.lastProjectID)
+        try await session.openFromLibrary(project.id) {
+            checks += 1
+            if checks == 4 { XCTAssertTrue(session.closeProject()) }
+            return true
+        }
+        XCTAssertNil(session.current)
+        XCTAssertNil(session.lastProjectID)
+
+        try await session.openFromLibrary(project.id) { true }
+        XCTAssertEqual(session.current?.transcripts.transcript(saved.mediaID), saved)
+        XCTAssertEqual(session.lastProjectID, project.id)
+        XCTAssertTrue(session.closeProject())
+    }
+
+    @MainActor
     func testSessionOpensAndClosesProjects() throws {
         let store = makeStore()
         let defaults = try XCTUnwrap(UserDefaults(suiteName: "library-tests"))

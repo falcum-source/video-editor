@@ -6,15 +6,17 @@ import SwiftUI
 struct CaptionDraftEditor: View {
     let model: EditorModel
     let row: CaptionDraft
+    @ObservedObject var playback: CaptionReviewPlayback
     let back: () -> Void
     let go: () -> Void
     @State private var text: String
     @State private var problem: String?
     @State private var saving = false
 
-    init(model: EditorModel, row: CaptionDraft, back: @escaping () -> Void, go: @escaping () -> Void) {
+    init(model: EditorModel, row: CaptionDraft, playback: CaptionReviewPlayback, back: @escaping () -> Void, go: @escaping () -> Void) {
         self.model = model
         self.row = row
+        self.playback = playback
         self.back = back
         self.go = go
         _text = State(initialValue: row.text)
@@ -30,7 +32,11 @@ struct CaptionDraftEditor: View {
                     Label("Draft", systemImage: "pencil").foregroundStyle(.orange)
                     Spacer()
                     Text(stamp).monospacedDigit()
+                    if let clip = model.project.clip(row.id) {
+                        CaptionListenButton(model: model, playback: playback, range: clip.range)
+                    }
                 }
+                if let issue = playback.problem { Text(issue).foregroundStyle(.orange) }
                 TextField("Caption wording", text: $text, axis: .vertical)
                     .lineLimit(2...6)
                     .padding(9)
@@ -50,6 +56,7 @@ struct CaptionDraftEditor: View {
                         .contentShape(Rectangle())
                     Button {
                         guard !saving else { return }
+                        playback.stop()
                         saving = true
                         Task { @MainActor in
                             defer { saving = false }

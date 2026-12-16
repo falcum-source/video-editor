@@ -9,6 +9,7 @@ struct EditorEffects: View {
     @Environment(\.inspectorTool) private var sharedTool
     @Environment(\.workspaceColourVisible) private var colourVisible
     @State private var localTool: InspectorTool?
+    @State private var linkedTool: InspectorTool?
     private var tool: Binding<InspectorTool?> { sharedTool ?? $localTool }
     private var colourBinding: Binding<Bool> {
         Binding(get: { tool.wrappedValue == .colour }, set: { tool.wrappedValue = $0 ? .colour : nil })
@@ -36,10 +37,13 @@ struct EditorEffects: View {
         return ScrollView {
             VStack(alignment: .leading, spacing: controls ? 4 : 7) {
                 if let group {
-                    SharedEffectPanel(model: model, group: group, controls: controls, reader: reader, viewport: size.height,
-                                      width: available, browser: $browser, revealControls: revealControls)
-                        .id(group.clips.map(\.id))
-                        .id(group.chosen)
+                    VStack(alignment: .leading, spacing: 4) {
+                        if controls { sharedControls(group) }
+                        SharedEffectPanel(model: model, group: group, controls: controls, reader: reader, viewport: size.height,
+                                          width: available, browser: $browser, revealControls: revealControls)
+                    }
+                    .id(group.clips.map(\.id))
+                    .id(group.chosen)
                 }
                 if group == nil || controls {
                     if let clip = model.selectedClip, let location = model.project.locate(clip.id) {
@@ -73,6 +77,22 @@ struct EditorEffects: View {
             if let clip = model.selectedClip, let title = clip.title {
                 TitleInspector(model: model, clipID: clip.id, content: title)
             }
+        }
+    }
+
+    @ViewBuilder
+    private func sharedControls(_ group: EffectSelection) -> some View {
+        let clip = group.clips[0]
+        if group.primary == clip.id, let location = model.project.locate(clip.id),
+           let item = model.project.mediaItem(clip.mediaID) {
+            let track = model.project.tracks[location.track]
+            let name = clip.name ?? item.name
+            SharedClipControls(model: model, group: group, primaryName: track.locked || track.hidden ? nil : name, tool: tool) {
+                detail(clip, item: item, track: track)
+            }
+        } else {
+            // The last tapped clip was audio. Keep its own Fades panel separate.
+            SharedClipControls(model: model, group: group, primaryName: nil, tool: $linkedTool) { EmptyView() }
         }
     }
 
@@ -143,9 +163,13 @@ struct EditorEffects: View {
                     }
                     TitleStyleButton(model: model, clipID: clip.id, title: title)
                 }
+                let sharedVideo = shared && track.kind == .video
                 InspectorTools(video: track.kind == .video,
-                               hasSound: model.soundClip(of: clip.id) != nil, selection: tool)
-                detail(clip, item: item, track: track)
+                               hasSound: model.soundClip(of: clip.id) != nil, selection: tool,
+                               section: sharedVideo ? .individual : .all)
+                if !sharedVideo || (tool.wrappedValue != .motion && tool.wrappedValue != .fades) {
+                    detail(clip, item: item, track: track)
+                }
                 if track.kind == .video {
                     if colourVisible {
                         Button { tool.wrappedValue = .colour } label: {

@@ -217,7 +217,7 @@ struct SpeakerReading: Sendable {
             return result
         }
         if independent.isEmpty && !words.contains(where: { $0.reading.requiresIndependentMic }) {
-            return checked(acousticLabels(words, reserved: reserved))
+            return checked(acousticLabels(words, reserved: reserved, singleMix: byMic.isEmpty))
         }
         var result = words.map(\.speaker)
         let anchors = Dictionary(grouping: result.compactMap { $0 }, by: { $0 })
@@ -248,7 +248,8 @@ struct SpeakerReading: Sendable {
         return checked(result)
     }
 
-    private static func acousticLabels(_ words: [(reading: Self, speaker: Int?)], reserved: Set<Int>) -> [Int?] {
+    private static func acousticLabels(_ words: [(reading: Self, speaker: Int?)], reserved: Set<Int>,
+                                       singleMix: Bool = false) -> [Int?] {
         var out = words.map(\.speaker)
         // When two corrected voices share a pitch, use spectral balance only when
         // repeated examples are tight, separate and consistent. Never seed a new ID.
@@ -349,7 +350,7 @@ struct SpeakerReading: Sendable {
             guard group.anchors.count <= 1,
                   let id = group.anchors.first ?? (0..<64).first(where: { !used.contains($0) }),
                   !reserved.contains(id), (0..<64).contains(id) else { continue }
-            var isolated: (pitch: Double, before: Int, after: Int)?
+            var isolated: (pitch: Double, turn: ClosedRange<Int>)?
             // Even a single correction outside this group makes reusing its number unsafe.
             if !group.anchors.isEmpty {
                 let matches = group.indices.filter { words[$0].speaker == id }
@@ -360,19 +361,27 @@ struct SpeakerReading: Sendable {
                 if matches.count < 3, labelled.contains(where: {
                     words[$0].speaker != id && abs(words[$0].reading.pitch - group.pitch) < separation
                 }) { continue }
-                // A lone example between two different voices can sit on the
-                // edge of a broad peak. Beyond either speaker change, require
-                // a close match to that example itself, not just the peak.
-                if matches.count == 1, let index = matches.first,
-                   let before = labelled.last(where: { $0 < index }),
-                   let after = labelled.first(where: { $0 > index }),
-                   words[before].speaker != words[after].speaker {
-                    isolated = (words[index].reading.pitch, before, after)
+                // Require a close pitch match beyond a speaker change when a
+                // lone example sits between two different voices. At either
+                // end of the corrections, a single mixed recording provides no
+                // independent mic to disambiguate the far side of a change.
+                if matches.count == 1, let index = matches.first {
+                    let before = labelled.last(where: { $0 < index })
+                    let after = labelled.first(where: { $0 > index })
+                    let needsCloseMatch: Bool
+                    if let before, let after {
+                        needsCloseMatch = words[before].speaker != words[after].speaker
+                    } else {
+                        needsCloseMatch = singleMix && labelled.count > 1
+                    }
+                    if needsCloseMatch {
+                        isolated = (words[index].reading.pitch, (before ?? 0)...(after ?? words.count - 1))
+                    }
                 }
             }
             used.insert(id)
             for i in group.indices where out[i] == nil {
-                if let isolated, (i < isolated.before || i > isolated.after),
+                if let isolated, !isolated.turn.contains(i),
                    abs(words[i].reading.pitch - isolated.pitch) >= closePitch { continue }
                 out[i] = id
             }

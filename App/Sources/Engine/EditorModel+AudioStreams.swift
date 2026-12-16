@@ -127,33 +127,4 @@ extension EditorModel {
             }
         }
     }
-
-    /// The waveforms of the given clips' media, each of the streams those clips play (drawn as one where they play
-    /// several): for analysis that reads waveforms by media (silences).
-    @MainActor
-    func streamWaveforms(for clips: [Clip]) async -> [UUID: Waveform] {
-        var streams: [UUID: Set<Int>] = [:]
-        let timeline = project
-        for clip in clips where !clip.muted && timeline.playsOwnSound(clip) {
-            guard let item = timeline.mediaItem(clip.mediaID) else { continue }
-            streams[clip.mediaID, default: []].formUnion(clip.audioStreams(of: max(1, item.audioStreamCount)))
-        }
-        var out: [UUID: Waveform] = [:]
-        for (id, wanted) in streams {
-            guard let item = timeline.mediaItem(id), item.hasAudio || item.kind == .audio, !wanted.isEmpty else { continue }
-            let list = wanted.sorted()
-            let wave: Waveform? = await withCheckedContinuation { done in
-                let ready: Waveform?
-                if list.count > 1 {
-                    ready = waveforms.waveform(for: item, streams: list) { done.resume(returning: $0) }
-                } else {
-                    ready = waveforms.waveform(for: item, stream: list.first ?? 0) { done.resume(returning: $0) }
-                }
-                // Either returned at once (and the completion is never called) or given to the completion later.
-                if let ready { done.resume(returning: ready) }
-            }
-            if let wave { out[id] = wave }
-        }
-        return out
-    }
 }
