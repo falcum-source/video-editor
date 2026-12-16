@@ -55,7 +55,7 @@ final class EditorModel: ObservableObject {
     /// How far pasting or dropping media from other apps has got; see EditorModel+Paste.swift.
     let pasteProgress = GalleryImportProgress()
     /// The colour scopes of the frame on screen, while a scope panel is open (`showScopes`); see EditorModel+Color.swift.
-    @Published var scopes: ScopeImages? = nil
+    @Unannounced var scopes: ScopeImages? = nil
     let scopeMonitor = ScopeMonitor()
 
     /// How far making reversed copies of files for reversed clips has got; see EditorModel+Speed.swift.
@@ -726,12 +726,10 @@ final class EditorModel: ObservableObject {
         return built
     }
 
-    /// The preview's files as a resolver that may be used off the main thread: the render cache's kept unit plan
-    /// (main-thread state) is left out, the plan worked out afresh instead, and nothing reported back.
+    /// Keep the render plan's immutable snapshot (including photo revisions)
+    /// during drags. Only the placement callback belongs to the main thread.
     private static func detached(_ media: MediaResolver) -> MediaResolver {
         guard var units = media.rendered else { return media }
-        let settings = units.settings
-        units.plan = { project, hashing in RenderCachePlan.units(project, settings: settings, hashing: hashing) }
         units.placed = nil
         return media.rendering(units)
     }
@@ -863,6 +861,7 @@ final class EditorModel: ObservableObject {
     func retire() {
         guard !retired else { return }
         retired = true
+        showScopes([])
         cancelSave()
         player.pause()
         speakerAudition.stop()
