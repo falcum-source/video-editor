@@ -1049,17 +1049,19 @@ impl Timeline {
                     self.header_state.toggle_fold(&mut self.heights, track.id, geometry::MIN_ROW);
                 }
             }
-            // Targeting: Lift and Extract take from the tracks whose badge is lit.
+            // Source patching, as Premiere's left column: the source's V1 (or A1) sits on the track it goes to.
+            let patched = self.targets.patched(editor.project(), track.kind) == Some(track.id);
+            let source = if track.kind == TrackKind::Video { "V1" } else { "A1" };
+            let label = if patched { format!("The source's {source} goes on {}: Insert (,) and Overwrite (.) put it here. Click to turn it off", track.name) }
+                else { format!("Patch the source's {source} to {}: Insert and Overwrite put it here", track.name) };
+            if patch_chip(&mut child, source, &label, patched).clicked() { self.targets.toggle_patch(editor.project(), track.id); }
+            // Targeting: Lift, Extract, Paste, Match frame and the Up / Down cut jumps use the tracks whose badge is lit.
             let targeted = self.targets.is_targeted(track.id);
             let colour = super::track_headers::track_colour(&track, draw::badge_colour(track.kind, audio));
             let b = badge(&mut child, &track.name, if targeted { colour } else { colour.gamma_multiply(0.3) });
-            let tip = if targeted { format!("{}: targeted (Lift and Extract take from it). Click to leave it out", track.name) } else { format!("{}: not targeted. Click to target it", track.name) };
+            let tip = if targeted { format!("{}: targeted. Paste, Lift, Extract, Match frame and the Up / Down cut jumps use it. Click to leave it out", track.name) }
+                else { format!("{}: not targeted. Click to target it", track.name) };
             if b.on_hover_text(tip).clicked() { self.targets.toggle_target(track.id); }
-            // Source patching: the lit track is where the Source monitor's picture (or sound) goes.
-            let patched = self.targets.patched(editor.project(), track.kind) == Some(track.id);
-            let icon = if track.kind == TrackKind::Video { icons::FILM } else { icons::WAVEFORM };
-            let label = if patched { format!("The source goes on {}: click to turn it off", track.name) } else { format!("Put the source on {}", track.name) };
-            if header_button(&mut child, Glyph::Icon(icon), &label, patched, theme::ACCENT).clicked() { self.targets.toggle_patch(editor.project(), track.id); }
             // Every toggle the same size and shape, in the same order on every track (right to left: lock, sync
             // lock, then hide or mute, solo, record), lit amber when on (record red).
             child.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -1158,6 +1160,22 @@ fn add_track_beside(editor: &mut Editor, beside: Id, above: bool) {
 
 /// The tracks of one kind, for folding them all.
 fn same_kind(p: &Project, kind: TrackKind) -> Vec<Id> { p.tracks.iter().filter(|t| t.kind == kind).map(|t| t.id).collect() }
+
+/// The source patch of a track header: the source's track name ("V1", "A1") in a lit chip on the patched track, an
+/// empty slot on the others (the name shows faintly under the pointer).
+fn patch_chip(ui: &mut egui::Ui, source: &str, label: &str, on: bool) -> egui::Response {
+    let (rect, r) = ui.allocate_exact_size(egui::vec2(24.0, 18.0), Sense::click());
+    let p = ui.painter();
+    if on {
+        p.rect_filled(rect, theme::RADIUS, theme::ACCENT.gamma_multiply(0.85));
+        p.text(rect.center(), egui::Align2::CENTER_CENTER, source, theme::bold(10.5), egui::Color32::WHITE);
+    } else {
+        p.rect_stroke(rect, theme::RADIUS, egui::Stroke::new(1.0_f32, if r.hovered() { theme::TEXT_DIM } else { theme::LINE }), egui::StrokeKind::Inside);
+        if r.hovered() { p.text(rect.center(), egui::Align2::CENTER_CENTER, source, theme::bold(10.5), theme::TEXT_DIM); }
+    }
+    r.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::Checkbox, true, on, label));
+    r.on_hover_text(label)
+}
 
 /// What a header button shows.
 enum Glyph { Icon(&'static str), Letter(&'static str), Dot }
