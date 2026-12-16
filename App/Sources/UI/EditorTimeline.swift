@@ -63,6 +63,7 @@ final class TimelineSurface: UIView, UIScrollViewDelegate {
     private var activeGroups = Set<UUID>()
     private var marqueeStart: CGPoint?
     private let marquee = UIView()
+    private var orderedSelection: [UUID] = []
     private var selectedIDs = Set<UUID>()
     private var pool: [TimelineClip] = []
     private var subscription: AnyCancellable?
@@ -226,7 +227,8 @@ final class TimelineSurface: UIView, UIScrollViewDelegate {
             handleClip = model.selectedClip
             updateHandleLabels(rate: model.project.settings.frameRate)
             explicitSelection = model.selectedClipIDs
-            selectedIDs = selection == nil && explicitSelection.isEmpty ? [] : Set(model.selectedIDs)
+            orderedSelection = selection == nil && explicitSelection.isEmpty ? [] : model.selectedIDs
+            selectedIDs = Set(orderedSelection)
             if !refreshed {
                 for (id, clip) in visible { clip.isSelected = selectedIDs.contains(id) }
             }
@@ -842,11 +844,15 @@ final class TimelineSurface: UIView, UIScrollViewDelegate {
             let origin = CGPoint(x: point.x - offset.x, y: point.y - offset.y)
             guard let drag = drag(mode, id: id, origin: origin) else { return }
             model.player.pause()
-            gesture = drag.snapping(using: model.snapPoints(ignoring:extra:))
+            gesture = drag
             activeRecognizer = sender
-            let selected = model.selectedIDs
+            // Reuse the ordered link/group expansion already calculated for
+            // selection highlights, unless a model change beat this UI update.
+            let current = selection == model.selection && explicitSelection == model.selectedClipIDs &&
+                project == model.project
+            let selected = current ? orderedSelection : model.selectedIDs
             if sender === optionPress || copyOnDrag {
-                let ids = selected.contains(id) ? selected : model.project.selectionClosure([id])
+                let ids = drag.members(in: model.project, selected: selected)
                 guard !model.isImporting, !model.isRecordingVoiceOver, !model.exporter.isExporting,
                       let copy = TimelinePlacement(drag: drag, ids: ids, rows: rows, copying: true) else {
                     gesture = nil
