@@ -55,6 +55,9 @@ pub struct LayerInput {
     pub transition: Option<LayerTransition>,
     /// A compound clip's content, lowest first.
     pub nested: Vec<LayerInput>,
+    /// A slowed clip mixing its frames (blending or optical flow, `export::tween`): the media frames either side
+    /// of the moment shown, by the middle of their time in the media (where the drawer asks for them).
+    pub neighbours: Vec<(i64, Arc<Frame>)>,
 }
 
 /// The frame being drawn.
@@ -92,6 +95,17 @@ pub fn build_layers(project: &Project, timeline: &Timeline, t: Time, folder: &Pa
         if !tr.shown || plan::strength(clip, t) * tr.strength <= 0.001 { continue; }
         let path = matches!(item.kind, MediaKind::Video | MediaKind::Image).then(|| folder.join(&item.file_name));
         let picture = path.as_ref().and_then(|p| fetch(p, clip.source_time(t), item.kind));
+        // A slowed clip mixing its frames needs the media frames either side, as the export reads them.
+        let mut neighbours = vec![];
+        if let (Some(p), MediaKind::Video, Some(_)) = (&path, item.kind, crate::export::tween::wanted(clip)) {
+            let media_frame = item.frame_rate.map_or(project.frame(), |r| r.frame());
+            if let Some((index, _)) = crate::export::tween::mix_at(clip, t, media_frame).filter(|(_, m)| *m > 0.01) {
+                for k in [index, index + 1] {
+                    let at = Time(k * media_frame.0 + media_frame.0 / 2);
+                    if let Some(f) = fetch(p, at, item.kind) { neighbours.push((at.0, f)); }
+                }
+            }
+        }
         let nested = if item.kind == MediaKind::Sequence {
             let (inner, inner_timeline) = nested(project, clip);
             build_layers(&inner, &inner_timeline, t, folder, titles, fetch)
@@ -104,7 +118,7 @@ pub fn build_layers(project: &Project, timeline: &Timeline, t: Time, folder: &Pa
             _ => 0.0,
         };
         out.push(LayerInput { track: layer.track, clip: clip.clone(), kind: item.kind, time: t, path, picture, original,
-                              transition: layer.transition, nested });
+                              transition: layer.transition, nested, neighbours });
     }
     out
 }
@@ -114,6 +128,8 @@ pub fn build_layers(project: &Project, timeline: &Timeline, t: Time, folder: &Pa
 pub fn is_simple(layers: &[LayerInput]) -> bool {
     let [l] = layers else { return false };
     if !matches!(l.kind, MediaKind::Video | MediaKind::Image) || l.transition.is_some() { return false; }
+    // A slowed clip's in-between frames are made by the full-frame drawer.
+    if !l.neighbours.is_empty() { return false; }
     // A picture left on the graphics card has no bytes for the window to upload: the card renderer draws it.
     if cards_on() || l.picture.as_ref().is_some_and(|f| f.card.is_some()) { return false; }
     let look = ClipLook::read(&l.clip);
@@ -140,16 +156,27 @@ struct Pic {
     card: Option<crate::media::CardFrame>,
 }
 
-fn collect_pictures(layers: &[LayerInput], out: &mut Pictures) {
+fn collect_pictures(layers: &[LayerInput], out: &mut Pictures) { collect_pictures_with(layers, out, &mut |_| None) }
+
+/// `collect_pictures`, with a slowed clip's neighbouring frames too; `bytes` turns a frame left on the card into
+/// one in memory (the in-between frames are made from bytes), None where it can't.
+fn collect_pictures_with(layers: &[LayerInput], out: &mut Pictures, bytes: &mut dyn FnMut(&Frame) -> Option<Arc<Frame>>) {
+    let pic = |f: &Arc<Frame>| Arc::new(match &f.card {
+        Some(card) => Pic { frame: None, converted: Default::default(), card: Some(card.clone()) },
+        None => Pic { frame: Some(f.clone()), converted: Default::default(), card: None },
+    });
     for l in layers {
         if let (Some(path), Some(f)) = (&l.path, &l.picture) {
             let at = if l.kind == MediaKind::Image { 0 } else { l.clip.source_time(l.time).0 };
-            out.entry(path.clone()).or_default().entry(at).or_insert_with(|| Arc::new(match &f.card {
-                Some(card) => Pic { frame: None, converted: Default::default(), card: Some(card.clone()) },
-                None => Pic { frame: Some(f.clone()), converted: Default::default(), card: None },
-            }));
+            out.entry(path.clone()).or_default().entry(at).or_insert_with(|| pic(f));
         }
-        collect_pictures(&l.nested, out);
+        if let Some(path) = &l.path {
+            for (at, f) in &l.neighbours {
+                let f = if f.card.is_some() { bytes(f) } else { Some(f.clone()) };
+                if let Some(f) = f { out.entry(path.clone()).or_default().entry(*at).or_insert_with(|| pic(&f)); }
+            }
+        }
+        collect_pictures_with(&l.nested, out, bytes);
     }
 }
 
@@ -324,6 +351,12 @@ impl Media for LayerMedia<'_> {
     }
 
     fn sound(&mut self, _: &Path, _: Time) -> Result<Box<dyn SoundSource>, String> { Err("no sound in the preview".into()) }
+
+    /// A slowed clip mixing its frames: the same pictures (its neighbouring frames are among them, in memory).
+    fn video_in_memory(&mut self, path: &Path, from: Time) -> Option<Result<Box<dyn VideoSource>, String>> {
+        let in_memory = self.pictures.get(path)?.values().any(|p| p.frame.is_some());
+        in_memory.then(|| self.video(path, from))
+    }
 }
 
 /// Everything a frame is drawn from, for the drawing thread.
@@ -492,17 +525,36 @@ fn keep_on_card(state: &eframe::egui_wgpu::RenderState, frame: &wgpu::Texture) -
     CardFrame { id, _texture: texture, state: state.clone() }
 }
 
+fn has_neighbours(layers: &[LayerInput]) -> bool {
+    layers.iter().any(|l| !l.neighbours.is_empty() || has_neighbours(&l.nested))
+}
+
 /// Draws a frame. The one place that picks the renderer: the graphics card when there is one, the processor
 /// otherwise (the reference, and what the export does without a card).
 fn render(scene: &Scene, luts: &Arc<LutLibrary>, titles: &mut Titles, gpu: &mut Gpu) -> Drawn {
     let c = scene.canvas;
     let card_frame = |g: &mut crate::render::gpu::GpuRenderer, titles: &mut Titles| {
         let mut pictures = Pictures::new();
-        collect_pictures(&scene.layers, &mut pictures);
+        // A slowed clip's neighbouring frames left on the card come back as bytes: its in-between frame is made
+        // from bytes (export::tween).
+        collect_pictures_with(&scene.layers, &mut pictures, &mut |f| {
+            let card = f.card.as_ref()?;
+            let mut rgba = vec![];
+            g.nv12_to_rgba(&card.texture, &mut rgba);
+            let (w, h) = (card.texture.width(), card.texture.height());
+            (rgba.len() == w as usize * h as usize * 4).then(|| Arc::new(Frame { width: w, height: h, rgba, card: None, deep: None, time: f.time }))
+        });
+        let started = std::time::Instant::now();
         let mut kept = std::mem::take(&mut titles.kept);
         let mut media = LayerMedia { pictures: Arc::new(pictures), titles };
         let texture = export::draw_frame_gpu(g, &scene.project, &scene.timeline, &scene.folder, luts.clone(), c.width, c.height,
                                              c.frame, scene.time, &mut media, &mut kept);
+        // Slowed clips' optical flow that can't keep up while playing gives way to blending until play stops.
+        if scene.read_back {
+            kept.set_quick(false);
+        } else if has_neighbours(&scene.layers) && started.elapsed().as_secs_f64() > c.frame.as_seconds() * 0.75 {
+            kept.set_quick(true);
+        }
         titles.kept = kept;
         texture
     };
@@ -547,6 +599,7 @@ impl Key {
         fn add(layers: &[LayerInput], h: &mut std::collections::hash_map::DefaultHasher) {
             for l in layers {
                 l.picture.as_ref().map(|p| Arc::as_ptr(p) as usize).hash(h);
+                for (_, f) in &l.neighbours { (Arc::as_ptr(f) as usize).hash(h); }
                 add(&l.nested, h);
             }
         }
@@ -973,6 +1026,45 @@ mod tests {
                           size.0, size.1, if grade { " + grade" } else { "" }, late * 100.0);
             }
         }
+    }
+
+    /// A slowed clip with frame blending shows its in-between frames in the preview too: the media frames either
+    /// side are fetched, and the frame drawn between them is their mix, on the processor and on the card.
+    #[test]
+    fn slowed_clips_blend_their_frames_in_the_preview() {
+        let mut p = Project::new("Slow");
+        (p.settings.width, p.settings.height) = (16, 8);
+        let mut v = item(MediaKind::Video, "a.mp4");
+        v.frame_rate = Some(editor_core::FrameRate::new(10, 1));
+        let mut clip = Clip::new(v.id, s(0.0), s(4.0));
+        clip.speed = 0.5;
+        clip.slow_motion_quality = editor_core::SlowMotionQuality::FrameBlending;
+        p.tracks[0].clips.push(clip);
+        p.media.push(v);
+        let timeline = Timeline::new(&p);
+        // Media frame k (0.1 s each) is all k × 20 grey.
+        let mut fetch = |_: &Path, at: Time, _: MediaKind| {
+            let k = (at.as_seconds() * 10.0).floor() as u8;
+            Some(Arc::new(Frame { width: 16, height: 8, rgba: [k * 20, k * 20, k * 20, 255].repeat(16 * 8), card: None, deep: None, time: at }))
+        };
+        // At 0.5 s on the timeline: 0.25 s of media, halfway between frames 2 and 3.
+        let t = s(0.5);
+        let layers = build_layers(&p, &timeline, t, Path::new("media"), true, &mut fetch);
+        assert_eq!(layers[0].neighbours.len(), 2, "the frames either side are fetched");
+        assert!(!is_simple(&layers), "drawn by the full-frame drawer");
+        let scene = || Scene { project: Arc::new(p.clone()), timeline: Arc::new(Timeline::new(&p)), folder: "media".into(),
+            layers: layers.clone(), canvas: Canvas { width: 16, height: 8, frame: p.settings.frame_rate.frame() }, time: t, read_back: true };
+        let luts = Arc::new(LutLibrary::new(None));
+        let cpu = draw_cpu(&scene(), &luts, &mut Titles::default());
+        // Between 40 and 60 (mixed in light, so not exactly 50).
+        let v = cpu.rgba[(4 * 16 + 8) * 4];
+        assert!(v > 42 && v < 58, "processor: {v}");
+        let Some((_turn, g)) = crate::render::gpu::test_renderer() else { return };
+        let mut gpu = Gpu::Headless(g);
+        let drawn = render(&scene(), &luts, &mut Titles::default(), &mut gpu);
+        let card = drawn.frame.expect("read back");
+        let w = card.rgba[(4 * 16 + 8) * 4];
+        assert!(w.abs_diff(v) <= 1, "card {w}, processor {v}");
     }
 
     #[test]
