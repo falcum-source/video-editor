@@ -672,6 +672,43 @@ final class AudioStreamEngineTests: XCTestCase {
 
 extension AudioStreamEngineTests {
     @MainActor
+    func testUnavailableFirstReverseStreamKeepsSecondMicAtItsIndexAndCanRetry() async throws {
+        let store = ProjectStore(root: root.appendingPathComponent("Projects"))
+        var project = try store.create(name: "Partial reverse")
+        let library = MediaLibrary(folder: store.mediaFolder(project.id))
+        let source = try await gameRecording(micSeconds: 1)
+        let item = try await library.importFile(at: source)
+        project.media = [item]
+        let clip = try project.insert(media: item.id, inTrack: project.audioTracks[0].id, at: .zero, streams: .merged)
+        try project.setAudioStream(clip.id, to: 1)
+        _ = try project.setReversed(clip.id, true)
+        let revision = try XCTUnwrap(library.entry(item.id)?.fileIdentity)
+        let base = MediaDerivativeKey.reversed(item, revision: revision, mediaFolder: library.folder).audio
+        let gameID = try XCTUnwrap(item.audioStreams?.first?.trackID)
+        let blocked = ReversedMedia.audioURL(base, stream: 0, sourceTrackID: gameID)
+        try FileManager.default.createDirectory(at: blocked, withIntermediateDirectories: true)
+        let model = EditorModel(project: project, store: store, exportOnly: true)
+        defer { model.release() }
+        await model.open()
+        await model.waitForReversedMedia()
+        let partial = try XCTUnwrap(model.library.reversed.entry(item.id))
+        XCTAssertNotNil(partial.video)
+        XCTAssertNil(partial.audio(stream: 0))
+        XCTAssertNotNil(partial.audio(stream: 1))
+        let good = try XCTUnwrap(partial.audioFiles[1])
+        XCTAssertTrue(ReverseProxyMaker.completeAudio(good.url, length: item.duration))
+        try await model.validateExportSources(project, range: clip.range, video: false, audio: true).verify()
+        try project.setAudioStream(clip.id, to: 0)
+        XCTAssertThrowsError(try model.validateExportSources(project, range: clip.range, video: false, audio: true))
+        try FileManager.default.removeItem(at: blocked)
+        await model.waitForReversedMedia()
+        let complete = try XCTUnwrap(model.library.reversed.entry(item.id))
+        XCTAssertNotNil(complete.audio(stream: 0))
+        XCTAssertEqual(complete.audioFiles[1]?.revision, good.revision)
+        try await model.validateExportSources(project, range: clip.range, video: false, audio: true).verify()
+    }
+
+    @MainActor
     func testAnalysisStopsAtLastPictureWhenSecondTrackRunsOver() async throws {
         let movie = try await gameRecording(micSeconds: 2.7)
         let library = MediaLibrary(folder: root.appendingPathComponent("Media", isDirectory: true))
@@ -892,7 +929,6 @@ extension AudioStreamEngineTests {
         await model.waitForReversedMedia()
         let copy = try XCTUnwrap(model.library.reversed.entry(item.id))
         XCTAssertEqual(copy.audioFiles.count, 2)
-        guard copy.audioFiles.count == 2 else { return }
         let range = TimeRange(start: .zero, duration: project.duration)
         let mix = try model.validateExportSources(project, range: range, video: false, audio: true)
         let built = try XCTUnwrap(CompositionBuilder.build(project, library: model.library, filler: nil, exportAudio: mix))
@@ -901,7 +937,7 @@ extension AudioStreamEngineTests {
         XCTAssertEqual(request.audioSources?.inputs.count, 2)
 
         // The game is heard forwards. Replacing only the unused game CAF is immaterial.
-        let gameCopy = copy.audioFiles[0].url
+        let gameCopy = try XCTUnwrap(copy.audioFiles[0]).url
         try Data(contentsOf: gameCopy).write(to: gameCopy, options: .atomic)
         try await ExportRenderer(request).run()
         let file = try AVAudioFile(forReading: output, commonFormat: .pcmFormatFloat32, interleaved: false)
@@ -927,7 +963,7 @@ extension AudioStreamEngineTests {
         XCTAssertLessThan(try amplitude(1000, at: reversedStep), 0.02)
         XCTAssertLessThan(try amplitude(440, at: reversedStep), 0.02)
 
-        let micCopy = copy.audioFiles[1].url
+        let micCopy = try XCTUnwrap(copy.audioFiles[1]).url
         try Data(contentsOf: micCopy).write(to: micCopy, options: .atomic)
         do {
             try await mix.verify()

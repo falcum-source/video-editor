@@ -25,8 +25,7 @@ struct ExportAudioSources: Sendable {
         if clip.reversed {
             guard let reverse, reverse.sourceRevision == revision else { throw Self.changed(item.name) }
             for index in selected {
-                guard reverse.audioFiles.indices.contains(index) else { throw Self.changed(item.name) }
-                let file = reverse.audioFiles[index]
+                guard let file = reverse.audioFiles[index] else { throw Self.changed(item.name) }
                 try record(file.url, file.revision, item.name)
             }
         }
