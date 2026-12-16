@@ -1,4 +1,5 @@
 import Combine
+import EditorCore
 import SwiftUI
 
 @MainActor
@@ -18,17 +19,32 @@ final class TimelineZoom: ObservableObject {
     weak var surface: TimelineSurface?
     var lastScale: CGFloat?
     private var pending: [Step] = []
+    private weak var owner: EditorModel?
+    private var path: [UUID]?
+    var hasRequests: Bool { !pending.isEmpty }
 
     // A keyboard command can reveal Sequence before its surface exists.
     // Resolve Fit against the new viewport, never an outgoing tab's width.
-    func request(_ step: Step) {
-        if step == .fit { pending.removeAll(keepingCapacity: true) }
+    func request(_ step: Step, in model: EditorModel? = nil) {
+        if step == .fit || owner !== model || path != model?.timelinePath {
+            pending.removeAll(keepingCapacity: true)
+        }
+        owner = model
+        path = model?.timelinePath
         pending.append(step)
         surface?.setNeedsLayout()
     }
 
-    func takeRequests(for current: TimelineSurface) -> [Step] {
+    func takeRequests(for current: TimelineSurface, in model: EditorModel? = nil, ready: Bool = true) -> [Step] {
         guard current === surface, !pending.isEmpty else { return [] }
+        // A decelerating timeline is temporarily busy. A different sequence
+        // or closed project must never inherit a previous timeline's shortcuts.
+        guard owner === model, path == model?.timelinePath, model?.retired != true,
+              model?.project.duration != .zero else {
+            pending.removeAll()
+            return []
+        }
+        guard ready else { return [] }
         defer { pending.removeAll() }
         return pending
     }

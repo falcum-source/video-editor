@@ -208,6 +208,7 @@ final class TimelineSurface: UIView, UIScrollViewDelegate {
                 self.scrubbing = false
                 self.scroll.setContentOffset(self.scroll.contentOffset, animated: false)
                 self.positionHandles()
+                if self.zoom?.hasRequests == true { self.setNeedsLayout() }
             }
         }
         let refreshed = changed || project != model.project || opened != model.isOpen
@@ -372,9 +373,10 @@ final class TimelineSurface: UIView, UIScrollViewDelegate {
             // Keep both header targets at least 44 pt without taking any width from the timeline.
             header.frame = CGRect(x: 0, y: CGFloat(i) * rowHeight, width: gutter, height: rowHeight - 2)
         }
-        if let zoom, window != nil, scroll.bounds.width > 0, scale.duration > .zero {
-            let steps = zoom.takeRequests(for: self)
-            if !steps.isEmpty, canZoom {
+        if let zoom, zoom.hasRequests, let model {
+            let ready = window != nil && canZoom && project?.focusedSequence == model.timelinePath.last
+            let steps = zoom.takeRequests(for: self, in: model, ready: ready)
+            if !steps.isEmpty {
                 for step in steps { applyZoom(step) }
                 recycle(Set(visible.keys))
             }
@@ -424,6 +426,7 @@ final class TimelineSurface: UIView, UIScrollViewDelegate {
         scrubbing = false
         positionHandles()
         scroll.contentOffset.x = scale.x(position)
+        if zoom?.hasRequests == true { setNeedsLayout() }
     }
 
     func attach(_ controls: TimelineZoom) {
