@@ -578,7 +578,7 @@ impl ProjectsScreen {
         let mut save = false;
         let modal = egui::Modal::new(egui::Id::new("project-settings")).frame(super::widgets::dialog_frame(ctx)).show(ctx, |ui| {
             ui.set_width(360.0);
-            ui.label(RichText::new("Project settings").font(theme::bold(theme::HEADING_SIZE)).color(egui::Color32::WHITE));
+            super::widgets::dialog_title(ui, "Project settings", true);
             ui.label(RichText::new(&d.name).color(theme::TEXT_DIM));
             ui.add_space(8.0);
             egui::Grid::new("project-settings-grid").num_columns(2).spacing([12.0, 6.0]).show(ui, |ui| {
@@ -650,7 +650,7 @@ impl ProjectsScreen {
         let Some(p) = self.deleting.clone() else { return };
         let modal = egui::Modal::new(egui::Id::new("confirm-delete")).frame(super::widgets::dialog_frame(ctx)).show(ctx, |ui| {
             ui.set_width(360.0);
-            ui.label(RichText::new(format!("Delete “{}”?", p.name)).font(theme::bold(theme::HEADING_SIZE)).color(egui::Color32::WHITE));
+            super::widgets::dialog_title(ui, &format!("Delete “{}”?", p.name), true);
             ui.add_space(4.0);
             ui.label("The project and the media copied into it are deleted. The original files stay where they are.");
             ui.add_space(10.0);

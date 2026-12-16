@@ -286,6 +286,7 @@ impl SoundClip {
 /// not muted; on tracks heard by the mixer's mute and solo), with its loudness (volume keyframes, fades,
 /// transitions), its track's fader, master and pan, and its audio effects, in timeline order. Give it to
 /// `AudioPlayer::play` / `update`.
+#[cfg_attr(not(windows), allow(dead_code))]
 pub fn sound_clips(project: &Project, media_folder: &Path) -> Vec<SoundClip> { played_clips(&mix::Played::of(project), media_folder) }
 
 fn played_clips(played: &mix::Played, media_folder: &Path) -> Vec<SoundClip> {
