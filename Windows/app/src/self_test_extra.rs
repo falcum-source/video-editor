@@ -107,6 +107,12 @@ pub fn run_checks(folder: &Path, report: &mut Report, made: &Made) {
     report.step("platform presets", |r| platform_presets_check(r));
     report.step("highlights", |r| highlights_check(r, folder, made));
 
+    report.group("clip enabled, sync lock, split edits, music remix");
+    report.step("clip enabled", |r| clip_enabled_check(r, folder, made));
+    report.step("sync lock", |r| sync_lock_check(r));
+    report.step("split edit", |r| split_edit_check(r, folder, made));
+    report.step("music remix", |r| music_remix_check(r, folder, made));
+
     report.group("scale: 500 clips");
     report.step("500 clips", |r| scale_check(r, folder, made));
 
@@ -1984,5 +1990,138 @@ fn highlights_check(r: &mut Report, folder: &Path, made: &Made) -> Result<(), St
     let listed = bin.map(|b| p.bin_contents(Some(b), editor_core::bins::MediaSort::default()).items.len());
     r.check("highlights: a subclip in a Highlights bin", subs.len() == 1 && listed == Some(1) && p.problems().is_empty(), format!("{} subclips, {listed:?} in the bin, {:?}", subs.len(), p.problems()));
     let _ = folder;
+    Ok(())
+}
+
+// MARK: Clip enabled, sync lock, split edits, music remix
+
+/// A clip switched off stays in place and the same length but is not drawn, heard or exported; its name and label are kept.
+fn clip_enabled_check(r: &mut Report, folder: &Path, made: &Made) -> Result<(), String> {
+    let mut p = Project::new("Enabled");
+    p.settings = made.project.settings.clone();
+    let video = super::win::item("pattern", &made.files.video, &made.video);
+    let vid = video.id;
+    p.media.push(video);
+    let v1 = p.tracks[0].id;
+    let mut ids = vec![];
+    for n in 0..2u32 {
+        let c = p.insert(vid, v1, secs(n as f64), PlaceMode::NearestFree, true).map_err(|e| format!("place: {e:?}"))?.id;
+        p.trim_end(c, secs(n as f64 + 1.0), false).map_err(|e| format!("trim: {e:?}"))?;
+        p.slip_to_source_start(c, secs(n as f64)).map_err(|e| format!("slip: {e:?}"))?;
+        ids.push(c);
+    }
+    let second = ids[1];
+    let (start, length) = p.clip(second).map(|c| (c.start, c.duration)).ok_or("lost the clip")?;
+    // Both the picture and its linked sound are switched off together.
+    let linked: Vec<editor_core::Id> = p.linked_clips(second).iter().map(|c| c.id).collect();
+    for cid in linked {
+        p.adjust(cid, |x| { x.enabled = false; x.name = Some("Take two".into()); x.label = Some("red".into()); }).map_err(|e| format!("{e:?}"))?;
+    }
+    let c = p.clip(second).cloned().ok_or("lost the clip")?;
+    r.check("enabled: off, in place and the same length", !c.enabled && c.start == start && c.duration == length && p.problems().is_empty(), format!("{:?}", p.problems()));
+    let out = folder.join("export-enabled.mp4");
+    run_export(r, "disabled clip export", ExportJob::start(p.clone(), made.media.clone(), out.clone(), ExportSettings::for_project(&p)))?;
+    let server = FrameServer::new();
+    match exact_frame(&server, &out, 0.5, SRC_W, SRC_FPS) { Ok(f) => check_pattern(r, "enabled: the first clip is drawn", &f, 15, 1.0, 40.0), Err(e) => { r.check("enabled: first clip", false, e); } }
+    match exact_frame(&server, &out, 1.5, SRC_W, SRC_FPS) { Ok(f) => { r.check("enabled: the disabled clip is not drawn", dark(&f), ""); } Err(e) => { r.check("enabled: disabled frame", false, e); } }
+    let (sound, rate) = read_sound(&out)?;
+    let tone = TONE_LEVEL / 2f64.sqrt();
+    r.check("enabled: the disabled clip is not heard", rms(&sound, rate, 0.2, 0.9) > tone * 0.8 && rms(&sound, rate, 1.1, 1.9) < 0.01, format!("RMS {:.3} then {:.4}", rms(&sound, rate, 0.2, 0.9), rms(&sound, rate, 1.1, 1.9)));
+    // Kept when saved.
+    let f = folder.join("enabled-project");
+    let _ = std::fs::remove_dir_all(&f);
+    std::fs::create_dir_all(&f).map_err(|e| e.to_string())?;
+    crate::store::save(&f, &p)?;
+    let back = crate::store::open(&f)?;
+    let b = back.clip(second).cloned().ok_or("lost after saving")?;
+    r.check("enabled: off, the name and the label survive saving", !b.enabled && b.name.as_deref() == Some("Take two") && b.label.as_deref() == Some("red"), format!("{} {:?} {:?}", b.enabled, b.name, b.label));
+    Ok(())
+}
+
+/// A ripple on one track takes the sync-locked tracks along; an unlocked one stays.
+fn sync_lock_check(r: &mut Report) -> Result<(), String> {
+    for locked in [true, false] {
+        let mut p = Project::new("Sync lock");
+        p.settings.frame_rate = FrameRate::new(30, 1);
+        let item = editor_core::MediaItem { id: editor_core::Id::new(), name: "a".into(), kind: editor_core::MediaKind::Video, file_name: "a.mp4".into(), duration: secs(20.0),
+            width: 640, height: 360, frame_rate: Some(FrameRate::new(30, 1)), has_audio: false, extra: Default::default() };
+        let id = item.id;
+        p.media.push(item);
+        let v1 = p.tracks[0].id;
+        let v2 = p.add_track(TrackKind::Video);
+        let a = p.insert(id, v1, Time::ZERO, PlaceMode::NearestFree, false).map_err(|e| format!("{e:?}"))?.id;
+        p.trim_end(a, secs(6.0), false).map_err(|e| format!("{e:?}"))?;
+        let x = p.insert(id, v2, secs(4.0), PlaceMode::NearestFree, false).map_err(|e| format!("{e:?}"))?.id;
+        p.trim_end(x, secs(6.0), false).map_err(|e| format!("{e:?}"))?;
+        if let Some(t) = p.tracks.iter_mut().find(|t| t.id == v2) { t.sync_locked = locked; }
+        // Take out 1–2 s of the first track only.
+        p.set_in_point(Some(secs(1.0)));
+        p.set_out_point(Some(secs(2.0)));
+        p.extract(Some(&[v1])).map_err(|e| format!("{e:?}"))?;
+        let moved = p.clip(x).map(|c| c.start.as_seconds()).unwrap_or(-1.0);
+        let want = if locked { 3.0 } else { 4.0 };
+        r.check(&format!("sync lock {}: the other track {}", if locked { "on" } else { "off" }, if locked { "moves along" } else { "stays" }), (moved - want).abs() < 0.04 && p.problems().is_empty(), format!("starts at {moved:.3} s (want {want}), {:?}", p.problems()));
+    }
+    Ok(())
+}
+
+/// A J cut: the picture starts later and its sound doesn't; the export has the sound before the picture.
+fn split_edit_check(r: &mut Report, folder: &Path, made: &Made) -> Result<(), String> {
+    let mut p = Project::new("J cut");
+    p.settings = made.project.settings.clone();
+    let video = super::win::item("pattern", &made.files.video, &made.video);
+    let vid = video.id;
+    p.media.push(video);
+    let v1 = p.tracks[0].id;
+    let c = p.insert(vid, v1, Time::ZERO, PlaceMode::NearestFree, true).map_err(|e| format!("place: {e:?}"))?.id;
+    p.trim_end(c, secs(3.0), false).map_err(|e| format!("trim: {e:?}"))?;
+    p.trim_edge_alone(c, true, secs(0.5)).map_err(|e| format!("{e:?}"))?;
+    let picture = p.clip(c).cloned().ok_or("lost the picture")?;
+    let sound: Vec<_> = p.tracks.iter().filter(|t| t.kind == TrackKind::Audio).flat_map(|t| &t.clips).cloned().collect();
+    r.check("split edit: the picture starts at 0.5 s and the sound at 0", (picture.start.as_seconds() - 0.5).abs() < 0.04 && sound.len() == 1 && sound[0].start == Time::ZERO && p.problems().is_empty(), format!("picture {:.3}, sound {:?}, {:?}", picture.start.as_seconds(), sound.iter().map(|s| s.start.as_seconds()).collect::<Vec<_>>(), p.problems()));
+    let out = folder.join("export-jcut.mp4");
+    run_export(r, "J cut export", ExportJob::start(p.clone(), made.media.clone(), out.clone(), ExportSettings::for_project(&p)))?;
+    let server = FrameServer::new();
+    match exact_frame(&server, &out, 0.2, SRC_W, SRC_FPS) { Ok(f) => { r.check("split edit: black before the picture", dark(&f), ""); } Err(e) => { r.check("split edit: early frame", false, e); } }
+    // The picture is still in step with its sound: timeline 0.7 s shows the media's frame 21.
+    match exact_frame(&server, &out, 0.7, SRC_W, SRC_FPS) { Ok(f) => check_pattern(r, "split edit: the picture is in step at 0.7 s", &f, 21, 1.0, 40.0), Err(e) => { r.check("split edit: frame", false, e); } }
+    let (s, rate) = read_sound(&out)?;
+    let tone = TONE_LEVEL / 2f64.sqrt();
+    r.check("split edit: the sound is heard before the picture", (rms(&s, rate, 0.1, 0.4) - tone).abs() < tone * 0.15, format!("RMS {:.3} at 0.1–0.4 s", rms(&s, rate, 0.1, 0.4)));
+    Ok(())
+}
+
+/// A remix to a given length keeps the tempo and the beats' places.
+fn music_remix_check(r: &mut Report, folder: &Path, made: &Made) -> Result<(), String> {
+    use editor_core::music_remix::{plan_remix, MusicRemixCrossfade, MusicRemixSettings};
+    let path = made.media.join("song.wav");
+    mono_wav16(&path, 44_100, &click_track(44_100, 24.0, 120.0))?;
+    let probe = media::probe(&path)?;
+    let signal = analysis::sound_signal::read_file_signal(&path, probe.duration, &analysis::job::Cancel::new(), &mut |_| {}).map_err(|e| format!("{e:?}"))?;
+    let target = secs(14.0);
+    let plan = plan_remix(&signal, None, target, &MusicRemixSettings::default(), &mut |_| {}, &|| false).map_err(|e| format!("{e:?}"))?;
+    r.check("remix: the plan is within a beat of the target", plan.error().as_seconds().abs() <= plan.beat.as_seconds() * 1.01 && !plan.segments.is_empty(), format!("{:.2} s for {:.2} s, beat {:.3} s, {} segments, {} jumps", plan.duration.as_seconds(), target.as_seconds(), plan.beat.as_seconds(), plan.segments.len(), plan.jumps.len()));
+    let mut p = Project::new("Remix");
+    p.settings = made.project.settings.clone();
+    let item = super::win::item("song", &path, &probe);
+    let id = item.id;
+    p.media.push(item);
+    let a1 = p.tracks.iter().find(|t| t.kind == TrackKind::Audio).ok_or("no audio track")?.id;
+    let c = p.insert(id, a1, Time::ZERO, PlaceMode::NearestFree, false).map_err(|e| format!("place: {e:?}"))?.id;
+    p.apply_music_remix(&plan, c, None, MusicRemixCrossfade::Short).map_err(|e| format!("{e:?}"))?;
+    let length = p.duration().as_seconds();
+    r.check("remix: applied, the timeline is as long as the plan, no problems", (length - plan.duration.as_seconds()).abs() < 0.1 && p.problems().is_empty(), format!("{length:.2} s, {:?}", p.problems()));
+    let out = folder.join("export-remix.wav");
+    let settings = crate::export::AudioExportSettings { format: crate::export::AudioFormat::Wav, range: None, loudness_target: None };
+    run_export(r, "remix export", ExportJob::start_audio(p.clone(), made.media.clone(), out.clone(), settings))?;
+    let grid = analysis::beats::detect_beats(out.clone(), secs(length), editor_core::beats::BeatSettings::default()).wait().map_err(|e| format!("{e:?}"))?;
+    match grid {
+        Some(g) => {
+            let spacing: Vec<f64> = g.beats.windows(2).map(|w| (w[1] - w[0]).as_seconds()).collect();
+            let worst = spacing.iter().map(|s| (s - 0.5).abs()).fold(0.0, f64::max);
+            r.check("remix: the exported remix is still 120 BPM with even beats", (g.bpm - 120.0).abs() < 1.5 && worst < 0.04, format!("{:.2} BPM, {} beats, worst spacing error {worst:.3} s", g.bpm, g.beats.len()));
+        }
+        None => { r.check("remix: the exported remix has a beat", false, "none found"); }
+    }
     Ok(())
 }
