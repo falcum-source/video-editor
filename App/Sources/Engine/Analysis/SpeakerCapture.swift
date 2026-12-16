@@ -44,9 +44,10 @@ struct SpeakerCapture {
     mutating func add(_ pcm: ArraySlice<Float>, stream: Int, complete: Bool) {
         guard !pcm.isEmpty else { return }
         var energy = 0.0, peak = 0.0
-        // At most 100 energy values per word. Partial tracks only contribute a veto.
+        // Keep the original 20 ms blocks through two seconds. Pool consecutive
+        // blocks for longer words so both mics still have at most 100 values.
         var envelope: [Double] = []
-        let compareShape = complete && pcm.count <= 96_000
+        let blocks = 1 + (pcm.count - 1) / 960
         for start in stride(from: pcm.startIndex, to: pcm.endIndex, by: 960) {
             let end = min(start + 960, pcm.endIndex)
             var sum = 0.0, squares = 0.0
@@ -61,7 +62,15 @@ struct SpeakerCapture {
             energy += power
             let block = power / max(n, 240)
             peak = max(peak, block)
-            if compareShape { envelope.append(block) }
+            if complete {
+                if blocks <= 100 {
+                    envelope.append(block)
+                } else {
+                    let index = (start - pcm.startIndex) / 960 * 100 / blocks
+                    if index == envelope.count { envelope.append(block) }
+                    else { envelope[index] += block }
+                }
+            }
         }
         let reading = complete ? SpeakerReading.measure(pcm) : nil
         inputs.append(Input(stream: stream, peak: peak, power: energy / Double(pcm.count),
