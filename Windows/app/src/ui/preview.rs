@@ -220,7 +220,45 @@ pub fn place_picture(area: Rect, w: f32, h: f32, transform: &editor_core::ClipTr
     Rect::from_center_size(centre, size)
 }
 
+/// What the quality box says: a short label ("Auto 70% · proxy · 12 dropped") and, for its tooltip, why.
+pub fn quality_indicator(quality: PreviewQuality, scale: f64, reason: editor_core::adaptive_preview::AdaptiveReason, proxies_in_use: bool,
+                         playing: bool, dropped: u64) -> (String, String) {
+    use editor_core::adaptive_preview::AdaptiveReason as R;
+    let lowered = quality == PreviewQuality::Automatic && scale < 0.995;
+    let mut label = match quality {
+        PreviewQuality::Automatic if lowered => format!("Auto {:.0}%", scale * 100.0),
+        q => q.title().to_string(),
+    };
+    let mut why = match quality {
+        PreviewQuality::Automatic if lowered => format!("Automatic quality is drawing at {:.0}% of the usual size{}.", scale * 100.0, match reason {
+            R::DroppedFrames => ", because frames were skipped while playing",
+            R::SlowFrames => ", because frames took too long to draw",
+            R::Heat => ", because the computer is hot",
+            R::LowPower => ", because power saving is on",
+            R::Memory => ", because memory is short",
+            _ => "",
+        }),
+        PreviewQuality::Automatic => "Automatic quality draws as sharp as the monitor shows, and gets smaller by itself if playing struggles.".to_string(),
+        q => format!("The preview is fixed at {} of the project's size.", q.title()),
+    };
+    if proxies_in_use {
+        label.push_str(" · proxy");
+        why.push_str(" Smaller proxy files stand in for the originals while you edit; exports use the originals.");
+    }
+    if playing && dropped > 0 {
+        label.push_str(&format!(" · {dropped} dropped"));
+        why.push_str(&format!(" {dropped} frame{} skipped since playing began.", if dropped == 1 { " was" } else { "s were" }));
+    }
+    why.push_str(" Click to change it. Exports are always full quality.");
+    (label, why)
+}
+
 impl Preview {
+    /// The quality box's label and tooltip for what the preview is doing now.
+    pub fn quality_status(&self, quality: PreviewQuality) -> (String, String) {
+        quality_indicator(quality, self.adaptive.policy.scale(), self.adaptive.policy.reason(), !self.proxies.is_empty(), self.stats.playing(), self.stats.dropped)
+    }
+
     /// The widest picture to ask for: the quality's, and for Automatic smaller while playing struggles.
     fn max_width(&self, project_width: i64, shown: f32) -> u32 {
         let width = self.quality.max_width(project_width, shown);
@@ -826,6 +864,26 @@ fn play_button(ui: &mut egui::Ui, playing: bool) -> egui::Response {
 /// Two thin bars, left and right, showing how loud the sound is while playing.
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_quality_box_says_what_the_preview_is_doing_and_why() {
+        use editor_core::adaptive_preview::AdaptiveReason as R;
+        let (l, why) = quality_indicator(PreviewQuality::Automatic, 1.0, R::None, false, false, 0);
+        assert_eq!(l, "Automatic");
+        assert!(why.contains("Click to change"));
+        let (l, why) = quality_indicator(PreviewQuality::Automatic, 0.7, R::DroppedFrames, false, true, 0);
+        assert_eq!(l, "Auto 70%");
+        assert!(why.contains("70%") && why.contains("skipped while playing"));
+        let (l, _) = quality_indicator(PreviewQuality::Half, 0.5, R::SlowFrames, true, true, 12);
+        assert_eq!(l, "1/2 · proxy · 12 dropped", "a fixed quality ignores the automatic level");
+        let (_, why) = quality_indicator(PreviewQuality::Quarter, 1.0, R::None, false, true, 1);
+        assert!(why.contains("1 frame was skipped") && why.contains("1/4"));
+        // Drops are only reported while playing.
+        assert_eq!(quality_indicator(PreviewQuality::Full, 1.0, R::None, false, false, 40).0, "Full");
+        let (l, why) = quality_indicator(PreviewQuality::Automatic, 0.5, R::Heat, false, false, 0);
+        assert_eq!(l, "Auto 50%");
+        assert!(why.contains("hot"));
+    }
+
     use super::*;
     use editor_core::{FrameRate, Id, MediaItem, PlaceMode};
 

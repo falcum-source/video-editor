@@ -14,7 +14,7 @@ use std::sync::{OnceLock, RwLock};
 pub enum Action {
     // File
     NewProject, NewSequence, OpenProject, Save, Import, ImportProject, Export, CloseProject, Exit,
-    ArchiveProject, Versions, OpenArchive, ExportQueue, ProjectSettings, PlayAround, Caches, ExportFrame, ExportGif, ExportForEditors, ExportChapters,
+    ArchiveProject, Versions, OpenArchive, ExportQueue, ProjectSettings, PlayAround, SoundReview, Caches, ExportFrame, ExportGif, ExportForEditors, ExportChapters,
     // Edit
     Undo, Redo, Cut, Copy, Paste, PasteInsert, Delete, RippleDelete, SelectAll, Deselect, Preferences,
     // Clip
@@ -47,10 +47,10 @@ pub enum Action {
 
 impl Action {
     /// Every action, in menu order.
-    pub const ALL: [Action; 175] = {
+    pub const ALL: [Action; 176] = {
         use Action::*;
         [NewProject, NewSequence, OpenProject, Save, Import, ImportProject, Export, CloseProject, Exit,
-         ArchiveProject, Versions, OpenArchive, ExportQueue, ProjectSettings, PlayAround, Caches, ExportFrame, ExportGif, ExportForEditors, ExportChapters,
+         ArchiveProject, Versions, OpenArchive, ExportQueue, ProjectSettings, PlayAround, SoundReview, Caches, ExportFrame, ExportGif, ExportForEditors, ExportChapters,
          Undo, Redo, Cut, Copy, Paste, PasteInsert, Delete, RippleDelete, SelectAll, Deselect, Preferences,
          Split, SplitAll, RippleTrimPrevious, RippleTrimNext, Speed, DetachAudio, Unlink, Duplicate, AddTransition,
          AddAudioTransition, AddTitle, Nest, Unnest, OpenCompound, AddAdjustmentLayer, CreateMulticam,
@@ -78,7 +78,7 @@ impl Action {
             ImportProject => "Import project…", Export => "Export…", CloseProject => "Close project", Exit => "Exit",
             ArchiveProject => "Archive project…", Versions => "Versions…", Caches => "Caches…", OpenArchive => "Open archive…",
             ExportFrame => "Export frame…", ExportGif => "Export GIF…",
-            ExportQueue => "Export queue…", ProjectSettings => "Project settings…", PlayAround => "Play around playhead", ExportForEditors => "Export for other editors…", ExportChapters => "Export chapters…",
+            ExportQueue => "Export queue…", ProjectSettings => "Project settings…", PlayAround => "Play around playhead", SoundReview => "Sound review…", ExportForEditors => "Export for other editors…", ExportChapters => "Export chapters…",
             Undo => "Undo", Redo => "Redo", Cut => "Cut", Copy => "Copy", Paste => "Paste", PasteInsert => "Paste insert", Delete => "Delete",
             RippleDelete => "Ripple delete", SelectAll => "Select all", Deselect => "Deselect all",
             Split => "Add edit", SplitAll => "Add edit to all tracks", RippleTrimPrevious => "Ripple trim previous edit to playhead",
@@ -127,7 +127,7 @@ impl Action {
             Undo | Redo | Cut | Copy | Paste | PasteInsert | Delete | RippleDelete | SelectAll | Deselect | Preferences => "Edit",
             Split | SplitAll | RippleTrimPrevious | RippleTrimNext | Speed | DetachAudio | Unlink | Duplicate
             | AddTransition | AddAudioTransition | AddTitle | Nest | Unnest | OpenCompound | AddAdjustmentLayer
-            | CreateMulticam | DetectBeats | SplitAtScenes | RemoveSilences | FindHighlights | AutoDuck | ReduceNoise | RemixMusic | PrepareRemoveBackground | GetCutoutModels => "Clip",
+            | CreateMulticam | DetectBeats | SplitAtScenes | RemoveSilences | SoundReview | FindHighlights | AutoDuck | ReduceNoise | RemixMusic | PrepareRemoveBackground | GetCutoutModels => "Clip",
             AddVideoTrack | AddAudioTrack | AddMarker | AddChapterMarker | AddRangeMarker | NextEdit | PreviousEdit | NextMarker | PreviousMarker | MarkIn
             | MarkOut | MarkClip | Lift | Extract | ClearInOut | GoToIn | GoToOut | ClearIn | ClearOut | RemoveMarker | SelectClipAtPlayhead | ToggleClipEnabled | RenameClip | ClearAllMarkers | MarkSelection | NextGap | PreviousGap | ExtendEdit | ZoomIn | ZoomOut | ZoomFit | CloseCompound | RenderInToOut | RenderSelection | RenderAll
             | DeleteRenderFiles | ToggleSnap | SnapToBeats | ClearBeats | ReframeSequence | VoiceOver | MatchFrame | ReverseMatchFrame | RevealInBin | TrimMode | NudgeBackFive | NudgeForwardFive | NudgeClipBack | NudgeClipForward | NudgeClipBackFive | NudgeClipForwardFive | CloseGaps
