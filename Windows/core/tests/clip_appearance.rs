@@ -52,3 +52,18 @@ fn older_projects_open_switched_on_and_unknown_labels_drop() {
     let back: Clip = serde_json::from_value(json).unwrap();
     assert!(back.enabled && back.label.is_none() && back.name.is_none());
 }
+
+#[test]
+fn a_disabled_clip_changes_the_render_units_and_drops_its_transitions() {
+    let (mut p, video, _, image, v1, _) = make_project();
+    let a = p.insert(image, v1, s(0.0), PlaceMode::Overwrite, false).unwrap();
+    let b = p.insert(video, v1, a.end(), PlaceMode::Overwrite, false).unwrap();
+    p.set_transition(b.id, Some(Transition::new(TransitionKind::CrossDissolve, s(1.0)))).unwrap();
+    let on = render_cache::video_segments(&p);
+    assert!(on.iter().any(|seg| seg.layers.iter().any(|l| l.transition.is_some())));
+    p.set_clip_enabled(a.id, false).unwrap();
+    let off = render_cache::video_segments(&p);
+    assert_ne!(on, off);
+    assert!(off.iter().all(|seg| seg.layers.iter().all(|l| l.transition.is_none() && l.clip.id != a.id)));
+    assert_eq!(off.last().unwrap().range.end(), p.duration());
+}

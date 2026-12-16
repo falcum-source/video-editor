@@ -50,4 +50,18 @@ final class ClipAppearanceTests: XCTestCase {
         XCTAssertNil(back.label)
         XCTAssertNil(back.name)
     }
+
+    func testADisabledClipChangesTheRenderUnitsAndDropsItsTransitions() throws {
+        var (p, video, _, image, v1, _) = makeProject()
+        let a = try p.append(media: image, toTrack: v1)
+        let b = try p.insert(media: video, inTrack: v1, at: a.end, linkSound: false)
+        try p.setTransition(b.id, Transition(kind: .crossDissolve, duration: s(1)))
+        let on = RenderPlan.videoSegments(p)
+        XCTAssertTrue(on.contains { $0.layers.contains { $0.transition != nil } })
+        try p.setClipEnabled(a.id, to: false)
+        let off = RenderPlan.videoSegments(p)
+        XCTAssertNotEqual(on, off)
+        XCTAssertTrue(off.allSatisfy { $0.layers.allSatisfy { $0.transition == nil && $0.clip.id != a.id } })
+        XCTAssertEqual(off.last?.range.end, p.duration)
+    }
 }

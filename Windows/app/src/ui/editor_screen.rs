@@ -926,6 +926,26 @@ impl EditorScreen {
         self.workspaces.focus(Panel::Source);
     }
 
+    /// Reverse match frame: the playhead goes to where the timeline shows the moment the Source monitor is on (the
+    /// nearest clip of that file that covers it).
+    fn reverse_match_frame(&mut self) {
+        let Some(media) = self.source.media() else { return };
+        let at = self.source.time();
+        let playhead = self.editor.playhead();
+        let found = self.editor.project().tracks.iter().flat_map(|t| t.clips.iter()).filter(|c| c.media_id == media && c.enabled)
+            .filter_map(|c| {
+                let (a, b) = (c.source_time(c.start), c.source_time(c.end()));
+                if at < a.min(b) || at > a.max(b) { return None; }
+                let t = c.timeline_time_at_source(at).clamped(c.start, c.end());
+                Some(t)
+            })
+            .min_by_key(|t| (t.0 - playhead.0).abs());
+        match found {
+            Some(t) => { self.editor.seek(t); self.workspaces.focus(Panel::Program); }
+            None => self.editor.show_message("No clip on the timeline shows that moment of the file."),
+        }
+    }
+
     /// Reveal in Project panel: the selected clip's media is shown and selected in the list.
     fn reveal_in_bin(&mut self) {
         let Some(clip) = self.clip_for_match(true) else {
@@ -998,6 +1018,7 @@ impl EditorScreen {
             Lift | Extract => p.marked_range().is_some(),
             NudgeBackFive | NudgeForwardFive => self.timeline.trim_edit.is_some(),
             MatchFrame => !p.is_empty(),
+            ReverseMatchFrame => self.source.media().is_some(),
             RevealInBin => clip.is_some(),
             PipLayout => self.editor.selected_ids().iter().any(|id| p.locate(*id).is_some_and(|(t, _)| p.tracks[t].kind == TrackKind::Video && !p.tracks[t].locked)),
             Group => self.editor.selected_ids().len() > 1 && unlocked,
@@ -1094,6 +1115,7 @@ impl EditorScreen {
             Caches => self.caches.open(&self.editor),
             VoiceOver => self.voice_toggle = true,
             MatchFrame => self.match_frame(),
+            ReverseMatchFrame => self.reverse_match_frame(),
             RevealInBin => self.reveal_in_bin(),
             TrimMode => { self.timeline.trim_mode = !self.timeline.trim_mode; if !self.timeline.trim_mode { self.timeline.trim_edit = None; } }
             // In trim mode with an edit picked, the comma and full stop nudge it instead of inserting or overwriting.
@@ -1166,6 +1188,16 @@ impl EditorScreen {
             AddVideoTrack => e.add_track(TrackKind::Video),
             AddAudioTrack => e.add_track(TrackKind::Audio),
             AddMarker => e.add_marker(),
+            AddChapterMarker => {
+                // A marker of the chapter kind, named in order, at the playhead.
+                let n = e.project().markers.iter().filter(|m| super::marker_extras::kind_of(m) == super::marker_extras::MarkerKind::Chapter).count() + 1;
+                let at = playhead;
+                e.edit("Add chapter marker", |p: &mut Project| {
+                    let id = p.add_marker(at, &format!("Chapter {n}"), editor_core::MarkerColor::Green).id;
+                    if let Some(m) = p.markers.iter_mut().find(|m| m.id == id) { super::marker_extras::set_kind(m, super::marker_extras::MarkerKind::Chapter); }
+                    Ok::<_, editor_core::EditError>(())
+                });
+            }
             AddRangeMarker => {
                 // A marker over the marked part, as long as it: one undo step.
                 if let Some(range) = e.project().marked_range() {
