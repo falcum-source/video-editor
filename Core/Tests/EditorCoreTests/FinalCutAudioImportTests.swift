@@ -5,17 +5,18 @@ final class FinalCutAudioImportTests: XCTestCase {
     private let disabled = #"<audio-channel-source srcCh="1" enabled="0"/>"#
     private let second = #"<audio-channel-source srcCh="2"/>"#
 
-    private func read(_ body: String, layout: String = #"audioSources="2" audioChannels="2""#) throws -> ImportedProject {
+    private func read(_ body: String, layout: String = #"audioSources="2" audioChannels="2""#,
+                      timecode: String = "0s", frame: String = "1/30s") throws -> ImportedProject {
         let xml = """
         <fcpxml version="1.10">
           <resources>
-            <format id="r1" frameDuration="1/30s" width="1920" height="1080"/>
-            <asset id="r2" name="Take" start="0s" duration="1s" hasAudio="1" \(layout)>
+            <format id="r1" frameDuration="\(frame)" width="1920" height="1080"/>
+            <asset id="r2" name="Take" start="\(timecode)" duration="10s" hasAudio="1" \(layout)>
               <media-rep kind="original-media" src="Media/reel.wav"/>
             </asset>
           </resources>
           <library><event name="Event"><project name="Demo">
-            <sequence format="r1" duration="1s"><spine>\(body)</spine></sequence>
+            <sequence format="r1" duration="10s"><spine>\(body)</spine></sequence>
           </project></event></library>
         </fcpxml>
         """
@@ -54,6 +55,141 @@ final class FinalCutAudioImportTests: XCTestCase {
             let result = try read(piece, layout: "audioSources=\"1\" audioChannels=\"\(count)\"")
             XCTAssertFalse(try XCTUnwrap(result.project.audioTracks.first?.clips.first).muted)
             XCTAssertTrue(result.warnings.isEmpty)
+        }
+    }
+
+    func testAnUnverifiedFirstChannelCannotEnableAnEntireRecording() throws {
+        let body = #"<asset-clip ref="r2" duration="1s"><audio-channel-source srcCh="1"/></asset-clip>"#
+        for layout in ["", #"audioSources="1""#, #"audioSources="bad" audioChannels="1""#,
+                       #"audioSources="0" audioChannels="1""#, #"audioChannels="2""#] {
+            try checkMuted(read(body, layout: layout))
+        }
+        let full = try read(#"<asset-clip ref="r2" duration="1s"/>"#, layout: "")
+        XCTAssertFalse(try XCTUnwrap(full.project.audioTracks.first?.clips.first).muted)
+        XCTAssertTrue(full.warnings.isEmpty)
+        let unknownPair = "<asset-clip ref=\"r2\" duration=\"1s\">" + disabled + second + "</asset-clip>"
+        try checkMuted(read(unknownPair, layout: #"audioSources="2""#))
+    }
+
+    private let camera = #"hasVideo="1" format="r1" audioSources="2" audioChannels="2""#
+
+    func testSplitCameraAndComponentEditsKeepOnlyTheChosenMicrophoneRange() throws {
+        let short = #"<audio-channel-source srcCh="2" start="3603s" duration="1s"/>"#
+        let cases = [
+            (#"audioStart="3603s" audioDuration="1s""#, second),
+            ("", short),
+            (#"audioStart="3602s" audioDuration="3s""#, short)
+        ]
+        for (split, component) in cases {
+            let take = """
+            <asset-clip ref="r2" offset="1s" start="3602s" duration="4s" \(split)>
+                <adjust-volume amount="-6dB"/>\(disabled)\(component)
+            </asset-clip>
+            """
+            let result = try read(take, layout: camera, timecode: "3600s")
+            XCTAssertTrue(result.warnings.isEmpty, "\(result.warnings)")
+            let p = result.project
+            let video = try XCTUnwrap(p.videoTracks.first?.clips.first)
+            XCTAssertTrue(video.muted)
+            XCTAssertEqual(video.start, Time(seconds: 1))
+            XCTAssertEqual(video.duration, Time(seconds: 4))
+            let audio = try XCTUnwrap(p.audioTracks.first?.clips.first)
+            XCTAssertFalse(audio.muted)
+            XCTAssertEqual(audio.audioStreamIndex, 1)
+            XCTAssertEqual(audio.start, Time(seconds: 2))
+            XCTAssertEqual(audio.sourceStart, Time(seconds: 3))
+            XCTAssertEqual(audio.duration, Time(seconds: 1))
+            XCTAssertEqual(audio.volume, pow(10, -6.0 / 20), accuracy: 0.000001)
+            XCTAssertEqual(p.problems(), [])
+        }
+    }
+
+    func testAnEarlyAndALateSoundCanOverlapWithoutCuttingEitherMicrophone() throws {
+        let body = """
+        <asset-clip ref="r2" start="1s" duration="3s" audioStart="1s" audioDuration="4s">\(disabled)\(second)</asset-clip>
+        <asset-clip ref="r2" start="6s" duration="3s" audioStart="5s" audioDuration="4s">\(disabled)\(second)</asset-clip>
+        """
+        let result = try read(body, layout: camera)
+        let sounds = result.project.audioTracks.flatMap(\.clips).sorted { $0.start < $1.start }
+        XCTAssertEqual(sounds.map(\.start), [.zero, Time(seconds: 2)])
+        XCTAssertEqual(sounds.map(\.duration), [Time(seconds: 4), Time(seconds: 4)])
+        XCTAssertEqual(sounds.map(\.sourceStart), [Time(seconds: 1), Time(seconds: 5)])
+        XCTAssertTrue(result.project.videoTracks.flatMap(\.clips).allSatisfy(\.muted))
+        XCTAssertEqual(result.project.problems(), [])
+        XCTAssertTrue(result.warnings.isEmpty)
+    }
+
+    func testAudioOnlyBoundariesRoundInwardsAtNTSCAndKeepTheirSourceTime() throws {
+        let body = #"<asset-clip ref="r2" duration="4s" audioStart="1s" audioDuration="1s"/>"#
+        let result = try read(body, frame: "1001/30000s")
+        let audio = try XCTUnwrap(result.project.audioTracks.first?.clips.first)
+        XCTAssertEqual(audio.start, FrameRate.ntsc30.ceil(Time(seconds: 1)))
+        XCTAssertEqual(audio.sourceStart, audio.start)
+        XCTAssertEqual(audio.end, FrameRate.ntsc30.floor(Time(seconds: 2)))
+        XCTAssertEqual(audio.audioStream, Clip.allAudioStreams)
+        XCTAssertEqual(result.project.problems(), [])
+    }
+
+    func testWrappedSoundUsesItsOwnPositionAndSourceInsteadOfThePictureRange() throws {
+        let body = """
+        <clip offset="1s" duration="4s">
+            <video ref="r2" offset="0s" start="1s" duration="4s"/>
+            <audio ref="r2" offset="1s" start="5s" duration="2s" srcCh="2"/>
+            \(disabled)\(second)
+        </clip>
+        """
+        let result = try read(body, layout: camera)
+        let p = result.project
+        XCTAssertTrue(result.warnings.isEmpty, "\(result.warnings)")
+        XCTAssertTrue(try XCTUnwrap(p.videoTracks.first?.clips.first).muted)
+        let audio = try XCTUnwrap(p.audioTracks.first?.clips.first)
+        XCTAssertEqual(audio.audioStreamIndex, 1)
+        XCTAssertEqual(audio.start, Time(seconds: 2))
+        XCTAssertEqual(audio.duration, Time(seconds: 2))
+        XCTAssertEqual(audio.sourceStart, Time(seconds: 5))
+        XCTAssertEqual(p.problems(), [])
+        let picture = try read(#"<clip duration="4s"><video ref="r2" duration="4s"/></clip>"#, layout: camera)
+        XCTAssertTrue(try XCTUnwrap(picture.project.videoTracks.first?.clips.first).muted)
+    }
+
+    func testSplitEditsSurviveBothXMLFormats() throws {
+        let cameraClip = """
+        <asset-clip ref="r2" start="1s" duration="4s" audioStart="2s" audioDuration="1s">
+            \(disabled)\(second)
+        </asset-clip>
+        """
+        let p = try read(cameraClip, layout: camera).project
+        for format in [ExchangeFormat.xmeml, .fcpxml] {
+            let file = ExchangeExporter.export(p, format: format)
+            let back = try ProjectImporter.importProject(data: Data(file.text.utf8), fileName: file.fileName).project
+            XCTAssertTrue(try XCTUnwrap(back.videoTracks.first?.clips.first).muted)
+            let sounds = back.audioTracks.flatMap(\.clips)
+            XCTAssertEqual(sounds.count, 1)
+            let audio = try XCTUnwrap(sounds.first)
+            XCTAssertEqual(audio.audioStreamIndex, 1)
+            XCTAssertEqual(audio.start, Time(seconds: 1))
+            XCTAssertEqual(audio.duration, Time(seconds: 1))
+            XCTAssertEqual(audio.sourceStart, Time(seconds: 2))
+            XCTAssertFalse(audio.muted)
+            XCTAssertEqual(back.problems(), [])
+        }
+    }
+
+    func testMalformedRetimeOrConflictingTimingCannotRestoreSoundOutsideTheEdit() throws {
+        let cases = [
+            (#"audioStart="invalid" audioDuration="1s""#, disabled + second),
+            (#"audioStart="1s" audioDuration="0s""#, disabled + second),
+            ("", disabled + #"<audio-channel-source srcCh="2" start="1s" duration="bogus"/>"#),
+            ("", #"<audio-channel-source srcCh="1" start="1s" duration="1s"/>"# + second),
+            (#"audioStart="2s" audioDuration="1s""#,
+             #"<timeMap><timept time="0s" value="0s"/><timept time="4s" value="8s"/></timeMap>"# + disabled + second)
+        ]
+        for (timing, components) in cases {
+            let body = "<asset-clip ref=\"r2\" duration=\"4s\" \(timing)>" + components + "</asset-clip>"
+            let result = try read(body, layout: camera)
+            XCTAssertTrue(try XCTUnwrap(result.project.videoTracks.first?.clips.first).muted)
+            XCTAssertTrue(result.project.audioTracks.flatMap(\.clips).allSatisfy(\.muted))
+            XCTAssertTrue(result.warnings.contains { $0.contains("muted") })
         }
     }
 

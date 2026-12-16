@@ -270,7 +270,7 @@ enum FCPXMLImporter {
             if a.audio, enable != "video" {
                 routeAudio(el, key: a.key, asset: assets[ref], raw: &raw, label: label)
             }
-            return add(raw, video: asVideo, ctx)
+            return addTimed(raw, video: asVideo, element: el, localStart: localStart, context: ctx)
         }
 
         /// A component's gain is safe on the whole clip only when every active
@@ -301,6 +301,13 @@ enum FCPXMLImporter {
             var active = components.filter { $0["enabled"] != "0" && $0["active"] != "0" }
             if !components.isEmpty && active.isEmpty {
                 raw.muted = true
+                return
+            }
+            if !(1...256).contains(declared) ||
+                (asset?["audioSources"] != nil && asset?["audioSources"].flatMap(Int.init) == nil) ||
+                (asset?["audioChannels"] != nil && (total ?? 0) < declared) {
+                raw.muted = true
+                builder.warn("The audio source counts on \(label) are invalid. Its audio was muted.")
                 return
             }
             guard let gain = Self.commonGain(active), (gain * raw.volume).isFinite,
@@ -336,8 +343,8 @@ enum FCPXMLImporter {
                 }
             }
             guard declared > 1 else {
-                if active.count < components.count || (!components.isEmpty &&
-                    Self.sourceWidths(components, declared: components.count, total: total) == nil) {
+                if active.count < components.count || (!components.isEmpty && (total == nil ||
+                    Self.sourceWidths(components, declared: components.count, total: total) == nil)) {
                     raw.muted = true
                     builder.warn("Individual channels of a single source on \(label) can’t be selected. Its audio was muted.")
                 }
@@ -364,7 +371,8 @@ enum FCPXMLImporter {
                 }
                 return
             }
-            guard let widths = Self.sourceWidths(components, declared: declared, total: total),
+            guard (total != nil || active.count == declared),
+                  let widths = Self.sourceWidths(components, declared: declared, total: total),
                   active.count == 1 || active.count == declared else {
                 raw.muted = true
                 builder.warn("The microphone layout for \(label) can’t be represented. Its audio was muted.")
@@ -432,7 +440,7 @@ enum FCPXMLImporter {
             }
             let isVideo = (el.name == "video" || (el.name == "clip" && el.child("video") != nil)) && a.video
             let pieces = el.name == "audio" ? [el] : el.children("audio").filter { $0["lane"] == nil }
-            if isVideo && (!a.audio || el.name == "video" || el["srcEnable"] == "video") {
+            if isVideo && (!a.audio || el.name == "video" || el["srcEnable"] == "video" || pieces.isEmpty) {
                 raw.muted = true
             } else if pieces.count > 1 || pieces.first.map({ $0["ref"] != ref }) == true {
                 raw.muted = true
@@ -442,7 +450,8 @@ enum FCPXMLImporter {
             } else {
                 routeAudio(el, key: a.key, asset: assets[ref], raw: &raw, label: label, audio: pieces.first)
             }
-            return add(raw, video: isVideo, ctx)
+            return addTimed(raw, video: isVideo, element: el, localStart: localStart, context: ctx,
+                            audioPiece: el.name == "clip" ? pieces.first : nil, assetStart: a.start)
         }
 
         mutating func add(_ raw: ImportBuilder.RawClip, video: Bool, _ ctx: Context) -> Added? {
@@ -685,7 +694,13 @@ enum FCPXMLImporter {
             adjustments(el, into: &raw, label: label, localStart: localStart)
             let asVideo = hasVideo && enable != "audio"
             if asVideo { raw.muted = raw.muted || enable == "video" || !hasAudio }
-            return add(raw, video: asVideo, ctx)
+            if let role = el.children("audio-role-source").first(where: {
+                $0["enabled"] == "0" || $0["active"] == "0" || !$0.children.isEmpty || $0["duration"] != nil || $0["start"] != nil
+            }) {
+                raw.muted = true
+                builder.warn("The individual audio role \(role["role"] ?? "") on \(label) can’t be represented. Its audio was muted.")
+            }
+            return addTimed(raw, video: asVideo, element: el, localStart: localStart, context: ctx)
         }
 
         /// Synchronised and multicam clips: their contents are laid out on the timeline in their place.
