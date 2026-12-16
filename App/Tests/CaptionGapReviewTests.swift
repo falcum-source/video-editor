@@ -78,6 +78,38 @@ final class CaptionGapReviewTests: XCTestCase {
     }
 
     @MainActor
+    func testBackgroundAndRetireCancelPlacementWithoutPublishingLateCaptions() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = ProjectStore(root: root)
+        var project = try store.create(name: "Interrupted")
+        let file = MediaItem(name: "Take", kind: .audio, fileName: "mic.wav", duration: Time(seconds: 2), hasAudio: true)
+        project.media = [file]
+        try project.insert(media: file.id, inTrack: project.audioTracks[0].id, at: .zero)
+        try store.save(project)
+        let model = EditorModel(project: project, store: store)
+        let word = TranscriptWord(text: "Saved.", start: .zero, duration: Time(seconds: 1))
+        let transcript = Transcript(mediaID: file.id, locale: "en", words: [word])
+        try model.transcripts.save(transcript)
+        let before = model.project
+        let progress = model.captionProgress
+        for exiting in [false, true] {
+            let stop = progress.$isPlacing.filter { $0 }.prefix(1).sink { _ in
+                if exiting { model.retire() } else { model.close() }
+            }
+            let added = await model.generateTranscriptCaptions(style: CaptionStyle())
+            stop.cancel()
+            XCTAssertFalse(added)
+            XCTAssertTrue(progress.isCancelled)
+            XCTAssertFalse(progress.isRunning)
+            XCTAssertEqual(model.project, before)
+            XCTAssertEqual(model.transcript(of: file.id), transcript)
+            XCTAssertFalse(model.canUndo)
+            XCTAssertEqual(model.isGone, exiting)
+        }
+    }
+
+    @MainActor
     func testReviewSurvivesNavigationCancellationAndDuplicateButExpiresOnEditOrSequenceSwitch() throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
