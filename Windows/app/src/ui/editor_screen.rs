@@ -226,6 +226,8 @@ impl EditorScreen {
             // A panel floating in a window of its own over the Editing workspace.
             "floating" => self.workspaces.focus(Panel::Scopes),
             "maximised" => self.maximized = Some(Panel::Timeline),
+            "project-list" => { self.maximized = Some(Panel::Project); self.bin.set_up_demo(true); }
+            "project-icons" => { self.maximized = Some(Panel::Project); self.bin.set_up_demo(false); }
             "command-palette" => self.palette.set_up_demo("panel"),
             "sequences" => {
                 // A second sequence with a clip in it, on its own tab beside the main one, and open in the Source
