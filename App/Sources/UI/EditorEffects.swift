@@ -135,18 +135,37 @@ struct EditorEffects: View {
             ColourGrading(model: model, clip: clip)
                 .id(clip.id)
             DisclosureGroup(isExpanded: $showColour) {
-                colourSlider("Exposure", \.exposure, -3...3)
-                colourSlider("Contrast", \.contrast, 0...2)
-                colourSlider("Saturation", \.saturation, 0...2)
-                colourSlider("Temperature", \.temperature, -1...1)
-                colourSlider("Tint", \.tint, -1...1)
+                ForEach(ColorParameter.allCases.filter { $0.gradeSection == nil }, id: \.self) { parameter in
+                    ColorParameterSlider(model: model, clip: clip, parameter: parameter,
+                                         label: parameter.title, limits: parameter.range) {
+                        $0.formatted(.number.precision(.fractionLength(2)))
+                    }
+                }
+                let cleared = clip.color.replacingBasic(with: .identity)
+                if !cleared.isIdentity {
+                    Button {
+                        guard model.selection == clip.id, !model.isDragging else { return }
+                        model.player.pause()
+                        model.adjustSelection("Reset basic colour") {
+                            $0.color = $0.color.replacingBasic(with: .identity)
+                        }
+                    } label: {
+                        Text("Reset basic colour").frame(maxWidth: .infinity, minHeight: 44)
+                    }
+                    .buttonStyle(StudioButton())
+                    .disabled(clip.color == cleared)
+                    .accessibilityHint("Keeps your look, grading and their keyframes.")
+                }
                 Button {
-                    model.adjustSelection("Colour") { $0.color = .identity }
+                    guard model.selection == clip.id, !model.isDragging else { return }
+                    model.player.pause()
+                    model.adjustSelection("Reset all colour") { $0.color = .identity }
                 } label: {
                     Text("Reset all colour").frame(maxWidth: .infinity, minHeight: 44)
                 }
                 .buttonStyle(StudioButton())
                 .disabled(clip.color.isIdentity)
+                .accessibilityHint("Removes all colour settings, looks and colour keyframes.")
             } label: {
                 Label("Colour", systemImage: "slider.horizontal.3")
                     .font(.footnote.weight(.semibold)).frame(minHeight: 44)
@@ -237,41 +256,6 @@ struct EditorEffects: View {
         ClipAttributesMenu(model: model)
     }
 
-    private func colourSlider(_ name: String, _ path: WritableKeyPath<ColorAdjustment, Double>,
-                              _ limits: ClosedRange<Double>) -> some View {
-        let normal = ColorAdjustment.identity[keyPath: path]
-        let value = Binding<Double>(
-            get: { model.selectedClip?.color[keyPath: path] ?? normal },
-            set: { value in model.adjustSelection("Colour") { $0.color[keyPath: path] = value } }
-        )
-        let reading = value.wrappedValue.formatted(.number.precision(.fractionLength(2)))
-        return VStack(spacing: 0) {
-            HStack(spacing: 4) {
-                Text(name)
-                Spacer(minLength: 0)
-                Text(reading).foregroundStyle(Studio.sky)
-                Button {
-                    value.wrappedValue = normal
-                } label: {
-                    Image(systemName: "arrow.counterclockwise").frame(width: 44, height: 44)
-                }
-                .accessibilityLabel("Reset \(name)")
-                .disabled(value.wrappedValue == normal)
-            }
-            Slider(value: value, in: limits, step: 0.01) { editing in
-                if editing {
-                    activeAdjustment = "Colour"
-                    model.beginDrag()
-                } else {
-                    finishAdjustment()
-                }
-            }
-            .frame(minHeight: 44)
-            .accessibilityLabel(name)
-            .accessibilityValue(reading)
-        }
-    }
-
     private func fadeSlider(_ clip: Clip, incoming: Bool) -> some View {
         let rate = model.project.settings.frameRate
         let name = model.selection == clip.id ? (incoming ? "Fade in" : "Fade out")
@@ -334,10 +318,7 @@ struct EditorEffects: View {
 
     private func colourPreset(_ name: String, _ basic: ColorAdjustment) -> some View {
         preset(name) { clip in
-            var colour = basic
-            colour.lut = clip.color.lut
-            colour.grade = clip.color.grade
-            clip.color = colour
+            clip.color = clip.color.replacingBasic(with: basic)
         }
     }
 
