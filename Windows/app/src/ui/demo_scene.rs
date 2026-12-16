@@ -146,7 +146,7 @@ pub fn apply(editor: &mut Editor) -> Scene {
         "mixer" => scene.mixer = true,
         "multicam" => scene.multicam_view = super::multicam::set_up_demo(editor),
         "nested" => { super::nesting::set_up_demo(editor); }
-        "markers" | "remix" => {}
+        "markers" | "remix" | "track-keys" => {}
         "audio-effects" => {
             let music = editor.project().tracks.iter().filter(|t| t.kind == TrackKind::Audio).flat_map(|t| &t.clips)
                 .find(|c| editor.project().media_item(c.media_id).is_some_and(|m| m.kind == MediaKind::Audio)).map(|c| c.id);

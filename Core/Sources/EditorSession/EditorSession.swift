@@ -255,6 +255,8 @@ public final class EditorSession {
         var rgb: [Double]?
         /// Colours sampled in the picture (pickSecondary), each red, green, blue.
         var colors: [[Double]]?
+        /// A frame's statistics for Auto (autoTone), in place of measuring `colors`.
+        var colorStats: FrameColorStats?
         var aspect: Double?
         /// For `changeSettings`: the frame's new size (both or neither); the new rate is `frameRate`.
         var width: Int?
@@ -840,8 +842,20 @@ public final class EditorSession {
                 out.values! += [secondary.mask(c), keyed.x, keyed.y, keyed.z]
             }
             changes = false
+        // Auto in the Basic correction (AutoTone.swift).
+        case "autoTone":
+            let stats = try r.colorStats ?? FrameColorStats.measure(sampled(try need(r.colors)))
+            let t = AutoTone.suggest(stats)
+            out.values = [t.exposure, t.contrast, t.whites, t.blacks, t.temperature, t.tint]
+                + [stats.shadows, stats.midtones, stats.highlights].flatMap { [$0.x, $0.y, $0.z] }
+                + [0.005, 0.1, 0.5, 0.9, 0.995].map { stats.luma(atShare: $0) ?? -1 }
+            changes = false
+        case "applyAutoTone":
+            let id = try need(r.clipID)
+            let t = AutoTone.suggest(FrameColorStats.measure(sampled(try need(r.colors))))
+            try perform("Auto colour") { try $0.applyAutoTone(t, to: id, at: r.time) }
         case "pickSecondary":
-            let samples = try need(r.colors).map { SIMD3($0.count > 0 ? $0[0] : 0, $0.count > 1 ? $0[1] : 0, $0.count > 2 ? $0[2] : 0) }
+            let samples = sampled(try need(r.colors))
             let base = (try? need(r.grade))?.secondary ?? HSLSecondary()
             if let s = base.picked(from: samples) {
                 out.values = [s.hue, s.hueRange, s.saturationLow, s.saturationHigh, s.lumaLow, s.lumaHigh]
@@ -1349,6 +1363,11 @@ public final class EditorSession {
         let name = try need(name)
         guard let property = ClipProperty(rawValue: name) else { throw Unknown.op("property \(name)") }
         return property
+    }
+
+    /// Colours given as lists of red, green, blue (missing channels 0).
+    private func sampled(_ colors: [[Double]]) -> [SIMD3<Double>] {
+        colors.map { SIMD3($0.count > 0 ? $0[0] : 0, $0.count > 1 ? $0[1] : 0, $0.count > 2 ? $0[2] : 0) }
     }
 
     private func colorParameter(_ name: String?) throws -> ColorParameter {

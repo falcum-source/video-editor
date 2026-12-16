@@ -65,6 +65,12 @@ master gain follow timeline keys with ramps between values. The mixer supports T
 Listen back after releasing the control. There is no live monitoring of a new pass during the drag.
 Thirteen focused DSP tests passed locally. Verify the encoded audio test on a Mac.
 
+## Waiting in `Core/` for the iPad engine: Lumetri's Auto
+`Core/Sources/EditorCore/AutoTone.swift`: an Auto button in the Basic correction measures the frame at the playhead
+(the clip's own picture, no colour) with `FrameColorStats.measure` (a few hundred pixels are enough, e.g. the
+256-wide scope frame), then applies `Project.applyAutoTone(AutoTone.suggest(stats), to:at:)` through the model, one undo
+step. The Windows app does exactly this (its Color panel's Auto button).
+
 ## Colour curves and secondary
 The inspector and renderer now include Hue vs Hue, Hue vs Luma, Luma vs Saturation and Saturation
 vs Saturation. The eyedropper samples a Rec. 709 thumbnail before secondary correction. The secondary

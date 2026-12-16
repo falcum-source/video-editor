@@ -303,3 +303,30 @@ fn hue_curves_secondary_correction_and_the_eyedropper() {
     assert_eq!(HslSecondary::default().picked(&[[0.5; 3]]).unwrap().hue_range, 180.0);
     assert!(HslSecondary::default().picked(&[]).is_none());
 }
+
+#[test]
+fn auto_tone_lifts_dark_opens_flat_balances_casts_and_keeps_strong_colour() {
+    use editor_core::auto_tone::{AutoTone, FrameColorStats};
+    let frame = |low: f64, high: f64, cast: [f64; 3]| -> Vec<[f64; 3]> {
+        (0..400).map(|i| cast.map(|c| c * (low + (high - low) * i as f64 / 399.0))).collect()
+    };
+    let suggest = |f: Vec<[f64; 3]>| AutoTone::suggest(&FrameColorStats::measure(&f), 0.42);
+    assert!(suggest(frame(0.02, 0.35, [1.0; 3])).exposure > 0.5);
+    let flat = suggest(frame(0.35, 0.6, [1.0; 3]));
+    assert!(flat.contrast > 1.0 && flat.whites > 0.0 && flat.blacks < 0.0);
+    assert!(suggest(frame(0.1, 0.9, [0.85, 0.95, 1.1])).temperature > 0.0);
+    assert!(suggest(frame(0.1, 0.9, [0.9, 1.1, 0.9])).tint > 0.0);
+    let sunset = suggest(frame(0.1, 0.9, [1.1, 0.55, 0.2]));
+    assert_eq!((sunset.temperature, sunset.tint), (0.0, 0.0));
+    assert_eq!(suggest(vec![]), AutoTone::default());
+    // Applied: one edit, in range, a keyframe where the number is animated.
+    use editor_core::color_keyframes::ColorParameter as P;
+    let (mut p, clip) = one_clip(FrameRate::FPS25);
+    p.set_color_keyframing(P::Exposure, true, clip, secs(1.0)).unwrap();
+    let tone = AutoTone { exposure: 1.5, contrast: 1.2, whites: 3.0, blacks: -0.4, temperature: 0.3, tint: -0.1 };
+    p.apply_auto_tone(&tone, clip, Some(secs(2.0))).unwrap();
+    let c = p.clip(clip).unwrap().color_adjustment();
+    assert_eq!(c.keyframes[&P::Exposure].iter().map(|k| k.value).collect::<Vec<_>>(), [0.0, 1.5]);
+    assert_eq!((c.contrast, c.grade.tone.whites, c.grade.tone.blacks, c.temperature, c.tint), (1.2, 1.0, -0.4, 0.3, -0.1));
+    assert!(p.problems().is_empty());
+}
