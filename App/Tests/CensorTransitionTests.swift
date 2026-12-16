@@ -251,4 +251,68 @@ final class CensorTransitionTests: XCTestCase {
             }
         }
     }
+
+    func testSeekingAcrossManyWordsKeepsTheBleepOnItsVolumeRamp() throws {
+        var project = Project(name: "Long interview")
+        let mic = MediaItem(name: "Mic", kind: .audio, fileName: "mic.wav", duration: seconds(120), hasAudio: true)
+        project.media = [mic]
+        let id = try project.insert(media: mic.id, inTrack: project.audioTracks[0].id, at: .zero).id
+        let words = (0..<120).map {
+            TranscriptWord(text: "secret", start: seconds(Double($0) + 0.4), duration: seconds(0.2))
+        }
+        let files = [mic.id: Transcript(mediaID: mic.id, locale: "en", words: words)]
+        let rules = CaptionCleanup(profanity: .mask, extraProfanity: ["secret"])
+        let hits = project.censorHits(files, cleanup: rules)
+        let choices = Dictionary(uniqueKeysWithValues: hits.map { ($0.id, WordCensor.Sound.bleep) })
+        try project.autoCensor(files, choices: choices, cleanup: rules, pitch: 877, level: 0.5)
+        var clip = try XCTUnwrap(project.clip(id))
+        clip.keyframes.volume = (0...240).map {
+            Keyframe(time: seconds(Double($0) / 2), value: $0.isMultiple(of: 2) ? 0.8 : 0.4, easing: .easeInOut)
+        }
+        for reverse in [false, true] {
+            clip.reversed = reverse
+            var lane = AudioLaneProgram()
+            lane.add(clip)
+            let piece = try XCTUnwrap(lane.pieces.first)
+            XCTAssertEqual(piece.censors.count, 120)
+            for second in [119, 0, 57, 14] {
+                let start = seconds(Double(second) + 0.49)
+                let samples = render(lane, from: start, frames: 960)
+                let word = try XCTUnwrap(piece.censors.first { $0.range.contains(start) })
+                // Independent forward scan through the clip's volume ramps.
+                var point = 0
+                for i in samples.indices {
+                    let t = start + seconds(Double(i) / 48_000)
+                    while piece.envelope[point + 1].time <= t { point += 1 }
+                    let a = piece.envelope[point], b = piece.envelope[point + 1]
+                    let f = (t - a.time).seconds / (b.time - a.time).seconds
+                    let gain = a.gain + (b.gain - a.gain) * f
+                    let tone = 0.5 * sin(2 * Double.pi * 877 * (t - word.word.start).seconds)
+                    XCTAssertEqual(samples[i], Float(tone * gain), accuracy: 1e-6)
+                }
+                let past = render(lane, from: word.range.end, frames: 32)
+                XCTAssertTrue(past.allSatisfy { $0 == 1 })
+            }
+        }
+    }
+
+    func testOlderOverlappingEditsNeverSkipTheLongerMute() throws {
+        var project = Project(name: "Overlapping words")
+        let mic = MediaItem(name: "Mic", kind: .audio, fileName: "mic.wav", duration: seconds(3), hasAudio: true)
+        project.media = [mic]
+        var clip = try project.insert(media: mic.id, inTrack: project.audioTracks[0].id, at: .zero)
+        let rules = CaptionCleanup(profanity: .mask, extraProfanity: ["secret"])
+        func mute(_ start: Double, _ duration: Double) throws -> WordCensor {
+            var edit = project
+            let word = TranscriptWord(text: "secret", start: seconds(start), duration: seconds(duration))
+            let files = [mic.id: Transcript(mediaID: mic.id, locale: "en", words: [word])]
+            let hit = try XCTUnwrap(edit.censorHits(files, cleanup: rules).first)
+            try edit.autoCensor(files, choices: [hit.id: .mute], cleanup: rules, pitch: 880, level: 1)
+            return try XCTUnwrap(edit.clip(clip.id)?.censors?.first)
+        }
+        clip.censors = try [mute(0.5, 2), mute(1, 0.1)]
+        var lane = AudioLaneProgram()
+        lane.add(clip)
+        XCTAssertTrue(render(lane, from: seconds(1.7), frames: 128).allSatisfy { $0 == 0 })
+    }
 }

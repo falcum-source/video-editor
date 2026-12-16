@@ -49,6 +49,30 @@ struct AudioLaneProgram: Sendable {
         /// split or trim inside it cannot fade the original speech back in or
         /// restart the replacement from its first sample.
         var censors: [(range: TimeRange, word: TimeRange, edit: WordCensor, samples: [Float])] = []
+        let censorEndsOrdered: Bool
+
+        /// Jump past completed words, including on the first block after a seek.
+        /// An old file with one edit inside another still needs the full scan.
+        func firstCensor(at time: Time) -> Int {
+            guard censorEndsOrdered else { return 0 }
+            var low = 0, high = censors.count
+            while low < high {
+                let mid = (low + high) / 2
+                if censors[mid].range.end <= time { low = mid + 1 } else { high = mid }
+            }
+            return low
+        }
+
+        /// Begin on the ramp containing the first sample. The rest of the
+        /// block can still cross several points in a fade or transition.
+        func envelopePoint(at time: Time) -> Int {
+            var low = 0, high = envelope.count
+            while low + 1 < high {
+                let mid = (low + high) / 2
+                if envelope[mid].time <= time { low = mid } else { high = mid }
+            }
+            return low
+        }
 
         private func sameRecording(as next: Piece) -> Bool {
             let b = next.clip
@@ -172,8 +196,10 @@ struct AudioLaneProgram: Sendable {
         protect(previous, over: TimeRange(start: range.start, end: clip.start))
         protect(next, over: TimeRange(start: clip.end, end: range.end))
         guard !effects.isEmpty || boost != 1 || !censors.isEmpty else { return }
+        let ordered = censors.indices.dropFirst().allSatisfy { censors[$0 - 1].range.end <= censors[$0].range.end }
         let piece = Piece(range: range, stream: stream, clip: clip, effects: effects, boost: boost,
-                          envelope: censors.isEmpty ? [] : clip.loudness(rise: rise, fall: fall), censors: censors)
+                          envelope: censors.isEmpty ? [] : clip.loudness(rise: rise, fall: fall),
+                          censors: censors, censorEndsOrdered: ordered)
         if let last = pieces.indices.last, pieces[last].continues(with: piece) {
             pieces[last].range.duration += clip.duration
             pieces[last].clip.duration += clip.duration
@@ -372,11 +398,11 @@ final class AudioLaneRenderer {
             }
             let n = min(frames - i, max(1, samples(from: t, to: pieces[p].range.end, flicksPerSample)))
             for c in 0..<count { stretch[c] = channels[c] + i }
-            let sourceTime = pieces[p].sourceTime(at: t)
             // Replace samples before delay and reverb can echo the original word.
             let step = flicksPerSample / Double(Time.perSecond)
             let edits = pieces[p].censors
-            for index in edits.indices {
+            let first = edits.isEmpty ? 0 : pieces[p].firstCensor(at: t)
+            for index in first..<edits.count {
                 let (range, word, edit, replacement) = edits[index]
                 if range.end <= t { continue }
                 if (range.start - t).seconds >= Double(n) * step { break }
@@ -397,7 +423,7 @@ final class AudioLaneRenderer {
                 let duration = word.duration.seconds
                 // The tap receives post-fader samples. Give the replacement tone the same envelope.
                 let envelope = pieces[p].envelope
-                var point = 0
+                var point = edit.sound == .mute ? 0 : pieces[p].envelopePoint(at: t)
                 for j in lo..<hi {
                     let elapsed = (t - word.start).seconds + Double(j) * step
                     let gains = edit.gains(elapsed: elapsed, duration: duration, samples: replacement)
@@ -423,7 +449,10 @@ final class AudioLaneRenderer {
                 for index in kept..<chains[p].count { chains[p][index].reset() }
                 activePiece = p
             }
-            for unit in chains[p] { unit.run(at: sourceTime, stretch, count: count, frames: n) }
+            if !chains[p].isEmpty {
+                let sourceTime = pieces[p].sourceTime(at: t)
+                for unit in chains[p] { unit.run(at: sourceTime, stretch, count: count, frames: n) }
+            }
             i += n
         }
     }
