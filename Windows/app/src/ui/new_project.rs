@@ -44,7 +44,21 @@ impl NewProjectDialog {
     /// Opens with `name` typed and 1080p chosen.
     pub fn open(&mut self, name: String, taken: Vec<String>) {
         *self = NewProjectDialog { open: true, name, preset: Some(0), width: 1920, height: 1080, rate: Some(FrameRate::FPS30), taken, ..Default::default() };
+        self.remember_from(crate::prefs::get().new_project_shape);
     }
+
+    /// Starts on the shape used last time: a preset when it is one, else the custom size.
+    fn remember_from(&mut self, last: Option<[i64; 4]>) {
+        let Some([w, h, n, d]) = last else { return };
+        if w <= 0 || h <= 0 || n <= 0 || d <= 0 { return; }
+        let rate = FrameRate::new(n, d);
+        match PRESETS.iter().position(|p| (p.2, p.3, p.4) == (w, h, rate)) {
+            Some(i) => { self.preset = Some(i); self.custom = false; }
+            None => { self.custom = true; self.preset = None; self.width = w; self.height = h; self.rate = Some(rate); }
+        }
+    }
+
+    fn shape_of(spec: &NewSpec) -> [i64; 4] { [spec.width, spec.height, spec.rate.numerator, spec.rate.denominator] }
 
     /// What is chosen now.
     pub fn spec(&self) -> NewSpec {
@@ -116,7 +130,14 @@ impl NewProjectDialog {
             });
         });
         if cancel || modal.should_close() { self.open = false; return None; }
-        if create { self.open = false; return Some(self.spec()); }
+        if create {
+            self.open = false;
+            let spec = self.spec();
+            let mut prefs = crate::prefs::get();
+            prefs.new_project_shape = Some(Self::shape_of(&spec));
+            let _ = crate::prefs::set(prefs);
+            return Some(spec);
+        }
         None
     }
 }
@@ -138,6 +159,22 @@ mod tests {
         d.width = 1000; d.height = 99_999; d.rate = Some(FrameRate::FPS24);
         let s = d.spec();
         assert_eq!((s.width, s.height, s.rate), (1000, 8192, FrameRate::FPS24), "a size is kept in range");
+    }
+
+    #[test]
+    fn the_last_shape_comes_back_as_a_preset_or_as_the_custom_size() {
+        let mut d = NewProjectDialog::default();
+        d.open("A".into(), vec![]);
+        d.remember_from(Some(NewProjectDialog::shape_of(&NewSpec { name: "x".into(), width: 1080, height: 1920, rate: FrameRate::FPS30 })));
+        assert_eq!((d.custom, d.preset), (false, Some(2)));
+        d.remember_from(Some([1000, 800, 24, 1]));
+        assert!(d.custom);
+        assert_eq!((d.spec().width, d.spec().height, d.spec().rate), (1000, 800, FrameRate::FPS24));
+        // Nonsense in the preferences file changes nothing.
+        let before = d.spec();
+        d.remember_from(Some([0, -5, 0, 0]));
+        d.remember_from(None);
+        assert_eq!(d.spec(), before);
     }
 
     #[test]

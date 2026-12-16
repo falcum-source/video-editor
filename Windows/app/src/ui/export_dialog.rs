@@ -117,6 +117,7 @@ impl Choice {
             hardware: o.hardware,
             captions: o.captions,
             burn_timecode: o.burn_timecode,
+            part: match self.part { Part::All => "all", Part::InToOut => "inToOut", Part::Clip => "clip" }.into(),
         }
     }
 
@@ -137,6 +138,7 @@ impl Choice {
         self.options.keyframe_seconds = if u.keyframe_seconds.is_finite() { u.keyframe_seconds.clamp(0.0, 60.0) } else { 2.0 };
         (self.options.ten_bit, self.options.hardware, self.options.captions, self.options.burn_timecode) =
             (u.ten_bit, u.hardware, u.captions, u.burn_timecode);
+        match u.part.as_str() { "all" => self.part = Part::All, "inToOut" => self.part = Part::InToOut, "clip" => self.part = Part::Clip, _ => {} }
     }
 }
 
@@ -1029,6 +1031,7 @@ mod tests {
         c.rate = Some(FrameRate::FPS30);
         c.options.container = Container::Mov; c.options.bitrate = VideoBitrate::Mbps(12.5);
         c.options.keyframe_seconds = 1.0; c.options.ten_bit = true; c.options.hardware = false;
+        c.part = Part::InToOut;
         let u = c.user_preset("Mine".into());
         let text = serde_json::to_string(&u).unwrap();
         let back: super::super::export_presets::UserPreset = serde_json::from_str(&text).unwrap();
@@ -1036,6 +1039,10 @@ mod tests {
         d.apply_user_preset(&back);
         assert_eq!((d.size, d.quality, d.codec, d.rate), (c.size, c.quality, c.codec, c.rate));
         assert_eq!(d.options, c.options);
+        assert_eq!(d.part, Part::InToOut, "the part of the timeline comes back too");
+        // A preset saved before parts existed means the whole timeline.
+        let old: super::super::export_presets::UserPreset = serde_json::from_str(&text.replace(",\"part\":\"inToOut\"", "")).unwrap();
+        assert_eq!(old.part, "all");
     }
 
     #[test]
