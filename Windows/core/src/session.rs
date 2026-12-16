@@ -146,6 +146,7 @@ struct Request {
     /// `autoReframe` (reframe.rs): the subject's boxes in the clip's media time, and how calm the moves are.
     subject: Option<Vec<SubjectSample>>,
     smoothness: Option<f64>,
+    zoom: Option<f64>,
     /// `highlights` (highlights.rs): a recording's signals (for `mediaID`), how cues count and highlights are
     /// picked, and what to make of them ("markers", "subclips" or "assemble"; `name` and a crossfade of `duration`).
     highlight_signals: Option<crate::highlights::HighlightSignals>,
@@ -1273,7 +1274,8 @@ impl Session {
                 let id = need(r.clip_id)?;
                 let subject = TrackedPath::new(need(r.subject.clone())?.into_iter().map(|s| TrackSample::new(s.time, s.b)).collect());
                 let smoothness = r.smoothness.unwrap_or(50.0);
-                edit(perform(h, open, "Auto reframe", |p| p.auto_reframe(id, &subject, smoothness)))?;
+                let zoom = r.zoom;
+                edit(perform(h, open, "Auto reframe", |p| p.auto_reframe_zoomed(id, &subject, smoothness, zoom)))?;
             }
             "autoCensor" => {
                 use crate::censor::{word_id, CensorSound, WordCensor};

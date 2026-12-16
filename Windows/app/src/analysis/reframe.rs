@@ -4,6 +4,10 @@
 //! pan is the clip's Position X and Y keyframes, kept inside what still covers the frame.
 //!
 //! The pan is worked out for the project's frame (Project settings): set the frame to the shape wanted first.
+//!
+//! A clip with a Remove background cutout is followed by its cutout instead (the matte's middle and size on every
+//! frame, read from the saved cutout: no video is decoded). With a zoom, the picture is also scaled so the subject
+//! fills a share of the frame's height (Scale keyframes).
 
 use super::frames::{self, FrameRequest, Gray};
 use super::job::{AnalysisError, AnalysisResult, Job};
@@ -81,6 +85,51 @@ pub fn reframe_job(project: &Project, clip_id: Id, media_path: std::path::PathBu
     Ok(Job::spawn("Auto reframe", move |cancel, report| follow_centre(&media_path, &clip, cancel, report)))
 }
 
+/// The subject as its Remove background cutout has it: on every frame of the clip's part of the file, the middle of
+/// what the matte keeps (weighted by coverage) and the size of the box around it, from the picture's centre in
+/// picture widths and heights. None when the clip has no usable cutout; frames where the subject is lost are left
+/// out.
+pub fn subject_from_cutout(project_folder: &std::path::Path, clip: &Clip) -> Option<TrackedPath> {
+    use crate::analysis::subject_masks as masks;
+    let id = masks::remove_background_effect(clip).and_then(masks::matte_of)?;
+    let (_, file) = cutout::asset::MatteAsset::load(project_folder, id).ok()?;
+    let range = clip.source_range();
+    let samples: Vec<tracking::TrackSample> = file.entries.iter().enumerate()
+        .filter(|(_, e)| e.time + e.duration > range.start && e.time < range.end())
+        .filter_map(|(i, e)| subject_box(&file.frame(i).ok()?).map(|b| tracking::TrackSample::new(e.time.max(range.start), b)))
+        .collect();
+    (!samples.is_empty()).then(|| TrackedPath::new(samples))
+}
+
+/// Where a matte's subject is: its coverage-weighted middle and the box around what is more than half covered.
+pub fn subject_box(m: &cutout::Matte) -> Option<PictureBox> {
+    let (w, h) = (m.width as usize, m.height as usize);
+    if w == 0 || h == 0 { return None; }
+    let (mut sum, mut sx, mut sy) = (0.0f64, 0.0f64, 0.0f64);
+    let (mut x0, mut y0, mut x1, mut y1) = (usize::MAX, usize::MAX, 0usize, 0usize);
+    for y in 0..h {
+        for x in 0..w {
+            let v = m.values[y * w + x] as f64 / 65535.0;
+            if v <= 0.0 { continue; }
+            sum += v;
+            sx += v * (x as f64 + 0.5);
+            sy += v * (y as f64 + 0.5);
+            if v > 0.5 { x0 = x0.min(x); y0 = y0.min(y); x1 = x1.max(x + 1); y1 = y1.max(y + 1); }
+        }
+    }
+    if sum < 1.0 || x0 == usize::MAX { return None; }
+    Some(PictureBox::new(sx / sum / w as f64 - 0.5, sy / sum / h as f64 - 0.5, (x1 - x0) as f64 / w as f64, (y1 - y0) as f64 / h as f64))
+}
+
+/// How the pan is made: how calm (0 follows every move … 100 calmest) and, optionally, the share of the frame's
+/// height the subject should fill (zooming in).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Settings { pub smoothness: f64, pub zoom: Option<f64> }
+
+impl Default for Settings {
+    fn default() -> Self { Settings { smoothness: 50.0, zoom: None } }
+}
+
 /// The frame shapes "Auto reframe sequence" offers.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Shape { Vertical, Square, Portrait }
@@ -130,22 +179,26 @@ pub fn reframe_copy_job(source_folder: std::path::PathBuf, project: Project, sha
 
 /// Makes the clip fill the frame and pan along the path (the core's auto reframe, as on the iPad, at its default
 /// smoothness): Position X and Y keyframes over the clip (replacing its own), marked as an auto reframe.
-pub fn apply(p: &mut Project, path: &TrackedPath, clip_id: Id) -> Result<(), String> {
+pub fn apply(p: &mut Project, path: &TrackedPath, clip_id: Id) -> Result<(), String> { apply_with(p, path, clip_id, Settings::default()) }
+
+/// `apply` with its smoothness and zoom chosen.
+pub fn apply_with(p: &mut Project, path: &TrackedPath, clip_id: Id, settings: Settings) -> Result<(), String> {
     if path.is_empty() { return Err("The clip has nothing tracked to pan along.".into()); }
-    p.auto_reframe(clip_id, path, 50.0).map_err(|e| e.to_string())?;
+    p.auto_reframe_zoomed(clip_id, path, settings.smoothness, settings.zoom).map_err(|e| e.to_string())?;
     p.adjust(clip_id, |c| { c.extra.insert(MARK.into(), true.into()); }).map_err(|e| e.to_string())
 }
 
-/// Takes the pan away again: the position keyframes go, the clip is centred and fits the frame as before.
+/// Takes the pan away again: the position (and zoom) keyframes go, the clip is centred and fits the frame as
+/// before.
 pub fn remove(p: &mut Project, clip_id: Id) -> Result<(), String> {
     clear_keys(p, clip_id)?;
-    p.adjust(clip_id, |c| { c.transform.fit = FitMode::Fit; c.transform.x = 0.0; c.transform.y = 0.0; c.extra.remove(MARK); })
+    p.adjust(clip_id, |c| { c.transform.fit = FitMode::Fit; c.transform.x = 0.0; c.transform.y = 0.0; c.transform.scale = 1.0; c.extra.remove(MARK); })
         .map_err(|e| e.to_string())
 }
 
 fn clear_keys(p: &mut Project, clip_id: Id) -> Result<(), String> {
     use crate::editor::looks::{self, ClipProperty};
-    for property in [ClipProperty::X, ClipProperty::Y] {
+    for property in [ClipProperty::X, ClipProperty::Y, ClipProperty::Scale] {
         let clip = p.clip(clip_id).cloned().ok_or("The clip is no longer there.")?;
         for key in looks::clip_keys(&clip, property) {
             if let Some(t) = looks::key_position(&key, &clip) { looks::remove_keyframe(p, property, clip_id, t).map_err(|e| e.to_string())?; }
@@ -216,5 +269,26 @@ mod tests {
         let c = p.clip(id).unwrap();
         assert!(!is_on(c) && c.transform.fit == FitMode::Fit);
         assert!(crate::editor::looks::clip_keys(c, crate::editor::looks::ClipProperty::X).is_empty());
+    }
+
+    #[test]
+    fn a_cutouts_subject_is_its_middle_and_size() {
+        // The left half's middle third is the subject.
+        let cov: Vec<f32> = (0..20 * 10).map(|i| { let (x, y) = (i % 20, i / 20); if x < 10 && (3..7).contains(&y) { 1.0 } else { 0.0 } }).collect();
+        let m = cutout::Matte::from_coverage(20, 10, cutout::Precision::Bits8, &cov);
+        let b = subject_box(&m).unwrap();
+        assert!((b.center_x + 0.25).abs() < 1e-6 && b.center_y.abs() < 1e-6, "{b:?}");
+        assert!((b.width - 0.5).abs() < 1e-6 && (b.height - 0.4).abs() < 1e-6);
+        assert!(subject_box(&cutout::Matte::empty(20, 10, cutout::Precision::Bits8)).is_none());
+    }
+
+    #[test]
+    fn a_zoom_scales_the_picture_and_turning_it_off_puts_it_back() {
+        let (mut p, id) = project_with_clip();
+        let samples = (0..=20).map(|i| TrackSample::new(s(i as f64 * 0.5), PictureBox::new(0.0, 0.0, 0.1, 0.2))).collect();
+        apply_with(&mut p, &TrackedPath::new(samples), id, Settings { smoothness: 50.0, zoom: Some(0.5) }).unwrap();
+        assert!((p.clip(id).unwrap().transform.scale - 2.5).abs() < 1e-6);
+        remove(&mut p, id).unwrap();
+        assert_eq!(p.clip(id).unwrap().transform.scale, 1.0);
     }
 }
