@@ -722,6 +722,11 @@ final class TimelineSurface: UIView, UIScrollViewDelegate {
                 let delta = model.project.settings.frameRate.time(ofFrame: Int64(frames))
                 model.player.pause()
                 switch self.tool {
+                case .splitEdit:
+                    return model.edit("Split edit") {
+                        try TimelineDrag.trimOneEdge(in: &$0, clip: clip, start: start,
+                                                     to: (start ? clip.start : clip.end) + delta)
+                    }
                 case .slip: return model.slip(clip.id, by: delta)
                 case .slide: return model.slide(clip.id, by: delta)
                 case .ripple:
