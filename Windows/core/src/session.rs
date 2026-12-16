@@ -122,6 +122,8 @@ struct Request {
     level: Option<f64>,
     pre_fader: Option<bool>,
     strip: Option<String>,
+    /// A pass of a strip's fader or pan automation, for `setMixAutomation`.
+    points: Option<Vec<AutomationPoint>>,
     // `autoCensor` (censor.rs): a transcript used for every media file, the clean-up rules, the sound for every
     // swear word found, the bleep's pitch, the replacement's samples, and whether censors whose word is gone go too.
     transcript: Option<crate::transcript::Transcript>,
@@ -146,7 +148,8 @@ struct Request {
     on: Option<bool>,
     easing: Option<Easing>,
     property: Option<ClipProperty>,
-    parameter: Option<MaskParameter>,
+    /// A mask's number (`MaskParameter`) or what a strip's automation moves ("volume", "pan"), by name.
+    parameter: Option<String>,
     shape: Option<MaskShape>,
     blend_mode: Option<BlendMode>,
     mask: Option<Mask>,
@@ -171,6 +174,12 @@ struct Request {
     width: Option<i64>,
     height: Option<i64>,
     frame_rate: Option<crate::time::FrameRate>,
+}
+
+#[derive(Deserialize)]
+struct AutomationPoint {
+    time: Time,
+    value: f64,
 }
 
 pub struct Session {
@@ -199,6 +208,16 @@ fn mix_strip(r: &Request) -> Result<crate::mix::MixStrip, String> {
         Some("submix") => Ok(MixStrip::Submix(need(r.submix_id)?)),
         _ => Err(MISSING.to_string()),
     }
+}
+
+fn mask_parameter(r: &Request) -> Result<MaskParameter, String> {
+    let name = need(r.parameter.clone())?;
+    serde_json::from_value(Value::String(name.clone())).map_err(|_| format!("Unknown request: parameter {name}"))
+}
+
+fn mix_automation_parameter(r: &Request) -> Result<crate::mix::MixAutomation, String> {
+    let name = need(r.parameter.clone())?;
+    crate::mix::MixAutomation::from_raw(&name).ok_or_else(|| format!("Unknown request: parameter {name}"))
 }
 
 /// What edits work on: the open nested sequence's tracks in place of the timeline's, or the project.
@@ -610,24 +629,24 @@ impl Session {
                 edit(perform(h, open, "Mask", |p| p.update_mask(m, c, |mask| *mask = new.clone())))?;
             }
             "setMaskParameter" => {
-                let (c, m, param, v) = (need(r.clip_id)?, need(r.mask_id)?, need(r.parameter)?, need(r.value)?);
+                let (c, m, param, v) = (need(r.clip_id)?, need(r.mask_id)?, mask_parameter(&r)?, need(r.value)?);
                 edit(perform(h, open, "Mask", |p| p.set_mask_parameter(param, m, c, v, r.time)))?;
             }
             "setMaskKeyframe" => {
-                let (c, m, param, t, v) = (need(r.clip_id)?, need(r.mask_id)?, need(r.parameter)?, need(r.time)?, need(r.value)?);
+                let (c, m, param, t, v) = (need(r.clip_id)?, need(r.mask_id)?, mask_parameter(&r)?, need(r.time)?, need(r.value)?);
                 let easing = r.easing.unwrap_or(Easing::Linear);
                 edit(perform(h, open, "Keyframe", |p| p.set_mask_keyframe(param, m, c, t, v, easing)))?;
             }
             "setMaskKeyframeEasing" => {
-                let (c, m, param, t, easing) = (need(r.clip_id)?, need(r.mask_id)?, need(r.parameter)?, need(r.time)?, need(r.easing)?);
+                let (c, m, param, t, easing) = (need(r.clip_id)?, need(r.mask_id)?, mask_parameter(&r)?, need(r.time)?, need(r.easing)?);
                 edit(perform(h, open, "Keyframe easing", |p| p.set_mask_keyframe_easing(easing, param, m, c, t)))?;
             }
             "removeMaskKeyframe" => {
-                let (c, m, param, t) = (need(r.clip_id)?, need(r.mask_id)?, need(r.parameter)?, need(r.time)?);
+                let (c, m, param, t) = (need(r.clip_id)?, need(r.mask_id)?, mask_parameter(&r)?, need(r.time)?);
                 edit(perform(h, open, "Remove keyframe", |p| p.remove_mask_keyframe(param, m, c, t)))?;
             }
             "clearMaskKeyframes" => {
-                let (c, m, param) = (need(r.clip_id)?, need(r.mask_id)?, need(r.parameter)?);
+                let (c, m, param) = (need(r.clip_id)?, need(r.mask_id)?, mask_parameter(&r)?);
                 edit(perform(h, open, "Clear keyframes", |p| p.clear_mask_keyframes(param, m, c)))?;
             }
 
@@ -1052,6 +1071,15 @@ impl Session {
             "removeMixEffectKeyframe" => {
                 let (strip, e, key, time) = (mix_strip(&r)?, need(r.effect_id)?, need(r.key.clone())?, need(r.time)?);
                 edit(perform(h, open, "Remove mix keyframe", |p| p.remove_mix_effect_keyframe(&key, e, strip, time)))?;
+            }
+            "setMixAutomation" => {
+                let (strip, param, points) = (mix_strip(&r)?, mix_automation_parameter(&r)?, need(r.points.as_ref())?);
+                let points: Vec<(Time, f64)> = points.iter().map(|p| (p.time, p.value)).collect();
+                edit(perform(h, open, "Mix automation", |p| p.set_mix_automation(&points, param, strip)))?;
+            }
+            "clearMixAutomation" => {
+                let (strip, param) = (mix_strip(&r)?, mix_automation_parameter(&r)?);
+                edit(perform(h, open, "Clear mix automation", |p| p.clear_mix_automation(param, strip)))?;
             }
             "setMixVoiceMic" => {
                 let (strip, e, mic) = (mix_strip(&r)?, need(r.effect_id)?, need(r.voice_mic.clone())?);

@@ -14,8 +14,6 @@
 mod analysis;
 mod applog;
 mod archive;
-// Wired to the mixer once the core keeps track and submix automation.
-#[allow(dead_code)]
 mod automation;
 mod autosave;
 mod benchmark;

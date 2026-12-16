@@ -197,6 +197,8 @@ pub fn routing_plan(played: &Played) -> Option<RoutingPlan> {
                                     .filter(|&k| k < MAX_METERED_SUBMIXES).map(|k| SUBMIX_METERS + k),
                                 _ => None,
                             },
+                            gain_keys: stage.gain_keyframes.clone(),
+                            pan_keys: stage.pan_keyframes.clone(),
                         })
                         .collect()
                 })

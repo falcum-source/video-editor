@@ -17,7 +17,9 @@ use crate::editor::Editor;
 use crate::media::audio_fx::{LoudnessReport, LoudnessTarget};
 use crate::media::{self, AudioLevels};
 use crossbeam_channel::Receiver;
-use editor_core::mix::MixStrip;
+use crate::automation::{self, Mode, Pass};
+use editor_core::mix::{MixAutomation, MixStrip};
+use editor_core::Time;
 use editor_core::{mixer as rules, EditError, Id, Project, TrackKind};
 use egui::{Align2, Color32, CornerRadius, FontId, Pos2, Rect, Response, RichText, Sense, Stroke, Ui, Vec2};
 use std::collections::HashMap;
@@ -166,6 +168,13 @@ pub struct Mixer {
     demo: bool,
     /// The strip whose effects window is open.
     effects_open: Option<MixStrip>,
+    /// Each strip's automation mode (Read when not set).
+    modes: HashMap<MixStrip, Mode>,
+    /// While playing with a strip in Write, Touch or Latch: each control's pass, and the playhead last sampled.
+    passes: Vec<(MixStrip, MixAutomation, Pass)>,
+    recording: Option<Time>,
+    /// A control held during a pass: its value now.
+    live: HashMap<(MixStrip, MixAutomation), f64>,
 }
 
 impl Default for Mixer {
@@ -173,6 +182,7 @@ impl Default for Mixer {
         Mixer {
             meters: HashMap::new(), master: MeterState::new(), last_feed: Instant::now(), drag: None, measuring: None,
             report: None, waiting_gain: None, target: LoudnessTarget::Streaming, demo: false, effects_open: None,
+            modes: HashMap::new(), passes: vec![], recording: None, live: HashMap::new(),
         }
     }
 }
@@ -183,6 +193,7 @@ pub fn mixer_panel(ui: &mut Ui, mixer: &mut Mixer, editor: &mut Editor) { mixer.
 
 impl Mixer {
     pub fn ui(&mut self, ui: &mut Ui, editor: &mut Editor) {
+        self.automate(editor);
         let levels = self.levels(editor);
         self.feed(levels, editor.project());
         self.settle_measurement(editor);
@@ -240,6 +251,9 @@ impl Mixer {
             p.add_send(voice, bus, rules::gain(-3.0), false)?;
             p.add_mix_effect("compressor", MixStrip::Track(voice))?;
             p.add_mix_effect("limiter", MixStrip::Master)?;
+            // The voice-over's fader written down and back up (its strip shows Touch with a keyframe diamond).
+            let s = Time::seconds;
+            p.set_mix_automation(&[(s(0.0), 1.0), (s(2.0), 0.4), (s(4.0), 1.0)], MixAutomation::Volume, MixStrip::Track(voice))?;
             p.set_master_volume(rules::gain(-1.0))
         });
         let mut report = LoudnessReport::SILENT;
@@ -247,6 +261,9 @@ impl Mixer {
         report.loudness_range = 6.4;
         report.true_peak = Some(-0.6);
         report.seconds = 20.0;
+        if let Some(voice) = editor.project().tracks.iter().rev().find(|t| t.kind == TrackKind::Audio) {
+            self.modes.insert(MixStrip::Track(voice.id), Mode::Touch);
+        }
         self.report = Some((report, Arc::new(editor.project().clone())));
         for _ in 0..3 { self.feed(demo_levels(editor.project()), editor.project()); }
         if let Some(m) = self.meters.values_mut().next() { m.clipped = true; }
@@ -296,6 +313,9 @@ impl Mixer {
             MixStrip::Master => ("Master".to_string(), p.master_volume, 0.0, false, false, true),
         };
         let effects = p.mix_effects(strip).len();
+        // While playing the controls show what is heard: what is being written, else the automation.
+        let volume = self.shown(editor, strip, MixAutomation::Volume, volume);
+        let pan = if master { pan } else { self.shown(editor, strip, MixAutomation::Pan, pan) };
         let inner = rect.shrink2(Vec2::new(5.0, 5.0));
         let mut y = inner.top();
 
@@ -338,6 +358,8 @@ impl Mixer {
         // Past the fader: effects, where it goes, sends.
         let row = |y: f32| Rect::from_min_size(Pos2::new(inner.left(), y), Vec2::new(inner.width(), 18.0));
         self.effects_button(ui, strip, &name, effects, row(y));
+        y += 22.0;
+        self.mode_menu(ui, editor, strip, row(y));
         y += 22.0;
         if !master {
             self.output_menu(ui, editor, strip, row(y));
@@ -522,10 +544,12 @@ impl Mixer {
         let r = ui.interact(rect, ui.id().with(("pan", strip)), Sense::click_and_drag());
         let r = r.on_hover_text(format!("Pan {} (drag; double-click to centre)", pan_text(pan)));
         r.widget_info(|| egui::WidgetInfo::slider(true, pan * 100.0, "Pan"));
-        if r.double_clicked() {
+        // During a pass the knob is written as automation (`automate`), not set.
+        let writing = self.pass_index(strip, MixAutomation::Pan).is_some();
+        if r.double_clicked() && !writing {
             editor.edit("Pan", |p| set(p, 0.0));
         } else if r.drag_started() {
-            editor.begin_drag();
+            if writing { self.grab(editor, strip, MixAutomation::Pan, pan) } else { editor.begin_drag(); }
             self.drag = Some(Drag { track: strip, knob: true, start: pan as f32, moved: 0.0 });
         }
         if r.dragged() {
@@ -534,12 +558,13 @@ impl Mixer {
                 let fine = if ui.input(|i| i.modifiers.shift) { 0.2 } else { 1.0 };
                 d.moved += (delta.x - delta.y) * fine;
                 let value = (d.start + 2.0 * d.moved / KNOB_TRAVEL).clamp(-1.0, 1.0);
-                let _ = editor.drag_update(|p| set(p, f64::from(value)));
+                if writing { self.live.insert((strip, MixAutomation::Pan), f64::from(value)); }
+                else { let _ = editor.drag_update(|p| set(p, f64::from(value))); }
             }
         }
         if r.drag_stopped() && self.drag.is_some_and(|d| d.knob) {
             self.drag = None;
-            editor.end_drag("Pan");
+            if writing { self.release(editor, strip, MixAutomation::Pan) } else { editor.end_drag("Pan"); }
         }
 
         // A dial with a line from 12 o'clock to where it points, an arc filled from the centre, and the value.
@@ -574,10 +599,11 @@ impl Mixer {
         };
         let name_of_edit = match track { MixStrip::Track(_) => "Track volume", MixStrip::Submix(_) => "Submix volume", MixStrip::Master => "Master volume" };
         let travel = (rect.height() - 16.0).max(1.0);
-        if r.double_clicked() {
+        let writing = self.pass_index(track, MixAutomation::Volume).is_some();
+        if r.double_clicked() && !writing {
             editor.edit(name_of_edit, |p| set(p, 1.0));
         } else if r.drag_started() {
-            editor.begin_drag();
+            if writing { self.grab(editor, track, MixAutomation::Volume, volume) } else { editor.begin_drag(); }
             self.drag = Some(Drag { track, knob: false, start: fader_position(volume), moved: 0.0 });
         }
         if r.dragged() {
@@ -585,12 +611,13 @@ impl Mixer {
                 let fine = if ui.input(|i| i.modifiers.shift) { 0.2 } else { 1.0 };
                 d.moved -= r.drag_delta().y * fine;
                 let gain = fader_gain(d.start + d.moved / travel);
-                let _ = editor.drag_update(|p| set(p, gain));
+                if writing { self.live.insert((track, MixAutomation::Volume), gain); }
+                else { let _ = editor.drag_update(|p| set(p, gain)); }
             }
         }
         if r.drag_stopped() && self.drag.is_some_and(|d| !d.knob) {
             self.drag = None;
-            editor.end_drag(name_of_edit);
+            if writing { self.release(editor, track, MixAutomation::Volume) } else { editor.end_drag(name_of_edit); }
         }
 
         // The slot, the dB marks, and the cap.
@@ -614,6 +641,126 @@ impl Mixer {
             Stroke::new(1.0_f32, theme::BG), egui::StrokeKind::Inside);
         painter.line_segment([Pos2::new(cap.left() + 2.0, cap.center().y), Pos2::new(cap.right() - 2.0, cap.center().y)],
             Stroke::new(1.0_f32, theme::BG));
+    }
+
+    // MARK: Automation
+
+    fn mode(&self, strip: MixStrip) -> Mode { self.modes.get(&strip).copied().unwrap_or_default() }
+
+    fn pass_index(&self, strip: MixStrip, param: MixAutomation) -> Option<usize> {
+        self.passes.iter().position(|(s, a, _)| *s == strip && *a == param)
+    }
+
+    /// A control's value at the playhead: what is being written, else its automation, else `fixed`.
+    fn shown(&self, editor: &Editor, strip: MixStrip, param: MixAutomation, fixed: f64) -> f64 {
+        if let Some(v) = self.live.get(&(strip, param)) { return *v; }
+        editor.project().mix_automation_value(param, strip, editor.playhead()).unwrap_or(fixed)
+    }
+
+    fn grab(&mut self, editor: &Editor, strip: MixStrip, param: MixAutomation, value: f64) {
+        self.live.insert((strip, param), value);
+        if let Some(i) = self.pass_index(strip, param) { self.passes[i].2.grab(editor.playhead()); }
+    }
+
+    fn release(&mut self, editor: &Editor, strip: MixStrip, param: MixAutomation) {
+        if let Some(i) = self.pass_index(strip, param) {
+            // The last value counts once more where it was let go.
+            if let Some(v) = self.live.get(&(strip, param)) { self.passes[i].2.sample(editor.playhead(), *v); }
+            self.passes[i].2.release(editor.playhead());
+        }
+        self.live.remove(&(strip, param));
+    }
+
+    /// Runs the automation passes, each frame. Playback starting with a strip in Write, Touch or Latch starts a
+    /// pass for its fader and pan; while playing what they write goes into the project as one drag (so it is heard
+    /// at once); when playback stops the pass ends as one undo step, "Automation".
+    fn automate(&mut self, editor: &mut Editor) {
+        let (playing, t) = (editor.is_playing(), editor.playhead());
+        match (playing, self.recording) {
+            (true, None) => {
+                if editor.is_dragging() { return; }
+                let p = editor.project();
+                let mut strips: Vec<MixStrip> = p.tracks.iter().filter(|t| t.kind == TrackKind::Audio).map(|t| MixStrip::Track(t.id)).collect();
+                strips.extend(p.mix().submixes.iter().map(|s| MixStrip::Submix(s.id)));
+                strips.push(MixStrip::Master);
+                let writing: Vec<(MixStrip, Mode)> = strips.into_iter().map(|s| (s, self.mode(s))).filter(|(_, m)| m.writes()).collect();
+                for (strip, mode) in writing {
+                    for param in [MixAutomation::Volume, MixAutomation::Pan] {
+                        if strip == MixStrip::Master && param == MixAutomation::Pan { continue; }
+                        let value = self.shown(editor, strip, param, fixed_value(editor.project(), strip, param));
+                        let tolerance = if param == MixAutomation::Volume { automation::VOLUME_TOLERANCE } else { automation::PAN_TOLERANCE };
+                        self.passes.push((strip, param, Pass::start(mode, t, value, tolerance)));
+                    }
+                }
+                if !self.passes.is_empty() { self.recording = Some(t); }
+            }
+            (true, Some(_)) => {
+                for (strip, param, pass) in &mut self.passes {
+                    let value = match self.live.get(&(*strip, *param)) {
+                        Some(v) => *v,
+                        None => editor.project().mix_automation_value(*param, *strip, t)
+                            .unwrap_or_else(|| fixed_value(editor.project(), *strip, *param)),
+                    };
+                    pass.sample(t, value);
+                }
+                self.recording = Some(t);
+                let written: Vec<(MixStrip, MixAutomation, Vec<Vec<(Time, f64)>>)> =
+                    self.passes.iter().map(|(s, a, p)| (*s, *a, p.written())).filter(|w| !w.2.is_empty()).collect();
+                if !written.is_empty() { let _ = editor.drag_update(|p| write_all(p, &written)); }
+            }
+            (false, Some(last)) => {
+                let finished: Vec<(MixStrip, MixAutomation, Vec<Vec<(Time, f64)>>)> = std::mem::take(&mut self.passes)
+                    .into_iter()
+                    .map(|(s, a, p)| (s, a, p.finish(last).into_iter().map(|st| st.points).collect::<Vec<_>>()))
+                    .filter(|w| !w.2.is_empty())
+                    .collect();
+                if finished.is_empty() {
+                    editor.cancel_drag();
+                } else if editor.drag_update(|p| write_all(p, &finished)).is_ok() {
+                    editor.end_drag("Automation");
+                } else {
+                    editor.cancel_drag();
+                }
+                self.recording = None;
+                self.live.clear();
+            }
+            (false, None) => {}
+        }
+    }
+
+    /// The strip's automation mode, and clearing what it has written.
+    fn mode_menu(&mut self, ui: &mut Ui, editor: &mut Editor, strip: MixStrip, rect: Rect) {
+        let current = self.mode(strip);
+        let mut chosen = current;
+        let mut clear: Option<MixAutomation> = None;
+        let p = editor.project();
+        let has = |param| p.mix_automation_value(param, strip, Time::ZERO).is_some();
+        let (has_volume, has_pan) = (has(MixAutomation::Volume), strip != MixStrip::Master && has(MixAutomation::Pan));
+        let recording = self.recording.is_some();
+        ui.scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| {
+            ui.spacing_mut().interact_size.y = rect.height();
+            let colour = match current { Mode::Read => theme::TEXT_DIM, _ => theme::AMBER };
+            let marked = if has_volume || has_pan { format!("{} {}", current.title(), icons::DIAMOND) } else { current.title().to_string() };
+            ui.add_enabled_ui(!recording, |ui| {
+                egui::ComboBox::from_id_salt(("automation", strip))
+                    .selected_text(RichText::new(marked).size(theme::SMALL_SIZE).color(colour))
+                    .width(rect.width() - 10.0)
+                    .show_ui(ui, |ui| {
+                        for m in Mode::ALL { ui.selectable_value(&mut chosen, m, m.title()).on_hover_text(m.summary()); }
+                        ui.separator();
+                        if ui.add_enabled(has_volume, egui::Button::new("Clear volume automation")).clicked() { clear = Some(MixAutomation::Volume); }
+                        if strip != MixStrip::Master && ui.add_enabled(has_pan, egui::Button::new("Clear pan automation")).clicked() {
+                            clear = Some(MixAutomation::Pan);
+                        }
+                    })
+                    .response
+                    .on_hover_text("Automation: Read plays the written moves; Write, Touch and Latch write the fader and pan while playing");
+            });
+        });
+        if chosen != current { self.modes.insert(strip, chosen); }
+        if let Some(param) = clear {
+            editor.edit("Clear automation", |p| p.clear_mix_automation(param, strip));
+        }
     }
 
     // MARK: Loudness
@@ -731,6 +878,24 @@ impl Mixer {
 }
 
 /// Levels as if the demo project were playing loud music.
+/// A control's own setting (the fader or pan as set, without automation).
+fn fixed_value(p: &Project, strip: MixStrip, param: MixAutomation) -> f64 {
+    let pan = param == MixAutomation::Pan;
+    match strip {
+        MixStrip::Track(id) => p.track(id).map_or(if pan { 0.0 } else { 1.0 }, |t| if pan { t.pan } else { t.volume }),
+        MixStrip::Submix(id) => p.submix(id).map_or(if pan { 0.0 } else { 1.0 }, |s| if pan { s.pan } else { s.volume }),
+        MixStrip::Master => if pan { 0.0 } else { p.master_volume },
+    }
+}
+
+/// Every pass's stretches written into the project (from where the drag began, so each frame writes them all).
+fn write_all(p: &mut Project, written: &[(MixStrip, MixAutomation, Vec<Vec<(Time, f64)>>)]) -> Result<(), EditError> {
+    for (strip, param, stretches) in written {
+        for points in stretches.iter().filter(|s| !s.is_empty()) { p.set_mix_automation(points, *param, *strip)?; }
+    }
+    Ok(())
+}
+
 fn demo_levels(project: &Project) -> AudioLevels {
     let mut levels = AudioLevels::silent();
     levels.channels[0] = media::ChannelLevel { peak: -4.2, rms: -14.5 };
@@ -810,6 +975,60 @@ fn meter(ui: &mut Ui, state: &MeterState, rect: Rect, rms: bool, silenced: bool)
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_touch_pass_writes_the_fader_while_held_as_one_undo_step() {
+        let project = crate::store::sized_demo_project(1);
+        let track = project.tracks.iter().find(|t| t.kind == TrackKind::Audio).unwrap().id;
+        let mut editor = Editor::new(std::path::PathBuf::from("no such folder"), project, crate::media::AudioPlayer::new(), Arc::new(|| {}));
+        let strip = MixStrip::Track(track);
+        let mut mixer = Mixer::default();
+        mixer.modes.insert(strip, Mode::Touch);
+        let at = |s: f64| Time::seconds(s);
+        editor.play();
+        mixer.automate(&mut editor);
+        assert!(mixer.recording.is_some());
+        editor.seek(at(1.0));
+        mixer.automate(&mut editor);
+        mixer.grab(&editor, strip, MixAutomation::Volume, 1.0);
+        mixer.live.insert((strip, MixAutomation::Volume), 0.25);
+        for k in 1..=10 {
+            editor.seek(at(1.0 + k as f64 * 0.1));
+            mixer.automate(&mut editor);
+        }
+        // Heard at once: the drag already holds what was written.
+        assert!((editor.project().mix_automation_value(MixAutomation::Volume, strip, at(1.5)).unwrap() - 0.25).abs() < 1e-9);
+        mixer.release(&editor, strip, MixAutomation::Volume);
+        editor.seek(at(3.0));
+        mixer.automate(&mut editor);
+        editor.pause();
+        mixer.automate(&mut editor);
+        assert!(mixer.recording.is_none() && !editor.is_dragging());
+        assert_eq!(editor.undo_name(), Some("Automation"));
+        let p = editor.project();
+        assert!((p.mix_automation_value(MixAutomation::Volume, strip, at(1.5)).unwrap() - 0.25).abs() < 1e-9);
+        // Touch: nothing was written past the release, and the pan was never touched.
+        assert!(p.mix_automation(MixAutomation::Volume, strip).iter().all(|k| k.time <= at(2.1)));
+        assert!(p.mix_automation_value(MixAutomation::Pan, strip, at(1.5)).is_none());
+        editor.undo();
+        assert!(editor.project().mix_automation_value(MixAutomation::Volume, strip, at(1.5)).is_none());
+    }
+
+    #[test]
+    fn read_mode_writes_nothing() {
+        let project = crate::store::sized_demo_project(1);
+        let mut editor = Editor::new(std::path::PathBuf::from("no such folder"), project, crate::media::AudioPlayer::new(), Arc::new(|| {}));
+        let before = editor.undo_name().map(String::from);
+        let mut mixer = Mixer::default();
+        editor.play();
+        mixer.automate(&mut editor);
+        editor.seek(Time::seconds(2.0));
+        mixer.automate(&mut editor);
+        editor.pause();
+        mixer.automate(&mut editor);
+        assert!(mixer.recording.is_none());
+        assert_eq!(editor.undo_name().map(String::from), before);
+    }
 
     #[test]
     fn fader_scale_goes_both_ways() {
