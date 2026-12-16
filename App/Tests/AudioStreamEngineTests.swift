@@ -136,7 +136,8 @@ final class AudioStreamEngineTests: XCTestCase {
         let source = try await gameRecording()
         var item = try await library.importFile(at: source)
         let ids = try XCTUnwrap(item.audioStreams).map(\.trackID)
-        let old = ReversedMedia.urls(for: item, mediaFolder: library.folder).audio
+        let revision = try XCTUnwrap(library.entry(item.id)?.fileIdentity)
+        let old = MediaDerivativeKey.reversed(item, revision: revision, mediaFolder: library.folder).audio
         try FileManager.default.createDirectory(at: old.deletingLastPathComponent(), withIntermediateDirectories: true)
         try Data("Unverified index-only CAF".utf8).write(to: old)
         item.audioStreams = nil

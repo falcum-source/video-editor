@@ -49,6 +49,30 @@ final class ReverseTrackTests: XCTestCase {
     }
 
     @MainActor
+    func testReopenedSameTrackRevisionRejectsAlreadyInstalledAndInFlightReverseAudio() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let library = MediaLibrary(folder: root.appendingPathComponent("Media"))
+        let source = root.appendingPathComponent("take.m4a")
+        try SampleMedia.makeTone(at: source, seconds: 1, frequency: 440)
+        let item = try await library.importFile(at: source)
+        let original = try XCTUnwrap(library.entry(item.id))
+        var copy = ReversedMedia.Copy(video: nil, audio: original.audio, assets: [original.asset])
+        copy.sourceRevision = try XCTUnwrap(original.fileIdentity)
+        copy.sourceTrackIDs = original.streams.map { Int($0.trackID) }
+        XCTAssertTrue(library.installReversed(copy, for: item))
+
+        try SampleMedia.makeTone(at: library.url(item), seconds: 1, frequency: 880)
+        let fresh = await library.prepare(item)
+        XCTAssertNotEqual(fresh.fileIdentity, original.fileIdentity)
+        XCTAssertEqual(fresh.streams.map { Int($0.trackID) }, copy.sourceTrackIDs)
+        library.install(fresh, for: item.id)
+        XCTAssertNil(library.reversed.entry(item.id))
+        XCTAssertFalse(library.installReversed(copy, for: item))
+    }
+
+    @MainActor
     func testSamePathMismatchDoesNotWriteAReverseCAF() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
@@ -67,7 +91,8 @@ final class ReverseTrackTests: XCTestCase {
         defer { model.release() }
         await model.open()
         await model.waitForReversedMedia()
-        let base = ReversedMedia.urls(for: item, mediaFolder: library.folder).audio
+        let revision = try XCTUnwrap(library.entry(item.id)?.fileIdentity)
+        let base = MediaDerivativeKey.reversed(item, revision: revision, mediaFolder: library.folder).audio
         let caf = ReversedMedia.audioURL(base, stream: 0, sourceTrackID: actual)
         XCTAssertFalse(FileManager.default.fileExists(atPath: caf.path))
         XCTAssertNil(model.library.reversed.entry(item.id))

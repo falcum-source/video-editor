@@ -28,6 +28,8 @@ struct MediaFileIdentity: Hashable, Sendable {
         changedNanos = Int64(changed.tv_nsec)
     }
 
+    var byteCount: Int64 { Int64(size) }
+
     /// Deterministic across launches. Only the render plan's SHA-256 digest reaches disk.
     var renderToken: String {
         "\(device):\(inode):\(size):\(modifiedSeconds):\(modifiedNanos):\(changedSeconds):\(changedNanos)"
