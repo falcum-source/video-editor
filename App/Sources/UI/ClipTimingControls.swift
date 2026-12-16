@@ -49,7 +49,10 @@ struct ClipTimingControls: View {
             Toggle("Reverse", isOn: Binding(get: { clip.reversed }, set: { value in
                 perform { model.setReversed(value) }
             })).frame(minHeight: 44)
-            if clip.reversed { ReverseStatus(progress: model.reverseProgress, media: clip.mediaID) }
+            if clip.reversed {
+                ReverseStatus(progress: model.reverseProgress, media: clip.mediaID,
+                              tracked: clip.masks.contains(where: \.hasTrackedRedaction))
+            }
             if video {
                 Picker("Slow motion", selection: Binding(get: { clip.slowMotionQuality }, set: { quality in
                     perform { model.setSlowMotionQuality(quality) }
@@ -109,10 +112,15 @@ struct ClipTimingControls: View {
 private struct ReverseStatus: View {
     @ObservedObject var progress: ReverseProgress
     let media: UUID
+    let tracked: Bool
     var body: some View {
         if progress.mediaIDs.contains(media) {
             ProgressView(value: progress.fraction) { Text("Preparing reverse · silent preview") }
                 .font(.caption)
+            if tracked {
+                Text("Wait for reverse to finish before checking the tracked mask.")
+                    .font(.caption).foregroundStyle(.orange)
+            }
         }
     }
 }

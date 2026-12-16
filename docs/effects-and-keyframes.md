@@ -3231,6 +3231,18 @@ Mouth blur requires one visible face and linked picture. Vision outer-lip landma
 masks, gated by source time. An ambiguous face or missing path stops the edit. Review the result before sharing,
 especially after stream changes or when several microphones are recorded.
 
+On iOS, a forward frame owns its start time and a reversed frame owns its end time. Auto censor uses hold
+keys offset by one flick for reversed footage. When you switch direction or freeze a reversed picture,
+the editor rebuilds those keys in the same undo step if it can verify the scan, original recording,
+stabilization and unchanged mask. The keys persist as ordinary mask edits. The scan history stays in memory
+for the current editor only, limited to 128 scans and 4,096 sampled positions.
+
+Wait for the reversed copy to finish before checking tracked masks. The temporary preview holds several
+frames at a time. If a mask is a copy, has changed or belongs to an earlier session, check its timing
+frame by frame. Select a treatment again in Auto censor and enable Blur mouth to rescan the moving clip.
+A unique exact match keeps its mask ID. Otherwise, inspect for duplicate masks. Check frozen pictures
+separately and adjust their masks manually.
+
 The review refreshes when transcripts change. A correction or retranscription prompts a new review in Transcript.
 Matching already-treated hits default to Skip, which preserves the existing sound. Speaker metadata changes
 retain the current choices. Previous audio edits lists treatments whose source times no longer match the word
