@@ -168,6 +168,9 @@ public final class EditorSession {
         /// Files with several sound tracks: how to place them (`place`), and the stream a clip plays.
         var streams: AudioStreamLayout?
         var audioStream: Int?
+        /// `setClipEnabled`, `setClipLabel` (a `ClipLabel` name, none clears it); `renameClip` uses `name`.
+        var clipEnabled: Bool?
+        var clipLabel: String?
         /// The mixer's routing (MixRouting.swift): a submix, where something goes (nil: the master), a send, its
         /// level and pre-fader switch, and a strip ("master", "track" with `trackID`, "submix" with `submixID`).
         var submixID: UUID?
@@ -950,6 +953,21 @@ public final class EditorSession {
             out.itemIDs = report.skipped
 
         // MARK: Graphics (Graphics.swift)
+        // MARK: Enable, name and label (ClipAppearance.swift)
+        case "setClipEnabled":
+            let id = try need(r.clipID), on = try need(r.clipEnabled)
+            try perform(on ? "Enable clip" : "Disable clip") { try $0.setClipEnabled(id, to: on) }
+        case "renameClip":
+            let id = try need(r.clipID)
+            try perform("Rename clip") { try $0.renameClip(id, to: r.name) }
+        case "setClipLabel":
+            let id = try need(r.clipID)
+            let label = try r.clipLabel.map { raw -> ClipLabel in
+                guard let l = ClipLabel(rawValue: raw) else { throw EditError.outOfRange }
+                return l
+            }
+            try perform("Label clip") { try $0.setClipLabel(id, to: label) }
+
         // MARK: Sound tracks of a file (AudioStreams.swift)
         case "setAudioStream":
             let id = try need(r.clipID)

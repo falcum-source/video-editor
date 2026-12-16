@@ -402,7 +402,9 @@ extension Project {
     /// the timeline's video and audio tracks: what the composition's media tracks are built from. Compound
     /// clips stay where they are (they have no media of their own). The picture is drawn from
     /// `RenderPlan.videoSegments`, whose compound layers hold the same clips.
-    public func flattenedForPlayback() -> Project {
+    public func flattenedForPlayback() -> Project { flattenedForPlaybackWithCompounds().silencingDisabledClips() }
+
+    private func flattenedForPlaybackWithCompounds() -> Project {
         guard tracks.contains(where: { $0.clips.contains(where: isCompoundClip) }) else { return self }
         var video: [Track] = [], audio: [Track] = []
         var hosts: [(child: UUID, host: UUID)] = []

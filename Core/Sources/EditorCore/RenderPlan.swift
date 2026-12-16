@@ -48,11 +48,14 @@ public struct RenderSegment: Hashable, Sendable {
 
 public enum RenderPlan {
     /// The timeline cut into stretches with the same clips on screen, covering it from zero to its end without holes.
-    public static func videoSegments(_ project: Project) -> [RenderSegment] {
+    public static func videoSegments(_ whole: Project) -> [RenderSegment] {
+        // Switched-off clips keep their time (the length stays) but show nothing.
+        var project = whole
+        for t in project.tracks.indices { project.tracks[t].clips.removeAll { !$0.isEnabled } }
         let tracks = project.videoTracks
         let videoIndices = project.tracks.indices.filter { project.tracks[$0].kind == .video }
         var transitions: [[PlayedTransition]] = []
-        var cuts: Set<Time> = [.zero, project.duration]
+        var cuts: Set<Time> = [.zero, whole.duration]
         for (t, track) in tracks.enumerated() {
             let played = track.hidden ? [] : project.playedTransitions(trackIndex: videoIndices[t])
             transitions.append(played)
@@ -60,7 +63,7 @@ public enum RenderPlan {
             for clip in track.clips { cuts.insert(clip.start); cuts.insert(clip.end) }
             for p in played { cuts.insert(max(.zero, p.window.start)); cuts.insert(p.window.end) }
         }
-        let times = cuts.sorted().filter { $0 <= project.duration }
+        let times = cuts.sorted().filter { $0 <= whole.duration }
         var cursors = [Int](repeating: 0, count: tracks.count)
         var tCursors = [Int](repeating: 0, count: tracks.count)
         var out: [RenderSegment] = []

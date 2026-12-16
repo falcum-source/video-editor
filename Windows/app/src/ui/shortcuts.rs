@@ -23,7 +23,7 @@ pub enum Action {
     DetectBeats, SplitAtScenes, RemoveSilences, AutoDuck, ReduceNoise, PrepareRemoveBackground,
     // Sequence
     AddVideoTrack, AddAudioTrack, AddMarker, AddRangeMarker, NextEdit, PreviousEdit, NextMarker, PreviousMarker,
-    MarkIn, MarkOut, MarkClip, ClearInOut, GoToIn, GoToOut, ClearIn, ClearOut, RemoveMarker, SelectClipAtPlayhead, ClearAllMarkers, MarkSelection, NextGap, PreviousGap, ExtendEdit, ReframeSequence, VoiceOver, MatchFrame, RevealInBin, TrimMode, NudgeBackFive, NudgeForwardFive, NudgeClipBack, NudgeClipForward, NudgeClipBackFive, NudgeClipForwardFive, CloseGaps, FollowPage, FollowSmooth, FollowNone, Lift, Extract, ZoomIn, ZoomOut, ZoomFit, CloseCompound, RenderInToOut, RenderAll, DeleteRenderFiles, ToggleSnap, SnapToBeats, ClearBeats,
+    MarkIn, MarkOut, MarkClip, ClearInOut, GoToIn, GoToOut, ClearIn, ClearOut, RemoveMarker, SelectClipAtPlayhead, ToggleClipEnabled, RenameClip, ClearAllMarkers, MarkSelection, NextGap, PreviousGap, ExtendEdit, ReframeSequence, VoiceOver, MatchFrame, RevealInBin, TrimMode, NudgeBackFive, NudgeForwardFive, NudgeClipBack, NudgeClipForward, NudgeClipBackFive, NudgeClipForwardFive, CloseGaps, FollowPage, FollowSmooth, FollowNone, Lift, Extract, ZoomIn, ZoomOut, ZoomFit, CloseCompound, RenderInToOut, RenderAll, DeleteRenderFiles, ToggleSnap, SnapToBeats, ClearBeats,
     // Playback
     PlayPause, ShuttleBack, Stop, ShuttleForward, FrameBack, FrameForward, FiveFramesBack, FiveFramesForward,
     GoToStart, GoToEnd,
@@ -47,7 +47,7 @@ pub enum Action {
 
 impl Action {
     /// Every action, in menu order.
-    pub const ALL: [Action; 167] = {
+    pub const ALL: [Action; 169] = {
         use Action::*;
         [NewProject, NewSequence, OpenProject, Save, Import, ImportProject, Export, CloseProject, Exit,
          ArchiveProject, Versions, OpenArchive, ExportQueue, ProjectSettings, PlayAround, Caches, ExportFrame, ExportGif, ExportForEditors, ExportChapters,
@@ -56,7 +56,7 @@ impl Action {
          AddAudioTransition, AddTitle, Nest, Unnest, OpenCompound, AddAdjustmentLayer, CreateMulticam,
          DetectBeats, SplitAtScenes, RemoveSilences, AutoDuck, ReduceNoise, PrepareRemoveBackground,
          AddVideoTrack, AddAudioTrack, AddMarker, AddRangeMarker, NextEdit, PreviousEdit, NextMarker, PreviousMarker,
-         MarkIn, MarkOut, MarkClip, ClearInOut, GoToIn, GoToOut, ClearIn, ClearOut, RemoveMarker, SelectClipAtPlayhead, ClearAllMarkers, MarkSelection, NextGap, PreviousGap, ExtendEdit, ReframeSequence, VoiceOver, MatchFrame, RevealInBin, TrimMode, NudgeBackFive, NudgeForwardFive, NudgeClipBack, NudgeClipForward, NudgeClipBackFive, NudgeClipForwardFive, CloseGaps, FollowPage, FollowSmooth, FollowNone, Lift, Extract, ZoomIn, ZoomOut, ZoomFit, CloseCompound, RenderInToOut, RenderAll, DeleteRenderFiles, ToggleSnap, SnapToBeats, ClearBeats,
+         MarkIn, MarkOut, MarkClip, ClearInOut, GoToIn, GoToOut, ClearIn, ClearOut, RemoveMarker, SelectClipAtPlayhead, ToggleClipEnabled, RenameClip, ClearAllMarkers, MarkSelection, NextGap, PreviousGap, ExtendEdit, ReframeSequence, VoiceOver, MatchFrame, RevealInBin, TrimMode, NudgeBackFive, NudgeForwardFive, NudgeClipBack, NudgeClipForward, NudgeClipBackFive, NudgeClipForwardFive, CloseGaps, FollowPage, FollowSmooth, FollowNone, Lift, Extract, ZoomIn, ZoomOut, ZoomFit, CloseCompound, RenderInToOut, RenderAll, DeleteRenderFiles, ToggleSnap, SnapToBeats, ClearBeats,
          PlayPause, ShuttleBack, Stop, ShuttleForward, FrameBack, FrameForward, FiveFramesBack, FiveFramesForward,
          GoToStart, GoToEnd,
          ToolSelect, ToolRazor, ToolRipple, ToolRoll, ToolSlip, ToolSlide,
@@ -97,7 +97,7 @@ impl Action {
             NextEdit => "Go to next edit", PreviousEdit => "Go to previous edit", NextMarker => "Go to next marker",
             PreviousMarker => "Go to previous marker", MarkIn => "Mark in", MarkOut => "Mark out", MarkClip => "Mark clip", ReframeSequence => "Auto reframe sequence…", VoiceOver => "Record voice-over", MatchFrame => "Match frame", RevealInBin => "Reveal in Project panel", TrimMode => "Trim mode", NudgeBackFive => "Nudge edit back five frames", NudgeForwardFive => "Nudge edit forward five frames", NudgeClipBack => "Nudge clip back one frame", NudgeClipForward => "Nudge clip forward one frame", NudgeClipBackFive => "Nudge clip back five frames", NudgeClipForwardFive => "Nudge clip forward five frames", CloseGaps => "Close gaps", FollowPage => "Page scroll", FollowSmooth => "Smooth scroll", FollowNone => "No scroll", Lift => "Lift", Extract => "Extract", ClearInOut => "Clear in and out", GoToIn => "Go to in", GoToOut => "Go to out", ClearIn => "Clear in", ClearOut => "Clear out",
             RemoveMarker => "Delete marker at playhead", SelectClipAtPlayhead => "Select clip at playhead",
-            ClearAllMarkers => "Clear all markers", MarkSelection => "Mark selection", NextGap => "Go to next gap",
+            ToggleClipEnabled => "Enable / disable clip", RenameClip => "Rename clip…", ClearAllMarkers => "Clear all markers", MarkSelection => "Mark selection", NextGap => "Go to next gap",
             PreviousGap => "Go to previous gap", ExtendEdit => "Extend selected edit to playhead",
             ZoomIn => "Zoom in", ZoomOut => "Zoom out", ZoomFit => "Zoom to sequence",
             RenderInToOut => "Render in to out", RenderAll => "Render all", DeleteRenderFiles => "Delete render files",
@@ -129,7 +129,7 @@ impl Action {
             | AddTransition | AddAudioTransition | AddTitle | Nest | Unnest | OpenCompound | AddAdjustmentLayer
             | CreateMulticam | DetectBeats | SplitAtScenes | RemoveSilences | AutoDuck | ReduceNoise | PrepareRemoveBackground => "Clip",
             AddVideoTrack | AddAudioTrack | AddMarker | AddRangeMarker | NextEdit | PreviousEdit | NextMarker | PreviousMarker | MarkIn
-            | MarkOut | MarkClip | Lift | Extract | ClearInOut | GoToIn | GoToOut | ClearIn | ClearOut | RemoveMarker | SelectClipAtPlayhead | ClearAllMarkers | MarkSelection | NextGap | PreviousGap | ExtendEdit | ZoomIn | ZoomOut | ZoomFit | CloseCompound | RenderInToOut | RenderAll
+            | MarkOut | MarkClip | Lift | Extract | ClearInOut | GoToIn | GoToOut | ClearIn | ClearOut | RemoveMarker | SelectClipAtPlayhead | ToggleClipEnabled | RenameClip | ClearAllMarkers | MarkSelection | NextGap | PreviousGap | ExtendEdit | ZoomIn | ZoomOut | ZoomFit | CloseCompound | RenderInToOut | RenderAll
             | DeleteRenderFiles | ToggleSnap | SnapToBeats | ClearBeats | ReframeSequence | VoiceOver | MatchFrame | RevealInBin | TrimMode | NudgeBackFive | NudgeForwardFive | NudgeClipBack | NudgeClipForward | NudgeClipBackFive | NudgeClipForwardFive | CloseGaps
             | FollowPage | FollowSmooth | FollowNone => "Sequence",
             PlayAround | PlayPause | ShuttleBack | Stop | ShuttleForward | FrameBack | FrameForward | FiveFramesBack | FiveFramesForward
@@ -281,6 +281,8 @@ pub const PREMIERE: &[Binding] = &[
     k(Action::RemoveMarker, ALT, Key::M),
     k(Action::SelectClipAtPlayhead, NONE, Key::D),
     k(Action::PasteInsert, CTRL_SHIFT, Key::V),
+    k(Action::ToggleClipEnabled, SHIFT, Key::E),
+    k(Action::RenameClip, NONE, Key::F2),
     k(Action::MarkSelection, NONE, Key::Slash),
     k(Action::ExtendEdit, NONE, Key::E),
     k(Action::NextGap, SHIFT, Key::Quote),

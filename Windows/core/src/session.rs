@@ -112,6 +112,10 @@ struct Request {
     attributes: Option<crate::ClipAttributes>,
     streams: Option<crate::audio_streams::AudioStreamLayout>,
     audio_stream: Option<i64>,
+    #[serde(rename = "clipEnabled")]
+    clip_enabled: Option<bool>,
+    #[serde(rename = "clipLabel")]
+    clip_label: Option<String>,
     // The mixer's routing (mix.rs): a submix, where something goes (None: the master), a send, its level and
     // pre-fader switch, a strip ("master", "track" with `trackID`, "submix" with `submixID`).
     #[serde(rename = "submixID")]
@@ -949,6 +953,21 @@ impl Session {
             }
 
             // Graphics (graphics.rs).
+            // Enable, name and label (clip_appearance.rs).
+            "setClipEnabled" => {
+                let (c, on) = (need(r.clip_id)?, need(r.clip_enabled)?);
+                edit(perform(h, open, if on { "Enable clip" } else { "Disable clip" }, |p| p.set_clip_enabled(c, on)))?;
+            }
+            "renameClip" => {
+                let c = need(r.clip_id)?;
+                let name = r.name.clone();
+                edit(perform(h, open, "Rename clip", |p| p.rename_clip(c, name.as_deref())))?;
+            }
+            "setClipLabel" => {
+                let c = need(r.clip_id)?;
+                let label = r.clip_label.clone();
+                edit(perform(h, open, "Label clip", |p| p.set_clip_label(c, label.as_deref())))?;
+            }
             // Sound tracks of a file (audio_streams.rs).
             "applyMusicRemix" => {
                 let (c, plan) = (need(r.clip_id)?, need(r.plan.clone())?);

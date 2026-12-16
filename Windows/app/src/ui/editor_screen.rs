@@ -71,6 +71,7 @@ pub struct EditorScreen {
     versions: super::archive_dialog::VersionsWindow,
     reframe_copy: super::reframe_copy::ReframeCopy,
     caches: super::caches_dialog::CachesDialog,
+    rename_clip: super::clip_rename::RenameClip,
     /// The Voice-over key was pressed: start or stop recording (done where the waveforms are at hand).
     voice_toggle: bool,
     stills: super::stills_dialog::StillsDialog,
@@ -152,7 +153,7 @@ impl EditorScreen {
         let saved_workspaces = workspaces.to_json();
         EditorScreen {
             editor, timeline: Timeline::default(), preview: Preview::default(), bin: MediaBin::default(),
-            inspector: Inspector::default(), voice: Default::default(), color: Default::default(), name, picked: None, export: ExportDialog::default(), export_queue: Default::default(), project_settings: Default::default(), archive: Default::default(), versions: Default::default(), reframe_copy: Default::default(), caches: Default::default(), voice_toggle: false, stills: Default::default(), exchange: Default::default(), ducking: Default::default(), noise: Default::default(), masker: Default::default(), markers_panel: Default::default(), templates: Default::default(), library: Default::default(), title_edit: Default::default(),
+            inspector: Inspector::default(), voice: Default::default(), color: Default::default(), name, picked: None, export: ExportDialog::default(), export_queue: Default::default(), project_settings: Default::default(), archive: Default::default(), versions: Default::default(), reframe_copy: Default::default(), caches: Default::default(), rename_clip: Default::default(), voice_toggle: false, stills: Default::default(), exchange: Default::default(), ducking: Default::default(), noise: Default::default(), masker: Default::default(), markers_panel: Default::default(), templates: Default::default(), library: Default::default(), title_edit: Default::default(),
             layout, saved_layout: layout, workspaces, saved_workspaces, remember: true, maximized: None, panel_rects: HashMap::new(),
             new_workspace: None, speed: None, show_about: false,
             clipboard: Default::default(), shuttle: 0.0, go: None, analysis: Default::default(), source: Default::default(), clip_tools: Default::default(), relink: Default::default(),
@@ -353,7 +354,7 @@ impl EditorScreen {
             }
         }
         // While the Export window (or another window that takes the keyboard) is open, the project stays as it is.
-        let busy = self.export.is_open() || self.archive.is_open() || self.versions.is_open() || self.reframe_copy.is_open() || self.caches.is_open() || self.stills.is_open() || self.exchange.is_open() || self.ducking.is_open() || self.noise.is_running() || self.masker.is_running() || self.speed.is_some() || self.multicam_dialog.open || self.preferences.is_open() || self.palette.is_open() || blocked;
+        let busy = self.export.is_open() || self.archive.is_open() || self.versions.is_open() || self.reframe_copy.is_open() || self.caches.is_open() || self.rename_clip.is_open() || self.stills.is_open() || self.exchange.is_open() || self.ducking.is_open() || self.noise.is_running() || self.masker.is_running() || self.speed.is_some() || self.multicam_dialog.open || self.preferences.is_open() || self.palette.is_open() || blocked;
         self.dropped_files(ctx, busy);
         self.shuttle_step(ctx);
         // 1–9 cut between angles while the multicam view shows.
@@ -419,6 +420,7 @@ impl EditorScreen {
         self.exchange.ui(ctx, &mut self.editor);
         self.versions.ui(ctx, &mut self.editor);
         if let Some(folder) = self.reframe_copy.ui(ctx, &mut self.editor) { self.go = Some(Go::Open(folder)); }
+        self.rename_clip.ui(ctx, &mut self.editor);
         let wanted = self.caches.ui(ctx, &self.editor);
         if !wanted.is_empty() {
             use super::caches_dialog::{CachesDialog, Kind};
@@ -1014,6 +1016,7 @@ impl EditorScreen {
             NudgeClipBack | NudgeClipForward | NudgeClipBackFive | NudgeClipForwardFive => unlocked,
             CloseGaps => !p.is_empty(),
             ClearAllMarkers => !p.markers.is_empty(),
+            ToggleClipEnabled | RenameClip => unlocked && !self.editor.selected_ids().is_empty(),
             MarkSelection | ExtendEdit => !self.editor.selected_ids().is_empty(),
             NextGap => super::gaps::next_gap(p, self.editor.playhead()).is_some(),
             PreviousGap => super::gaps::previous_gap(p, self.editor.playhead()).is_some(),
@@ -1194,6 +1197,12 @@ impl EditorScreen {
             SelectClipAtPlayhead => {
                 let found = e.project().tracks.iter().rev().find_map(|t| t.clip_at(playhead)).map(|c| c.id);
                 if let Some(id) = found { super::multi_select::select_only(e, id); }
+            }
+            RenameClip => self.rename_clip.start(&self.editor),
+            ToggleClipEnabled => {
+                let ids = e.selected_ids();
+                let on = ids.iter().filter_map(|&id| e.project().clip(id)).any(|c| !c.enabled);
+                e.edit(if on { "Enable clip" } else { "Disable clip" }, |p: &mut Project| { for id in ids { p.set_clip_enabled(id, on)?; } Ok(()) });
             }
             ClearAllMarkers => { e.edit("Clear all markers", |p: &mut Project| { p.markers.clear(); Ok::<_, editor_core::EditError>(()) }); }
             MarkSelection => {

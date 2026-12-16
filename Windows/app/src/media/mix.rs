@@ -135,7 +135,7 @@ pub fn heard_clips(played: &Played) -> Vec<HeardClip> {
         let played = played_transitions(project, ti);
         for (ci, clip) in track.clips.iter().enumerate() {
             // A compound clip is heard through its content (tracks of their own in the played project).
-            if clip.muted || project.is_compound_clip(clip) { continue; }
+            if clip.muted || !clip.enabled || project.is_compound_clip(clip) { continue; }
             // On an audio track a clip is heard if its media has sound; on a video track only if no linked clip on
             // an audio track plays that sound instead.
             let own = match track.kind {

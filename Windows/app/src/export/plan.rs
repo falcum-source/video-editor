@@ -179,6 +179,8 @@ impl Timeline {
                 out.push(Layer { track, clip: i, transition: None });
             }
         }
+        // A switched-off clip keeps its time but shows nothing.
+        out.retain(|l| project.tracks[l.track].clips[l.clip].enabled);
         out
     }
 }
@@ -319,7 +321,7 @@ pub fn sounds(project: &Project, timeline: &Timeline) -> Vec<Sound> {
         let played = timeline.transitions(ti);
         for (ci, clip) in track.clips.iter().enumerate() {
             // A clip at volume 0 can still be heard through its volume keyframes: Envelope::new decides.
-            if clip.muted { continue; }
+            if clip.muted || !clip.enabled { continue; }
             let Some(item) = project.media_item(clip.media_id) else { continue };
             if !matches!(item.kind, MediaKind::Video | MediaKind::Audio) || !project.plays_own_sound(clip) { continue; }
             let into = played.iter().find(|p| p.incoming == ci).map(|p| p.window);
