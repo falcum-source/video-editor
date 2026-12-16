@@ -99,7 +99,7 @@ struct AutoCensorPanel: View {
                     Text("Only transcribed audio is checked. Multi-track files use the microphones you chose for transcription. Automatic checks likely voice tracks and skips unknown layouts. Listen to all tracks before sharing.")
                         .font(.caption).foregroundStyle(.secondary)
                     if choices.values.contains(.custom) || choices.values.contains(.reverse) {
-                        Text("Short mono samples are saved in the project. A sound starts at its beginning and fits the word. Reversed speech can be recovered.")
+                        Text("Short mono samples are saved in the project. Reversed speech can be recovered. On a reversed clip, Reverse plays the word forwards. Choose Mute or Bleep to hide it.")
                             .font(.caption).foregroundStyle(.secondary)
                     }
                     if request.project.tracks.contains(where: { $0.clips.contains { $0.censors != nil } }) {
@@ -149,6 +149,7 @@ struct AutoCensorPanel: View {
                 // Keep past decisions unless the user deliberately chooses a replacement.
                 if let old = prior[hit.id], old.text == hit.text, old.range == hit.range, old.mediaID == hit.mediaID,
                    let review, let before = review.project.clip(old.clipID), let after = request.project.clip(hit.clipID),
+                   before.reversed == after.reversed,
                    review.project.censorStreams(before, sourceStreams: review.sourceStreams)
                     == request.project.censorStreams(after, sourceStreams: request.sourceStreams) {
                     // Speaker names and IDs can change without altering a reviewed word.
@@ -226,7 +227,11 @@ struct AutoCensorPanel: View {
             Menu {
                 Button("Bleep") { choices[hit.id] = .bleep }
                 Button("Mute") { choices[hit.id] = .mute }
-                Button("Reverse") { choices[hit.id] = .reverse }
+                if model.project.clip(hit.clipID)?.reversed == true {
+                    Button("Reverse (plays forwards)") { choices[hit.id] = .reverse }
+                } else {
+                    Button("Reverse") { choices[hit.id] = .reverse }
+                }
                 Menu("Project sound") {
                     let sounds = model.project.media.filter { $0.kind == .audio }
                     if sounds.isEmpty { Text("Import a sound first") }

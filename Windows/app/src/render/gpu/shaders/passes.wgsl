@@ -513,6 +513,18 @@ fn letterbox(@builtin(global_invocation_id) id: vec3<u32>) {
     put(id, s + (vec4<f32>(0.0, 0.0, 0.0, 1.0) - s) * pf(2u));
 }
 
+// Only the kept rectangle shows, its edges softened inwards. 0, 1: the left and right edges (x); 2, 3: the top and
+// bottom (y); 4: the feather's width. As `effects::crop_coverage`.
+@compute @workgroup_size(8, 8)
+fn crop(@builtin(global_invocation_id) id: vec3<u32>) {
+    if (outside(id)) { return; }
+    let x = f32(id.x) + 0.5;
+    let y = f32(id.y) + 0.5;
+    let d = min(min(x - pf(0u), pf(1u) - x), min(y - pf(2u), pf(3u) - y));
+    let t = clamp((d + 0.5) / max(pf(4u), 1.0), 0.0, 1.0);
+    put(id, here(id) * (t * t * (3.0 - 2.0 * t)));
+}
+
 // The picture moved into a bigger clear one. 0: the margin.
 @compute @workgroup_size(8, 8)
 fn pad(@builtin(global_invocation_id) id: vec3<u32>) {
@@ -939,7 +951,7 @@ fn mask_redact(@builtin(global_invocation_id) id: vec3<u32>) {
 
 // MARK: Remove background (render/effects.rs `remove_background`)
 
-// The subject mask (B, one channel, 255 the subject) stretched over the picture as `SubjectMasks::sample` does,
+// The subject mask (B, one channel, 255 the subject) stretched over the picture as `cutout::Matte::sample` does,
 // in every channel.
 @compute @workgroup_size(8, 8)
 fn subject_stretch(@builtin(global_invocation_id) id: vec3<u32>) {
