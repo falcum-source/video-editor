@@ -910,6 +910,7 @@ final class EditorModel: ObservableObject {
     func retire() {
         guard !retired else { return }
         retired = true
+        for task in reverseProgress.jobs.values { task.cancel() }
         showScopes([])
         cancelSave()
         player.pause()
