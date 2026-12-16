@@ -20,8 +20,8 @@
 //!
 //! Not drawn yet: stabilisation (it needs the analysis the iPad saves), a motion blur's movement inside the
 //! picture (optical flow; only the clip's own movement is blurred) and titles' word-by-word animation. Remove
-//! background draws only where its masks have been made (analysis/subject_masks.rs); elsewhere the picture is left
-//! as it is.
+//! background draws where its saved cutout has a matte (analysis/subject_masks.rs, Windows/cutout); elsewhere the
+//! picture is left as it is.
 
 // Elsewhere than on Windows the export isn't built into the app, so most of this is only reached by the tests.
 #![cfg_attr(not(windows), allow(dead_code))]
@@ -68,7 +68,7 @@ pub fn changes_nothing(look: &ClipLook) -> bool {
 pub fn process(img: &mut Image, look: &ClipLook, source_time: Time, pixel_scale: f32, luts: &LutLibrary) {
     if img.is_empty() { return; }
     if let Some(h) = &look.hdr { h.apply(img); }
-    let ctx = effects::EffectContext { pixel_scale, source_time, subject: look.subject.as_ref().map(|s| &*s.0) };
+    let ctx = effects::EffectContext { pixel_scale, source_time, subject: look.subject.as_ref().map(|s| &*s.0 as &dyn effects::SubjectMatte) };
     effects::apply_all(&look.effects, img, &ctx);
     // An HDR clip drawn for HDR keeps its light above white through the grade (hdr_math::grade_keeping_highlights).
     let keep_highlights = look.hdr.is_some_and(|h| h.mapping.is_none());
@@ -181,14 +181,16 @@ pub fn grade_on_picture(img: &mut Image, g: &look::Grade, keep_highlights: bool)
 #[allow(dead_code)] // the preview's hook; the preview isn't hooked up yet
 pub fn process_rgba(rgba: &mut [u8], width: u32, height: u32, clip: &Clip, time: Time, frame: (u32, u32), original: f64,
                     luts: &LutLibrary) -> bool {
-    process_rgba_hdr(rgba, width, height, clip, None, time, frame, original, luts)
+    process_rgba_hdr(rgba, width, height, clip, None, None, time, frame, original, luts)
 }
 
-/// `process_rgba` for a clip of an HDR file, read as `hdr` says (render/hdr.rs).
+/// `process_rgba` for a clip of an HDR file, read as `hdr` says (render/hdr.rs), and with its Remove background's
+/// saved cutout (`subject`, analysis/subject_masks.rs).
 #[allow(clippy::too_many_arguments)]
-pub fn process_rgba_hdr(rgba: &mut [u8], width: u32, height: u32, clip: &Clip, hdr: Option<hdr::HdrSource>, time: Time,
+pub fn process_rgba_hdr(rgba: &mut [u8], width: u32, height: u32, clip: &Clip, hdr: Option<hdr::HdrSource>,
+                        subject: Option<look::SubjectRef>, time: Time,
                         frame: (u32, u32), original: f64, luts: &LutLibrary) -> bool {
-    let look = ClipLook { hdr, subject: look::SubjectRef::for_clip(clip), ..ClipLook::read(clip) };
+    let look = ClipLook { hdr, subject, ..ClipLook::read(clip) };
     if changes_nothing(&look) || width == 0 || height == 0 || rgba.len() < (width * height * 4) as usize { return false; }
     let (w, h) = (width as usize, height as usize);
     let mut img = Image::from_rgba(w, h, rgba);

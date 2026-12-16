@@ -1,64 +1,108 @@
-//! Clip → Prepare Remove background: the selected clip's subject is found in every frame it plays, in the
-//! background (analysis/subject_masks.rs), and kept in the masks cache, where the preview and export find it. The
-//! project doesn't change, so there is nothing to undo. A small window shows the progress with a Cancel button.
+//! Clip → Prepare Remove background: the selected clip's subject is found and followed through the part of the file
+//! it plays by the cutout models (SAM 2.1 + BEN2, analysis/subject_masks.rs), saved with the project as a cutout,
+//! and named on the clip's Remove background, as one undo step. The preview and export then read it. The subject is
+//! the one in the middle of the clip's first frame. A small window shows the progress with a Cancel button.
 
-use super::analysis_jobs::{Finished, JobSlot};
 use super::theme;
-use crate::analysis::subject_masks::{mask_job, MaskLibrary, SubjectMasks};
+use crate::analysis::subject_masks::{self as masks, ClipFrames};
 use crate::editor::Editor;
-use editor_core::{Clip, Id, MediaKind, Time};
+use cutout::asset::SourceIdentity;
+use cutout::backend::SegmentationBackend;
+use cutout::job::{FrameSource as _, JobHandle};
+use editor_core::{Id, MediaKind};
 use egui::RichText;
 use std::sync::Arc;
 
-#[derive(Default)]
-pub struct SubjectMasker {
-    job: JobSlot<Arc<SubjectMasks>>,
+/// Where the subject is looked for: the middle of the picture, a little above it (where a person's chest is).
+const CLICK: (f32, f32) = (0.5, 0.45);
+
+struct Running {
+    job: JobHandle,
+    clip: Id,
+    media: Id,
+    source: SourceIdentity,
+    size: (u32, u32),
+    backend: Arc<dyn SegmentationBackend>,
 }
 
-/// The clip's switched-on Remove background's subject choice (true: any subject), or None without one.
-fn wants_masks(clip: &Clip) -> Option<bool> {
-    clip.effects.iter().filter_map(crate::render::look::Effect::read)
-        .find(|e| e.enabled && e.kind == crate::render::look::EffectKind::RemoveBackground)
-        .map(|e| e.value("subject", Time::ZERO) >= 0.5)
+#[derive(Default)]
+pub struct SubjectMasker {
+    running: Option<Running>,
 }
 
 impl SubjectMasker {
     /// Whether the clip is a video with a switched-on Remove background.
     pub fn can_prepare(editor: &Editor, clip: Id) -> bool {
         let p = editor.project();
-        p.clip(clip).is_some_and(|c| wants_masks(c).is_some() && p.media_item(c.media_id).is_some_and(|m| m.kind == MediaKind::Video))
+        p.clip(clip).is_some_and(|c| masks::remove_background_effect(c).is_some()
+            && p.media_item(c.media_id).is_some_and(|m| m.kind == MediaKind::Video))
     }
 
-    pub fn start(&mut self, editor: &Editor) {
+    pub fn start(&mut self, editor: &mut Editor) {
         let Some(id) = editor.selection.filter(|&c| Self::can_prepare(editor, c)) else { return };
-        let p = editor.project();
-        let Some(clip) = p.clip(id) else { return };
-        let (Some(item), Some(any)) = (p.media_item(clip.media_id), wants_masks(clip)) else { return };
-        self.job.start("Finding the subject…", mask_job(editor.media_path(item), item.id, any, clip.source_range(), MaskLibrary::shared()));
+        let (item, range) = {
+            let p = editor.project();
+            let Some(clip) = p.clip(id) else { return };
+            let Some(item) = p.media_item(clip.media_id).cloned() else { return };
+            (item, clip.source_range())
+        };
+        let backend = match masks::backend() {
+            Ok(b) => b,
+            Err(e) => { editor.show_message(e.to_string()); return; }
+        };
+        let path = editor.media_path(&item);
+        let started = (|| -> Result<Running, String> {
+            let source = SourceIdentity::of_file(&path).map_err(|e| format!("The video can't be read: {e}"))?;
+            let mut frames = ClipFrames::open(&path, range)?;
+            let count = frames.frames().len();
+            if count == 0 { return Err("The clip has no frames to look at.".into()); }
+            let size = masks::first_size(&mut frames)?;
+            let request = masks::request(item.id, &source, count, CLICK);
+            let job = cutout::job::start(backend.clone(), Box::new(frames), request);
+            Ok(Running { job, clip: id, media: item.id, source, size, backend: backend.clone() })
+        })();
+        match started {
+            Ok(r) => self.running = Some(r),
+            Err(why) => editor.show_message(why),
+        }
     }
 
-    pub fn is_running(&self) -> bool { self.job.is_running() }
+    pub fn is_running(&self) -> bool { self.running.is_some() }
 
     pub fn ui(&mut self, ctx: &egui::Context, editor: &mut Editor) {
-        if let Some(done) = self.job.poll() {
-            match done {
-                Finished::Done(masks) => editor.show_message(format!("The subject was found in {} frames: Remove background now draws it.", masks.frames.len())),
-                Finished::Cancelled => {}
-                Finished::Failed(why) => editor.show_message(why),
+        let Some(running) = &self.running else { return };
+        if let Some(result) = running.job.try_result() {
+            let r = self.running.take().expect("running");
+            let saved = masks::save(&editor.folder, r.media, r.source, r.size, CLICK, r.backend.name(), r.backend.version(), &result);
+            match saved {
+                Ok(matte) => {
+                    let done = editor.apply_change("Remove background", |p| masks::set_matte(p, r.clip, matte));
+                    if done.is_some() {
+                        editor.show_message(format!("The subject was found in {} frames: Remove background now draws it.", result.frames.len()));
+                    }
+                }
+                Err(why) if why == "Cancelled." => {}
+                Err(why) => editor.show_message(why),
             }
             ctx.request_repaint();
             return;
         }
-        if !self.job.is_running() { return; }
+        ctx.request_repaint_after(std::time::Duration::from_millis(200));
+        let (done, total) = running.job.progress();
+        let mut cancel = false;
         egui::Window::new("Remove background").id(egui::Id::new("subject-masker")).collapsible(false).resizable(false)
             .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
             .frame(egui::Frame::popup(&ctx.style()).fill(theme::PANEL).inner_margin(14).corner_radius(4))
             .show(ctx, |ui| {
                 ui.set_width(360.0);
-                ui.label(RichText::new("Every frame of the clip is looked at once; then the preview and export draw it without waiting.")
+                ui.label(RichText::new("The subject in the middle of the first frame is found and followed through the clip, once; \
+                                        then the preview and export draw it without waiting.")
                     .size(theme::SMALL_SIZE).color(theme::TEXT_DIM));
                 ui.add_space(6.0);
-                self.job.progress_ui(ui);
+                let share = if total > 0 { done as f32 / total as f32 } else { 0.0 };
+                ui.add(egui::ProgressBar::new(share).text(format!("Frame {done} of {total}")));
+                if ui.button("Cancel").clicked() { cancel = true; }
             });
+        if cancel { running.job.cancel.cancel(); }
     }
 }
