@@ -393,6 +393,17 @@ impl EditorScreen {
                 self.monitor_guides.add_middle(size, false);
                 self.maximized = Some(Panel::Program);
             }
+            // Remove background: choosing the subject, with a selection shown (the rest dimmed) and one hovered.
+            "cutout-select" => {
+                if let Some(v) = self.editor.project().tracks.iter().find(|t| t.kind == editor_core::TrackKind::Video)
+                    .and_then(|t| t.clips.iter().find(|c| self.editor.project().media_item(c.media_id).is_some_and(|m| m.kind == editor_core::MediaKind::Video)))
+                    .map(|c| (c.id, c.start)) {
+                    self.editor.selection = Some(v.0);
+                    self.editor.seek(v.1 + editor_core::Time::seconds(0.5));
+                    self.masker.cut_out(&mut self.editor);
+                    self.masker.set_up_demo(&mut self.editor);
+                }
+            }
             // The first, navy look (Preferences > Appearance > Style).
             "midnight" => crate::prefs::use_for_now(crate::prefs::Prefs { interface_style: crate::prefs::InterfaceStyle::MidnightBlue, ..crate::prefs::get() }),
             "project-settings" => {
