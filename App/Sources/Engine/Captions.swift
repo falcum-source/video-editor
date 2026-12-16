@@ -328,8 +328,7 @@ enum TimelineTranscriber {
         var heard: [SpeechPresence] = []
         var gaps: [TimeRange] = []
         var quietGaps: [TimeRange] = []
-        var emptyRetries = 0
-        var retryTimedOut = false
+        var budget = SpeechPass.RetryBudget()
         #if compiler(>=6.2)
         var localRecovery = LocalSpeechRecovery()
         #endif
@@ -346,6 +345,7 @@ enum TimelineTranscriber {
             let presence = SpeechPresence.analyze(samples, sampleRate: listenRate)
             heard.append(presence)
             if presence.isSilent {
+                budget.observeSilence(presence)
                 // Nothing to hear: not worth the recogniser's time (and it would only say "no speech").
                 pieces.append((chunk: chunk, words: []))
             } else {
@@ -388,7 +388,7 @@ enum TimelineTranscriber {
             }
             // Recovery reuses the already mixed PCM. Never send extra requests to a server.
             if presence.mayHaveSpeech || (onDevice && !presence.isSilent), let first = pieces.last?.words {
-                if !first.isEmpty { emptyRetries = 0 }
+                if !first.isEmpty { budget.heardWords() }
                 let overlap = i > 0 ? chunks[i - 1].range.end - chunk.range.start : .zero
                 // Only the window immediately before the first new phrase
                 // of the final request can qualify as a short reply.
@@ -403,7 +403,7 @@ enum TimelineTranscriber {
                     #if compiler(>=6.2)
                     // No shorter dictation request is possible. An installed
                     // second engine can listen once to the same local WAV.
-                    if #available(iOS 26.0, *), !retryTimedOut, emptyRetries < 6 {
+                    if #available(iOS 26.0, *), budget.canRetry {
                         pieces[i].words = try await localRecovery.shortFinal(
                             chunk.range.duration, last: i == chunks.count - 1,
                             onDevice: onDevice, presence: presence
@@ -427,9 +427,8 @@ enum TimelineTranscriber {
                                                            shortReply: audio.shortReply)
                     if audio.boosted { quietGaps += possible } else { gaps += possible }
                     // Bound extra work on music or game audio that resembles speech.
-                    guard onDevice, !retryTimedOut, emptyRetries < 6 else { continue }
+                    guard onDevice, budget.beginRetry() else { continue }
                     try Task.checkCancellation()
-                    emptyRetries += 1
                     let retry = folder.appendingPathComponent("retry-\(i)-\(index).wav")
                     defer { try? FileManager.default.removeItem(at: retry) }
                     do {
@@ -449,7 +448,7 @@ enum TimelineTranscriber {
                             try Task.checkCancellation()
                             answer = try await recognize(retry, with: recognizer, onDevice: true)
                         }
-                        if !answer.isEmpty { emptyRetries = 0 }
+                        if !answer.isEmpty { budget.heardWords() }
                         retries.append((attempt, answer))
                     } catch let blank as RunningRecognition.BlankFinal {
                         try Task.checkCancellation()
@@ -461,7 +460,7 @@ enum TimelineTranscriber {
                         // Keep collecting review windows without repeatedly
                         // waiting for a stalled optional recognition service.
                         try Task.checkCancellation()
-                        retryTimedOut = true
+                        budget.timedOut()
                     } catch {
                         try Task.checkCancellation()
                         // The first pass completed. Preserve it and flag unresolved gaps below.
