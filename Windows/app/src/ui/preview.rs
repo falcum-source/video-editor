@@ -35,6 +35,9 @@ type ProgramTimeline = (Arc<Project>, Arc<crate::export::plan::Timeline>, u64);
 
 #[derive(Default)]
 pub struct Preview {
+    /// Milliseconds the preview's own work took on the window's thread lately (asking for pictures, laying out the
+    /// frame, uploading): averaged, for the readout.
+    own_ms: f64,
     /// One texture, updated in place with each new picture.
     texture: Option<TextureHandle>,
     /// The decoded picture on screen, before its look (the Color panel's scopes draw the grade themselves).
@@ -318,7 +321,9 @@ impl Preview {
         self.profile_step(editor);
         let on_screen = |p: &Self| (p.full.as_ref().map(Arc::as_ptr), p.drawn.as_ref().map(Arc::as_ptr));
         let before = on_screen(self);
+        let started = std::time::Instant::now();
         self.picture(ui, &painter, area, editor, frames);
+        self.own_ms = self.own_ms * 0.9 + started.elapsed().as_secs_f64() * 1000.0 * 0.1;
         let new_picture = on_screen(self) != before;
         // Before and after, then the overlays, over the picture.
         self.draw_before(ui, &painter, area, before_room, editor, frames);
@@ -751,9 +756,9 @@ impl Preview {
             Profiling::Running(at, secs) if at.elapsed().as_secs_f64() >= secs || !editor.is_playing() => {
                 let m = crate::media::stats();
                 let r = self.program.as_ref().and_then(|p| p.renderer());
-                eprintln!("playback: {:.1} s, {:.1} pictures a second ({:.2} fps project), {} dropped, {} late; decoding {:.0} fps, {} on the graphics chip, {} on the processor; full frames: {}",
+                eprintln!("playback: {:.1} s, {:.1} pictures a second ({:.2} fps project), {} dropped, {} late; preview's own work {:.1} ms a frame; decoding {:.0} fps ({:.1} ms a picture, {:.1} ms handing over), {} on the graphics chip, {} on the processor; full frames: {}",
                     at.elapsed().as_secs_f64(), self.stats.fps(), editor.project().settings.frame_rate.per_second(),
-                    self.stats.dropped, self.stats.late, m.decode_fps, m.gpu_decoders, m.cpu_decoders,
+                    self.stats.dropped, self.stats.late, self.own_ms, m.decode_fps, m.read_ms, m.picture_ms, m.gpu_decoders, m.cpu_decoders,
                     r.map(|r| format!("{} {:.1} ms {}", r.name, r.last.as_secs_f64() * 1000.0, r.why.unwrap_or_default())).unwrap_or_else(|| "none".into()));
                 std::process::exit(0);
             }
@@ -774,10 +779,10 @@ impl Preview {
                     r.why.map(|w| format!("\n  ({w})")).unwrap_or_default()),
                 None => String::new(),
             };
-            format!("{:.1} / {:.2} fps\n{} dropped, {} late\n{:.1} ms a frame\ndecoding {:.0} fps, {} ready ahead\n{} on the graphics chip, {} on the processor{drawn}",
+            format!("{:.1} / {:.2} fps\n{} dropped, {} late\n{:.1} ms a frame ({:.1} ms of it the preview's own work)\ndecoding {:.0} fps, {} ready ahead\na picture: {:.1} ms decoding, {:.1} ms handing over\n{} on the graphics chip, {} on the processor{drawn}",
                 self.stats.fps(), fps, self.stats.dropped, self.stats.late,
-                if self.stats.fps() > 0.0 { 1000.0 / self.stats.fps() } else { 0.0 },
-                m.decode_fps, m.buffered, m.gpu_decoders, m.cpu_decoders)
+                if self.stats.fps() > 0.0 { 1000.0 / self.stats.fps() } else { 0.0 }, self.own_ms,
+                m.decode_fps, m.buffered, m.read_ms, m.picture_ms, m.gpu_decoders, m.cpu_decoders)
         } else {
             "Paused\nplay to measure".to_string()
         };

@@ -130,6 +130,25 @@ pub struct CardFrame {
     /// Held while the picture is in use; the decoder's pool watches it.
     #[allow(dead_code)] // held, never read
     pub keep: Arc<()>,
+    /// The copy that put the picture here, when it may still be under way (it is made on the decoders' own
+    /// device): `ready` waits for it. None: there already.
+    pub copying: Option<Arc<dyn CardCopy>>,
+}
+
+/// A copy onto the graphics card still finishing (card.rs).
+pub trait CardCopy: Send + Sync + std::fmt::Debug {
+    /// Waits (at most half a second) until the copy is done.
+    fn wait(&self);
+}
+
+impl CardFrame {
+    /// The picture's texture, once the copy that put it there is done: call before drawing with it. The decoder
+    /// doesn't wait for its copy itself, so it goes on decoding; by the time a picture is drawn its copy is
+    /// usually long done.
+    pub fn ready(&self) -> &wgpu::Texture {
+        if let Some(c) = &self.copying { c.wait(); }
+        &self.texture
+    }
 }
 
 /// Decodes pictures from video and picture files on background threads and keeps recent ones.
@@ -227,6 +246,9 @@ pub struct MediaStats {
     pub cpu_decoders: usize,
     /// Where the time of the last scrub went (None before the first).
     pub last_scrub: Option<scheduler::ScrubTiming>,
+    /// Milliseconds a picture took lately to decode, and to copy out (or hand to the graphics card's renderer).
+    pub read_ms: f64,
+    pub picture_ms: f64,
 }
 
 /// How the picture decoding is keeping up (see `MediaStats`). Cheap: call it every frame if needed.

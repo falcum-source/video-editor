@@ -12,6 +12,7 @@ use crate::media::maths::Crop;
 use crate::media::CardFrame;
 use parking_lot::Mutex;
 use std::mem::ManuallyDrop;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use windows::core::{Interface, BOOL, PCWSTR};
 use windows::Win32::Foundation::{CloseHandle, GENERIC_ALL};
@@ -32,6 +33,34 @@ struct Shared {
 
 impl Shared {
     fn bytes(&self) -> u64 { self.size.0 as u64 * self.size.1 as u64 * 3 / 2 }
+}
+
+/// A copy on the decoders' device, finished when its event query says so.
+#[derive(Debug)]
+struct Copying {
+    query: ID3D11Query,
+    context: ID3D11DeviceContext,
+    done: AtomicBool,
+}
+
+// SAFETY: the decoders' device is multithread protected (com.rs), so its immediate context may be asked about the
+// query from the drawing thread.
+unsafe impl Send for Copying {}
+unsafe impl Sync for Copying {}
+
+impl crate::media::CardCopy for Copying {
+    fn wait(&self) {
+        if self.done.load(Ordering::Acquire) { return; }
+        let started = std::time::Instant::now();
+        loop {
+            let mut done = BOOL(0);
+            // SAFETY: asks about our own query, into a local of the size given.
+            let ok = unsafe { self.context.GetData(&self.query, Some(&mut done as *mut BOOL as *mut _), std::mem::size_of::<BOOL>() as u32, 0) };
+            if (ok.is_ok() && done.as_bool()) || started.elapsed() > std::time::Duration::from_millis(500) { break; }
+            std::thread::yield_now();
+        }
+        self.done.store(true, Ordering::Release);
+    }
 }
 
 /// The bridge from the decoders' Direct3D 11 device to one wgpu device.
@@ -157,15 +186,11 @@ impl CardShare {
             let q = q?;
             self.context.End(&q);
             self.context.Flush();
-            let started = std::time::Instant::now();
-            loop {
-                let mut done = BOOL(0);
-                let ok = self.context.GetData(&q, Some(&mut done as *mut BOOL as *mut _), std::mem::size_of::<BOOL>() as u32, 0);
-                if ok.is_ok() && done.as_bool() { break; }
-                if started.elapsed() > std::time::Duration::from_millis(500) { return None; }
-                std::thread::yield_now();
-            }
-            Some(CardFrame { texture: target.1, keep: target.2, yuv })
+            // Not waited for here: the decoder goes on with the next picture, and whoever draws this one waits
+            // (`CardFrame::ready`), usually for nothing, as pictures are decoded well ahead. Waiting here made each
+            // picture cost a round trip to the graphics chip, one decoder after another on the shared device.
+            let copying: Arc<dyn crate::media::CardCopy> = Arc::new(Copying { query: q, context: self.context.clone(), done: AtomicBool::new(false) });
+            Some(CardFrame { texture: target.1, keep: target.2, yuv, copying: Some(copying) })
         }
     }
 
