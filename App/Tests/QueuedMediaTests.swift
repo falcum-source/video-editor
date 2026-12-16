@@ -114,6 +114,74 @@ final class QueuedMediaTests: XCTestCase {
         XCTAssertTrue(FileManager.default.fileExists(atPath: old.path))
     }
 
+    func testOptimizationCleanupPreservesEitherSideIfTheSavedFileIsUnavailable() async throws {
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = ProjectStore(root: root.appendingPathComponent("Projects"))
+        for undo in [false, true] {
+            for failure in ["evicted", "truncated", "replaced", "changedUnused"] {
+                var project = try recording(store)
+                let folder = store.mediaFolder(project.id)
+                let active = undo ? "previous.mov" : "current.mov"
+                let unused = undo ? "current.mov" : "previous.mov"
+                project.media[0].fileName = active
+                try store.save(project)
+                let editor = EditorModel(project: project, store: store)
+                editor.mediaManager.replaced("previous.mov", by: "current.mov", of: project.media[0].id)
+                let selected = folder.appendingPathComponent(active)
+                let other = folder.appendingPathComponent(unused)
+                let replacement = Data("new footage".utf8)
+                switch failure {
+                case "evicted": try FileManager.default.removeItem(at: selected)
+                case "truncated": try Data().write(to: selected)
+                case "replaced": try replacement.write(to: selected, options: .atomic)
+                default: try replacement.write(to: other, options: .atomic)
+                }
+                editor.release()
+                let reopened = ProjectStore(root: store.root)
+                EditorModel(project: try reopened.open(project.id), store: reopened).release()
+                XCTAssertEqual(try Data(contentsOf: other), failure == "changedUnused" ? replacement : Data(unused.utf8))
+            }
+        }
+    }
+
+    func testOptimizationRetainsVersionAndRendererSourcesUntilReleased() async throws {
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = ProjectStore(root: root.appendingPathComponent("Projects"))
+        let original = try recording(store)
+        let folder = store.folder(original.id).appendingPathComponent(VersionIndex.folderName)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let version = folder.appendingPathComponent(UUID().uuidString + ".json")
+        try ProjectFile.encode(original).write(to: version)
+        let updated = try replace(original, in: store)
+        let old = store.mediaFolder(original.id).appendingPathComponent("previous.mov")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: old.path))
+        try FileManager.default.removeItem(at: version)
+        store.exportSources.saved(ExportQueue(), rendering: original)
+        EditorModel(project: updated, store: store).release()
+        XCTAssertTrue(FileManager.default.fileExists(atPath: old.path))
+        store.exportSources.saved(ExportQueue(), rendering: nil)
+        EditorModel(project: updated, store: store).release()
+        XCTAssertFalse(FileManager.default.fileExists(atPath: old.path))
+    }
+
+    func testLegacyAndReplacedRemovalTargetsAreNeverDeleted() async throws {
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = ProjectStore(root: root.appendingPathComponent("Projects"))
+        let project = try recording(store)
+        let target = store.mediaFolder(project.id).appendingPathComponent("current.mov")
+        let pending = store.folder(project.id).appendingPathComponent("removed-media.json")
+        let id = UUID()
+        try JSONEncoder().encode(["current.mov": id]).write(to: pending)
+        EditorModel(project: project, store: store).release()
+        XCTAssertTrue(FileManager.default.fileExists(atPath: target.path))
+        let editor = EditorModel(project: project, store: store)
+        editor.mediaManager.markForRemoval([("current.mov", id)])
+        let bytes = Data("new camera".utf8)
+        try bytes.write(to: target, options: .atomic)
+        editor.release()
+        XCTAssertEqual(try Data(contentsOf: target), bytes)
+    }
+
     func testRemovalListCannotDeleteDirectoriesOrFilesOutsideMedia() async throws {
         defer { try? FileManager.default.removeItem(at: root) }
         let store = ProjectStore(root: root.appendingPathComponent("Projects"))

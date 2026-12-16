@@ -578,18 +578,55 @@ final class MediaManager: ObservableObject {
     /// (an undo may bring the old one back), the other is removed.
     func replaced(_ oldFileName: String, by newFileName: String, of id: UUID) {
         variableFrameRate[id] = nil
-        markForRemoval([(oldFileName, id), (newFileName, id)])
+        markForRemoval([(oldFileName, id), (newFileName, id)], optimization: true)
     }
 
     // MARK: Removed files
 
     /// Files of media taken out of the project. They stay until the model closes for good (undo may bring the
     /// items back), and are removed then or when the project is next opened, if still unused.
-    func markForRemoval(_ files: [(fileName: String, mediaID: UUID)]) {
+    private struct PendingRemoval: Codable {
+        let id: UUID
+        let revision: String
+        let optimization: Bool
+    }
+
+    private func revision(_ name: String) -> String? {
+        guard !name.isEmpty, !name.utf8.contains(0x2f), !name.utf8.contains(0x5c),
+              !name.utf8.contains(0), ZipPath.isSafe(name) else { return nil }
+        let url = library.folder.appendingPathComponent(name, isDirectory: false)
+        guard let file = MediaFileIdentity.readOnWorker(url), file.byteCount > 0,
+              FileManager.default.isReadableFile(atPath: url.path) else { return nil }
+        return file.renderToken
+    }
+
+    func markForRemoval(_ files: [(fileName: String, mediaID: UUID)], optimization: Bool = false) {
         guard cleanup != nil else { return }
         var pending = MediaManager.readPending(projectFolder)
-        for (name, id) in files where !name.isEmpty { pending[name] = id }
+        for (name, id) in files {
+            guard let revision = revision(name) else { continue }
+            pending[name] = PendingRemoval(id: id, revision: revision, optimization: optimization)
+        }
         MediaManager.writePending(pending, projectFolder)
+    }
+
+    /// Preserve originals used by older versions when swapping an optimisation.
+    /// Only decode filenames, never the historical timelines, during teardown.
+    private func versionSources() throws -> Set<String> {
+        struct Snapshot: Decodable {
+            struct Source: Decodable { let fileName: String }
+            let media: [Source]
+        }
+        let folder = projectFolder.appendingPathComponent(VersionIndex.folderName)
+        let files: [URL]
+        do { files = try FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil) }
+        catch CocoaError.fileReadNoSuchFile { return [] }
+        var names = Set<String>()
+        for url in files where url.pathExtension == "json" && UUID(uuidString: url.deletingPathExtension().lastPathComponent) != nil {
+            let snapshot = try JSONDecoder().decode(Snapshot.self, from: Data(contentsOf: url))
+            for item in snapshot.media { names.insert(item.fileName.uppercased()) }
+        }
+        return names
     }
 
     /// Backgrounding calls close(), but the window can still undo. Only release()
@@ -620,34 +657,46 @@ final class MediaManager: ObservableObject {
             let used = Set(current.map { $0.fileName.uppercased() })
             let savedNames = Set(saved.media.map { $0.fileName.uppercased() })
             let ids = Set(current.map(\.id)).union(saved.media.map(\.id))
-            for (name, id) in pending {
-                let key = name.uppercased()
-                if used.contains(key) && savedNames.contains(key) {
-                    pending[name] = nil
-                    continue
+            let recorded = pending
+            let versions = pending.values.contains(where: \.optimization) ? try? versionSources() : []
+            for (name, record) in recorded {
+                let key = name.uppercased(), id = record.id
+                guard !used.contains(key), !savedNames.contains(key), !queueNames.contains(key) else { continue }
+                if record.optimization {
+                    guard versions?.contains(key) == false else { continue }
+                    // Undo can leave either side in use. Never discard the other
+                    // if the chosen source was evicted, truncated or replaced.
+                    guard let live = current.first(where: { $0.id == id })?.fileName,
+                          live == saved.mediaItem(id)?.fileName,
+                          let survivor = recorded[live], survivor.id == id, survivor.optimization,
+                          revision(live) == survivor.revision else { continue }
                 }
-                guard !used.contains(key), !savedNames.contains(key), !queueNames.contains(key),
-                      !name.utf8.contains(0x2f), !name.utf8.contains(0x5c), !name.utf8.contains(0),
-                      ZipPath.isSafe(name) else { continue }
+                guard revision(name) == record.revision else { continue }
                 let file = library.folder.appendingPathComponent(name, isDirectory: false)
-                guard type(file) == .typeRegular else { continue }
                 do { try files.removeItem(at: file) } catch { continue }
                 pending[name] = nil
                 if !ids.contains(id) { removeCacheFiles(of: id, partialOnly: false) }
             }
+            // Keep the identity of a survivor as long as a paused export,
+            // version or another pending removal can still need its counterpart.
+            let waiting = Set(pending.compactMap { name, record in
+                used.contains(name.uppercased()) && savedNames.contains(name.uppercased()) ? nil : record.id
+            })
+            pending = pending.filter { waiting.contains($0.value.id) }
             Self.writePending(pending, projectFolder)
         }
     }
 
     private static func pendingFile(_ folder: URL) -> URL { folder.appendingPathComponent("removed-media.json") }
 
-    private static func readPending(_ folder: URL) -> [String: UUID] {
+    // A legacy name-only entry cannot prove which physical file is safe to remove.
+    private static func readPending(_ folder: URL) -> [String: PendingRemoval] {
         guard let data = try? Data(contentsOf: pendingFile(folder)),
-              let saved = try? JSONDecoder().decode([String: UUID].self, from: data) else { return [:] }
+              let saved = try? JSONDecoder().decode([String: PendingRemoval].self, from: data) else { return [:] }
         return saved
     }
 
-    private static func writePending(_ pending: [String: UUID], _ folder: URL) {
+    private static func writePending(_ pending: [String: PendingRemoval], _ folder: URL) {
         let file = pendingFile(folder)
         if pending.isEmpty {
             try? FileManager.default.removeItem(at: file)
