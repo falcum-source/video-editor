@@ -464,6 +464,7 @@ impl EditorScreen {
                     self.rename_field(ui);
                     ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
                         menu::app_mark(ui);
+                        if menu::projects_button(ui) { return Some(Chosen::Action(Action::CloseProject)); }
                         menu::bar(ui, &state)
                     }).inner
                 }).inner;
