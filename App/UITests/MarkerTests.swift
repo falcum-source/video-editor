@@ -54,6 +54,20 @@ final class MarkerTests: XCTestCase {
         XCTAssertEqual(clock.value as? String, later)
         XCTAssertTrue(previous.isEnabled)
         XCTAssertFalse(next.isEnabled)
+        let play = app.buttons["editor.play"]
+        let undo = app.buttons["editor.undo"]
+        XCTAssertTrue(play.waitForHittable())
+        XCTAssertTrue(undo.waitForHittable())
+        let strip = app.scrollViews["editor.transportScroll"]
+        if strip.exists {
+            let playFrame = play.frame
+            let undoFrame = undo.frame
+            strip.swipeLeft()
+            XCTAssertEqual(play.frame, playFrame)
+            XCTAssertEqual(undo.frame, undoFrame)
+            XCTAssertTrue(play.isHittable)
+            XCTAssertTrue(undo.isHittable)
+        }
         let ruler = XCTAttachment(screenshot: app.screenshot())
         ruler.name = "Two markers and navigation"
         ruler.lifetime = .keepAlways
