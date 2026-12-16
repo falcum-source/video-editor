@@ -614,4 +614,17 @@ mod tests {
         assert!(!chain.retune(&[]));
         chain.reset();
     }
+
+    /// The settings the app plays must have the ranges and defaults the core (and so the iPad) saves: a range
+    /// narrower than the core's would silently change what a saved value sounds like.
+    #[test]
+    fn settings_agree_with_the_core() {
+        for kind in AudioEffectKind::ALL {
+            let core = editor_core::audio_effects::audio_effect_kind(kind.name()).unwrap_or_else(|| panic!("{} isn't in the core", kind.name()));
+            for p in kind.parameters() {
+                let c = core.param(p.key).unwrap_or_else(|| panic!("{}.{} isn't in the core", kind.name(), p.key));
+                assert_eq!((p.min, p.max, p.default), (c.min, c.max, c.default), "{}.{}", kind.name(), p.key);
+            }
+        }
+    }
 }

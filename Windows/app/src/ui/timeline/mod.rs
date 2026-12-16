@@ -135,6 +135,8 @@ pub struct Timeline {
     trim_base: Time,
     /// Trim mode (T): a click on an edge picks the edit to nudge with the keys (see `trim_edit`).
     pub trim_mode: bool,
+    /// Snap to the beats of music too (Sequence → Snap to beats).
+    pub snap_beats: bool,
     /// The edit picked in trim mode.
     pub trim_edit: Option<TrimEdit>,
     menu: Option<MenuFor>,
@@ -145,6 +147,8 @@ pub struct Timeline {
     last_playhead: Time,
     /// The zoom is fitted to the project the first time it's shown.
     fitted: bool,
+    /// Each sequence's tab keeps where it was scrolled and zoomed (None: the main sequence's), while another shows.
+    tab_views: HashMap<Option<Id>, (View, f32, bool)>,
     /// The zoom that shows the whole project: 100%.
     fit_zoom: f64,
     /// The window a click on a marker's pin opens (markers.rs).
@@ -174,9 +178,9 @@ pub struct Timeline {
 impl Default for Timeline {
     fn default() -> Self {
         Timeline {
-            view: View::default(), scroll_y: 0.0, drag: None, tool: Tool::Select, heights: HashMap::new(), snap_line: None, readout: None, trim_base: Time::ZERO, trim_mode: false, trim_edit: None,
+            view: View::default(), scroll_y: 0.0, drag: None, tool: Tool::Select, heights: HashMap::new(), snap_line: None, readout: None, trim_base: Time::ZERO, trim_mode: false, snap_beats: false, trim_edit: None,
             menu: None, marker_name: String::new(), thumbs: Default::default(), files: Default::default(),
-            last_view: (0.0, 0.0, 0.0), last_playhead: Time::ZERO, fitted: false, fit_zoom: 60.0, markers: Default::default(), last_areas: None,
+            last_view: (0.0, 0.0, 0.0), last_playhead: Time::ZERO, fitted: false, tab_views: HashMap::new(), fit_zoom: 60.0, markers: Default::default(), last_areas: None,
             last_rows: vec![], asks: vec![], targets: Default::default(), header_state: Default::default(), wants_controls: false, key_lines: false, cut_preview: vec![], key_property: ClipProperty::Opacity,
             profile: profile::Profile::from_env(), render_bar: vec![],
         }
@@ -221,6 +225,16 @@ impl Timeline {
     pub fn zoom_to_fit(&mut self, length: Time) { self.view.fit(length); }
 
     /// How far in the timeline is zoomed, 100 showing the whole project.
+    /// Another sequence's tab is shown: this one's scroll and zoom are kept, the other's come back (a tab shown for
+    /// the first time is fitted to its sequence).
+    pub fn switch_tab(&mut self, from: Option<Id>, to: Option<Id>) {
+        if from == to { return; }
+        self.tab_views.insert(from, (self.view, self.scroll_y, self.fitted));
+        let (view, scroll, fitted) = self.tab_views.remove(&to).unwrap_or((View { x0: self.view.x0, width: self.view.width, ..View::default() }, 0.0, false));
+        (self.view, self.scroll_y, self.fitted) = (view, scroll, fitted);
+        self.drag = None;
+    }
+
     pub fn zoom_percent(&self) -> f64 { self.view.zoom / self.fit_zoom.max(1e-9) * 100.0 }
 
     /// Where on the timeline files dropped at `pos` go: the time there (on a frame), if `pos` is over the tracks.
@@ -502,10 +516,10 @@ impl Timeline {
                 let track = project.tracks[t].clone();
                 // Snapping off (Preferences, or Sequence → Snap): nothing to snap to.
                 let snap = crate::prefs::get().snap;
-                let points = if snap { project.snap_points(Some(id), &extra) } else { vec![] };
+                let points = if snap { project.snap_points_with_beats(Some(id), &extra, self.snap_beats) } else { vec![] };
                 // The cut before this clip, for the Roll tool: rolled from the clip that ends where this one starts.
                 let before = track.clips.iter().find(|c| c.end() == clip.start)
-                    .map(|c| (c.id, if snap { project.snap_points(Some(c.id), &extra) } else { vec![] }));
+                    .map(|c| (c.id, if snap { project.snap_points_with_beats(Some(c.id), &extra, self.snap_beats) } else { vec![] }));
                 // Ctrl or Shift on a clip only changes the selection (the click does it); nothing is dragged.
                 if keys.extends() && self.tool == Tool::Select { return Drag::Nothing; }
                 multi_select::keep_or_select(editor, id);

@@ -31,7 +31,11 @@ pub struct MediaBin {
     bin: Option<Id>,
     smart: Option<Id>,
     sort: MediaSort,
+    /// Sorted by codec (the core has no such key): ascending or not. Overrides `sort` for the items.
+    codec_sort: Option<bool>,
     selected: Option<Id>,
+    /// The media item whose properties window is open.
+    info: Option<Id>,
     /// Icon view: tiles with a picture, scrubbed by moving the pointer over one.
     icons: bool,
     thumbs: Thumbs,
@@ -79,7 +83,18 @@ fn change<T>(editor: &mut Editor, name: &str, f: impl FnOnce(&mut Project) -> Bi
 enum Row { Up, Bin(editor_core::bins::Bin), Smart(editor_core::bins::SmartBin), Item(PanelItem) }
 
 impl MediaBin {
+    /// Shows an item of the project in the list: its bin opened, the search cleared, the item selected.
+    pub fn reveal(&mut self, p: &Project, id: Id) {
+        self.filter.clear();
+        self.smart = None;
+        self.bin = p.bin_of(id);
+        self.selected = Some(id);
+    }
+
     /// True when the Import button was pressed.
+    /// For the build's screenshots (DESTINOVA_DEMO_SCENE "project-list", "project-icons").
+    pub(super) fn set_up_demo(&mut self, list: bool) { self.icons = !list; self.sort = MediaSort { key: MediaSortKey::Duration, ascending: false }; }
+
     pub fn ui(&mut self, ui: &mut egui::Ui, editor: &mut Editor, frames: &FrameServer) -> bool {
         let mut import = false;
         self.thumbs.begin_frame();
@@ -102,27 +117,29 @@ impl MediaBin {
         self.breadcrumb(ui, editor);
         let searching = !self.filter.trim().is_empty();
         let rows = self.rows(editor.project(), searching);
-        // Column headings, as in a desktop file list.
+        // Column headings, as in a desktop file list; a click sorts by that column (again: the other way round).
         let head = ui.allocate_exact_size(egui::vec2(ui.available_width(), 20.0), Sense::click()).0;
-        let p = ui.painter();
-        p.hline(head.x_range(), head.max.y - 0.5, egui::Stroke::new(1.0_f32, theme::LINE));
-        // Spaced capitals; the column sorted by is in the accent with an arrow.
-        let heading = |text: &str, key: MediaSortKey| {
-            let on = self.sort.key == key;
-            let arrow = if !on { String::new() } else if self.sort.ascending { format!(" {}", icons::ARROW_UP) } else { format!(" {}", icons::ARROW_DOWN) };
-            p.layout_job(widgets::spaced(&format!("{}{arrow}", text.to_uppercase()), theme::bold(10.0), if on { theme::ACCENT } else { theme::TEXT_FAINT }, 0.8))
-        };
-        let name = heading("Name", MediaSortKey::Name);
-        let length = heading("Length", MediaSortKey::Duration);
-        p.galley(egui::pos2(head.min.x + 34.0, head.center().y - name.size().y / 2.0), name, theme::TEXT_FAINT);
-        p.galley(egui::pos2(head.max.x - 8.0 - length.size().x, head.center().y - length.size().y / 2.0), length, theme::TEXT_FAINT);
-        let sort_menu = ui.interact(head, ui.id().with("bin-sort"), Sense::click());
-        // A click on a heading sorts by it (again: the other way round); a right-click lists every way to sort.
-        if sort_menu.clicked() {
-            let key = if sort_menu.interact_pointer_pos().is_some_and(|p| p.x > head.center().x) { MediaSortKey::Duration } else { MediaSortKey::Name };
-            self.sort = if self.sort.key == key { MediaSort { key, ascending: !self.sort.ascending } } else { MediaSort { key, ascending: true } };
+        let columns = visible_columns(head.width(), self.icons);
+        let slots = column_slots(head, columns);
+        {
+            let p = ui.painter();
+            p.hline(head.x_range(), head.max.y - 0.5, egui::Stroke::new(1.0_f32, theme::LINE));
+            let draw = |text: &str, on: bool, x: f32, right: bool| {
+                let arrow = if !on { String::new() } else if self.codec_sort.unwrap_or(self.sort.ascending) { format!(" {}", icons::ARROW_UP) } else { format!(" {}", icons::ARROW_DOWN) };
+                let g = p.layout_job(widgets::spaced(&format!("{}{arrow}", text.to_uppercase()), theme::bold(10.0), if on { theme::ACCENT } else { theme::TEXT_FAINT }, 0.8));
+                let at = if right { x - g.size().x } else { x };
+                p.galley(egui::pos2(at, head.center().y - g.size().y / 2.0), g, theme::TEXT_FAINT);
+            };
+            draw("Name", self.column_on(Col::Name), head.min.x + 34.0, false);
+            for (c, rect) in &slots { draw(c.title(), self.column_on(*c), rect.max.x - 4.0, true); }
         }
-        sort_menu.clone().on_hover_text("Click Name or Length to sort by it; right-click for more");
+        let sort_menu = ui.interact(head, ui.id().with("bin-sort"), Sense::click());
+        if sort_menu.clicked() {
+            let x = sort_menu.interact_pointer_pos().map(|p| p.x).unwrap_or(head.min.x);
+            let col = slots.iter().find(|(_, r)| x >= r.min.x && x <= r.max.x).map(|(c, _)| *c).unwrap_or(Col::Name);
+            self.sort_by(col);
+        }
+        sort_menu.clone().on_hover_text("Click a heading to sort by it, again for the other way round; right-click for more");
         egui::Popup::context_menu(&sort_menu).show(|ui| self.sort_menu(ui));
         if rows.is_empty() {
             let (icon, a, b) = if searching { (icons::SEARCH, "Nothing found", "Try other words, or search everywhere.") }
@@ -130,6 +147,7 @@ impl MediaBin {
                 else { (icons::DOWNLOAD, "No media yet", "Import files, or drop them on the window.") };
             widgets::empty_state(ui, icon, a, b);
             self.smart_window(ui.ctx(), editor);
+            self.info_window(ui.ctx(), editor);
             return import;
         }
         let mut place = None;
@@ -140,7 +158,7 @@ impl MediaBin {
                 match row {
                     Row::Up => {
                         let (rect, r) = ui.allocate_exact_size(egui::vec2(ui.available_width(), theme::ROW + 4.0), Sense::click());
-                        paint_row(ui, rect, n, r.hovered(), self.drop_hot(&r), icons::LEFT, theme::TEXT_DIM, "Up one level", None, "", false);
+                        paint_row(ui, rect, n, r.hovered(), self.drop_hot(&r), icons::LEFT, theme::TEXT_DIM, "Up one level", None, "", false, 0.0);
                         let parent = self.bin.and_then(|b| editor.project().panel().bin(b).and_then(|b| b.parent));
                         if r.double_clicked() || r.clicked() { enter = Some((parent, None)); }
                         if let Some(drag) = r.dnd_release_payload::<MediaDrag>() {
@@ -151,7 +169,7 @@ impl MediaBin {
                         let (rect, r) = ui.allocate_exact_size(egui::vec2(ui.available_width(), theme::ROW + 4.0), Sense::click());
                         let renaming = self.renaming.as_ref().is_some_and(|(id, _)| *id == bin.id);
                         paint_row(ui, rect, n, r.hovered(), self.drop_hot(&r), icons::FOLDER, theme::AMBER,
-                            if renaming { "" } else { &bin.name }, bin.label, "", false);
+                            if renaming { "" } else { &bin.name }, bin.label, "", false, 0.0);
                         if renaming { self.rename_field(ui, editor, rect); }
                         if r.double_clicked() { enter = Some((Some(bin.id), None)); }
                         if let Some(drag) = r.dnd_release_payload::<MediaDrag>() {
@@ -164,7 +182,7 @@ impl MediaBin {
                     Row::Smart(bin) => {
                         let (rect, r) = ui.allocate_exact_size(egui::vec2(ui.available_width(), theme::ROW + 4.0), Sense::click());
                         let renaming = self.renaming.as_ref().is_some_and(|(id, _)| *id == bin.id);
-                        paint_row(ui, rect, n, r.hovered(), false, icons::SEARCH, theme::ACCENT, if renaming { "" } else { &bin.name }, None, "smart", false);
+                        paint_row(ui, rect, n, r.hovered(), false, icons::SEARCH, theme::ACCENT, if renaming { "" } else { &bin.name }, None, "smart", false, 0.0);
                         if renaming { self.rename_field(ui, editor, rect); }
                         if r.double_clicked() { enter = Some((bin.parent, Some(bin.id))); }
                         let bid = bin.id;
@@ -178,17 +196,22 @@ impl MediaBin {
                         let id = egui::Id::new(("bin-item", item.id));
                         let renaming = self.renaming.as_ref().is_some_and(|(rid, _)| *rid == item.id);
                         let rate = editor.project().settings.frame_rate;
-                        let length = if item.kind == MediaKind::Image { "Still".to_string() } else { rate.timecode(item.duration) };
                         let selected = self.selected == Some(item.id);
                         let response = ui.dnd_drag_source(id, MediaDrag(item.id), |ui| {
                             let (rect, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), theme::ROW + 4.0), Sense::hover());
                             let hovered = ui.rect_contains_pointer(rect);
                             let icon = if item.is_subclip { icons::SCISSORS } else { kind_icon(item.kind) };
                             let name = if renaming { "" } else { item.name.as_str() };
-                            paint_row(ui, rect, n, hovered, false, icon, kind_colour(item.kind), name, item.label, &length, selected);
-                            if missing { ui.painter().circle_filled(egui::pos2(rect.max.x - 84.0, rect.center().y), 2.5, theme::DANGER); }
-                            if item.flag == MediaFlag::Favorite { ui.painter().text(egui::pos2(rect.max.x - 90.0, rect.center().y), egui::Align2::RIGHT_CENTER, "★", egui::FontId::proportional(11.0), theme::AMBER); }
-                            if item.flag == MediaFlag::Reject { ui.painter().text(egui::pos2(rect.max.x - 90.0, rect.center().y), egui::Align2::RIGHT_CENTER, "✕", egui::FontId::proportional(11.0), theme::DANGER); }
+                            paint_row(ui, rect, n, hovered, false, icon, kind_colour(item.kind), name, item.label, "", selected, slots_width(columns));
+                            let cell_slots = column_slots(rect, columns);
+                            for (c, slot) in &cell_slots {
+                                ui.painter().text(egui::pos2(slot.max.x - 4.0, rect.center().y), egui::Align2::RIGHT_CENTER, c.cell(item, rate),
+                                    if *c == Col::Length { theme::timecode(10.5) } else { egui::FontId::proportional(theme::SMALL_SIZE) }, theme::TEXT_DIM);
+                            }
+                            let flag_x = rect.max.x - slots_width(columns) - 14.0;
+                            if missing { ui.painter().circle_filled(egui::pos2(flag_x + 6.0, rect.center().y), 2.5, theme::DANGER); }
+                            if item.flag == MediaFlag::Favorite { ui.painter().text(egui::pos2(flag_x, rect.center().y), egui::Align2::RIGHT_CENTER, "★", egui::FontId::proportional(11.0), theme::AMBER); }
+                            if item.flag == MediaFlag::Reject { ui.painter().text(egui::pos2(flag_x, rect.center().y), egui::Align2::RIGHT_CENTER, "✕", egui::FontId::proportional(11.0), theme::DANGER); }
                             if renaming { self.rename_field(ui, editor, rect); }
                         }).response;
                         let r = ui.interact(response.rect, id.with("click"), Sense::click());
@@ -215,6 +238,7 @@ impl MediaBin {
             if editor.project().media_item(id).is_some() { self.opened = Some(id); } else { editor.place_media(id, None, None); }
         }
         self.smart_window(ui.ctx(), editor);
+            self.info_window(ui.ctx(), editor);
         import
     }
 
@@ -303,6 +327,19 @@ impl MediaBin {
 
     /// What the list shows: the way up, bins, smart bins, then the items (a search looks in the whole project).
     fn rows(&self, p: &Project, searching: bool) -> Vec<Row> {
+        let mut rows = self.rows_by_core(p, searching);
+        if let Some(asc) = self.codec_sort {
+            if let Some(first) = rows.iter().position(|r| matches!(r, Row::Item(_))) {
+                rows[first..].sort_by(|a, b| match (a, b) {
+                    (Row::Item(a), Row::Item(b)) => { let o = codec_text(a).to_lowercase().cmp(&codec_text(b).to_lowercase()); if asc { o } else { o.reverse() } }
+                    _ => std::cmp::Ordering::Equal,
+                });
+            }
+        }
+        rows
+    }
+
+    fn rows_by_core(&self, p: &Project, searching: bool) -> Vec<Row> {
         let mut rows = vec![];
         if searching {
             let filter = MediaFilter { text: self.filter.clone(), ..Default::default() };
@@ -367,10 +404,28 @@ impl MediaBin {
         });
     }
 
+    fn column_on(&self, c: Col) -> bool {
+        match c.key() { Some(k) => self.codec_sort.is_none() && self.sort.key == k, None => self.codec_sort.is_some() }
+    }
+
+    /// A click on a column's heading: sort by it, or the other way round when it already is.
+    fn sort_by(&mut self, c: Col) {
+        match c.key() {
+            Some(key) => {
+                let again = self.column_on(c);
+                self.codec_sort = None;
+                self.sort = MediaSort { key, ascending: if again { !self.sort.ascending } else { true } };
+            }
+            None => self.codec_sort = Some(self.codec_sort.map(|a| !a).unwrap_or(true)),
+        }
+    }
+
     fn sort_menu(&mut self, ui: &mut egui::Ui) {
+        if widgets::menu_check(ui, "Codec", if let Some(a) = self.codec_sort { if a { "▴" } else { "▾" } } else { "" }, self.codec_sort.is_some()) { self.sort_by(Col::Codec); }
         for key in [MediaSortKey::Name, MediaSortKey::DateAdded, MediaSortKey::Duration, MediaSortKey::Kind, MediaSortKey::Usage, MediaSortKey::Rating, MediaSortKey::Label] {
-            let on = self.sort.key == key;
+            let on = self.codec_sort.is_none() && self.sort.key == key;
             if widgets::menu_check(ui, key.title(), if on { if self.sort.ascending { "▴" } else { "▾" } } else { "" }, on) {
+                self.codec_sort = None;
                 self.sort = if on { MediaSort { key, ascending: !self.sort.ascending } } else { MediaSort { key, ascending: true } };
             }
         }
@@ -388,6 +443,7 @@ impl MediaBin {
             ui.close();
         }
         ui.separator();
+        if widgets::menu_item(ui, "Properties…", "", !item.is_subclip) { self.info = Some(item.media_id); ui.close(); }
         ui.menu_button("Label", |ui| {
             if widgets::menu_item(ui, "None", "", true) { change(editor, "Label", |p| p.set_label(None, &[id])); ui.close(); }
             for l in MediaLabel::ALL {
@@ -461,6 +517,39 @@ impl MediaBin {
     }
 
     /// The window that makes or changes a smart bin.
+    /// What the project knows about a media file and what the disk says: kind, size on disk, picture and sound, and
+    /// where it is used.
+    fn info_window(&mut self, ctx: &egui::Context, editor: &mut Editor) {
+        let Some(id) = self.info else { return };
+        let Some(item) = editor.project().media_item(id).cloned() else { self.info = None; return };
+        let path = editor.media_path(&item);
+        let disk = std::fs::metadata(&path).ok().map(|m| m.len());
+        let uses = editor.project().usage_count(id);
+        let rate = editor.project().settings.frame_rate;
+        let mut open = true;
+        egui::Window::new(format!("Properties: {}", item.name)).id(egui::Id::new("media-properties")).open(&mut open)
+            .collapsible(false).resizable(false).show(ctx, |ui| {
+                egui::Grid::new("media-properties-grid").num_columns(2).spacing([14.0, 4.0]).show(ui, |ui| {
+                    let mut row = |ui: &mut egui::Ui, name: &str, value: String| {
+                        ui.label(RichText::new(name).color(theme::TEXT_DIM));
+                        ui.label(value);
+                        ui.end_row();
+                    };
+                    row(ui, "Name", item.name.clone());
+                    row(ui, "Kind", kind_name(item.kind).to_string());
+                    row(ui, "File", item.file_name.clone());
+                    row(ui, "Size on disk", disk.map_or("the file isn't there".to_string(), |b| super::export_dialog::bytes_text(b as f64)));
+                    if item.width > 0 && item.height > 0 { row(ui, "Picture", format!("{} × {} pixels", item.width, item.height)); }
+                    if let Some(r) = item.frame_rate { row(ui, "Frame rate", widgets::rate_text(r)); }
+                    if item.has_length() { row(ui, "Length", rate.timecode(item.duration)); }
+                    if matches!(item.kind, MediaKind::Video | MediaKind::Audio) { row(ui, "Sound", if item.has_audio || item.kind == MediaKind::Audio { "yes" } else { "none" }.to_string()); }
+                    row(ui, "Used", format!("{uses} time{} on the timelines", if uses == 1 { "" } else { "s" }));
+                    row(ui, "Location", path.display().to_string());
+                });
+            });
+        if !open { self.info = None; }
+    }
+
     fn smart_window(&mut self, ctx: &egui::Context, editor: &mut Editor) {
         let Some(d) = &mut self.draft else { return };
         let (mut save, mut close) = (false, false);
@@ -509,24 +598,80 @@ impl MediaBin {
     }
 }
 
+/// The columns of the list besides the name.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Col { Name, Length, Size, Rate, Codec, Used }
+
+impl Col {
+    fn title(self) -> &'static str {
+        match self { Col::Name => "Name", Col::Length => "Length", Col::Size => "Size", Col::Rate => "Rate", Col::Codec => "Codec", Col::Used => "Used" }
+    }
+    fn width(self) -> f32 {
+        match self { Col::Name => 0.0, Col::Length => 78.0, Col::Size => 74.0, Col::Rate => 56.0, Col::Codec => 58.0, Col::Used => 44.0 }
+    }
+    fn key(self) -> Option<MediaSortKey> {
+        match self { Col::Name => Some(MediaSortKey::Name), Col::Length => Some(MediaSortKey::Duration), Col::Size => Some(MediaSortKey::Resolution),
+                     Col::Rate => Some(MediaSortKey::FrameRate), Col::Used => Some(MediaSortKey::Usage), Col::Codec => None }
+    }
+    /// What an item shows in this column; a dash where it has no such thing (a picture has no length or rate).
+    fn cell(self, item: &PanelItem, project_rate: editor_core::FrameRate) -> String {
+        match self {
+            Col::Name => item.name.clone(),
+            Col::Length => if item.kind == MediaKind::Image { "Still".into() } else { project_rate.timecode(item.duration) },
+            Col::Size => if item.width > 0 && item.height > 0 { format!("{}×{}", item.width, item.height) } else { "—".into() },
+            Col::Rate => item.frame_rate.map(widgets::rate_number).unwrap_or_else(|| "—".into()),
+            Col::Codec => codec_text(item),
+            Col::Used => item.usage_count.to_string(),
+        }
+    }
+}
+
+fn codec_text(item: &PanelItem) -> String {
+    let d = item.details.as_ref();
+    d.and_then(|d| d.video_codec.clone()).or_else(|| d.and_then(|d| d.audio_codec.clone())).filter(|c| !c.is_empty()).unwrap_or_else(|| "—".into())
+}
+
+/// The columns that fit in `width`, keeping the name at least 120 points; the least useful go first when it is narrow.
+fn visible_columns(width: f32, _icons: bool) -> &'static [Col] {
+    const ORDER: [&[Col]; 6] = [&[Col::Length, Col::Size, Col::Rate, Col::Codec, Col::Used], &[Col::Length, Col::Size, Col::Rate, Col::Used],
+        &[Col::Length, Col::Size, Col::Used], &[Col::Length, Col::Size], &[Col::Length], &[]];
+    ORDER.iter().copied().find(|set| width - set.iter().map(|c| c.width()).sum::<f32>() >= 120.0).unwrap_or(&[])
+}
+
+fn slots_width(columns: &[Col]) -> f32 { columns.iter().map(|c| c.width()).sum() }
+
+/// Where each column sits: packed against the right edge, the first column leftmost.
+fn column_slots(row: egui::Rect, columns: &[Col]) -> Vec<(Col, egui::Rect)> {
+    let mut x = row.max.x - slots_width(columns);
+    columns.iter().map(|c| {
+        let r = egui::Rect::from_min_max(egui::pos2(x, row.min.y), egui::pos2(x + c.width(), row.max.y));
+        x += c.width();
+        (*c, r)
+    }).collect()
+}
+
 /// One row of the list: label colour, icon, name, and what is on the right.
 #[allow(clippy::too_many_arguments)]
 fn paint_row(ui: &egui::Ui, rect: egui::Rect, n: usize, hovered: bool, drop_hot: bool, icon: &str, icon_colour: Color32, name: &str,
-             label: Option<MediaLabel>, right: &str, selected: bool) {
+             label: Option<MediaLabel>, right: &str, selected: bool, reserved: f32) {
     let _ = n;
     let p = ui.painter();
     let row = rect.shrink2(egui::vec2(0.0, 1.0));
     if drop_hot { p.rect_filled(row, theme::RADIUS, theme::ACCENT_DIM); }
     else if selected { p.rect_filled(row, theme::RADIUS, theme::ACCENT_DIM.gamma_multiply(0.8)); }
     else if hovered { p.rect_filled(row, theme::RADIUS, theme::HOVER); }
-    if let Some(l) = label { p.rect_filled(egui::Rect::from_min_size(row.min + egui::vec2(0.0, 3.0), egui::vec2(3.0, row.height() - 6.0)), 1, label_colour(l)); }
+    // A label colours a stripe at the left and tints the row, so a colour is seen from across the list.
+    if let Some(l) = label {
+        if !selected && !drop_hot { p.rect_filled(row, theme::RADIUS, label_colour(l).gamma_multiply(0.10)); }
+        p.rect_filled(egui::Rect::from_min_size(row.min + egui::vec2(0.0, 3.0), egui::vec2(3.0, row.height() - 6.0)), 1, label_colour(l));
+    }
     // The kind's icon on a small tile of its colour.
     let tile = egui::Rect::from_center_size(egui::pos2(rect.min.x + 17.0, rect.center().y), egui::vec2(22.0, 22.0).min(rect.size() - egui::vec2(0.0, 2.0)));
     p.rect_filled(tile, theme::RADIUS, icon_colour.gamma_multiply(0.18));
     p.text(tile.center(), egui::Align2::CENTER_CENTER, icon, egui::FontId::proportional(theme::ICON_SIZE - 1.0), icon_colour);
     let len = p.text(egui::pos2(rect.max.x - 8.0, rect.center().y), egui::Align2::RIGHT_CENTER, right, theme::timecode(10.5), theme::TEXT_DIM);
     let mut job = egui::text::LayoutJob::simple_singleline(name.to_string(), egui::FontId::proportional(theme::TEXT_SIZE), theme::TEXT);
-    job.wrap = egui::text::TextWrapping::truncate_at_width((len.min.x - rect.min.x - 50.0).max(20.0));
+    job.wrap = egui::text::TextWrapping::truncate_at_width((len.min.x - rect.min.x - 50.0 - reserved).max(20.0));
     let galley = p.layout_job(job);
     p.galley(egui::pos2(rect.min.x + 34.0, rect.center().y - galley.size().y / 2.0), galley, theme::TEXT);
 }
@@ -558,6 +703,19 @@ mod tests {
     }
 
     #[test]
+    fn revealing_opens_the_items_bin_clears_the_search_and_selects_it() {
+        let mut p = project();
+        let bin = p.add_bin("Interviews", None).unwrap();
+        let some = p.panel_items().into_iter().find(|i| i.kind == MediaKind::Video).unwrap();
+        p.move_to_bin(&[some.id], Some(bin)).unwrap();
+        let mut view = MediaBin::default();
+        view.filter = "something else".into();
+        view.reveal(&p, some.id);
+        assert_eq!((view.bin, view.selected, view.filter.as_str()), (Some(bin), Some(some.id), ""));
+        assert!(view.rows(&p, false).iter().any(|r| matches!(r, Row::Item(i) if i.id == some.id)));
+    }
+
+    #[test]
     fn a_smart_bin_shows_what_matches() {
         let mut p = project();
         let filter = MediaFilter { categories: [MediaCategory::Audio].into_iter().collect(), ..Default::default() };
@@ -568,5 +726,48 @@ mod tests {
         assert!(matches!(rows[0], Row::Up));
         assert!(rows.len() > 1);
         assert!(rows[1..].iter().all(|r| matches!(r, Row::Item(i) if i.category == MediaCategory::Audio)));
+    }
+
+    #[test]
+    fn columns_drop_from_the_right_as_the_panel_narrows() {
+        assert_eq!(visible_columns(600.0, false).len(), 5);
+        assert_eq!(visible_columns(120.0, false).len(), 0);
+        let mut last = 99;
+        for w in (100..700).step_by(10) {
+            let n = visible_columns(w as f32, false).len();
+            assert!(n <= last.max(n));
+            let set = visible_columns(w as f32, false);
+            assert!(w as f32 - slots_width(set) >= 120.0 || set.is_empty());
+            last = n;
+        }
+    }
+
+    #[test]
+    fn clicking_a_heading_sorts_by_it_and_again_reverses() {
+        let mut bin = MediaBin::default();
+        bin.sort_by(Col::Size);
+        assert_eq!(bin.sort, MediaSort { key: MediaSortKey::Resolution, ascending: true });
+        bin.sort_by(Col::Size);
+        assert!(!bin.sort.ascending);
+        bin.sort_by(Col::Codec);
+        assert_eq!(bin.codec_sort, Some(true));
+        assert!(bin.column_on(Col::Codec) && !bin.column_on(Col::Size));
+        bin.sort_by(Col::Codec);
+        assert_eq!(bin.codec_sort, Some(false));
+        bin.sort_by(Col::Used);
+        assert_eq!(bin.codec_sort, None);
+        assert_eq!(bin.sort.key, MediaSortKey::Usage);
+    }
+
+    #[test]
+    fn items_sorted_by_codec_keep_bins_first() {
+        let p = project();
+        let mut bin = MediaBin::default();
+        bin.codec_sort = Some(true);
+        let rows = bin.rows(&p, false);
+        let first_item = rows.iter().position(|r| matches!(r, Row::Item(_))).unwrap_or(rows.len());
+        assert!(rows[..first_item].iter().all(|r| !matches!(r, Row::Item(_))));
+        let codecs: Vec<String> = rows.iter().filter_map(|r| if let Row::Item(i) = r { Some(codec_text(i).to_lowercase()) } else { None }).collect();
+        assert!(codecs.windows(2).all(|w| w[0] <= w[1]));
     }
 }

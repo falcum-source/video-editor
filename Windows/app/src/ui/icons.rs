@@ -20,6 +20,7 @@ pub const LAST: &str = "\u{e244}";
 pub const LEFT: &str = "\u{e06e}";
 pub const RIGHT: &str = "\u{e06f}";
 pub const DOWN: &str = "\u{e06d}";
+pub const UP: &str = "\u{e070}";
 pub const PLAY: &str = "\u{e13c}";
 pub const PAUSE: &str = "\u{e12e}";
 pub const UNDO: &str = "\u{e2a1}";

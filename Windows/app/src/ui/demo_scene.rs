@@ -4,7 +4,7 @@
 //! "title" (the title selected), "marker" (a marker's window open), "mixer" (the Audio Track Mixer with levels),
 //! "multicam" (a multicam clip in the multi-camera view), "workspace-color" and "workspace-audio" (those
 //! workspaces), "floating" (the Scopes panel in a window of its own), "maximised" (the timeline maximised with `), "command-palette" (Find a command, "panel" typed), "history"
-//! (the History panel with done and undone steps), "multi-select" (every other clip selected) and "nested" (a compound clip opened), "audio-effects"
+//! (the History panel with done and undone steps), "sequences" (two sequence tabs, one in the Source monitor), "multi-select" (every other clip selected) and "nested" (a compound clip opened), "audio-effects"
 //! (the music with three audio effects). "value-graph" is
 //! "keyframes" with every value's graph open and a custom curve on scale; "curve-editor" also opens scale's curve
 //! editor.

@@ -37,15 +37,15 @@ The lead assigns items here (claims made on a branch aren't seen by the others u
 piece done, merge origin/main into your branch so it merges cleanly; the lead only merges clean branches.
 Done: 1 detection screens; 2, 9, 17 (win-screens); 3, 5, 12, 13, 16 (win-analysis-ui); 6 (win-core-analysis); 7, 20
 (win-docking); 14, 15 (win-parity); 18 (win-gpu-render); 22 (win-design); 24 (win-e2e).
-- win-parity: multicam editing (a multicam source from synced clips, angle viewer, switch angles live while playing, cut to angle 1–9 keys); then match frame (F) and reveal in bin.
-- win-screens: Export queue window (several exports one after another, progress per item, reorder, cancel one) and export presets (YouTube 1080p, 4K, Instagram 9:16, ProRes-like high quality, custom saved).
+- win-parity: Clear caches command; Duplicate on Ctrl+Alt+D; a voice-over key; caption styles editor beyond presets.
+- win-screens: fill MediaDetails.video_codec in the Windows import probe; then timeline display options (thumbnails: none/head/filmstrip; waveform: rectified/log; track height presets S/M/L).
 - win-analysis-ui: 16 done; a titler with motion presets, then background rendering of in-to-out while idle.
-- win-docking: several sequences as tabs in the Timeline panel; Source can open a sequence.
-- win-core-analysis: Remove background waits for the owner to approve models (asked Dec 16); meanwhile HDR: probe HDR tags (PQ/HLG, BT.2020), tone-map HDR to SDR in preview and export, then HDR10/HLG export where the encoder allows.
+- win-docking: undock panels into their own OS windows (second monitor), and a full-screen Program output on a chosen monitor (Premiere's "Playback on second display").
+- win-core-analysis: Swift Core ports (list in its report, MixRouting excluded); and connect Remove background's Segmenter to the approved cutout engine in Windows/cutout (SAM 2.1 + BEN2, DirectML).
 - win-design: a consistency pass over every window (no new features).
 - win-gpu-decode: smooth reverse and speed-ramp playback; smart rendering (copy untouched segments on export).
-- win-gpu-render: draw the Lumetri fields when win-looks-core lands them; GPU memory and first-frame time on open.
-- win-e2e: self-test checks for audio effects, effect presets, Library placement, auto reframe, keyframe graph, exchange export.
+- win-gpu-render: Remove background on the GPU (mask as an R8 texture), then a 10-bit preview path for HDR clips; Lumetri fields when win-looks-core lands them.
+- win-e2e: self-test checks for what landed since: auto reframe sequence, Library import, saved export presets and the export queue, moods/voice enhancer/limiter, HDR10 export tags, sequence tabs and multicam source, trim mode; then a check that a big project (500 clips) opens, scrolls and exports in a set time.
 - win-mixer-nesting-ui: iPad vs Windows audio engine gaps (track and master effects from MixRouting.swift, buses, sends); list the gaps first, then build them.
 - win-looks-core: keyframe graph port, then Lumetri fields in both cores (highlights, shadows, whites, blacks, vibrance, faded film, sharpen, tints, vignette roundness/feather); win-core-edits: Swift ports (graphic templates done, censors, chapters, ActionList).
 - win-curves: transform handles and mask editing on the Program monitor; the keyframe graph editor and motion path.
