@@ -41,7 +41,7 @@ Done: 1 detection screens; 2, 9, 17 (win-screens); 3, 5, 12, 13, 16 (win-analysi
 - win-screens: Export queue window (several exports one after another, progress per item, reorder, cancel one) and export presets (YouTube 1080p, 4K, Instagram 9:16, ProRes-like high quality, custom saved).
 - win-analysis-ui: 16 done; a titler with motion presets, then background rendering of in-to-out while idle.
 - win-docking: several sequences as tabs in the Timeline panel; Source can open a sequence.
-- win-core-analysis: Remove background on Windows (segmentation model; model choice approved first), mask cache and renderer hook.
+- win-core-analysis: Remove background waits for the owner to approve models (asked Dec 16); meanwhile HDR: probe HDR tags (PQ/HLG, BT.2020), tone-map HDR to SDR in preview and export, then HDR10/HLG export where the encoder allows.
 - win-design: a consistency pass over every window (no new features).
 - win-gpu-decode: smooth reverse and speed-ramp playback; smart rendering (copy untouched segments on export).
 - win-gpu-render: draw the Lumetri fields when win-looks-core lands them; GPU memory and first-frame time on open.
