@@ -21,7 +21,11 @@ pub struct MfVideoWriter {
 unsafe impl Send for MfVideoWriter {}
 
 impl MfVideoWriter {
-    pub fn create(path: &Path, settings: VideoSettings) -> AnalysisResult<MfVideoWriter> {
+    pub fn create(path: &Path, settings: VideoSettings) -> AnalysisResult<MfVideoWriter> { Self::create_with(path, settings, None) }
+
+    /// `create` on the graphics chip's device: samples already on the chip (a decoder's, from a reader with the same
+    /// device manager) go to its encoder with no copy through memory (`write_sample`).
+    pub fn create_with(path: &Path, settings: VideoSettings, gpu: Option<&IMFDXGIDeviceManager>) -> AnalysisResult<MfVideoWriter> {
         ensure();
         let s = VideoSettings { width: settings.width.max(2) & !1, height: settings.height.max(2) & !1, ..settings };
         let step = |what: &'static str| move |e: windows::core::Error| AnalysisError::Failed(format!("Couldn't start the video file ({what}): {}", e.message()));
@@ -29,10 +33,11 @@ impl MfVideoWriter {
         // SAFETY: attribute and media type set-up on objects we own; every result is checked.
         unsafe {
             let mut attributes = None;
-            MFCreateAttributes(&mut attributes, 2).map_err(step("settings"))?;
+            MFCreateAttributes(&mut attributes, 3).map_err(step("settings"))?;
             let attributes = attributes.ok_or_else(|| AnalysisError::Failed("Couldn't start the video file.".into()))?;
             attributes.SetUINT32(&MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS, 1).map_err(step("settings"))?;
             attributes.SetGUID(&MF_TRANSCODE_CONTAINERTYPE, &MFTranscodeContainerType_MPEG4).map_err(step("settings"))?;
+            if let Some(m) = gpu { attributes.SetUnknown(&MF_SINK_WRITER_D3D_MANAGER, m).map_err(step("settings"))?; }
             let sink = MFCreateSinkWriterFromURL(&HSTRING::from(path), None, &attributes).map_err(step("file"))?;
 
             // The frame rate as a fraction (NTSC rates exactly).
@@ -66,6 +71,17 @@ impl MfVideoWriter {
             sink.SetInputMediaType(stream, &input, None).map_err(step("video encoder"))?;
             sink.BeginWriting().map_err(step("start"))?;
             Ok(MfVideoWriter { sink, stream, settings: s, finished: false })
+        }
+    }
+
+    /// Writes a decoded NV12 sample of the writer's size as it is (it may be on the graphics chip), at `time`.
+    pub fn write_sample(&mut self, sample: &IMFSample, time: Time, duration: Time) -> AnalysisResult<()> {
+        let failed = |e: windows::core::Error| AnalysisError::Failed(format!("The video encoder failed: {}", e.message()));
+        // SAFETY: plain calls on a sample and the writer we hold.
+        unsafe {
+            sample.SetSampleTime(hns_from_time(time)).map_err(failed)?;
+            sample.SetSampleDuration(hns_from_time(duration).max(1)).map_err(failed)?;
+            self.sink.WriteSample(self.stream, sample).map_err(failed)
         }
     }
 }

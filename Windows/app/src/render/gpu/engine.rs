@@ -98,6 +98,17 @@ pub struct Engine {
     data_buf: Option<wgpu::Buffer>,
 }
 
+/// Bytes of working pictures kept idle between frames at most (in use ones aside): what a few 4K layers need.
+const IDLE_BUDGET: u64 = 512 << 20;
+
+fn slot_bytes(s: &Slot) -> u64 {
+    let per = match s.format {
+        wgpu::TextureFormat::Rgba16Float | wgpu::TextureFormat::Rgba16Unorm => 8, wgpu::TextureFormat::Rgba32Float => 16,
+        wgpu::TextureFormat::R8Unorm => 1, wgpu::TextureFormat::Rg8Unorm => 2, _ => 4,
+    };
+    s.size.0 as u64 * s.size.1 as u64 * per
+}
+
 /// Every pass, for `warm_up` and the background compile.
 const ENTRIES: [&str; 52] = [
     "in_rgba8", "in_rgba16", "in_nv12", "copy", "scale", "gauss", "box_blur", "comb_line", "comb_zoom", "spin", "grow", "bloom", "sharpen",
@@ -455,6 +466,22 @@ impl Engine {
             let keep = if used.contains(&(slot.size, slot.format)) { 30 } else { 3 };
             if slot.idle > keep { *s = None; }
         }
+        self.keep_within(IDLE_BUDGET);
+    }
+
+    /// Lets go of pictures not in use, the longest unused first, until those kept idle take at most `budget` bytes
+    /// (many 4K layers would otherwise keep a frame's worth of pictures each for a second).
+    pub fn keep_within(&mut self, budget: u64) {
+        let idle = |s: &Slot| !s.in_use && !s.held && !s.borrowed;
+        let mut over = self.slots.iter().flatten().filter(|s| idle(s)).map(slot_bytes).sum::<u64>().saturating_sub(budget);
+        if over == 0 { return; }
+        let mut order: Vec<(u32, usize)> = self.slots.iter().enumerate()
+            .filter_map(|(i, s)| s.as_ref().filter(|s| idle(s)).map(|s| (s.idle, i))).collect();
+        order.sort_by_key(|o| std::cmp::Reverse(o.0));
+        for (_, i) in order {
+            if over == 0 { break; }
+            if let Some(s) = self.slots[i].take() { over = over.saturating_sub(slot_bytes(&s)); }
+        }
     }
 
     /// Lets go of every picture not in use, for when no frames are coming (the preview paused, an export finished).
@@ -466,12 +493,8 @@ impl Engine {
 
     /// Bytes of working pictures held (in use or kept for reuse), and how many.
     pub fn pool_bytes(&self) -> (u64, usize) {
-        let per = |f: wgpu::TextureFormat| match f {
-            wgpu::TextureFormat::Rgba16Float | wgpu::TextureFormat::Rgba16Unorm => 8, wgpu::TextureFormat::Rgba32Float => 16, wgpu::TextureFormat::R8Unorm => 1,
-            wgpu::TextureFormat::Rg8Unorm => 2, _ => 4,
-        };
         let live: Vec<&Slot> = self.slots.iter().flatten().filter(|s| !s.borrowed).collect();
-        (live.iter().map(|s| s.size.0 as u64 * s.size.1 as u64 * per(s.format)).sum(), live.len())
+        (live.iter().map(|s| slot_bytes(s)).sum(), live.len())
     }
 
     /// Every pass's pipeline made now (each is compiled the first time it is used otherwise). Gives how long it took.

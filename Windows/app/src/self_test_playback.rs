@@ -71,6 +71,20 @@ pub fn run_checks(folder: &Path, report: &mut Report) {
         report.group("export speed (1080p, three effects and a look)");
         report.step("export speed", |r| export_speed_check(r, folder, &media, &path));
     }
+    report.group("proxies (60 s of 4K)");
+    let long_4k = media.join("4k-60s-h264.mp4");
+    let made_long = report.step("write 4k-60s-h264.mp4", |r| {
+        let t = Instant::now();
+        // SAFETY: as for the 4K files above.
+        unsafe { write_bars(&long_4k, &MFVideoFormat_H264, W, H, 60 * FPS) }.map_err(|e| format!("{e}"))?;
+        r.check("write 4k-60s-h264.mp4", true, format!("{W}×{H}, 60 s in {:.1} s", t.elapsed().as_secs_f64()));
+        Ok(())
+    }).is_some();
+    if made_long {
+        report.step("proxy speed", |r| proxy_speed_check(r, folder, &long_4k));
+        report.group("video memory (4K on four tracks)");
+        report.step("video memory while playing", |r| video_memory_check(r, &media, &long_4k));
+    }
     report.group("export: smart rendering");
     report.step("smart rendering", |r| smart_render_check(r, folder));
     report.step("smart rendering, partly encoded", |r| smart_mixed_check(r, folder));
@@ -220,6 +234,122 @@ fn play_check(r: &mut Report, path: &Path, speed: f64, frames_in_file: u32) {
     r.check(&format!("play at {speed}× (30 fps out)"), frames > 0,
             format!("{late} of {frames} frames late ({share:.1}%); {decoded} pictures decoded ({:.0} a second); {} jumps; {} on the graphics chip, {} on the processor",
                     decoded as f64 / start.elapsed().as_secs_f64(), m.seeks.saturating_sub(before.seeks), m.gpu_decoders, m.cpu_decoders));
+}
+
+/// The 60 s 4K file made into a proxy (1280 long) as the app does it (decoded, shrunk and encoded on the graphics
+/// chip when there is one), then through memory as before (`DESTINOVA_PROXY=processor`), for the comparison.
+fn proxy_speed_check(r: &mut Report, folder: &Path, source: &Path) -> Result<(), String> {
+    use crate::analysis::proxies::{platform_maker, ProxyPolicy};
+    let maker = platform_maker();
+    let traits = maker.traits(source).map_err(|e| e.to_string())?;
+    let mut lines = vec![];
+    for (what, env) in [("on the graphics chip", None), ("through memory (as before)", Some("processor"))] {
+        match env { Some(v) => std::env::set_var("DESTINOVA_PROXY", v), None => std::env::remove_var("DESTINOVA_PROXY") }
+        let out = folder.join(format!("proxy-speed-{}.mp4", lines.len()));
+        let started = Instant::now();
+        let made = maker.make(source, &traits, ProxyPolicy::LONG_SIDE, &out, &crate::analysis::job::Cancel::new(), &mut |_| {});
+        std::env::remove_var("DESTINOVA_PROXY");
+        let took = started.elapsed().as_secs_f64();
+        let size = std::fs::metadata(&out).map(|m| m.len()).unwrap_or(0);
+        let line = match made {
+            Ok(()) => format!("{what}: {took:.1} s for 60 s ({:.0} frames a second, {:.1}× real time), {} KB",
+                              60.0 * FPS as f64 / took, 60.0 / took, size / 1024),
+            Err(e) => format!("{what}: failed ({e})"),
+        };
+        r.check(&format!("proxy {what}"), size > 0, line.clone());
+        lines.push(line);
+    }
+    log(&format!("proxy speed: {}", lines.join("; ")));
+    Ok(())
+}
+
+/// Plays the 60 s 4K file on four tracks at once (each a quarter of the frame, with a blur) through the preview's
+/// drawing thread, reading this app's use of the card's memory from Windows each second: where it starts, its
+/// peak, where it ends, and whether it kept growing (the last 10 s against seconds 10–20). Seconds:
+/// `DESTINOVA_SELFTEST_VRAM_SECONDS` (60; the file loops on the timeline past that).
+fn video_memory_check(r: &mut Report, media_dir: &Path, path: &Path) -> Result<(), String> {
+    use crate::export::plan::Timeline;
+    use crate::ui::program::{build_layers, Canvas, Key, Program, Scene, Shown};
+    use editor_core::{FrameRate, PlaceMode, Project, TrackKind};
+    use std::sync::Arc;
+    let seconds: u64 = std::env::var("DESTINOVA_SELFTEST_VRAM_SECONDS").ok().and_then(|v| v.parse().ok()).unwrap_or(60).max(25);
+    let probe = media::probe(path)?;
+    let mut p = Project::new("Video memory");
+    (p.settings.width, p.settings.height, p.settings.frame_rate) = (1920, 1080, FrameRate::new(FPS as i64, 1));
+    p.settings.size_chosen = true;
+    let item = super::win::item("4k", path, &probe);
+    let id = item.id;
+    p.media.push(item);
+    let mut tracks: Vec<_> = p.tracks.iter().filter(|t| t.kind == TrackKind::Video).map(|t| t.id).collect();
+    while tracks.len() < 4 { tracks.push(p.add_track(TrackKind::Video)); }
+    let key = |v: f64| serde_json::json!({"value": v, "keyframes": []});
+    for (n, track) in tracks.iter().take(4).enumerate() {
+        let mut at = Time::ZERO;
+        // Back to back until the play is covered.
+        while at.as_seconds() < seconds as f64 + 1.0 {
+            let clip = p.insert(id, *track, at, PlaceMode::NearestFree, false).map_err(|e| format!("place: {e:?}"))?;
+            p.adjust(clip.id, |c| {
+                c.transform.scale = 0.5;
+                c.transform.x = if n % 2 == 0 { -0.25 } else { 0.25 };
+                c.transform.y = if n < 2 { -0.25 } else { 0.25 };
+                c.effects = vec![serde_json::json!({"id": editor_core::Id::new(), "kind": "gaussianBlur", "enabled": true,
+                                                    "parameters": {"radius": key(4.0)}})];
+            }).map_err(|e| format!("adjust: {e:?}"))?;
+            at = clip.end();
+        }
+    }
+    let project = Arc::new(p);
+    let timeline = Arc::new(Timeline::new(&project));
+    let server = FrameServer::new();
+    let mut program = Program::new(Arc::new(|| {}));
+    let canvas = Canvas { width: PREVIEW_WIDTH / 2, height: PREVIEW_WIDTH / 2 * 9 / 16, frame: project.frame() };
+    let at = |n: u64| Time(Time::PER_SECOND * n as i64 / FPS as i64);
+    let memory = || media::video_memory().map(|(used, _)| used);
+    let before = memory();
+    let mut samples: Vec<u64> = vec![];
+    let (mut late, mut frames, mut current, mut got) = (0u32, 0u32, u64::MAX, false);
+    let mut pool_peak = 0u64;
+    let start = Instant::now();
+    while start.elapsed().as_secs() < seconds {
+        let out = (start.elapsed().as_secs_f64() * FPS as f64) as u64;
+        let t = at(out);
+        let layers = build_layers(&project, &timeline, t, media_dir, true, &mut |f: &Path, s: Time, _| server.frame(f, s, true, canvas.width));
+        let k = Key::new(t, 1, canvas, &layers);
+        let scene = Scene { project: project.clone(), timeline: timeline.clone(), folder: media_dir.to_path_buf(), layers, canvas,
+                            time: t, read_back: false };
+        let on_time = matches!(program.show(k, || scene), Shown::Ready(_));
+        if out != current {
+            if current != u64::MAX { frames += 1; if !got { late += 1; } }
+            // Once a second: what the app has on the card.
+            if out.is_multiple_of(FPS as u64) {
+                if let Some(m) = memory() { samples.push(m); }
+                if let Some(info) = program.renderer() { pool_peak = pool_peak.max(info.pool.0); }
+            }
+            current = out;
+            got = on_time;
+        } else {
+            got |= on_time;
+        }
+        std::thread::sleep(Duration::from_millis(4));
+    }
+    let mb = |b: u64| b as f64 / (1 << 20) as f64;
+    let renderer = program.renderer().unwrap_or_default();
+    let detail = match (before, samples.is_empty()) {
+        (Some(b), false) => {
+            let mean = |s: &[u64]| s.iter().sum::<u64>() as f64 / s.len().max(1) as f64;
+            let early = mean(&samples[10.min(samples.len() - 1)..20.min(samples.len())]);
+            let late_part = mean(&samples[samples.len().saturating_sub(10)..]);
+            let peak = samples.iter().copied().max().unwrap_or(0);
+            format!("before {:.0} MB, peak {:.0} MB, end {:.0} MB; seconds 10–20 {:.0} MB against the last 10 s {:.0} MB ({:+.0} MB{})",
+                    mb(b), mb(peak), mb(*samples.last().unwrap_or(&0)), early / (1 << 20) as f64, late_part / (1 << 20) as f64,
+                    (late_part - early) / (1 << 20) as f64, if late_part - early > 64.0 * (1 << 20) as f64 { ", STILL GROWING" } else { ", steady" })
+        }
+        _ => "Windows didn't say (no hardware graphics card)".into(),
+    };
+    r.check("video memory while playing", true,
+            format!("{seconds} s, 4K on four tracks: {detail}; the renderer's own pictures at most {:.0} MB; {late} of {frames} frames late; drawn on the {}",
+                    mb(pool_peak), renderer.name));
+    Ok(())
 }
 
 /// A 1080p, 30 fps project of `path` (from its start) with three effects (blur, vignette, film grain) and a look
