@@ -57,3 +57,32 @@ These slices use known turn boundaries and approximate word lengths. They do not
 real word timing, speech recognition, diarization error rate, multitrack routing,
 on-device speed or performance on an unseen population. Exact counts can change with
 the resampler or compiler. Inspect per-clip rows before drawing conclusions from totals.
+
+## Reusing corrected speaker numbers
+
+```bash
+CORRECTIONS=1 "$tool" "$audio" 0a1c81c1^  # before
+CORRECTIONS=1 "$tool" "$audio" 0a1c81c1   # after
+CORRECTIONS=12 "$tool" "$audio"          # vary where the corrections start
+```
+
+For each clip with at least two measurable speakers, supply the first one, two or
+three usable solo readings per speaker, or as many as available. Simulate correct,
+unnamed speaker numbers and check that grouping preserves them. Score the remaining
+measurable readings only. **Correct** and **wrong** count reuse of supplied numbers
+without remapping. **Anonymous** counts newly numbered solo readings. **OverlapLabeled**
+counts any label on a measured overlap. Unassigned readings are left for review.
+
+These counts pool the 200, 320 and 500 ms probes at original gain using one start and FFmpeg 7.1.5.
+
+| Max examples per speaker | Remaining solo | Correct before → after | Wrong before → after | Anonymous | Overlap labeled out of 53 |
+|---|---:|---:|---:|---:|---:|
+| 1 | 292 | 31 → 10 | 60 → 18 | 8 | 25 → 15 |
+| 2 | 248 | 15 → 6 | 14 → 0 | 8 | 7 → 2 |
+| 3 | 216 | 7 → 7 | 10 → 0 | 4 | 5 → 2 |
+
+With only one or two examples, the extra caution also costs correct labels.
+All probes reuse the same recordings used during development. Twelve starts
+rotate the choice of examples in the measured sequence, wrapping around without
+changing playback order. These repeated trials are correlated. The check assumes
+accurate corrections and cannot estimate accuracy for new speakers or recordings.
