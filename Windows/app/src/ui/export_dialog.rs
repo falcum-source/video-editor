@@ -433,13 +433,16 @@ fn choosing(ui: &mut egui::Ui, ctx: &egui::Context, editor: &Editor, choice: &mu
     let seconds = asked.resolved_range(p).map_or(0.0, |r| r.duration.as_seconds());
     let (settings, options, fit) = fitted(choice, asked, seconds);
     super::widgets::dialog_title(ui, "Export", true);
-    ui.label(RichText::new(format!("“{}”, {}", p.name, duration_text(seconds))).color(theme::TEXT_DIM).size(theme::SMALL_SIZE));
-    ui.add_space(6.0);
+    widgets::dialog_intro(ui, &format!("“{}”, {}", p.name, duration_text(seconds)));
     let base = ExportSettings::for_project(p);
     let video = choice.mode == Mode::Video;
     ui.add_enabled_ui(enabled, |ui| {
-        egui::Grid::new("export-grid").num_columns(2).spacing([14.0, 5.0]).min_col_width(96.0).show(ui, |ui| {
+        egui::Grid::new("export-grid").num_columns(2).spacing([8.0, 4.0]).min_col_width(widgets::NAME_WIDTH).show(ui, |ui| {
             let combo_width = 260.0;
+            ui.label(super::widgets::spaced("WHAT", theme::bold(10.5), *theme::TEXT_DIM, 1.0));
+            let (line, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 10.0), egui::Sense::hover());
+            ui.painter().hline(line.x_range(), line.center().y, egui::Stroke::new(1.0_f32, theme::LINE));
+            ui.end_row();
             ui.label("Export");
             ui.horizontal(|ui| {
                 if ui.radio(video, "Video and sound").clicked() { choice.mode = Mode::Video; }
@@ -570,18 +573,22 @@ fn video_rows(ui: &mut egui::Ui, p: &Project, base: &ExportSettings, settings: &
             let mut close = false;
             let mut x_open = true;
             egui::Window::new("Save preset").open(&mut x_open).collapsible(false).resizable(false).anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0]).show(ui.ctx(), |ui| {
-                ui.label("Name for this preset");
-                let r = ui.text_edit_singleline(&mut name);
-                if !r.has_focus() && name.is_empty() { r.request_focus(); }
-                let ok = !name.trim().is_empty();
-                ui.horizontal(|ui| {
-                    if ui.add_enabled(ok, egui::Button::new("Save")).clicked()
-                        || (ok && r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter))) {
-                        super::export_presets::add(choice.user_preset(name.trim().to_string()));
-                        close = true;
-                    }
-                    if ui.button("Cancel").clicked() { close = true; }
+                ui.set_min_width(420.0);
+                widgets::dialog_heading(ui, "Preset");
+                let mut entered = false;
+                widgets::dialog_row(ui, "Name", |ui| {
+                    let r = ui.add(egui::TextEdit::singleline(&mut name).desired_width(f32::INFINITY));
+                    if !r.has_focus() && name.is_empty() { r.request_focus(); }
+                    entered = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
                 });
+                widgets::dialog_hint(ui, "Keeps these export choices under this name, in the Preset list.");
+                let ok = !name.trim().is_empty();
+                let buttons = widgets::dialog_buttons(ui, |_| {}, "Cancel", Some(("Save", ok)));
+                if buttons.primary || (ok && entered) {
+                    super::export_presets::add(choice.user_preset(name.trim().to_string()));
+                    close = true;
+                }
+                if buttons.cancel || ui.input(|i| i.key_pressed(egui::Key::Escape)) { close = true; }
             });
             // The title bar's close button does what Cancel does.
             if !x_open { close = true; }
@@ -818,7 +825,11 @@ fn encoder_list_text(encoders: &[EncoderInfo]) -> String {
 /// A group's name in the settings grid, across both columns.
 fn heading(ui: &mut egui::Ui, name: &str) {
     ui.end_row();
-    ui.label(super::widgets::spaced(&name.to_uppercase(), theme::bold(10.5), *theme::TEXT_DIM, 1.2));
+    ui.add_space(6.0);
+    ui.end_row();
+    ui.label(super::widgets::spaced(&name.to_uppercase(), theme::bold(10.5), *theme::TEXT_DIM, 1.0));
+    let (line, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 10.0), egui::Sense::hover());
+    ui.painter().hline(line.x_range(), line.center().y, egui::Stroke::new(1.0_f32, theme::LINE));
     ui.end_row();
 }
 
@@ -924,8 +935,8 @@ fn failed(ui: &mut egui::Ui, message: &str) -> Option<Option<Stage>> {
     ui.label(message);
     ui.add_space(14.0);
     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+        if widgets::accent_button(ui, "Back", "Back to the export choices", true).clicked() { next = Some(Some(Stage::Choosing)); }
         if widgets::plain_button(ui, "Close", "Close", true).clicked() { next = Some(None); }
-        if widgets::plain_button(ui, "Back", "Back to the export choices", true).clicked() { next = Some(Some(Stage::Choosing)); }
     });
     next
 }

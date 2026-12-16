@@ -51,9 +51,10 @@ impl KeysWindow {
     pub fn ui(&mut self, ctx: &egui::Context) {
         if !self.open { self.listening = None; self.clash = None; return; }
         self.listen(ctx);
-        let mut open = self.open;
+        let (mut open, mut close) = (self.open, false);
         egui::Window::new("Keyboard shortcuts").open(&mut open).collapsible(false).resizable(true)
-            .default_size([960.0, 700.0]).show(ctx, |ui| self.contents(ui));
+            .default_size([960.0, 700.0]).show(ctx, |ui| { if self.contents(ui) { close = true; } });
+        if close || ctx.input(|i| i.key_pressed(egui::Key::Escape)) { open = false; }
         self.open = open;
     }
 
@@ -88,7 +89,8 @@ impl KeysWindow {
         self.error = shortcuts::save().err();
     }
 
-    fn contents(&mut self, ui: &mut egui::Ui) {
+    /// Gives true when Close was pressed.
+    fn contents(&mut self, ui: &mut egui::Ui) -> bool {
         ui.horizontal(|ui| {
             let search = ui.add(egui::TextEdit::singleline(&mut self.filter).hint_text("Search commands or keys").desired_width(240.0));
             search.widget_info(|| egui::WidgetInfo::text_edit(true, self.filter.clone(), "", "Search shortcuts"));
@@ -141,6 +143,7 @@ impl KeysWindow {
             Tab::Keyboard => self.keyboard(ui),
             Tab::List => self.list(ui),
         }
+        widgets::dialog_buttons(ui, |_| {}, "Close", None).cancel
     }
 
     /// Every command with its keys, as a list.
@@ -156,7 +159,7 @@ impl KeysWindow {
                     if !filter.is_empty() && !a.title().to_lowercase().contains(&filter) && !words.contains(&filter) { continue; }
                     if a.group() != group {
                         group = a.group();
-                        ui.label(RichText::new(group).strong().color(theme::ACCENT));
+                        ui.label(widgets::spaced(&group.to_uppercase(), theme::bold(10.5), *theme::TEXT_DIM, 1.0));
                         ui.end_row();
                     }
                     ui.label(a.title());
@@ -168,7 +171,7 @@ impl KeysWindow {
                     ui.end_row();
                 }
                 if filter.is_empty() {
-                    ui.label(RichText::new("Mouse").strong().color(theme::ACCENT));
+                    ui.label(widgets::spaced("MOUSE", theme::bold(10.5), *theme::TEXT_DIM, 1.0));
                     ui.end_row();
                     for (what, does) in shortcuts::MOUSE {
                         ui.label(*does);
