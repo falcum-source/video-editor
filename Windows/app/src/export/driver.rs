@@ -447,7 +447,11 @@ impl<'a> Drawer<'a> {
                             LayerSource::Nv12Texture { texture: &c.texture, yuv: Default::default() }
                         } else {
                             let pic = v.picture()?;
-                            LayerSource::Rgba8 { size: (pic.width, pic.height), pixels: &pic.bgra, bgra: true, premultiplied: true }
+                            match &pic.deep {
+                                // An HDR file read in 10 bits: its 16 bits, not the 8-bit copy.
+                                Some(deep) => LayerSource::Rgba16 { size: (pic.width, pic.height), pixels: deep },
+                                None => LayerSource::Rgba8 { size: (pic.width, pic.height), pixels: &pic.bgra, bgra: true, premultiplied: true },
+                            }
                         }
                     }
                     _ => return None,

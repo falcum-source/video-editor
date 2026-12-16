@@ -154,9 +154,13 @@ impl LutRef {
     }
 }
 
-/// Lumetri-style grading after the basic correction: match, look, curves, wheels, secondary.
+/// Lumetri-style grading after the basic correction: tone, match, look, creative, curves, wheels, secondary, then
+/// sharpen and the vignette on the picture. Switched-off sections are already reset (`ColorGrade::active`).
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Grade {
+    pub tone: core_color::ColorTone,
+    pub creative: core_color::CreativeLook,
+    pub vignette: core_color::GradeVignette,
     pub color_match: Option<ColorMatch>,
     pub curves: Curves,
     pub lift: Wheel,
@@ -170,6 +174,7 @@ impl Grade {
     pub fn is_identity(&self) -> bool {
         self.color_match.is_none() && self.curves.is_identity() && self.wheels_neutral()
             && self.secondary.is_none_or(|s| s.is_identity())
+            && self.tone.is_identity() && self.creative.is_identity() && self.vignette.is_identity()
     }
 }
 
@@ -187,12 +192,14 @@ pub struct ColorAdjustment {
     pub tint: f64,
     pub lut: Option<LutRef>,
     pub grade: Grade,
+    /// The core's colour when some of its numbers are animated (color_keyframes.rs): `at` takes them at a frame.
+    pub animated: Option<Box<core_color::ColorAdjustment>>,
 }
 
 impl Default for ColorAdjustment {
     fn default() -> Self {
         ColorAdjustment { exposure: 0.0, contrast: 1.0, saturation: 1.0, temperature: 0.0, tint: 0.0, lut: None,
-                          grade: Grade::default() }
+                          grade: Grade::default(), animated: None }
     }
 }
 
@@ -200,16 +207,33 @@ impl ColorAdjustment {
     /// A clip's colour as the core reads it (kept in range); one that can't be read changes nothing.
     pub fn read(v: &Value) -> ColorAdjustment {
         let c = lenient::<core_color::ColorAdjustment>(serde_json::json!({}), v).unwrap_or_default().clamped();
-        let g = &c.grade;
+        let mut out = ColorAdjustment::from_core(&c);
+        if !c.keyframes.is_empty() { out.animated = Some(Box::new(c)); }
+        out
+    }
+
+    /// The colour at a source time: its animated numbers taken there (itself when none is animated).
+    pub fn at(&self, source_time: Time) -> std::borrow::Cow<'_, ColorAdjustment> {
+        match &self.animated {
+            Some(c) => std::borrow::Cow::Owned(ColorAdjustment::from_core(&c.at(source_time))),
+            None => std::borrow::Cow::Borrowed(self),
+        }
+    }
+
+    fn from_core(c: &core_color::ColorAdjustment) -> ColorAdjustment {
+        // What is drawn: switched-off sections reset.
+        let g = &c.grade.active();
         ColorAdjustment {
             exposure: c.exposure, contrast: c.contrast, saturation: c.saturation, temperature: c.temperature, tint: c.tint,
             lut: c.lut.as_ref().map(|l| LutRef { id: l.id.clone(), intensity: l.intensity, intensity_keys: l.intensity_keyframes.clone() }),
             grade: Grade {
+                tone: g.tone, creative: g.creative, vignette: g.vignette,
                 color_match: g.color_match.as_ref().map(ColorMatch::from_core),
                 curves: Curves::from_core(&g.curves),
                 lift: Wheel::from_core(&g.lift), gamma: Wheel::from_core(&g.gamma), gain: Wheel::from_core(&g.gain),
                 secondary: g.secondary.as_ref().map(Secondary::from_core),
             },
+            animated: None,
         }
     }
     /// Only the basic correction (exposure … tint) is set.
@@ -225,10 +249,10 @@ impl ColorAdjustment {
 pub enum EffectKind {
     MotionBlur, GaussianBlur, DirectionalBlur, Sharpen, Vignette, Glow, ChromaKey, FilmGrain, Pixelate,
     CameraShake, RgbSplit, Glitch, ZoomPunch, Flash, Vhs, RadialBlur, Mirror, Kaleidoscope, OutlineGlow,
-    LensDistortion, Posterize, Invert, Letterbox, RemoveBackground,
+    LensDistortion, Posterize, Invert, Letterbox, Crop, RemoveBackground,
 }
 
-const KINDS: [(&str, EffectKind); 24] = [
+const KINDS: [(&str, EffectKind); 25] = [
     ("motionBlur", EffectKind::MotionBlur), ("gaussianBlur", EffectKind::GaussianBlur),
     ("directionalBlur", EffectKind::DirectionalBlur), ("sharpen", EffectKind::Sharpen),
     ("vignette", EffectKind::Vignette), ("glow", EffectKind::Glow), ("chromaKey", EffectKind::ChromaKey),
@@ -238,6 +262,7 @@ const KINDS: [(&str, EffectKind); 24] = [
     ("radialBlur", EffectKind::RadialBlur), ("mirror", EffectKind::Mirror), ("kaleidoscope", EffectKind::Kaleidoscope),
     ("outlineGlow", EffectKind::OutlineGlow), ("lensDistortion", EffectKind::LensDistortion),
     ("posterize", EffectKind::Posterize), ("invert", EffectKind::Invert), ("letterbox", EffectKind::Letterbox),
+    ("crop", EffectKind::Crop),
     ("removeBackground", EffectKind::RemoveBackground),
 ];
 
@@ -485,6 +510,21 @@ impl ClipLook {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn animated_colour_is_taken_at_the_frame() {
+        let second = Time::PER_SECOND;
+        let c = ColorAdjustment::read(&json!({"exposure": 0.5, "keyframes": {"exposure": [
+            {"time": 0, "value": 0, "easing": "linear"}, {"time": 2 * second, "value": 2, "easing": "linear"}]}}));
+        assert!(!c.is_identity());
+        assert_eq!(c.at(Time(0)).exposure, 0.0);
+        assert!((c.at(Time(second)).exposure - 1.0).abs() < 1e-9);
+        assert_eq!(c.at(Time(5 * second)).exposure, 2.0);
+        assert!(c.at(Time(second)).animated.is_none());
+        // Not animated: the same colour, not a copy.
+        let plain = ColorAdjustment::read(&json!({"exposure": 0.5}));
+        assert!(matches!(plain.at(Time(second)), std::borrow::Cow::Borrowed(_)));
+    }
 
     #[test]
     fn a_new_clip_has_no_look() {

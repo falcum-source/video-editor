@@ -44,7 +44,7 @@ impl<'de> Deserialize<'de> for MediaAudioStream {
 
 impl MediaAudioStream {
     /// Words in a track's name that mean someone talking on it.
-    const VOICE_WORDS: [&'static str; 15] = ["mic", "voice", "vocal", "chat", "discord", "commentary", "narrat", "speech", "dialog",
+    pub(crate) const VOICE_WORDS: [&'static str; 15] = ["mic", "voice", "vocal", "chat", "discord", "commentary", "narrat", "speech", "dialog",
                                              "talk", "party", "comms", "teamspeak", "headset", "microphone"];
 
     /// Whether its name says it is someone talking (a microphone, voice chat, commentary).

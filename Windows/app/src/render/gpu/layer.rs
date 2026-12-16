@@ -3,9 +3,10 @@
 
 use super::engine::{Engine, Params, Tex};
 use crate::export::plan::Affine;
-use crate::render::color::{hue_value, white_balance, MonotoneCubic};
-use crate::render::effects::{hash21, hsb, motion, Affine2};
-use crate::render::look::{ColorAdjustment, Effect, EffectKind, Mask, MaskMode, MaskShape};
+use crate::render::color::{hue_value, white_balance, CreativeOps, MonotoneCubic, ToneOps};
+use crate::analysis::subject_masks::SubjectMasks;
+use crate::render::effects::{crop_rect, hash21, hsb, motion, Affine2};
+use crate::render::look::{ColorAdjustment, Effect, EffectKind, Grade, Mask, MaskMode, MaskShape};
 use crate::render::lut::{CubeLut, LutKind, LutLibrary};
 use crate::render::place::Rect;
 use editor_core::{Time, TransitionDirection, TransitionKind as K};
@@ -165,18 +166,44 @@ pub fn glitch(e: &mut Engine, t: Tex, seed: f32, intensity: f32, block: f32, blo
 // MARK: Effects (render/effects.rs)
 
 /// Every switched-on effect, in order (`effects::apply_all`); consumes `t`.
-pub fn effects(e: &mut Engine, mut t: Tex, effects: &[Effect], pixel_scale: f32, source_time: Time) -> Tex {
-    for fx in effects.iter().filter(|f| f.enabled) { t = effect(e, t, fx, pixel_scale, source_time); }
+pub fn effects(e: &mut Engine, mut t: Tex, effects: &[Effect], pixel_scale: f32, source_time: Time,
+               subject: Option<&SubjectMasks>) -> Tex {
+    for fx in effects.iter().filter(|f| f.enabled) { t = effect(e, t, fx, pixel_scale, source_time, subject); }
     t
 }
 
-fn effect(e: &mut Engine, t: Tex, effect: &Effect, ps: f32, st: Time) -> Tex {
+fn effect(e: &mut Engine, t: Tex, effect: &Effect, ps: f32, st: Time, subject: Option<&SubjectMasks>) -> Tex {
     let v = |key: &str| effect.value(key, st);
     let px = |key: &str| v(key) as f32 * ps;
     let (wu, hu) = e.size(t);
     let (w, h) = (wu as f32, hu as f32);
     match effect.kind {
-        EffectKind::MotionBlur | EffectKind::RemoveBackground => t,
+        EffectKind::MotionBlur => t,
+        EffectKind::RemoveBackground => {
+            // Without masks the picture is left as it is, as on the processor.
+            let Some((masks, mask)) = subject.and_then(|m| m.at(st).map(|k| (m, k))) else { return t };
+            let (mw, mh) = (masks.width, masks.height);
+            if mw == 0 || mh == 0 || mask.len() < (mw * mh) as usize { return t; }
+            let small = e.upload((mw, mh), wgpu::TextureFormat::R8Unorm, &mask[..(mw * mh) as usize], mw);
+            let mut m = e.run("subject_stretch", None, Some(small), (wu, hu), Params::new());
+            e.release(small);
+            let feather = px("feather");
+            if feather >= 0.3 { let soft = gaussian(e, m, feather / 2.0); e.release(m); m = soft; }
+            let background = v("background").round() as i32;
+            let blur = px("blur");
+            let back = (background == 1).then(|| if blur >= 0.3 { gaussian(e, t, blur) } else { t });
+            let fill = if background == 2 {
+                let c = hsb(v("hue"), v("saturation"), v("brightness"));
+                [c[0], c[1], c[2], 1.0]
+            } else { [0.0; 4] };
+            let out = e.acquire((wu, hu));
+            e.pass3("subject_mix", t, m, back, out, Params::new().u(0, back.is_some() as u32)
+                .f(1, fill[0]).f(2, fill[1]).f(3, fill[2]).f(4, fill[3]));
+            e.release(m);
+            if let Some(b) = back.filter(|b| *b != t) { e.release(b); }
+            e.release(t);
+            out
+        }
         EffectKind::Vhs => {
             let seed = crate::render::effects::vhs_seed(st);
             let t = e.then("vhs", t, Params::new().f(0, v("amount") as f32).f(1, v("scanlines") as f32).f(2, v("lines") as f32)
@@ -302,6 +329,10 @@ fn effect(e: &mut Engine, t: Tex, effect: &Effect, ps: f32, st: Time) -> Tex {
             let amount = v("amount") as f32;
             if amount > 0.001 { e.then("invert", t, Params::new().f(0, amount)) } else { t }
         }
+        EffectKind::Crop => {
+            let Some(c) = crop_rect(&v, w, h) else { return t };
+            e.then("crop", t, Params::new().f(0, c.left).f(1, c.right).f(2, c.top).f(3, c.bottom).f(4, c.feather))
+        }
         EffectKind::Letterbox => {
             let (ratio, opacity) = (v("ratio") as f32, v("opacity") as f32);
             if opacity <= 0.001 { return t; }
@@ -382,7 +413,7 @@ fn lut_params(e: &mut Engine, p: Params, at: usize, table: &Arc<CubeLut>) -> (Pa
 }
 
 /// The clip's colour (`render::adjust`); consumes `t`.
-pub fn colour(e: &mut Engine, t: Tex, c: &ColorAdjustment, source_time: Time, luts: &LutLibrary) -> Tex {
+pub fn colour(e: &mut Engine, t: Tex, c: &ColorAdjustment, source_time: Time, luts: &LutLibrary, keep_highlights: bool) -> Tex {
     if c.is_identity() { return t; }
     let mut flags = 0u32;
     let mut p = Params::new();
@@ -402,6 +433,20 @@ pub fn colour(e: &mut Engine, t: Tex, c: &ColorAdjustment, source_time: Time, lu
     if !c.is_basic_only() {
         let g = &c.grade;
         let mut grade = 0u32;
+        if keep_highlights { grade |= 32768; }
+        if !g.tone.is_identity() {
+            let t = ToneOps::new(&g.tone);
+            p = p.u(16, e.push_data(&[t.highlights, t.shadows, t.whites, t.blacks]));
+            grade |= 8192;
+        }
+        if let Some(k) = CreativeOps::new(&g.creative) {
+            let mut v = vec![k.vibrance, k.faded_film];
+            v.extend(k.shadow);
+            v.extend(k.highlight);
+            v.push(k.pivot);
+            p = p.u(17, e.push_data(&v));
+            grade |= 16384;
+        }
         if let Some(m) = &g.color_match {
             let table = luts.match_table(m);
             let (q, l) = lut_params(e, p, 48, &table);
@@ -460,13 +505,41 @@ pub fn colour(e: &mut Engine, t: Tex, c: &ColorAdjustment, source_time: Time, lu
             }
             p = p.f(41, turn.cos() as f32).f(42, turn.sin() as f32).f(43, s.saturation as f32).f(44, s.brightness as f32);
         }
-        if grade != 0 { flags |= 8 | grade; }
+        // Keeping the light above white alone draws nothing.
+        if grade & !32768 != 0 { flags |= 8 | grade; }
+    }
+    let sharpen = c.grade.creative.sharpen as f32;
+    let sharpen = if sharpen.is_finite() && sharpen != 0.0 { sharpen.clamp(-1.0, 1.0) } else { 0.0 };
+    if sharpen != 0.0 {
+        // Sharpen sits between the creative section and the curves, on display values (as `render::adjust_keeping`):
+        // the colour pass in two halves around it.
+        flags |= 8;
+        if keep_highlights { flags |= 32768; }
+        let size = e.size(t);
+        let first = e.acquire(size);
+        e.pass_luts("colour", Some(t), None, first, p.u(0, flags).u(18, 1), l0, l1);
+        let detailed = e.run("grade_detail", Some(first), None, size, Params::new().f(0, sharpen));
+        e.release(first);
+        let out = e.acquire(size);
+        e.pass_luts("colour", Some(detailed), Some(t), out, p.u(0, flags).u(18, 2), l0, l1);
+        e.release(detailed);
+        e.release(t);
+        return out;
     }
     if flags == 0 { return t; }
     let out = e.acquire(e.size(t));
     e.pass_luts("colour", Some(t), None, out, p.u(0, flags), l0, l1);
     e.release(t);
     out
+}
+
+/// The grade's vignette (`render::grade_on_picture`); consumes `t`.
+pub fn grade_on_picture(e: &mut Engine, t: Tex, g: &Grade, keep_highlights: bool) -> Tex {
+    let size = e.size(t);
+    let v = g.vignette;
+    if v.is_identity() { return t; }
+    e.then("grade_vignette", t, Params::new().f(0, v.amount as f32).f(1, v.midpoint as f32).f(2, v.roundness as f32)
+        .f(3, v.feather as f32).f(4, size.0 as f32 / size.1.max(1) as f32).b(5, keep_highlights))
 }
 
 // MARK: Masks (render/masks.rs)

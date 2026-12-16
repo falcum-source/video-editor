@@ -129,6 +129,13 @@ pub struct SourceMonitor {
     playing: Option<(Instant, Time)>,
     texture: Option<TextureHandle>,
     shown: Option<Arc<Frame>>,
+    /// The monitor's view, as the Program monitor's (monitor_view.rs): zoom (None: fit), pan, overlays.
+    zoom: Option<f32>,
+    pan: egui::Vec2,
+    safe_margins: bool,
+    guides: bool,
+    /// The clock being typed into (a timecode or a frame number to go to).
+    typing: Option<String>,
     /// A sequence's picture, drawn by the export's renderer on a thread of its own (latest asked only).
     sequence: SequencePicture,
     /// The keyboard's I, O, Space and arrows go to the Source monitor (it was clicked last).
@@ -301,6 +308,18 @@ impl SourceMonitor {
         self.seek(p, t);
     }
 
+    /// M in the Source monitor: a clip marker on the file at the frame shown (or the one there taken away). It shows
+    /// on the file's clips on the timeline too.
+    pub fn toggle_marker(&mut self, editor: &mut Editor) {
+        let (Some(m), t) = (self.media, self.time) else { return };
+        let t = editor.project().settings.frame_rate.snap(t);
+        editor.edit("Clip marker", |p| {
+            let item = p.media.iter_mut().find(|i| i.id == m).ok_or(EditError::NoSuchMedia)?;
+            super::marker_extras::toggle_clip_marker(item, t);
+            Ok(())
+        });
+    }
+
     pub fn mark_in(&mut self, editor: &mut Editor) {
         let (Some(m), t) = (self.media, self.time) else { return };
         editor.edit("Mark source in", |p| p.set_source_in(m, Some(t)));
@@ -322,7 +341,8 @@ impl SourceMonitor {
 
     /// The monitor in `rect`: its title strip, the picture, a strip with the marks and the playhead, and the
     /// transport. `files` gives the file to decode (a ready proxy or the original).
-    pub fn ui(&mut self, ui: &mut egui::Ui, rect: Rect, editor: &mut Editor, frames: &FrameServer, proxies: &HashMap<Id, PathBuf>) {
+    pub fn ui(&mut self, ui: &mut egui::Ui, rect: Rect, editor: &mut Editor, frames: &FrameServer, proxies: &HashMap<Id, PathBuf>,
+              waveforms: &crate::media::waveform::Waveforms) {
         let Some(media) = self.media else { return };
         let Some(item) = editor.project().media_item(media).cloned() else { self.close(); return };
         // A press anywhere gives the keyboard to the monitor clicked.
@@ -345,8 +365,25 @@ impl SourceMonitor {
         head.spacing_mut().item_spacing.x = 6.0;
         head.label(RichText::new("SOURCE").font(theme::bold(10.5)).color(if self.focused { theme::ACCENT } else { theme::TEXT_FAINT }));
         head.label(RichText::new(&item.name).font(theme::bold(theme::TEXT_SIZE)).color(if self.focused { Color32::WHITE } else { theme::TEXT_DIM }));
+        let picture = matches!(item.kind, MediaKind::Video | MediaKind::Image | MediaKind::Sequence);
         head.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             if widgets::icon_button(ui, icons::CLOSE, "Close the Source monitor", true).clicked() { self.close(); }
+            // As the Program monitor's: zoom, safe margins and guides (for a picture).
+            if picture {
+                let view = egui::Button::new(RichText::new(format!("{} View", icons::SEARCH)).size(theme::TEXT_SIZE)).frame_when_inactive(false);
+                let (r, _) = egui::containers::menu::MenuButton::from_button(view).ui(ui, |ui| {
+                    ui.set_min_width(200.0);
+                    if widgets::menu_check(ui, "Fit", "", self.zoom.is_none()) { self.zoom = None; ui.close(); }
+                    for z in super::monitor_view::ZOOMS {
+                        if widgets::menu_check(ui, &format!("{:.0}%", z * 100.0), "", self.zoom == Some(z)) { self.zoom = Some(z); ui.close(); }
+                    }
+                    ui.separator();
+                    if widgets::menu_check(ui, "Safe margins (title and action)", "", self.safe_margins) { self.safe_margins = !self.safe_margins; ui.close(); }
+                    if widgets::menu_check(ui, "Guides (thirds)", "", self.guides) { self.guides = !self.guides; ui.close(); }
+                });
+                r.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, "Source view: zoom, safe margins, guides"));
+                if let Some(z) = self.zoom { ui.label(RichText::new(format!("{:.0}%", z * 100.0)).size(theme::SMALL_SIZE).color(theme::ACCENT)); }
+            }
         });
         if self.media.is_none() { return; }
         if self.focused { painter.rect_stroke(rect.shrink(0.5), 0, egui::Stroke::new(1.0_f32, theme::ACCENT.gamma_multiply(0.6)), egui::StrokeKind::Inside); }
@@ -358,8 +395,15 @@ impl SourceMonitor {
         let s = editor.project().settings;
         let (w, h) = if item.width > 0 && item.height > 0 { (item.width as f32, item.height as f32) } else { (s.width.max(1) as f32, s.height.max(1) as f32) };
         let room = screen.shrink(10.0);
-        let scale = (room.width() / w).min(room.height() / h).max(0.01);
-        let area = Rect::from_center_size(room.center(), egui::vec2(w * scale, h * scale));
+        // Fitted, or zoomed (the middle button pans), as the Program monitor.
+        let ppp = ui.ctx().pixels_per_point();
+        if self.zoom.is_some() {
+            let pan = ui.interact(screen, ui.id().with("source-pan"), Sense::drag());
+            if pan.dragged_by(egui::PointerButton::Middle) { self.pan += pan.drag_delta(); }
+        } else { self.pan = egui::Vec2::ZERO; }
+        let size = super::monitor_view::frame_rect(egui::vec2(w, h), room, self.zoom, ppp, egui::Vec2::ZERO).size();
+        self.pan = super::monitor_view::clamp_pan(self.pan, size, room);
+        let area = super::monitor_view::frame_rect(egui::vec2(w, h), room, self.zoom, ppp, self.pan);
         match item.kind {
             MediaKind::Video | MediaKind::Image => {
                 let path = proxies.get(&media).cloned().unwrap_or_else(|| editor.media_path(&item));
@@ -410,21 +454,65 @@ impl SourceMonitor {
                 }
             }
             _ => {
-                // Sound only: its icon in a soft circle, and its name.
-                let c = screen.center() - egui::vec2(0.0, 12.0);
-                painter.circle_filled(c, 30.0, theme::SURFACE);
-                painter.circle_stroke(c, 30.0, egui::Stroke::new(1.0_f32, theme::LINE));
-                painter.text(c, egui::Align2::CENTER_CENTER, icons::WAVEFORM, egui::FontId::proportional(26.0), Color32::from_rgb(110, 220, 180));
-                painter.text(screen.center() + egui::vec2(0.0, 34.0), egui::Align2::CENTER_CENTER, &item.name, theme::bold(13.0), theme::TEXT_DIM);
+                // Sound only: its waveform across the monitor, the marked part lit and the playhead on it; click or
+                // drag it to scrub (drag the sound onto the timeline with the handle at the bottom).
+                let wave = screen.shrink2(egui::vec2(10.0, 16.0));
+                let length = self.length(editor.project());
+                let green = Color32::from_rgb(110, 220, 180);
+                let path = editor.media_path(&item);
+                let buckets = (wave.width() as usize).clamp(16, 4096);
+                match waveforms.peaks(&path, editor_core::TimeRange::new(Time::ZERO, length.max(Time(1))), buckets) {
+                    Some((low, high)) => {
+                        if let Some(r) = editor.project().source_range_of(media).filter(|_| editor.project().source_marks_of(media).is_some()) {
+                            let x = |t: Time| wave.min.x + wave.width() * (t.0 as f64 / length.0.max(1) as f64) as f32;
+                            painter.rect_filled(Rect::from_x_y_ranges(x(r.start)..=x(r.end()), wave.y_range()), 0, theme::ACCENT.gamma_multiply(0.12));
+                        }
+                        let mid = wave.center().y;
+                        let half = wave.height() / 2.0;
+                        let step = wave.width() / buckets as f32;
+                        for (i, (lo, hi)) in low.iter().zip(high.iter()).enumerate() {
+                            let x = wave.min.x + i as f32 * step;
+                            painter.line_segment([egui::pos2(x, mid - hi.abs().max(lo.abs()).min(1.0) * half), egui::pos2(x, mid + lo.abs().max(hi.abs()).min(1.0) * half)],
+                                egui::Stroke::new(step.max(1.0), green.gamma_multiply(0.8)));
+                        }
+                        painter.hline(wave.x_range(), mid, egui::Stroke::new(1.0_f32, green.gamma_multiply(0.3)));
+                    }
+                    None if !path.exists() => {
+                        painter.text(wave.center(), egui::Align2::CENTER_CENTER, format!("{}  {} is missing", icons::ALERT, item.file_name), egui::FontId::proportional(13.0), theme::TEXT_DIM);
+                    }
+                    None => {
+                        painter.text(wave.center(), egui::Align2::CENTER_CENTER, format!("{}  Reading the sound…", icons::WAVEFORM), egui::FontId::proportional(13.0), theme::TEXT_DIM);
+                        ui.ctx().request_repaint_after(std::time::Duration::from_millis(250));
+                    }
+                }
+                if length > Time::ZERO {
+                    let x = wave.min.x + wave.width() * (now.0 as f64 / length.0 as f64) as f32;
+                    painter.vline(x, wave.y_range(), egui::Stroke::new(1.5_f32, theme::PLAYHEAD));
+                    let scrub = ui.interact(wave, ui.id().with("source-wave"), Sense::click_and_drag());
+                    scrub.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Slider, true, "Sound: click or drag to move through it"));
+                    if let Some(pos) = scrub.interact_pointer_pos().filter(|_| scrub.dragged() || scrub.clicked()) {
+                        let f = ((pos.x - wave.min.x) / wave.width().max(1.0)).clamp(0.0, 1.0) as f64;
+                        let p = editor.project().clone();
+                        self.seek(&p, Time((length.0 as f64 * f) as i64));
+                    }
+                }
+                painter.text(egui::pos2(wave.min.x, screen.min.y + 4.0), egui::Align2::LEFT_TOP, &item.name, theme::bold(12.0), theme::TEXT_DIM);
             }
+        }
+        // Safe margins and guides over the picture.
+        if picture {
+            if self.safe_margins { super::monitor_view::draw_safe_margins(&painter, area); }
+            if self.guides { super::monitor_view::draw_guides(&painter, area); }
         }
         // Dragging the picture takes the picture and the sound.
         let has_video = matches!(item.kind, MediaKind::Video | MediaKind::Image | MediaKind::Title | MediaKind::Sequence);
         let has_audio = item.kind == MediaKind::Audio || (item.kind == MediaKind::Video && item.has_audio);
-        let drag = ui.interact(screen, ui.id().with("source-picture"), Sense::click_and_drag());
-        drag.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Other, true, "Source picture: drag onto the timeline"));
-        if drag.drag_started() { drag.dnd_set_drag_payload(SourceDrag { media, video: has_video, audio: has_audio }); }
-        if drag.hovered() { ui.ctx().set_cursor_icon(egui::CursorIcon::Grab); }
+        if picture {
+            let drag = ui.interact(screen, ui.id().with("source-picture"), Sense::click_and_drag());
+            drag.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Other, true, "Source picture: drag onto the timeline"));
+            if drag.drag_started_by(egui::PointerButton::Primary) { drag.dnd_set_drag_payload(SourceDrag { media, video: has_video, audio: has_audio }); }
+            if drag.hovered() { ui.ctx().set_cursor_icon(egui::CursorIcon::Grab); }
+        }
 
         // Marks and playhead strip.
         let length = self.length(editor.project());
@@ -432,6 +520,13 @@ impl SourceMonitor {
         let x_of = |t: Time| if length > Time::ZERO { bar.min.x + bar.width() * (t.0 as f64 / length.0 as f64) as f32 } else { bar.min.x };
         let rail = Rect::from_center_size(bar.center(), egui::vec2(bar.width(), 6.0));
         painter.rect_filled(rail, 3, theme::RAISED);
+        // The file's clip markers (M here), as small pins on the bar.
+        for m in super::marker_extras::clip_markers(&item) {
+            let (colour, _) = super::timeline::marker_colour(m.color);
+            let x = x_of(m.time);
+            painter.add(egui::Shape::convex_polygon(vec![egui::pos2(x - 4.0, bar.min.y), egui::pos2(x + 4.0, bar.min.y), egui::pos2(x, bar.min.y + 7.0)],
+                colour, egui::Stroke::new(1.0_f32, Color32::from_black_alpha(140))));
+        }
         if let Some(range) = editor.project().source_range_of(media).filter(|_| editor.project().source_marks_of(media).is_some()) {
             // The marked part in the accent, with a bracket at each end.
             let marked = Rect::from_x_y_ranges(x_of(range.start)..=x_of(range.end()), rail.y_range());
@@ -461,7 +556,30 @@ impl SourceMonitor {
         let row = Rect::from_min_max(egui::pos2(rect.min.x + 10.0, bar.max.y), egui::pos2(rect.max.x - 8.0, rect.max.y));
         let mut t = ui.new_child(egui::UiBuilder::new().max_rect(row).layout(egui::Layout::left_to_right(egui::Align::Center)));
         t.spacing_mut().item_spacing.x = 2.0;
-        t.label(RichText::new(widgets::time_text(rate, now)).font(theme::timecode(14.0)).color(theme::ACCENT)).on_hover_text("Where the Source monitor is in the file");
+        // The clock: click it to type where to go (a timecode, seconds, a frame number, +10 / -10 frames).
+        match self.typing.as_mut() {
+            Some(text) => {
+                let field = t.add(egui::TextEdit::singleline(text).font(theme::timecode(14.0)).desired_width(110.0));
+                field.widget_info(|| egui::WidgetInfo::text_edit(true, text.clone(), "", "Go to: timecode or frame number"));
+                if !field.has_focus() && !field.lost_focus() { field.request_focus(); }
+                if field.lost_focus() {
+                    let typed = self.typing.take().unwrap_or_default();
+                    if t.input(|i| i.key_pressed(egui::Key::Enter)) {
+                        let p = editor.project().clone();
+                        match super::monitor_view::parse_position(&typed, rate, now) {
+                            Some(at) => self.seek(&p, at),
+                            None => editor.show_message(format!("“{typed}” isn't a timecode or a frame number.")),
+                        }
+                    }
+                }
+            }
+            None => {
+                let clock = t.add(egui::Label::new(RichText::new(widgets::time_text(rate, now)).font(theme::timecode(14.0)).color(theme::ACCENT)).sense(Sense::click()));
+                if clock.on_hover_text("Where the Source monitor is in the file. Click to type where to go: a timecode, or a frame number").clicked() {
+                    self.typing = Some(rate.timecode(now));
+                }
+            }
+        }
         t.add_space(6.0);
         let mut pressed: Option<&str> = None;
         let mut button = |ui: &mut egui::Ui, icon: &str, label: &str, id: &'static str| { if widgets::icon_button(ui, icon, label, true).clicked() { pressed = Some(id); } };

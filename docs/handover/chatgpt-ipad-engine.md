@@ -28,10 +28,29 @@ screens. The owner is not a programmer: explain things to them in plain words.
   whose rules are already in `Core/` but have no engine yet (check `Core/Sources/EditorCore` against
   `App/Sources/Engine`).
 
+## Stereo width
+The clip effect stack and mixer insert menu expose `AudioEffectKind.stereoWidth`. The lane renderer
+uses the same mid/side processor for both. Mono, bypass, width and automation passed focused tests.
+Check playback and the rendered file on device.
+
+## New picture effect: crop
+`EffectKind.crop` (`Core/.../GamingEffects.swift`; settings `left`, `top`, `right`, `bottom` as fractions of the frame
+cut away, and `feather`, a fraction of the frame's height; all keyframable, offered after Letterbox) is in `Core/` and
+on Windows. A first Core Image version is in `GamingEffectRenderer.swift` (a white patch for the kept rectangle,
+blurred for the feather, `CISourceInCompositing` to cut the picture with it; what is cut turns see-through). Check
+that it draws in the preview and the export, that keyframed sides wipe smoothly, and that it shows in the effect
+browser and stack (it needs no screen of its own: the stack lists its five sliders).
+
 ## iPad grading status
 Tone, creative adjustments, vignette and the six section switches are implemented in the inspector and
 renderer. Preview and export use `grade.active` and follow the [drawing order](../effects-and-keyframes.md#looks-luts)
 described above the LUT reference. The simulator pixel tests and device HDR comparison still need verification.
+
+## Animated colour
+The iOS controls, value and speed graphs, preview and export now use all 16 `ColorParameter` cases.
+Basic presets and resets preserve grading animation and the LUT. Auto keys an animated exposure at
+the measured frame. Section resets clear only that section’s keys. Trimmed archives shift source-time
+animation and censor intervals with the media. Run the encoded frame comparison and UI tests on a Mac.
 
 ## Mixer automation: an engine job waiting for you
 The rules now keep **fader and pan automation** (written by the Windows mixer's Write, Touch and Latch modes, and

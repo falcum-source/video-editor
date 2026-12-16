@@ -317,6 +317,7 @@ fn run(folder: &Path) -> i32 {
     let _ = LOG.set(folder.join("self-test.log"));
     log(&format!("Destinova Studio self-test in {}", folder.display()));
     let mut report = Report::new();
+    startup_checks(folder, &mut report);
     run_checks(folder, &mut report);
     if report.checks.is_empty() { report.check("anything checked", false, "no checks ran"); }
     if let Err(e) = report.write(folder) {
@@ -326,6 +327,29 @@ fn run(folder: &Path) -> i32 {
     let failed = report.failures();
     log(&format!("{} checks, {failed} failed", report.checks.len()));
     if failed == 0 { 0 } else { 1 }
+}
+
+/// How long opening a project of a hundred clips takes (read the file, make the editor): the number is in the report,
+/// and a project taking over 1.5 s fails. The window's own start-up times are printed by DESTINOVA_PROFILE_START=1.
+fn startup_checks(folder: &Path, report: &mut Report) {
+    report.group("start-up");
+    report.step("open a project of 100 clips", |r| {
+        let mut project = crate::store::sized_demo_project(1);
+        for t in &mut project.tracks { t.clips.truncate(9); }
+        let clips: usize = project.tracks.iter().map(|t| t.clips.len()).sum();
+        let dir = folder.join("startup-project");
+        std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+        crate::store::save(&dir, &project)?;
+        let started = Instant::now();
+        let opened = crate::store::open(&dir)?;
+        let read_ms = started.elapsed().as_secs_f64() * 1000.0;
+        let editor = crate::editor::Editor::new(dir.clone(), opened, crate::media::AudioPlayer::new(), std::sync::Arc::new(|| {}));
+        let total_ms = started.elapsed().as_secs_f64() * 1000.0;
+        r.check("project with 100 clips opens fast", total_ms < 1500.0 && editor.project().tracks.iter().map(|t| t.clips.len()).sum::<usize>() == clips,
+            format!("{clips} clips: read {read_ms:.0} ms, editor ready {total_ms:.0} ms"));
+        let _ = std::fs::remove_dir_all(&dir);
+        Ok(())
+    });
 }
 
 #[cfg(not(windows))]

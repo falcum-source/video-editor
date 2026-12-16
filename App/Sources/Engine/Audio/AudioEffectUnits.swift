@@ -37,6 +37,7 @@ final class AudioEffectUnit {
         case .limiter: processor = LimiterProcessor(format)
         // Sound moods: the core's chain (SoundMoods.swift, MoodDSP.swift).
         case .mood: processor = SoundMoodAudioProcessor(format, mood: effect.mood ?? .behindWall)
+        case .stereoWidth: processor = StereoWidthProcessor()
         }
     }
 
@@ -60,6 +61,25 @@ class AudioProcessor {
     func configure(_ v: UnsafePointer<Double>) {}
     func process(_ channels: UnsafePointer<UnsafeMutablePointer<Float>>, count: Int, frames: Int) {}
     func reset() {}
+}
+
+/// Mid/side width: mid = (left + right) / 2 stays, side = (left - right) / 2 is multiplied by the width. Settings:
+/// width. A mono sound (one channel) is left alone.
+private final class StereoWidthProcessor: AudioProcessor {
+    var width: Float = 1
+
+    override func configure(_ v: UnsafePointer<Double>) { width = Float(v[0]) }
+
+    override func process(_ channels: UnsafePointer<UnsafeMutablePointer<Float>>, count: Int, frames: Int) {
+        guard count >= 2, width != 1 else { return }
+        let left = channels[0], right = channels[1]
+        for i in 0..<frames {
+            let mid = (left[i] + right[i]) * 0.5
+            let side = (left[i] - right[i]) * 0.5 * width
+            left[i] = mid + side
+            right[i] = mid - side
+        }
+    }
 }
 
 /// Low shelf at 120 Hz, a bell at the mid frequency, high shelf at 8 kHz. Settings: low, mid, midFrequency, high.
