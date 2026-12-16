@@ -145,6 +145,47 @@ final class VoiceCutTests: XCTestCase {
         }
     }
 
+    func testStackedFilterMoodAndVoiceEditsMatchHeldKeysAndKeepSeparateDelayLines() {
+        let format = AudioFormat(sampleRate: 48_000, channels: 1, maxFrames: 127)
+        let input = phrase(48_000)
+        let half = input.count / 2
+        let filter = AudioEffect(kind: .highPass)
+        var mood = AudioEffect(mood: .behindWall)
+        mood.parameters["amount"] = Animatable(value: 0.9)
+        var first = Clip(mediaID: UUID(), start: .zero, duration: cut)
+        first.audioEffects = [filter, mood, AudioEffect(voiceMic: .headset, strength: 0.35)]
+        var second = Clip(mediaID: first.mediaID, start: cut, duration: cut, sourceStart: cut)
+        mood.parameters["amount"] = Animatable(value: 0.25)
+        second.audioEffects = [filter, mood, AudioEffect(voiceMic: .headset, strength: 0.85)]
+
+        var whole = first
+        whole.duration += cut
+        mood.parameters["amount"] = Animatable(value: 0.9, keyframes: [
+            Keyframe(time: .zero, value: 0.9, easing: .hold), Keyframe(time: cut, value: 0.25)
+        ])
+        whole.audioEffects = [filter, mood, strengthChange(from: 0.35, to: 0.85)]
+        var reference = AudioLaneProgram(), slices = AudioLaneProgram()
+        reference.add(whole)
+        slices.add(first)
+        slices.add(second)
+        let expected = render(AudioLaneRenderer(reference, format: format), input)
+        XCTAssertTrue(render(AudioLaneRenderer(slices, format: format), input).elementsEqual(expected))
+
+        // Adding a second copy of this mood after the cut must not reset or
+        // reuse the first one's filter memory while they play together.
+        let extra = AudioEffect(mood: .behindWall)
+        var extraClip = second
+        extraClip.audioEffects = [extra]
+        var alone = AudioLaneProgram(), stacked = AudioLaneProgram()
+        alone.add(extraClip)
+        second.audioEffects.append(extra)
+        stacked.add(first)
+        stacked.add(second)
+        let tail = render(AudioLaneRenderer(alone, format: format), Array(expected[half...]), from: cut)
+        let actual = render(AudioLaneRenderer(stacked, format: format), input)
+        XCTAssertTrue(actual.dropFirst(half).elementsEqual(tail))
+    }
+
     func testChangedRecordingStreamProfileOrFadeCannotCarrySpeechAcrossTheCut() throws {
         let format = AudioFormat(sampleRate: 48_000, channels: 1, maxFrames: 127)
         var first = Clip(mediaID: UUID(), start: .zero, duration: cut)

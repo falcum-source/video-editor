@@ -89,16 +89,29 @@ struct AudioLaneProgram: Sendable {
                 && clip.keyframes.volume.isEmpty && b.keyframes.volume.isEmpty
         }
 
-        // A strength edit still needs two settings, but dropping the shared
-        // analysis window would cut off the last consonant on the left.
-        func continuousRepairs(into next: Piece) -> Int {
-            guard let first = effects.first, first.kind == .enhanceVoice || first.kind == .denoise,
+        // Keep the repair window or mood glide through a control edit, along
+        // with any unchanged filters around it. Each piece still configures
+        // its own settings. A new recording, profile or preset starts fresh.
+        func continuousPrefix(into next: Piece) -> Int {
+            guard !effects.isEmpty, !next.effects.isEmpty,
                   sameRecording(as: next, allowGainChange: true) else { return 0 }
             var count = 0
-            for (a, b) in zip(effects, next.effects) {
-                guard a.kind == .enhanceVoice || a.kind == .denoise, a.kind == b.kind,
-                      a.voiceMic == b.voiceMic, a.noiseProfile == b.noiseProfile else { break }
-                count += 1
+            for i in 0..<min(effects.count, next.effects.count) {
+                let a = effects[i], b = next.effects[i]
+                guard a.kind == b.kind else { break }
+                switch a.kind {
+                case .enhanceVoice, .denoise:
+                    guard a.voiceMic == b.voiceMic, a.noiseProfile == b.noiseProfile else { return 0 }
+                case .mood:
+                    guard a.mood == b.mood else { return count }
+                default:
+                    var other = b
+                    other.id = a.id
+                    guard a == other else { return count }
+                    // Only retain a chain if it reaches a repair or mood.
+                    if count == 0 { continue }
+                }
+                count = i + 1
             }
             return count
         }
@@ -226,7 +239,7 @@ final class AudioLaneRenderer {
     let program: AudioLaneProgram
     let format: AudioFormat
     private let chains: [[AudioEffectUnit]]
-    private let continuousRepairs: [Int]
+    private let continuousPrefixes: [Int]
     private var activePiece: Int?
     /// Each mixer stage's effects.
     private let stageChains: [[AudioEffectUnit]]
@@ -244,14 +257,14 @@ final class AudioLaneRenderer {
         // along with every mixer insert that can play across a cut.
         var pool = AudioEffectUnit.ClipPool(format)
         var prepared: [[AudioEffectUnit]] = []
-        var repairs: [Int] = []
+        var prefixes: [Int] = []
         for (i, piece) in program.pieces.enumerated() {
-            let count = i > 0 ? program.pieces[i - 1].continuousRepairs(into: piece) : 0
+            let count = i > 0 ? program.pieces[i - 1].continuousPrefix(into: piece) : 0
             let previous = prepared.last ?? []
             prepared.append(pool.chain(piece.effects, continuing: previous.prefix(count)))
-            repairs.append(count)
+            prefixes.append(count)
         }
-        continuousRepairs = repairs
+        continuousPrefixes = prefixes
         chains = prepared
         stageChains = program.stages.map { stage in stage.effects.filter(\.needsProcessing).map { AudioEffectUnit($0, format: format) } }
         stagePans = program.stages.map { stage -> (left: Float, right: Float)? in
@@ -508,7 +521,7 @@ final class AudioLaneRenderer {
             if boost != 1 { for c in 0..<count { VectorOps.scale(stretch[c], boost, n) } }
             if activePiece != p {
                 // After a seek there is no previous piece. Always reset then.
-                let kept = activePiece == p - 1 ? continuousRepairs[p] : 0
+                let kept = activePiece == p - 1 ? continuousPrefixes[p] : 0
                 for index in kept..<chains[p].count { chains[p][index].reset() }
                 activePiece = p
             }

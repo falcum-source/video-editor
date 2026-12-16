@@ -36,11 +36,14 @@ final class AudioEffectUnit {
 
         init(_ format: AudioFormat) { self.format = format }
 
-        mutating func chain(_ effects: [AudioEffect], continuing repairs: ArraySlice<AudioEffectUnit>) -> [AudioEffectUnit] {
+        mutating func chain(_ effects: [AudioEffect], continuing prefix: ArraySlice<AudioEffectUnit>) -> [AudioEffectUnit] {
             var seen: [Slot: Int] = [:]
             return effects.enumerated().map { position, effect in
-                if position < repairs.count {
-                    return AudioEffectUnit(effect, format: format, sharing: repairs[repairs.startIndex + position].processor)
+                if position < prefix.count {
+                    // This slot is already playing. Another copy of the same
+                    // mood later in the stack needs its own delay line.
+                    if let slot = Slot(effect) { seen[slot, default: 0] += 1 }
+                    return AudioEffectUnit(effect, format: format, sharing: prefix[prefix.startIndex + position].processor)
                 }
                 guard let slot = Slot(effect) else { return AudioEffectUnit(effect, format: format) }
                 let index = seen[slot, default: 0]
