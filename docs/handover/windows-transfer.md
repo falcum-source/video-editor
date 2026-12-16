@@ -28,6 +28,7 @@ Both show the first four bytes of SHA256(H || S || R) as unsigned big-endian mod
 
 These are local iOS limits. The peers do not negotiate them.
 
+- When the whole app enters the background, iOS dismisses unapproved prompts and closes the connection. A transient inactive state or another active iPad window does not interrupt the transfer. Pair again and retry the same ordered offer to resume. If final confirmation was in flight, check for an already published copy first.
 - Each pending TCP write has 60 seconds. The first read has 60 seconds. After the first bytes arrive, each subsequent read has 300 seconds. These deadlines apply per socket operation, including reads that return just part of a frame.
 - Each local confirmation prompt (code comparison or file review) expires after 240 seconds. Allow time for the other person to answer before giving up on the connection.
 - Reviewing an offer or rehashing a resumed prefix does not start a local socket timer. The peer may already be waiting on a read. A large prefix can take longer than that peer’s timeout if neither device sends data. Do not insert ping or keepalive records into the v1 exchange. iOS expects the next message in sequence and will disconnect on an unexpected record. After a timeout, reconnect, pair again and retry the same ordered offer. If done may have reached the receiver, check for a published copy first.
