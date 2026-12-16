@@ -19,6 +19,10 @@ screens. The owner is not a programmer: explain things to them in plain words.
   the two. If a screen or engine job needs a new rule, write `NEEDS CORE: <name, arguments, what it does>` at the
   top of your pull request and build against a stub marked `// NEEDS CORE`.
 - `.github/` (the builds).
+- Dec 16: commit 62c4c86c changed `Core/` (switched-off clips in `playedTransitions`, `expandedTracks`,
+  `transcribedClips`) and 4cfbc2a changed `.github/workflows/checks.yml`. Both were fine, and Claude made the same
+  Core change in the Windows rules (c8d85d7), but next time ask with `NEEDS CORE` / at the top of the pull request
+  instead: a Core change without the Windows copy breaks the Windows check.
 
 ## How to work
 - Work on branches `chatgpt/<topic>`, push often (every 20–30 minutes), one pull request per job, to `main`.
