@@ -471,3 +471,69 @@ extension PreviewSpeedTests {
         XCTAssertTrue(engine.player.currentItem === item)
     }
 }
+
+extension PreviewSpeedTests {
+    func testSeekStartsFreshMeasurementButRealFrameGapsStillCount() throws {
+        let counter = RenderStats(now: 0)
+        let meter = PlaybackMeter()
+        let frame = FrameRate.fps60.frame
+        func ask(_ n: Int64) {
+            let t = Time(flicks: n * frame.flicks)
+            counter.asked(t, frame: frame)
+            counter.drew(t, seconds: 0.004)
+        }
+        XCTAssertNil(meter.sample(at: 0, from: counter))
+        ask(0)
+        ask(1)
+        meter.stop() // A 500 ms seek, then a second jump before the first lands.
+        ask(31)
+        ask(58)
+        XCTAssertNil(meter.sample(at: 0.25, from: counter))
+        ask(59)
+        ask(62)
+        let sample = try XCTUnwrap(meter.sample(at: 1.25, from: counter))
+        XCTAssertEqual(sample.droppedFrames, 2)
+        XCTAssertEqual(sample.framesPerSecond, 2)
+        XCTAssertEqual(sample.framesDrawn, 6)
+    }
+
+    @MainActor
+    func testLosingAudioWhileWaitingToReplayLeavesTheReviewedFramePaused() async throws {
+        let (_, built) = try await demo()
+        let engine = PlayerEngine(previewQuality: .quarter)
+        engine.load(built)
+        defer { engine.load(nil) }
+        let item = try XCTUnwrap(engine.player.currentItem)
+        let session = AVAudioSession.sharedInstance()
+        let center = NotificationCenter.default
+        func route(_ reason: AVAudioSession.RouteChangeReason) {
+            center.post(name: AVAudioSession.routeChangeNotification, object: session,
+                        userInfo: [AVAudioSessionRouteChangeReasonKey: reason.rawValue])
+        }
+        // No main-queue seek completion can run until the first suspension below.
+        engine.seek(to: engine.duration)
+        engine.play()
+        route(.newDeviceAvailable)
+        route(.categoryChange)
+        XCTAssertTrue(engine.isPlaying)
+        route(.oldDeviceUnavailable)
+        XCTAssertFalse(engine.isPlaying)
+        XCTAssertEqual(engine.clock.time, .zero)
+        engine.seek(to: Time(seconds: 2))
+        engine.play()
+        XCTAssertTrue(engine.isPlaying)
+        center.post(name: AVAudioSession.interruptionNotification, object: session,
+                    userInfo: [AVAudioSessionInterruptionTypeKey: AVAudioSession.InterruptionType.began.rawValue])
+        XCTAssertFalse(engine.isPlaying)
+        center.post(name: AVAudioSession.interruptionNotification, object: session,
+                    userInfo: [AVAudioSessionInterruptionTypeKey: AVAudioSession.InterruptionType.ended.rawValue])
+        for _ in 0..<600 {
+            if abs(item.currentTime().seconds - 2) < 0.01 { break }
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        XCTAssertEqual(item.currentTime().seconds, 2, accuracy: 0.01)
+        XCTAssertTrue(engine.player.currentItem === item)
+        XCTAssertFalse(engine.isPlaying)
+        XCTAssertEqual(engine.player.rate, 0)
+    }
+}

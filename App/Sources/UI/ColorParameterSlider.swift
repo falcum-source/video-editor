@@ -44,6 +44,7 @@ struct ColorParameterSlider: View {
                     .frame(width: 44, height: 44).contentShape(Rectangle())
             }
             .accessibilityLabel("Reset \(label)")
+            .accessibilityIdentifier("colour.reset.\(parameter.rawValue)")
             .accessibilityHint(animated ? "Resets the value at the playhead only." : "")
             .disabled(value == neutral || (animated && !inside))
         }

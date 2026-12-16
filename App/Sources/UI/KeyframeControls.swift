@@ -121,7 +121,7 @@ struct ClipAdjustment: View {
             Text(percent ? "%" : "°")
             if focused {
                 Button(action: commit) {
-                    Image(systemName: "checkmark").frame(width: 44, height: 44)
+                    Image(systemName: "checkmark").frame(width: 44, height: 44).contentShape(Rectangle())
                 }
                 .accessibilityLabel("Apply \(property.title)")
                 .disabled(parsed?.isFinite != true)
@@ -180,7 +180,7 @@ struct KeyframeControls: View {
             Button { toggle(now, filled: filled) } label: {
                 Image(systemName: filled ? "diamond.fill" : "diamond")
                     .foregroundStyle(filled ? Studio.gold : Studio.sky)
-                    .frame(width: 44, height: 44)
+                    .frame(width: 44, height: 44).contentShape(Rectangle())
             }
             .accessibilityLabel("\(filled ? "Remove" : "Add") \(name) keyframe")
             .disabled(!(clip.start...clip.end).contains(now))
@@ -195,7 +195,7 @@ struct KeyframeControls: View {
                 model.editorSeek(time)
             }
         } label: {
-            Image(systemName: forward ? "chevron.right" : "chevron.left").frame(width: 44, height: 44)
+            Image(systemName: forward ? "chevron.right" : "chevron.left").frame(width: 44, height: 44).contentShape(Rectangle())
         }
         .accessibilityLabel("\(forward ? "Next" : "Previous") \(name) keyframe")
         .disabled(time == nil)
@@ -250,6 +250,7 @@ struct KeyframeControls: View {
             }
             .foregroundStyle(current == nil ? Studio.muted : Studio.gold)
             .frame(minWidth: 44, minHeight: 44)
+            .contentShape(Rectangle())
         }
         .accessibilityLabel("\(name) keyframe options")
     }

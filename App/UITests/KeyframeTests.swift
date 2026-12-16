@@ -24,6 +24,7 @@ final class KeyframeTests: XCTestCase {
         let addKey = app.buttons["Add Scale keyframe"]
         XCTAssertTrue(addKey.waitForExistence(timeout: 3))
         scrollInspectorTo(addKey, in: app)
+        assertMinimumTouchTarget(addKey)
         addKey.tap()
         XCTAssertTrue(app.buttons["Remove Scale keyframe"].waitForExistence(timeout: 3))
 
@@ -38,9 +39,11 @@ final class KeyframeTests: XCTestCase {
         XCTAssertTrue(app.buttons["Remove Scale keyframe"].waitForExistence(timeout: 3))
         let previous = app.buttons["Previous Scale keyframe"]
         scrollInspectorTo(previous, in: app)
+        assertMinimumTouchTarget(previous)
         previous.tap()
         let next = app.buttons["Next Scale keyframe"]
         scrollInspectorTo(next, in: app)
+        assertMinimumTouchTarget(next)
         next.tap()
         app.buttons["Scale keyframe options"].tap()
         app.descendants(matching: .any)["Hold"].firstMatch.tap()
@@ -69,6 +72,7 @@ final class KeyframeTests: XCTestCase {
         app.buttons["effect.add.gaussianBlur"].tap()
         let radius = app.buttons["Add Radius keyframe"]
         scrollInspectorTo(radius, in: app)
+        assertMinimumTouchTarget(radius)
         radius.tap()
         let remove = app.buttons["Remove Radius keyframe"]
         XCTAssertTrue(remove.waitForExistence(timeout: 3))

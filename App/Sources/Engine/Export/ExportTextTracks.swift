@@ -27,7 +27,7 @@ enum ExportTextTracks {
         var out: [ExportTextTrack] = []
         let fileType = export.fileType.avFileType
         if settings.embedSubtitles, canWrite(.subtitles, fileType: fileType) {
-            let cues = project.subtitleCues(trackID: settings.subtitleTrackID, keepStyling: false, window: export.range)
+            let cues = CaptionExport.cues(in: project, trackID: settings.subtitleTrackID, window: export.range)
             if !cues.isEmpty {
                 let samples = TimedText.samples(cues.map { (text: $0.text, range: $0.range) }, window: export.range)
                 if let track = track(.subtitles, samples, width: export.width, height: export.height) {

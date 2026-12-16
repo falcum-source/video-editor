@@ -61,10 +61,75 @@ final class NearbyTransferTests: XCTestCase {
         let documents = root.appendingPathComponent("Documents")
         return try await link.download(accept: { batch in
             XCTAssertEqual(batch.plans.count, 2)
-        }, progress: { file, bytes in
-            if drop == .afterFirstChunk, bytes == Int64(TransferPlan.defaultChunkSize) { pipe.close() }
+        }, progress: { file, sample in
+            if drop == .afterFirstChunk, sample.bytes == Int64(TransferPlan.defaultChunkSize) { pipe.close() }
             if drop == .confirmation, file.i == 1 { pipe.close() }
         }, folders: (cache, documents))
+    }
+
+    func testProgressUsesFileSizeWhenVerifyingAndAlwaysShowsResumeBoundary() throws {
+        let chunk = Int64(TransferPlan.defaultChunkSize)
+        let now = ContinuousClock.now
+        var meter = NearbyProgress.Meter(size: 5 * chunk, resumedChunks: 3)
+        XCTAssertTrue(try XCTUnwrap(meter.sample(0, at: now)).checking)
+        let first = try XCTUnwrap(meter.sample(chunk, at: now))
+        XCTAssertTrue(first.checking)
+        XCTAssertEqual(first.fraction, 0.2)
+        XCTAssertNil(meter.sample(2 * chunk, at: now + .milliseconds(20)))
+        let resumed = try XCTUnwrap(meter.sample(3 * chunk, at: now + .milliseconds(40)))
+        XCTAssertFalse(resumed.checking)
+        XCTAssertEqual(resumed.bytes, 3 * chunk)
+        XCTAssertEqual(resumed.fraction, 0.6)
+        XCTAssertNotNil(meter.sample(4 * chunk, at: now + .milliseconds(140)))
+        XCTAssertEqual(meter.sample(5 * chunk, at: now + .milliseconds(141))?.fraction, 1)
+        var empty = NearbyProgress.Meter(size: 0, resumedChunks: 0)
+        XCTAssertEqual(empty.sample(0), NearbyProgress(bytes: 0, size: 0, checking: false))
+    }
+
+    func testCancelAfterLastAckRetainsShortFinalChunkWithoutPublishing() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let documents = root.appendingPathComponent("Documents")
+        try FileManager.default.createDirectory(at: documents, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let urls = ["empty.wav", "clip.mov"].map { root.appendingPathComponent($0) }
+        let source = Data(repeating: 23, count: TransferPlan.defaultChunkSize + 11)
+        try Data().write(to: urls[0])
+        try source.write(to: urls[1])
+
+        let (sender, receiver) = Pipe.pair()
+        let codes = Comparison()
+        async let interrupted = receive(receiver, codes, root, drop: .none)
+        let upload = Task {
+            defer { sender.close() }
+            let link = NearbyLink(sender) { XCTFail("A cancelled upload began finalization") }
+            try await link.pair(sending: true) { await codes.check($0) }
+            try await link.upload(urls) { file, sample in
+                if file.i == 1 && sample.bytes == file.size {
+                    withUnsafeCurrentTask { $0?.cancel() }
+                }
+            }
+        }
+        do { try await upload.value; XCTFail("Cancelled upload completed") }
+        catch is CancellationError {}
+        let premature = try? await interrupted
+        XCTAssertNil(premature)
+        XCTAssertTrue(try FileManager.default.contentsOfDirectory(atPath: documents.path).isEmpty)
+
+        let (retry, destination) = Pipe.pair()
+        defer { retry.close() }
+        let pair = Comparison()
+        async let receipt = receive(destination, pair, root, drop: .none)
+        let link = NearbyLink(retry)
+        try await link.pair(sending: true) { await pair.check($0) }
+        var samples: [NearbyProgress] = []
+        try await link.upload(urls) { file, sample in
+            if file.i == 1 { samples.append(sample) }
+        }
+        let saved = try await receipt
+        XCTAssertEqual(samples.map(\.bytes), [0, Int64(TransferPlan.defaultChunkSize), Int64(source.count)])
+        XCTAssertTrue(samples.allSatisfy(\.checking))
+        XCTAssertLessThan(retry.sent, 10_000, "The sender retransmitted a verified chunk")
+        XCTAssertEqual(try Data(contentsOf: saved.files[1]), source)
     }
 
     func testInterruptedBatchResumesBeforePublishingAndReportsLostReceipt() async throws {
@@ -256,6 +321,27 @@ final class NearbyTransferTests: XCTestCase {
     }
 
     @MainActor
+    func testDisconnectStopsPrefixVerificationButPreservesPendingReceipt() throws {
+        let transfer = NearbyTransfer(applicationState: { .active })
+        transfer.busy = true
+        transfer.progress = NearbyProgress(bytes: 10, size: 100, checking: true)
+        transfer.disconnected()
+        XCTAssertFalse(transfer.busy)
+        XCTAssertNil(transfer.progress)
+        XCTAssertTrue(transfer.status.contains("resume"))
+
+        transfer.busy = true
+        transfer.progress = NearbyProgress(bytes: 100, size: 100, checking: true)
+        try transfer.beginFinalization()
+        transfer.disconnected()
+        XCTAssertTrue(transfer.busy)
+        XCTAssertFalse(transfer.status.contains("resume"))
+        let file = URL(fileURLWithPath: "/Documents/Received/clip.mov")
+        transfer.finishReceiving(.init(files: [file], confirmed: false))
+        XCTAssertEqual(transfer.received, [file])
+    }
+
+    @MainActor
     func testStopDuringFinalizationKeepsReceipt() async throws {
         let transfer = NearbyTransfer()
         transfer.busy = true
@@ -342,7 +428,7 @@ final class NearbyTransferTests: XCTestCase {
         let notifications = NotificationCenter()
         let transfer = NearbyTransfer(notifications: notifications, applicationState: { .background })
         transfer.busy = true
-        transfer.progress = 0.5
+        transfer.progress = NearbyProgress(bytes: 1, size: 2, checking: true)
         notifications.post(name: UIApplication.didEnterBackgroundNotification, object: nil)
         XCTAssertFalse(transfer.busy)
         XCTAssertNil(transfer.progress)

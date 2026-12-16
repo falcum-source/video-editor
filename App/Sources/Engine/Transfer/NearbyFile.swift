@@ -13,12 +13,14 @@ extension NearbyLink {
             guard let part = try file.read(upToCount: length - data.count), !part.isEmpty else {
                 throw TransferPlan.Failure.integrity
             }
+            // FileHandle usually returns the full 4 MiB read in one allocation.
+            if part.count == length { return part }
             data.append(part)
         }
         return data
     }
 
-    typealias Update = (TransferFileInfo, Int64) async -> Void
+    typealias Update = (TransferFileInfo, NearbyProgress) async -> Void
 
     private func metadata(_ url: URL, index: Int) throws -> TransferFileInfo {
         let scoped = url.startAccessingSecurityScopedResource()
@@ -66,6 +68,7 @@ extension NearbyLink {
             let hash = try await sendFile(urls[i], plan: plan, start: starts[i], progress: progress)
             results.append(.init(i: i, sha256: hash))
         }
+        try Task.checkCancellation()
         try await beginFinalization()
         do {
             // A write error cannot tell us whether the receiver already installed the batch.
@@ -81,13 +84,14 @@ extension NearbyLink {
         defer { if scoped { url.stopAccessingSecurityScopedResource() } }
         let handle = try FileHandle(forReadingFrom: url)
         defer { try? handle.close() }
-        await progress(plan.file, 0)
-        var hashes = Data()
+        var meter = NearbyProgress.Meter(size: plan.file.size, resumedChunks: start)
+        if let initial = meter.sample(0) { await progress(plan.file, initial) }
+        var hashes = SHA256()
         for i in 0..<plan.count {
             let chunk = try plan.chunk(i)
             let data = try read(handle, length: chunk.length)
             let hash = digest(data)
-            hashes.append(contentsOf: hash)
+            hashes.update(data: hash)
             if i >= start {
                 try await send(.chunk(chunk))
                 for offset in stride(from: 0, to: data.count, by: TransferWire.maxRecordBody) {
@@ -97,12 +101,14 @@ extension NearbyLink {
                 try await send(.chunkEnd(.init(f: plan.file.i, c: i, sha256: TransferEncoding.hex(hash))))
                 guard try await message() == .ack(.init(f: plan.file.i, c: i)) else { throw TransferPlan.Failure.integrity }
             }
-            await progress(plan.file, chunk.offset + Int64(chunk.length))
+            try Task.checkCancellation()
+            if let sample = meter.sample(chunk.offset + Int64(chunk.length)) { await progress(plan.file, sample) }
         }
+        try Task.checkCancellation()
         guard try metadata(URL(fileURLWithPath: url.path), index: plan.file.i) == plan.file else {
             throw TransferPlan.Failure.integrity
         }
-        return TransferEncoding.hex(digest(hashes))
+        return TransferEncoding.hex(Array(hashes.finalize()))
     }
 
     struct Receipt {
@@ -198,12 +204,13 @@ extension NearbyLink {
 
     private func receiveFile(_ output: FileHandle, plan: TransferPlan, start: Int, progress: Update,
                              writeChunk: WriteChunk) async throws -> String {
-        await progress(plan.file, 0)
-        var hashes = Data()
+        var meter = NearbyProgress.Meter(size: plan.file.size, resumedChunks: start)
+        if let initial = meter.sample(0) { await progress(plan.file, initial) }
+        var hashes = SHA256()
         for i in 0..<plan.count {
             let chunk = try plan.chunk(i)
             if i < start {
-                hashes.append(contentsOf: digest(try read(output, length: chunk.length)))
+                hashes.update(data: digest(try read(output, length: chunk.length)))
             } else {
                 guard try await message() == .chunk(chunk) else { throw TransferPlan.Failure.invalid }
                 var data = Data()
@@ -216,6 +223,7 @@ extension NearbyLink {
                 let hash = digest(data)
                 guard try await message() == .chunkEnd(.init(f: plan.file.i, c: i, sha256: TransferEncoding.hex(hash)))
                 else { throw TransferPlan.Failure.integrity }
+                try Task.checkCancellation()
                 // ENOSPC can follow a partial write. Keep only the verified prefix,
                 // never acknowledge a short write, and preserve the underlying error.
                 do {
@@ -227,13 +235,15 @@ extension NearbyLink {
                     try? output.truncate(atOffset: UInt64(chunk.offset))
                     throw error
                 }
-                hashes.append(contentsOf: hash)
+                hashes.update(data: hash)
                 try await send(.ack(.init(f: plan.file.i, c: i)))
             }
-            await progress(plan.file, chunk.offset + Int64(chunk.length))
+            try Task.checkCancellation()
+            if let sample = meter.sample(chunk.offset + Int64(chunk.length)) { await progress(plan.file, sample) }
         }
+        try Task.checkCancellation()
         try output.synchronize()
-        return TransferEncoding.hex(digest(hashes))
+        return TransferEncoding.hex(Array(hashes.finalize()))
     }
 }
 

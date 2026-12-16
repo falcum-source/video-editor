@@ -1,31 +1,57 @@
 import UIKit
 import XCTest
 
+private extension XCUIElement {
+    /// Avoid the first polling delay for a completed edit. Use the same
+    /// predicate and full timeout when the inspector is still changing.
+    @MainActor
+    func matchesInspectorState(_ predicate: NSPredicate, timeout: TimeInterval) -> Bool {
+        if exists && predicate.evaluate(with: self) { return true }
+        let ready = XCTNSPredicateExpectation(predicate: predicate, object: self)
+        return XCTWaiter.wait(for: [ready], timeout: timeout) == .completed
+    }
+}
+
 extension XCTestCase {
     /// Move through the inspector's empty side padding. Swiping from its
     /// centre can grab the wheel, a curve point or another slider instead.
     @MainActor
     func scrollInspectorTo(_ control: XCUIElement, in app: XCUIApplication,
                            file: StaticString = #filePath, line: UInt = #line) {
-        guard control.waitForExistence(timeout: 5) else {
+        guard control.exists || control.waitForExistence(timeout: 5) else {
             return XCTFail("Missing inspector control \(control)", file: file, line: line)
         }
         let inspector = app.scrollViews["editor.clipInspector"].firstMatch
+        var viewport: CGRect?
         if inspector.exists {
+            var stalled = false
             for _ in 0..<12 {
                 let view = inspector.frame, target = control.frame
-                if target.minY >= view.minY && target.maxY <= view.maxY && control.isHittable { break }
+                viewport = view
+                guard view.height > 44, view.width > 20, !target.isEmpty else { break }
+                if target.minY >= view.minY && target.maxY <= view.maxY && control.isHittable {
+                    if control.isEnabled { return }
+                    break
+                }
                 let distance = target.midY - view.midY
-                guard view.height > 44, abs(distance) > 6 else { break }
-                let delta = min(abs(distance), view.height - 28)
-                let origin = inspector.coordinate(withNormalizedOffset: .zero)
-                let start = origin.withOffset(CGVector(dx: 6, dy: distance > 0 ? view.height - 14 : 14))
-                let end = start.withOffset(CGVector(dx: 0, dy: distance > 0 ? -delta : delta))
+                guard abs(distance) > 6 else { break }
+                // The inspector can extend to the bottom of the phone. Keep
+                // both endpoints clear of the Home gesture, in the 10 pt gutter.
+                let x = stalled ? 8 / view.width : 1 - 8 / view.width
+                let y: CGFloat = distance > 0 ? 0.82 : 0.18
+                let delta = min(0.64, abs(distance) / view.height)
+                let start = inspector.coordinate(withNormalizedOffset: CGVector(dx: x, dy: y))
+                let end = inspector.coordinate(withNormalizedOffset: CGVector(dx: x, dy: y + (distance > 0 ? -delta : delta)))
                 start.press(forDuration: 0.08, thenDragTo: end, withVelocity: .slow, thenHoldForDuration: 0.2)
-                if abs(control.frame.midY - target.midY) < 1 { break }
+                // An edge gesture can be intercepted. Try the other gutter
+                // once before concluding that the inspector has reached its end.
+                let moved = abs(control.frame.midY - target.midY) >= 1
+                if !moved && stalled { break }
+                stalled = !moved
             }
         }
-        XCTAssertTrue(control.waitForHittable(), "Cannot reach \(control.debugDescription)", file: file, line: line)
+        XCTAssertTrue(control.waitForHittable(within: viewport), "Cannot reach \(control.debugDescription)",
+                      file: file, line: line)
     }
 
     /// Use one continuous gesture. Inspector values include degrees, percentages,
@@ -42,9 +68,8 @@ extension XCTestCase {
         }
         point(from).press(forDuration: 0.15, thenDragTo: point(to), withVelocity: .slow, thenHoldForDuration: 0.2)
         if let before {
-            let moved = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == true AND value != %@", before),
-                                                  object: slider)
-            XCTAssertEqual(XCTWaiter.wait(for: [moved], timeout: 4), .completed, file: file, line: line)
+            let moved = NSPredicate(format: "exists == true AND value != %@", before)
+            XCTAssertTrue(slider.matchesInspectorState(moved, timeout: 4), file: file, line: line)
         }
     }
 
@@ -53,8 +78,7 @@ extension XCTestCase {
                            file: StaticString = #filePath, line: UInt = #line) {
         let undo = app.buttons["editor.undo"].firstMatch
         let enabled = NSPredicate(format: "exists == true AND enabled == true")
-        let ready = XCTNSPredicateExpectation(predicate: enabled, object: undo)
-        guard XCTWaiter.wait(for: [ready], timeout: 5) == .completed else {
+        guard undo.matchesInspectorState(enabled, timeout: 5) else {
             return XCTFail("Transport Undo missing or disabled after editing. \(undo.debugDescription)",
                            file: file, line: line)
         }
@@ -69,8 +93,8 @@ extension XCTestCase {
             return XCTFail("Transport Undo enabled but obscured. \(undo.debugDescription)", file: file, line: line)
         }
         if let action {
-            let committed = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", action), object: undo)
-            guard XCTWaiter.wait(for: [committed], timeout: 4) == .completed else {
+            let committed = NSPredicate(format: "value == %@", action)
+            guard undo.matchesInspectorState(committed, timeout: 4) else {
                 return XCTFail("Expected Undo \(action). \(undo.debugDescription)", file: file, line: line)
             }
         }
@@ -79,8 +103,7 @@ extension XCTestCase {
         let redo = app.buttons["editor.redo"].firstMatch
         let completed = name.map { NSPredicate(format: "exists == true AND enabled == true AND value == %@", $0) }
             ?? enabled
-        let complete = XCTNSPredicateExpectation(predicate: completed, object: redo)
-        XCTAssertEqual(XCTWaiter.wait(for: [complete], timeout: 5), .completed,
-                       "Redo should contain the action just undone", file: file, line: line)
+        XCTAssertTrue(redo.matchesInspectorState(completed, timeout: 5),
+                      "Redo should contain the action just undone", file: file, line: line)
     }
 }

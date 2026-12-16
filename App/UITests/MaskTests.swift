@@ -37,6 +37,7 @@ final class MaskTests: XCTestCase {
         capture("Inverted mask and keyframe", app)
         let featherKey = app.buttons["Add Mask Feather keyframe"]
         scrollInspectorTo(featherKey, in: app)
+        assertMinimumTouchTarget(featherKey)
         featherKey.tap()
         let removeKey = app.buttons["Remove Mask Feather keyframe"]
         XCTAssertTrue(removeKey.waitForExistence(timeout: 5))
