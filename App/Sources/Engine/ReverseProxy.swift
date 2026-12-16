@@ -20,6 +20,8 @@ final class ReversedMedia {
         let assets: [AVURLAsset]
         /// The reversed sound of every stream of a file with several (`audio` is the first's), by stream index.
         var audioStreams: [AVAssetTrack?] = []
+        /// Files opened for these streams. A regenerated CAF can have the same path and track ID.
+        var audioFiles: [(url: URL, revision: MediaFileIdentity)] = []
         /// IDs on the original recording. A CAF gets its own unrelated track ID.
         var sourceTrackIDs: [Int] = []
         var sourceRevision: MediaFileIdentity?

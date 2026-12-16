@@ -204,15 +204,21 @@ extension EditorModel {
             assets.append(copy)
         }
         var reversedStreams: [AVAssetTrack?] = []
+        var audioFiles: [(url: URL, revision: MediaFileIdentity)] = []
         for n in streams.indices {
-            let copy = AVURLAsset(url: audioURLs[n], options: options)
+            let url = audioURLs[n]
+            guard let revision = MediaFileIdentity.readOnWorker(url) else { throw CocoaError(.fileReadUnknown) }
+            let copy = AVURLAsset(url: url, options: options)
             let track = try await copy.loadTracks(withMediaType: .audio).first
+            guard MediaFileIdentity.readOnWorker(url) == revision else { throw CocoaError(.fileReadUnknown) }
             if n == 0 { reversedAudio = track }
             reversedStreams.append(track)
+            audioFiles.append((url, revision))
             assets.append(copy)
         }
         var made = ReversedMedia.Copy(video: reversedVideo, audio: reversedAudio, assets: assets)
         made.audioStreams = reversedStreams
+        made.audioFiles = audioFiles
         made.sourceTrackIDs = ids
         made.hold = await PictureHold.load(reversedVideo)
         guard MediaFileIdentity.readOnWorker(source) == revision else { throw CocoaError(.fileReadUnknown) }

@@ -46,10 +46,10 @@ extension EditorModel {
             let textTracks = try ExportTextTracks.make(settings, project: project, export: resolved)
             // Without burned-in captions: their tracks hidden in what is drawn (ExportSettings.includeCaptions).
             let drawn = settings.includeCaptions ? project : project.hidingCaptions()
-            try self.validateExportSources(drawn, range: resolved.range, video: true, audio: resolved.audio != .none)
+            let sources = try self.validateExportSources(drawn, range: resolved.range, video: true, audio: resolved.audio != .none)
             // SDR or HDR as the settings say (an SDR file of an HDR project is tone mapped).
             guard let built = CompositionBuilder.build(drawn, library: self.library, filler: self.filler,
-                                                       color: resolved.colorPipeline(for: project)) else {
+                                                       color: resolved.colorPipeline(for: project), exportAudio: sources) else {
                 throw Failure.nothingToExport
             }
             // The preview doesn't keep playing (and decoding the same files) under the export.
@@ -58,7 +58,9 @@ extension EditorModel {
             var request = ExportFormats.request(built, resolved, to: url)
             request.textTracks = textTracks
             // A loudness target: measured first, then gain and a true-peak limiter (EditorModel+Audio.swift).
-            if resolved.audio != .none { request.audioFinish = try await self.exportFinish(settings.loudnessTarget, project: project, range: resolved.range) }
+            if resolved.audio != .none {
+                request.audioFinish = try await self.exportFinish(settings.loudnessTarget, project: project, sources: sources)
+            }
             return ExportJob.Prepared(request: request, estimatedBytes: resolved.estimatedFileSize)
         }
         return job
@@ -78,14 +80,15 @@ extension EditorModel {
             await self.waitForReversedMedia()
             let project = self.rootProject   // the whole project, also while a nested sequence is open
             let range = try settings.resolvedRange(for: project)
-            try self.validateExportSources(project, range: range, video: false, audio: true)
-            guard let built = CompositionBuilder.build(project, library: self.library, filler: self.filler) else {
+            let sources = try self.validateExportSources(project, range: range, video: false, audio: true)
+            guard let built = CompositionBuilder.build(project, library: self.library, filler: self.filler,
+                                                       exportAudio: sources) else {
                 throw Failure.nothingToExport
             }
             self.player.pause()
             let url = try EditorModel.exportFileURL(for: project.name, fileExtension: settings.format.fileExtension)
             var request = ExportFormats.audioRequest(built, settings.format, range: range, to: url)
-            request.audioFinish = try await self.exportFinish(settings.loudnessTarget, project: project, range: range)
+            request.audioFinish = try await self.exportFinish(settings.loudnessTarget, project: project, sources: sources)
             return ExportJob.Prepared(request: request, estimatedBytes: settings.estimatedFileSize(duration: range.duration))
         }
         return job
@@ -93,9 +96,11 @@ extension EditorModel {
 
     /// A snapshot keeps the edit decisions, but its source files can go offline before the queue reaches it.
     /// The preview can still play a gap. Do not silently publish that gap as the finished movie.
-    func validateExportSources(_ project: Project, range: TimeRange, video: Bool, audio: Bool) throws {
+    @discardableResult
+    func validateExportSources(_ project: Project, range: TimeRange, video: Bool, audio: Bool) throws -> ExportAudioSources {
         let protectedAudio = project.censoredMediaIDs
         var checked = Set<UUID>()
+        var sources = ExportAudioSources(range: range)
         try ExportSources.visit(project, range: range, video: video, audio: audio) { item, clip, needsPicture, needsSound in
             let source = library.entry(item.id)
             let streams = source?.streams.count ?? 0
@@ -112,19 +117,20 @@ extension EditorModel {
                 }
                 checked.insert(item.id)
             }
-            // A queued snapshot can reopen the same URL days later with the
-            // same stream count but a different microphone at this index.
-            if needsSound, exportOnly || protectedAudio.contains(item.id), let source,
-               !item.matchesAudioTrackIDs(source.streams.lazy.map { Int($0.trackID) }) {
+            // Same count, different mic. Live edits without any known IDs
+            // still follow the original index rules for legacy recordings.
+            if needsSound, let source,
+               exportOnly || protectedAudio.contains(item.id) || item.audioStreams?.contains(where: { $0.trackID != 0 }) == true,
+               !source.matchesCensorTracks(of: item) {
                 if protectedAudio.contains(item.id) {
                     throw ExportError.failed("The audio tracks in “\(item.name)” changed. Restore the original recording and reopen the project to keep censored words hidden.")
                 }
-                throw ExportError.failed("The audio tracks in “\(item.name)” changed. Restore the original file or check the tracks and queue a new export.")
+                throw ExportError.failed("The audio tracks in “\(item.name)” changed. Restore the original file or check the tracks and export again.")
             }
             // Missing reversed copies intentionally step through held pictures and
             // omit audio in the preview. Never use that fallback for finished media.
+            let copy = clip.reversed && !clip.freeze ? library.reversed.entry(item.id) : nil
             if clip.reversed, !clip.freeze {
-                let copy = library.reversed.entry(item.id)
                 let selected = clip.audioStreams(of: streams)
                 guard !needsPicture || copy?.video != nil,
                       !needsSound || (!selected.isEmpty && selected.allSatisfy({ copy?.audio(stream: $0) != nil })) else {
@@ -135,7 +141,11 @@ extension EditorModel {
                   !needsSound || hasSound else {
                 throw ExportError.failed("Couldn’t read “\(item.name)”. Restore the original media or relink and export again.")
             }
+            if needsSound, let source {
+                try sources.include(clip, item: item, source: source, reverse: copy)
+            }
         }
+        return sources
     }
 
     /// Where an export goes: the temporary folder's Export folder, which holds the last export only (videos are
