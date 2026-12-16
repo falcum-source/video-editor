@@ -27,7 +27,7 @@ use windows::Win32::Graphics::Direct3D::{
     D3D_DRIVER_TYPE_HARDWARE, D3D_FEATURE_LEVEL_10_0, D3D_FEATURE_LEVEL_10_1, D3D_FEATURE_LEVEL_11_0, D3D_FEATURE_LEVEL_11_1,
 };
 use windows::Win32::Graphics::Direct3D11::{
-    D3D11CreateDevice, ID3D11Device, ID3D11Multithread, D3D11_BIND_VIDEO_ENCODER, D3D11_CREATE_DEVICE_BGRA_SUPPORT,
+    D3D11CreateDevice, ID3D11Device, ID3D11Multithread, ID3D11Texture2D, D3D11_BIND_VIDEO_ENCODER, D3D11_CREATE_DEVICE_BGRA_SUPPORT,
     D3D11_CREATE_DEVICE_VIDEO_SUPPORT, D3D11_SDK_VERSION,
 };
 use windows::Win32::Graphics::Dxgi::IDXGIAdapter;
@@ -35,10 +35,21 @@ use windows::Win32::Media::MediaFoundation::*;
 use windows::Win32::System::Com::CoTaskMemFree;
 
 /// Made on the encoder's thread. Says in `used` which encoder took the job, with the plan's notes.
-pub(super) fn make_encoder(output: PathBuf, settings: ExportSettings, plan: EncodePlan, used: Arc<Mutex<Option<String>>>) -> MakeEncoder {
+pub(super) fn make_encoder(output: PathBuf, settings: ExportSettings, plan: EncodePlan, used: Arc<Mutex<Option<String>>>,
+                           card_out: super::driver::CardOutSlot) -> MakeEncoder {
     Box::new(move || {
         let mf = MfThread::new()?;
-        let gpu = if plan.attempts.iter().any(|a| a.hardware) { Gpu::new().ok() } else { None };
+        // Frames left on the card come in textures of the card output's Direct3D 11 device: the writer then runs on
+        // that device (the same graphics chip as the renderer).
+        let card_out = card_out.lock().clone();
+        let out = card_out.as_ref().and_then(|c| c.as_any().downcast_ref::<super::windows_card_out::CardOut>());
+        let shared_gpu = out.map(|c| Gpu { manager: c.manager.clone(), _device: c.d11.clone() });
+        let from_card_out = shared_gpu.is_some();
+        let gpu = shared_gpu.or_else(|| if plan.attempts.iter().any(|a| a.hardware) { Gpu::new().ok() } else { None });
+        // Says, whatever happens below, whether the frames on the card are taken.
+        struct Say<'a>(Option<&'a super::windows_card_out::CardOut>, bool);
+        impl Drop for Say<'_> { fn drop(&mut self) { if let Some(c) = self.0 { c.set_taken(self.1); } } }
+        let mut say = Say(out, false);
         let mut tried: Vec<(Codec, bool, bool)> = vec![];
         let mut last_error = String::from("This PC has no video encoder for these settings.");
         for attempt in &plan.attempts {
@@ -54,9 +65,14 @@ pub(super) fn make_encoder(output: PathBuf, settings: ExportSettings, plan: Enco
                     Ok(writer) => {
                         let mut said = writer.encoder_name(attempt);
                         for note in &plan.notes { said.push_str(". "); said.push_str(note); }
+                        // 8-bit frames on the card output's device: its textures go in as they are.
+                        let takes_card = from_card_out && with_gpu && !writer.ten_bit;
+                        if takes_card { said.push_str(" (frames handed over on the graphics card)"); }
                         *used.lock() = Some(said);
+                        say.1 = takes_card;
                         let pool = writer.make_pool(device);
-                        return Ok(Box::new(MfEncoder { writer, pool, throttle: true, scratch: vec![], nv12: vec![], _gpu: gpu, _mf: mf }) as Box<dyn Encoder>);
+                        let card_out = if takes_card { card_out.clone() } else { None };
+                        return Ok(Box::new(MfEncoder { writer, pool, throttle: true, scratch: vec![], nv12: vec![], card_out, _gpu: gpu, _mf: mf }) as Box<dyn Encoder>);
                     }
                     Err(e) => last_error = e,
                 }
@@ -368,12 +384,21 @@ struct MfEncoder {
     scratch: Vec<u8>,
     /// A 10-bit frame rounded for an 8-bit encoder.
     nv12: Vec<u8>,
+    /// Told how far the file is written, so its textures are reused (frames on the card).
+    card_out: Option<Arc<dyn super::driver::CardOutput>>,
     // Dropped after the writer: the encoder may use the device until then.
     _gpu: Option<Gpu>,
     _mf: MfThread,
 }
 
 impl MfEncoder {
+    /// Tells the card output how far the file is written (its textures of earlier frames are free again).
+    fn tell_written(&self) {
+        let Some(out) = &self.card_out else { return };
+        let Some(c) = out.as_any().downcast_ref::<super::windows_card_out::CardOut>() else { return };
+        if let Some((_, done)) = self.writer.video_lead() { c.set_written(done); }
+    }
+
     /// With the writer's pacing off, frames would pile up in memory when encoding is slower than drawing: this
     /// waits while the video given is more than two seconds ahead of what is written. If the statistics stop
     /// moving for a second (an encoder that reports nothing), it stops waiting for good.
@@ -451,6 +476,28 @@ impl Encoder for MfEncoder {
         let result = self.write_frame(Frame::Nv12(&nv12), time, duration);
         self.nv12 = nv12;
         result
+    }
+
+    fn video_card(&mut self, frame: &(dyn std::any::Any + Send), time: i64, duration: i64) -> Result<(), String> {
+        let fail = |e: windows::core::Error| format!("The video encoder failed (frame on the graphics card): {}", e.message());
+        let frame = frame.downcast_ref::<super::windows_card_out::CardOutFrame>().ok_or("Not a frame on the graphics card.")?;
+        if !frame.wait() { return Err("The graphics card didn't finish a frame for the encoder.".into()); }
+        self.wait_for_encoder();
+        // SAFETY: a sample around the shared texture, which stays unchanged until the file is written past this
+        // frame (`set_written` below lets it be reused only then).
+        unsafe {
+            let buffer = MFCreateDXGISurfaceBuffer(&ID3D11Texture2D::IID, &frame.texture, 0, false).map_err(fail)?;
+            if let Ok(b2) = buffer.cast::<IMF2DBuffer>() {
+                if let Ok(len) = b2.GetContiguousLength() { let _ = buffer.SetCurrentLength(len); }
+            }
+            let sample = MFCreateSample().map_err(fail)?;
+            sample.AddBuffer(&buffer).map_err(fail)?;
+            sample.SetSampleTime(time).map_err(fail)?;
+            sample.SetSampleDuration(duration.max(1)).map_err(fail)?;
+            self.writer.sink.WriteSample(self.writer.video, &sample).map_err(fail)?;
+        }
+        self.tell_written();
+        Ok(())
     }
 
     fn audio(&mut self, pcm: &[i16], time: i64, duration: i64) -> Result<(), String> {
