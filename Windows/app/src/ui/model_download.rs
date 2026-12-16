@@ -34,7 +34,7 @@ impl ModelDownload {
         let mb = |b: u64| format!("{:.0} MB", b as f64 / 1_000_000.0);
         let mut close = false;
         let modal = egui::Modal::new(egui::Id::new("model-download"))
-            .frame(egui::Frame::popup(&ctx.style()).fill(theme::PANEL).inner_margin(14).corner_radius(4))
+            .frame(egui::Frame::popup(&ctx.style()).fill(*theme::PANEL).inner_margin(14).corner_radius(crate::ui::theme::corner(4)))
             .show(ctx, |ui| {
                 ui.set_width(560.0);
                 ui.label(RichText::new("Get the cutout models").font(theme::bold(theme::HEADING_SIZE)).color(Color32::WHITE));

@@ -479,7 +479,7 @@ pub(super) fn choices<T: Copy + PartialEq>(ui: &mut egui::Ui, current: &mut T, o
         ui.spacing_mut().item_spacing.x = 4.0;
         for (value, name) in options {
             let on = *current == *value;
-            let text = RichText::new(*name).size(12.5).color(if on { theme::ACCENT } else { theme::TEXT });
+            let text = RichText::new(*name).size(12.5).color(if on { theme::ACCENT } else { *theme::TEXT });
             let r = ui.add(egui::Button::new(text).selected(on).min_size(egui::vec2(0.0, 26.0)));
             r.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::Button, true, on, format!("{label}: {name}")));
             if r.clicked() { *current = *value; }

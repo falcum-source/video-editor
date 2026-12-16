@@ -243,7 +243,7 @@ pub fn ui(ui: &mut egui::Ui, editor: &mut Editor, state: &mut TrackingPanel) {
         let text = if state.drawing { "Drawing…" } else if drawn_here { "Draw again" } else { "Draw a box" };
         let r = widgets::tool_toggle(ui, icons::SQUARE_USER, "Draw a box on the preview around what to track", state.drawing);
         if r.clicked() { state.drawing = !state.drawing; }
-        ui.label(RichText::new(text).size(theme::SMALL_SIZE).color(if state.drawing { theme::ACCENT } else { theme::TEXT_DIM }));
+        ui.label(RichText::new(text).size(theme::SMALL_SIZE).color(if state.drawing { theme::ACCENT } else { *theme::TEXT_DIM }));
     });
     if state.drawing { hint(ui, "Drag on the preview around the thing to follow, at a frame where it is clearly seen."); }
     if tracking_here {

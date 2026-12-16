@@ -117,12 +117,12 @@ pub fn section(ui: &mut egui::Ui, editor: &mut Editor) -> bool {
             let (rect, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), theme::ROW + 2.0), Sense::hover());
             let hovered = ui.rect_contains_pointer(rect);
             let p = ui.painter();
-            if hovered { p.rect_filled(rect, 3, theme::HOVER); } else if n % 2 == 1 { p.rect_filled(rect, 3, egui::Color32::from_rgb(26, 30, 40)); }
+            if hovered { p.rect_filled(rect, crate::ui::theme::corner(3), theme::HOVER); } else if n % 2 == 1 { p.rect_filled(rect, crate::ui::theme::corner(3), theme::STRIPE); }
             let icon = if user { icons::STAR } else if timed { icons::SPARKLES } else { icons::DROPLET };
             p.text(egui::pos2(rect.min.x + 8.0, rect.center().y), egui::Align2::LEFT_CENTER, icon, egui::FontId::proportional(theme::ICON_SIZE),
                 if user { theme::AMBER } else { theme::ACCENT });
-            p.text(egui::pos2(rect.min.x + 28.0, rect.center().y), egui::Align2::LEFT_CENTER, &name, egui::FontId::proportional(theme::TEXT_SIZE), theme::TEXT);
-            if timed { p.text(egui::pos2(rect.max.x - 6.0, rect.center().y), egui::Align2::RIGHT_CENTER, "animated", egui::FontId::proportional(theme::SMALL_SIZE), theme::TEXT_DIM); }
+            p.text(egui::pos2(rect.min.x + 28.0, rect.center().y), egui::Align2::LEFT_CENTER, &name, egui::FontId::proportional(theme::TEXT_SIZE), *theme::TEXT);
+            if timed { p.text(egui::pos2(rect.max.x - 6.0, rect.center().y), egui::Align2::RIGHT_CENTER, "animated", egui::FontId::proportional(theme::SMALL_SIZE), *theme::TEXT_DIM); }
         }).response;
         let r = ui.interact(response.rect, id.with("click"), Sense::click());
         r.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, format!("Preset {name}, double-click to add to the selected clip")));

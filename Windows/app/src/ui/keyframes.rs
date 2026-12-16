@@ -191,13 +191,54 @@ fn diamond(ui: &mut egui::Ui, filled: bool, animated: bool, enabled: bool, size:
     let (rect, r) = ui.allocate_exact_size(Vec2::splat(size), if enabled { Sense::click() } else { Sense::hover() });
     let hovered = enabled && r.hovered();
     if hovered { ui.painter().rect_filled(rect, theme::RADIUS, theme::HOVER); }
-    let colour = if !enabled { theme::TEXT_DIM.gamma_multiply(0.5) } else if animated || hovered { theme::ACCENT } else { theme::TEXT_DIM };
+    let colour = if !enabled { theme::TEXT_DIM.gamma_multiply(0.5) } else if animated || hovered { theme::ACCENT } else { *theme::TEXT_DIM };
     let points = diamond_points(rect.center(), size * 0.27);
     let fill = if filled { colour } else { Color32::TRANSPARENT };
     ui.painter().add(egui::Shape::convex_polygon(points, fill, Stroke::new(1.3_f32, colour)));
     r.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::Button, enabled, filled, label));
     let tip = format!("{label} at the playhead. Right-click for easing.");
     if enabled { r.on_hover_text(tip) } else { r.on_hover_text("Move the playhead into the clip to add a keyframe") }
+}
+
+/// Premiere's stopwatch in front of a value's name: blue while the value is animated. Click it on a value that
+/// isn't animated to start (a keyframe at the playhead), on one that is to stop (its keyframes go).
+pub fn stopwatch(ui: &mut egui::Ui, rect: egui::Rect, editor: &mut Editor, clip: &Clip, target: Target, name: &str) {
+    let now = editor.project().settings.frame_rate.snap(editor.playhead());
+    let keys = target.keys(clip);
+    let animated = !keys.is_empty();
+    let inside = clip.start <= now && now <= clip.end();
+    let enabled = animated || inside;
+    let r = ui.interact(rect, egui::Id::new(("stopwatch", clip.id, target)), if enabled { Sense::click() } else { Sense::hover() });
+    let colour = if animated { theme::ACCENT } else if enabled && r.hovered() { *theme::TEXT } else { *theme::TEXT_DIM };
+    paint_stopwatch(ui.painter(), rect.center(), colour);
+    let label = if animated { format!("Stop animating {name}") } else { format!("Animate {name}") };
+    r.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::Checkbox, enabled, animated, &label));
+    let tip = if animated { format!("{label}: its keyframes go") } else if inside { format!("{label}: a keyframe at the playhead") } else { "Move the playhead into the clip to animate it".to_string() };
+    if r.on_hover_text(tip).clicked() {
+        if animated { clear(editor, clip, target, now); } else { toggle(editor, clip, target, now, false, true); }
+    }
+}
+
+/// A small stopwatch: a ring, the button on top, a hand.
+pub fn paint_stopwatch(p: &egui::Painter, c: Pos2, colour: Color32) {
+    let stroke = Stroke::new(1.2_f32, colour);
+    let centre = c + egui::vec2(0.0, 1.0);
+    p.circle_stroke(centre, 5.0, stroke);
+    p.line_segment([centre + egui::vec2(-1.5, -7.0), centre + egui::vec2(1.5, -7.0)], stroke);
+    p.line_segment([centre + egui::vec2(0.0, -7.0), centre + egui::vec2(0.0, -5.0)], stroke);
+    p.line_segment([centre, centre + egui::vec2(2.0, -2.5)], stroke);
+}
+
+/// One value's keyframes in Effect Controls' small timeline: shapes at their times, filled where the playhead is.
+pub fn paint_lane(p: &egui::Painter, clip: &Clip, target: Target, x: egui::Rangef, y: f32, now: Time) {
+    let span = (clip.end() - clip.start).as_seconds().max(1e-6);
+    for k in target.keys(clip) {
+        let Some(t) = clip.key_position(&k) else { continue };
+        let at = x.min + ((t - clip.start).as_seconds() / span) as f32 * x.span();
+        let filled = t == now;
+        let fill = if filled { theme::ACCENT } else { *theme::TEXT_DIM };
+        paint_key(p, egui::pos2(at, y), 4.5, KeyShape::of(k.easing), fill, Stroke::new(1.0_f32, Color32::from_black_alpha(160)));
+    }
 }
 
 /// The four corners of a diamond around `c`, `r` from it.

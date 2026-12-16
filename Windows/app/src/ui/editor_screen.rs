@@ -342,6 +342,8 @@ impl EditorScreen {
                 crate::prefs::use_for_now(crate::prefs::Prefs { ui_scale: 1.2, high_contrast: true, ..crate::prefs::get() });
                 self.preferences.open_on_appearance();
             }
+            // The first, navy look (Preferences > Appearance > Style).
+            "midnight" => crate::prefs::use_for_now(crate::prefs::Prefs { interface_style: crate::prefs::InterfaceStyle::MidnightBlue, ..crate::prefs::get() }),
             "project-settings" => {
                 let p = self.editor.project().clone();
                 self.project_settings.open(&p);
@@ -445,7 +447,7 @@ impl EditorScreen {
         egui::TopBottomPanel::bottom("editor-status")
             .exact_height(theme::STATUS_HEIGHT)
             .show_separator_line(false)
-            .frame(egui::Frame::new().fill(theme::BG).inner_margin(Margin::symmetric(10, 0)))
+            .frame(egui::Frame::new().fill(*theme::BG).inner_margin(Margin::symmetric(10, 0)))
             .show(ctx, |ui| self.status(ui));
         self.workspace_area(ctx, frames, waveforms);
         if std::mem::take(&mut self.voice_toggle) { self.voice.toggle(&mut self.editor, waveforms); }
@@ -532,7 +534,7 @@ impl EditorScreen {
     /// Everything under the menu bar: the docked panels of the workspace in use (or one panel maximised).
     fn workspace_area(&mut self, ctx: &egui::Context, frames: &FrameServer, waveforms: &Waveforms) {
         let mut viewer_out = Requests::default();
-        egui::CentralPanel::default().frame(egui::Frame::new().fill(theme::BG)).show(ctx, |ui| {
+        egui::CentralPanel::default().frame(egui::Frame::new().fill(*theme::BG)).show(ctx, |ui| {
             if let Some(panel) = self.maximized.filter(|p| self.workspaces.shows(*p)) {
                 // As Premiere's `: the panel fills the window until ` is pressed again.
                 let mut viewer = Viewer { s: self, ctx, frames, waveforms, out: &mut viewer_out };
@@ -668,10 +670,10 @@ impl EditorScreen {
         ui.scope(|ui| {
             // As wide as the name (while typing too), within reason.
             let font = egui::FontId::proportional(theme::TEXT_SIZE);
-            let text_width = ui.painter().layout_no_wrap(self.name.clone(), font.clone(), theme::TEXT).size().x;
+            let text_width = ui.painter().layout_no_wrap(self.name.clone(), font.clone(), *theme::TEXT).size().x;
             let width = (text_width + 12.0).clamp(80.0, 300.0);
             let name = ui.add(egui::TextEdit::singleline(&mut self.name).frame(false).desired_width(width)
-                .font(font).text_color(theme::TEXT_DIM).margin(egui::vec2(2.0, 1.0)).hint_text("Project name"));
+                .font(font).text_color(*theme::TEXT_DIM).margin(egui::vec2(2.0, 1.0)).hint_text("Project name"));
             name.widget_info(|| egui::WidgetInfo::text_edit(true, self.name.clone(), "", "Project name"));
             let name = name.on_hover_text("The project's name: click to rename it");
             if name.lost_focus() {
@@ -1859,7 +1861,7 @@ impl EditorScreen {
         let over_timeline = ctx.input(|i| i.pointer.latest_pos()).and_then(|p| self.timeline.drop_time(p, self.editor.project()));
         let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::new("drop-hint")));
         painter.rect_filled(rect, 0, egui::Color32::from_black_alpha(120));
-        painter.rect_stroke(rect.shrink(4.0), 3, egui::Stroke::new(2.0_f32, theme::ACCENT), egui::StrokeKind::Inside);
+        painter.rect_stroke(rect.shrink(4.0), crate::ui::theme::corner(3), egui::Stroke::new(2.0_f32, theme::ACCENT), egui::StrokeKind::Inside);
         let text = match over_timeline {
             Some(t) => format!("Drop to import and place at {}", crate::ui::widgets::time_text(self.editor.project().settings.frame_rate, t)),
             None => "Drop to import into the project".to_string(),
@@ -2002,8 +2004,8 @@ fn shuttle_badge(ui: &egui::Ui, frame: egui::Rect, speed: f64) {
     let at = egui::pos2(frame.max.x - galley.size().x - 22.0, frame.min.y + 18.0);
     let badge = egui::Rect::from_min_size(at, galley.size()).expand2(egui::vec2(10.0, 6.0));
     painter.rect_filled(badge.translate(egui::vec2(0.0, 2.0)), 8, egui::Color32::from_black_alpha(100));
-    painter.rect_filled(badge, 8, egui::Color32::from_rgba_unmultiplied(14, 18, 26, 230));
-    painter.rect_stroke(badge, 8, egui::Stroke::new(1.0_f32, theme::ACCENT.gamma_multiply(0.5)), egui::StrokeKind::Inside);
+    painter.rect_filled(badge, crate::ui::theme::corner(8), egui::Color32::from_rgba_unmultiplied(14, 18, 26, 230));
+    painter.rect_stroke(badge, crate::ui::theme::corner(8), egui::Stroke::new(1.0_f32, theme::ACCENT.gamma_multiply(0.5)), egui::StrokeKind::Inside);
     painter.galley(at, galley, theme::ACCENT);
 }
 

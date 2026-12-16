@@ -164,7 +164,7 @@ impl TemplateCards {
         let hovered = r.hovered();
         if ui.is_rect_visible(rect) { self.ask(ui.ctx(), template, hovered); }
         let p = ui.painter();
-        p.rect_filled(rect.expand(2.0), theme::RADIUS + 2, if selected { theme::ACCENT_DIM } else if hovered { theme::HOVER } else { Color32::TRANSPARENT });
+        p.rect_filled(rect.expand(2.0), theme::RADIUS + 2, if selected { *theme::ACCENT_DIM } else if hovered { *theme::HOVER } else { Color32::TRANSPARENT });
         match self.frames.get(&template).filter(|f| !f.is_empty()) {
             Some(frames) => {
                 let i = if hovered {
@@ -181,12 +181,12 @@ impl TemplateCards {
                 ui.ctx().request_repaint_after(std::time::Duration::from_millis(100));
             }
         }
-        p.rect_stroke(picture, theme::RADIUS, egui::Stroke::new(1.0_f32, if selected { theme::ACCENT } else { theme::LINE }), egui::StrokeKind::Inside);
+        p.rect_stroke(picture, theme::RADIUS, egui::Stroke::new(1.0_f32, if selected { theme::ACCENT } else { *theme::LINE }), egui::StrokeKind::Inside);
         let name_y = picture.max.y + 10.0;
-        p.text(egui::pos2(rect.min.x + 2.0, name_y), egui::Align2::LEFT_CENTER, template.title(), theme::bold(theme::TEXT_SIZE), theme::TEXT);
+        p.text(egui::pos2(rect.min.x + 2.0, name_y), egui::Align2::LEFT_CENTER, template.title(), theme::bold(theme::TEXT_SIZE), *theme::TEXT);
         let length = template.default_duration().map_or("to the end".to_string(), |d| format!("{:.0} s", d.as_seconds()));
         p.text(egui::pos2(rect.min.x + 2.0, name_y + 15.0), egui::Align2::LEFT_CENTER, format!("{} · {length}", template.category().title()),
-            egui::FontId::proportional(theme::SMALL_SIZE), theme::TEXT_DIM);
+            egui::FontId::proportional(theme::SMALL_SIZE), *theme::TEXT_DIM);
         r.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::Button, true, selected, format!("Template {}", template.title())));
         r
     }

@@ -87,7 +87,7 @@ pub enum Go {
 
 pub struct StudioApp {
     /// The interface's size and high contrast as last applied (theme::set_look), from the preferences.
-    look: Option<(f32, bool)>,
+    look: Option<(f32, bool, crate::prefs::InterfaceStyle)>,
     store: Store,
     screen: Screen,
     frames: FrameServer,
@@ -295,9 +295,9 @@ impl eframe::App for StudioApp {
         crate::startup::frame_drawn(self.drawn_frames);
         if crate::startup::measuring() { ctx.request_repaint(); }
         let prefs = crate::prefs::get();
-        let look = (prefs.ui_scale as f32, prefs.high_contrast);
+        let look = (prefs.ui_scale as f32, prefs.high_contrast, prefs.interface_style);
         if self.look != Some(look) {
-            theme::set_look(ctx, look.0, look.1);
+            theme::set_look(ctx, look.0, look.1, look.2);
             self.look = Some(look);
         }
         self.screenshot_step(ctx);
@@ -351,7 +351,7 @@ impl eframe::App for StudioApp {
         if let Screen::Editor(e) = old { let _ = e.close(); }
     }
 
-    fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] { theme::CLEAR }
+    fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] { theme::clear() }
 }
 
 fn save_png(path: &std::path::Path, image: &egui::ColorImage) -> Result<(), String> {

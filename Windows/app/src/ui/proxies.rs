@@ -220,7 +220,7 @@ pub fn ui(ui: &mut egui::Ui, editor: &mut Editor, state: &mut ProxiesPanel) {
                     let colour = match status {
                         ProxyStatus::Ready => theme::ACCENT,
                         ProxyStatus::Failed => theme::AMBER,
-                        _ => theme::TEXT_DIM,
+                        _ => *theme::TEXT_DIM,
                     };
                     if let ProxyStatus::Making(p) = status {
                         ui.add(egui::ProgressBar::new(p as f32).desired_width(70.0).desired_height(10.0));
