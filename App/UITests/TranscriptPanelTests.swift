@@ -270,6 +270,16 @@ final class TranscriptPanelTests: XCTestCase {
         XCTAssertTrue(compare.waitForHittable())
         XCTAssertFalse(example.exists)
         compare.tap()
+        let explain = app.buttons["Why can’t I pin this?"].firstMatch
+        XCTAssertTrue(explain.waitForHittable())
+        explain.tap()
+        let reason = app.alerts["Can’t pin voice example"]
+        XCTAssertTrue(reason.appears(within: 5))
+        XCTAssertTrue(reason.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'Word times overlap.'")).firstMatch.exists)
+        reason.buttons["OK"].tap()
+        XCTAssertTrue(compare.waitForHittable())
+        XCTAssertTrue((next.value as? String)?.contains("Speaker 2") == true)
+        compare.tap()
         let second = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Speaker 2 ·'")).firstMatch
         XCTAssertTrue(second.waitForHittable())
         second.tap()
