@@ -294,8 +294,8 @@ fn draw_clip(p: &Painter, ctx: &egui::Context, s: &Scene, project: &Project, tra
     }
 
     // Fades: a darker slope over each end.
-    let shade = Color32::from_black_alpha(110);
-    let edge = Stroke::new(1.0_f32, Color32::from_white_alpha(140));
+    let shade = Color32::from_black_alpha(120);
+    let edge = Stroke::new(1.5_f32, Color32::from_white_alpha(190));
     if clip.fade_in > Time::ZERO {
         let w = s.view.pixels(clip.fade_in).min(rect.width());
         let pts = vec![rect.left_top(), egui::pos2(rect.min.x + w, rect.min.y), rect.left_bottom()];
@@ -325,6 +325,8 @@ fn draw_clip(p: &Painter, ctx: &egui::Context, s: &Scene, project: &Project, tra
         let name = clip.name.clone().or_else(|| item.map(|i| i.name.clone())).unwrap_or_else(|| "Missing media".into());
         // The name stays in sight when the clip starts left of the view.
         let mut x = rect.min.x.max(s.areas.lanes.min.x) + 6.0;
+        // Clear of the selected clip's fade-in handle in its top-left corner.
+        if pick == Pick::Selected && rect.min.x >= s.areas.lanes.min.x { x += 14.0; }
         if clip.link_id.is_some() {
             inner.text(egui::pos2(x, rect.min.y + strip / 2.0), Align2::LEFT_CENTER, icons::LINK, FontId::proportional(10.0), Color32::from_white_alpha(200));
             x += 14.0;
@@ -343,7 +345,7 @@ fn draw_clip(p: &Painter, ctx: &egui::Context, s: &Scene, project: &Project, tra
     }
     // The label: a coloured bar along the clip's bottom edge.
     if let Some(colour) = clip.label.as_deref().and_then(label_colour) {
-        inner.rect_filled(Rect::from_min_max(egui::pos2(rect.min.x, rect.max.y - 4.0), rect.max), 0, colour);
+        inner.rect_filled(Rect::from_min_max(egui::pos2(rect.min.x, rect.max.y - 3.0), rect.max), CornerRadius { nw: 0, ne: 0, sw: 5, se: 5 }, colour);
     }
 
     // A compound clip looks like a stack: two thin edges along its bottom.
@@ -354,6 +356,29 @@ fn draw_clip(p: &Painter, ctx: &egui::Context, s: &Scene, project: &Project, tra
         }
     }
 
+    // Switched off: faint diagonal lines over the whole clip as well as its faded colour.
+    if !clip.enabled && !narrow {
+        let mut x = rect.min.x - rect.height();
+        while x < rect.max.x {
+            inner.line_segment([egui::pos2(x, rect.max.y), egui::pos2(x + rect.height(), rect.min.y)], Stroke::new(1.0_f32, Color32::from_black_alpha(70)));
+            x += 6.0;
+        }
+    }
+    // The pointer near an edge (where a drag trims): a bright bracket on that edge, with a grip.
+    if let Some(q) = ctx.pointer_hover_pos().filter(|q| q.y >= rect.min.y && q.y <= rect.max.y && s.areas.lanes.contains(*q) && !track.locked) {
+        let near = geometry::EDGE_PIXELS + 2.0;
+        let side = if (q.x - rect.min.x).abs() <= near && rect.width() > 2.0 * near { Some(true) }
+            else if (q.x - rect.max.x).abs() <= near && rect.width() > 2.0 * near { Some(false) } else { None };
+        if let Some(left) = side {
+            let x = if left { rect.min.x } else { rect.max.x - 5.0 };
+            let bar = Rect::from_min_size(egui::pos2(x, rect.min.y), egui::vec2(5.0, rect.height()));
+            let corners = if left { CornerRadius { nw: 5, sw: 5, ne: 0, se: 0 } } else { CornerRadius { ne: 5, se: 5, nw: 0, sw: 0 } };
+            p.rect_filled(bar, corners, theme::AMBER);
+            for dy in [-3.0, 0.0, 3.0] {
+                p.hline(egui::Rangef::new(bar.min.x + 1.5, bar.max.x - 1.5), bar.center().y + dy, Stroke::new(1.0_f32, Color32::from_black_alpha(140)));
+            }
+        }
+    }
     let outline = match pick {
         Pick::Selected => Stroke::new(2.0_f32, theme::AMBER),
         Pick::Linked => Stroke::new(1.5_f32, theme::ACCENT),
@@ -375,9 +400,12 @@ fn waveform(p: &Painter, s: &Scene, clip: &Clip, item: Option<&MediaItem>, rect:
     let visible = rect.intersect(p.clip_rect());
     if visible.width() < 2.0 { return; }
     let area = Rect::from_min_max(egui::pos2(rect.min.x, rect.min.y + 16.0), rect.max);
-    let colour = wave_colour(audio).gamma_multiply(if dim { 0.35 } else { 0.8 });
+    // Bright on a darker band, so the sound's shape reads at a glance (as on the iPad).
+    let colour = wave_colour(audio).gamma_multiply(if dim { 0.35 } else { 1.0 });
+    p.rect_filled(area.intersect(p.clip_rect()), 0, Color32::from_black_alpha(55));
     let mid = area.center().y;
     let half = area.height() / 2.0 - 2.0;
+    p.hline(visible.x_range(), mid, Stroke::new(1.0_f32, colour.gamma_multiply(0.25)));
     let wave = item
         .filter(|item| item.has_audio || item.kind == MediaKind::Audio)
         .and_then(|item| {
