@@ -1901,16 +1901,25 @@ fn size_target_check(r: &mut Report, folder: &Path, made: &Made) -> Result<(), S
     let v1 = project.tracks[0].id;
     project.insert(id, v1, Time::ZERO, PlaceMode::NearestFree, true).map_err(|e| format!("place: {e:?}"))?;
     let duration = project.duration();
+    // As the core intends: a first pass, and when it came out over, the target corrected from what it really came to and
+    // a second pass (the encoder's first seconds always run over a little on a short clip).
     for mb in [0.8f64, 1.5] {
-        let target = ExportSizeTarget::megabytes(mb, false);
-        let plan = target.plan(ExportCodec::H264, 640, 360, 30.0, ExportAudio::Aac(editor_core::export_settings::AacBitrate::Kbps128), duration, 50_000_000)
-            .map_err(|e| format!("{e:?}"))?;
-        let out = folder.join(format!("export-size-{mb}.mp4"));
-        let options = EncodeOptions { bitrate: VideoBitrate::Mbps(plan.video_bits_per_second as f64 / 1e6), hardware: false, ..Default::default() };
-        run_export(r, &format!("{mb} MB export"), ExportJob::start_with(project.clone(), made.media.clone(), out.clone(), ExportSettings::for_project(&project), options))?;
-        let size = std::fs::metadata(&out).map(|m| m.len()).unwrap_or(0) as f64;
+        let mut target = ExportSizeTarget::megabytes(mb, false);
         let aimed = mb * 1e6;
-        r.check(&format!("size target {mb} MB: the file lands within 10% below it"), size <= aimed && size >= aimed * 0.9, format!("{size:.0} bytes = {:.1}% of the target (plan estimated {:.1}%), {:.2} Mbps asked", size / aimed * 100.0, plan.estimated_bytes as f64 / aimed * 100.0, plan.video_bits_per_second as f64 / 1e6));
+        let mut sizes = vec![];
+        for pass in 1..=3 {
+            let plan = target.plan(ExportCodec::H264, 640, 360, 30.0, ExportAudio::Aac(editor_core::export_settings::AacBitrate::Kbps128), duration, 50_000_000)
+                .map_err(|e| format!("{e:?}"))?;
+            let out = folder.join(format!("export-size-{mb}-{pass}.mp4"));
+            let options = EncodeOptions { bitrate: VideoBitrate::Mbps(plan.video_bits_per_second as f64 / 1e6), hardware: false, ..Default::default() };
+            run_export(r, &format!("{mb} MB export, pass {pass}"), ExportJob::start_with(project.clone(), made.media.clone(), out.clone(), ExportSettings::for_project(&project), options))?;
+            let size = std::fs::metadata(&out).map(|m| m.len()).unwrap_or(0);
+            sizes.push(size as f64 / aimed * 100.0);
+            if size as f64 <= aimed && size as f64 >= aimed * 0.9 { break; }
+            match target.corrected(size as i64) { Some(t) => target = t, None => break }
+        }
+        let last = *sizes.last().unwrap_or(&0.0);
+        r.check(&format!("size target {mb} MB: within 10% below it after at most 3 passes"), (90.0..=100.0).contains(&last), format!("passes landed at {sizes:.1?} % of the target"));
     }
     Ok(())
 }
