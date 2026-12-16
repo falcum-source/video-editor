@@ -35,19 +35,26 @@ extension EditorModel {
     func restoreVersion(_ version: ProjectVersion, asCopy: Bool) async throws -> UUID {
         var restored = try versionKeeper.project(of: version)
         if asCopy {
-            saveNow()
-            guard store.savedProject(rootProject.id) == rootProject else { throw EditError.outOfRange }
+            // The version supplies the timeline. Copy only the saved project folder
+            // and its media, without flushing or overwriting this window's pending edits.
             let copy = try store.duplicate(rootProject.id)
             var complete = false
             defer { if !complete { store.delete(copy.id) } }
+            // duplicate decodes the copied project file. Its recordings may differ
+            // from this editor's if another window relinked one or a save is pending.
+            guard let source = store.savedProject(copy.id) else { throw ProjectStore.Failure.noSuchProject }
             let copyFolder = store.folder(copy.id)
-            // The copy starts its own history.
-            try? FileManager.default.removeItem(at: copyFolder.appendingPathComponent(VersionIndex.folderName))
+            // Neither the current edit's history nor its playhead picture belongs
+            // to the restored timeline. Leave a failed cleanup to the rollback.
+            let versions = copyFolder.appendingPathComponent(VersionIndex.folderName)
+            for url in [versions, store.thumbnailURL(copy.id)] where FileManager.default.fileExists(atPath: url.path) {
+                try FileManager.default.removeItem(at: url)
+            }
             restored.id = copy.id
             restored.name = "\(restored.name) (\(version.name))"
             let missing = EditorModel.unlinkMissingFiles(&restored, in: store.mediaFolder(copy.id))
-            let copied = TranscriptStore(folder: copyFolder.appendingPathComponent("Transcripts"), media: rootProject.media)
-            try copied.followRelinkHistory(from: rootProject, to: restored)
+            let copied = TranscriptStore(folder: copyFolder.appendingPathComponent("Transcripts"), media: source.media)
+            try copied.followRelinkHistory(from: source, to: restored)
             try store.save(restored)
             complete = true
             if missing > 0 { message = EditorModel.missingNote(missing) }
