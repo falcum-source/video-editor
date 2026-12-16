@@ -4,6 +4,7 @@
 mod archive_dialog;
 mod clipboard;
 mod ducking_dialog;
+mod subject_masker;
 mod exchange_dialog;
 mod stills_dialog;
 mod command_palette;

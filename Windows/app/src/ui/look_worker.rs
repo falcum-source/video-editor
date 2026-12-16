@@ -81,7 +81,9 @@ impl LookWorker {
                        size: (u32, u32), original: f64, media_folder: &std::path::Path) -> Looked {
         // A picture left on the graphics card has no bytes to draw on here (the card renderer draws those).
         if (hdr.is_none() && render::changes_nothing(&ClipLook::read(clip))) || frame.card.is_some() { return Looked::Plain; }
-        let key = Key { picture: Arc::as_ptr(frame) as usize, look: look_hash(clip) ^ hdr.is_some() as u64, source: clip.source_time(time) };
+        // Masks made for Remove background since the picture was drawn draw it again.
+        let masks = crate::render::look::SubjectRef::for_clip(clip).map_or(0, |m| Arc::as_ptr(&m.0) as u64);
+        let key = Key { picture: Arc::as_ptr(frame) as usize, look: look_hash(clip) ^ hdr.is_some() as u64 ^ masks.rotate_left(17), source: clip.source_time(time) };
         if let Some(found) = self.done.lock().pictures.get(&key) { return Looked::Ready(found.clone()); }
         if self.asked != Some(key) {
             self.asked = Some(key);
