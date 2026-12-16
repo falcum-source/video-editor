@@ -70,7 +70,7 @@ enum XMEMLImporter {
         mutating func run() {
             let media = sequence.child("media")
             for (i, track) in (media?.child("video")?.children("track") ?? []).enumerated() { readTrack(track, video: true, key: i) }
-            for (i, track) in (media?.child("audio")?.children("track") ?? []).enumerated() { readTrack(track, video: false, key: i) }
+            readAudio(media)
             for marker in sequence.children("marker") {
                 guard let at = XMEMLImporter.int(marker, "in"), at >= 0 else { continue }
                 let name = [marker.value("name"), marker.value("comment")].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: ": ")
@@ -80,7 +80,94 @@ enum XMEMLImporter {
 
         struct Cut { var start: Int64; var end: Int64; var cut: Int64; var kind: TransitionKind; var alignment: String }
 
-        mutating func readTrack(_ track: XMLNode, video: Bool, key: Int) {
+        enum AudioRoute { case source(Int), mute, duplicate }
+
+        /// A Premiere stereo group uses channel numbers, not file track
+        /// numbers. Channels 1+2 of a stereo recording must never select an
+        /// independent microphone on the second file track.
+        mutating func readAudio(_ media: XMLNode?) {
+            let tracks = media?.child("audio")?.children("track") ?? []
+            var groups: [String: Int] = [:]
+            var filesUsed: [String: [(piece: XMLNode, enabled: Bool)]] = [:]
+            // A group may be declared by a linked picture instead of by the
+            // channel strips. IDs are local to this sequence.
+            let video = media?.child("video")?.children("track") ?? []
+            for track in video + tracks {
+                for item in track.children("clipitem") {
+                    for link in item.children("link") where link.value("mediatype")?.lowercased() == "audio" {
+                        guard let id = link.value("linkclipref"), let group = link.value("groupindex").flatMap(Int.init),
+                              group > 0 else { continue }
+                        groups[id] = group
+                    }
+                }
+            }
+            for track in tracks {
+                for item in track.children("clipitem") {
+                    guard let file = item.child("file")?["id"] else { continue }
+                    let enabled = track.value("enabled")?.uppercased() != "FALSE" && item.value("enabled")?.uppercased() != "FALSE"
+                    filesUsed[file, default: []].append((item, enabled))
+                }
+            }
+            struct Pair: Hashable {
+                let group: Int, source: Int
+                let times: [String?]
+            }
+            var routes: [ObjectIdentifier: AudioRoute] = [:]
+            for (file, uses) in filesUsed {
+                guard let audio = files[file]?.child("media")?.children("audio"), !audio.isEmpty else { continue }
+                let widths = audio.map { $0.value("channelcount").flatMap(Int.init) ?? 0 }
+                let grouped = widths.contains(2) && uses.contains { $0.piece["id"].flatMap { groups[$0] } != nil }
+                var channels: [(source: Int, side: Int)] = []
+                if grouped && widths.allSatisfy({ (1...2).contains($0) }) {
+                    for (i, count) in widths.enumerated() { for side in 0..<count { channels.append((i, side)) } }
+                }
+                var pairs: [Pair: [(item: XMLNode, side: Int)]] = [:]
+                for (item, enabled) in uses {
+                    let target = ObjectIdentifier(item)
+                    let index = item.child("sourcetrack")?.value("trackindex")
+                    guard grouped else {
+                        // A single stereo source may appear twice in legacy
+                        // files. Only reject an explicitly impossible index.
+                        if widths.count == 1, let index, let width = widths.first, width > 0,
+                           !(1...width).contains(Int(index) ?? 0) { routes[target] = .mute }
+                        continue
+                    }
+                    routes[target] = .mute
+                    guard let n = index.flatMap(Int.init), n > 0, n <= channels.count else { continue }
+                    let (source, side) = channels[n - 1]
+                    if widths[source] == 1 {
+                        routes[target] = .source(source)
+                        continue
+                    }
+                    guard enabled, let group = item["id"].flatMap({ groups[$0] }) else { continue }
+                    let pair = Pair(group: group, source: source, times: ["start", "end", "in", "out"].map { item.value($0) })
+                    pairs[pair, default: []].append((item, side))
+                }
+                for (pair, parts) in pairs {
+                    guard parts.count == 2, let left = parts.first(where: { $0.side == 0 })?.item,
+                          let right = parts.first(where: { $0.side == 1 })?.item,
+                          XMEMLImporter.rate(left) == XMEMLImporter.rate(right),
+                          Self.sameFilters(left, right) else { continue }
+                    routes[ObjectIdentifier(left)] = .source(pair.source)
+                    routes[ObjectIdentifier(right)] = .duplicate
+                    builder.warn("Linked stereo channels were brought in as a single stereo clip.")
+                }
+            }
+            for (i, track) in tracks.enumerated() { readTrack(track, video: false, key: i, routes: routes) }
+        }
+
+        /// Independent channel gain or timing would be lost by folding two
+        /// different strips into one. Untouched stereo pairs usually have none.
+        static func sameFilters(_ left: XMLNode, _ right: XMLNode) -> Bool {
+            func same(_ a: XMLNode, _ b: XMLNode) -> Bool {
+                a.name == b.name && a.attributes == b.attributes && a.text == b.text &&
+                    a.children.elementsEqual(b.children, by: same)
+            }
+            return left.children("filter").elementsEqual(right.children("filter"), by: same)
+        }
+
+        mutating func readTrack(_ track: XMLNode, video: Bool, key: Int,
+                                routes: [ObjectIdentifier: AudioRoute] = [:]) {
             var draft = ImportBuilder.TrackDraft()
             if track.value("enabled")?.uppercased() == "FALSE" { if video { draft.hidden = true } else { draft.muted = true } }
             if track.value("locked")?.uppercased() == "TRUE" { draft.locked = true }
@@ -140,14 +227,20 @@ enum XMEMLImporter {
                     } else if explicit, outFrame > inFrame, frames(outFrame - inFrame, from: r) != e - s {
                         speed = ImportTime.speed(Double(frames(outFrame - inFrame, from: r)) / Double(e - s))
                     }
-                    if !video, let streams = builder.media(for: key)?.audioStreams, streams.count > 1 {
-                        if let sourceTrack = item.child("sourcetrack"),
-                           let index = XMEMLImporter.int(sourceTrack, "trackindex"), index > 0, index <= streams.count {
-                            raw.audioStream = index == 1 ? nil : Int(index - 1)
-                        } else {
-                            raw.muted = true
-                            builder.warn("The microphone for \(label) is unclear. Its audio was muted.")
+                    if !video {
+                        switch routes[ObjectIdentifier(item)] {
+                        case .duplicate: continue
+                        case .mute: raw.muted = true
+                        case .source(let index): raw.audioStream = index == 0 ? nil : index
+                        case nil:
+                            if let streams = builder.media(for: key)?.audioStreams, streams.count > 1 {
+                                if let index = item.child("sourcetrack")?.value("trackindex").flatMap(Int.init),
+                                   index > 0, index <= streams.count {
+                                    raw.audioStream = index == 1 ? nil : index - 1
+                                } else { raw.muted = true }
+                            }
                         }
+                        if raw.muted { builder.warn("The microphone for \(label) is unclear. Its audio was muted.") }
                     }
                     raw.sourceStart = source
                     raw.speed = speed
@@ -247,7 +340,7 @@ enum XMEMLImporter {
             builder.audio = [:]
             let media = content.child("media")
             for (i, track) in (media?.child("video")?.children("track") ?? []).enumerated() { readTrack(track, video: true, key: i) }
-            for (i, track) in (media?.child("audio")?.children("track") ?? []).enumerated() { readTrack(track, video: false, key: i) }
+            readAudio(media)
             let name = content.value("name").flatMap { $0.isEmpty ? nil : $0 } ?? "Nested sequence"
             let hasAudio = builder.audio.values.contains { !$0.clips.isEmpty }
             builder.sequences.append(ImportBuilder.SequenceDraft(key: key, name: name, video: builder.video, audio: builder.audio))
