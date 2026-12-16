@@ -203,6 +203,42 @@ final class AudioStreamEngineTests: XCTestCase {
         XCTAssertEqual(Set(audio.map(\.trackID)).count, 2)
     }
 
+    @MainActor
+    func testQueuedSnapshotRejectsReorderedEmbeddedTracksWithTheSameCount() async throws {
+        let store = ProjectStore(root: root.appendingPathComponent("Projects"))
+        var project = try store.create(name: "Queued match")
+        let model = EditorModel(project: project, store: store, exportOnly: true)
+        defer { model.release() }
+        let source = try await gameRecording()
+        let item = try await model.library.importFile(at: source)
+        project.media = [item]
+        let track = try XCTUnwrap(project.videoTracks.first)
+        let clip = try project.insert(media: item.id, inTrack: track.id, at: .zero, streams: .separate)
+        var queue = ExportQueue()
+        queue.add(try ExportQueueItem(project: project, settings: ExportSettings(), title: "Game and mic"))
+        let saved = try ExportQueue.decode(ExportQueue.encode(queue))
+        let snapshot = try XCTUnwrap(saved.items.first?.snapshot)
+        let entry = try XCTUnwrap(model.library.entry(item.id))
+        XCTAssertEqual(entry.streams.count, 2)
+        XCTAssertNoThrow(try model.validateExportSources(snapshot, range: clip.range, video: true, audio: true))
+
+        var changed = entry
+        changed.audioTracks.reverse()
+        model.library.install(changed, for: item.id)
+        XCTAssertThrowsError(try model.validateExportSources(snapshot, range: clip.range, video: true, audio: true))
+        XCTAssertNoThrow(try model.validateExportSources(snapshot, range: clip.range, video: true, audio: false))
+
+        // Old snapshots without track IDs still use the original index rules.
+        var legacy = snapshot
+        legacy.media[0].audioStreams = nil
+        XCTAssertNoThrow(try model.validateExportSources(legacy, range: clip.range, video: true, audio: true))
+        legacy.media[0].audioStreams = [.init(index: 0), .init(index: 1)]
+        XCTAssertNoThrow(try model.validateExportSources(legacy, range: clip.range, video: true, audio: true))
+        changed.audioTracks.removeLast()
+        model.library.install(changed, for: item.id)
+        XCTAssertThrowsError(try model.validateExportSources(legacy, range: clip.range, video: true, audio: true))
+    }
+
     func testEachStreamPlaysOnItsOwnTrack() async throws {
         var (project, library, item) = try await importGame()
         let picture = try project.insert(media: item.id, inTrack: project.tracks[0].id, at: .zero)

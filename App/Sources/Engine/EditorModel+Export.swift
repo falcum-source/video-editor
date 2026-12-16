@@ -140,8 +140,14 @@ extension EditorModel {
                     }
                     checked.insert(item.id)
                 }
-                if needsSound, protectedAudio.contains(item.id), let source, !source.matchesCensorTracks(of: item) {
-                    throw ExportError.failed("The audio tracks in “\(item.name)” changed. Restore the original recording and reopen the project to keep censored words hidden.")
+                // A queued snapshot can reopen the same URL days later with the
+                // same stream count but a different microphone at this index.
+                if needsSound, exportOnly || protectedAudio.contains(item.id), let source,
+                   !item.matchesAudioTrackIDs(source.streams.lazy.map { Int($0.trackID) }) {
+                    if protectedAudio.contains(item.id) {
+                        throw ExportError.failed("The audio tracks in “\(item.name)” changed. Restore the original recording and reopen the project to keep censored words hidden.")
+                    }
+                    throw ExportError.failed("The audio tracks in “\(item.name)” changed. Restore the original file or check the tracks and queue a new export.")
                 }
                 // Missing reversed copies intentionally step through held pictures and
                 // omit audio in the preview. Never use that fallback for finished media.
