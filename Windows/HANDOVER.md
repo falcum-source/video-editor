@@ -79,6 +79,10 @@ Done: 1 detection screens; 2, 9, 17 (win-screens); 3, 5, 12, 13, 16 (win-analysi
   random_newer_request 51..=53 sequences, 54|55 clip appearance, 56|57 split edit, 58 compound copy, 59|60
   win-mixer-nesting-ui, below(61). Ask the lead for the next numbers.
 
+- Dec 16 05:20 jobs: win-parity facecam layouts; win-core-analysis cutout re-tracking from a later frame and a
+  matte check view; win-design the timeline's clip look; win-mixer-nesting-ui copy/paste strip effect chains, send
+  meters; win-screens keyboard map with Premiere/FCP/Resolve sets; win-gpu-render Lumetri scopes on the card.
+
 Still unassigned (ask the lead first): ideas welcome.
 
 ## Rules that still hold
