@@ -73,6 +73,7 @@ final class AutoCaptionTests: XCTestCase {
         let detectAndGenerate = app.buttons["Detect & generate captions"]
         XCTAssertTrue(detectAndGenerate.waitForExistence(timeout: 5))
         XCTAssertTrue(detectAndGenerate.isEnabled)
+        XCTAssertTrue(detectAndGenerate.waitForHittable())
         XCTAssertGreaterThanOrEqual(detectAndGenerate.frame.height, 44)
         let guidance = app.staticTexts["captions.guidance"].label
         XCTAssertTrue(guidance.contains("Experimental"))
@@ -117,6 +118,7 @@ final class AutoCaptionTests: XCTestCase {
         app.buttons["Detect speakers"].tap()
         XCTAssertTrue(microphones.waitForExistence(timeout: 5))
         XCTAssertEqual(microphones.value as? String, "Automatic")
+        XCTAssertTrue(microphones.waitForHittable())
         XCTAssertGreaterThanOrEqual(microphones.frame.height, 44)
         microphones.tap()
         let guest = app.buttons["2 · Guest mic"]
@@ -171,6 +173,30 @@ final class AutoCaptionTests: XCTestCase {
         }
         generate()
         XCTAssertTrue(app.buttons["Generate captions"].waitForNonExistence(timeout: 5))
+        // Timeline clips are recycled outside the viewport. Headers exist for
+        // every track, including duplicates named “Captions 2” or “Captions (en)”.
+        let headers = app.buttons.matching(NSPredicate(
+            format: "identifier BEGINSWITH 'track.' AND label BEGINSWITH[c] 'Captions' AND label ENDSWITH ' track controls'"
+        ))
+        XCTAssertTrue(headers.firstMatch.waitForExistence(timeout: 5))
+        XCTAssertEqual(headers.count, 1)
+        let originalTrack = headers.firstMatch.identifier
+        let first = app.buttons.matching(NSPredicate(
+            format: "identifier BEGINSWITH 'editor.clip.' AND label CONTAINS[c] ', Captions' AND label CONTAINS[c] 'Can'"
+        )).firstMatch
+        XCTAssertTrue(first.waitForHittable())
+        let id = first.identifier
+        let caption = app.buttons[id]
+        if !caption.isSelected { caption.tap() }
+        XCTAssertTrue(caption.isSelected)
+        capture("Generated caption selected on the timeline", in: app)
+        app.buttons["Undo"].tap()
+        XCTAssertTrue(caption.waitForNonExistence(timeout: 5))
+        XCTAssertTrue(headers.firstMatch.waitForNonExistence(timeout: 5))
+        app.buttons["Redo"].tap()
+        XCTAssertTrue(caption.waitForHittable())
+        XCTAssertEqual(headers.count, 1)
+        XCTAssertEqual(headers.firstMatch.identifier, originalTrack)
         generate()
         let keep = app.buttons["Keep existing tracks visible"]
         XCTAssertTrue(keep.waitForExistence(timeout: 5))
@@ -180,6 +206,10 @@ final class AutoCaptionTests: XCTestCase {
         XCTAssertTrue(alert.waitForExistence(timeout: 5))
         XCTAssertTrue(alert.staticTexts.matching(NSPredicate(format: "label CONTAINS 'already exist'")).firstMatch.exists)
         alert.buttons["OK"].tap()
+        app.buttons["Close"].firstMatch.tap()
+        XCTAssertTrue(caption.waitForHittable())
+        XCTAssertEqual(headers.count, 1)
+        XCTAssertEqual(headers.firstMatch.identifier, originalTrack)
     }
     #endif
 
@@ -194,6 +224,7 @@ final class AutoCaptionTests: XCTestCase {
         let app = openDemoCaptions()
         let generate = app.buttons["Generate captions"]
         XCTAssertTrue(app.buttons["Clean"].isSelected)
+        XCTAssertTrue(generate.waitForHittable())
         XCTAssertGreaterThanOrEqual(generate.frame.height, 44)
         let close = app.buttons["Close"].firstMatch
         XCTAssertLessThan(generate.frame.maxY - close.frame.minY, 460)

@@ -25,6 +25,7 @@ struct TransitionCurve: View {
             }
             .pickerStyle(.menu)
             .accessibilityLabel("Curve preset")
+            .accessibilityIdentifier("transition.curvePreset")
             .frame(minHeight: 44)
             if let points = easing.controlPoints {
                 graph(points)

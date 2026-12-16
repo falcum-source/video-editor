@@ -231,6 +231,26 @@ final class ProjectSummaryTests: XCTestCase {
 }
 
 final class LumetriToneTests: XCTestCase {
+    func testSectionsSwitchOffWithoutLosingTheirSettings() throws {
+        var grade = ColorGrade(lift: ColorWheel(red: 0.3), tone: ColorTone(shadows: 0.5), vignette: GradeVignette(amount: -0.5))
+        let plain = try JSONSerialization.jsonObject(with: try JSONEncoder().encode(grade)) as! [String: Any]
+        XCTAssertNil(plain["off"])
+        XCTAssertEqual(grade.active, grade)
+        grade.off = [.vignette, .wheels, .vignette]
+        let c = grade.clamped()
+        XCTAssertEqual(c.off, [.wheels, .vignette])
+        XCTAssertFalse(c.isOn(.wheels)); XCTAssertTrue(c.isOn(.tone))
+        XCTAssertEqual(c.active, ColorGrade(tone: ColorTone(shadows: 0.5)))
+        XCTAssertEqual(c.lift.red, 0.3)
+        // Old files have no list; a section name from a newer version is dropped, the order is fixed.
+        let json = #"{"curves":{},"lift":{"red":0,"green":0,"blue":0,"luma":0},"gamma":{"red":0,"green":0,"blue":0,"luma":0},"gain":{"red":0,"green":0,"blue":0,"luma":0},"off":["vignette","future","tone"]}"#
+        let decoded = try JSONDecoder().decode(ColorGrade.self, from: Data(json.utf8))
+        XCTAssertEqual(decoded.off, [.tone, .vignette])
+        XCTAssertFalse(decoded.isIdentity)
+        let color = ColorAdjustment(grade: ColorGrade(tone: ColorTone(shadows: 1), off: [.tone]))
+        XCTAssertEqual(color.applyGrade(SIMD3(repeating: 0.2)), SIMD3(repeating: 0.2))
+    }
+
     func testWrittenOnlyWhenSetAndKeptInRange() throws {
         var grade = ColorGrade()
         let plain = try JSONSerialization.jsonObject(with: try JSONEncoder().encode(grade)) as! [String: Any]

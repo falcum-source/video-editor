@@ -68,7 +68,7 @@ pub(super) fn make_encoder(output: PathBuf, settings: ExportSettings, plan: Enco
 }
 
 /// The graphics chip, shared with the encoder through a DXGI device manager.
-struct Gpu {
+pub(super) struct Gpu {
     manager: IMFDXGIDeviceManager,
     _device: ID3D11Device,
 }
@@ -155,7 +155,7 @@ fn audio_type(subtype: &GUID) -> windows::core::Result<IMFMediaType> {
 }
 
 /// Adds an AAC stream fed 16-bit 48 kHz stereo; its index.
-fn add_aac(sink: &IMFSinkWriter, bytes_per_second: u32) -> windows::core::Result<u32> {
+pub(super) fn add_aac(sink: &IMFSinkWriter, bytes_per_second: u32) -> windows::core::Result<u32> {
     unsafe {
         let out = audio_type(&MFAudioFormat_AAC)?;
         out.SetUINT32(&MF_MT_AUDIO_AVG_BYTES_PER_SECOND, bytes_per_second)?;
@@ -169,7 +169,7 @@ fn add_aac(sink: &IMFSinkWriter, bytes_per_second: u32) -> windows::core::Result
 }
 
 /// A sink writer for an MPEG-4 file (whatever the file is called).
-fn open_sink(path: &Path, hardware: bool, gpu: Option<&Gpu>) -> windows::core::Result<IMFSinkWriter> {
+pub(super) fn open_sink(path: &Path, hardware: bool, gpu: Option<&Gpu>) -> windows::core::Result<IMFSinkWriter> {
     unsafe {
         let mut attributes = None;
         MFCreateAttributes(&mut attributes, 4)?;
@@ -185,7 +185,7 @@ fn open_sink(path: &Path, hardware: bool, gpu: Option<&Gpu>) -> windows::core::R
 }
 
 /// Copies bytes into a new memory sample.
-fn memory_sample(len: usize, fill: impl FnOnce(&mut [u8]) -> bool, time: i64, duration: i64) -> windows::core::Result<IMFSample> {
+pub(super) fn memory_sample(len: usize, fill: impl FnOnce(&mut [u8]) -> bool, time: i64, duration: i64) -> windows::core::Result<IMFSample> {
     unsafe {
         let buffer = MFCreateMemoryBuffer(len as u32)?;
         let mut data = std::ptr::null_mut::<u8>();

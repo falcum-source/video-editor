@@ -2,6 +2,7 @@
 //! and the playhead. Only what is on screen is drawn.
 
 use super::geometry::{self, Row, View};
+use super::look::WaveStyle;
 use super::thumbs::Thumbs;
 use super::Areas;
 use crate::editor::Editor;
@@ -22,6 +23,7 @@ pub struct Scene<'a> {
     /// "Show clip keyframes": the value the lines over the clips show.
     pub key_lines: Option<crate::editor::looks::ClipProperty>,
     pub cut_preview: &'a [editor_core::TimeRange],
+    pub look: super::look::TimelineLook,
 }
 
 pub fn marker_colour(c: MarkerColor) -> (Color32, &'static str) {
@@ -212,7 +214,8 @@ fn draw_clip(p: &Painter, ctx: &egui::Context, s: &Scene, project: &Project, tra
 
     // Pictures: a film strip of thumbnails under a bar for the name.
     let strip = 17.0;
-    let pictures = track.kind == TrackKind::Video && matches!(kind, MediaKind::Video | MediaKind::Image) && rect.height() > strip + 12.0;
+    let pictures = track.kind == TrackKind::Video && matches!(kind, MediaKind::Video | MediaKind::Image) && rect.height() > strip + 12.0
+        && s.look.pictures != super::look::ClipPictures::None;
     if let (true, Some(item)) = (pictures, item) {
         let path = s.editor.media_path(item);
         let area = Rect::from_min_max(egui::pos2(rect.min.x + 1.0, rect.min.y + strip), rect.max - egui::vec2(1.0, 1.0));
@@ -223,10 +226,12 @@ fn draw_clip(p: &Painter, ctx: &egui::Context, s: &Scene, project: &Project, tra
             let first = ((visible.min.x - area.min.x) / w).floor().max(0.0) as i64;
             let last = ((visible.max.x - area.min.x) / w).ceil() as i64;
             let q = geometry::thumbnail_step(project.frame(), s.view.span(w as f64));
+            // "First frame" is the strip's first picture only.
+            let last = if s.look.pictures == super::look::ClipPictures::First { last.min(1) } else { last };
             for i in first..last {
                 let x = area.min.x + i as f32 * w;
                 let slot = Rect::from_min_size(egui::pos2(x, area.min.y), egui::vec2(w, area.height()));
-                let t = clip.source_time(s.view.time(x).max(clip.start));
+                let t = if s.look.pictures == super::look::ClipPictures::First { clip.source_time(clip.start) } else { clip.source_time(s.view.time(x).max(clip.start)) };
                 let t = Time((t.0 / q.0) * q.0);
                 if let Some(tex) = thumbs.get(ctx, s.frames, &path, t) {
                     let uv = Rect::from_min_max(Pos2::ZERO, egui::pos2(1.0, 1.0));
@@ -360,13 +365,19 @@ fn waveform(p: &Painter, s: &Scene, clip: &Clip, item: Option<&MediaItem>, rect:
         wave.peaks(TimeRange::new(a, b - a), count)
     };
     let gain = clip.volume.min(1.5) as f32;
+    let style = s.look.wave;
     // One mesh of thin bars for the whole clip: far fewer shapes for egui to turn into triangles than a line each.
     let mut mesh = egui::Mesh::default();
     mesh.reserve_triangles(count * 2);
     mesh.reserve_vertices(count * 4);
+    let floor = mid + half;
     for (i, (l, h)) in low.into_iter().zip(high).enumerate() {
         let x = x0 + (i as f32 + 0.5) * step_px;
-        let (top, bottom) = (mid - (h * gain * half).max(0.25), mid - (l * gain * half).min(-0.25));
+        let (top, bottom) = match style {
+            // Only how loud: bars standing on the bottom edge, as tall as the larger side of the peak.
+            WaveStyle::Rectified => ((floor - style.height(h.max(-l) * gain) * 2.0 * half).min(floor - 0.5), floor),
+            _ => (mid - style.height(h * gain).mul_add(half, 0.0).max(0.25), mid + style.height(-l * gain).mul_add(half, 0.0).max(0.25)),
+        };
         mesh.add_colored_rect(Rect::from_min_max(egui::pos2(x - 0.7, top), egui::pos2(x + 0.7, bottom)), colour);
     }
     p.add(egui::Shape::mesh(mesh));

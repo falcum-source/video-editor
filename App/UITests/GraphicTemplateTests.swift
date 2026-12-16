@@ -56,10 +56,15 @@ final class GraphicTemplateTests: XCTestCase {
         let score = app.textFields["template.field.score1"]
         XCTAssertTrue(score.waitForExistence(timeout: 5))
         if !score.isHittable { app.swipeUp() }
+        XCTAssertTrue(score.waitForHittable())
         XCTAssertEqual(score.value as? String, "3")
-        score.coordinate(withNormalizedOffset: CGVector(dx: 0.98, dy: 0.5)).tap()
-        score.typeText(XCUIKeyboardKey.delete.rawValue + "8")
-        XCTAssertEqual(score.value as? String, "8")
+        // Select the entire line. A tap near the right edge of a trailing-aligned
+        // field can still put the caret before its only digit.
+        score.tap()
+        score.tap(withNumberOfTaps: 3, numberOfTouches: 1)
+        score.typeText("8")
+        let updated = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == '8'"), object: score)
+        XCTAssertEqual(XCTWaiter.wait(for: [updated], timeout: 5), .completed)
         capture(app, "Scoreboard custom score")
     }
 

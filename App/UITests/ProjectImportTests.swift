@@ -4,12 +4,14 @@ final class ProjectImportTests: XCTestCase {
     @MainActor
     func testReviewAndSaveEDLInDemoStore() {
         let app = XCUIApplication()
-        app.launchArguments = ["-demo"]
-        app.launchEnvironment["DemoImportEDL"] = """
+        continueAfterFailure = false
+        let edl = """
         TITLE: Road test
         001  CAM1  V  C  00:00:00:00 00:00:03:00 01:00:00:00 01:00:03:00
         * SOURCE FILE: /Footage/drive.mov
         """
+        // Pass the multiline file as one launch argument, including its original line breaks.
+        app.launchArguments = ["-demo", "-demoImportEDL", Data(edl.utf8).base64EncodedString()]
         app.launch()
         let playable = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == true AND enabled == true"),
                                                  object: app.buttons["editor.play"])
@@ -20,10 +22,10 @@ final class ProjectImportTests: XCTestCase {
         app.buttons["Layout"].tap()
         app.buttons["Projects"].tap()
         let start = app.buttons["Import Project"]
-        XCTAssertTrue(start.waitForExistence(timeout: 5))
+        XCTAssertTrue(start.waitForHittable())
         start.tap()
         let sample = app.buttons["Preview sample EDL"]
-        XCTAssertTrue(sample.waitForExistence(timeout: 5))
+        XCTAssertTrue(sample.waitForHittable())
         capture(app, "Import project")
         sample.tap()
         let save = app.buttons["Save as new project"]

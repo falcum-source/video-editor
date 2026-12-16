@@ -530,7 +530,7 @@ impl MediaBin {
         egui::Window::new(format!("Properties: {}", item.name)).id(egui::Id::new("media-properties")).open(&mut open)
             .collapsible(false).resizable(false).show(ctx, |ui| {
                 egui::Grid::new("media-properties-grid").num_columns(2).spacing([14.0, 4.0]).show(ui, |ui| {
-                    let mut row = |ui: &mut egui::Ui, name: &str, value: String| {
+                    let row = |ui: &mut egui::Ui, name: &str, value: String| {
                         ui.label(RichText::new(name).color(theme::TEXT_DIM));
                         ui.label(value);
                         ui.end_row();

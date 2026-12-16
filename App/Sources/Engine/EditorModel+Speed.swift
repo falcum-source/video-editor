@@ -65,9 +65,19 @@ extension EditorModel {
     /// Starts making the reversed copies the project's reversed clips need and opens those already made. Cheap when
     /// there is nothing to do; called after every change and when the project opens. From the main thread.
     func prepareReversedMedia() {
-        let needed = Set(project.tracks.flatMap(\.clips).filter { $0.reversed && !$0.freeze }.map(\.mediaID))
+        // The open sequence may hide other timelines from the inspector. Exports always
+        // include their content. Scan once without building a flattened playback plan on every edit.
+        let root = rootProject
+        var needed = Set<UUID>()
+        func collect(_ tracks: [Track]) {
+            for track in tracks {
+                for clip in track.clips where clip.reversed && !clip.freeze { needed.insert(clip.mediaID) }
+            }
+        }
+        collect(root.tracks)
+        for sequence in root.nested { collect(sequence.tracks) }
         for id in needed where library.reversed.entry(id) == nil && reverseProgress.jobs[id] == nil {
-            guard let item = project.mediaItem(id), !item.fileName.isEmpty, item.kind == .video || item.kind == .audio else { continue }
+            guard let item = root.mediaItem(id), !item.fileName.isEmpty, item.kind == .video || item.kind == .audio else { continue }
             let source = library.url(item)
             let urls = ReversedMedia.urls(for: item, mediaFolder: library.folder)
             let progress = reverseProgress
@@ -117,24 +127,12 @@ extension EditorModel {
         // Every sound track of a file with several (a game's and a microphone's), each reversed on its own.
         var streams: [AVAssetTrack] = []
         if item.hasAudio || item.kind == .audio { streams = try await asset.loadTracks(withMediaType: .audio) }
-        if item.audioStreamCount <= 1 { streams = Array(streams.prefix(1)) }
+        // Legacy projects discover stream metadata after playback opens. Reverse the
+        // actual tracks now so choosing a second microphone later has a ready copy.
         audio = streams.first
         let share = video != nil && audio != nil ? 0.8 : 1.0   // the picture takes most of the time
-        // Made under a scratch name and moved into place when done, so a half-made copy is never used.
-        func make(_ url: URL, _ work: (URL) async throws -> Void) async throws {
-            guard !files.fileExists(atPath: url.path) else { return }
-            let scratch = url.deletingLastPathComponent().appendingPathComponent("making-" + url.lastPathComponent)
-            try? files.removeItem(at: scratch)
-            do {
-                try await work(scratch)
-                try files.moveItem(at: scratch, to: url)
-            } catch {
-                try? files.removeItem(at: scratch)
-                throw error
-            }
-        }
         if let video {
-            try await make(urls.video) { url in
+            try await ReverseCacheWriter.shared.prepare(urls.video) { url in
                 try await ReverseProxyMaker.reverseVideo(asset, track: video, length: item.duration, to: url) { done in
                     progress(done * share)
                 }
@@ -144,7 +142,7 @@ extension EditorModel {
         for (n, track) in streams.enumerated() {
             let from = before + (1 - before) * Double(n) / Double(streams.count)
             let part = (1 - before) / Double(streams.count)
-            try await make(ReversedMedia.audioURL(urls.audio, stream: n)) { url in
+            try await ReverseCacheWriter.shared.prepare(ReversedMedia.audioURL(urls.audio, stream: n)) { url in
                 try await ReverseProxyMaker.reverseAudio(asset, track: track, length: item.duration, to: url) { done in
                     progress(from + part * done)
                 }

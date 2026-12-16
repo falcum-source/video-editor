@@ -11,8 +11,50 @@ final class VersionKeeper: ObservableObject {
     /// Newest first.
     @Published private(set) var versions: [ProjectVersion] = []
     private var index: VersionIndex
-    /// Every file is written here, in order: a version's file always before the list that names it.
-    private static let queue = DispatchQueue(label: "com.destinovacall.editor.versions", qos: .utility)
+    // A reopened editor and the store must see the previous editor's writes, even after
+    // its keeper is released. Retain a serial queue only while this project has work.
+    private static let lock = NSLock()
+    private static var pending: [String: (queue: DispatchQueue, count: Int)] = [:]
+
+    private static func enqueue(in folder: URL, _ write: @escaping () throws -> Void) {
+        let key = folder.standardizedFileURL.path
+        lock.withLock {
+            let queue = pending[key]?.queue ?? DispatchQueue(label: "com.destinovacall.editor.versions", qos: .utility)
+            pending[key] = (queue, (pending[key]?.count ?? 0) + 1)
+            queue.async {
+                defer {
+                    lock.withLock {
+                        pending[key]?.count -= 1
+                        if pending[key]?.count == 0 { pending[key] = nil }
+                    }
+                }
+                // A stale editor must never recreate a deleted project or its recovery data.
+                let project = folder.deletingLastPathComponent().appendingPathComponent("project.json")
+                guard FileManager.default.fileExists(atPath: project.path) else { return }
+                do {
+                    if !FileManager.default.fileExists(atPath: folder.path) {
+                        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+                    }
+                    try write()
+                } catch {
+                    importLog.error("Couldn't write a project version: \(String(describing: error), privacy: .public)")
+                }
+            }
+        }
+    }
+
+    private static func drain(_ folder: URL) {
+        let key = folder.standardizedFileURL.path
+        let queue = lock.withLock { pending[key]?.queue }
+        queue?.sync {}
+    }
+
+    static func flush(projectFolder: URL) {
+        drain(projectFolder.appendingPathComponent(VersionIndex.folderName, isDirectory: true))
+    }
+
+    func flush() { Self.drain(folder) }
+
     /// Automatic versions older than this go even under the limit.
     static let maxAutomaticAge: TimeInterval = 60 * 24 * 60 * 60
 
@@ -36,17 +78,10 @@ final class VersionKeeper: ObservableObject {
         let pruned = index.add(version, maxAge: VersionKeeper.maxAutomaticAge, now: now)
         versions = index.versions
         let list = index, folder = self.folder
-        VersionKeeper.queue.async {
-            do {
-                try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-                try data.write(to: folder.appendingPathComponent(version.fileName), options: .atomic)
-                for old in pruned { try? FileManager.default.removeItem(at: folder.appendingPathComponent(old.fileName)) }
-                try list.encoded().write(to: folder.appendingPathComponent(VersionIndex.indexFileName), options: .atomic)
-            } catch {
-                // A version that couldn't be written (storage full) is only a lost safety copy: the project itself
-                // is saved separately.
-                importLog.error("Couldn't write a project version: \(String(describing: error), privacy: .public)")
-            }
+        VersionKeeper.enqueue(in: folder) {
+            try data.write(to: folder.appendingPathComponent(version.fileName), options: .atomic)
+            try list.encoded().write(to: folder.appendingPathComponent(VersionIndex.indexFileName), options: .atomic)
+            for old in pruned { try? FileManager.default.removeItem(at: folder.appendingPathComponent(old.fileName)) }
         }
         return version
     }
@@ -61,7 +96,7 @@ final class VersionKeeper: ObservableObject {
 
     /// A version's project. Waits for files still being written.
     func project(of version: ProjectVersion) throws -> Project {
-        VersionKeeper.queue.sync {}
+        flush()
         return try ProjectFile.decode(Data(contentsOf: folder.appendingPathComponent(version.fileName)))
     }
 
@@ -82,16 +117,16 @@ final class VersionKeeper: ObservableObject {
 
     private func writeIndex(removing gone: [ProjectVersion]) {
         let list = index, folder = self.folder
-        VersionKeeper.queue.async {
+        VersionKeeper.enqueue(in: folder) {
+            try list.encoded().write(to: folder.appendingPathComponent(VersionIndex.indexFileName), options: .atomic)
             for old in gone { try? FileManager.default.removeItem(at: folder.appendingPathComponent(old.fileName)) }
-            try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-            try? list.encoded().write(to: folder.appendingPathComponent(VersionIndex.indexFileName), options: .atomic)
         }
     }
 
     /// The list in a Versions folder. When `index.json` is missing or can't be read, the version files themselves
     /// are listed (by their dates), so a damaged list never hides the copies. Safe from any thread.
     static func readIndex(_ folder: URL) -> VersionIndex {
+        drain(folder)
         if let data = try? Data(contentsOf: folder.appendingPathComponent(VersionIndex.indexFileName)),
            let index = try? VersionIndex.decode(data) {
             return index

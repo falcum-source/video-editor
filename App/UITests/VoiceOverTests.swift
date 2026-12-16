@@ -16,6 +16,8 @@ final class VoiceOverTests: XCTestCase {
             XCTFail("No playable demo project")
             return
         }
+        if !mic.isHittable { app.scrollViews["editor.tools"].swipeLeft() }
+        XCTAssertTrue(mic.waitForHittable())
         mic.tap()
         let record = app.buttons["Record"]
         XCTAssertTrue(record.waitForExistence(timeout: 4))
