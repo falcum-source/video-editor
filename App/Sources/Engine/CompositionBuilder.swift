@@ -255,6 +255,7 @@ enum CompositionBuilder {
         }
 
         var stillTickets: [UUID: StillTicket] = [:]
+        var redactions: [UUID: RedactionWindows] = [:]
         func frameLayer(_ layer: RenderSegment.Layer) -> FrameLayer? {
             let clip = layer.clip
             guard let item = mediaItem(clip.mediaID) else { return nil }
@@ -288,8 +289,12 @@ enum CompositionBuilder {
             // against the project's, for `FitMode.original`.
             let original = item.kind == .title || item.kind == .adjustment || item.kind == .sequence ? 1
                 : CGFloat(item.width) / CGFloat(max(1, project.settings.width))
+            if clip.masks.count >= RedactionWindows.minimum, redactions[clip.id] == nil {
+                redactions[clip.id] = RedactionWindows(clip.masks)
+            }
             return FrameLayer(source: source, clip: clip, transition: layer.transition, original: original,
-                              blend: blendOf[clip.id], previous: previousOf[clip.id], maskInputs: maskSources[clip.id])
+                              blend: blendOf[clip.id], previous: previousOf[clip.id], maskInputs: maskSources[clip.id],
+                              redactions: redactions[clip.id])
         }
 
         var instructions: [FrameInstruction] = segments.map { segment in
