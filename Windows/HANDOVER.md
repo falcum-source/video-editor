@@ -37,7 +37,7 @@ The lead assigns items here (claims made on a branch aren't seen by the others u
 piece done, merge origin/main into your branch so it merges cleanly; the lead only merges clean branches.
 Done: 1 detection screens; 2, 9, 17 (win-screens); 3, 5, 12, 13, 16 (win-analysis-ui); 6 (win-core-analysis); 7, 20
 (win-docking); 14, 15 (win-parity); 18 (win-gpu-render); 22 (win-design); 24 (win-e2e).
-- win-parity: list what the iPad app does (App/Sources, EditorModel and its extensions) that Windows can't yet, then build the gaps, most useful first.
+- win-parity: Clear caches command; Duplicate on Ctrl+Alt+D; a voice-over key; caption styles editor beyond presets.
 - win-screens: Project panel list view with columns (duration, size, frame rate, codec, used count), sorting, label colours, and hover-scrub on thumbnails.
 - win-analysis-ui: 16 done; a titler with motion presets, then background rendering of in-to-out while idle.
 - win-docking: undock panels into their own OS windows (second monitor), and a full-screen Program output on a chosen monitor (Premiere's "Playback on second display").
