@@ -64,6 +64,53 @@ final class ColorGradeTests: XCTestCase {
     // MARK: Tests
 
     @MainActor
+    func testStillUsesOriginalWhilePlayerHasAProxy() async throws {
+        let store = ProjectStore(root: root.appendingPathComponent("Projects", isDirectory: true))
+        let settings = ProjectSettings(width: 640, height: 360, frameRate: .fps30)
+        var project = try store.create(name: "Original", settings: settings)
+        let library = MediaLibrary(folder: store.mediaFolder(project.id))
+        let source = root.appendingPathComponent("red.mov")
+        try await SampleMedia.makeVideo(at: source, width: 640, height: 360, seconds: 1,
+                                        color: SampleMedia.demoRed, marker: false)
+        let item = try await library.importFile(at: source)
+        project.media = [item]
+        try project.insert(media: item.id, inTrack: project.videoTracks[0].id, at: .zero)
+        try store.save(project)
+
+        // The proxy deliberately differs in colour, so even an upscaled proxy is caught.
+        let size = try XCTUnwrap(library.url(item).resourceValues(forKeys: [.fileSizeKey]).fileSize)
+        let name = ProxyCacheKey.fileName(mediaID: item.id, fileName: item.fileName, byteCount: Int64(size))
+        let folder = MediaManager.sharedCacheFolder
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let proxy = folder.appendingPathComponent(name)
+        defer { try? FileManager.default.removeItem(at: proxy) }
+        try await SampleMedia.makeVideo(at: proxy, width: 320, height: 180, seconds: 1,
+                                        color: SampleMedia.demoBlue, marker: false)
+        let saved = ProxyMode.saved
+        defer { ProxyMode.saved = saved }
+        ProxyMode.saved = .always
+        let model = EditorModel(project: project, store: store)
+        defer { model.close() }
+        await model.open()
+        @MainActor func playingProxy() -> Bool {
+            guard let composition = model.player.player.currentItem?.asset as? AVComposition else { return false }
+            return composition.tracks.contains { track in
+                track.mediaType == .video && track.segments.contains { $0.sourceURL?.lastPathComponent == name }
+            }
+        }
+        let deadline = Date().addingTimeInterval(10)
+        while !playingProxy(), Date() < deadline { try await Task.sleep(nanoseconds: 50_000_000) }
+        XCTAssertTrue(playingProxy())
+        let url = try await model.exportStill(at: Time(seconds: 0.5), settings: StillExportSettings(format: .png))
+        let png = try XCTUnwrap(CGImageSourceCreateWithURL(url as CFURL, nil))
+        let image = try XCTUnwrap(CGImageSourceCreateImageAtIndex(png, 0, nil))
+        XCTAssertEqual([image.width, image.height], [640, 360])
+        let pixel = try centerColor(image)
+        XCTAssertGreaterThan(pixel.r - pixel.b, 90, "The PNG should show the red original")
+        XCTAssertTrue(playingProxy(), "Still export should leave the preview alone")
+    }
+
+    @MainActor
     func testStillExportsTheGradedPictureWhileTheMaskIsVisible() async throws {
         var (project, store, clip) = try await pictureProject()
         var key = HSLSecondary(hue: 180)

@@ -251,7 +251,7 @@ enum FCPXMLImporter {
             var raw = ImportBuilder.RawClip(media: a.key, name: label, start: start, duration: duration,
                                             sourceStart: retime.source - a.start, speed: retime.speed)
             raw.transitionIn = transition
-            adjustments(el, into: &raw, label: label)
+            adjustments(el, into: &raw, label: label, localStart: localStart)
             let asVideo = a.video && enable != "audio"
             if asVideo { raw.muted = raw.muted || enable == "video" || !a.audio }
             return add(raw, video: asVideo, ctx)
@@ -285,8 +285,10 @@ enum FCPXMLImporter {
             var raw = ImportBuilder.RawClip(media: a.key, name: label, start: start, duration: duration,
                                             sourceStart: source - a.start, speed: retime.speed)
             raw.transitionIn = transition
-            adjustments(el, into: &raw, label: label)
-            if el.name == "clip" { for p in el.children where p.name == "video" || p.name == "audio" { adjustments(p, into: &raw, label: label) } }
+            adjustments(el, into: &raw, label: label, localStart: localStart)
+            if el.name == "clip" {
+                for p in el.children where p.name == "video" || p.name == "audio" { adjustments(p, into: &raw, label: label, localStart: localStart) }
+            }
             let isVideo = (el.name == "video" || (el.name == "clip" && el.child("video") != nil)) && a.video
             if isVideo { raw.muted = raw.muted || !a.audio || el["srcEnable"] == "video" }
             return add(raw, video: isVideo, ctx)
@@ -344,17 +346,20 @@ enum FCPXMLImporter {
             return (speed < 0 ? b : a, ImportTime.speed(speed))
         }
 
-        /// Volume, opacity and position, where simple; anything else is named in a warning.
-        mutating func adjustments(_ el: XMLNode, into raw: inout ImportBuilder.RawClip, label: String) {
+        /// Volume, opacity and position, where simple; anything else is named in a warning. `localStart` is the
+        /// clip's own time at its start, which keyframe times count from.
+        mutating func adjustments(_ el: XMLNode, into raw: inout ImportBuilder.RawClip, label: String, localStart: Time = .zero) {
             for adj in el.children {
                 switch adj.name {
                 case "adjust-volume":
                     if let db = Self.decibels(adj["amount"]) { raw.volume *= pow(10, db / 20) }
-                    if adj.child("param") != nil { builder.warn("Volume changes over time on \(label) weren't brought in.") }
+                    let list = animation(adj, raw: raw, localStart: localStart) { Self.decibels($0).map { pow(10, $0 / 20) } }
+                    if let list { raw.keyframes.volume = list } else { builder.warn("Volume changes over time on \(label) weren't brought in.") }
                 case "adjust-blend":
                     if let a = adj["amount"].flatMap(Double.init) { raw.opacity = a }
                     if adj["mode"] != nil && adj["mode"] != "0" { builder.warn("The blend mode on \(label) wasn't brought in.") }
-                    if adj.child("param") != nil { builder.warn("Opacity changes over time on \(label) weren't brought in.") }
+                    let list = animation(adj, raw: raw, localStart: localStart) { Double($0) }
+                    if let list { raw.keyframes.opacity = list } else { builder.warn("Opacity changes over time on \(label) weren't brought in.") }
                 case "adjust-transform":
                     // FCPXML positions are in hundredths of the frame's height, y up; turns are anticlockwise.
                     let w = Double(max(builder.settings.width, 1)), h = Double(max(builder.settings.height, 1))
@@ -378,6 +383,28 @@ enum FCPXMLImporter {
                 default: break
                 }
             }
+        }
+
+        /// The keyframes of an adjustment's `amount`, at the clip's source times, straight lines between them: [] when
+        /// it has none, nil when it changes over time in a way that can't be read (other parameters, or a keyframe
+        /// that isn't a number). Fades are read with the transitions.
+        func animation(_ adj: XMLNode, raw: ImportBuilder.RawClip, localStart: Time, value: (String) -> Double?) -> [Keyframe]? {
+            var out: [Keyframe] = []
+            for param in adj.children("param") {
+                guard param["name"] == "amount" else { return nil }
+                for child in param.children where child.name != "fadeIn" && child.name != "fadeOut" {
+                    guard child.name == "keyframeAnimation" else { return nil }
+                    for k in child.children("keyframe") {
+                        guard let time = ImportTime.rational(k["time"]), let v = k["value"].flatMap(value), v.isFinite else { return nil }
+                        let source = raw.sourceStart + max(.zero, time - localStart).scaled(by: raw.speed)
+                        out.append(Keyframe(time: source, value: v))
+                    }
+                }
+            }
+            out.sort { $0.time < $1.time }
+            var unique: [Keyframe] = []
+            for k in out { if unique.last?.time == k.time { unique[unique.count - 1] = k } else { unique.append(k) } }
+            return unique.count > 1 ? unique : []
         }
 
         static func decibels(_ text: String?) -> Double? {
@@ -426,7 +453,7 @@ enum FCPXMLImporter {
             var raw = ImportBuilder.RawClip(media: nil, title: content, name: "the title \u{201C}\(content.text.prefix(30))\u{201D}",
                                             start: start, duration: duration)
             raw.transitionIn = transition
-            adjustments(el, into: &raw, label: raw.name)
+            adjustments(el, into: &raw, label: raw.name, localStart: ImportTime.rational(el["start"]) ?? .zero)
             return add(raw, video: true, ctx)
         }
 

@@ -22,6 +22,7 @@ private struct ProxyList: View {
     @State private var optimizing: UUID?
     @State private var confirmation: Action?
     @State private var notice: String?
+    @State private var optimizationError: (id: UUID, message: String)?
 
     private enum Action {
         case proxies, caches, optimize(MediaItem), unused(Set<UUID>)
@@ -168,6 +169,9 @@ private struct ProxyList: View {
             if optimizing == item.id {
                 ProgressView("Optimising", value: manager.optimizing[item.id] ?? 0)
             } else {
+                if let error = optimizationError, error.id == item.id {
+                    Text(error.message).foregroundStyle(Studio.gold)
+                }
                 if model.needsOptimizing(item.id) {
                     Label("Variable frame rate", systemImage: "waveform.path").foregroundStyle(Studio.gold)
                 }
@@ -201,10 +205,18 @@ private struct ProxyList: View {
             notice = "Removed \(model.removeUnusedMedia()) items. Undo before closing to restore them."
         case .optimize(let item):
             guard model.project.mediaItem(item.id) == item, !model.proxyStatus(for: item.id).isBusy else { return }
+            optimizationError = nil
             optimizing = item.id
             Task { @MainActor in
-                let saved = await model.optimizeMedia(item.id)
-                notice = saved ? "Optimised \(item.name)." : "Couldn’t optimise \(item.name)."
+                let previous = model.message
+                if await model.optimizeMedia(item.id) {
+                    notice = "Optimised \(item.name)."
+                } else if let message = model.message, message != previous {
+                    optimizationError = (item.id, message)
+                    model.message = nil
+                } else {
+                    optimizationError = (item.id, "Couldn’t optimise \(item.name).")
+                }
                 optimizing = nil
                 refresh = UUID()
             }
