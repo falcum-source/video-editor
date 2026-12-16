@@ -21,6 +21,10 @@ struct Request {
     id: Option<i64>,
     op: String,
     name: Option<String>,
+    /// A sound mood's name, for setSoundMood; a microphone's, for setVoiceMic.
+    mood: Option<String>,
+    #[serde(rename = "voiceMic")]
+    voice_mic: Option<String>,
     file: Option<String>,
     media: Option<Vec<MediaItem>>,
     #[serde(rename = "mediaID")]
@@ -507,6 +511,14 @@ impl Session {
             "setAudioEffectParameter" => {
                 let (c, e, key, v) = (need(r.clip_id)?, need(r.effect_id)?, need(r.key)?, need(r.value)?);
                 edit(perform(h, open, "Audio effect setting", |p| p.set_audio_effect_parameter(&key, e, c, v, r.time)))?;
+            }
+            "setSoundMood" => {
+                let (c, e, mood) = (need(r.clip_id)?, need(r.effect_id)?, need(r.mood)?);
+                edit(perform(h, open, "Sound mood", |p| p.set_sound_mood(&mood, e, c)))?;
+            }
+            "setVoiceMic" => {
+                let (c, e, mic) = (need(r.clip_id)?, need(r.effect_id)?, need(r.voice_mic)?);
+                edit(perform(h, open, "Microphone", |p| p.set_voice_mic(&mic, e, c)))?;
             }
             "setAudioEffectKeyframing" => {
                 let (c, e, key, on, t) = (need(r.clip_id)?, need(r.effect_id)?, need(r.key)?, need(r.on)?, need(r.time)?);

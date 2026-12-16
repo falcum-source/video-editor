@@ -10,7 +10,9 @@ mod dsp;
 pub mod keyframes;
 mod loudness;
 pub mod meter;
+pub mod moods;
 pub mod repair;
+pub mod voice;
 
 pub use keyframes::Animatable;
 pub use loudness::{Loudness, VolumeCurve};
@@ -30,6 +32,8 @@ pub enum AudioEffectKind {
     Denoise, DeEss, DeHum,
     /// A peak limiter with no look-ahead (`PeakLimiter`).
     Limiter,
+    /// A sound mood ("Behind a wall", "Underwater"…, moods.rs) and Enhance voice (voice.rs).
+    Mood, EnhanceVoice,
 }
 
 /// One setting of an effect: its key as saved, its range and its default.
@@ -43,11 +47,11 @@ const Q_FLAT: f64 = 0.7071;
 const fn p(key: &'static str, min: f64, max: f64, default: f64) -> Parameter { Parameter { key, min, max, default } }
 
 impl AudioEffectKind {
-    pub const ALL: [AudioEffectKind; 13] = [
+    pub const ALL: [AudioEffectKind; 15] = [
         AudioEffectKind::Equalizer, AudioEffectKind::HighPass, AudioEffectKind::LowPass, AudioEffectKind::Compressor,
         AudioEffectKind::NoiseGate, AudioEffectKind::Reverb, AudioEffectKind::Delay, AudioEffectKind::Pitch,
         AudioEffectKind::VoiceEnhance, AudioEffectKind::Denoise, AudioEffectKind::DeEss, AudioEffectKind::DeHum,
-        AudioEffectKind::Limiter,
+        AudioEffectKind::Limiter, AudioEffectKind::Mood, AudioEffectKind::EnhanceVoice,
     ];
 
     /// The name it is saved under.
@@ -66,6 +70,8 @@ impl AudioEffectKind {
             AudioEffectKind::DeEss => "deEss",
             AudioEffectKind::DeHum => "deHum",
             AudioEffectKind::Limiter => "limiter",
+            AudioEffectKind::Mood => "mood",
+            AudioEffectKind::EnhanceVoice => "enhanceVoice",
         }
     }
 
@@ -99,6 +105,10 @@ impl AudioEffectKind {
                                         p("amount", 0.0, 1.0, 1.0)]; P }
             AudioEffectKind::Limiter => { const P: &[Parameter] = &[p("gain", 0.0, 24.0, 0.0), p("ceiling", -24.0, 0.0, -1.0),
                                           p("release", 10.0, 1000.0, 100.0)]; P }
+            // One amount for the whole mood, then the advanced three.
+            AudioEffectKind::Mood => { const P: &[Parameter] = &[p("amount", 0.0, 1.0, 1.0), p("tone", -1.0, 1.0, 0.0),
+                                       p("space", 0.0, 2.0, 1.0), p("character", 0.0, 2.0, 1.0)]; P }
+            AudioEffectKind::EnhanceVoice => { const P: &[Parameter] = &[p("strength", 0.0, 1.0, voice::DEFAULT_STRENGTH)]; P }
         }
     }
 }
@@ -110,15 +120,19 @@ pub struct AudioEffect {
     pub kind: AudioEffectKind,
     pub enabled: bool,
     pub settings: Vec<Animatable>,
-    /// For noise reduction: the noise learned from the clip; None: followed as it plays.
+    /// For noise reduction and Enhance voice: the noise learned from the clip; None: followed as it plays.
     pub noise_profile: Option<NoiseProfile>,
+    /// For a sound mood: which (a mood this version doesn't know plays as the first, as on the iPad).
+    pub mood: moods::SoundMood,
+    /// For Enhance voice: the microphone it is tuned for (unknown: general, as on the iPad).
+    pub voice_mic: voice::VoiceMic,
 }
 
 impl AudioEffect {
     /// All settings at their defaults.
     pub fn new(kind: AudioEffectKind) -> AudioEffect {
         let settings = kind.parameters().iter().map(|p| Animatable::fixed(p.default)).collect();
-        AudioEffect { kind, enabled: true, settings, noise_profile: None }
+        AudioEffect { kind, enabled: true, settings, noise_profile: None, mood: moods::SoundMood::ALL[0], voice_mic: voice::VoiceMic::General }
     }
 
     /// As saved (`{"id", "kind", "enabled", "parameters": {key: {"value", "keyframes"}}}`). None for a kind this
@@ -136,6 +150,8 @@ impl AudioEffect {
             enabled: v.get("enabled").and_then(Value::as_bool).unwrap_or(true),
             settings,
             noise_profile: NoiseProfile::from_json(v.get("noiseProfile")),
+            mood: v.get("mood").and_then(Value::as_str).and_then(moods::SoundMood::from_name).unwrap_or(moods::SoundMood::ALL[0]),
+            voice_mic: v.get("voiceMic").and_then(Value::as_str).and_then(voice::VoiceMic::from_name).unwrap_or(voice::VoiceMic::General),
         })
     }
 
@@ -171,6 +187,8 @@ enum Processor {
     DeEss(DeEsser),
     DeHum(DeHummer),
     Limiter(PeakLimiter),
+    Mood(Box<moods::SoundMoodProcessor>),
+    EnhanceVoice(Box<voice::VoiceEnhancer>),
 }
 
 impl Processor {
@@ -198,6 +216,12 @@ impl Processor {
             AudioEffectKind::DeEss => Processor::DeEss(DeEsser::new(rate, ch)),
             AudioEffectKind::DeHum => Processor::DeHum(DeHummer::new(rate, ch)),
             AudioEffectKind::Limiter => Processor::Limiter(PeakLimiter::new(rate)),
+            AudioEffectKind::Mood => Processor::Mood(Box::new(moods::SoundMoodProcessor::new(effect.mood, rate, ch))),
+            AudioEffectKind::EnhanceVoice => {
+                let mut e = voice::VoiceEnhancer::new(effect.voice_mic, rate, ch);
+                e.set_profile(effect.noise_profile.as_ref());
+                Processor::EnhanceVoice(Box::new(e))
+            }
         }
     }
 
@@ -246,6 +270,8 @@ impl Processor {
             Processor::DeEss(d) => d.set(v[0], v[1], v[2]),
             Processor::DeHum(d) => d.set(v[0], v[1], v[2]),
             Processor::Limiter(l) => l.set(v[1], v[2], v[0]),
+            Processor::Mood(m) => m.set(v[0], v[1], v[2], v[3]),
+            Processor::EnhanceVoice(e) => e.set_strength(v[0]),
         }
     }
 
@@ -274,6 +300,8 @@ impl Processor {
             Processor::DeEss(d) => d.process(x, ch),
             Processor::DeHum(d) => d.process(x, ch),
             Processor::Limiter(l) => l.process(x, ch),
+            Processor::Mood(m) => m.process(x, ch),
+            Processor::EnhanceVoice(e) => e.process(x, ch),
         }
     }
 
@@ -293,6 +321,8 @@ impl Processor {
             Processor::DeEss(d) => d.reset(),
             Processor::DeHum(d) => d.reset(),
             Processor::Limiter(l) => l.reset(),
+            Processor::Mood(m) => m.reset(),
+            Processor::EnhanceVoice(e) => e.reset(),
         }
     }
 }

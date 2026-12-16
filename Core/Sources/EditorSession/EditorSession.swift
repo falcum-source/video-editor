@@ -71,6 +71,9 @@ public final class EditorSession {
         var id: Int?
         var op: String
         var name: String?
+        /// A sound mood's name (setSoundMood) and a microphone's (setVoiceMic).
+        var mood: String?
+        var voiceMic: String?
         /// A project file's text, for `open`.
         var file: String?
         var media: [MediaItem]?
@@ -509,6 +512,14 @@ public final class EditorSession {
         case "setAudioEffectParameter":
             let id = try need(r.clipID), effect = try need(r.effectID), key = try need(r.key), value = try need(r.value)
             try perform("Audio effect setting") { try $0.setAudioEffectParameter(key, of: effect, in: id, to: value, at: r.time) }
+        case "setSoundMood":
+            let id = try need(r.clipID), effect = try need(r.effectID)
+            guard let mood = SoundMood(rawValue: try need(r.mood)) else { throw EditError.outOfRange }
+            try perform("Sound mood") { try $0.setSoundMood(mood, of: effect, in: id) }
+        case "setVoiceMic":
+            let id = try need(r.clipID), effect = try need(r.effectID)
+            guard let mic = VoiceMic(rawValue: try need(r.voiceMic)) else { throw EditError.outOfRange }
+            try perform("Microphone") { try $0.setVoiceMic(mic, of: effect, in: id) }
         case "setAudioEffectKeyframing":
             let id = try need(r.clipID), effect = try need(r.effectID), key = try need(r.key), on = try need(r.on)
             let time = try need(r.time)
