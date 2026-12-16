@@ -44,7 +44,7 @@ struct EffectControlsWindow: View {
                 }
             }
         }
-        .background(Color(red: 0.106, green: 0.118, blue: 0.149).ignoresSafeArea())
+        .background(WorkspaceStrip.surface.ignoresSafeArea())
     }
 }
 
@@ -55,8 +55,7 @@ private struct WindowInspector: View {
     var body: some View {
         VStack(spacing: 0) {
             HStack(spacing: 8) {
-                Text("Effect Controls")
-                    .font(.footnote.weight(.semibold))
+                WorkspaceTab(title: "Effect Controls", selected: true)
                     .accessibilityAddTraits(.isHeader)
                     .accessibilityIdentifier("controls.window.title")
                 Spacer(minLength: 0)
@@ -66,8 +65,7 @@ private struct WindowInspector: View {
                 }
                 .accessibilityLabel("Close controls window")
             }
-            .padding(.leading, 12)
-            .overlay(alignment: .bottom) { Rectangle().fill(Color.accentColor).frame(height: 2) }
+            .background { WorkspaceStrip() }
             EditorEffects(model: model, controls: true, paired: false, revealControls: {})
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .disabled(!model.isOpen || model.isRecordingVoiceOver || model.isImporting)

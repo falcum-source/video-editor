@@ -81,7 +81,7 @@ struct EditorView: View {
                     if timeline {
                         standardSequence(docked: docked, compact: sideBySide, short: short)
                             .frame(maxWidth: .infinity, maxHeight: .infinity)
-                            .background(Studio.panel)
+                            .background(WorkspaceStrip.surface)
                             .dropDestination(for: String.self) { items, _ in move(items, to: .sequence) }
                     } else {
                         HStack(spacing: 3) {
@@ -96,7 +96,7 @@ struct EditorView: View {
                                             mediaList
                                         }
                                     }
-                                    .background(Studio.panel)
+                                    .background(WorkspaceStrip.surface)
                                     .frame(width: separate ? sideWidth : browserWidth)
                                     .dropDestination(for: String.self) { items, _ in move(items, to: .browser) }
                                 } else {
@@ -106,13 +106,14 @@ struct EditorView: View {
                                         } else {
                                             if !sideBySide {
                                                 panelHeader("Program", note: resolution, panel: .monitor)
+                                                    .background { WorkspaceStrip() }
                                             }
                                             preview
                                         }
                                         EditorTransport(model: model, player: model.player)
                                             .frame(height: sideBySide ? 44 : 48)
                                     }
-                                    .background(Studio.panel)
+                                    .background(WorkspaceStrip.surface)
                                     .dropDestination(for: String.self) { items, _ in move(items, to: .monitor) }
                                 }
                             }
@@ -264,11 +265,23 @@ struct EditorView: View {
         arrangement = panels
     }
 
+    // Mirror explicit choices only. A saved workspace can show several tabs at
+    // once, so inferring focus on rotation would override the compact default.
+    private func selectPane(_ pane: EditorPane) {
+        switch pane {
+        case .effects: tab = .effects
+        case .controls: tab = .controls
+        case .project: tab = .project
+        case .sequence, .program: tab = .timeline
+        }
+        if savedPanels.custom != nil { arrangement.reveal(pane) }
+    }
+
     private func workspace(_ canvas: PanelLayout) -> some View {
         let binding = Binding(get: { arrangement }, set: { arrangement = $0 })
         return PanelWorkspace(arrangement: binding, layout: canvas, monitorPercent: $monitorPercent,
                               browserPercent: $browserPercent, resizingEnabled: !model.isDragging && !showVoiceOver,
-                              restore: restoreLayout) { pane in
+                              restore: restoreLayout, select: selectPane) { pane in
             switch pane {
             case .project:
                 mediaList
@@ -277,6 +290,7 @@ struct EditorView: View {
                     panelHeader("Program", note: resolution, panel: .monitor, arranged: true)
                         .modifier(PanelToolbar(scroll: true))
                         .padding(.trailing, arrangement.usesOriginalHeader(.program) ? 44 : 0)
+                        .background { WorkspaceStrip() }
                     preview
                     EditorTransport(model: model, player: model.player).frame(height: 48)
                 }
@@ -285,7 +299,7 @@ struct EditorView: View {
             case .effects, .controls:
                 let separate = arrangement.floating || arrangement.dock(of: .controls) != arrangement.dock(of: .effects)
                 EditorEffects(model: model, controls: pane == .controls, paired: separate) {
-                    arrangement.reveal(.controls)
+                    selectPane(.controls)
                 }
             }
         }
@@ -401,10 +415,10 @@ struct EditorView: View {
 
     private func effectsPanel(controls: Bool, paired: Bool = false) -> some View {
         EditorEffects(model: model, controls: controls, paired: paired) {
-            if !paired { tab = .controls }
+            if !paired { selectPane(.controls) }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(Studio.panel)
+        .background(WorkspaceStrip.surface)
     }
 
     private func inspector(width: CGFloat) -> some View {
@@ -422,10 +436,10 @@ struct EditorView: View {
                 }
                 .accessibilityLabel("Combine effects tabs")
             }
-            .background(Studio.canvas)
+            .background { WorkspaceStrip() }
             effectsPanel(controls: true, paired: true)
         }
-        .background(Studio.panel)
+        .background(WorkspaceStrip.surface)
         .frame(width: width)
     }
 
@@ -452,19 +466,23 @@ struct EditorView: View {
         let items: [Tab] = separate ? [first, .effects] : [first, .effects, .controls]
         return GeometryReader { area in
             let movable = first == .project
-            let narrow = area.size.width < (movable ? 274 : 228) && !separate
+            let narrow = area.size.width < 228 && !separate
             HStack(spacing: 0) {
                 ForEach(items, id: \.self) { item in
                     let paired = separate || (first == .timeline && splitEffects)
                     let selectedEffect = tab == .effects || tab == .controls
                     let active = item == first ? !selectedEffect : tab == item || (paired && selectedEffect)
                     Button {
-                        tab = item
+                        switch item {
+                        case .effects: selectPane(.effects)
+                        case .controls: selectPane(.controls)
+                        case .project, .timeline: tab = item
+                        }
                     } label: {
                         let symbol = item == .effects ? "sparkles" : (item == .controls ? "slider.horizontal.3" : "rectangle.stack")
                         let iconOnly = (narrow && (item != .effects || area.size.width < 160))
                             || (typeSize.isAccessibilitySize && area.size.width < 420)
-                        WorkspaceTab(title: item.rawValue, selected: active, movable: movable,
+                        WorkspaceTab(title: item.rawValue, selected: active,
                                      compactSymbol: iconOnly ? symbol : nil)
                     }
                     .buttonStyle(.plain)
@@ -476,7 +494,7 @@ struct EditorView: View {
             }
         }
         .frame(height: 44)
-        .background(Studio.canvas)
+        .background { WorkspaceStrip() }
     }
 
     @ViewBuilder
@@ -534,6 +552,7 @@ struct EditorView: View {
             .disabled(model.isDragging)
             .modifier(PanelToolbar(scroll: docked && savedPanels.custom != nil))
             .padding(.trailing, docked && savedPanels.custom != nil && arrangement.usesOriginalHeader(.sequence) ? 44 : 0)
+            .background { WorkspaceStrip() }
             if !docked && (tab == .effects || tab == .controls) {
                 if splitEffects {
                     mobileEffects
@@ -548,7 +567,7 @@ struct EditorView: View {
                     .overlay(alignment: .leading) { multiSelectButton }
                     // A gesture reapplies its original tracks, overwriting any second-finger edit.
                     .disabled(model.isDragging)
-                    .background(Color(uiColor: .tertiarySystemBackground))
+                    .background(WorkspaceStrip.surface)
                 EditorTimeline(model: model, duckingTrack: $duckingTrack) { cut = TransitionCut(id: $0) }
             }
         }
@@ -779,7 +798,9 @@ struct EditorView: View {
         .foregroundStyle(selected ? Color.white : Studio.muted)
         .padding(.horizontal, 7)
         .frame(height: 28)
-        .background(selected ? Studio.header : Color.clear, in: .rect(cornerRadius: 4))
+        .overlay(alignment: .bottom) {
+            if selected { Rectangle().fill(Studio.sky).frame(height: 1).padding(.horizontal, 7) }
+        }
         .frame(minWidth: 44, minHeight: 44)
         .contentShape(Rectangle())
     }
@@ -805,7 +826,7 @@ struct EditorView: View {
                 ProjectBinBrowser(model: model) { projectGrid }
             }
         }
-        .background(Studio.panel)
+        .background(WorkspaceStrip.surface)
     }
 
     private var projectGrid: some View {
