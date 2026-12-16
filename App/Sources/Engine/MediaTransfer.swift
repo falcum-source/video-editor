@@ -188,12 +188,18 @@ enum MediaTransfer {
                     return try await drawImage(provider, name: name)
                 }
             } catch {
-                // Too large is final; anything else tries the next way.
+                // Never retry a changed file or an exhausted disk as a full in-memory download.
+                if stopsImport(error) { throw error }
                 if let failure = error as? Failure, case .tooLarge = failure { throw error }
                 lastError = error
             }
         }
         throw lastError
+    }
+
+    private static func stopsImport(_ error: Error) -> Bool {
+        error is CancellationError || error is MediaImportStorage.Changed ||
+            (error as? CocoaError)?.code == .fileWriteOutOfSpace || (error as? POSIXError)?.code == .ENOSPC
     }
 
     static let folderPrefix = "Transfer-"
@@ -233,7 +239,7 @@ enum MediaTransfer {
                         return
                     }
                     do {
-                        try FileManager.default.copyItem(at: url, to: target)
+                        try MediaImportStorage.copy(url, to: target)
                         done.resume()
                     } catch {
                         done.resume(throwing: error)
@@ -243,8 +249,9 @@ enum MediaTransfer {
             return target
         } catch {
             do {
+                if stopsImport(error) { throw error }
                 let data = try await loadBytes(provider, type: type, pngFallback: pngFallback)
-                try data.write(to: target)
+                try data.write(to: target, options: .atomic)
                 return target
             } catch {
                 try? FileManager.default.removeItem(at: folder)
@@ -320,7 +327,7 @@ enum MediaTransfer {
         let folder = try newFolder()
         let target = folder.appendingPathComponent(url.lastPathComponent)
         do {
-            try FileManager.default.copyItem(at: url, to: target)
+            try await MediaImportStorage.coordinatedCopy(url, to: target)
         } catch {
             try? FileManager.default.removeItem(at: folder)
             throw error

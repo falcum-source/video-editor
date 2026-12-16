@@ -141,7 +141,7 @@ extension EditorModel {
             let added = staged.map(\.item)
             if Task.isCancelled || self.isGone {
                 // Only fresh UUID files from this batch. The project has not seen them yet.
-                for item in added { try? FileManager.default.removeItem(at: self.library.url(item)) }
+                for media in staged { self.library.discard(media) }
                 return
             }
             for media in staged {

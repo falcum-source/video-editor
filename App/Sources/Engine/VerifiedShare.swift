@@ -130,8 +130,8 @@ final class VerifiedShare: Identifiable, Sendable {
         }
     }
 
-    private static func copy(_ source: URL, token: String, to destination: URL, limit: Int64,
-                             copyOnWrite: (URL, URL) -> Bool) throws -> Int64 {
+    static func copy(_ source: URL, token: String, to destination: URL, limit: Int64,
+                     copyOnWrite: (URL, URL) -> Bool) throws -> Int64 {
         guard let original = MediaFileIdentity.readOnWorker(source), original.renderToken == token else {
             throw Failure.changed
         }
