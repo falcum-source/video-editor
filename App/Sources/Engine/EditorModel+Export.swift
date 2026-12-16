@@ -115,6 +115,9 @@ extension EditorModel {
                 guard !item.fileName.isEmpty, FileManager.default.isReadableFile(atPath: url.path) else {
                     throw ExportError.failed("Couldn’t read “\(item.name)”. Restore the original media or relink and export again.")
                 }
+                if item.kind == .image, !library.pictureRevisions.matches(url, named: item.fileName) {
+                    throw ExportError.failed("Couldn’t verify “\(item.name)”. Reopen the project and review the picture before exporting.")
+                }
                 checked.insert(item.id)
             }
             // Same count, different mic. Live edits without any known IDs
