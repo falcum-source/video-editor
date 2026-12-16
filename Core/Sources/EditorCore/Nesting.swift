@@ -7,7 +7,7 @@ import Foundation
 // - It is placed on a timeline through a media item of kind `.sequence` whose id is the nested sequence's id: to
 //   the rest of the model a compound clip is a clip of media with a known length (`MediaItem.duration`, kept by
 //   `refreshNestedMedia()` at least as long as the sequence and as every use of it). It is moved, trimmed, cut,
-//   sped up and linked like a video clip; one with sound gets a linked sound clip on an audio track, like a video.
+//   sped up and linked like a video clip. Picture-only selections on one lane can retain their own sound.
 // - `nest(clipIDs:)` makes one from clips of the timeline, `unnest(_:)` puts them back.
 // - Editing inside: `focused(on:)` gives a project whose `tracks` are the nested sequence's, on which every edit
 //   works unchanged; `absorb(_:)` writes such a project back into the one it came from.
@@ -159,8 +159,9 @@ extension Project {
     /// Turns clips into one compound clip: their linked clips come along, each track they are on becomes a track
     /// of a new nested sequence (in the same order, with the same names), and they keep their places relative to
     /// the earliest of them. The compound clip covers them all, on the lowest of their video tracks that is free
-    /// there (another video track, or a new one, otherwise); if they have sound, a linked sound clip of it goes on
-    /// one of their audio tracks in the same way. Gives the compound clip's id (the picture's, when there is one).
+    /// there (another video track, or a new one, otherwise). A single unpaired video lane keeps its sound on that
+    /// lane when free. Other mixes use a sound clip on an audio track, linked to the picture when there is one.
+    /// Gives the compound clip's id (the picture's, when there is one).
     @discardableResult
     public mutating func nest(clipIDs: [UUID], name: String? = nil) throws -> UUID {
         try transact { p in try p.nestNow(clipIDs, name: name) }
@@ -206,12 +207,18 @@ extension Project {
         refreshNestedMedia()
         let hasSound = mediaItem(seq.id)?.hasAudio ?? false
 
-        let link: UUID? = !videoFrom.isEmpty && hasSound ? UUID() : nil
+        // A picture with its own audio keeps the original lane's mix. Moving
+        // it to an unrelated free microphone lane can unmute that recording
+        // or lose its fader, effects and sends.
+        let keepOnPicture = audioFrom.isEmpty && videoFrom.count == 1 &&
+            tracks.contains { $0.id == videoFrom[0] && !$0.clips.contains { $0.range.overlaps(range) } }
+        let separateSound = hasSound && !keepOnPicture
+        let link: UUID? = !videoFrom.isEmpty && separateSound ? UUID() : nil
         var made: [UUID] = []
         if !videoFrom.isEmpty {
             made.append(placeCompound(seq.id, range: range, kind: .video, preferring: videoFrom, link: link))
         }
-        if hasSound {
+        if separateSound {
             made.append(placeCompound(seq.id, range: range, kind: .audio, preferring: audioFrom, link: link))
         }
         return made[0]
@@ -306,12 +313,24 @@ extension Project {
     /// whether it is played here (`kept`: false for a multicam angle that isn't shown or heard, a picture track
     /// when `picture` is false, a sound track when `sound` is false). `ids`: derived from the compound clip's
     /// (the same every time, for playing) or new ones (for `unnest`).
-    func contentTracks(of compound: Clip, picture: Bool, sound: Bool, ids: ContentIDs) -> [(track: Track, kept: Bool)] {
+    func contentTracks(of compound: Clip, picture: Bool, sound: Bool, ids: ContentIDs,
+                       suppressLinkedSound: Bool = false) -> [(track: Track, kept: Bool)] {
         guard let inner = sequenceTracks(compound.mediaID) else { return [] }
         let multicam = nestedSequence(compound.mediaID)?.multicam
         let a = compound.sourceStart, b = compound.sourceStart + compound.sourceDuration
         guard b > a, compound.duration > .zero else { return [] }
         let speed = compound.isRemapped ? Double(b.flicks - a.flicks) / Double(compound.duration.flicks) : compound.speed
+        // A linked sound still owns the recording when its track is muted,
+        // disabled, on another camera angle or outside this trimmed window.
+        // Resolve ownership before cutting and dropping those tracks.
+        var owned: [UUID: Set<UUID>] = [:]
+        if suppressLinkedSound {
+            for track in inner where track.kind == .audio {
+                for clip in track.clips {
+                    if let link = clip.linkID { owned[link, default: []].insert(clip.mediaID) }
+                }
+            }
+        }
         var renamedLinks: [UUID: UUID] = [:]
         func newID(_ old: UUID) -> UUID {
             ids == .derived ? UUID.derived(compound.id, old) : UUID()
@@ -352,6 +371,7 @@ extension Project {
                 c.id = newID(clip.id)
                 if ids == .fresh { c.renewEffectIDs() }
                 if let l = clip.linkID {
+                    if track.kind == .video, owned[l]?.contains(clip.mediaID) == true { c.muted = true }
                     if renamedLinks[l] == nil { renamedLinks[l] = newID(l) }
                     c.linkID = renamedLinks[l]
                 }
@@ -378,14 +398,23 @@ extension Project {
         }
         let picture = track.kind == .video && !track.hidden
         let sound = (track.kind == .audio || !soundLinked) && !track.muted && !compound.muted
-        return contentTracks(of: compound, picture: picture, sound: sound, ids: .derived).compactMap { entry in
+        guard picture || sound else { return [] }
+        // The compound's picture and sound can be on different hosts. Inner
+        // clips get different IDs on each host. Resolve the sound here so
+        // the flattened picture cannot supply a second copy by accident.
+        return contentTracks(of: compound, picture: picture || sound, sound: sound, ids: .derived,
+                             suppressLinkedSound: sound).compactMap { entry in
             var t = entry.track
-            if !entry.kept {
-                t.muted = true
-                if t.kind == .video { t.hidden = true }
+            guard entry.kept else { return nil }
+            if t.kind == .video {
+                if !sound { t.muted = true }
+                if !picture { t.hidden = true }
+                // A hidden picture may still carry an unpaired microphone.
+                // Route it through the sound host's fader, mute and sends.
+                // A muted neighbour or title can still define the other
+                // side of an audible crossfade. Keep the whole lane together.
+                if t.hidden, !t.clips.contains(where: { !$0.muted && $0.isEnabled && hasSound($0) }) { return nil }
             }
-            // Video clips that play their own sound are heard from a hidden track too.
-            if t.kind == .video, !picture { t.hidden = true }
             // Neither seen nor heard here: no track for it.
             if t.muted, t.kind == .audio || t.hidden { return nil }
             if compound.volume != 1 {
