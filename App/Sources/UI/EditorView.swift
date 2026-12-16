@@ -10,6 +10,7 @@ struct EditorView: View {
     @Environment(\.supportsMultipleWindows) private var supportsMultipleWindows
     @Environment(\.openWindow) private var openWindow
     @State private var controlWindowID = UUID()
+    @State private var controlAnchor = EffectWindowAnchor()
     @Environment(\.dynamicTypeSize) private var typeSize
     @Environment(\.scenePhase) private var phase
 
@@ -243,6 +244,7 @@ struct EditorView: View {
             if playing { compactBrowser = false }
         }
         .onAppear { if sessionTab == nil { sessionTab = tab } }
+        .background(controlAnchor.frame(width: 0, height: 0))
         .onDisappear { controlWindows.disconnect(controlWindowID) }
         .onChange(of: ObjectIdentifier(model)) { _, _ in
             controlWindows.disconnect(controlWindowID)
@@ -868,7 +870,7 @@ struct EditorView: View {
             Toggle(viewport.orderTitle, isOn: $timelineFirst)
             if UIDevice.current.userInterfaceIdiom == .pad && supportsMultipleWindows {
                 Button("Open Effect Controls Window", systemImage: "macwindow.badge.plus") {
-                    controlWindows.connect(controlWindowID, model: model, mask: $activeMask)
+                    controlWindows.connect(controlWindowID, model: model, mask: $activeMask, origin: controlAnchor.scene)
                     openWindow(value: controlWindowID)
                 }
                 .disabled(cannotLeaveProject)

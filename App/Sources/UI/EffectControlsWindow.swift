@@ -1,23 +1,78 @@
 import Combine
 import SwiftUI
+import UIKit
+
+/// Capture the actual editor window. A menu action can run while a different
+/// Stage Manager window is key, even another editor of the same project.
+struct EffectWindowAnchor: UIViewRepresentable {
+    private final class Reference {
+        weak var view: UIView?
+    }
+
+    private let reference = Reference()
+    var scene: UIWindowScene? { reference.view?.window?.windowScene }
+
+    func makeUIView(context: Context) -> UIView {
+        let view = UIView()
+        view.isUserInteractionEnabled = false
+        reference.view = view
+        return view
+    }
+
+    func updateUIView(_ uiView: UIView, context: Context) {
+        reference.view = uiView
+    }
+}
 
 // A window addresses a live editor, not a saved project. A restored scene must never
 // open a second copy, even if a different editor has since opened that same project.
 @MainActor
 final class EffectWindowStore: ObservableObject {
-    struct Session {
+    final class Session {
         weak var model: EditorModel?
         let mask: Binding<UUID?>
+        weak var origin: UIWindowScene?
+        var activation: AnyCancellable?
+
+        init(model: EditorModel, mask: Binding<UUID?>, origin: UIWindowScene?) {
+            self.model = model
+            self.mask = mask
+            self.origin = origin
+        }
     }
 
     @Published private(set) var sessions: [UUID: Session] = [:]
 
-    func connect(_ id: UUID, model: EditorModel, mask: Binding<UUID?>) {
-        sessions[id] = Session(model: model, mask: mask)
+    func connect(_ id: UUID, model: EditorModel, mask: Binding<UUID?>, origin: UIWindowScene?) {
+        sessions[id] = Session(model: model, mask: mask, origin: origin)
     }
 
     func disconnect(_ id: UUID) {
         if sessions[id] != nil { sessions.removeValue(forKey: id) }
+    }
+
+    // Dismissing the only foreground window sends a full-screen iPad to
+    // SpringBoard. On explicit Close, wait for this editor to become active.
+    // Never create a scene or redirect an orphan to a replacement project.
+    func close(_ id: UUID, dismiss: @escaping () -> Void) {
+        guard let session = sessions[id], let model = session.model, !model.retired,
+              let editor = session.origin, editor.activationState != .unattached,
+              editor.activationState != .foregroundActive else {
+            dismiss()
+            return
+        }
+        guard session.activation == nil else { return }
+        let finish = { [weak self, weak session] in
+            guard let session, self?.sessions[id] === session, session.activation != nil else { return }
+            session.activation = nil
+            dismiss()
+        }
+        session.activation = NotificationCenter.default.publisher(for: UIScene.didActivateNotification, object: editor)
+            .sink { _ in finish() }
+        UIApplication.shared.requestSceneSessionActivation(editor.session, userActivity: nil, options: nil) { _ in
+            // iPadOS can deny a scene change. Close must still work.
+            finish()
+        }
     }
 }
 
@@ -29,8 +84,10 @@ struct EffectControlsWindow: View {
     var body: some View {
         Group {
             if let id, let session = store.sessions[id], let model = session.model {
-                WindowInspector(model: model) { dismissWindow(value: id) }
-                    .environment(\.editingMask, session.mask)
+                WindowInspector(model: model) {
+                    store.close(id) { [dismissWindow] in dismissWindow(value: id) }
+                }
+                .environment(\.editingMask, session.mask)
             } else {
                 ContentUnavailableView {
                     Label("Editor closed", systemImage: "slider.horizontal.3")
