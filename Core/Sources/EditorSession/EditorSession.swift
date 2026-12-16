@@ -221,6 +221,9 @@ public final class EditorSession {
         var influence: Double?
         var breakHandles: Bool?
         var point: PointRequest?
+        /// For `applyMusicRemix`: the plan worked out and how its joins are crossfaded.
+        var plan: MusicRemixPlan?
+        var crossfade: MusicRemixCrossfade?
         var spatial: SpatialInterpolation?
         /// For `lumetri`: a colour (three numbers 0…1) and the frame's width over its height (with `point`, the place
         /// in the frame from its centre).
@@ -740,6 +743,9 @@ public final class EditorSession {
                 let board = try p.copyKeyframes(property, of: id, at: times)
                 _ = try p.pasteKeyframes(board, into: target, of: id, at: time)
             }
+        case "applyMusicRemix":
+            let id = try need(r.clipID), plan = try need(r.plan)
+            try perform("Remix") { _ = try $0.applyMusicRemix(plan, to: id, at: r.time, crossfade: r.crossfade ?? .short) }
         case "setMotionPath":
             let id = try need(r.clipID), on = try need(r.on)
             try perform(on ? "Motion path" : "Remove motion path") { try $0.setMotionPath(on, of: id) }
