@@ -501,7 +501,7 @@ struct TranscriptPanel: View {
         VStack(spacing: 4) {
             if reviewingSpeakers {
                 TranscriptSpeakerReview(model: model, document: doc, selection: $selection,
-                                        filter: $reviewFilter, source: source) {
+                                        filter: $reviewFilter, source: source, stacked: layout.stackSearch) {
                     lastConfirmation = nil
                     reviewingSpeakers = false
                 }

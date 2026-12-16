@@ -301,6 +301,7 @@ final class EditorModel: ObservableObject {
         speakerAudition.stop()
         if audioAnalysis.job == .remix { audioAnalysis.cancel() }
         cancelHighlights()
+        cancelCaptions()
         cancelAnalysis()
         // A drag that never ended (its screen went away under the finger) didn't happen.
         cancelDrag()
@@ -910,6 +911,7 @@ final class EditorModel: ObservableObject {
     func retire() {
         guard !retired else { return }
         retired = true
+        for task in reverseProgress.jobs.values { task.cancel() }
         showScopes([])
         cancelSave()
         player.pause()
@@ -917,6 +919,7 @@ final class EditorModel: ObservableObject {
         speakerAudition.stop()
         if audioAnalysis.job == .remix { audioAnalysis.cancel() }
         cancelHighlights()
+        cancelCaptions()
         cancelAnalysis()
     }
 

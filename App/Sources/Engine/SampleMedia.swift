@@ -363,6 +363,9 @@ enum SampleMedia {
     /// 3 s each (640×360, 30 fps) back to back from 0; a second video track with a yellow 400×400 picture from
     /// 2 s to 5 s at scale 0.5; a 9 s tone on A1. Project 1280×720 at 30 fps, named "Demo".
     static func makeDemoProject(in store: ProjectStore) async throws -> Project {
+        #if DEBUG
+        if SubjectStillDemo.enabled { return try await SubjectStillDemo.makeProject(in: store) }
+        #endif
         let settings = ProjectSettings(width: 1280, height: 720, frameRate: .fps30)
         var project = try store.create(name: "Demo", settings: settings)
         let library = MediaLibrary(folder: store.mediaFolder(project.id))

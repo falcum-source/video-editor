@@ -34,6 +34,7 @@ extension EditorModel {
             return false
         }
         guard !Task.isCancelled, !isGone else { return false }
+        let sources = CaptionAudioGuard(reviewed, library: library)
         let allowed = await TimelineTranscriber.requestPermission()
         guard !progress.isCancelled, !Task.isCancelled, !isGone else { return false }
         guard allowed else {
@@ -56,7 +57,6 @@ extension EditorModel {
         if choice == .automatic, tries[0] != timeline { tries.append(timeline) }
         let rate = timeline.settings.frameRate
         let report = progress.reporter()
-        let sources = AudioScanSources(library)
         var words: [TranscribedWord] = []
         var gaps: [TimeRange] = []
         var failure: Error?
@@ -66,33 +66,29 @@ extension EditorModel {
                 message = "The timeline changed during recognition. Generate captions again."
                 return false
             }
-            if let changed = CaptionInputs.unverifiedRecording(in: listening, matches: { item in
-                library.entry(item.id)?.matchesCensorTracks(of: item) == true
-            }) {
-                message = "Can’t verify the audio tracks in “\(changed.name)”. Restore the original recording and reopen the project."
-                return false
-            }
             guard await prepareCaptionAudio(listening) else { return false }
             guard timelinePath == reviewedPath, CaptionInputs.match(project, timeline) else {
                 message = "The audio changed. Choose what to listen to again."
                 return false
             }
-            guard let built = CompositionBuilder.build(listening, library: library, filler: nil,
-                                                       measuredSources: sources) else {
+            let pinned: ExportAudioSources
+            do { pinned = try sources.capture(listening) }
+            catch {
+                message = error.localizedDescription
+                return false
+            }
+            let verified = await sources.isCurrent()
+            guard !progress.isCancelled, !Task.isCancelled, !isGone else { return false }
+            guard verified, timelinePath == reviewedPath, CaptionInputs.match(project, timeline) else {
+                message = CaptionAudioGuard.Changed().errorDescription
+                return false
+            }
+            if pinned.inputs.isEmpty {
                 failure = failure ?? TimelineTranscriber.Failure.noSound
                 continue
             }
-            // Validate the actual inserted streams (including reversed media).
-            // A replacement may have the old filename and microphone IDs.
-            guard await sources.isCurrent(all: true) else {
-                if !isGone, !Task.isCancelled, !progress.isCancelled {
-                    message = "A recording changed. Check the audio and generate captions again."
-                }
-                return false
-            }
-            guard !isGone, !Task.isCancelled, !progress.isCancelled else { return false }
-            guard timelinePath == reviewedPath, CaptionInputs.match(project, timeline) else {
-                message = "The audio changed. Choose what to listen to again."
+            guard let built = CompositionBuilder.build(listening, library: library, filler: nil, exportAudio: pinned) else {
+                message = "Couldn’t read all selected audio. Check the recordings and wait for reversed clips to finish."
                 return false
             }
             // A second try (everything) has the bar's second half.
@@ -123,6 +119,9 @@ extension EditorModel {
                 }
             } catch is CancellationError {
                 return false
+            } catch let changed as CaptionAudioGuard.Changed {
+                if !progress.isCancelled, !Task.isCancelled, !isGone { message = changed.errorDescription }
+                return false
             } catch {
                 failure = error
             }
@@ -132,7 +131,7 @@ extension EditorModel {
         guard !progress.isCancelled else { return false }
         // A drag takes every change into its own undo step: this waits for its end.
         while isDragging, !isGone, !Task.isCancelled, !progress.isCancelled { try? await Task.sleep(nanoseconds: 100_000_000) }
-        guard await sources.isCurrent(all: true) else {
+        guard await sources.isCurrent() else {
             if !progress.isCancelled, !Task.isCancelled, !isGone {
                 message = "A recording changed. Check the audio and generate captions again."
             }
@@ -156,9 +155,8 @@ extension EditorModel {
         let request = CaptionGeneration(project: project, path: timelinePath, style: style, previous: previous, files: nil)
         let added = await prepareCaptions(request, heard: words, sources: sources)
         guard added else {
-            if !gaps.isEmpty, await sources.isCurrent(all: true) {
-                retainRetryGaps(gaps, for: timeline, path: reviewedPath)
-            }
+            guard !progress.isCancelled, !Task.isCancelled, !isGone, await sources.isCurrent() else { return false }
+            retainRetryGaps(gaps, for: timeline, path: reviewedPath)
             return false
         }
         progress.rememberGaps(gaps, in: self)
@@ -290,8 +288,7 @@ extension EditorModel {
 
     @MainActor
     private func prepareCaptions(_ request: CaptionGeneration, heard: [TranscribedWord] = [],
-                                 allowPartial: Bool = false,
-                                 sources: AudioScanSources? = nil) async -> Bool {
+                                 allowPartial: Bool = false, sources: CaptionAudioGuard? = nil) async -> Bool {
         let progress = captionProgress
         let worker = Task.detached(priority: .userInitiated) {
             try request.prepare(heard: heard, allowPartial: allowPartial)
@@ -339,9 +336,7 @@ extension EditorModel {
                 try await transcripts.checkForAudition(id)
             }
             try await tracked?.validate(in: library)
-            if let sources, !(await sources.isCurrent(all: true)) {
-                throw CaptionGeneration.Issue(reason: "A recording changed. Check the audio and generate captions again.")
-            }
+            if let sources, !(await sources.isCurrent()) { throw CaptionAudioGuard.Changed() }
             guard !isGone, !progress.isCancelled, !Task.isCancelled else { return false }
             guard !isDragging, request.isCurrent(in: project, path: timelinePath, transcripts: transcripts.all) else {
                 message = "The timeline or transcript changed. Generate captions again."

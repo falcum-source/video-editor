@@ -1,6 +1,31 @@
+import UIKit
 import XCTest
 
 final class CaptionTimingPanelTests: XCTestCase {
+    @MainActor
+    func testCaptionExitAtLargeTextInBothOrientations() {
+        continueAfterFailure = false
+        let device = XCUIDevice.shared
+        let original = device.orientation
+        defer { device.orientation = original }
+        device.orientation = .portrait
+        let app = XCUIApplication()
+        app.launchArguments = ["-demo", "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXL"]
+        app.launch()
+        let captions = app.buttons["Auto captions"]
+        for orientation in [UIDeviceOrientation.portrait, .landscapeLeft] {
+            device.orientation = orientation
+            XCTAssertTrue(captions.waitForHittable(timeout: 30))
+            assertMinimumTouchTarget(captions)
+            captions.tap()
+            let close = app.buttons["Close"].firstMatch
+            XCTAssertTrue(close.waitForHittable())
+            assertMinimumTouchTarget(close)
+            close.tap()
+            XCTAssertTrue(app.buttons["Back to projects"].waitForHittable())
+        }
+    }
+
     @MainActor
     func testMixedTitleTrackIsProtected() {
         continueAfterFailure = false
@@ -26,7 +51,7 @@ final class CaptionTimingPanelTests: XCTestCase {
         app.buttons["Regroup captions"].tap()
         XCTAssertTrue(app.staticTexts["captions.timingWarning"].appears(within: 5))
         XCTAssertFalse(app.buttons["Review changes"].isEnabled)
-        let shot = XCTAttachment(screenshot: app.screenshot())
+        let shot = XCTAttachment(screenshot: app.editorScreenshot())
         shot.name = "Protect mixed tracks when regrouping captions"
         shot.lifetime = .keepAlways
         add(shot)
@@ -49,6 +74,9 @@ final class CaptionTimingPanelTests: XCTestCase {
             XCTAssertTrue(app.buttons["To"].exists)
             XCTAssertFalse(app.switches["Hide original track"].exists)
         }
+        let close = app.buttons["Close auto captions"]
+        XCTAssertTrue(close.waitForHittable())
+        assertMinimumTouchTarget(close)
         app.buttons["Back to auto captions"].tap()
         XCTAssertTrue(app.buttons["Apply to track"].appears(within: 5))
     }

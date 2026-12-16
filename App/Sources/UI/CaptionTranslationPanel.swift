@@ -32,13 +32,42 @@ struct CaptionTranslationPanel: View {
     var body: some View {
         VStack(spacing: 0) {
             HStack(spacing: 0) {
-                Button(action: back) {
-                    Image(systemName: "chevron.left").frame(width: 46, height: 46).contentShape(Rectangle())
+                if job == nil {
+                    Button(action: back) {
+                        Image(systemName: "chevron.left").font(.system(size: 17))
+                            .frame(width: 46, height: 46).contentShape(Rectangle())
+                    }
+                    .accessibilityLabel("Back to auto captions")
                 }
-                .accessibilityLabel("Back to auto captions")
-                .disabled(job != nil)
-                Text("Translate captions").font(.subheadline.bold()).accessibilityAddTraits(.isHeader)
+                Text("Translate captions").font(.subheadline.bold())
+                    .lineLimit(1).minimumScaleFactor(0.65)
+                    .padding(.leading, job == nil ? 0 : 12)
+                    .accessibilityAddTraits(.isHeader)
                 Spacer(minLength: 0)
+                if let active = job {
+                    // The only exit during translation must fit even when the
+                    // progress text wraps below the fold in a short window.
+                    Button(role: .cancel) {
+                        if job?.id == active.id { job = nil }
+                    } label: {
+                        Text("Cancel").font(.footnote.bold())
+                            .lineLimit(1).minimumScaleFactor(0.7)
+                            .padding(.horizontal, 12)
+                            .frame(minWidth: 46, minHeight: 46)
+                            .contentShape(Rectangle())
+                    }
+                    .foregroundStyle(Studio.sky)
+                    .layoutPriority(1)
+                    .accessibilityLabel("Cancel translation")
+                    .keyboardShortcut(.cancelAction)
+                } else {
+                    Button(action: done) {
+                        Image(systemName: "xmark").font(.system(size: 17))
+                            .frame(width: 46, height: 46).contentShape(Rectangle())
+                    }
+                    .accessibilityLabel("Close auto captions")
+                    .keyboardShortcut(.cancelAction)
+                }
             }
             .background(Color.white.opacity(0.04))
             Divider()
@@ -161,12 +190,13 @@ struct CaptionTranslationPanel: View {
     private func running(_ task: Job) -> some View {
         #if canImport(Translation)
         if #available(iOS 18.0, *) {
-            VStack(spacing: 10) {
+            ScrollView {
                 ProgressView("Translating on device…")
-                Button("Cancel translation", role: .cancel) { job = nil }
-                    .frame(minHeight: 46).foregroundStyle(Studio.sky)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding()
+                    .frame(maxWidth: .infinity)
             }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .scrollBounceBehavior(.basedOnSize)
             .translationTask(TranslationSession.Configuration(source: task.pair.from, target: task.pair.to)) { session in
                 await run(task, with: session)
             }

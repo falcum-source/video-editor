@@ -8,13 +8,128 @@ struct TranscriptSpeakerReview: View {
     @Binding var selection: ClosedRange<Int>?
     @Binding var filter: TranscriptDocument.ReviewFilter
     let source: UUID?
+    let stacked: Bool
     let close: () -> Void
+    @State private var pinned: SpeakerExample?
+    @State private var playingExample = false
+    private struct Search: Equatable, Sendable {
+        let documentID: UUID
+        let source: UUID?
+        let selection: ClosedRange<Int>
+        let detected: [ClosedRange<Int>]
+    }
+    @State private var found: (search: Search, choices: [SpeakerExample])?
+
+    private var search: Search? {
+        guard let selection, document.position(of: selection, in: .all) != nil,
+              pinned != nil || example(selection) == nil else { return nil }
+        return Search(documentID: document.id, source: source, selection: selection, detected: document.detected)
+    }
+
+    private var choices: [SpeakerExample] {
+        guard let found, found.search == search else { return [] }
+        return found.choices.filter { $0 != pinned }
+    }
+
+    private func example(_ run: ClosedRange<Int>?) -> SpeakerExample? {
+        SpeakerExample(run, in: document, files: model.transcripts.all,
+                       inferred: model.transcripts.inferredSpeakerWords)
+    }
+
+    private var currentExample: SpeakerExample? {
+        guard let pinned, pinned.canCompare(selection, in: document),
+              pinned == example(pinned.run) else { return nil }
+        return pinned
+    }
 
     var body: some View {
+        let reference = currentExample
+        VStack(spacing: 2) {
+            let layout = stacked ? AnyLayout(VStackLayout(spacing: 2)) : AnyLayout(HStackLayout(spacing: 2))
+            layout {
+                header
+                controls(reference)
+            }
+            if let reference {
+                let word = document.words[reference.run.lowerBound]
+                let label = word.speakerLabel(in: model.transcripts.all[word.mediaID])
+                let rate = model.project.settings.frameRate
+                let summary = document.reviewSummary(reference.run, files: model.transcripts.all, rate: rate)
+                HStack(spacing: 2) {
+                    PassageButton(audition: model.speakerAudition, enabled: true, summary: summary,
+                                  example: label, time: rate.timecode(word.start), playingExample: $playingExample) {
+                        guard reference == currentExample else { return }
+                        preview(reference.run)
+                    }
+                    if !choices.isEmpty { examplesMenu(switching: true) }
+                }
+            }
+        }
+        .font(.footnote.weight(.semibold))
+        .task(id: search) {
+            guard let search else { found = nil; return }
+            let files = model.transcripts.all, inferred = model.transcripts.inferredSpeakerWords
+            let root = model.rootProject, doc = document
+            let task = Task.detached(priority: .userInitiated) {
+                SpeakerExample.choices(for: search.selection, in: doc, files: files, inferred: inferred, root: root)
+            }
+            let choices = await withTaskCancellationHandler {
+                await task.value
+            } onCancel: { task.cancel() }
+            guard !Task.isCancelled, self.search == search else { return }
+            found = (search, choices)
+        }
+        .onChange(of: selection) { _, _ in model.speakerAudition.stop() }
+        .onChange(of: reference) { _, value in
+            if value == nil { clearExample() }
+        }
+        .onChange(of: document.id) { _, _ in found = nil; clearExample() }
+        .onChange(of: source) { _, _ in found = nil; clearExample() }
+        .onDisappear { found = nil; clearExample() }
+    }
+
+    private func examplesMenu(switching: Bool) -> some View {
+        let request = search
+        return Menu {
+            Section("Compare within this recording") {
+                ForEach(choices, id: \.voice) { choice in
+                    let word = document.words[choice.run.lowerBound]
+                    let name = word.speakerLabel(in: model.transcripts.all[word.mediaID])
+                    let time = model.project.settings.frameRate.timecode(word.start)
+                    Button(name + " · " + time) {
+                        guard request == found?.search, request?.selection == selection,
+                              choice == example(choice.run), choice.canCompare(selection, in: document) else { return }
+                        model.speakerAudition.stop()
+                        playingExample = false
+                        pinned = choice
+                    }
+                }
+            }
+        } label: {
+            HStack(spacing: 0) {
+                Image(systemName: switching ? "arrow.triangle.2.circlepath" : "waveform")
+                    .frame(width: 44, height: 44)
+                if !switching && stacked { Text("Compare").lineLimit(1).minimumScaleFactor(0.75) }
+            }
+        }
+        .accessibilityLabel(switching ? "Switch voice example" : "Choose voice example")
+        .accessibilityHint("Pins a labelled passage without changing the selected words or assigning a speaker.")
+    }
+
+    private func clearExample() {
+        model.speakerAudition.stop()
+        pinned = nil
+        playingExample = false
+    }
+
+    private func preview(_ run: ClosedRange<Int>) {
+        model.speakerAudition.start(model: model, source: source, timeline: document.timeline, selection: run)
+    }
+
+    private var header: some View {
         let count = document.unlabelled.count
         let options = document.filterOptions(active: filter)
-        let summary = document.reviewSummary(selection, files: model.transcripts.all, rate: model.project.settings.frameRate)
-        HStack(spacing: 2) {
+        return HStack(spacing: 2) {
             Button {
                 model.speakerAudition.stop()
                 close()
@@ -52,6 +167,36 @@ struct TranscriptSpeakerReview: View {
                 .accessibilityLabel("Filter speaker passages")
                 .accessibilityValue(title(filter, detailed: true) + (index.map { ", \($0) of \(total)" } ?? ""))
             }
+        }
+    }
+
+    private func controls(_ reference: SpeakerExample?) -> some View {
+        let summary = document.reviewSummary(selection, files: model.transcripts.all, rate: model.project.settings.frameRate)
+        return HStack(spacing: 2) {
+            if reference == nil && !choices.isEmpty {
+                examplesMenu(switching: false)
+            } else {
+                Button {
+                    if reference != nil { clearExample() }
+                    else {
+                        model.speakerAudition.stop()
+                        pinned = example(selection)
+                    }
+                } label: {
+                    HStack(spacing: 0) {
+                        Image(systemName: reference == nil ? "pin" : "pin.slash")
+                            .frame(width: 44, height: 44)
+                        if stacked {
+                            Text(reference == nil ? "Pin" : "Unpin").lineLimit(1).minimumScaleFactor(0.75)
+                        }
+                    }
+                }
+                .accessibilityLabel(reference == nil ? "Pin voice example" : "Remove voice example")
+                .accessibilityHint(reference == nil ? "Select up to eight seconds of labelled words. Confirm detections first and avoid overlapping times."
+                                   : "Stops playback and removes the example.")
+                .disabled(reference == nil && example(selection) == nil)
+            }
+            if stacked { Spacer(minLength: 0) }
             ForEach([false, true], id: \.self) { forward in
                 Button {
                     navigate(forward: forward)
@@ -62,17 +207,11 @@ struct TranscriptSpeakerReview: View {
                 .accessibilityValue(summary)
                 .disabled(document.runs(filter).isEmpty)
             }
-            PassageButton(audition: model.speakerAudition, enabled: selection != nil, summary: summary) {
-                guard let selection else { return }
-                model.speakerAudition.start(model: model, source: source, timeline: document.timeline,
-                                            selection: selection)
+            PassageButton(audition: model.speakerAudition, enabled: selection != nil, summary: summary,
+                          example: nil, time: nil, playingExample: $playingExample) {
+                if let selection { preview(selection) }
             }
         }
-        .font(.footnote.weight(.semibold))
-        .onChange(of: selection) { _, _ in model.speakerAudition.stop() }
-        .onChange(of: document.id) { _, _ in model.speakerAudition.stop() }
-        .onChange(of: source) { _, _ in model.speakerAudition.stop() }
-        .onDisappear { model.speakerAudition.stop() }
     }
 
     private func title(_ option: TranscriptDocument.ReviewFilter, detailed: Bool = false) -> String {
@@ -123,26 +262,54 @@ struct TranscriptSpeakerReview: View {
         @ObservedObject var audition: SpeakerAudition
         let enabled: Bool
         let summary: String
+        let example: String?
+        let time: String?
+        @Binding var playingExample: Bool
         let play: () -> Void
 
         var body: some View {
+            let isExample = example != nil
+            let current = isExample == playingExample
+            let active = current && audition.active
             let error: String? = {
-                if case .failed(let message) = audition.state { return message }
+                if current, case .failed(let message) = audition.state { return message }
                 return nil
             }()
             Button {
-                if audition.active { audition.stop() }
-                else { play() }
+                if active { audition.stop() }
+                else {
+                    playingExample = isExample
+                    play()
+                }
             } label: {
-                ZStack {
-                    if audition.state == .preparing { ProgressView() }
-                    else { Image(systemName: audition.active ? "pause.fill" : "play.fill") }
-                }.frame(width: 44, height: 44)
+                HStack(spacing: 4) {
+                    ZStack {
+                        if current, audition.state == .preparing { ProgressView() }
+                        else { Image(systemName: active ? "pause.fill" : "play.fill") }
+                    }.frame(width: 44, height: 44)
+                    if let example, let time {
+                        ViewThatFits(in: .horizontal) {
+                            HStack {
+                                Text("Example · " + example).fixedSize()
+                                Spacer(minLength: 0)
+                                Text(time).font(.caption.monospacedDigit()).fixedSize()
+                            }
+                            VStack(alignment: .leading, spacing: 1) {
+                                Text("Example · " + example).lineLimit(2)
+                                Text(time).font(.caption.monospacedDigit()).lineLimit(1)
+                            }
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                        }
+                        .padding(.trailing, 8)
+                    }
+                }
+                .background(Studio.sky.opacity(isExample ? 0.10 : 0), in: .rect(cornerRadius: 5))
             }
-            .accessibilityLabel(audition.active ? "Pause speaker passage" : "Play speaker passage")
-            .accessibilityHint("Plays only the selected recording’s microphone tracks.")
-            .accessibilityValue(audition.state == .finished ? "Passage finished" : summary)
-            .disabled(!enabled && !audition.active)
+            .accessibilityLabel(isExample ? (active ? "Stop voice example" : "Play voice example")
+                                          : (active ? "Pause speaker passage" : "Play speaker passage"))
+            .accessibilityHint(isExample ? "Leaves the selection unchanged." : "Plays only the selected recording’s microphone tracks.")
+            .accessibilityValue(current && audition.state == .finished ? (isExample ? "Example finished" : "Passage finished") : summary)
+            .disabled(!enabled && !active)
             .alert("Can’t play passage", isPresented: Binding(get: { error != nil }, set: { shown in
                 if !shown, case .failed = audition.state { audition.stop() }
             })) {

@@ -254,4 +254,39 @@ final class ProjectExitTests: XCTestCase {
         XCTAssertTrue(session.closeProject())
         XCTAssertEqual(try store.open(project.id).name, "Latest")
     }
+
+    @MainActor
+    func testRecoveryKeepsOriginalEditedWordsWhenAnotherWindowRelinksAndOriginalGoesOffline() async throws {
+        let store = store()
+        var project = try store.create(name: "Guests")
+        let mic = MediaItem(name: "Guest", kind: .audio, fileName: "guest.m4a", duration: Time(seconds: 1), hasAudio: true)
+        project.media = [mic]
+        let media = store.mediaFolder(project.id)
+        let originalURL = media.appendingPathComponent(mic.fileName)
+        try Data([1]).write(to: originalURL)
+        try store.save(project)
+        let folder = store.folder(project.id).appendingPathComponent("Transcripts")
+        let transcripts = TranscriptStore(folder: folder, media: project.media)
+        let word = TranscriptWord(text: "Corrected", start: .zero, duration: Time(seconds: 0.5), speaker: 0)
+        let words = Transcript(mediaID: mic.id, locale: "en", words: [word], speakers: ["Guest"])
+        try transcripts.saveDetected([mic.id: words], streams: [mic.id: [0]], chosen: [mic.id])
+        let session = session(store)
+        let model = try session.openProject(project.id)
+        model.renameProject("Local")
+        try transcripts.archiveForRelink(mic.id, from: mic.fileName, restoring: "replacement.m4a")
+        project.media[0].fileName = "replacement.m4a"
+        try Data([2]).write(to: media.appendingPathComponent("replacement.m4a"))
+        try store.save(project)
+        let replacement = Transcript(mediaID: mic.id, locale: "en", words: [], speakers: ["Host"])
+        try transcripts.save(replacement, streams: [0])
+        try FileManager.default.removeItem(at: originalURL)
+        let id = try await session.saveCopyAndClose(model)
+        let copy = try store.open(id)
+        XCTAssertEqual(copy.mediaItem(mic.id)?.fileName, "")
+        let reopened = TranscriptStore(folder: store.folder(id).appendingPathComponent("Transcripts"), media: copy.media)
+        XCTAssertEqual(reopened.transcript(mic.id), words)
+        XCTAssertEqual(reopened.confirmedMicrophones[mic.id], [0])
+        try reopened.checkCurrent([mic.id])
+        XCTAssertEqual(TranscriptStore(folder: folder).transcript(mic.id), replacement)
+    }
 }

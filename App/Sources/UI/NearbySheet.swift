@@ -33,6 +33,11 @@ struct NearbySheet: View {
                         }
                         .font(.caption.monospacedDigit())
                         .foregroundStyle(.secondary)
+                        if progress.checkedPrefix {
+                            Text("The other device may still be checking saved data. Keep Nearby open on both devices.")
+                                .font(.footnote)
+                                .foregroundStyle(.secondary)
+                        }
                     }
                     if transfer.busy {
                         if let question = transfer.question {

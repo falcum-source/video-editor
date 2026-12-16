@@ -57,7 +57,8 @@ struct CaptionPickerLayout {
 struct AutoCaptionButton: View {
     @ObservedObject var model: EditorModel
     let showsLabel: Bool
-    @State private var presented = false
+    let editorWidth: CGFloat
+    @Binding var presented: Bool
 
     var body: some View {
         Button {
@@ -75,8 +76,10 @@ struct AutoCaptionButton: View {
         .disabled(!model.isOpen || model.project.isEmpty || model.isImporting || model.isRecordingVoiceOver)
         .popover(isPresented: $presented) {
             AutoCaptionSheet(model: model, progress: model.captionProgress)
-                .frame(idealWidth: 360, idealHeight: 432)
-                .presentationCompactAdaptation(.sheet)
+                .frame(idealWidth: CaptionPresentation.width, idealHeight: 432)
+                .presentationCompactAdaptation(CaptionPresentation.prefersPopover(
+                    width: editorWidth, pad: UIDevice.current.userInterfaceIdiom == .pad
+                ) ? .popover : .sheet)
         }
     }
 }
@@ -250,20 +253,27 @@ struct AutoCaptionSheet: View {
         VStack(spacing: 0) {
             HStack(spacing: 8) {
                 if !typeSize.isAccessibilitySize { Image(systemName: "captions.bubble").foregroundStyle(sky) }
-                Text(reviewingGaps ? "Check possible gaps" : "Auto captions")
-                    .font(.subheadline.bold()).accessibilityAddTraits(.isHeader)
+                let heading = reviewingGaps ? "Check possible gaps" : "Auto captions"
+                ViewThatFits(in: .horizontal) {
+                    Text(heading).fixedSize()
+                    Text(reviewingGaps ? "Gaps" : "Captions").lineLimit(1).minimumScaleFactor(0.7)
+                }
+                .font(.subheadline.bold())
+                .accessibilityLabel(heading)
+                .accessibilityAddTraits(.isHeader)
                 Spacer(minLength: 0)
                 if !busy && !regroup && !reviewingGaps {
                     Button { editingStyle = true } label: {
-                        Image(systemName: "slider.horizontal.3")
+                        Image(systemName: "slider.horizontal.3").font(.system(size: 17))
                             .foregroundStyle(sky).frame(width: controlHeight, height: controlHeight).contentShape(Rectangle())
                     }
                     .accessibilityLabel("Customize style")
                 }
                 Button { dismiss() } label: {
-                    Image(systemName: "xmark").frame(width: controlHeight, height: controlHeight).contentShape(Rectangle())
+                    Image(systemName: "xmark").font(.system(size: 17)).frame(width: controlHeight, height: controlHeight).contentShape(Rectangle())
                 }
                 .accessibilityLabel("Close")
+                .keyboardShortcut(.cancelAction)
                 .disabled(busy)
             }
             .padding(.leading, 14)

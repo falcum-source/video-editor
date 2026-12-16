@@ -156,44 +156,36 @@ enum ProxyMaker {
             : CIContext(options: [.cacheIntermediates: false])
         let space: CGColorSpace? = hdr ? nil : CGColorSpace(name: CGColorSpace.itur_709) ?? CGColorSpaceCreateDeviceRGB()
         let total = range.duration.seconds
-        let failure = JobState<Error?>(nil)
-        let done = DispatchSemaphore(value: 0)
+        let inputs = MediaWriterInputs(count: 1)
         let queue = DispatchQueue(label: "editor.proxy.write", qos: .utility)
         input.requestMediaDataWhenReady(on: queue) {
-            while input.isReadyForMoreMediaData {
-                if flag.isCancelled { failure.value = ProxyFailure.cancelled }
-                guard failure.value == nil, let sample = output.copyNextSampleBuffer() else {
-                    input.markAsFinished()
-                    done.signal()
+            while inputs.isOpen(0), input.isReadyForMoreMediaData {
+                if flag.isCancelled { inputs.fail(ProxyFailure.cancelled); return }
+                guard let sample = output.copyNextSampleBuffer() else {
+                    if inputs.isOpen(0), writer.status == .writing { input.markAsFinished() }
+                    inputs.finish(0)
                     return
                 }
                 guard let frame = CMSampleBufferGetImageBuffer(sample) else { continue }
                 let time = CMSampleBufferGetPresentationTimeStamp(sample)
-                guard let pool = adaptor.pixelBufferPool else { failure.value = ProxyFailure.cantWrite; continue }
+                guard let pool = adaptor.pixelBufferPool else { inputs.fail(ProxyFailure.cantWrite); return }
                 var made: CVPixelBuffer?
                 CVPixelBufferPoolCreatePixelBuffer(nil, pool, &made)
-                guard let target = made else { failure.value = ProxyFailure.cantWrite; continue }
+                guard let target = made else { inputs.fail(ProxyFailure.cantWrite); return }
                 let image = hdr ? CIImage(cvPixelBuffer: frame, options: [.colorSpace: NSNull()]) : CIImage(cvPixelBuffer: frame)
                 let sx = CGFloat(width) / max(1, image.extent.width), sy = CGFloat(height) / max(1, image.extent.height)
                 let scaled = image.transformed(by: CGAffineTransform(scaleX: sx, y: sy), highQualityDownsample: true)
                 if let hdrColor { tag(target, hdrColor) }
                 context.render(scaled, to: target, bounds: CGRect(x: 0, y: 0, width: width, height: height), colorSpace: space)
-                if !adaptor.append(target, withPresentationTime: time) { failure.value = writer.error ?? ProxyFailure.cantWrite }
+                guard inputs.isOpen(0) else { return }
+                guard adaptor.append(target, withPresentationTime: time) else {
+                    inputs.fail(writer.error ?? ProxyFailure.cantWrite)
+                    return
+                }
                 if total > 0 { progress(min(1, max(0, (time - range.start).seconds / total))) }
             }
         }
-        done.wait()
-        if let failed = failure.value {
-            reader.cancelReading()
-            writer.cancelWriting()
-            try? FileManager.default.removeItem(at: url)
-            throw failed
-        }
-        guard reader.status == .completed else {
-            writer.cancelWriting()
-            try? FileManager.default.removeItem(at: url)
-            throw ProxyFailure.cantRead
-        }
+        try inputs.wait(reader: reader, writer: writer, flag: flag, queues: [queue], output: url)
         // Ends where the original's picture ends, so the last frame lasts as long as it did there.
         writer.endSession(atSourceTime: range.end)
         let finished = DispatchSemaphore(value: 0)
@@ -224,4 +216,27 @@ enum ProxyMaker {
         AVVideoTransferFunctionKey: AVVideoTransferFunction_ITU_R_709_2,
         AVVideoYCbCrMatrixKey: AVVideoYCbCrMatrix_ITU_R_709_2,
     ]
+}
+
+extension MediaWriterInputs {
+    func wait(reader: AVAssetReader, writer: AVAssetWriter, flag: JobFlag, queues: [DispatchQueue], output: URL) throws {
+        do {
+            try wait {
+                if flag.isCancelled { return ProxyFailure.cancelled }
+                if writer.status != .writing { return writer.error ?? ProxyFailure.cantWrite }
+                if reader.status == .failed || reader.status == .cancelled { return reader.error ?? ProxyFailure.cantRead }
+                return nil
+            }
+            guard reader.status == .completed else { throw ProxyFailure.cantRead }
+        } catch {
+            // Close the gate before cancelling reads. Drain in-flight callbacks
+            // before closing the writer or letting the caller remove its output.
+            fail(error)
+            if reader.status == .reading { reader.cancelReading() }
+            for queue in queues { queue.sync {} }
+            if writer.status == .writing { writer.cancelWriting() }
+            try? FileManager.default.removeItem(at: output)
+            throw error
+        }
+    }
 }

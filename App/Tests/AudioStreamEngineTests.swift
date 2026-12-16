@@ -464,6 +464,22 @@ final class AudioStreamEngineTests: XCTestCase {
     }
 
     @MainActor
+    func testOptimizationRejectsAReplacedSourceWithIdenticalTrackIDs() async throws {
+        let (_, library, item) = try await importGame()
+        let url = library.url(item)
+        let bytes = try Data(contentsOf: url)
+        let original = try XCTUnwrap(library.entry(item.id)?.fileIdentity)
+        try bytes.write(to: url, options: .atomic)
+        XCTAssertNotEqual(original, MediaFileIdentity.readOnWorker(url))
+        let manager = MediaManager(library: library, projectFolder: root)
+        let before = try FileManager.default.contentsOfDirectory(atPath: library.folder.path).sorted()
+        let rejected = await manager.makeOptimized(item)
+        XCTAssertNil(rejected)
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: library.folder.path).sorted(), before)
+        XCTAssertEqual(try Data(contentsOf: url), bytes)
+    }
+
+    @MainActor
     func testOptimisedCopyKeepsEverySoundTrack() async throws {
         let (_, library, item) = try await importGame()
         let entry = try XCTUnwrap(library.entry(item.id))
