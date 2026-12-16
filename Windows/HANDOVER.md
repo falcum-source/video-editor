@@ -46,7 +46,7 @@ Done: 1 detection screens; 2, 9, 17 (win-screens); 3, 5, 12, 13, 16 (win-analysi
 - win-gpu-decode: smooth reverse and speed-ramp playback; smart rendering (copy untouched segments on export).
 - win-gpu-render: draw the Lumetri fields when win-looks-core lands them; GPU memory and first-frame time on open.
 - win-e2e: self-test checks for audio effects, effect presets, Library placement, auto reframe, keyframe graph, exchange export.
-- win-mixer-nesting-ui: audio effects UI, microphone picker, record-arm per track (voice-over target).
+- win-mixer-nesting-ui: iPad vs Windows audio engine gaps (track and master effects from MixRouting.swift, buses, sends); list the gaps first, then build them.
 - win-looks-core: keyframe graph port, then Lumetri fields in both cores (highlights, shadows, whites, blacks, vibrance, faded film, sharpen, tints, vignette roundness/feather); win-core-edits: Swift ports (graphic templates done, censors, chapters, ActionList).
 - win-curves: transform handles and mask editing on the Program monitor; the keyframe graph editor and motion path.
 - Track colours are stored in `track.extra["color"]` (win-parity); no new core field.
