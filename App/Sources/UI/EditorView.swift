@@ -351,6 +351,13 @@ struct EditorView: View {
                 .padding(.leading, 5)
                 .accessibilityAddTraits(.isHeader)
             Spacer(minLength: 0)
+            // Side-by-side phones omit the Program header. Keep its quality control
+            // directly reachable during playback instead of burying it in Layout.
+            if compact {
+                PreviewQualityMenu(model: model, showStats: $showPlaybackStats, resolution: resolution)
+                    .lineLimit(1)
+                Divider().frame(height: 18)
+            }
             AutoCaptionButton(model: model, showsLabel: docked)
                 .disabled(showVoiceOver)
             Divider().frame(height: 18)
@@ -640,7 +647,7 @@ struct EditorView: View {
             }
             PictureFitMenu(title: "Fit for new clips", fit: model.project.settings.defaultFit,
                            select: model.setDefaultFit)
-            if !docked && (compact || showBrowser) {
+            if !docked && !compact && showBrowser {
                 PreviewQualityMenu(model: model, showStats: $showPlaybackStats, resolution: nil)
             }
             Picker("Preview size", selection: $monitorPercent) {

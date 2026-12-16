@@ -13,6 +13,7 @@ final class ColourGradingTests: XCTestCase {
         guard XCTWaiter.wait(for: [ready], timeout: 30) == .completed else {
             return XCTFail("No playable demo project")
         }
+        restoreEditorLayout(app)
         let red = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Red,'")).firstMatch
         XCTAssertTrue(red.waitForExistence(timeout: 5))
         if !red.isSelected { red.tap() }
@@ -32,6 +33,7 @@ final class ColourGradingTests: XCTestCase {
         XCTAssertEqual(luma.value as? String, originalLuma)
         XCTAssertFalse(app.buttons["Reset Lift"].isEnabled)
 
+        scrollInspectorTo(tool, in: app)
         tool.tap()
         app.buttons["Curves"].tap()
         let remove = app.buttons["Remove curve point"]
@@ -39,6 +41,7 @@ final class ColourGradingTests: XCTestCase {
         app.buttons["Add curve point"].tap()
         capture("Colour curve and points", app)
         remove.tap()
+        scrollInspectorTo(tool, in: app)
         tool.tap()
         app.buttons["HSL secondary"].tap()
         let mask = app.switches["Show HSL mask"].firstMatch
@@ -47,6 +50,7 @@ final class ColourGradingTests: XCTestCase {
         XCTAssertTrue(app.buttons["Hide HSL mask"].waitForExistence(timeout: 4))
         capture("HSL selection", app)
         mask.tap()
+        scrollInspectorTo(tool, in: app)
         tool.tap()
         app.buttons["Match colour"].tap()
         let references = app.buttons["Match to clip"]
@@ -61,12 +65,13 @@ final class ColourGradingTests: XCTestCase {
         dragInspectorSlider(strength, in: app, from: 1, to: 0.4)
         XCTAssertNotEqual(strength.value as? String, original)
         let lightness = app.switches["Match lightness"]
+        scrollInspectorTo(lightness, in: app)
         lightness.tap()
         XCTAssertEqual(lightness.value as? String, "0")
         capture("Colour matching", app)
-        undoInspectorEdit(app)
+        undoInspectorEdit(app, expecting: "Match lightness")
         XCTAssertEqual(lightness.value as? String, "1")
-        undoInspectorEdit(app)
+        undoInspectorEdit(app, expecting: "Match strength")
         XCTAssertEqual(strength.value as? String, original)
 
         app.buttons["Scopes"].tap()

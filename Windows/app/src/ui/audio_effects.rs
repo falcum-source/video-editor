@@ -176,13 +176,18 @@ fn card(ui: &mut egui::Ui, editor: &mut Editor, host: Host, index: usize, count:
                 // Animated on the iPad: a change sets its keyframe at the playhead.
                 let animated = effect.parameters.get(key).is_some_and(|a| a.is_animated());
                 let unit = p.unit;
-                param(ui, editor, p.title, effect.value(key, source), p.min..=p.max, p.default,
-                    move |v| number(v, unit),
-                    move |pr, v| match host {
-                        Host::Clip(c) => pr.set_audio_effect_parameter(key, effect_id, c.id, v, animated.then_some(playhead)),
-                        Host::Strip(s) => pr.set_mix_effect_parameter(key, effect_id, s, v, animated.then_some(playhead)),
-                    },
-                    None);
+                let value = effect.value(key, source);
+                ui.horizontal(|ui| {
+                    // On a mixer strip each setting can be animated over the timeline (as the iPad's mixer).
+                    if let Host::Strip(strip) = host { strip_key(ui, editor, strip, effect, key, p.title, value, can); }
+                    param(ui, editor, p.title, value, p.min..=p.max, p.default,
+                        move |v| number(v, unit),
+                        move |pr, v| match host {
+                            Host::Clip(c) => pr.set_audio_effect_parameter(key, effect_id, c.id, v, animated.then_some(playhead)),
+                            Host::Strip(s) => pr.set_mix_effect_parameter(key, effect_id, s, v, animated.then_some(playhead)),
+                        },
+                        None);
+                });
             }
         }
     });
@@ -197,6 +202,71 @@ fn card(ui: &mut egui::Ui, editor: &mut Editor, host: Host, index: usize, count:
     }
 }
 
+/// A mixer strip effect setting's keyframe button, as the iPad's MixerParameter: hollow while the setting doesn't
+/// change over time (click: animate it, a first keyframe at the playhead); while it does, filled where a keyframe
+/// sits at the playhead (click: remove it) and outlined elsewhere (click: add one holding the value there).
+/// Right-click: the previous and next keyframes, the easing from here, and stop animating. Each change is one undo
+/// step; keyframes are on the timeline, so they stay where they are when clips move.
+#[allow(clippy::too_many_arguments)]
+fn strip_key(ui: &mut egui::Ui, editor: &mut Editor, strip: MixStrip, effect: &AudioEffect, key: &'static str, title: &str, value: f64, can: bool) {
+    let effect_id = effect.id;
+    let playhead = editor.playhead();
+    let keys: Vec<editor_core::keyframes::Keyframe> = effect.parameters.get(key).map(|a| a.keyframes.clone()).unwrap_or_default();
+    let animated = !keys.is_empty();
+    let here = editor.project().has_mix_keyframe(key, effect_id, strip, playhead);
+    let (rect, r) = ui.allocate_exact_size(egui::vec2(18.0, theme::ROW), egui::Sense::click());
+    let gold = theme::AMBER;
+    let (fill, stroke) = match (animated, here) {
+        (true, true) => (gold, egui::Stroke::new(1.0_f32, gold)),
+        (true, false) => (egui::Color32::TRANSPARENT, egui::Stroke::new(1.5_f32, gold)),
+        _ => (egui::Color32::TRANSPARENT, egui::Stroke::new(1.0_f32, if r.hovered() { egui::Color32::WHITE } else { theme::TEXT_DIM })),
+    };
+    let easing = keys.iter().find(|k| k.time == playhead).map_or(editor_core::Easing::Linear, |k| k.easing);
+    crate::ui::keyframes::paint_key(ui.painter(), rect.center(), 5.0, crate::ui::keyframes::KeyShape::of(easing), fill, stroke);
+    let what = match (animated, here) {
+        (false, _) => format!("Animate {title}: a keyframe at the playhead"),
+        (true, true) => format!("Remove the {title} keyframe at the playhead (right-click for more)"),
+        (true, false) => format!("Add a {title} keyframe at the playhead (right-click for more)"),
+    };
+    r.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::Checkbox, can, here, format!("{title} keyframe")));
+    let r = r.on_hover_text(what);
+    if r.clicked() && can {
+        match (animated, here) {
+            (false, _) => { editor.edit("Animate setting", |p| p.set_mix_effect_keyframing(true, key, effect_id, strip, playhead)); }
+            (true, true) => { editor.edit("Remove keyframe", |p| p.remove_mix_effect_keyframe(key, effect_id, strip, playhead)); }
+            (true, false) => { editor.edit("Add keyframe", |p| p.set_mix_effect_parameter(key, effect_id, strip, value, Some(playhead))); }
+        }
+    }
+    if !animated { return; }
+    r.context_menu(|ui| {
+        let before = keys.iter().rev().find(|k| k.time < playhead).map(|k| k.time);
+        let after = keys.iter().find(|k| k.time > playhead).map(|k| k.time);
+        if ui.add_enabled(before.is_some(), egui::Button::new("Previous keyframe")).clicked() {
+            if let Some(t) = before { editor.seek(t); }
+            ui.close();
+        }
+        if ui.add_enabled(after.is_some(), egui::Button::new("Next keyframe")).clicked() {
+            if let Some(t) = after { editor.seek(t); }
+            ui.close();
+        }
+        if here && can {
+            ui.separator();
+            ui.label(egui::RichText::new("From this keyframe").size(theme::SMALL_SIZE).color(theme::TEXT_DIM));
+            for e in editor_core::Easing::PRESETS {
+                if ui.radio(easing == e, e.title()).clicked() {
+                    editor.edit("Keyframe easing", |p| p.set_mix_effect_keyframe_easing(e, key, effect_id, strip, playhead));
+                    ui.close();
+                }
+            }
+        }
+        ui.separator();
+        if ui.add_enabled(can, egui::Button::new(format!("Stop animating {title}"))).clicked() {
+            editor.edit("Stop animating", |p| p.set_mix_effect_keyframing(false, key, effect_id, strip, playhead));
+            ui.close();
+        }
+    });
+}
+
 /// A setting with its unit: "-18 dB", "1000 Hz", "0.35", "250 ms". Frequencies above 1000 Hz as kHz.
 fn number(v: f64, unit: &str) -> String {
     if unit == "Hz" && v.abs() >= 1000.0 { return format!("{:.2} kHz", v / 1000.0).replace(".00 ", " "); }
@@ -208,6 +278,30 @@ fn number(v: f64, unit: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn strip_settings_animate_and_draw() {
+        let project = crate::store::demo_project().unwrap();
+        let mut editor = Editor::new(std::path::PathBuf::from("no such folder"), project, crate::media::AudioPlayer::new(), std::sync::Arc::new(|| {}));
+        let strip = MixStrip::Master;
+        editor.edit("Add Compressor", |p| p.add_mix_effect("compressor", strip).map(|_| ()));
+        let fx = editor.project().mix_effects(strip)[0].id;
+        let key = editor.project().mix_effects(strip)[0].info().unwrap().params[0].key;
+        let t = editor.project().settings.frame_rate.snap(Time::seconds(2.0));
+        editor.seek(t);
+        editor.edit("Animate setting", |p| p.set_mix_effect_keyframing(true, key, fx, strip, t));
+        assert!(editor.project().has_mix_keyframe(key, fx, strip, t));
+        editor.edit("Remove keyframe", |p| p.remove_mix_effect_keyframe(key, fx, strip, t));
+        assert!(!editor.project().has_mix_keyframe(key, fx, strip, t));
+        editor.undo();
+        assert!(editor.project().has_mix_keyframe(key, fx, strip, t));
+        // The cards draw with the diamonds (animated and not).
+        let ctx = egui::Context::default();
+        theme::apply(&ctx);
+        let _ = ctx.run(egui::RawInput::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| strip_ui(ui, &mut editor, strip));
+        });
+    }
 
     #[test]
     fn numbers_read_well() {

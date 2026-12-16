@@ -47,6 +47,10 @@ pub struct CaptionsPanel {
     user: Vec<UserStyle>,
     user_choice: Option<usize>,
     new_name: String,
+    /// Speakers' names (by their number), read from the project's transcripts when the panel is first shown and kept
+    /// in them when changed, so WebVTT export names the voices as the iPad's does.
+    speaker_names: std::collections::BTreeMap<i64, String>,
+    names_read: bool,
 }
 
 /// A caption look the person saved.
@@ -184,7 +188,7 @@ impl Default for CaptionsPanel {
     fn default() -> Self {
         CaptionsPanel { job: JobSlot::default(), job_style: None, preset: "clean", track: None, files: FileAsk::default(),
             editing: None, problem: None, custom: Custom::default(),
-            user: user_styles_file().map(|f| read_user_styles(&f)).unwrap_or_default(), user_choice: None, new_name: String::new() }
+            user: user_styles_file().map(|f| read_user_styles(&f)).unwrap_or_default(), user_choice: None, new_name: String::new(), speaker_names: Default::default(), names_read: false }
     }
 }
 
@@ -277,7 +281,8 @@ impl CaptionsPanel {
             FileKind::Srt | FileKind::Vtt | FileKind::VttWords => {
                 let Some(track) = self.current_track(editor.project()) else { return };
                 let lines = captions::captions_on_track(editor.project(), track);
-                let text = if kind == FileKind::Srt { captions::write_srt(&lines) } else { captions::write_vtt(&lines, kind == FileKind::VttWords) };
+                let names: std::collections::BTreeMap<i64, String> = self.speaker_names.iter().filter(|(_, n)| !n.trim().is_empty()).map(|(k, v)| (*k, v.clone())).collect();
+                let text = if kind == FileKind::Srt { captions::write_srt(&lines) } else { captions::write_vtt_named(&lines, kind == FileKind::VttWords, &names) };
                 match std::fs::write(path, text) {
                     Ok(_) => editor.show_message(format!("Saved {} captions to {}.", lines.len(), path.display())),
                     Err(e) => editor.show_message(format!("Couldn't save {}: {e}", path.display())),
@@ -978,6 +983,11 @@ fn speakers_ui(ui: &mut egui::Ui, editor: &mut Editor, state: &mut CaptionsPanel
     let palette = captions::CaptionSpeakerStyle::palette();
     let lines: Vec<(Time, Option<i64>)> = editor.project().track(track).map(|t| t.clips.iter().map(|c| (c.start, caption_speaker(c))).collect()).unwrap_or_default();
     let playhead = editor.playhead();
+    if !state.names_read {
+        state.names_read = true;
+        state.speaker_names = read_speaker_names(editor);
+    }
+    let mut names_changed = false;
     egui::CollapsingHeader::new("Speakers").default_open(false).show(ui, |ui| {
         for speaker in 0..speakers.min(8) as i64 {
             let now = style.speaker_styles.iter().find(|s| s.speaker == speaker);
@@ -991,7 +1001,11 @@ fn speakers_ui(ui: &mut egui::Ui, editor: &mut Editor, state: &mut CaptionsPanel
                 }
             };
             ui.horizontal(|ui| {
-                ui.label(format!("Speaker {}", speaker + 1));
+                let mut name = state.speaker_names.get(&speaker).cloned().unwrap_or_default();
+                let shown = ui.add(egui::TextEdit::singleline(&mut name).hint_text(format!("Speaker {}", speaker + 1)).desired_width(86.0));
+                shown.widget_info(|| egui::WidgetInfo::text_edit(true, name.clone(), "", format!("Name of speaker {}", speaker + 1)));
+                if shown.changed() { state.speaker_names.insert(speaker, name.clone()); }
+                if shown.lost_focus() { names_changed = true; }
                 if ui.color_edit_button_srgba(&mut colour).on_hover_text("The colour of this speaker's captions").changed() {
                     let i = edit(&mut state.custom);
                     state.custom.speakers[i].colour = Some(colour);
@@ -999,6 +1013,11 @@ fn speakers_ui(ui: &mut egui::Ui, editor: &mut Editor, state: &mut CaptionsPanel
                 if ui.add(egui::DragValue::new(&mut height).range(-45.0..=45.0).speed(0.5).suffix("%")).on_hover_text("How far down from the middle this speaker's captions sit").changed() {
                     let i = edit(&mut state.custom);
                     state.custom.speakers[i].vertical = Some(height / 100.0);
+                }
+                let first = lines.iter().find(|l| l.1 == Some(speaker)).map(|l| l.0);
+                if widgets::icon_button(ui, icons::PLAY, &format!("Play the first line of speaker {}", speaker + 1), first.is_some())
+                    .on_hover_text("Play this speaker's first caption, to tell who it is").clicked() {
+                    if let Some(t) = first { editor.pause(); editor.seek(t); editor.play(); }
                 }
                 let before = lines.iter().rev().find(|l| l.1 == Some(speaker) && l.0 < playhead).map(|l| l.0);
                 let after = lines.iter().find(|l| l.1 == Some(speaker) && l.0 > playhead).map(|l| l.0);
@@ -1010,6 +1029,35 @@ fn speakers_ui(ui: &mut egui::Ui, editor: &mut Editor, state: &mut CaptionsPanel
                 }
             });
         }
-        ui.label(RichText::new("Colours and heights are used when you apply the look to the track.").size(theme::SMALL_SIZE).color(theme::TEXT_DIM));
+        ui.label(RichText::new("Colours and heights are used when you apply the look to the track. Names go into WebVTT files as voices.").size(theme::SMALL_SIZE).color(theme::TEXT_DIM));
     });
+    if names_changed { write_speaker_names(editor, &state.speaker_names); }
+}
+
+/// The speakers' names in the project's transcripts (the first real name for each number, as the iPad reads them).
+fn read_speaker_names(editor: &Editor) -> std::collections::BTreeMap<i64, String> {
+    let media: Vec<Id> = editor.project().media.iter().map(|m| m.id).collect();
+    let mut out = std::collections::BTreeMap::new();
+    for t in crate::analysis::transcripts::load_all(&editor.folder, &media).values() {
+        for (i, name) in t.speakers.iter().take(64).enumerate() {
+            let name = name.trim();
+            if !name.is_empty() && name != format!("Speaker {}", i + 1) { out.entry(i as i64).or_insert_with(|| name.to_string()); }
+        }
+    }
+    out
+}
+
+/// Keeps the names in every transcript of the project (a number without a name is "Speaker N").
+fn write_speaker_names(editor: &Editor, names: &std::collections::BTreeMap<i64, String>) {
+    let media: Vec<Id> = editor.project().media.iter().map(|m| m.id).collect();
+    let count = names.keys().max().map_or(0, |m| *m as usize + 1);
+    for (_, mut t) in crate::analysis::transcripts::load_all(&editor.folder, &media) {
+        let before = t.speakers.clone();
+        let longest = t.speakers.len().max(count);
+        t.speakers = (0..longest).map(|i| match names.get(&(i as i64)).map(|n| n.trim()).filter(|n| !n.is_empty()) {
+            Some(n) => n.to_string(),
+            None => t.speakers.get(i).cloned().filter(|n| !n.trim().is_empty()).unwrap_or_else(|| format!("Speaker {}", i + 1)),
+        }).collect();
+        if t.speakers != before { let _ = crate::analysis::transcripts::save(&editor.folder, &t); }
+    }
 }
