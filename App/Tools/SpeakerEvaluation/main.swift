@@ -67,6 +67,15 @@ private struct Window {
 #if MICROPHONES
 private let directRMS = ProcessInfo.processInfo.environment["MIC_LEVEL"] == "low" ? 0.002 : 0.04
 
+#if STEREO_TEST
+// run.sh repeats the same windows for both routes at each bleed level.
+private let bleedPercent = CommandLine.arguments[3] == "20" ? 20 : 6
+private let downmix = CommandLine.arguments[4] == "downmix"
+#else
+private let bleedPercent = 6
+private let downmix = false
+#endif
+
 private extension Window {
     // One direct source per input. The quiet test puts an independent voice on the second mic.
     init(_ a: [Float], _ b: [Float], speaker: Int, file: UUID, gain: Float = 1) {
@@ -82,19 +91,24 @@ private extension Window {
         let bleedGain: Float = 0
         let secondGain: Float = speaker == 2 ? gain * 0.06 : gain
         #else
-        let bleedGain: Float = 0.06
+        let bleedGain = Float(bleedPercent) / 100
         let secondGain = gain
         #endif
         let y = speaker == 0 ? [Float](repeating: 0, count: n) : signal(b).map { $0 * secondGain }
         var capture = SpeakerCapture()
+        var mono = [Float](repeating: 0, count: downmix ? n : 0)
         for (stream, direct, bleed) in [(0, x, y), (1, y, x)] {
             let pcm = (0..<n).map { i in
                 max(-1, min(1, direct[i] + (i >= 240 ? bleed[i - 240] * bleedGain : 0)))
             }
-            capture.add(pcm[...], stream: stream, complete: true)
+            if downmix {
+                for i in pcm.indices { mono[i] += 0.5 * pcm[i] }
+            } else {
+                capture.add(pcm[...], stream: stream, complete: true)
+            }
         }
         self.speaker = speaker
-        reading = capture.resolve(mediaID: file, microphoneCount: 2)
+        reading = downmix ? SpeakerReading.measure(mono[...]) : capture.resolve(mediaID: file, microphoneCount: 2)
     }
 }
 #endif
@@ -213,6 +227,8 @@ private func evaluate(_ directory: URL, names: [String], offset: Int) throws -> 
 
 #if QUIET_OVERLAP
 print("Separate microphones, independent second voice at 3%, 6% or 12% RMS during overlap, no bleed")
+#elseif STEREO_TEST
+print("Simulated stereo,", downmix ? "mono downmix," : "split channels,", "\(bleedPercent)% bleed delayed by 5 ms")
 #elseif MICROPHONES
 print("Simulated two microphones, 6% bleed delayed by 5 ms, one fixed input per person")
 #endif

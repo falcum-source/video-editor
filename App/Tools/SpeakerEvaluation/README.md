@@ -100,3 +100,38 @@ That increased overlap assignments from 1 to 14 of 194 at 0.25× gain in the
 remain unchanged. Low-level readings need repeated evidence from two distinct inputs.
 These simulations use known word boundaries and cannot measure speech recognition
 on a quiet recording.
+
+## Stereo pair versus mono downmix
+
+Use `MIC_TEST=stereo` to compare two ways to analyze the same signals. Run both commands
+with the local recordings path defined above. The second pins the analysis code used below.
+
+```bash
+MIC_TEST=stereo "$tool" "$audio" dev
+MIC_TEST=stereo "$tool" "$audio" all 0a1c81c1
+```
+
+Each person has a fixed channel. Both channels use the isolated microphone setup above,
+including the 5 ms delay and clipping to ±1. The test repeats the comparison at 6% and 20%
+bleed by amplitude. The mono route sends the arithmetic mean of the two clipped signals
+to `SpeakerReading.measure`. The split route sends each channel to `SpeakerCapture` with
+a distinct input number. Both routes then use the same grouping and scoring.
+
+Results at 0.04 direct RMS with Swift 6.2.3 on Linux. Each cell lists development / held-out
+counts, with the denominator in the column heading applying to each split separately.
+
+| Bleed | Route | Pairs separated (15) | Clean words labeled (1,500) | Overlaps labeled (1,500) | Solo splits (15) |
+| --- | --- | ---: | ---: | ---: | ---: |
+| 6% | Mono | 7 / 1 | 330 / 42 | 6 / 1 | 0 / 1 |
+| 6% | Split | 9 / 13 | 387 / 392 | 0 / 0 | 0 / 1 |
+| 20% | Mono | 7 / 0 | 281 / 0 | 2 / 0 | 0 / 0 |
+| 20% | Split | 0 / 0 | 0 / 0 | 0 / 0 | 0 / 0 |
+
+At 6% bleed the split route reached 100% purity among labeled clean words, with about 26%
+coverage and one false split on a held-out solo trial. At 20% bleed the direct signal leads
+by about 14 dB, short of the capture check’s 18 dB requirement. The split route rejected
+every clean word, so its zero overlap assignments there give no evidence of useful separation.
+
+These synthetic pairs assume one microphone per speaker and exact digit boundaries. They
+cannot validate stereo file decoding, automatic channel selection, conventional left/right
+stereo mixes or conversational speech. Audio stays in memory and no stereo files are written.
