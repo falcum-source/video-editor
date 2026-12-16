@@ -265,7 +265,7 @@ impl EditorScreen {
                 wave: super::timeline::look::WaveStyle::Rectified, ..Default::default() },
             "timeline-small" => self.timeline.look = super::TimelineLook { size: super::timeline::look::TrackSize::Small, pictures: super::timeline::look::ClipPictures::None, ..Default::default() },
             "captions" => self.maximized = Some(Panel::Captions),
-            "title-styles" => self.maximized = Some(Panel::EffectControls),
+            "title-styles" | "graphic-styles" => self.maximized = Some(Panel::EffectControls),
             "project-list" => {
                 self.maximized = Some(Panel::Project);
                 self.bin.set_up_demo(true);
@@ -701,6 +701,9 @@ impl EditorScreen {
                 ui.label(RichText::new("Compare the selected clip").color(theme::TEXT_DIM).size(theme::SMALL_SIZE));
                 for c in super::monitor_view::Compare::ALL {
                     if widgets::menu_check(ui, c.title(), "", preview.compare == c) { preview.compare = c; ui.close(); }
+                }
+                for b in super::monitor_view::Before::ALL {
+                    if widgets::menu_check(ui, b.title(), "", preview.before_shows == b) { preview.before_shows = b; ui.close(); }
                 }
                 ui.separator();
                 if widgets::menu_check(ui, "Safe margins (title and action)", "", *safe) { *safe = !*safe; ui.close(); }

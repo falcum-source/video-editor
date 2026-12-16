@@ -583,6 +583,8 @@ struct Done {
     renderer: Option<RendererInfo>,
     frames: HashMap<Key, Arc<Drawn>>,
     order: VecDeque<Key>,
+    /// How long the frames drawn since `take_render_times` last asked took: in all, the slowest, how many.
+    timing: (std::time::Duration, std::time::Duration, u32),
 }
 
 /// What `Program::show` has for a frame.
@@ -633,6 +635,13 @@ impl Program {
             .filter(|(k, _)| k.project == key.project && k.canvas == key.canvas && k.time <= key.time)
             .max_by_key(|(k, _)| k.time)
             .map(|(_, f)| f.clone())
+    }
+
+    /// How long the frames drawn since the last call took to draw, in milliseconds: on average and the slowest
+    /// (None when none was drawn). Starts counting again.
+    pub fn take_render_times(&self) -> Option<(f64, f64)> {
+        let (all, slowest, count) = std::mem::take(&mut self.done.lock().timing);
+        (count > 0).then(|| (all.as_secs_f64() * 1000.0 / count as f64, slowest.as_secs_f64() * 1000.0))
     }
 
     /// Which renderer drew the last frame, and how long it took (None before the first).
@@ -687,9 +696,11 @@ fn work(rx: Receiver<Job>, done: Arc<Mutex<Done>>, wake: Arc<dyn Fn() + Send + S
         let (gpu, why) = gpu.get_or_insert_with(|| if card { Gpu::new() } else { (Gpu::None, Some("off".into())) });
         let began = std::time::Instant::now();
         let frame = Arc::new(render(&job.scene, library, &mut titles, gpu));
-        done.lock().renderer = Some(RendererInfo { name: gpu.name(), why: why.clone(), last: began.elapsed(), pool: gpu.pool() });
+        let took = began.elapsed();
+        done.lock().renderer = Some(RendererInfo { name: gpu.name(), why: why.clone(), last: took, pool: gpu.pool() });
         {
             let mut d = done.lock();
+            d.timing = (d.timing.0 + took, d.timing.1.max(took), d.timing.2 + 1);
             d.frames.insert(job.key, frame);
             d.order.push_back(job.key);
             while d.order.len() > KEEP {

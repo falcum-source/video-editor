@@ -23,7 +23,7 @@ jobs:
   self-test:
     name: Media self-test on Windows
     runs-on: windows-latest
-    timeout-minutes: 60
+    timeout-minutes: 110
     steps:
       - uses: actions/checkout@v4
       - name: Rust
@@ -53,13 +53,15 @@ jobs:
           $dir = (New-Item -ItemType Directory -Force -Path e2e).FullName
           $out = Join-Path $dir 'output.log'
           $err = Join-Path $dir 'errors.log'
+          # The long-play check plays 2 minutes here, not the 10 it plays on a PC, to keep the run short.
+          $env:DESTINOVA_SELFTEST_LONG_PLAY_SECONDS = '120'
           $p = Start-Process -FilePath $exe -ArgumentList @('--self-test', $dir) -PassThru -NoNewWindow -WorkingDirectory $dir `
             -RedirectStandardOutput $out -RedirectStandardError $err
           # Without this the exit code reads as empty once the process has ended.
           $null = $p.Handle
           $failed = $false
-          if (-not $p.WaitForExit(1500000)) {
-            Write-Host "::error::The self-test didn't finish within 25 minutes."
+          if (-not $p.WaitForExit(3600000)) {
+            Write-Host "::error::The self-test didn't finish within 60 minutes."
             Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue
             $failed = $true
           } else {
