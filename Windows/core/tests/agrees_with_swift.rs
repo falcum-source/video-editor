@@ -171,6 +171,12 @@ fn grade(rng: &mut Rng) -> Value {
         g["vignette"] = json!({"amount": around(rng, -1.0, 1.0), "midpoint": around(rng, 0.0, 1.0),
                                "roundness": around(rng, -1.0, 1.0), "feather": around(rng, 0.0, 1.0)});
     }
+    if rng.chance(25) {
+        // Out of order, repeated, and a name from a newer version: both sides keep the known ones, in order, once.
+        let names = ["tone", "creative", "curves", "wheels", "secondary", "vignette", "future"];
+        let off: Vec<&str> = (0..1 + rng.below(4)).map(|_| rng.pick(&names)).collect();
+        g["off"] = json!(off);
+    }
     g
 }
 
