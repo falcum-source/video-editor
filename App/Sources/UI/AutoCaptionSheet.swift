@@ -1066,10 +1066,11 @@ private struct CaptionJobProgress: View {
     let cancelling: Bool
 
     var body: some View {
-        let label = progress.isFollowing ? "Following speakers…" : progress.isPlacing ? "Preparing captions…" :
+        let label = progress.isPreparingAudio ? "Preparing reversed audio…" :
+            progress.isFollowing ? "Following speakers…" : progress.isPlacing ? "Preparing captions…" :
             (detecting ? "Detecting speakers…" : "Transcribing timeline audio…")
         let status = cancelling ? "Cancelling…" : label
-        if progress.isRunning && (!progress.isPlacing || progress.isFollowing) {
+        if progress.isRunning && !progress.isPreparingAudio && (!progress.isPlacing || progress.isFollowing) {
             ProgressView(value: progress.fraction) {
                 Text(status)
             } currentValueLabel: {

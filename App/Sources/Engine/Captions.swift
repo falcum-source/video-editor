@@ -13,6 +13,7 @@ final class CaptionProgress: ObservableObject {
     @Published private(set) var isRunning = false
     @Published private(set) var isPlacing = false
     @Published private(set) var isFollowing = false
+    @Published var isPreparingAudio = false
 
     /// Keep only time ranges while the editor is open. A cancelled or duplicate
     /// retry leaves the earlier review available. An edit or sequence switch
@@ -76,6 +77,7 @@ final class CaptionProgress: ObservableObject {
         cancelJob = nil
         isPlacing = false
         isFollowing = false
+        isPreparingAudio = false
         isRunning = false
         fraction = 0
     }

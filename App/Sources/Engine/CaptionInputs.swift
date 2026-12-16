@@ -43,6 +43,22 @@ enum CaptionInputs {
         return nil
     }
 
+    /// Only wait for reverse copies that this mix can actually play.
+    /// A linked picture's copy or a muted lane cannot block another mic.
+    static func reverseAudio(in listening: Project) -> [UUID: Set<Int>] {
+        let flat = listening.flattenedForPlayback()
+        guard flat.tracks.contains(where: { $0.clips.contains { $0.reversed && !$0.freeze } }) else { return [:] }
+        let routed = Set(flat.tracks.filter { !flat.mixPaths(for: $0).isEmpty }.map(\.id))
+        var result: [UUID: Set<Int>] = [:]
+        for (clip, track) in flat.transcribedClips() where clip.reversed && !clip.freeze && routed.contains(track) {
+            guard clip.volume > 0 || clip.keyframes.volume.contains(where: { $0.value > 0 }),
+                  let item = flat.mediaItem(clip.mediaID), item.kind == .video || item.kind == .audio else { continue }
+            let streams = clip.audioStreams(of: item.audioStreamCount)
+            if !streams.isEmpty { result[item.id, default: []].formUnion(streams) }
+        }
+        return result
+    }
+
     static func match(_ current: Project, _ snapshot: Project, allowingDiscovery: Bool = false) -> Bool {
         guard current.id == snapshot.id, current.focusedSequence == snapshot.focusedSequence,
               current.settings == snapshot.settings, current.tracks == snapshot.tracks,

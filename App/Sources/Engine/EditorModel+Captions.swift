@@ -71,6 +71,11 @@ extension EditorModel {
                 message = "Can’t verify the audio tracks in “\(changed.name)”. Restore the original recording and reopen the project."
                 return false
             }
+            guard await prepareCaptionAudio(listening) else { return false }
+            guard timelinePath == reviewedPath, CaptionInputs.match(project, timeline) else {
+                message = "The audio changed. Choose what to listen to again."
+                return false
+            }
             guard let built = CompositionBuilder.build(listening, library: library, filler: nil,
                                                        measuredSources: sources) else {
                 failure = failure ?? TimelineTranscriber.Failure.noSound
@@ -126,6 +131,12 @@ extension EditorModel {
         guard !progress.isCancelled else { return false }
         // A drag takes every change into its own undo step: this waits for its end.
         while isDragging, !isGone, !Task.isCancelled, !progress.isCancelled { try? await Task.sleep(nanoseconds: 100_000_000) }
+        guard await sources.isCurrent(all: true) else {
+            if !progress.isCancelled, !Task.isCancelled, !isGone {
+                message = "A recording changed. Check the audio and generate captions again."
+            }
+            return false
+        }
         guard !isGone, !progress.isCancelled, !Task.isCancelled else { return false }
         guard timelinePath == reviewedPath, CaptionInputs.match(project, timeline) else {
             message = "The timeline changed during recognition. Generate captions again."
@@ -144,12 +155,40 @@ extension EditorModel {
         let request = CaptionGeneration(project: project, path: timelinePath, style: style, previous: previous, files: nil)
         let added = await prepareCaptions(request, heard: words, followSpeaker: tracking, sources: sources)
         guard added else {
-            retainRetryGaps(gaps, for: timeline, path: reviewedPath)
+            if !gaps.isEmpty, await sources.isCurrent(all: true) {
+                retainRetryGaps(gaps, for: timeline, path: reviewedPath)
+            }
             return false
         }
         progress.rememberGaps(gaps, in: self)
         if !reviewInSheet, let firstGap = progress.reviewGaps.first?.start {
             message = "Captions added. Check \(rate.timecode(firstGap)) for possible missed speech. Try another audio track if words are missing."
+        }
+        return true
+    }
+
+    /// The player may show a rough reverse preview without sound. A transcript
+    /// made then could silently omit an entire conversation. Wait only for the
+    /// selected sources and leave the shared player jobs alone on cancellation.
+    @MainActor
+    private func prepareCaptionAudio(_ listening: Project) async -> Bool {
+        let required = CaptionInputs.reverseAudio(in: listening)
+        let progress = captionProgress
+        if required.keys.contains(where: { library.reversed.entry($0) == nil }) {
+            progress.isPreparingAudio = true
+            defer { progress.isPreparingAudio = false }
+            prepareReversedMedia()
+            while required.keys.contains(where: { reverseProgress.jobs[$0] != nil }) {
+                guard !isGone, !Task.isCancelled, !progress.isCancelled else { return false }
+                do { try await Task.sleep(nanoseconds: 80_000_000) } catch { return false }
+            }
+        }
+        guard !isGone, !Task.isCancelled, !progress.isCancelled else { return false }
+        for (id, streams) in required {
+            guard let copy = library.reversed.entry(id), streams.allSatisfy({ copy.audio(stream: $0) != nil }) else {
+                message = "Reversed audio is unavailable. Check the recording or choose another audio track."
+                return false
+            }
         }
         return true
     }
