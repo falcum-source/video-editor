@@ -2508,11 +2508,22 @@ Suggested interface: a "Gaming" group in the Effects browser (`EffectKind.gaming
 ### Transcripts and editing from the text (like Premiere's Text panel)
 Each media file with sound is transcribed once, with the same speech recogniser as the captions, heard alone (no
 music or other clips). Its words are timed in the FILE's own time and kept beside the project (the project's
-`Transcripts/<media id>.json`), not in it: nothing in a transcript is undone. The timeline's words are worked out
+`Transcripts/<media id>.json`). Correcting words adds no Undo step. The timeline's words are worked out
 from them through every clip's timing (speed, ramps, reverse, `Clip.timelineTime(atSource:)`), so they follow every
 edit. A word counts in a clip when at least half of it is in the clip's piece of the file. Words come from clips
 whose sound plays: sound clips and video clips that play their own sound (a linked picture gives its words once,
 through its sound clip); muted clips and freeze frames give none; compound clips aren't looked into.
+
+**iOS transcript metadata.** The optional `sourceMediaFile` stores the copied filename for this media ID.
+Relink, Undo, Redo and version restore switch the words and microphone choice together. Older records without
+a filename use the current media item. A trimmed archive retimes the words and binds them to the trimmed
+filename. Importing missing media or a project-only archive sets the matching binding to `""` (offline).
+
+`sourceAudioStreams` holds unique, nonnegative, zero-based stream indices in ascending order. An empty list
+is invalid. Without this field the app selects likely voice tracks automatically, falling back to all tracks.
+`microphoneChoiceConfirmed` records an explicit choice and requires a saved list. Transcription, speaker
+detection and censor audio replacement check each selected index against the media and loaded tracks.
+They reject a changed track ID at that position. Legacy tracks with a missing or zero ID get index checks only.
 
 ```swift
 // Core
