@@ -640,7 +640,7 @@ impl EditorScreen {
         let multicam = &mut self.multicam_view;
         let proxies = &mut self.analysis.proxies;
         let preview = &mut self.preview;
-        let (safe, guides) = (&mut self.layout.safe_margins, &mut self.layout.guides);
+        let (safe, guides, site) = (&mut self.layout.safe_margins, &mut self.layout.guides, &mut self.layout.safe_site);
         widgets::panel_header(ui, &[], 0, |ui| {
             let on = proxies.use_for_preview();
             let label = "Proxies: play the small copies of heavy videos where they are ready (export always uses the originals)";
@@ -668,6 +668,12 @@ impl EditorScreen {
                 ui.separator();
                 if widgets::menu_check(ui, "Safe margins (title and action)", "", *safe) { *safe = !*safe; ui.close(); }
                 if widgets::menu_check(ui, "Guides (thirds)", "", *guides) { *guides = !*guides; ui.close(); }
+                ui.separator();
+                ui.label(RichText::new("What a site covers (tall projects)").color(theme::TEXT_DIM).size(theme::SMALL_SIZE));
+                if widgets::menu_check(ui, "None", "", site.is_none()) { *site = None; ui.close(); }
+                for p in editor_core::platform_presets::SocialPlatform::ALL.into_iter().filter(|p| p.is_vertical()) {
+                    if widgets::menu_check(ui, p.title(), "", *site == Some(p)) { *site = Some(p); ui.close(); }
+                }
             });
             r.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, "Monitor view: zoom, compare, safe margins, guides"));
             r.on_hover_text("Zoom (middle-drag pans when zoomed in), before and after for the selected clip, safe margins and guides");
@@ -683,6 +689,7 @@ impl EditorScreen {
         self.preview.show_stats = self.layout.playback_stats;
         self.preview.safe_margins = self.layout.safe_margins;
         self.preview.guides = self.layout.guides;
+        self.preview.safe_site = self.layout.safe_site;
         // The monitor reaches the panel's sides.
         let mut rect = ui.available_rect_before_wrap();
         rect.min.x -= pad as f32;
@@ -1507,20 +1514,19 @@ impl EditorScreen {
         match a {
             Action::Stop => { self.shuttle = 0.0; e.pause(); }
             _ if k_held => { self.shuttle = 0.0; e.step_frames(if a == Action::ShuttleBack { -1 } else { 1 }); }
-            Action::ShuttleForward => {
-                if self.shuttle > 0.0 {
-                    self.shuttle = (self.shuttle * 2.0).min(8.0);
-                } else if e.is_playing() {
-                    e.pause();
-                    self.shuttle = 2.0;
-                } else {
-                    self.shuttle = 0.0;
-                    if e.project().duration() > Time::ZERO { e.play(); }
-                }
-            }
             _ => {
-                e.pause();
-                self.shuttle = if self.shuttle < 0.0 { (self.shuttle * 2.0).max(-8.0) } else { -1.0 };
+                // The rate after the key, by the core's rule (shuttle.rs); 1× forward is plain playing, with sound.
+                use editor_core::shuttle::{shuttle_rate, ShuttleKey};
+                let now = if self.shuttle != 0.0 { self.shuttle } else if e.is_playing() { 1.0 } else { 0.0 };
+                let key = if a == Action::ShuttleForward { ShuttleKey::Forward } else { ShuttleKey::Backward };
+                let rate = shuttle_rate(now, key);
+                if rate == 1.0 {
+                    self.shuttle = 0.0;
+                    if !e.is_playing() && e.project().duration() > Time::ZERO { e.play(); }
+                } else {
+                    e.pause();
+                    self.shuttle = rate;
+                }
             }
         }
     }

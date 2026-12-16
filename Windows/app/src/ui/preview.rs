@@ -62,6 +62,8 @@ pub struct Preview {
     pub compare: super::monitor_view::Compare,
     pub safe_margins: bool,
     pub guides: bool,
+    /// A tall site whose covered areas are shaded over the picture.
+    pub safe_site: Option<editor_core::platform_presets::SocialPlatform>,
     /// The selected clip's picture without its look, for "before", and its texture.
     before: Option<(Arc<Frame>, TextureHandle)>,
     stats: PlaybackStats,
@@ -223,6 +225,10 @@ impl Preview {
         let new_picture = on_screen(self) != before;
         // Before and after, then the overlays, over the picture.
         self.draw_before(ui, &painter, area, before_room, editor, frames);
+        if let Some(site) = self.safe_site {
+            let size = (editor.project().settings.width, editor.project().settings.height);
+            view::draw_site_zones(&painter, area, site, size);
+        }
         if self.safe_margins { view::draw_safe_margins(&painter, area); }
         if self.guides { view::draw_guides(&painter, area); }
         let frame = editor.project().frame();
