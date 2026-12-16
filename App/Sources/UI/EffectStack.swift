@@ -7,11 +7,30 @@ struct EffectBrowser: View {
     let revealControls: () -> Void
 
     @Environment(\.dynamicTypeSize) private var typeSize
+    @ScaledMetric(relativeTo: .caption2) private var captionWidth: CGFloat = 66
 
     var body: some View {
         StudioHeading("Video effects")
+        // Size the grid from its own panel. A landscape phone can have much less
+        // room here than the horizontal size class suggests.
+        ViewThatFits(in: .horizontal) {
+            if !typeSize.isAccessibilitySize { previews(columns: 3) }
+            previews(columns: 2)
+            previews(columns: 1)
+        }
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 5) { menus }
+            VStack(spacing: 5) { menus }
+        }
+        .buttonStyle(.plain)
+        .disabled(clip == nil)
+        Divider()
+    }
+
+    private func previews(columns: Int) -> some View {
+        let width = columns == 1 ? 44 : CGFloat(columns) * max(captionWidth, 66) + CGFloat(columns - 1) * 5
         let column = GridItem(.flexible(minimum: 44), spacing: 5, alignment: .top)
-        LazyVGrid(columns: Array(repeating: column, count: typeSize.isAccessibilitySize ? 2 : 3), spacing: 6) {
+        return LazyVGrid(columns: Array(repeating: column, count: columns), spacing: 6) {
             tile(.motionBlur)
             // Show Crop directly while keeping its entry in the Gaming menu.
             tile(.crop)
@@ -21,46 +40,45 @@ struct EffectBrowser: View {
                 tile(kind)
             }
         }
-        HStack(spacing: 5) {
-            Menu {
-                ForEach(EffectKind.gaming, id: \.self) { kind in
-                    Button { add(kind) } label: {
-                        Label {
-                            Text(kind.title)
-                        } icon: {
-                            Image(kind.previewAsset).renderingMode(.original)
-                        }
-                    }
-                    .accessibilityLabel(kind.title)
-                }
-            } label: {
-                category("Gaming", icon: "gamecontroller")
-            }
-            .accessibilityLabel("Gaming")
-            Menu {
-                ForEach(EffectPreset.builtIn) { preset in
-                    Button(preset.name) {
-                        guard let clip, model.selection == clip.id else { return }
-                        model.player.pause()
-                        if model.applyEffectPreset(preset, to: clip.id) { revealControls() }
+        .frame(minWidth: width, idealWidth: width, maxWidth: .infinity)
+    }
+
+    @ViewBuilder private var menus: some View {
+        Menu {
+            ForEach(EffectKind.gaming, id: \.self) { kind in
+                Button { add(kind) } label: {
+                    Label {
+                        Text(kind.title)
+                    } icon: {
+                        Image(kind.previewAsset).renderingMode(.original)
                     }
                 }
-            } label: {
-                category("Presets", icon: "wand.and.stars")
+                .accessibilityLabel(kind.title)
             }
-            .accessibilityLabel("Presets")
+        } label: {
+            category("Gaming", icon: "gamecontroller")
         }
-        .buttonStyle(.plain)
-        .disabled(clip == nil)
-        Divider()
+        .accessibilityLabel("Gaming")
+        Menu {
+            ForEach(EffectPreset.builtIn) { preset in
+                Button(preset.name) {
+                    guard let clip, model.selection == clip.id else { return }
+                    model.player.pause()
+                    if model.applyEffectPreset(preset, to: clip.id) { revealControls() }
+                }
+            }
+        } label: {
+            category("Presets", icon: "wand.and.stars")
+        }
+        .accessibilityLabel("Presets")
     }
 
     private func category(_ title: String, icon: String) -> some View {
         HStack(spacing: 4) {
-            Image(systemName: icon).foregroundStyle(Studio.sky)
-            Text(title).minimumScaleFactor(0.85)
+            if !typeSize.isAccessibilitySize { Image(systemName: icon).foregroundStyle(Studio.sky) }
+            Text(title).fixedSize(horizontal: false, vertical: true)
             Spacer(minLength: 0)
-            Image(systemName: "chevron.down").font(.caption2).foregroundStyle(Studio.muted)
+            Image(systemName: "chevron.down").font(.system(size: 11)).foregroundStyle(Studio.muted)
         }
         .font(.caption.weight(.medium))
         .padding(.horizontal, 6)
