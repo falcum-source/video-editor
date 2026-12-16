@@ -52,7 +52,26 @@ final class AutoCaptionTests: XCTestCase {
         captions.tap()
         XCTAssertTrue(review.waitForHittable())
         review.tap()
-        XCTAssertTrue(app.buttons["captions.gap.00:00:05:00"].waitForHittable())
+        let second = app.buttons["captions.gap.00:00:05:00"]
+        XCTAssertTrue(second.waitForHittable())
+        let listen = app.buttons["captions.listen.00:00:01:00"]
+        let checked = app.buttons["captions.checked.00:00:01:00"]
+        XCTAssertTrue(listen.waitForHittable())
+        assertMinimumTouchTarget(listen)
+        XCTAssertEqual(listen.label, "Listen to timeline mix at 00:00:01:00")
+        listen.tap()
+        // Checking the reminder ends any audition and keeps the other
+        // range available even if the simulator decoded the sample slowly.
+        XCTAssertTrue(checked.waitForHittable())
+        assertMinimumTouchTarget(checked)
+        checked.tap()
+        XCTAssertTrue(first.waitForNonExistence(timeout: 5))
+        XCTAssertTrue(second.waitForHittable())
+        app.buttons["Change listening settings"].tap()
+        XCTAssertTrue(review.waitForHittable())
+        review.tap()
+        XCTAssertTrue(second.waitForHittable())
+        XCTAssertFalse(first.exists)
     }
 
     @MainActor
@@ -178,6 +197,9 @@ final class AutoCaptionTests: XCTestCase {
         first.tap()
         let confirm = app.buttons["captions.confirmDraft"]
         XCTAssertTrue(confirm.waitForHittable(timeout: 10))
+        let listen = app.buttons["captions.listen.00:00:01:00"]
+        XCTAssertTrue(listen.waitForHittable())
+        assertMinimumTouchTarget(listen)
         XCTAssertEqual(confirm.label, "Keep wording")
         assertMinimumTouchTarget(confirm)
         confirm.tap()

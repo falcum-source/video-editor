@@ -52,7 +52,7 @@ extension EditorModel {
         var tries: [Project] = [timeline.captionListening(choice)]
         if choice == .automatic, tries[0] != timeline { tries.append(timeline) }
         let rate = timeline.settings.frameRate
-        let report = progress.reporter()
+        let report = progress.reporter(), onWindow = progress.windowReporter()
         var words: [TranscribedWord] = []
         var gaps: [TimeRange] = []
         var failure: Error?
@@ -87,7 +87,7 @@ extension EditorModel {
             let from = Double(n) / Double(tries.count), part = 1 / Double(tries.count)
             let job = Task {
                 try await TimelineTranscriber.listen(built, locale: locale, onDeviceOnly: onDeviceOnly,
-                                                      watchPrivacy: true) { report(from + part * $0) }
+                                                      watchPrivacy: true, onWindow: onWindow) { report(from + part * $0) }
             }
             progress.attach(job)
             do {

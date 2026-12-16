@@ -5,6 +5,13 @@ import Foundation
 /// hypothesis replaces the overlapping suffix, never a disjoint earlier phrase.
 /// Only used within one audio file. The serial recognizer queue owns this state.
 struct SpeechPass {
+    /// Absolute timeline time. Progress fractions also include overlap,
+    /// mixing and alternate routes, so cannot be converted to timecodes.
+    struct Window: Equatable, Sendable {
+        let range: TimeRange
+        let checking: Bool
+    }
+
     static func chunks(for duration: Time) -> [TranscriptionChunk] {
         Project.transcriptionChunks(duration: duration, maxLength: Time(seconds: 15), overlap: Time(seconds: 2))
     }

@@ -13,7 +13,7 @@ struct AutoCaptionButton: View {
             presented = true
         } label: {
             HStack(spacing: 5) {
-                Image(systemName: "captions.bubble")
+                CaptionButtonIcon(progress: model.captionProgress)
                 if showsLabel { Text("Captions").font(.footnote.weight(.medium)) }
             }
             .frame(minWidth: 44, minHeight: 44)
@@ -31,7 +31,26 @@ struct AutoCaptionButton: View {
     }
 }
 
+private struct CaptionButtonIcon: View {
+    @ObservedObject var progress: CaptionProgress
+
+    var body: some View {
+        if progress.isRunning {
+            ProgressView().controlSize(.small)
+        } else {
+            Image(systemName: "captions.bubble")
+                .overlay(alignment: .topTrailing) {
+                    if progress.reviewCount > 0 {
+                        Circle().fill(.orange).frame(width: 7, height: 7).offset(x: 3, y: -3)
+                    }
+                }
+        }
+    }
+}
+
 struct AutoCaptionSheet: View {
+    @StateObject private var playback = CaptionReviewPlayback()
+    @Environment(\.scenePhase) private var scenePhase
     @ObservedObject var model: EditorModel
     @ObservedObject var progress: CaptionProgress
     @ObservedObject private var transcripts: TranscriptStore
@@ -188,10 +207,18 @@ struct AutoCaptionSheet: View {
             loadedLanguages = true
         }
         .onDisappear {
+            playback.stop()
             generation?.cancel()
             cancelDetection()
         }
+        .onChange(of: scenePhase) { _, next in
+            if next != .active { playback.stop() }
+        }
+        .onChange(of: busy) { _, active in
+            if active { playback.stop() }
+        }
         .onChange(of: progress.reviewCount) { _, count in
+            playback.stop()
             if count == 0 { reviewingGaps = false; wording = nil }
         }
         .alert("Captions unavailable", isPresented: Binding(
@@ -240,7 +267,7 @@ struct AutoCaptionSheet: View {
             if busy {
                 transcription
             } else if reviewingGaps, let row = wording {
-                CaptionDraftEditor(model: model, row: row, back: { wording = nil }) {
+                CaptionDraftEditor(model: model, row: row, playback: playback, back: { playback.stop(); wording = nil }) {
                     guard model.isOpen, !model.isDragging, progress.reviewDrafts.contains(row) else { return }
                     model.player.pause()
                     model.select(row.id)
@@ -263,11 +290,13 @@ struct AutoCaptionSheet: View {
             LazyVStack(alignment: .leading, spacing: 4) {
                 if let warning = progress.draftWarning { Text(warning).foregroundStyle(.orange) }
                 Text(progress.reviewDrafts.isEmpty ?
-                     "Tap a range to check for missed speech. Try another track or language if words are missing." :
+                     "Play the timeline mix or tap a time to jump. A checkmark clears only that reminder." :
                      "Draft lines are already on the timeline. Speech recognition didn’t confirm every word. Check each line before sharing.")
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
+                if let issue = playback.problem { Text(issue).foregroundStyle(.orange) }
                 Button {
+                    playback.stop()
                     reviewingGaps = false
                 } label: {
                     Label("Change listening settings", systemImage: "slider.horizontal.3")
@@ -280,6 +309,7 @@ struct AutoCaptionSheet: View {
                     let stamp = rate.timecode(row.start)
                     Button {
                         guard progress.reviewDrafts.contains(row) else { return }
+                        playback.stop()
                         wording = row
                     } label: {
                         VStack(alignment: .leading, spacing: 4) {
@@ -299,32 +329,11 @@ struct AutoCaptionSheet: View {
                     .accessibilityIdentifier("captions.draft.\(stamp)")
                 }
                 if !progress.reviewDrafts.isEmpty, !progress.reviewGaps.isEmpty {
-                    Text("Possible gaps").foregroundStyle(.secondary).padding(.top, 6)
+                    Text("Possible gaps · Play the timeline mix or jump to a time. A checkmark clears only that reminder.")
+                        .foregroundStyle(.secondary).padding(.top, 6)
                 }
                 ForEach(progress.reviewGaps, id: \.start) { gap in
-                    let start = rate.timecode(gap.start)
-                    let end = rate.timecode(rate.ceil(gap.end))
-                    Button {
-                        guard model.isOpen, !model.isDragging, progress.reviewGaps.contains(gap) else { return }
-                        model.player.pause()
-                        model.editorSeek(rate.floor(gap.start))
-                        dismiss()
-                    } label: {
-                        HStack(spacing: 6) {
-                            Image(systemName: "waveform").foregroundStyle(.orange)
-                            Text("\(start) – \(end)").monospacedDigit()
-                                .fixedSize(horizontal: false, vertical: true)
-                            Spacer(minLength: 0)
-                            Image(systemName: "arrow.up.right").foregroundStyle(sky)
-                        }
-                        .padding(.horizontal, 10).padding(.vertical, 4)
-                        .frame(maxWidth: .infinity, minHeight: controlHeight, alignment: .leading)
-                        .background(Color.white.opacity(0.055), in: .rect(cornerRadius: 6))
-                        .contentShape(Rectangle())
-                    }
-                    .accessibilityLabel("Check \(start) to \(end)")
-                    .accessibilityIdentifier("captions.gap.\(start)")
-                    .accessibilityHint("Closes Auto captions and moves the playhead to the start.")
+                    gapRow(gap, rate: rate)
                 }
                 Text("Reopen Auto captions on this device to review unchanged draft lines. Gap reminders clear on edits, switching sequences or leaving.")
                     .font(.caption).foregroundStyle(.secondary).padding(.top, 4)
@@ -335,12 +344,54 @@ struct AutoCaptionSheet: View {
         .scrollBounceBehavior(.basedOnSize)
     }
 
+    private func gapRow(_ gap: TimeRange, rate: FrameRate) -> some View {
+        let start = rate.timecode(rate.floor(gap.start))
+        let end = rate.timecode(rate.ceil(gap.end))
+        return HStack(spacing: 0) {
+            CaptionListenButton(model: model, playback: playback, range: gap)
+            Button {
+                guard model.isOpen, !model.isDragging, progress.reviewGaps.contains(gap) else { return }
+                playback.stop()
+                model.player.pause()
+                model.editorSeek(rate.floor(gap.start))
+                dismiss()
+            } label: {
+                HStack(spacing: 4) {
+                    ViewThatFits(in: .horizontal) {
+                        Text("\(start) – \(end)").fixedSize()
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(start)
+                            Text(end).foregroundStyle(.secondary)
+                        }
+                    }
+                    .monospacedDigit()
+                    .fixedSize(horizontal: false, vertical: true)
+                    Spacer(minLength: 0)
+                    if !typeSize.isAccessibilitySize { Image(systemName: "arrow.up.right").foregroundStyle(sky) }
+                }
+                .frame(maxWidth: .infinity, minHeight: controlHeight, alignment: .leading)
+                .contentShape(Rectangle())
+            }
+            .accessibilityLabel("Check \(start) to \(end)")
+            .accessibilityIdentifier("captions.gap.\(start)")
+            .accessibilityHint("Closes Auto captions and moves the playhead to the start.")
+            Button { progress.checkedGap(gap) } label: {
+                Image(systemName: "checkmark").foregroundStyle(sky)
+                    .frame(width: controlHeight, height: controlHeight).contentShape(Rectangle())
+            }
+            .accessibilityLabel("Mark gap at \(start) checked")
+            .accessibilityHint("Clears only this reminder. No captions change.")
+            .accessibilityIdentifier("captions.checked.\(start)")
+        }
+        .background(Color.white.opacity(0.055), in: .rect(cornerRadius: 4))
+    }
+
     private var transcription: some View {
         ScrollView {
             VStack(spacing: 16) {
                 let scanning = detection != nil && !progress.isPlacing
                 CaptionJobProgress(progress: scanning ? model.transcriptProgress : progress,
-                                   detecting: scanning, cancelling: cancelling)
+                                   detecting: scanning, cancelling: cancelling, rate: model.project.settings.frameRate)
                 Button(role: .cancel) {
                     if scanning {
                         cancelDetection()
@@ -1017,16 +1068,24 @@ private struct CaptionJobProgress: View {
     @ObservedObject var progress: CaptionProgress
     let detecting: Bool
     let cancelling: Bool
+    let rate: FrameRate
 
     var body: some View {
         let label = progress.isPlacing ? "Preparing captions…" :
             (detecting ? "Detecting speakers…" : "Transcribing timeline audio…")
-        let status = cancelling ? "Cancelling…" : label
+        let window = detecting || cancelling || progress.isPlacing ? nil : progress.listeningWindow
+        let status = cancelling ? "Cancelling…" : (window?.checking == true ? "Checking a gap on device…" : label)
         if progress.isRunning && !progress.isPlacing {
             ProgressView(value: progress.fraction) {
                 Text(status)
             } currentValueLabel: {
                 Text(progress.fraction.formatted(.percent))
+            }
+            if let window {
+                Text("\(rate.timecode(rate.floor(window.range.start))) – \(rate.timecode(rate.ceil(window.range.end)))")
+                    .monospacedDigit().foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("captions.activeWindow")
             }
         } else {
             ProgressView(status)

@@ -12,6 +12,7 @@ final class CaptionProgress: ObservableObject {
     /// Captions are being made (from the permission question until they are on the timeline or it failed).
     @Published private(set) var isRunning = false
     @Published private(set) var isPlacing = false
+    @Published private(set) var listeningWindow: SpeechPass.Window?
 
     /// Keep only time ranges while the editor is open. A cancelled or duplicate
     /// retry leaves the earlier review available. An edit or sequence switch
@@ -36,6 +37,14 @@ final class CaptionProgress: ObservableObject {
             }
     }
 
+    /// Dismiss only this reminder. Do not acknowledge any unconfirmed
+    /// wording, change a transcript, or change the underlying timeline.
+    func checkedGap(_ gap: TimeRange) {
+        guard !isRunning, let i = reviewGaps.firstIndex(of: gap) else { return }
+        reviewGaps.remove(at: i)
+        if reviewCount == 0 { invalidateReview = nil }
+    }
+
     /// Cancels the job going on.
     private var cancelJob: (() -> Void)?
     /// Cancelled before its job had started (during the permission question).
@@ -55,6 +64,7 @@ final class CaptionProgress: ObservableObject {
 
     func attach<T>(_ job: Task<T, Error>, placing: Bool = false) {
         isPlacing = placing
+        listeningWindow = nil
         cancelJob = { job.cancel() }
         if isCancelled { job.cancel() }
     }
@@ -71,6 +81,16 @@ final class CaptionProgress: ObservableObject {
         }
     }
 
+    func windowReporter() -> (SpeechPass.Window) -> Void {
+        let run = self.run
+        return { [weak self] window in
+            DispatchQueue.main.async {
+                guard let self, self.isRunning, !self.isCancelled, !self.isPlacing, self.run == run else { return }
+                self.listeningWindow = window
+            }
+        }
+    }
+
     func cancel() {
         guard isRunning else { return }
         isCancelled = true
@@ -79,6 +99,7 @@ final class CaptionProgress: ObservableObject {
 
     func end() {
         cancelJob = nil
+        listeningWindow = nil
         isPlacing = false
         isRunning = false
         fraction = 0
@@ -283,7 +304,8 @@ enum TimelineTranscriber {
     /// tried once more with Apple's server, unless `onDeviceOnly` (then a language that needs the server is refused
     /// with `notOnDevice`).
     static func listen(_ built: BuiltTimeline, locale: Locale, onDeviceOnly: Bool = false,
-                       watchPrivacy: Bool = false, progress: @escaping (Double) -> Void) async throws -> Outcome {
+                       watchPrivacy: Bool = false, onWindow: @escaping (SpeechPass.Window) -> Void = { _ in },
+                       progress: @escaping (Double) -> Void) async throws -> Outcome {
         guard built.composition.tracks.contains(where: { $0.mediaType == .audio }) else { throw Failure.noSound }
         guard let found = makeRecognizer(for: locale) else { throw Failure.unsupportedLanguage }
         let recognizer = found.0, used = found.1
@@ -335,6 +357,7 @@ enum TimelineTranscriber {
         var done = 0.0
         for (i, chunk) in chunks.enumerated() {
             try Task.checkCancellation()
+            onWindow(.init(range: chunk.range, checking: false))
             let share = Double(chunk.range.duration.flicks) / total
             let url = folder.appendingPathComponent("piece-\(i).wav")
             // A quarter of a piece's share for mixing it down, the rest for listening to it.
@@ -408,7 +431,8 @@ enum TimelineTranscriber {
                             chunk.range.duration, last: i == chunks.count - 1,
                             onDevice: onDevice, presence: presence
                         ) {
-                            try await InstalledSpeech.recognize(url, locale: used, duration: chunk.range.duration)
+                            onWindow(.init(range: chunk.range, checking: true))
+                            return try await InstalledSpeech.recognize(url, locale: used, duration: chunk.range.duration)
                         }
                     }
                     #endif
@@ -429,6 +453,7 @@ enum TimelineTranscriber {
                     // Bound extra work on music or game audio that resembles speech.
                     guard onDevice, budget.beginRetry() else { continue }
                     try Task.checkCancellation()
+                    onWindow(.init(range: window, checking: true))
                     let retry = folder.appendingPathComponent("retry-\(i)-\(index).wav")
                     defer { try? FileManager.default.removeItem(at: retry) }
                     do {
