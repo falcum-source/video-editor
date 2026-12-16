@@ -1213,6 +1213,9 @@ impl EditorScreen {
             AutoDuck => self.ducking.open(&self.editor),
             RemixMusic => self.remix.open(&mut self.editor),
             ReduceNoise => self.noise.start(&self.editor),
+            // The first time, the models aren't there yet: offer the download instead of an error.
+            PrepareRemoveBackground if crate::analysis::model_download::OFFERED
+                && crate::analysis::subject_masks::find_models().is_none() => self.models.open(),
             PrepareRemoveBackground => self.masker.start(&mut self.editor),
             GetCutoutModels => if crate::analysis::model_download::OFFERED { self.models.open() },
             ExportChapters => self.exchange.open_chapters(&self.editor),

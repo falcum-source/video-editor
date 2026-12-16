@@ -621,3 +621,67 @@ final class AutoToneTests: XCTestCase {
         XCTAssertEqual(p.problems(), [])
     }
 }
+
+final class ColorExportAndSecondariesTests: XCTestCase {
+    /// The same text the Rust core's test expects, so the two write the same file.
+    static let identityCube = """
+    TITLE "Plain"
+    LUT_3D_SIZE 2
+    0.000000 0.000000 0.000000
+    1.000000 0.000000 0.000000
+    0.000000 1.000000 0.000000
+    1.000000 1.000000 0.000000
+    0.000000 0.000000 1.000000
+    1.000000 0.000000 1.000000
+    0.000000 1.000000 1.000000
+    1.000000 1.000000 1.000000
+
+    """
+
+    func testTheExportedTableIsTheColourFunction() {
+        XCTAssertEqual(ColorAdjustment().exportedLUT(size: 2, title: "Plain").cubeText(), Self.identityCube)
+        let grey = SIMD3<Double>(repeating: 0.5)
+        XCTAssertGreaterThan(ColorAdjustment(exposure: 1).colorFunction(grey).x, 0.6)
+        let warm = ColorAdjustment(temperature: 0.5).colorFunction(grey)
+        XCTAssertGreaterThan(warm.x, warm.z)
+        // A look's table is mixed in by its intensity; at 1 black & white makes every colour grey.
+        let bw = ColorAdjustment(lut: .builtIn(.blackAndWhite))
+        let table = bw.exportedLUT(size: 9, lut: BuiltInLook.blackAndWhite.cube())
+        let red = table.apply(SIMD3(0.9, 0.1, 0.1))
+        XCTAssertEqual(red.x, red.y, accuracy: 0.02); XCTAssertEqual(red.y, red.z, accuracy: 0.02)
+        // Everything is kept in 0…1; the size is kept in range.
+        let hot = ColorAdjustment(exposure: 3).exportedLUT(size: 1)
+        XCTAssertEqual(hot.size, 2)
+        XCTAssertTrue(hot.values.allSatisfy { $0 >= 0 && $0 <= 1 })
+        // The white balance at no change is no change.
+        let m = ColorAdjustment.whiteBalance(temperature: 0, tint: 0)
+        for i in 0..<3 { for j in 0..<3 { XCTAssertEqual(m[i][j], i == j ? 1 : 0, accuracy: 1e-6) } }
+    }
+
+    func testSecondariesAreAListThatOlderFilesAndAppsStillRead() throws {
+        // A file with one secondary reads as a list of one, and is written back the old way.
+        let old = #"{"curves":{},"lift":{"red":0,"green":0,"blue":0,"luma":0},"gamma":{"red":0,"green":0,"blue":0,"luma":0},"gain":{"red":0,"green":0,"blue":0,"luma":0},"secondary":{"hue":120,"hueShift":30}}"#
+        let one = try JSONDecoder().decode(ColorGrade.self, from: Data(old.utf8))
+        XCTAssertEqual(one.secondaries.count, 1); XCTAssertEqual(one.secondary?.hue, 120)
+        let written = try JSONSerialization.jsonObject(with: JSONEncoder().encode(one)) as! [String: Any]
+        XCTAssertNotNil(written["secondary"]); XCTAssertNil(written["secondaries"])
+        // Two: the list, and its first as `secondary` for older apps; the list wins when read.
+        var two = one
+        two.secondaries.append(HSLSecondary(hue: 0))
+        let both = try JSONSerialization.jsonObject(with: JSONEncoder().encode(two)) as! [String: Any]
+        XCTAssertEqual((both["secondaries"] as? [Any])?.count, 2)
+        XCTAssertEqual(try JSONDecoder().decode(ColorGrade.self, from: JSONEncoder().encode(two)), two)
+        // Applied in order: the second is keyed on what the first gave.
+        var first = HSLSecondary(hue: 0, hueRange: 20, hueSoftness: 5); first.hueShift = 120   // red to green
+        var second = HSLSecondary(hue: 120, hueRange: 20, hueSoftness: 5); second.brightness = -0.3
+        let grade = ColorGrade(secondaries: [first, second])
+        let red = SIMD3<Double>(0.8, 0.1, 0.1)
+        XCTAssertLessThan(luma(grade.applyAfterLook(red)), luma(first.apply(red)))
+        // Switched off, all of them; the first stays reachable as `secondary`, and nil clears.
+        XCTAssertEqual(ColorGrade(secondaries: [first, second], off: [.secondary]).active.secondaries, [])
+        var g = grade
+        g.secondary = nil
+        XCTAssertEqual(g.secondaries, [])
+        XCTAssertEqual(ColorGrade(secondaries: Array(repeating: first, count: 12)).clamped().secondaries.count, ColorGrade.maxSecondaries)
+    }
+}

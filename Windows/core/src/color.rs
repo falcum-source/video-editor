@@ -537,10 +537,11 @@ fn lenient_sections<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<GradeS
     Ok(GradeSection::ALL.into_iter().filter(|s| names.contains(s)).collect())
 }
 
-/// Everything Lumetri-style a clip has on top of its basic correction and creative look.
+/// A grade as files have it: one secondary as `secondary` (files from before several), and when there are more, the
+/// list as `secondaries` too (its first also as `secondary`, for older apps).
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
-pub struct ColorGrade {
+struct GradeFile {
     #[serde(rename = "match", skip_serializing_if = "Option::is_none")]
     pub color_match: Option<ColorMatch>,
     pub curves: ColorCurves,
@@ -552,6 +553,8 @@ pub struct ColorGrade {
     pub gain: ColorWheel,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub secondary: Option<HslSecondary>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub secondaries: Option<Vec<HslSecondary>>,
     /// Lumetri's Basic tone: highlights, shadows, whites and blacks. Written only when set, as Swift does.
     #[serde(skip_serializing_if = "ColorTone::is_default")]
     pub tone: ColorTone,
@@ -566,11 +569,56 @@ pub struct ColorGrade {
     pub off: Vec<GradeSection>,
 }
 
+/// Everything Lumetri-style a clip has on top of its basic correction and creative look.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(from = "GradeFile", into = "GradeFile")]
+pub struct ColorGrade {
+    pub color_match: Option<ColorMatch>,
+    pub curves: ColorCurves,
+    /// Shadows.
+    pub lift: ColorWheel,
+    /// Midtones.
+    pub gamma: ColorWheel,
+    /// Highlights.
+    pub gain: ColorWheel,
+    /// HSL secondaries, applied in order, each keyed on the colour the one before gave.
+    pub secondaries: Vec<HslSecondary>,
+    /// Lumetri's Basic tone: highlights, shadows, whites and blacks. Written only when set, as Swift does.
+    pub tone: ColorTone,
+    /// Lumetri's Creative section: vibrance, faded film, sharpen and the tints.
+    pub creative: CreativeLook,
+    /// Lumetri's vignette, over the whole frame.
+    pub vignette: GradeVignette,
+    /// Sections switched off: kept, but not drawn. In `GradeSection::ALL` order, each once.
+    pub off: Vec<GradeSection>,
+}
+
+impl From<GradeFile> for ColorGrade {
+    fn from(f: GradeFile) -> ColorGrade {
+        ColorGrade { color_match: f.color_match, curves: f.curves, lift: f.lift, gamma: f.gamma, gain: f.gain,
+                     secondaries: f.secondaries.unwrap_or_else(|| f.secondary.into_iter().collect()),
+                     tone: f.tone, creative: f.creative, vignette: f.vignette, off: f.off }
+    }
+}
+
+impl From<ColorGrade> for GradeFile {
+    fn from(g: ColorGrade) -> GradeFile {
+        let more = (g.secondaries.len() > 1).then(|| g.secondaries.clone());
+        GradeFile { color_match: g.color_match, curves: g.curves, lift: g.lift, gamma: g.gamma, gain: g.gain,
+                    secondary: g.secondaries.first().copied(), secondaries: more, tone: g.tone, creative: g.creative,
+                    vignette: g.vignette, off: g.off }
+    }
+}
+
 impl ColorGrade {
+    /// The most secondaries a grade keeps.
+    pub const MAX_SECONDARIES: usize = 8;
+    /// The first secondary, for code that knows only one.
+    pub fn secondary(&self) -> Option<HslSecondary> { self.secondaries.first().copied() }
     /// Changes nothing (how Swift decides to leave it out of the file is `==` the default: see `ColorAdjustment`).
     pub fn is_identity(&self) -> bool {
         self.color_match.is_none() && self.curves.is_identity() && self.wheels_are_neutral()
-            && self.secondary.map_or(true, |s| s.is_identity())
+            && self.secondaries.iter().all(|s| s.is_identity())
             && self.tone.is_identity() && self.creative.is_identity() && self.vignette.is_identity() && self.off.is_empty()
     }
     pub fn is_on(&self, section: GradeSection) -> bool { !self.off.contains(&section) }
@@ -583,7 +631,7 @@ impl ColorGrade {
                 GradeSection::Creative => g.creative = CreativeLook::default(),
                 GradeSection::Curves => g.curves = ColorCurves::default(),
                 GradeSection::Wheels => { g.lift = ColorWheel::default(); g.gamma = ColorWheel::default(); g.gain = ColorWheel::default(); }
-                GradeSection::Secondary => g.secondary = None,
+                GradeSection::Secondary => g.secondaries.clear(),
                 GradeSection::Vignette => g.vignette = GradeVignette::default(),
             }
         }
@@ -592,7 +640,7 @@ impl ColorGrade {
     pub fn wheels_are_neutral(&self) -> bool { self.lift.is_neutral() && self.gamma.is_neutral() && self.gain.is_neutral() }
     pub fn clamped(&self) -> ColorGrade {
         ColorGrade { color_match: self.color_match.map(|m| m.clamped()), curves: self.curves.clamped(), lift: self.lift.clamped(),
-                     gamma: self.gamma.clamped(), gain: self.gain.clamped(), secondary: self.secondary.map(|s| s.clamped()),
+                     gamma: self.gamma.clamped(), gain: self.gain.clamped(), secondaries: self.secondaries.iter().take(ColorGrade::MAX_SECONDARIES).map(|s| s.clamped()).collect(),
                      tone: self.tone.clamped(), creative: self.creative.clamped(), vignette: self.vignette.clamped(),
                      off: GradeSection::ALL.into_iter().filter(|s| self.off.contains(s)).collect() }
     }

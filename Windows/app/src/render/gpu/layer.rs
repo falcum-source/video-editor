@@ -6,7 +6,7 @@ use crate::export::plan::Affine;
 use crate::render::color::{hue_value, white_balance, CreativeOps, MonotoneCubic, ToneOps};
 use crate::render::effects::SubjectMatte;
 use crate::render::effects::{crop_rect, hash21, hsb, motion, Affine2};
-use crate::render::look::{ColorAdjustment, Effect, EffectKind, Grade, Mask, MaskMode, MaskShape};
+use crate::render::look::{ColorAdjustment, Effect, EffectKind, Grade, Mask, MaskMode, MaskShape, Secondary};
 use crate::render::lut::{CubeLut, LutKind, LutLibrary};
 use crate::render::place::Rect;
 use editor_core::{Time, TransitionDirection, TransitionKind as K};
@@ -536,25 +536,19 @@ pub fn colour(e: &mut Engine, t: Tex, c: &ColorAdjustment, source_time: Time, lu
                 for (k, v) in o.iter().enumerate() { p = p.f(20 + i * 4 + k, *v as f32); }
             }
         }
-        if let Some(s) = g.secondary.filter(|s| !s.is_identity()) {
+        let secondaries: Vec<&Secondary> = g.secondaries.iter().filter(|s| !s.is_identity()).collect();
+        if !secondaries.is_empty() {
             grade |= 1024;
-            if s.show_mask { grade |= 2048; }
-            if s.invert { grade |= 4096; }
-            let turn = s.hue_shift.to_radians();
-            for (i, v) in [s.hue, s.hue_range, s.hue_softness, s.saturation_low, s.saturation_high, s.saturation_softness,
-                           s.luma_low, s.luma_high, s.luma_softness].iter().enumerate() {
-                p = p.f(32 + i, *v as f32);
-            }
-            p = p.f(41, turn.cos() as f32).f(42, turn.sin() as f32).f(43, s.saturation as f32).f(44, s.brightness as f32)
-                .u(19, s.preview).f(31, s.contrast as f32).f(45, s.temperature as f32).f(46, s.tint as f32);
+            p = p.u(32, e.push_data(&secondary_table(&secondaries))).u(33, secondaries.len() as u32);
         }
         // Keeping the light above white alone draws nothing.
         if grade & !32768 != 0 { flags |= 8 | grade; }
     }
     let sharpen = c.grade.creative.sharpen as f32;
     let sharpen = if sharpen.is_finite() && sharpen != 0.0 { sharpen.clamp(-1.0, 1.0) } else { 0.0 };
-    let key_blur = c.grade.secondary.map_or(0.0, |s| s.blur_px(e.size(t).1 as usize));
-    let blur_key = key_blur >= 0.3 && flags & 1024 != 0;
+    let height = e.size(t).1 as usize;
+    let secondaries: Vec<&Secondary> = c.grade.secondaries.iter().filter(|s| !s.is_identity()).collect();
+    let blur_key = flags & 1024 != 0 && secondaries.iter().any(|s| s.blur_px(height) >= 0.3);
     if sharpen != 0.0 || blur_key {
         // Sharpen sits between the creative section and the curves, on display values (as `render::adjust_keeping`):
         // the colour pass in two halves around it.
@@ -570,15 +564,28 @@ pub fn colour(e: &mut Engine, t: Tex, c: &ColorAdjustment, source_time: Time, lu
         } else { first };
         let out = e.acquire(size);
         if blur_key {
-            // The secondary's key of the whole picture, blurred, then the secondary mixed by it.
-            let shown = e.run("colour", Some(detailed), None, size, p.u(0, flags).u(18, 3));
+            // A secondary whose key is blurred needs the key of the whole picture as the secondaries before it left
+            // it: curves and wheels, then the secondaries one at a time, then back to light.
+            let mut shown = e.run("colour", Some(detailed), None, size, p.u(0, flags).u(18, 3));
             e.release(detailed);
-            let key = e.run("colour", Some(shown), None, size, p.u(0, flags).u(18, 4));
-            let soft = gaussian(e, key, key_blur);
-            e.release(key);
-            e.pass3("colour", shown, soft, Some(t), out, p.u(0, flags).u(18, 5));
+            for (i, s) in secondaries.iter().enumerate() {
+                let one = p.u(0, flags).u(34, i as u32);
+                let blur = s.blur_px(height);
+                let next = if blur < 0.3 {
+                    e.run("colour", Some(shown), None, size, one.u(18, 5).u(35, 0))
+                } else {
+                    let key = e.run("colour", Some(shown), None, size, one.u(18, 4));
+                    let soft = gaussian(e, key, blur);
+                    e.release(key);
+                    let n = e.run("colour", Some(shown), Some(soft), size, one.u(18, 5).u(35, 1));
+                    e.release(soft);
+                    n
+                };
+                e.release(shown);
+                shown = next;
+            }
+            e.pass_luts("colour", Some(shown), Some(t), out, p.u(0, flags).u(18, 6), l0, l1);
             e.release(shown);
-            e.release(soft);
         } else {
             e.pass_luts("colour", Some(detailed), Some(t), out, p.u(0, flags).u(18, 2), l0, l1);
             e.release(detailed);
@@ -590,6 +597,23 @@ pub fn colour(e: &mut Engine, t: Tex, c: &ColorAdjustment, source_time: Time, lu
     let out = e.acquire(e.size(t));
     e.pass_luts("colour", Some(t), None, out, p.u(0, flags), l0, l1);
     e.release(t);
+    out
+}
+
+/// Numbers per secondary in the data table (`colour` in passes.wgsl reads them at 32 + 20 × its index).
+const SECONDARY_FLOATS: usize = 20;
+
+/// The secondaries' settings, `SECONDARY_FLOATS` each, in drawing order.
+fn secondary_table(list: &[&Secondary]) -> Vec<f32> {
+    let mut out = Vec::with_capacity(list.len() * SECONDARY_FLOATS);
+    for s in list {
+        let turn = s.hue_shift.to_radians();
+        let row = [s.hue, s.hue_range, s.hue_softness, s.saturation_low, s.saturation_high, s.saturation_softness,
+                   s.luma_low, s.luma_high, s.luma_softness, turn.cos(), turn.sin(), s.saturation, s.brightness,
+                   s.contrast, s.temperature, s.tint, if s.invert { 1.0 } else { 0.0 },
+                   if s.show_mask { 1.0 } else { 0.0 }, s.preview as f64, 0.0];
+        out.extend(row.map(|v| v as f32));
+    }
     out
 }
 
