@@ -23,6 +23,7 @@ final class NearbyTransfer: ObservableObject {
     private var listener: NWListener?
     private var link: NWConnection?
     private var files: [URL]?
+    var isSending: Bool { files != nil }
     private var count = 0
     private var task: Task<Void, Never>?
     private var answer: CheckedContinuation<Void, Error>?

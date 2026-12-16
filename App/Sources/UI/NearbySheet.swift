@@ -7,6 +7,15 @@ struct NearbySheet: View {
     @State private var choosing = false
     @Environment(\.dismiss) private var dismiss
 
+    private var privacy: some View {
+        Label("Files are shared as selected. Originals and project archives can reveal unedited speech, footage and transcripts. Share a rendered video to keep bleeps and blurs.",
+              systemImage: "exclamationmark.shield")
+            .font(.footnote)
+            .foregroundStyle(.orange)
+            .fixedSize(horizontal: false, vertical: true)
+            .accessibilityIdentifier("nearby.privacy")
+    }
+
     var body: some View {
         NavigationStack {
             ScrollView {
@@ -28,6 +37,7 @@ struct NearbySheet: View {
                     if transfer.busy {
                         if let question = transfer.question {
                             VStack(spacing: 14) {
+                                if question.kind == .code && transfer.isSending { privacy }
                                 Button(question.kind == .code ? "Codes match" : "Accept") {
                                     transfer.confirm(question.id)
                                 }
@@ -48,6 +58,7 @@ struct NearbySheet: View {
                         }
                     } else {
                         if !transfer.received.isEmpty {
+                            privacy
                             ShareLink(items: transfer.received, preview: { file in
                                 SharePreview(file.lastPathComponent, image: Image(systemName: "doc"))
                             }) {

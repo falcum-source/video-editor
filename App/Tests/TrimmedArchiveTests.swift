@@ -85,6 +85,17 @@ final class TrimmedArchiveTests: XCTestCase {
         let pcm = WordCensor.encode([0.1, -0.4, 0.2], reverse: true)
         try project.autoCensor(store.all, choices: [hit.id: .reverse], cleanup: rules, pitch: 880, level: 0.5,
                                replacements: [hit.id: [0: pcm]])
+        // Project only omits the files, but keeps the original word and
+        // reversible speech in the editable decision. Warn before sharing it.
+        let decisions = try await ProjectArchiver.export(project, from: source,
+            to: root.appendingPathComponent("Decisions.destinova"), options: ArchiveOptions(media: .none))
+        let copy = try ProjectArchiver.unpack(decisions.url, intoProjectsFolder: root)
+        let copied = root.appendingPathComponent(copy.projectID.uuidString)
+        let saved = try ProjectFile.decode(Data(contentsOf: copied.appendingPathComponent(ProjectArchive.projectPath)))
+        XCTAssertTrue(saved.media.allSatisfy { $0.fileName.isEmpty })
+        XCTAssertEqual(saved.clip(clip.id)?.censors?.first?.replacement, pcm)
+        let savedWords = TranscriptStore(folder: copied.appendingPathComponent("Transcripts"))
+        XCTAssertEqual(savedWords.transcript(voice.id)?.words.first?.text, "secret")
         for placed in [clip, other] {
             try project.trimStart(placed.id, to: placed.start + Time(seconds: 1))
             try project.trimEnd(placed.id, to: placed.start + Time(seconds: 3))
@@ -110,6 +121,7 @@ final class TrimmedArchiveTests: XCTestCase {
         let word = try XCTUnwrap(restored.transcript(voice.id)?.words.first)
         XCTAssertEqual(word.range, TimeRange(start: .zero, duration: Time(seconds: 0.75)))
         XCTAssertEqual(word.speaker, 0)
+        XCTAssertEqual(word.text, "secret")
         let edit = try XCTUnwrap(reopened.clip(clip.id)?.censors?.first)
         XCTAssertEqual(edit.sound, .mute)
         XCTAssertEqual(edit.source, word.range)

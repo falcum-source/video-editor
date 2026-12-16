@@ -106,12 +106,13 @@ struct ArchiveExportSheet: View {
                 Text("Keeps each used file from its first to last use, plus the extra time. Pictures and files that can’t be trimmed stay whole.")
                     .foregroundStyle(.secondary)
             } else if mode == .none {
-                Text("Relink media after opening. The project still includes supporting files such as transcripts.")
+                Text("Relink the original recordings after opening.")
                     .foregroundStyle(.secondary)
             } else {
                 Text("Includes all available media, even files outside the timeline.")
                     .foregroundStyle(.secondary)
             }
+            disclosure(mode)
             if let issue {
                 Label(issue, systemImage: "exclamationmark.triangle")
                     .foregroundStyle(.orange)
@@ -127,6 +128,19 @@ struct ArchiveExportSheet: View {
         }
     }
 
+    private func disclosure(_ media: ArchiveMediaMode) -> some View {
+        let warning = media == .none
+            ? "Transcripts, thumbnails and reversed speech can reveal private content. Relinking restores the originals."
+            : "Recipients can recover original footage, every microphone and transcript text. Share a rendered video to keep bleeps and blurs."
+        return Label(warning, systemImage: "exclamationmark.shield")
+            .font(.footnote)
+            .foregroundStyle(.orange)
+            .fixedSize(horizontal: false, vertical: true)
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(warning)
+            .accessibilityIdentifier("archive.privacy")
+    }
+
     private func ready(_ result: ArchiveExport) -> some View {
         VStack(alignment: .leading, spacing: 10) {
             Label(result.url.lastPathComponent, systemImage: "doc.zipper").foregroundStyle(Self.sky)
@@ -134,6 +148,7 @@ struct ArchiveExportSheet: View {
                  ? "Saved in the iCloud Drive folder. Sync may still be in progress."
                  : "Save this temporary archive in Files before closing. Choose iCloud Drive there if available.")
                 .foregroundStyle(.secondary)
+            disclosure(result.manifest.mediaMode)
             Button { savingCopy = true } label: {
                 action("Save a copy", symbol: "folder")
             }
