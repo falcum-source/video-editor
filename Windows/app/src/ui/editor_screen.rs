@@ -1680,7 +1680,8 @@ impl egui_dock::TabViewer for Viewer<'_> {
             Panel::Source => match s_name(self.s) { Some(n) => format!("Source: {n}").into(), None => "Source".into() },
             Panel::Program => format!("Program: {}", self.s.editor.project().name).into(),
             // As Premiere names the timeline's tab: after the sequence in it.
-            Panel::Timeline => self.s.editor.timeline_names().pop().filter(|n| !n.is_empty()).unwrap_or_else(|| "Timeline".into()).into(),
+            // The sequence tabs under it name the sequence, so the panel's own tab just says what it is.
+            Panel::Timeline => "Timeline".into(),
             p => p.title().into(),
         }
     }
@@ -1734,9 +1735,8 @@ impl egui_dock::TabViewer for Viewer<'_> {
                     s.source.ui(&mut child, rect, &mut s.editor, frames, &s.preview.proxies, waveforms);
                     ui.advance_cursor_after_rect(rect);
                 } else {
-                    ui.add_space(24.0);
-                    ui.vertical_centered(|ui| ui.label(RichText::new("Double-click a file in the Project panel to open it here, mark its in and out, then Insert (,) or Overwrite (.).")
-                        .color(theme::TEXT_DIM)));
+                    widgets::empty_state(ui, icons::FILM, "No source open",
+                        "Double-click a file in the Project panel to open it here, mark its in and out, then Insert (,) or Overwrite (.).");
                 }
             }
             Panel::Timeline => {

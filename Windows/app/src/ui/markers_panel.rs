@@ -60,12 +60,9 @@ impl MarkersPanel {
         ui.add_space(4.0);
         let shown: Vec<Marker> = visible(&editor.project().markers, &self.filter).into_iter().filter(|m| matches(m, &self.search)).cloned().collect();
         if shown.is_empty() {
-            ui.add_space(20.0);
-            ui.vertical_centered(|ui| {
-                let words = if total == 0 { "No markers yet. Press M, or the marker button, to add one at the playhead." }
-                    else if !self.search.trim().is_empty() { "No marker has those words." } else { "No markers in these colours." };
-                ui.label(RichText::new(words).color(theme::TEXT_DIM));
-            });
+            let (heading, words) = if total == 0 { ("No markers yet", "Press M, or the marker button, to add one at the playhead.") }
+                else if !self.search.trim().is_empty() { ("Nothing found", "No marker has those words.") } else { ("Nothing shown", "No markers in these colours.") };
+            super::widgets::empty_state(ui, super::icons::BOOKMARK_PLUS, heading, words);
             return;
         }
         let playhead = editor.playhead();
