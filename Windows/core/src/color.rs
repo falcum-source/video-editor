@@ -322,6 +322,15 @@ pub struct ColorGrade {
     pub gain: ColorWheel,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub secondary: Option<HslSecondary>,
+    /// Lumetri's Basic tone: highlights, shadows, whites and blacks. Written only when set, as Swift does.
+    #[serde(skip_serializing_if = "ColorTone::is_default")]
+    pub tone: ColorTone,
+    /// Lumetri's Creative section: vibrance, faded film, sharpen and the tints.
+    #[serde(skip_serializing_if = "CreativeLook::is_default")]
+    pub creative: CreativeLook,
+    /// Lumetri's vignette, over the whole frame.
+    #[serde(skip_serializing_if = "GradeVignette::is_default")]
+    pub vignette: GradeVignette,
 }
 
 impl ColorGrade {
@@ -329,11 +338,141 @@ impl ColorGrade {
     pub fn is_identity(&self) -> bool {
         self.color_match.is_none() && self.curves.is_identity() && self.wheels_are_neutral()
             && self.secondary.map_or(true, |s| s.is_identity())
+            && self.tone.is_identity() && self.creative.is_identity() && self.vignette.is_identity()
     }
     pub fn wheels_are_neutral(&self) -> bool { self.lift.is_neutral() && self.gamma.is_neutral() && self.gain.is_neutral() }
     pub fn clamped(&self) -> ColorGrade {
         ColorGrade { color_match: self.color_match.map(|m| m.clamped()), curves: self.curves.clamped(), lift: self.lift.clamped(),
-                     gamma: self.gamma.clamped(), gain: self.gain.clamped(), secondary: self.secondary.map(|s| s.clamped()) }
+                     gamma: self.gamma.clamped(), gain: self.gain.clamped(), secondary: self.secondary.map(|s| s.clamped()),
+                     tone: self.tone.clamped(), creative: self.creative.clamped(), vignette: self.vignette.clamped() }
+    }
+}
+
+// MARK: Lumetri's tone, creative section and vignette (LumetriTone.swift)
+
+/// Highlights, shadows, whites and blacks: each pushes one part of the tonal range up or down, −1…1.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ColorTone { pub highlights: f64, pub shadows: f64, pub whites: f64, pub blacks: f64 }
+
+impl ColorTone {
+    pub fn is_default(&self) -> bool { *self == ColorTone::default() }
+    pub fn is_identity(&self) -> bool { self.is_default() }
+    pub fn clamped(&self) -> ColorTone {
+        let c = |v: f64| c(v, -1.0, 1.0, 0.0);
+        ColorTone { highlights: c(self.highlights), shadows: c(self.shadows), whites: c(self.whites), blacks: c(self.blacks) }
+    }
+    /// The same push added to each channel (so the colour keeps its hue), weighted by where the colour's luma is.
+    pub fn apply(&self, x: [f64; 3]) -> [f64; 3] {
+        let y = clamp(luma(x), 0.0, 1.0);
+        let (s, h) = (1.0 - ramp(y, 0.0, 0.6), ramp(y, 0.4, 1.0));
+        let (b, w) = (1.0 - ramp(y, 0.0, 0.25), ramp(y, 0.75, 1.0));
+        let push = 0.25 * (self.shadows * s + self.highlights * h) + 0.15 * (self.blacks * b + self.whites * w);
+        x.map(|v| v + push)
+    }
+}
+
+/// Vibrance, faded film, sharpen and split tints.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct CreativeLook {
+    /// Saturation that grows the dull colours most, −1…1.
+    pub vibrance: f64,
+    /// Lifted blacks and softer contrast, 0…1.
+    pub faded_film: f64,
+    /// Edge contrast, −1…1; drawn by the renderer.
+    pub sharpen: f64,
+    pub shadow_tint_hue: f64,
+    pub shadow_tint_amount: f64,
+    pub highlight_tint_hue: f64,
+    pub highlight_tint_amount: f64,
+    /// Where shadows end and highlights begin, −1…1.
+    pub tint_balance: f64,
+}
+
+impl CreativeLook {
+    pub fn is_default(&self) -> bool { *self == CreativeLook::default() }
+    /// Whether it changes anything (a tint's hue alone, or the balance, doesn't).
+    pub fn is_identity(&self) -> bool {
+        self.vibrance == 0.0 && self.faded_film == 0.0 && self.sharpen == 0.0 && self.shadow_tint_amount == 0.0
+            && self.highlight_tint_amount == 0.0
+    }
+    pub fn clamped(&self) -> CreativeLook {
+        let r = |v: f64, low: f64, high: f64| c(v, low, high, 0.0);
+        let hue = |v: f64| if v.is_finite() { v - 360.0 * (v / 360.0).floor() } else { 0.0 };
+        CreativeLook {
+            vibrance: r(self.vibrance, -1.0, 1.0), faded_film: r(self.faded_film, 0.0, 1.0), sharpen: r(self.sharpen, -1.0, 1.0),
+            shadow_tint_hue: hue(self.shadow_tint_hue), shadow_tint_amount: r(self.shadow_tint_amount, 0.0, 1.0),
+            highlight_tint_hue: hue(self.highlight_tint_hue), highlight_tint_amount: r(self.highlight_tint_amount, 0.0, 1.0),
+            tint_balance: r(self.tint_balance, -1.0, 1.0),
+        }
+    }
+    /// Vibrance, faded film, then the tints (sharpen is the renderer's).
+    pub fn apply(&self, x: [f64; 3]) -> [f64; 3] {
+        let mut out = x;
+        if self.vibrance != 0.0 {
+            let (y, s) = (luma(out), hsv_of(out).1);
+            let k = (1.0 + self.vibrance * (1.0 - s)).max(0.0);
+            out = out.map(|v| y + (v - y) * k);
+        }
+        if self.faded_film != 0.0 {
+            // Blacks lifted and contrast softened: towards a flatter line through dark grey.
+            out = out.map(|v| v + (0.12 + v * 0.82 - v) * self.faded_film);
+        }
+        if self.shadow_tint_amount != 0.0 || self.highlight_tint_amount != 0.0 {
+            let y = clamp(luma(out), 0.0, 1.0);
+            let pivot = 0.5 + 0.25 * self.tint_balance;
+            let (shadow, highlight) = (1.0 - ramp(y, 0.0, 2.0 * pivot), ramp(y, 2.0 * pivot - 1.0, 1.0));
+            let chroma = |hue: f64| { let h = hue_color(hue); let l = luma(h); h.map(|v| v - l) };
+            let (cs, ch) = (chroma(self.shadow_tint_hue), chroma(self.highlight_tint_hue));
+            let (ks, kh) = (0.3 * self.shadow_tint_amount * shadow, 0.3 * self.highlight_tint_amount * highlight);
+            out = [0, 1, 2].map(|i| out[i] + (cs[i] * ks + ch[i] * kh));
+        }
+        out
+    }
+}
+
+/// Lumetri's vignette over the whole frame.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct GradeVignette {
+    /// −1 (darker edges) … 1 (lighter edges).
+    pub amount: f64,
+    /// How far from the middle it starts, 0…1.
+    pub midpoint: f64,
+    /// −1 (towards the frame's rectangle) … 1 (a circle).
+    pub roundness: f64,
+    /// How soft its edge is, 0…1.
+    pub feather: f64,
+}
+
+impl Default for GradeVignette {
+    fn default() -> Self { GradeVignette { amount: 0.0, midpoint: 0.5, roundness: 0.0, feather: 0.5 } }
+}
+
+impl GradeVignette {
+    pub fn is_default(&self) -> bool { *self == GradeVignette::default() }
+    pub fn is_identity(&self) -> bool { self.amount == 0.0 }
+    pub fn clamped(&self) -> GradeVignette {
+        GradeVignette { amount: c(self.amount, -1.0, 1.0, 0.0), midpoint: c(self.midpoint, 0.0, 1.0, 0.5),
+                        roundness: c(self.roundness, -1.0, 1.0, 0.0), feather: c(self.feather, 0.0, 1.0, 0.5) }
+    }
+    /// How much of the vignette is at a point of the frame, 0…1: `x`, `y` from the frame's centre in frame widths and
+    /// heights (−0.5…0.5), `aspect` the frame's width over its height.
+    pub fn strength(&self, x: f64, y: f64, aspect: f64) -> f64 {
+        let a = if aspect.is_finite() && aspect > 0.0 { aspect } else { 1.0 };
+        // Rounder: x measured more in frame heights (a circle at 1); squarer: a higher power (a rectangle at −1).
+        let xs = x.abs() * 2.0 * (1.0 + (a - 1.0) * self.roundness.max(0.0));
+        let ys = y.abs() * 2.0;
+        let p = 2.0 * 4f64.powf((-self.roundness).max(0.0));
+        let d = (xs.powf(p) + ys.powf(p)).powf(1.0 / p);
+        let (r, soft) = (0.3 + 0.7 * self.midpoint, self.feather.max(0.01));
+        ramp(d, r - soft / 2.0, r + soft / 2.0)
+    }
+    /// A colour at a point with the vignette: darker edges multiply towards black, lighter ones mix towards white.
+    pub fn apply(&self, x: [f64; 3], px: f64, py: f64, aspect: f64) -> [f64; 3] {
+        let m = self.strength(px, py, aspect) * self.amount;
+        if m < 0.0 { x.map(|v| v * (1.0 + m)) } else { x.map(|v| v + (1.0 - v) * m) }
     }
 }
 
@@ -375,7 +514,7 @@ impl LutReference {
         let mut r = self.clone();
         r.intensity = c(self.intensity, 0.0, 1.0, 1.0);
         let mut keys: Vec<Keyframe> = self.intensity_keyframes.iter().filter(|k| k.value.is_finite())
-            .map(|k| Keyframe { time: k.time, value: clamp(k.value, 0.0, 1.0), easing: k.easing.normalized() }).collect();
+            .map(|k| Keyframe { value: clamp(k.value, 0.0, 1.0), easing: k.easing.normalized(), ..*k }).collect();
         // Stable, as Swift's sort keeps equal times in order here (they are then merged, the last one kept).
         keys.sort_by_key(|k| k.time);
         let mut unique: Vec<Keyframe> = vec![];
