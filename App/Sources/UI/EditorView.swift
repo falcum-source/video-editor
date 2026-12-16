@@ -180,7 +180,7 @@ struct EditorView: View {
                     .disabled(model.isDragging)
             }
         }
-        .modifier(ClipAttributeRequests(model: model, blocked: showVoiceOver || cut != nil))
+        .modifier(ClipAttributeRequests(model: model, blocked: showWorkspaces || showVoiceOver || cut != nil))
         .background(Color.black.ignoresSafeArea())
         .sheet(isPresented: $showRenderSettings) { RenderSettings(model: model) }
         .overlay(alignment: .topTrailing) {
@@ -248,7 +248,7 @@ struct EditorView: View {
             Text(model.message ?? "")
         }
         .modifier(EditorCommands(model: model, sheet: $commandSheet, voiceOver: $showVoiceOver,
-                                 blocked: cut != nil || activeMask != nil || cannotLeaveProject))
+                                 blocked: showWorkspaces || cut != nil || activeMask != nil || cannotLeaveProject))
         .modifier(ProjectExit(model: model, request: homeRequest, showProjects: showProjects))
         .modifier(ProjectSaveConflict(model: model, saveCopy: saveCopy))
     }

@@ -25,6 +25,10 @@ final class WorkspacePresetUITests: XCTestCase {
         }
 
         choose()
+        let close = app.buttons["Close workspaces"]
+        XCTAssertTrue(close.waitForHittable())
+        assertMinimumTouchTarget(close)
+        XCTAssertFalse(app.buttons["editor.play"].exists, "The chooser should hide editor controls from VoiceOver")
         let picker = XCTAttachment(screenshot: app.screenshot())
         picker.name = "Workspaces inside the editor"
         picker.lifetime = .keepAlways
@@ -67,9 +71,10 @@ final class WorkspacePresetUITests: XCTestCase {
         app.buttons["workspace.save"].tap()
         let field = app.textFields["workspace.name"]
         XCTAssertTrue(field.waitForHittable())
-        let name = "Test " + String(UUID().uuidString.prefix(6))
+        let name = "Test jklc " + String(UUID().uuidString.prefix(6))
         field.tap()
         field.typeText(name)
+        XCTAssertEqual(field.value as? String, name)
         app.buttons["workspace.confirm"].tap()
         XCTAssertTrue(app.buttons[name].appears(within: 4))
         app.buttons["workspace.Review"].tap()

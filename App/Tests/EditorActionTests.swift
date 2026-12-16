@@ -30,6 +30,24 @@ final class EditorActionTests: XCTestCase {
         XCTAssertEqual(EditorAction.catalog.actions.count, EditorAction.all.count)
     }
 
+    func testPaletteCanReplaceTheFirstRecordingWithAnotherSource() async throws {
+        let model = try await openDemo()
+        try await MainActor.run {
+            defer { model.close() }
+            let first = try XCTUnwrap(model.project.media.first)
+            let other = try XCTUnwrap(model.project.media.first { $0.id != first.id })
+            let clip = try XCTUnwrap(model.project.tracks.flatMap(\.clips).first { $0.mediaID == first.id })
+            let replace = try XCTUnwrap(model.action("media.replaceEverywhere"))
+            model.selection = clip.id
+            XCTAssertFalse(replace.isEnabled(model, argument: .id(first.id)))
+            XCTAssertTrue(replace.isEnabled(model, argument: .id(other.id)))
+            XCTAssertTrue(CommandPalette.available(replace, in: model))
+            XCTAssertTrue(CommandPalette.available(try XCTUnwrap(model.action("clip.replaceWithMedia")), in: model))
+            model.selection = nil
+            XCTAssertFalse(CommandPalette.available(replace, in: model))
+        }
+    }
+
     func testEditsPerformAndUndo() async throws {
         let model = try await openDemo()
         await MainActor.run {

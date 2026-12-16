@@ -9,6 +9,7 @@ struct CommandPalette: View {
 
     @Environment(\.dismiss) private var dismiss
     @State private var query = ""
+    @State private var highlight: String?
     @State private var category: ActionCategory?
     @State private var prompt: EditorAction?
     @FocusState private var searching: Bool
@@ -40,8 +41,12 @@ struct CommandPalette: View {
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Close") { dismiss() }.frame(minHeight: 44)
+                        .keyboardShortcut(prompt == nil ? .cancelAction : nil)
                 }
             }
+        }
+        .accessibilityAction(.escape) {
+            if prompt != nil { prompt = nil } else { dismiss() }
         }
         .preferredColorScheme(.dark)
     }
@@ -55,9 +60,15 @@ struct CommandPalette: View {
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()
                     .submitLabel(.search)
-                    .onSubmit { searching = false }
+                    .onSubmit(submitSearch)
+                    .onKeyPress(keys: [.upArrow, .downArrow]) { press in
+                        guard searching, press.modifiers.intersection([.command, .control, .option, .shift]).isEmpty
+                        else { return .ignored }
+                        return navigate(forward: press.key == .downArrow) ? .handled : .ignored
+                    }
                     .frame(minHeight: 44)
                     .accessibilityLabel("Search commands")
+                    .accessibilityHint("Use the up and down arrows to choose a command, then press Return.")
                     .accessibilityIdentifier("commands.search")
                 if !query.isEmpty {
                     Button { query = "" } label: {
@@ -86,26 +97,76 @@ struct CommandPalette: View {
             .accessibilityValue(category?.title ?? "All commands")
         }
         .onAppear { searching = true }
+        .onChange(of: query) { _, _ in highlight = nil }
+        .onChange(of: category) { _, _ in highlight = nil }
+    }
+
+    private var matches: [EditorAction] {
+        model.searchActions(query).filter {
+            $0.id != "view.commandPalette" && (category == nil || $0.category == category)
+        }
+    }
+
+    private func navigate(forward: Bool) -> Bool {
+        // System Paste requires its own PasteButton. Moving the highlight cannot
+        // stand in for the user's tap to grant access to the clipboard.
+        let options = matches
+        let delta = forward ? 1 : -1
+        var index = options.firstIndex { $0.id == highlight } ?? (forward ? -1 : 0)
+        for _ in options.indices {
+            index = (index + delta + options.count) % options.count
+            let action = options[index]
+            if action.id != "media.paste", Self.available(action, in: model) {
+                highlight = action.id
+                return true
+            }
+        }
+        return false
+    }
+
+    private func submitSearch() {
+        let results = matches
+        if let highlight, let action = results.first(where: { $0.id == highlight }) {
+            activate(action)
+        } else if highlight == nil, !query.isEmpty, results.count == 1, let action = results.first,
+                  action.parameter?.required == true || action.effect == .interface {
+            // Return alone may open a unique prompt or interface. Edits require
+            // an explicit row choice, even when only one result remains.
+            activate(action)
+        } else {
+            searching = false
+        }
     }
 
     private var results: some View {
-        let actions = model.searchActions(query).filter {
-            $0.id != "view.commandPalette" && (category == nil || $0.category == category)
-        }
-        return ScrollView {
-            LazyVStack(spacing: 3) {
-                if actions.isEmpty {
-                    ContentUnavailableView("No matching commands", systemImage: "magnifyingglass",
-                                           description: Text("Try another search or choose All commands."))
-                }
-                ForEach(actions) { action in
-                    row(action)
+        let actions = matches
+        return ScrollViewReader { scroll in
+            ScrollView {
+                LazyVStack(spacing: 3) {
+                    if actions.isEmpty {
+                        ContentUnavailableView("No matching commands", systemImage: "magnifyingglass",
+                                               description: Text("Try another search or choose All commands."))
+                    }
+                    ForEach(actions) { action in
+                        row(action).id(action.id)
+                    }
                 }
             }
+            .scrollDismissesKeyboard(.interactively)
+            .onChange(of: highlight) { _, id in
+                if let id { scroll.scrollTo(id, anchor: .center) }
+            }
+            .id(query)
+            .id(category)
         }
-        .scrollDismissesKeyboard(.interactively)
-        .id(query)
-        .id(category)
+    }
+
+    private func activate(_ action: EditorAction) {
+        guard action.id != "media.paste", Self.available(action, in: model) else { return }
+        searching = false
+        highlight = nil
+        if action.parameter?.required == true { prompt = action }
+        else { choose(action, nil) }
     }
 
     @ViewBuilder private func row(_ action: EditorAction) -> some View {
@@ -140,9 +201,7 @@ struct CommandPalette: View {
             let preview = action.id == "transcript.removeFillers"
             let attributes = action.id == "edit.pasteAttributes" || action.id == "edit.removeAttributes"
             Button {
-                searching = false
-                if needsInput { prompt = action }
-                else { choose(action, nil) }
+                activate(action)
             } label: {
                 HStack(spacing: 10) {
                     details(action, shortcut: shortcut)
@@ -157,6 +216,13 @@ struct CommandPalette: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+            .overlay {
+                if highlight == action.id {
+                    RoundedRectangle(cornerRadius: 5).strokeBorder(PaletteColour.sky, lineWidth: 2)
+                        .allowsHitTesting(false)
+                }
+            }
+            .accessibilityAddTraits(highlight == action.id ? .isSelected : [])
             .disabled(!enabled)
             .opacity(enabled ? 1 : 0.48)
             .accessibilityLabel(action.title)
@@ -201,8 +267,21 @@ struct CommandPalette: View {
         // A missing required argument always fails. Check the context with a valid value before offering the prompt.
         switch parameter.kind {
         case .media:
-            guard let item = model.project.media.first else { return false }
-            return action.isEnabled(model, argument: .id(item.id))
+            // Probe one suitable source, rather than re-scanning the entire
+            // project for each item while filtering or navigating results.
+            let candidate: UUID?
+            switch action.id {
+            case "media.replaceEverywhere":
+                guard let source = model.selectedClip?.mediaID else { return false }
+                candidate = model.project.media.first { $0.id != source }?.id
+            case "clip.replaceWithMedia":
+                // A clip can use another marked range of its own source.
+                candidate = model.selectedClip?.mediaID
+            default:
+                candidate = model.project.media.first?.id
+            }
+            guard let candidate else { return false }
+            return action.isEnabled(model, argument: .id(candidate))
         case .time: return action.isEnabled(model, argument: .time(.zero))
         case .number: return action.isEnabled(model, argument: .number(1))
         default: return false
@@ -238,12 +317,14 @@ private struct CommandInput: View {
                 Button(action: back) {
                     Label("Commands", systemImage: "chevron.left").frame(minHeight: 44)
                 }
+                .keyboardShortcut(.cancelAction)
                 Label(action.title, systemImage: action.symbol).font(.headline)
                 Text(action.summary).font(.subheadline).foregroundStyle(.secondary)
                 if action.parameter?.kind == .media {
+                    let excluded = action.id == "media.replaceEverywhere" ? model.selectedClip?.mediaID : nil
                     Picker("Media", selection: $media) {
                         Text("Choose media").tag(nil as UUID?)
-                        ForEach(model.project.media) { item in
+                        ForEach(model.project.media.filter { $0.id != excluded }) { item in
                             Text(item.name).tag(Optional(item.id))
                         }
                     }
@@ -252,12 +333,7 @@ private struct CommandInput: View {
                 } else {
                     numberField
                 }
-                Button {
-                    if let argument {
-                        typing = false
-                        submit(argument)
-                    }
-                } label: {
+                Button(action: submitInput) {
                     Text("Run").fontWeight(.semibold)
                         .frame(maxWidth: .infinity, minHeight: 44)
                         .foregroundStyle(PaletteColour.panel)
@@ -271,6 +347,12 @@ private struct CommandInput: View {
         .scrollDismissesKeyboard(.interactively)
     }
 
+    private func submitInput() {
+        guard let argument else { return }
+        typing = false
+        submit(argument)
+    }
+
     private var numberField: some View {
         let time = action.parameter?.kind == .time
         let label = time ? "Time in seconds" : "Speed multiplier"
@@ -278,7 +360,7 @@ private struct CommandInput: View {
             TextField(label, text: $input)
                 .keyboardType(.decimalPad)
                 .focused($typing)
-                .onSubmit { typing = false }
+                .onSubmit(submitInput)
                 .padding(.horizontal, 10)
                 .frame(minHeight: 44)
                 .background(PaletteColour.card, in: RoundedRectangle(cornerRadius: 5))
