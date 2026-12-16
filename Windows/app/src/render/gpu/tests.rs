@@ -807,3 +807,80 @@ fn scope_timings() {
         }
     }
 }
+
+/// A plain SDR video shows with the grey levels it has, whichever way its pictures reach the renderer: a grey ramp
+/// as NV12 (video range and full range; in memory and as the card's planes), as 8-bit Rec. 709 (bytes and a
+/// texture), through the colour pass with next to no change, and on the processor. Each frame's values are the
+/// ramp's within 2 (the owner's game footage showed far too dark; this rules the decoding and drawing out).
+#[test]
+fn a_grey_ramp_keeps_its_values_on_every_path() {
+    let Some(mut r) = renderer() else { return };
+    let r = r.lock();
+    let luts = LutLibrary::new(None);
+    let (w, h) = (256u32, 4u32);
+    let plain = ClipLook::read(&clip_with(vec![], json!({}), vec![], "normal"));
+    // An exposure too small to see sends the picture through the colour pass.
+    let nearly = ClipLook::read(&clip_with(vec![], json!({"exposure": 0.0001}), vec![], "normal"));
+    assert!(!nearly.color.is_identity());
+    let want: Vec<u8> = (0..w * h).map(|i| (i % w) as u8).collect();
+    let rgba: Vec<u8> = want.iter().flat_map(|&v| [v, v, v, 255]).collect();
+    let nv12 = |full: bool| -> Vec<u8> {
+        let mut out: Vec<u8> = want.iter().map(|&v| if full { v } else { (16.0 + v as f64 * 219.0 / 255.0).round() as u8 }).collect();
+        out.extend(std::iter::repeat_n(128u8, (w * h / 2) as usize));
+        out
+    };
+    let compare = |name: &str, got: &[u8]| {
+        let worst = got.chunks(4).zip(&want).map(|(p, &v)| (0..3).map(|k| p[k].abs_diff(v)).max().unwrap()).max().unwrap();
+        let mid = got[(128 + w as usize) * 4];
+        assert!(worst <= 2, "{name}: off by up to {worst}; 128 came out as {mid}");
+    };
+    let tmp = Image::new(w as usize, h as usize);
+    fn with<'a>(source: LayerSource<'a>, img: &'a Image, look: &'a ClipLook, luts: &'a LutLibrary, size: (u32, u32)) -> LayerInput<'a> {
+        let mut l = layer(img, look, luts, size);
+        l.source = source;
+        l
+    }
+    for full in [false, true] {
+        let bytes = nv12(full);
+        let (luma, chroma) = bytes.split_at((w * h) as usize);
+        let yuv = Yuv { bt601: false, full_range: full };
+        let range = if full { "full" } else { "video" };
+        for look in [&plain, &nearly] {
+            let src = LayerSource::Nv12 { size: (w, h), luma, luma_stride: w, chroma, chroma_stride: w, yuv };
+            compare(&format!("NV12 in memory, {range} range, colour {}", !look.color.is_identity()), &gpu_frame(r, &[with(src, &tmp, look, &luts, (w, h))], (w, h)));
+        }
+        // The planes as textures, as a hardware decoder's are read.
+        let plane = |format, size: (u32, u32), data: &[u8], bpp: u32| {
+            let t = r.device().create_texture(&wgpu::TextureDescriptor {
+                label: None, size: wgpu::Extent3d { width: size.0, height: size.1, depth_or_array_layers: 1 }, mip_level_count: 1,
+                sample_count: 1, dimension: wgpu::TextureDimension::D2, format,
+                usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST, view_formats: &[],
+            });
+            r.queue().write_texture(t.as_image_copy(), data,
+                wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(size.0 * bpp), rows_per_image: Some(size.1) },
+                wgpu::Extent3d { width: size.0, height: size.1, depth_or_array_layers: 1 });
+            t
+        };
+        let y = plane(wgpu::TextureFormat::R8Unorm, (w, h), luma, 1);
+        let uv = plane(wgpu::TextureFormat::Rg8Unorm, (w / 2, h / 2), chroma, 2);
+        let src = LayerSource::Nv12Textures { luma: &y, chroma: &uv, yuv };
+        compare(&format!("NV12 planes on the card, {range} range"), &gpu_frame(r, &[with(src, &tmp, &plain, &luts, (w, h))], (w, h)));
+    }
+    let src = LayerSource::Rgba8 { size: (w, h), pixels: &rgba, bgra: false, premultiplied: false };
+    compare("8-bit bytes", &gpu_frame(r, &[with(src, &tmp, &plain, &luts, (w, h))], (w, h)));
+    let t = r.device().create_texture(&wgpu::TextureDescriptor {
+        label: None, size: wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 }, mip_level_count: 1,
+        sample_count: 1, dimension: wgpu::TextureDimension::D2, format: wgpu::TextureFormat::Rgba8Unorm,
+        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST, view_formats: &[],
+    });
+    r.queue().write_texture(t.as_image_copy(), &rgba,
+        wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(w * 4), rows_per_image: Some(h) },
+        wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 });
+    let src = LayerSource::Texture { texture: &t, encoding: Encoding::Rec709 { premultiplied: false } };
+    compare("Rec. 709 texture", &gpu_frame(r, &[with(src, &tmp, &plain, &luts, (w, h))], (w, h)));
+    // The processor, from the same bytes.
+    let img = Image::from_rgba(w as usize, h as usize, &rgba);
+    for look in [&plain, &nearly] {
+        compare(&format!("processor, colour {}", !look.color.is_identity()), &cpu_frame(&[layer(&img, look, &luts, (w, h))], (w, h)));
+    }
+}

@@ -132,6 +132,13 @@ unsafe fn write_bars(path: &Path, codec: &GUID, w: u32, h: u32, frames: u32, key
 
 /// As `write_bars`, at `fps` frames a second.
 unsafe fn write_bars_at(path: &Path, codec: &GUID, w: u32, h: u32, frames: u32, key_every: Option<u32>, fps: u32) -> windows::core::Result<()> {
+    write_nv12_at(path, codec, w, h, frames, key_every, fps, |n| bars_nv12(n, w, h))
+}
+
+/// `frames` frames of video-range NV12 pictures (`picture(n)`) at `fps`, in `codec`.
+#[allow(clippy::too_many_arguments)]
+unsafe fn write_nv12_at(path: &Path, codec: &GUID, w: u32, h: u32, frames: u32, key_every: Option<u32>, fps: u32,
+                        picture: impl Fn(u32) -> Vec<u8>) -> windows::core::Result<()> {
     let _ = std::fs::remove_file(path);
     let mut attributes = None;
     MFCreateAttributes(&mut attributes, 1)?;
@@ -157,7 +164,7 @@ unsafe fn write_bars_at(path: &Path, codec: &GUID, w: u32, h: u32, frames: u32, 
     sink.SetInputMediaType(stream, &input, None)?;
     sink.BeginWriting()?;
     let hns = |n: u32| (n as u64 * 10_000_000 / fps as u64) as i64;
-    for n in 0..frames { write(&sink, stream, &bars_nv12(n, w, h), hns(n), hns(n + 1) - hns(n))?; }
+    for n in 0..frames { write(&sink, stream, &picture(n), hns(n), hns(n + 1) - hns(n))?; }
     sink.Finalize()
 }
 
@@ -1225,4 +1232,72 @@ fn smart_mixed_check(r: &mut Report, folder: &Path, source: &Path, codec: crate:
     r.check(&format!("{tag}: the encoded pictures are the source's, re-encoded"), encodes.0 > 5 && encodes.1 <= 4.0,
             format!("{} pictures compared, largest average difference {:.2} (of 255)", encodes.0, encodes.1));
     Ok(())
+}
+
+/// A plain SDR video of 16 grey bands (video range, as cameras and OBS record by default) decoded and drawn as
+/// the preview does: in memory (Windows' own conversion) and on the card (the hardware decoder's NV12 drawn by the
+/// card renderer). Each band must come out at the grey level it was written as, within 4 (the encoder's rounding):
+/// the owner's game footage showed far too dark.
+pub fn grey_ramp_check(report: &mut Report, folder: &Path) {
+    report.group("colour: a grey ramp video, decoded and drawn");
+    let path = folder.join("media").join("grey-ramp.mp4");
+    let (w, h, fps, bands) = (1280u32, 720u32, 30u32, 16u32);
+    let luma = |b: u32| (16 + (b * 219 + (bands - 1) / 2) / (bands - 1)) as u8;
+    let want: Vec<u8> = (0..bands).map(|b| ((luma(b) as f64 - 16.0) * 255.0 / 219.0).round() as u8).collect();
+    let picture = |_| {
+        let mut out = vec![128u8; (w * h * 3 / 2) as usize];
+        for y in 0..h { for x in 0..w { out[(y * w + x) as usize] = luma(x * bands / w); } }
+        out
+    };
+    // SAFETY: Media Foundation calls on objects made there, on this thread.
+    if let Err(e) = unsafe { write_nv12_at(&path, &MFVideoFormat_H264, w, h, 30, Some(fps), fps, picture) } {
+        report.check("write the grey ramp", false, e.message());
+        return;
+    }
+    // The bands' values along the middle row of an 8-bit frame (`bgra` or RGBA, the same for grey).
+    let measure = |pixels: &[u8], fw: u32, fh: u32| -> Vec<u8> {
+        (0..bands).map(|b| {
+            let (y, x0) = (fh / 2, (b * 2 + 1) * fw / (bands * 2));
+            let at = |x: u32| pixels[((y * fw + x) * 4 + 1) as usize] as u32;
+            ((at(x0 - 2) + at(x0) + at(x0 + 2)) / 3) as u8
+        }).collect()
+    };
+    let verdict = |r: &mut Report, name: &str, got: Vec<u8>, how: String| {
+        let worst = got.iter().zip(&want).map(|(a, b)| a.abs_diff(*b)).max().unwrap_or(255);
+        r.check(name, worst <= 4, format!("{how}; bands {got:?}, written as {want:?} (off by up to {worst})"));
+    };
+    report.step("grey ramp: in memory", |r| {
+        let server = FrameServer::new();
+        let f = super::win::exact_frame(&server, &path, 0.5, w, fps)?;
+        if f.rgba.len() != (f.width * f.height * 4) as usize { return Err("no bytes".into()); }
+        verdict(r, "grey ramp: in memory", measure(&f.rgba, f.width, f.height), format!("{}×{}", f.width, f.height));
+        Ok(())
+    });
+    report.step("grey ramp: on the card", |r| {
+        use crate::render::gpu::{bench::{clip_with, layer}, LayerSource};
+        use crate::render::look::ClipLook;
+        use crate::render::lut::LutLibrary;
+        let mut g = match crate::render::gpu::headless(false) {
+            Ok(g) => g,
+            Err(e) => { r.skip("grey ramp: on the card", format!("no graphics card: {e}")); return Ok(()); }
+        };
+        let server = FrameServer::new();
+        if let Err(e) = server.send_to_card_or_why(g.device()) {
+            r.skip("grey ramp: on the card", format!("pictures can't stay on the card here: {e}"));
+            return Ok(());
+        }
+        let f = super::win::exact_frame(&server, &path, 0.5, w, fps)?;
+        let Some(card) = f.card.as_ref() else { return Err("the decoder gave bytes, not a picture on the card".into()) };
+        let (cw, ch) = (card.texture.width(), card.texture.height());
+        let luts = LutLibrary::new(None);
+        let plain = ClipLook::read(&clip_with(vec![], serde_json::json!({}), vec![], "normal"));
+        let tmp = crate::render::Image::new(cw as usize, ch as usize);
+        let mut l = layer(&tmp, &plain, &luts, (cw, ch));
+        l.source = LayerSource::Nv12Texture { texture: &card.texture, yuv: card.yuv };
+        let frame = g.render_frame(&[l], (cw, ch));
+        let mut bgra = vec![];
+        g.read_bgra(&frame, &mut bgra);
+        verdict(r, "grey ramp: on the card", measure(&bgra, cw, ch), format!("{cw}×{ch}, read as {:?}", card.yuv));
+        Ok(())
+    });
 }
