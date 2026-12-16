@@ -141,7 +141,8 @@ enum SlowMotion {
                         request: AVAsynchronousVideoCompositionRequest, at time: Time, context: CIContext) -> CIImage {
         let clip = layer.clip
         guard let mix = clip.slowMotionMix(at: time, mediaFrame: blend.mediaFrame, mediaLength: blend.mediaLength),
-              mix > 0.01, let buffer = request.sourceFrame(byTrackID: blend.track) else { return picture }
+              mix > 0.01, clip.allowsInterpolation(at: time),
+              let buffer = request.sourceFrame(byTrackID: blend.track) else { return picture }
         // Decoded as the frame before it was (an HLG or PQ frame in the pipelines that take HDR sources).
         let next = HDRRenderer.sourceImage(buffer, transfer: HDRRenderer.transfer(of: buffer)).oriented(orientation)
         guard next.extent == picture.extent else { return picture }

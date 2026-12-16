@@ -70,6 +70,19 @@ final class AppSession: ObservableObject {
                 }
                 try model.transcripts.save(Transcript(mediaID: mediaID, locale: "en-US", words: words))
             }
+            if ProcessInfo.processInfo.arguments.contains("-demoCaptionGaps"), let model = session.current {
+                // Finish metadata discovery before pinning the sample timecodes.
+                await model.fillMediaDetails()
+                await model.fillAudioStreams()
+                await model.open()
+                let line = TimeRange(start: Time(seconds: 8), duration: Time(seconds: 1))
+                if model.edit("Captions", { _ = try $0.addCaptions([(text: "Closing.", range: line)]) }) {
+                    model.captionProgress.rememberGaps([
+                        TimeRange(start: Time(seconds: 1), end: Time(seconds: 3)),
+                        TimeRange(start: Time(seconds: 5), end: Time(seconds: 7))
+                    ], in: model)
+                }
+            }
             #endif
         } catch {
             let model = EditorModel(project: Project(name: "Demo"), store: store)
@@ -98,6 +111,7 @@ final class AppSession: ObservableObject {
         let project = try store.open(id)
         guard closeProject() else { throw SessionError.unsaved }
         let model = try EditorModel(opening: project, store: store)
+        store.opened(model)
         current = model
         defaults.set(id.uuidString, forKey: AppSession.lastProjectKey)
         return model
@@ -170,16 +184,29 @@ final class AppSession: ObservableObject {
     @MainActor
     @discardableResult
     func deleteProject(_ id: UUID) -> Bool {
-        if let current, current.project.id == id {
-            guard current.readyToLeave, current.saveNow(), store.savedProject(id) == current.rootProject else { return false }
-            current.release()
-            self.current = nil
+        guard !store.isEditing(id, excluding: current) else { return false }
+        let owner = current?.project.id == id ? current : nil
+        if let owner {
+            guard owner.readyToLeave, owner.saveNow(), store.savedProject(id) == owner.rootProject else { return false }
         }
-        let gone = store.delete(id)
-        if gone, defaults.string(forKey: AppSession.lastProjectKey) == id.uuidString {
+        guard let name = store.summary(id)?.name,
+              let review = try? reviewDeletion(id, name: name, excluding: owner), !review.damaged else { return false }
+        if let owner {
+            owner.release()
+            current = nil
+        }
+        do {
+            try deleteProject(review)
+            return true
+        } catch { return false }
+    }
+
+    @MainActor
+    func didDeleteProject(_ id: UUID) {
+        recoveries.removeAll { $0.id == id }
+        if defaults.string(forKey: AppSession.lastProjectKey) == id.uuidString {
             defaults.removeObject(forKey: AppSession.lastProjectKey)
         }
-        return gone
     }
 
     // MARK: The app in the background

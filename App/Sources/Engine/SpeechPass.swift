@@ -13,13 +13,20 @@ struct SpeechPass {
     /// words too, so a word carried over from the previous overlap cannot hide
     /// the remaining audio. The caller checks for speech before any local retry.
     static func recoveryChunks(duration: Time, words: [TranscribedWord],
-                               onDevice: Bool = false, firstPassMayHaveSpeech: Bool = true) -> [TranscriptionChunk] {
+                               onDevice: Bool = false, firstPassMayHaveSpeech: Bool = true,
+                               finalChunk: Bool = false) -> [TranscriptionChunk] {
         var result: [TranscriptionChunk] = []
         var cursor = Time.zero
         func consider(until end: Time) {
             let length = min(end, duration) - cursor
             let minimum = Time(seconds: 4)
-            guard length >= minimum else { return }
+            // The last request may be only a few seconds long. A closing word
+            // can leave less than four seconds for the rest of the sentence.
+            // At most two shorter requests per recording, local only. The
+            // normal speech check still applies and quiet boosting needs 4 s.
+            let shortEdge = finalChunk && onDevice && firstPassMayHaveSpeech && !words.isEmpty &&
+                (cursor == .zero || end == duration) && length >= Time(seconds: 2)
+            guard length >= minimum || shortEdge else { return }
             for var chunk in Project.transcriptionChunks(duration: length, maxLength: Time(seconds: 6),
                                                           overlap: Time(seconds: 1)) {
                 // A final 4–6 s piece cannot be shortened. The local gate can
@@ -31,7 +38,7 @@ struct SpeechPass {
                 // original ownership boundary and never cross a recognised word.
                 // Loud words elsewhere in the first pass say nothing about
                 // the level inside this gap. Test that locally before retrying.
-                if onDevice && chunk.range.duration < minimum {
+                if onDevice && length >= minimum && chunk.range.duration < minimum {
                     chunk.range = TimeRange(start: chunk.range.end - minimum, duration: minimum)
                 }
                 chunk.range.start += cursor
@@ -48,18 +55,26 @@ struct SpeechPass {
     }
 
     /// Keep a lone word from an adjacent chunk's overlap from masking a longer gap.
-    static func possibleGaps(_ samples: [Float], sampleRate: Double, offset: Time) -> [TimeRange] {
+    static func possibleGaps(_ samples: [Float], sampleRate: Double, window: TimeRange) -> [TimeRange] {
+        // Rounding to PCM frames can run past the next word by a fraction of a
+        // sample. Such a sliver must not mark a missing phrase as covered.
+        func range(_ span: Range<Int>) -> TimeRange {
+            let start = window.start + Time(seconds: Double(span.lowerBound) / sampleRate)
+            let end = window.start + Time(seconds: Double(span.upperBound) / sampleRate)
+            return TimeRange(start: start, end: min(end, window.end))
+        }
         let half = samples.count / 2
-        let spans = samples.count >= Int(sampleRate * 4) ? [0..<half, half..<samples.count] : [0..<samples.count]
+        // Even a short final prefix can include a word from the adjacent
+        // request. Split when each half can meet the one-second threshold.
+        let spans = samples.count >= Int(sampleRate * 2) ? [0..<half, half..<samples.count] : [0..<samples.count]
         let detected: [TimeRange] = spans.compactMap { span in
             guard SpeechPresence.analyze(Array(samples[span]), sampleRate: sampleRate).mayHaveSpeech else { return nil }
-            return TimeRange(start: offset + Time(seconds: Double(span.lowerBound) / sampleRate),
-                             duration: Time(seconds: Double(span.count) / sampleRate))
+            return range(span)
         }
         // A short utterance can straddle the split and fall under the one-second
         // speech threshold on both sides.
         if detected.isEmpty, spans.count > 1, SpeechPresence.analyze(samples, sampleRate: sampleRate).mayHaveSpeech {
-            return [TimeRange(start: offset, duration: Time(seconds: Double(samples.count) / sampleRate))]
+            return [range(samples.indices)]
         }
         return detected
     }
@@ -72,6 +87,23 @@ struct SpeechPass {
             while cursor < words.count && words[cursor].end <= range.start { cursor += 1 }
             return cursor == words.count || words[cursor].start >= range.end
         }
+    }
+
+    /// Overlapping requests can flag the same missing phrase twice. Merge
+    /// their timeline intervals for review only, keeping the stronger evidence
+    /// separate when protecting a saved transcript.
+    static func reviewGaps(_ ranges: [TimeRange], duration: Time) -> [TimeRange] {
+        var result: [TimeRange] = []
+        for gap in ranges.sorted(by: { $0.start < $1.start }) {
+            let start = max(.zero, gap.start), end = min(duration, gap.end)
+            guard end > start else { continue }
+            if let last = result.last, start <= last.end {
+                result[result.count - 1] = TimeRange(start: last.start, end: max(last.end, end))
+            } else {
+                result.append(TimeRange(start: start, end: end))
+            }
+        }
+        return result
     }
 
     static func recovered(_ pieces: [(chunk: TranscriptionChunk, words: [TranscribedWord])],

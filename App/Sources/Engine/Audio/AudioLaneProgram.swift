@@ -52,7 +52,7 @@ struct AudioLaneProgram: Sendable {
                   clip.volume == b.volume, clip.keyframes.volume == b.keyframes.volume, boost == next.boost,
                   censors.isEmpty, next.censors.isEmpty,
                   effects.count == next.effects.count,
-                  effects.contains(where: { $0.kind == .enhanceVoice || $0.kind == .denoise || $0.kind == .mood }) else { return false }
+                  effects.contains(where: { [.enhanceVoice, .denoise, .mood, .delay, .reverb, .pitch].contains($0.kind) }) else { return false }
             for (a, effect) in zip(effects, next.effects) {
                 var other = effect
                 other.id = a.id
@@ -179,27 +179,10 @@ final class AudioLaneRenderer {
     init(_ program: AudioLaneProgram, format: AudioFormat) {
         self.program = program
         self.format = format
-        // A lane has only one active piece, even during crossfades (each
-        // side gets a lane). Reuse each mood's delay lines across cuts.
-        // Stacked instances, mixer inserts and other lanes stay independent.
-        var moods: [SoundMood: [SoundMoodAudioProcessor]] = [:]
-        chains = program.pieces.map { piece in
-            var seen: [SoundMood: Int] = [:]
-            return piece.effects.map { effect in
-                guard effect.kind == .mood else { return AudioEffectUnit(effect, format: format) }
-                let mood = effect.mood ?? .behindWall
-                let index = seen[mood, default: 0]
-                seen[mood] = index + 1
-                let processor: SoundMoodAudioProcessor
-                if let pool = moods[mood], index < pool.count {
-                    processor = pool[index]
-                } else {
-                    processor = SoundMoodAudioProcessor(format, mood: mood)
-                    moods[mood, default: []].append(processor)
-                }
-                return AudioEffectUnit(effect, format: format, sharedMood: processor)
-            }
-        }
+        // A crossfade spans different lanes. Keep their buffers separate,
+        // along with every mixer insert that can play across a cut.
+        var pool = AudioEffectUnit.ClipPool(format)
+        chains = program.pieces.map { pool.chain($0.effects) }
         stageChains = program.stages.map { stage in stage.effects.filter(\.needsProcessing).map { AudioEffectUnit($0, format: format) } }
         stagePans = program.stages.map { stage -> (left: Float, right: Float)? in
             guard stage.pan != 0 else { return nil }
@@ -215,9 +198,8 @@ final class AudioLaneRenderer {
     func reset() {
         previousTouch = nil
         activePiece = nil
-        // Shared mood state resets once when entering a piece, including
-        // after a seek. Avoid clearing every echo buffer on every seek.
-        for chain in chains { for unit in chain where unit.kind != .mood { unit.reset() } }
+        // Reset clip effects only when their next piece actually plays.
+        // Scrubbing a long edit should cost the same as seeking a single clip.
         for chain in stageChains { for unit in chain { unit.reset() } }
     }
 
@@ -357,18 +339,30 @@ final class AudioLaneRenderer {
             let sourceTime = pieces[p].sourceTime(at: t)
             // Replace samples before delay and reverb can echo the original word.
             let step = flicksPerSample / Double(Time.perSecond)
-            for (range, word, edit, replacement) in pieces[p].censors {
+            let edits = pieces[p].censors
+            for index in edits.indices {
+                let (range, word, edit, replacement) = edits[index]
                 if range.end <= t { continue }
                 if (range.start - t).seconds >= Double(n) * step { break }
                 let lo = max(0, samples(from: t, to: range.start, flicksPerSample))
                 let hi = min(n, samples(from: t, to: range.end, flicksPerSample))
                 guard lo < hi else { continue }
+                // Crossfade with the original only where it is allowed to play.
+                // Two touching words otherwise restore a full-volume burst
+                // between them. A hard cut may put the next word on another tap.
+                let protectStart = range.start == pieces[p].range.start
+                    || (index > 0 && edits[index - 1].range.end == range.start)
+                let protectEnd = range.end == pieces[p].range.end
+                    || (index + 1 < edits.count && edits[index + 1].range.start == range.end)
+                let duration = word.duration.seconds
                 // The tap receives post-fader samples. Give the replacement tone the same envelope.
                 let envelope = pieces[p].envelope
                 var point = 0
                 for j in lo..<hi {
                     let elapsed = (t - word.start).seconds + Double(j) * step
-                    let gains = edit.gains(elapsed: elapsed, duration: word.duration.seconds, samples: replacement)
+                    let gains = edit.gains(elapsed: elapsed, duration: duration, samples: replacement)
+                    let protectedEdge = elapsed <= duration / 2 ? protectStart : protectEnd
+                    let original: Float = protectedEdge ? 0 : gains.original
                     var tone = gains.tone
                     if tone != 0, !envelope.isEmpty {
                         let time = Double(j) * step
@@ -378,13 +372,13 @@ final class AudioLaneRenderer {
                         let fraction = width > 0 ? max(0, (time - (a.time - t).seconds) / width) : 0
                         tone *= Float(a.gain + (b.gain - a.gain) * fraction) / max(1, pieces[p].boost)
                     }
-                    for c in 0..<count { stretch[c][j] = stretch[c][j] * gains.original + tone }
+                    for c in 0..<count { stretch[c][j] = stretch[c][j] * original + tone }
                 }
             }
             let boost = pieces[p].boost
             if boost != 1 { for c in 0..<count { VectorOps.scale(stretch[c], boost, n) } }
             if activePiece != p {
-                for unit in chains[p] where unit.kind == .mood { unit.reset() }
+                for unit in chains[p] { unit.reset() }
                 activePiece = p
             }
             for unit in chains[p] { unit.run(at: sourceTime, stretch, count: count, frames: n) }

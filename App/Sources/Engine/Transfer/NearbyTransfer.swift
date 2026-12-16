@@ -9,8 +9,11 @@ final class NearbyTransfer: ObservableObject {
     @Published var status = "Connect both devices to the same Wi-Fi network."
     @Published var peers: [NWEndpoint] = []
     struct Prompt: Identifiable {
+        enum Kind { case code, offer }
+
         let id = UUID()
         let text: String
+        let kind: Kind
     }
     @Published private(set) var question: Prompt?
     @Published var progress: NearbyProgress?
@@ -50,7 +53,8 @@ final class NearbyTransfer: ObservableObject {
     // After done, publish the outcome to this window even if its sheet is closed.
     // Keep the connection alive for complete unless Cancel or background stops it.
     func sheetDismissed() {
-        if !finalizing { stop() }
+        if let question { decline(question.id) }
+        else if !finalizing { stop() }
     }
 
     func stop() {
@@ -90,10 +94,10 @@ final class NearbyTransfer: ObservableObject {
         busy = false
     }
 
-    func ask(_ prompt: String, timeout: Duration = .seconds(240)) async throws {
+    func ask(_ prompt: String, kind: Prompt.Kind = .offer, timeout: Duration = .seconds(240)) async throws {
         try Task.checkCancellation()
         try await withCheckedThrowingContinuation { reply in
-            question = Prompt(text: prompt)
+            question = Prompt(text: prompt, kind: kind)
             answer = reply
             // An orderly peer close may only be observable on the next read. Expire
             // before the peer's five-minute read deadline even if no state update arrives.
@@ -103,6 +107,14 @@ final class NearbyTransfer: ObservableObject {
                 self?.stop("Confirmation timed out. Connect again to continue.")
             }
         }
+    }
+
+    // Reject only the visible prompt. Closing the stream is the v1 refusal,
+    // before file names or the receiver's resume state can be disclosed.
+    func decline(_ id: UUID) {
+        guard let question, question.id == id, answer != nil else { return }
+        stop(question.kind == .code ? "Pairing declined. No files were shared."
+             : "Offer declined. No new files were received.")
     }
 
     // A delayed tap on the code must never approve the incoming file list.
@@ -218,7 +230,7 @@ final class NearbyTransfer: ObservableObject {
         task = Task { [files] in
             do {
                 try await channel.pair(sending: files != nil) { code in
-                    try await self.ask("Compare this code on both devices\n" + code)
+                    try await self.ask("Compare this code on both devices\n" + code, kind: .code)
                 }
                 let update: NearbyLink.Update = { file, sample in
                     await MainActor.run {

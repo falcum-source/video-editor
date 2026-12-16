@@ -440,8 +440,12 @@ extension EditorAction {
                 await m.generateCaptions()
             }
         case "text.captionsFromTranscript":
-            return now({ m, _ in !m.timelineTranscript.isEmpty }) { m, _ in
-                m.captionsFromTranscript(style: CaptionStyle().withSpeakerColors(count: 64))
+            return later({ m, _ in
+                // Avoid projecting every repeated word merely to show a command.
+                !m.captionProgress.isRunning && !m.transcripts.all.isEmpty &&
+                    m.project.transcribedClips().contains { m.transcript(of: $0.clip.mediaID)?.words.isEmpty == false }
+            }) { m, _ in
+                await m.generateTranscriptCaptions(style: CaptionStyle().withSpeakerColors(count: 64))
             }
         case "text.captionMode":
             return now({ m, _ in m.targetCaptionTrack != nil }) { m, a in

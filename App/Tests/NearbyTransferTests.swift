@@ -186,6 +186,50 @@ final class NearbyTransferTests: XCTestCase {
         }
     }
 
+    func testDeclinedRetryDisclosesNoResumeStateAndKeepsTheEarlierPrefix() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let cache = root.appendingPathComponent("Cache")
+        let documents = root.appendingPathComponent("Documents")
+        try FileManager.default.createDirectory(at: documents, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let urls = ["clip.mov", "empty.wav"].map { root.appendingPathComponent($0) }
+        let bytes = Data(repeating: 7, count: TransferPlan.defaultChunkSize + 100)
+        try bytes.write(to: urls[0])
+        try Data().write(to: urls[1])
+        let (sender, receiver) = Pipe.pair()
+        let first = Comparison()
+        async let upload: Void = send(sender, first, urls)
+        let interrupted = try? await receive(receiver, first, root, drop: .afterFirstChunk)
+        XCTAssertNil(interrupted)
+        _ = try? await upload
+
+        let (retry, target) = Pipe.pair()
+        let second = Comparison()
+        async let offered: Void = send(retry, second, urls)
+        let link = NearbyLink(target)
+        try await link.pair(sending: false) { await second.check($0) }
+        let handshake = target.sent
+        do {
+            defer { target.close() }
+            _ = try await link.download(accept: { _ in throw CancellationError() },
+                                        progress: { _, _ in XCTFail("Cannot receive a declined batch") },
+                                        folders: (cache, documents))
+            XCTFail("Declined offer accepted")
+        } catch is CancellationError {}
+        let sent: Void? = try? await offered
+        XCTAssertNil(sent)
+        XCTAssertEqual(target.sent, handshake, "Revealed accepted files or retained chunks")
+        XCTAssertTrue(try FileManager.default.contentsOfDirectory(atPath: documents.path).isEmpty)
+
+        let (again, destination) = Pipe.pair()
+        let third = Comparison()
+        async let resumed: Void = send(again, third, urls)
+        let receipt = try await receive(destination, third, root, drop: .none)
+        try await resumed
+        XCTAssertEqual(try Data(contentsOf: receipt.files[0]), bytes)
+        XCTAssertLessThan(again.sent, 10_000)
+    }
+
     func testModifiedResumePrefixNeverReachesDocuments() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         let documents = root.appendingPathComponent("Documents")
@@ -590,6 +634,30 @@ final class NearbyTransferTests: XCTestCase {
         XCTAssertFalse(transfer.busy)
         XCTAssertTrue(warning.contains("Check the receiving device"))
         XCTAssertEqual(transfer.status, warning)
+    }
+
+    @MainActor
+    func testDecliningOnlyTheCurrentPromptNeverSuggestsRetry() async throws {
+        let transfer = NearbyTransfer(applicationState: { .active })
+        var stale = UUID()
+        for kind in [NearbyTransfer.Prompt.Kind.code, .offer] {
+            transfer.busy = true
+            let review = Task { try await transfer.ask("Confirm", kind: kind, timeout: .seconds(3)) }
+            while transfer.busy && transfer.question == nil { await Task.yield() }
+            let prompt = try XCTUnwrap(transfer.question)
+            transfer.decline(stale)
+            XCTAssertEqual(transfer.question?.id, prompt.id)
+            transfer.decline(prompt.id)
+            do {
+                try await review.value
+                XCTFail("Decline approved a transfer")
+            } catch is CancellationError {}
+            XCTAssertFalse(transfer.busy)
+            XCTAssertNil(transfer.question)
+            XCTAssertTrue(transfer.status.contains(kind == .code ? "Pairing declined" : "Offer declined"))
+            XCTAssertFalse(transfer.status.contains("resume"))
+            stale = prompt.id
+        }
     }
 
     @MainActor

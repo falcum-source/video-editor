@@ -272,13 +272,13 @@ class Compositor: NSObject, AVVideoCompositing, @unchecked Sendable {
             let time = Time(request.compositionTime)
             let pipeline = self.pipeline
             let context = Compositor.context(for: instruction, pipeline: pipeline)
-            self.stats.asked(time, frame: instruction.frame)
+            self.stats.asked(time, frame: instruction.frame, began: began)
             if Compositor.passesFramesThrough, pipeline == .sdr, let source = Compositor.passthroughFrame(instruction, request: request, at: time) {
                 // Through the finisher, so frames are handed back in the order they were asked for.
                 self.requests.finisher.async {
                     guard self.requests.isCurrent(asked) else { request.finishCancelledRequest(); return }
                     request.finish(withComposedVideoFrame: source)
-                    self.stats.drew(time, seconds: ProcessInfo.processInfo.systemUptime - began)
+                    self.stats.drew(time, seconds: ProcessInfo.processInfo.systemUptime - began, began: began)
                     self.scopeTap?.offer(source, context: context)
                 }
                 return
@@ -328,7 +328,7 @@ class Compositor: NSObject, AVVideoCompositing, @unchecked Sendable {
                     _ = try task.waitUntilCompleted()
                     guard self.requests.isCurrent(asked) else { request.finishCancelledRequest(); return }
                     request.finish(withComposedVideoFrame: output)
-                    self.stats.drew(time, seconds: ProcessInfo.processInfo.systemUptime - began)
+                    self.stats.drew(time, seconds: ProcessInfo.processInfo.systemUptime - began, began: began)
                     self.scopeTap?.offer(output, context: context)
                 } catch {
                     if self.requests.isCurrent(asked) { request.finish(with: error) }
@@ -437,6 +437,13 @@ class Compositor: NSObject, AVVideoCompositing, @unchecked Sendable {
                                                        request: request, at: time, outputFrame: outputFrame,
                                                        quality: quality, fitting: picture.extent, context: ciContext)
                 }
+                if case .track = layer.source, clip.movesTrackedRedaction {
+                    // Protect the measured source before Mirror or another
+                    // effect can move it. Keep the normal post-effect pass
+                    // too: older projects may target the reflected copy.
+                    picture = AnalysisRenderer.redact(picture, masks: clip.masks.filter(\.hasTrackedRedaction),
+                                                      pixelScale: context.pixelScale, sourceTime: sourceTime)
+                }
                 picture = EffectRenderer.apply(clip.effects, to: picture, context)
             }
             picture = Compositor.adjust(picture, clip.color, sourceTime: sourceTime, keepHighlights: pipeline.isHDR)
@@ -526,6 +533,14 @@ class Compositor: NSObject, AVVideoCompositing, @unchecked Sendable {
         hasher.combine(clip.reversed)
         hasher.combine(reverseReady)
         hasher.combine(clip.slowMotionQuality)
+        // Interpolation and pre-effect redaction can change the subject
+        // detector's input. Hash the tracks once, while building the lane.
+        let redactsSource = clip.movesTrackedRedaction
+        if redactsSource || clip.slowMotionQuality != .frameSampling {
+            hasher.combine(redactsSource)
+            if redactsSource { hasher.combine(clip.transform.fit) }
+            for mask in clip.masks where mask.hasTrackedRedaction { hasher.combine(mask) }
+        }
         hasher.combine(clip.toneMapping)
         hasher.combine(pipeline)
         hasher.combine(clip.stabilization)

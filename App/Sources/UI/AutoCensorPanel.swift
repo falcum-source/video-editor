@@ -113,6 +113,10 @@ struct AutoCensorPanel: View {
                         ForEach(ProfanityFilter.allCases) { mode in Text(mode.title).tag(mode) }
                     }.frame(minHeight: 44)
                     Toggle("Blur mouth · single face", isOn: $blur).frame(minHeight: 44)
+                    if blur {
+                        Text("Slow motion uses frame sampling while the blur is active. Effects like Mirror can blur a second area. Check each frame before sharing.")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
                     DisclosureGroup("Pitch and level") {
                         Text("\(Int(pitch)) Hz")
                         Slider(value: $pitch, in: 100...4000, step: 10).accessibilityLabel("Pitch")

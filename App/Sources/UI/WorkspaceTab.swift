@@ -71,6 +71,7 @@ private extension EditorPane {
         case .project: "rectangle.stack"
         case .effects: "sparkles"
         case .controls: "slider.horizontal.3"
+        case .source: "film"
         case .program: "play.rectangle"
         case .sequence: "rectangle.split.3x1"
         case .colour: "paintpalette"

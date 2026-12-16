@@ -179,6 +179,10 @@ final class EditorModel: ObservableObject {
     /// A drag is going on (between `beginDrag` and its end).
     var isDragging: Bool { dragStart != nil }
 
+    /// Every beginDrag invalidates the previous preview generation. An old control's
+    /// release or cancellation must never finish a later drag, even on the same clip.
+    var activeDragToken: Int? { isDragging ? liveBuild.generation : nil }
+
     /// A model the export queue makes to render a snapshot of a project (ExportQueueRunner.swift): it never saves,
     /// never builds a preview, and leaves the project's proxies and media files alone (the editor's model does that).
     let exportOnly: Bool

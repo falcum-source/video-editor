@@ -7,11 +7,31 @@ struct TransportLayout {
     let markers: Bool
     let multicam: Bool
 
+    enum Navigation: Int {
+        case compact = 0, bounds = 3, frames = 5, edits = 7
+
+        var showsSteps: Bool { self == .frames || self == .edits }
+    }
+
     // Both sides get the same space so optional commands never offset Play.
-    var fitsNavigation: Bool {
-        let left: CGFloat = 92 + 44 + (multicam ? 44 : 0)
-        let right: CGFloat = 88 + (markers ? 88 : 0)
-        return width >= 7 * 44 + 2 * (max(left, right) + 16)
+    // Keep the full 44 pt targets and drop edit jumps before frame steps.
+    var navigation: Navigation {
+        let left: CGFloat = multicam ? 180 : 136   // 92 pt clock, Marks, cameras
+        let right: CGFloat = markers ? 176 : 88   // history, marker jumps
+        let side = max(left, right) + 16
+        let available = width - 2 * side
+        if available >= 308 { return .edits }
+        if available >= 220 { return .frames }
+        if available >= 132 { return .bounds }
+        return .compact
+    }
+
+    // Only widen the clock after all seven navigation buttons fit.
+    // The history side (at most four buttons) is always the smaller one.
+    var fitsInlineClock: Bool {
+        let side = (width - 308) / 2
+        let controls: CGFloat = multicam ? 88 : 44
+        return side >= 200 + controls + 16
     }
 
     // The clock needs more room than a single button. At 280 pt, putting

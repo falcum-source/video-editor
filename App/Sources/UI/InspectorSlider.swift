@@ -56,8 +56,7 @@ struct InspectorSlider: UIViewRepresentable {
     }
 
     static func dismantleUIView(_ uiView: UISlider, coordinator: Coordinator) {
-        if coordinator.control.recording != nil { coordinator.cancel() }
-        else { coordinator.finish() }
+        coordinator.dismantle()
     }
 
     private final class Track: UISlider {
@@ -79,33 +78,41 @@ struct InspectorSlider: UIViewRepresentable {
     @MainActor
     final class Coordinator: NSObject {
         var control: InspectorSlider
-        private var editing = false
-        private var selection: UUID?
+        private struct Session {
+            let model: EditorModel
+            let token: Int?
+            let selection: UUID?
+            let action: String
+            let recording: Recording?
+        }
+        private var session: Session?
 
         init(_ control: InspectorSlider) { self.control = control }
 
         @objc func begin() {
-            guard !editing, !control.model.isDragging else { return }
+            guard session == nil, !control.model.isDragging else { return }
             if let recording = control.recording {
                 recording.begin()
-                editing = true
-                return
+            } else {
+                if control.pauseOnBegin { control.model.player.pause() }
+                control.model.beginDrag()
             }
-            if control.pauseOnBegin { control.model.player.pause() }
-            selection = control.model.selection
-            control.model.beginDrag()
-            editing = true
+            session = Session(model: control.model, token: control.model.activeDragToken,
+                              selection: control.model.selection, action: control.action ?? control.label,
+                              recording: control.recording)
         }
 
         @objc func change(_ slider: UISlider) {
             // Keyboard and VoiceOver changes can arrive without any touch.
-            let discrete = !editing && !slider.isTracking
+            let discrete = session == nil && !slider.isTracking
             begin()
-            guard editing else { return }
-            if control.recording == nil && (!control.model.isDragging || control.model.selection != selection) {
-                finish()
-                return
-            }
+            // Keep an interrupted touch inert until its release. Clearing the
+            // session here would let the next value start an unrelated edit.
+            guard let session, session.model === control.model else { return }
+            if session.recording == nil {
+                guard control.recording == nil, let token = session.token,
+                      session.model.activeDragToken == token, session.model.selection == session.selection else { return }
+            } else if control.recording == nil { return }
             let limits = control.limits
             var updated = Double(slider.value)
             if let step = control.step, step > 0 {
@@ -117,18 +124,21 @@ struct InspectorSlider: UIViewRepresentable {
             if discrete { finish() }
         }
 
-        @objc func cancel() {
-            guard editing else { return }
-            editing = false
-            if let recording = control.recording { recording.cancel() }
-            else { control.model.cancelDrag() }
-        }
+        @objc func cancel() { end(cancelled: true) }
+        @objc func finish() { end(cancelled: false) }
+        func dismantle() { end(cancelled: session?.recording != nil) }
 
-        @objc func finish() {
-            guard editing else { return }
-            editing = false
-            if let recording = control.recording { recording.finish() }
-            else { control.model.endDrag(control.action ?? control.label) }
+        private func end(cancelled: Bool) {
+            guard let session else { return }
+            self.session = nil
+            let cancel = cancelled || session.model !== control.model
+            if let recording = session.recording {
+                if cancel { recording.cancel() }
+                else { recording.finish() }
+            } else if let token = session.token, session.model.activeDragToken == token {
+                if cancel { session.model.cancelDrag() }
+                else { session.model.endDrag(session.action) }
+            }
         }
     }
 }

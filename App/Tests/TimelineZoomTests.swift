@@ -4,6 +4,36 @@ import XCTest
 @testable import Editor
 
 final class TimelineZoomTests: XCTestCase {
+    func testWideTimelineFitsEveryTrimModeAndCompleteClipboardGroups() {
+        XCTAssertEqual(Set(TimelineToolStrip.modes), Set(TimelineTool.allCases))
+        XCTAssertEqual(TimelineToolStrip.menuWidth, 696)
+        XCTAssertEqual(TimelineToolStrip.inlineWidth, 864)
+        for width in 1130...1600 {
+            // Reserve Sequence, Main, multi-select, Link, zoom and Export.
+            let available = CGFloat(width) - 80 - 88 - 44 - 44 - 132 - 44 - 2
+            let required = available >= TimelineToolStrip.inlineWidth
+                ? TimelineToolStrip.inlineWidth : TimelineToolStrip.menuWidth
+            XCTAssertLessThanOrEqual(required, available)
+        }
+    }
+
+    @MainActor
+    func testTrimSelectionSurvivesRedockingAndRejectsOutgoingMenuActions() {
+        let controls = TimelineZoom()
+        let first = TimelineSurface(frame: .zero)
+        first.attach(controls)
+        first.chooseTool(.roll)
+        XCTAssertEqual(controls.trimSelection.selected, .roll)
+        let second = TimelineSurface(frame: .zero)
+        second.attach(controls)
+        first.chooseTool(.slip)
+        XCTAssertEqual(controls.trimSelection.selected, .roll)
+        second.chooseTool(.select, copy: true)
+        XCTAssertNil(controls.trimSelection.selected)
+        second.chooseTool(.select)
+        XCTAssertEqual(controls.trimSelection.selected, .select)
+    }
+
     @MainActor
     func testMomentumDefersKeyboardZoomUntilTheCurrentSurfaceCanApplyIt() {
         let zoom = TimelineZoom()

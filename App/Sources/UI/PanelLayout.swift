@@ -300,3 +300,49 @@ extension PanelLayout {
                       y: size.height - height, width: width, height: height)
     }
 }
+
+/// Owned by one workspace. Menu options depend on layout and placement, not
+/// on the selected clip or player. Hold only the current workspace's plans.
+/// Drag previews use their own drop map, including the divider geometry.
+final class PanelMenuCache {
+    struct Option {
+        let label: String
+        let result: PanelArrangement
+    }
+
+    final class Plans {
+        let insertions: [Option]
+        let stacks: [Option]
+
+        fileprivate init(_ pane: EditorPane, layout: PanelLayout, panels: PanelArrangement) {
+            insertions = layout.insertions(pane, in: panels).map { Option(label: $0.label, result: $0.result) }
+            stacks = panels.columns.compactMap { top in
+                var next = panels
+                guard next.stack(pane, below: top) != nil, let upper = next.active(top) else { return nil }
+                return Option(label: upper.rawValue, result: next)
+            }
+        }
+    }
+
+    private var layout: PanelLayout?
+    private var source: PanelArrangement?
+    private var menus: [EditorPane: Plans] = [:]
+
+    func plans(for pane: EditorPane, layout: PanelLayout, panels: PanelArrangement) -> Plans {
+        if self.layout != layout || source != panels {
+            menus.removeAll(keepingCapacity: true)
+            self.layout = layout
+            source = panels
+        }
+        if let ready = menus[pane] { return ready }
+        let fresh = Plans(pane, layout: layout, panels: panels)
+        menus[pane] = fresh
+        return fresh
+    }
+
+    /// The menu can still be open after a rearrangement. Check the live
+    /// binding as well as identity in case SwiftUI hasn't redrawn it yet.
+    func isCurrent(_ plans: Plans, for pane: EditorPane, panels: PanelArrangement) -> Bool {
+        menus[pane] === plans && source == panels
+    }
+}

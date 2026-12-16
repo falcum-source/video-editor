@@ -12,13 +12,60 @@ final class AudioEffectUnit {
     private let defaults: [Double]
     private let values: SampleBuffer<Double>
 
-    init(_ effect: AudioEffect, format: AudioFormat, sharedMood: SoundMoodAudioProcessor? = nil) {
+    /// Only one piece plays on each lane at a time. Prepare enough delay
+    /// lines for the largest simultaneous stack, independent of cut count.
+    /// The clip's settings, including automation, still belong to its own unit.
+    struct ClipPool {
+        private enum Slot: Hashable {
+            case echo, reverb, pitch, mood(SoundMood)
+
+            init?(_ effect: AudioEffect) {
+                switch effect.kind {
+                case .delay: self = .echo
+                case .reverb: self = .reverb
+                case .pitch: self = .pitch
+                case .mood: self = .mood(effect.mood ?? .behindWall)
+                default: return nil
+                }
+            }
+        }
+
+        private let format: AudioFormat
+        private var processors: [Slot: [AudioProcessor]] = [:]
+
+        init(_ format: AudioFormat) { self.format = format }
+
+        mutating func chain(_ effects: [AudioEffect]) -> [AudioEffectUnit] {
+            var seen: [Slot: Int] = [:]
+            return effects.map { effect in
+                guard let slot = Slot(effect) else { return AudioEffectUnit(effect, format: format) }
+                let index = seen[slot, default: 0]
+                seen[slot] = index + 1
+                if let pool = processors[slot], index < pool.count {
+                    return AudioEffectUnit(effect, format: format, sharing: pool[index])
+                }
+                let unit = AudioEffectUnit(effect, format: format)
+                processors[slot, default: []].append(unit.processor)
+                return unit
+            }
+        }
+    }
+
+    convenience init(_ effect: AudioEffect, format: AudioFormat) {
+        self.init(effect, format: format, sharing: nil)
+    }
+
+    private init(_ effect: AudioEffect, format: AudioFormat, sharing: AudioProcessor?) {
         kind = effect.kind
         let parameters = effect.kind.parameters
         settings = parameters.map { effect.parameters[$0.key] ?? Animatable(value: $0.defaultValue) }
         ranges = parameters.map(\.range)
         defaults = parameters.map(\.defaultValue)
         values = SampleBuffer(parameters.count)
+        if let sharing {
+            processor = sharing
+            return
+        }
         switch effect.kind {
         case .equalizer: processor = EqualizerProcessor(format)
         case .highPass: processor = FilterProcessor(format, shape: .highPass)
@@ -36,7 +83,7 @@ final class AudioEffectUnit {
         case .deHum: processor = DeHumProcessor(format)
         case .limiter: processor = LimiterProcessor(format)
         // Sound moods: the core's chain (SoundMoods.swift, MoodDSP.swift).
-        case .mood: processor = sharedMood ?? SoundMoodAudioProcessor(format, mood: effect.mood ?? .behindWall)
+        case .mood: processor = SoundMoodAudioProcessor(format, mood: effect.mood ?? .behindWall)
         case .stereoWidth: processor = StereoWidthProcessor()
         }
     }

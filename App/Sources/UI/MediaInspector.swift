@@ -145,8 +145,8 @@ struct MediaInspector: View {
         Section("Source range") {
             if item.category == .video {
                 HStack {
-                    SourceFrame(model: model, item: item, time: span.start)
-                    SourceFrame(model: model, item: item, time: rate.time(ofFrame: end - 1))
+                    SourceFrame(model: model, mediaID: item.mediaID, time: span.start)
+                    SourceFrame(model: model, mediaID: item.mediaID, time: rate.time(ofFrame: end - 1))
                 }
             }
             Text("Duration  " + rate.timecode(span.duration) + " · Out is exclusive")
@@ -280,9 +280,9 @@ struct MediaInspector: View {
     }
 }
 
-private struct SourceFrame: View {
+struct SourceFrame: View {
     let model: EditorModel
-    let item: PanelItem
+    let mediaID: UUID
     let time: EditorCore.Time
     @State private var image: UIImage?
 
@@ -292,11 +292,11 @@ private struct SourceFrame: View {
                 if let image { Image(uiImage: image).resizable().scaledToFit() }
                 else { Image(systemName: "film").foregroundStyle(.secondary) }
             }
-            .clipShape(.rect(cornerRadius: 6))
+            .clipped()
             .task(id: time) {
                 image = nil
                 try? await Task.sleep(for: .milliseconds(140))
-                guard !Task.isCancelled, let media = model.rootProject.mediaItem(item.mediaID) else { return }
+                guard !Task.isCancelled, let media = model.rootProject.mediaItem(mediaID) else { return }
                 let clip = Clip(mediaID: media.id, start: .zero, duration: media.duration)
                 let frame = await model.trackingFrame(of: clip, at: time)
                 if !Task.isCancelled { image = frame }

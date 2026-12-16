@@ -5,7 +5,11 @@ import Foundation
 struct MediaPanelLayout {
     let size: CGSize
     var rail: Bool { size.width >= 204 && size.height < 160 }
-    var contentHeight: CGFloat { max(size.height, rail ? 100 : 160) }
+    var contentHeight: CGFloat { max(size.height, rail ? 100 : 136) }
     var compactTiles: Bool { contentHeight - (rail ? 0 : 45) < 195 }
-    var galleryMinimum: CGFloat { rail ? 68 : 96 }
+    var galleryMinimum: CGFloat {
+        if rail { return 67 }
+        // Two thumbnails with an exposed 44 pt drag target even at 141 pt.
+        return size.width < 208 && compactTiles ? 60 : 96
+    }
 }

@@ -8,6 +8,14 @@ struct ClipboardMedia: Sendable {
     private(set) var added: [MediaItem] = []
     private(set) var missing = 0
     private var created: [URL: MediaFileIdentity] = [:]
+    private var reused: [URL: MediaFileIdentity] = [:]
+
+    /// Playback preparation can suspend while another window or Files
+    /// replaces a recording without changing the timeline or its filename.
+    var destinationUnchanged: Bool {
+        created.allSatisfy { MediaFileIdentity.readOnWorker($0.key) == $0.value } &&
+            reused.allSatisfy { MediaFileIdentity.readOnWorker($0.key) == $0.value }
+    }
 
     /// Clipboard JSON can come from outside the app. Accept only leaf names
     /// and media actually reached through the selected clips and sequences.
@@ -100,11 +108,16 @@ struct ClipboardMedia: Sendable {
                 guard normalized == existing else { return false }
                 guard identity != nil else { return true }
                 let local = target.appendingPathComponent(existing.fileName, isDirectory: false)
-                return !existing.fileName.isEmpty && MediaFileIdentity.readOnWorker(local) != nil &&
-                    files.contentsEqual(atPath: from.path, andPath: local.path)
+                guard !existing.fileName.isEmpty, let existingFile = MediaFileIdentity.readOnWorker(local),
+                      files.contentsEqual(atPath: from.path, andPath: local.path) else { return false }
+                reused[local] = existingFile
+                return true
             }
             if resolved != item.id { remap[item.id] = resolved }
             if let existing = destination.mediaItem(resolved) {
+                if let identity, MediaFileIdentity.readOnWorker(from) != identity {
+                    throw CocoaError(.fileReadCorruptFile)
+                }
                 board.media[i].fileName = existing.fileName
                 continue
             }

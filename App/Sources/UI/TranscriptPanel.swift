@@ -179,6 +179,7 @@ struct TranscriptPanel: View {
         .interactiveDismissDisabled(starting || progress.isRunning)
         .tint(sky)
         .task(id: input) { await reload() }
+        .onChange(of: source) { _, _ in error = nil }
         .onChange(of: store.all) { old, new in
             let changed = Set(new.keys.filter { id in
                 guard let before = old[id]?.words, let after = new[id]?.words else { return false }
@@ -395,7 +396,6 @@ struct TranscriptPanel: View {
     private func reload() async {
         let snapshot = input
         guard documentInput != snapshot else { return }
-        error = nil
         document = nil
         documentInput = nil
         selection = nil

@@ -12,6 +12,18 @@ final class TranscriptParagraphTests: XCTestCase {
         return TranscriptDocument(timeline: [], source: id, files: [id: file], rate: .ntsc30)
     }
 
+    func testVoiceOverSelectionDescribesOnlySingleSpeakerPassages() {
+        let doc = document([1, 1, 1, 1, 0])
+        let id = doc.words[0].mediaID
+        let file = Transcript(mediaID: id, locale: "en-US", words: [], speakers: ["Ana", "Bo"])
+        let summary = doc.reviewSummary(0...3, files: [id: file], rate: .ntsc30)
+        XCTAssertEqual(summary, "Bo, \(FrameRate.ntsc30.timecode(.zero)), 4 words, café🎙️ café🎙️ café🎙️")
+        XCTAssertFalse(doc.reviewSummary(0...4, files: [id: file], rate: .ntsc30).contains("Bo"))
+        XCTAssertEqual(doc.reviewSummary(0...5, files: [:], rate: .ntsc30), "No passage selected")
+        XCTAssertNil(doc.selection(NSRange(location: Int.max - 2, length: 3)))
+        XCTAssertEqual(doc.selection(NSRange(location: 0, length: doc.text.utf16.count)), 0...4)
+    }
+
     func testTimecodeNameAndSingleWordTaps() {
         let doc = document([0, 0, 1, 1, nil])
         XCTAssertEqual(doc.tapSelection(at: 0), 0...1)

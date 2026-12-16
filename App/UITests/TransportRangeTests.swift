@@ -28,6 +28,26 @@ final class TransportRangeTests: XCTestCase {
             assertMinimumTouchTarget(item, name: name)
             XCTAssertEqual(item.frame.midY, split.frame.midY, accuracy: 1, name)
         }
+        let trim = app.buttons["Trim tool"]
+        let select = app.buttons["timeline.tool.Select"]
+        let ripple = app.buttons["timeline.tool.Ripple"]
+        XCTAssertTrue(select.waitForHittable())
+        XCTAssertTrue(select.isSelected)
+        for (index, name) in ["Select", "J/L cut", "Ripple", "Roll", "Slip", "Slide"].enumerated() {
+            let button = app.buttons["timeline.tool." + name]
+            XCTAssertTrue(button.isHittable, name)
+            assertMinimumTouchTarget(button, name: name)
+            XCTAssertEqual(button.frame.midX, select.frame.midX + CGFloat(index * 44), accuracy: 1)
+        }
+        ripple.tap()
+        XCTAssertTrue(ripple.isSelected)
+        XCTAssertEqual(trim.value as? String, "Ripple")
+        trim.tap()
+        let selectMode = app.trimCommand("Select")
+        XCTAssertTrue(selectMode.waitForHittable())
+        selectMode.tap()
+        XCTAssertTrue(select.isSelected)
+        XCTAssertFalse(ripple.isSelected)
         let controls = ["Go to start", "Previous edit", "Step back one frame", "editor.play",
                         "Step forward one frame", "Next edit", "Go to end"]
         for (index, title) in controls.enumerated() {

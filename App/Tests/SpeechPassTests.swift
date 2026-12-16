@@ -7,6 +7,14 @@ final class SpeechPassTests: XCTestCase {
         TranscribedWord(text: text, start: Time(seconds: seconds), duration: Time(seconds: 0.3))
     }
 
+    func testGapReviewConsolidatesOverlappingRequestsAndClampsToEdit() {
+        func gap(_ start: Double, _ end: Double) -> TimeRange {
+            TimeRange(start: Time(seconds: start), end: Time(seconds: end))
+        }
+        let reported = [gap(14, 20), gap(10, 15), gap(12, 14), gap(20, 21), gap(-1, 1), gap(7, 7), gap(55, 58)]
+        XCTAssertEqual(SpeechPass.reviewGaps(reported, duration: Time(seconds: 56)), [gap(0, 1), gap(10, 21), gap(55, 56)])
+    }
+
     func testKeepsUtterancesAcrossPausesAndReplacesRevisions() {
         var pass = SpeechPass()
         pass.receive([word("Hello", 0.2), word("word", 0.6)])
@@ -121,7 +129,8 @@ final class SpeechPassTests: XCTestCase {
             let level: Double = i % 4000 < 2000 ? 0.12 : 0.01
             return Float(level * sin(Double(i) * 0.4))
         }
-        let gaps = SpeechPass.possibleGaps(samples, sampleRate: 16000, offset: Time(seconds: 13))
+        let window = TimeRange(start: Time(seconds: 13), duration: Time(seconds: 6))
+        let gaps = SpeechPass.possibleGaps(samples, sampleRate: 16000, window: window)
         XCTAssertEqual(gaps, [TimeRange(start: Time(seconds: 16), duration: Time(seconds: 3))])
     }
 

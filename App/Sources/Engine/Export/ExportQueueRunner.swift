@@ -107,6 +107,8 @@ final class ExportQueueRunner: ObservableObject {
                 bindings[item.id] = try? ExportQueueFiles(project: snapshot, settings: item.settings,
                                                          folder: store.mediaFolder(item.projectID))
             }
+            // If the first rewrite fails, the previous queue is still on disk.
+            store.exportSources.saved(saved, rendering: nil)
             queue = saved
             save()
         } catch CocoaError.fileReadNoSuchFile {
@@ -423,7 +425,7 @@ final class ExportQueueRunner: ObservableObject {
     @discardableResult
     private func save() -> Bool {
         guard loaded, !unreadableQueue else { return false }
-        store.exportSources.deferCleanup()
+        store.exportSources.deferCleanup(queue: queue, rendering: runningModel?.rootProject)
         do {
             try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
             let ids = Set(queue.items.map(\.id))

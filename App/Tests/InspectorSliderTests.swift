@@ -73,6 +73,70 @@ final class InspectorSliderTests: XCTestCase {
     }
 
     @MainActor
+    func testInterruptedReleaseNeverChangesTheNextDragOrEditor() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        var project = Project(name: "Drag owner")
+        let item = MediaItem(name: "Camera", kind: .video, fileName: "camera.mov", duration: Time(seconds: 3))
+        project.media = [item]
+        let clip = try project.insert(media: item.id, inTrack: project.videoTracks[0].id, at: .zero)
+        let model = EditorModel(project: project, store: ProjectStore(root: root), exportOnly: true)
+        let other = EditorModel(project: project, store: ProjectStore(root: root), exportOnly: true)
+        defer {
+            model.release()
+            other.release()
+            try? FileManager.default.removeItem(at: root)
+        }
+        model.selection = clip.id
+        other.selection = clip.id
+        func control(_ editor: EditorModel) -> InspectorSlider {
+            let binding = Binding<Double>(get: { 0 }, set: {
+                XCTAssertTrue(editor.editorSetColorValue(.exposure, $0))
+            })
+            return InspectorSlider(model: editor, label: "Exposure", reading: "0", value: binding, limits: -3...3)
+        }
+        let slider = UISlider()
+        let old = control(model).makeCoordinator()
+        for switchEditor in [false, true] {
+            for cancel in [false, true] {
+                old.control = control(model)
+                old.begin()
+                slider.value = 0.25
+                old.change(slider)
+                XCTAssertNotEqual(model.project, project)
+                let next = switchEditor ? other : model
+                if switchEditor {
+                    old.control = control(other)
+                } else if cancel {
+                    model.cancelDrag()
+                } else {
+                    model.undo()
+                }
+                let active = control(next).makeCoordinator()
+                active.begin()
+                slider.value = 0.5
+                active.change(slider)
+                let working = next.project
+                XCTAssertNotEqual(working, project)
+                slider.value = 0.75
+                old.change(slider)
+                old.change(slider)
+                if cancel { old.cancel() }
+                else { InspectorSlider.dismantleUIView(slider, coordinator: old) }
+                XCTAssertTrue(next.isDragging)
+                XCTAssertEqual(next.project, working)
+                if switchEditor {
+                    XCTAssertFalse(model.isDragging)
+                    XCTAssertEqual(model.project, project)
+                }
+                active.finish()
+                XCTAssertEqual(next.undoName, "Exposure")
+                next.undo()
+                XCTAssertEqual(next.project, project)
+            }
+        }
+    }
+
+    @MainActor
     func testTouchAutomationOnlyWritesOnReleaseAndDiscardsInterruptedDrags() {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         let project = Project(name: "Touch")

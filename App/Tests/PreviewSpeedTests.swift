@@ -539,6 +539,14 @@ extension PreviewSpeedTests {
 }
 
 extension PreviewSpeedTests {
+    private func pictureSegments(_ composition: AVComposition) -> [AVCompositionTrackSegment] {
+        // AVMutableCompositionTrack imports segments as an implicitly
+        // unwrapped array. Flatten the immutable video tracks explicitly.
+        composition.tracks(withMediaType: .video).flatMap { track in
+            track.segments.filter { !$0.isEmpty }
+        }
+    }
+
     func testHighSpeedStillAndTransitionUseOneVisiblePictureInBothPipelines() async throws {
         let source = root.appendingPathComponent("120fps.mov")
         try await SampleMedia.makeVideo(at: source, width: 320, height: 180, seconds: 1, fps: 120,
@@ -560,7 +568,7 @@ extension PreviewSpeedTests {
         for preview in [true, false] {
             let resolver: MediaResolver? = preview ? .originals(library) : nil
             let built = try XCTUnwrap(CompositionBuilder.build(project, library: library, filler: nil, media: resolver))
-            let segments = built.composition.tracks.flatMap { $0.segments }.filter { !$0.isEmpty }
+            let segments = pictureSegments(built.composition)
             let held = try XCTUnwrap(segments.first { Time($0.timeMapping.target.start) == freeze.start })
             XCTAssertEqual(Time(held.timeMapping.source.start), freeze.sourceStart)
             XCTAssertEqual(Time(held.timeMapping.source.duration), sample)
@@ -572,7 +580,7 @@ extension PreviewSpeedTests {
                 XCTAssertGreaterThan(green[1], 100)
             }
             let cut = try XCTUnwrap(CompositionBuilder.build(transition, library: library, filler: nil, media: resolver))
-            let parts = cut.composition.tracks.flatMap { $0.segments }.filter { !$0.isEmpty }
+            let parts = pictureSegments(cut.composition)
             XCTAssertTrue(parts.contains { Time($0.timeMapping.target.start) == incoming.start
                 && Time($0.timeMapping.source.start) == .zero && Time($0.timeMapping.source.duration) == incoming.duration })
             let handles = parts.filter { Time($0.timeMapping.source.duration) != Time($0.timeMapping.target.duration) }

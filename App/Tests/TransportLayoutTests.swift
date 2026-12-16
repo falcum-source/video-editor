@@ -26,7 +26,41 @@ final class TransportLayoutTests: XCTestCase {
                     let side = (CGFloat(width) - 7 * 44) / 2
                     let clockAndMarks: CGFloat = multicam ? 180 : 136
                     let historyAndMarkers: CGFloat = markers ? 176 : 88
-                    XCTAssertEqual(layout.fitsNavigation, side >= max(clockAndMarks, historyAndMarkers) + 16)
+                    XCTAssertEqual(layout.navigation == .edits, side >= max(clockAndMarks, historyAndMarkers) + 16)
+                }
+            }
+        }
+    }
+
+    func testStudioWideKeepsFrameStepsUntilExtraControlsNeedTheirSpace() {
+        let layout = TransportLayout(width: 545, markers: false, multicam: false)
+        XCTAssertEqual(layout.navigation, .frames)
+        XCTAssertTrue(layout.navigation.showsSteps)
+        XCTAssertFalse(layout.fitsInlineClock)
+        for markers in [false, true] {
+            for multicam in [false, true] where markers || multicam {
+                let extra = TransportLayout(width: 545, markers: markers, multicam: multicam)
+                XCTAssertEqual(extra.navigation, .bounds)
+                XCTAssertFalse(extra.navigation.showsSteps)
+            }
+        }
+    }
+
+    func testIntermediateBreakpointsRespectEverySideButtonAtHalfPointWidths() {
+        for markers in [false, true] {
+            for multicam in [false, true] {
+                let minimum: CGFloat = multicam ? 524 : (markers ? 516 : 436)
+                for width in stride(from: CGFloat(390), through: 920, by: 0.5) {
+                    let layout = TransportLayout(width: width, markers: markers, multicam: multicam)
+                    let count = layout.navigation.rawValue
+                    let expected = width < minimum ? 0 : (width < minimum + 88 ? 3 : (width < minimum + 176 ? 5 : 7))
+                    XCTAssertEqual(count, expected)
+                    XCTAssertEqual(layout.navigation.showsSteps, count >= 5)
+                    guard count > 0 else { continue }
+                    let edge = (width - CGFloat(count) * 44) / 2
+                    let clock: CGFloat = layout.fitsInlineClock ? 200 : 92
+                    XCTAssertGreaterThanOrEqual(edge, clock + (multicam ? 88 : 44) + 16)
+                    XCTAssertGreaterThanOrEqual(edge, (markers ? 176 : 88) + 16)
                 }
             }
         }
@@ -40,7 +74,7 @@ final class TransportLayoutTests: XCTestCase {
                     let layout = TransportLayout(width: width, markers: markers, multicam: multicam)
                     XCTAssertEqual(layout.fitsInlineClock, width >= firstWidth)
                     guard layout.fitsInlineClock else { continue }
-                    XCTAssertTrue(layout.fitsNavigation)
+                    XCTAssertEqual(layout.navigation, .edits)
                     let startEdge = width / 2 - 3.5 * 44
                     let clockEnd: CGFloat = 14 + 108 + 18 + 74
                     XCTAssertLessThanOrEqual(clockEnd + (multicam ? 88 : 44), startEdge)

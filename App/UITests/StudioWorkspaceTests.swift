@@ -151,6 +151,20 @@ final class StudioWorkspaceTests: XCTestCase {
         XCTAssertTrue(source.waitForHittable())
         XCTAssertLessThanOrEqual(source.frame.maxY, app.buttons["Effects panel menu"].frame.minY)
         XCTAssertTrue(app.buttons["Find project media"].isHittable)
+        assertMinimumTouchTarget(source)
+        let undo = app.buttons["Undo"]
+        XCTAssertFalse(undo.isEnabled)
+        let timeline = app.scrollViews["editor.timeline"]
+        XCTAssertTrue(timeline.waitForHittable())
+        // The ruler is directly above the first track and chooses an unlocked
+        // destination automatically, even if this device only shows one row.
+        let ruler = timeline.coordinate(withNormalizedOffset: CGVector(dx: 0.75, dy: 0))
+            .withOffset(CGVector(dx: 0, dy: -22))
+        source.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+            .press(forDuration: 0.8, thenDragTo: ruler)
+        XCTAssertTrue(undo.waitForHittable(), "Dragging project media should add one clip.")
+        undo.tap()
+        XCTAssertFalse(undo.isEnabled)
         app.buttons["Gallery"].tap()
         XCTAssertTrue(app.buttons["gallery.request"].appears(within: 4))
 

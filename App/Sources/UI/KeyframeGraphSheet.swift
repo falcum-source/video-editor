@@ -7,6 +7,7 @@ struct KeyframeGraphSheet: View {
     let property: KeyframedProperty
     let name: String
     @Environment(\.dismiss) private var dismiss
+    @State private var cache = KeyframeGraphCache()
     @State private var speed = false
     @State private var selection: EditorCore.Time?
     @State private var feedback = ""
@@ -20,7 +21,7 @@ struct KeyframeGraphSheet: View {
             header
             if let clip = model.project.clip(clipID) {
                 let range = window ?? clip.range
-                if let graph = model.keyframeGraph(property, of: clipID, range: range) {
+                if let graph = sampled(clip, range: range) {
                     editor(graph, clip: clip, range: range)
                 } else {
                     unavailable("This setting is no longer available.")
@@ -89,22 +90,23 @@ struct KeyframeGraphSheet: View {
         .accessibilityAddTraits(active ? .isSelected : [])
     }
 
-    private func editor(_ sampled: KeyframeGraph, clip: Clip, range: EditorCore.TimeRange) -> some View {
-        let keys = KeyframeGraphWindow.visible(sampled, clip: clip)
-        let graph = displayGraph(sampled, keys: keys)
+    private func editor(_ graph: KeyframeGraph, clip: Clip, range: EditorCore.TimeRange) -> some View {
+        let keys = graph.keyframes
         let key = keys.first { $0.time == selection }
         let cursor = key?.time ?? seekTime ?? model.player.time
         return VStack(spacing: 4) {
-            graphTools(clip, range: range, cursor: cursor)
-            KeyframeGraphPlot(model: model, clipID: clipID, property: property, range: range,
+            graphTools(clip, range: range, cursor: cursor, keys: keys)
+            KeyframeGraphPlot(model: model, clip: clip, property: property, range: range,
                               graph: graph, speed: speed, limits: model.keyframeValueLimits(property, of: clipID),
-                              selection: $selection, seekTime: $seekTime)
-                .frame(maxWidth: .infinity, minHeight: 100, maxHeight: .infinity)
-                .background(.black.opacity(0.26))
-            readout(graph, key: key)
+                              selection: $selection, seekTime: $seekTime) { moved in
+                if let window { self.window = KeyframeGraphWindow.following(moved, in: window) }
+            }
+            .frame(maxWidth: .infinity, minHeight: 100, maxHeight: .infinity)
+            .background(.black.opacity(0.26))
+            readout(graph, key: key, clip: clip)
             HStack(spacing: 0) {
                 arrow(keys.last { $0.time < cursor }, forward: false, clip: clip)
-                arrow(keys.first { $0.time > cursor }, forward: true, clip: clip)
+                arrow(keys.first { $0.time > cursor || (key == nil && $0.time == cursor) }, forward: true, clip: clip)
                 interpolation(key)
                 Button {
                     guard let key else { return }
@@ -118,7 +120,9 @@ struct KeyframeGraphSheet: View {
                 Button {
                     if let time = model.pasteKeyframes(into: property, of: clipID, at: model.player.time)?.first {
                         let actual = clip.timelineTime(atSource: clip.sourceTime(at: time))
-                        reveal(actual, in: clip)
+                        let position = KeyframeGraphWindow.position(actual, clip: clip,
+                                                                     rate: model.project.settings.frameRate)
+                        reveal(position, in: clip)
                         feedback = "Pasted at the playhead."
                     } else {
                         feedback = "Couldn’t paste. Tap inside the clip and check the track lock."
@@ -139,10 +143,10 @@ struct KeyframeGraphSheet: View {
         }
     }
 
-    private func displayGraph(_ graph: KeyframeGraph, keys: [KeyframeGraphKey]) -> KeyframeGraph {
-        var visible = graph
-        visible.keyframes = keys
-        return visible
+    private func sampled(_ clip: Clip, range: TimeRange) -> KeyframeGraph? {
+        cache.read(clip: clip, range: range, rate: model.project.settings.frameRate, property: property) {
+            model.keyframeGraph(property, of: clipID, range: range)
+        }
     }
 
     private func reveal(_ time: Time, in clip: Clip) {
@@ -170,19 +174,18 @@ struct KeyframeGraphSheet: View {
         return ["Move keyframes", "Keyframe handle", "Keyframe interpolation", "Paste keyframes"].contains(name)
     }
 
-    private func history(redo: Bool, cursor: Time) {
+    private func history(redo: Bool, cursor: Time, keys: [KeyframeGraphKey]) {
         guard !model.isDragging else { return }
         // Moving a key preserves its order. After an undo across a long
         // interval the nearest key by time can be its neighbour instead.
         let move = (redo ? model.redoName : model.undoName) == "Move keyframes"
-        let index = move ? model.allKeyframeTimes(property, of: clipID).firstIndex(of: cursor) : nil
+        let index = move ? keys.firstIndex(where: { $0.time == cursor }) : nil
         if redo { model.redo() } else { model.undo() }
         guard let clip = model.project.clip(clipID) else { return }
-        let times = model.allKeyframeTimes(property, of: clipID)
-        let visible = clip.start...clip.end
-        if let index, times.indices.contains(index), visible.contains(times[index]) {
+        let times = sampled(clip, range: window ?? clip.range)?.keyframes.map(\.time) ?? []
+        if let index, times.indices.contains(index) {
             reveal(times[index], in: clip)
-        } else if let closest = times.filter(visible.contains).min(by: { abs(($0 - cursor).flicks) < abs(($1 - cursor).flicks) }) {
+        } else if let closest = times.min(by: { abs(($0 - cursor).flicks) < abs(($1 - cursor).flicks) }) {
             reveal(closest, in: clip)
         } else {
             selection = nil
@@ -190,16 +193,16 @@ struct KeyframeGraphSheet: View {
         }
     }
 
-    private func graphTools(_ clip: Clip, range: EditorCore.TimeRange, cursor: Time) -> some View {
+    private func graphTools(_ clip: Clip, range: EditorCore.TimeRange, cursor: Time, keys: [KeyframeGraphKey]) -> some View {
         let rate = model.project.settings.frameRate
         let frames = max(1, rate.frameIndex(at: rate.ceil(range.duration)))
         let detail = rate.frame.scaled(by: 2)
         return HStack(spacing: 0) {
-            Button { history(redo: false, cursor: cursor) } label: { icon("arrow.uturn.backward") }
+            Button { history(redo: false, cursor: cursor, keys: keys) } label: { icon("arrow.uturn.backward") }
                 .disabled(!model.canUndo || !graphEdit(model.undoName))
                 .accessibilityLabel("Undo " + (model.undoName ?? ""))
                 .accessibilityIdentifier("keyframe.graph.undo")
-            Button { history(redo: true, cursor: cursor) } label: { icon("arrow.uturn.forward") }
+            Button { history(redo: true, cursor: cursor, keys: keys) } label: { icon("arrow.uturn.forward") }
                 .disabled(!model.canRedo || !graphEdit(model.redoName))
                 .accessibilityLabel("Redo " + (model.redoName ?? ""))
                 .accessibilityIdentifier("keyframe.graph.redo")
@@ -234,7 +237,12 @@ struct KeyframeGraphSheet: View {
         .disabled(model.isDragging)
     }
 
-    private func readout(_ graph: KeyframeGraph, key: KeyframeGraphKey?) -> some View {
+    private func sampleAtSource(_ key: KeyframeGraphKey, graph: KeyframeGraph, clip: Clip) -> KeyframeGraphSample? {
+        let raw = clip.timelineTime(atSource: key.sourceTime)
+        return graph.samples.first { $0.time == raw }
+    }
+
+    private func readout(_ graph: KeyframeGraph, key: KeyframeGraphKey?, clip: Clip) -> some View {
         HStack(spacing: 8) {
             if !feedback.isEmpty {
                 Text(feedback).foregroundStyle(sky)
@@ -242,7 +250,8 @@ struct KeyframeGraphSheet: View {
                 Text(model.project.settings.frameRate.timecode(key.time)).foregroundStyle(sky)
                 if graph.showsPathDistance { Text("Along path") }
                 Spacer(minLength: 0)
-                if speed, let sample = graph.samples.first(where: { $0.time == key.time }) {
+                if speed, let sample = graph.samples.first(where: { $0.time == key.time })
+                    ?? sampleAtSource(key, graph: graph, clip: clip) {
                     Text("\(sample.speed.formatted(.number.precision(.fractionLength(0...3)))) /s")
                 } else {
                     Text(key.value.formatted(.number.precision(.fractionLength(0...3))))

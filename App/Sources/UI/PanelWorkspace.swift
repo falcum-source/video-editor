@@ -11,6 +11,7 @@ struct PanelWorkspace<Content: View>: View {
     @ViewBuilder let content: (EditorPane) -> Content
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var menuCache = PanelMenuCache()
     private let slate = WorkspaceStrip.surface
     private let sky = Color(red: 0.49, green: 0.75, blue: 1)
 
@@ -106,67 +107,63 @@ struct PanelWorkspace<Content: View>: View {
         .background { WorkspaceStrip() }
     }
 
-    private struct StackOption {
-        let label: String
-        let result: PanelArrangement
-    }
-
     private func menu(_ pane: EditorPane, dock: PanelDock, overflow: Bool = false) -> some View {
-        let options = layout.insertions(pane, in: arrangement)
-        let stackPlans = arrangement.columns.compactMap { top -> StackOption? in
-            var next = arrangement
-            guard next.stack(pane, below: top) != nil, let upper = next.active(top) else { return nil }
-            return StackOption(label: upper.rawValue, result: next)
+        let panels = arrangement
+        let plans = menuCache.plans(for: pane, layout: layout, panels: panels)
+        let destinations = panels.destinations.filter { $0 != dock }
+        func perform(_ action: () -> Void) {
+            guard menuCache.isCurrent(plans, for: pane, panels: arrangement) else { return }
+            action()
         }
         return Menu {
             if overflow {
                 Section("Tabs") {
-                    ForEach(arrangement.groups[dock] ?? [], id: \.self) { item in
-                        Button(item.rawValue) { select(item) }
+                    ForEach(panels.groups[dock] ?? [], id: \.self) { item in
+                        Button(item.rawValue) { perform { select(item) } }
                             .disabled(item == pane)
                     }
                 }
             }
-            if !options.isEmpty {
+            if !plans.insertions.isEmpty {
                 Menu("Insert") {
-                    ForEach(options, id: \.label) { plan in
-                        Button(plan.label) { arrangement = plan.result }
+                    ForEach(plans.insertions, id: \.label) { plan in
+                        Button(plan.label) { perform { arrangement = plan.result } }
                     }
                 }
             }
-            if !stackPlans.isEmpty {
+            if !plans.stacks.isEmpty {
                 Menu("Stack below") {
-                    ForEach(stackPlans, id: \.label) { plan in
-                        Button(plan.label) { arrangement = plan.result }
+                    ForEach(plans.stacks, id: \.label) { plan in
+                        Button(plan.label) { perform { arrangement = plan.result } }
                     }
                 }
             }
-            ForEach(arrangement.destinations.filter { $0 != dock }, id: \.self) { target in
-                Button("Move to \(target.rawValue)") { arrangement.move(pane, to: target) }
+            ForEach(destinations, id: \.self) { target in
+                Button("Move to \(target.rawValue)") { perform { arrangement.move(pane, to: target) } }
             }
             Menu("Swap with") {
-                ForEach(arrangement.destinations.filter { $0 != dock }, id: \.self) { target in
-                    if let other = arrangement.active(target) {
-                        Button(other.rawValue) { arrangement.move(pane, to: target, swap: true) }
+                ForEach(destinations, id: \.self) { target in
+                    if let other = panels.active(target) {
+                        Button(other.rawValue) { perform { arrangement.move(pane, to: target, swap: true) } }
                     }
                 }
             }
-            .disabled(PanelDock.allCases.allSatisfy { $0 == dock || arrangement.active($0) == nil })
+            .disabled(PanelDock.allCases.allSatisfy { $0 == dock || panels.active($0) == nil })
             Divider()
             Button("Float \(pane.rawValue)", systemImage: "rectangle.on.rectangle") {
-                arrangement.float(pane)
+                perform { arrangement.float(pane) }
             }
             if EditorPane.tools.contains(pane) {
-                Button("Close \(pane.rawValue)", systemImage: "xmark") { arrangement.closeTool(pane) }
+                Button("Close \(pane.rawValue)", systemImage: "xmark") { perform { arrangement.closeTool(pane) } }
             }
-            if !arrangement.windows.isEmpty {
+            if !panels.windows.isEmpty {
                 Menu("Bring to front") {
-                    ForEach(arrangement.windows, id: \.self) { window in
-                        Button(window.rawValue) { select(window) }
+                    ForEach(panels.windows, id: \.self) { window in
+                        Button(window.rawValue) { perform { select(window) } }
                     }
                 }
             }
-            Button("Restore layout", action: restore)
+            Button("Restore layout") { perform(restore) }
         } label: {
             Image(systemName: "ellipsis").foregroundStyle(sky).frame(width: 44, height: 44)
         }

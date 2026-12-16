@@ -11,6 +11,23 @@ final class CaptionProgress: ObservableObject {
     @Published private(set) var fraction: Double = 0
     /// Captions are being made (from the permission question until they are on the timeline or it failed).
     @Published private(set) var isRunning = false
+    @Published private(set) var isPlacing = false
+
+    /// Keep only time ranges while the editor is open. A cancelled or duplicate
+    /// retry leaves the earlier review available. An edit or sequence switch
+    /// makes these positions stale, including on Undo.
+    @Published private(set) var reviewGaps: [TimeRange] = []
+    private var invalidateReview: AnyCancellable?
+
+    func rememberGaps(_ ranges: [TimeRange], in model: EditorModel) {
+        invalidateReview = nil
+        reviewGaps = SpeechPass.reviewGaps(ranges, duration: model.project.duration)
+        guard !reviewGaps.isEmpty else { return }
+        invalidateReview = model.editorTimelineChanges
+            .merge(with: model.$timelinePath.dropFirst().map { _ in () })
+            .prefix(1)
+            .sink { [weak self] _ in self?.reviewGaps = [] }
+    }
 
     /// Cancels the job going on.
     private var cancelJob: (() -> Void)?
@@ -29,7 +46,8 @@ final class CaptionProgress: ObservableObject {
         return true
     }
 
-    func attach<T>(_ job: Task<T, Error>) {
+    func attach<T>(_ job: Task<T, Error>, placing: Bool = false) {
+        isPlacing = placing
         cancelJob = { job.cancel() }
         if isCancelled { job.cancel() }
     }
@@ -54,6 +72,7 @@ final class CaptionProgress: ObservableObject {
 
     func end() {
         cancelJob = nil
+        isPlacing = false
         isRunning = false
         fraction = 0
     }
@@ -160,7 +179,8 @@ enum TimelineTranscriber {
         var possibleGaps: [TimeRange] = []
         // A quiet retry is weaker evidence. Report an unresolved gap but leave
         // the choice to replace saved words to the quiet-gap review.
-        var firstQuietGap: Time? = nil
+        var quietGaps: [TimeRange] = []
+        var firstQuietGap: Time? { quietGaps.first?.start }
         var firstPossibleGap: Time? { [possibleGaps.first?.start, firstQuietGap].compactMap { $0 }.min() }
     }
 
@@ -330,11 +350,12 @@ enum TimelineTranscriber {
             if presence.mayHaveSpeech || (onDevice && !presence.isSilent), let first = pieces.last?.words {
                 if !first.isEmpty { emptyRetries = 0 }
                 let attempts = SpeechPass.recoveryChunks(duration: chunk.range.duration, words: first,
-                                                         onDevice: onDevice, firstPassMayHaveSpeech: presence.mayHaveSpeech)
+                                                         onDevice: onDevice, firstPassMayHaveSpeech: presence.mayHaveSpeech,
+                                                         finalChunk: i == chunks.count - 1)
                 if presence.mayHaveSpeech && first.isEmpty && attempts.isEmpty {
                     // A short final chunk cannot be shortened again. Still protect
                     // any existing transcript when speech here was not recognised.
-                    gaps += SpeechPass.possibleGaps(samples, sampleRate: listenRate, offset: chunk.range.start)
+                    gaps += SpeechPass.possibleGaps(samples, sampleRate: listenRate, window: chunk.range)
                 }
                 var retries: [(chunk: TranscriptionChunk, words: [TranscribedWord])] = []
                 for (index, attempt) in attempts.enumerated() {
@@ -344,8 +365,8 @@ enum TimelineTranscriber {
                     guard start < end else { continue }
                     guard let audio = SpeechPass.recoveryAudio(Array(samples[start..<end]), sampleRate: listenRate,
                                                                firstPass: presence, onDevice: onDevice) else { continue }
-                    let offset = chunk.range.start + attempt.range.start
-                    let possible = SpeechPass.possibleGaps(audio.samples, sampleRate: listenRate, offset: offset)
+                    let window = TimeRange(start: chunk.range.start + attempt.range.start, duration: attempt.range.duration)
+                    let possible = SpeechPass.possibleGaps(audio.samples, sampleRate: listenRate, window: window)
                     if audio.boosted { quietGaps += possible } else { gaps += possible }
                     // Bound extra work on music or game audio that resembles speech.
                     guard onDevice, emptyRetries < 6 else { continue }
@@ -377,7 +398,7 @@ enum TimelineTranscriber {
         let unresolved = SpeechPass.unresolvedGaps(gaps, after: words)
         let quiet = SpeechPass.unresolvedGaps(quietGaps, after: words)
         return Outcome(words: words, presence: SpeechPresence.combined(heard), locale: used,
-                       onDevice: onDevice, failure: nil, possibleGaps: unresolved, firstQuietGap: quiet.first?.start)
+                       onDevice: onDevice, failure: nil, possibleGaps: unresolved, quietGaps: quiet)
     }
 
     // MARK: Steps

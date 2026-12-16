@@ -62,6 +62,15 @@ struct MaskControls: View {
                 Text("Review every frame before sharing. Tracked masks can miss faces or move off target.")
                     .font(.caption).foregroundStyle(Studio.gold)
             }
+            if clip.movesTrackedRedaction, model.project.mediaItem(clip.mediaID)?.kind == .video {
+                Text("Tracked areas are obscured before and after moving effects. Check both positions.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            if !clip.freeze, clip.slowMotionQuality != .frameSampling, clip.speedBounds.lowerBound < 1,
+               clip.masks.contains(where: \.hasTrackedRedaction) {
+                Text("Slow motion uses frame sampling while tracked blur or pixelation is active.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
             ForEach(clip.masks) { mask in
                 card(mask)
             }
@@ -129,8 +138,9 @@ struct MaskControls: View {
                 }
             }
         }
-        .padding(6)
-        .background(Studio.card, in: RoundedRectangle(cornerRadius: 8))
+        .padding(5)
+        .background(WorkspaceStrip.surface)
+        .overlay { Rectangle().strokeBorder(WorkspaceStrip.edge).allowsHitTesting(false) }
     }
 }
 
@@ -163,10 +173,7 @@ private struct MaskSlider: View {
             }
         })
         VStack(spacing: 0) {
-            HStack {
-                Text(parameter.title)
-                Spacer(minLength: 0)
-                Text(label).foregroundStyle(Color.accentColor)
+            InspectorParameterHeading(title: parameter.title, reading: label) {
                 Button {
                     guard !model.isDragging else { return }
                     binding.wrappedValue = parameter.defaultValue

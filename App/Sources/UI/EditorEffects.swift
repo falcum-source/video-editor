@@ -17,15 +17,26 @@ struct EditorEffects: View {
     @State private var editTitle = false
 
     var body: some View {
+        GeometryReader { panel in
+            inspector(inset: controls ? InspectorSizing.inset(width: panel.size.width) : 10)
+        }
+    }
+
+    private func inspector(inset: CGFloat) -> some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 7) {
+            VStack(alignment: .leading, spacing: controls ? 4 : 7) {
                 if let clip = model.selectedClip, let location = model.project.locate(clip.id) {
                     let track = model.project.tracks[location.track]
                     if controls || track.kind == .audio {
                         let words = clip.title?.text ?? ""
                         let name = model.project.mediaItem(clip.mediaID)?.name ?? "Clip"
                         Text(clip.name ?? (words.isEmpty ? name : words))
-                            .font(.footnote.weight(.semibold)).lineLimit(1)
+                            .font(.caption.weight(.semibold)).lineLimit(1)
+                            .truncationMode(.middle)
+                            .padding(.horizontal, 6)
+                            .frame(maxWidth: .infinity, minHeight: 28, alignment: .leading)
+                            .background { WorkspaceStrip() }
+                            .accessibilityAddTraits(.isHeader)
                     }
                     if controls, model.selectedClipIsHDR {
                         Picker("HDR to SDR", selection: Binding(
@@ -122,7 +133,8 @@ struct EditorEffects: View {
             }
             .font(.footnote.monospacedDigit())
             .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(10)
+            .padding(.horizontal, inset)
+            .padding(.vertical, controls ? 6 : 10)
         }
         .scrollDismissesKeyboard(.interactively)
         .accessibilityIdentifier(controls ? "editor.clipInspector" : "editor.effectBrowser")
@@ -193,6 +205,9 @@ struct EditorEffects: View {
             StudioHeading("Motion")
             if item.kind == .video || item.kind == .image {
                 PictureFitMenu(title: "Clip fit", fit: clip.transform.fit, select: model.setFit)
+                    .font(.caption.weight(.medium))
+                    .padding(.horizontal, 6)
+                    .background { WorkspaceStrip() }
             }
             MotionPreviewLink(model: model, player: model.player, clip: clip)
             adjustment("Scale", .scale, 0.01...4, percent: true)

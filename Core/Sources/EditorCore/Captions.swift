@@ -394,7 +394,7 @@ extension Project {
             content.words = Project.titleWords(caption.words, for: content.text, clipStart: start)
             // Overwrite: a caption given over the one before cuts that one short, so nothing overlaps.
             let clip = try insertTitle(content, inTrack: trackID, at: start, duration: end - start, mode: .overwrite)
-            if let c = tracks[t].clips.firstIndex(where: { $0.id == clip.id }) {
+            if let c = tracks[t].clips.lastIndex(where: { $0.id == clip.id }) {
                 if let keep {
                     tracks[t].clips[c].transform = keep.transform
                 } else {

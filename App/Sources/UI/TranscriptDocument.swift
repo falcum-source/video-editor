@@ -10,6 +10,18 @@ struct TranscriptDocument: Sendable {
         let text: String
         let speaker: Int?
         let uncertain: Bool
+
+        func speakerLabel(in file: Transcript?) -> String {
+            if let speaker, (0..<64).contains(speaker) {
+                let names = file?.speakers ?? []
+                let name = names.indices.contains(speaker) ? names[speaker].trimmingCharacters(in: .whitespacesAndNewlines) : ""
+                return name.isEmpty ? "Speaker \(speaker + 1)" : name
+            }
+            if let file, file.words.indices.contains(index), file.words[index].speakerCleared == true {
+                return "Speaker cleared"
+            }
+            return "Unlabelled"
+        }
     }
 
     let id = UUID()
@@ -83,14 +95,7 @@ struct TranscriptDocument: Sendable {
                 if i > 0 { addPassage(paragraph...(i - 1), files: files, underSpeech: underSpeech) }
                 paragraph = i
                 var heading = (i == 0 ? "" : "\n\n") + rate.timecode(word.start)
-                if let speaker = word.speaker, (0..<64).contains(speaker) {
-                    let names = files[word.mediaID]?.speakers ?? []
-                    let name = names.indices.contains(speaker) ? names[speaker].trimmingCharacters(in: .whitespacesAndNewlines) : ""
-                    heading += "   " + (name.isEmpty ? "Speaker \(speaker + 1)" : name)
-                } else {
-                    heading += cleared ? "   Speaker cleared" : "   Unlabelled"
-                }
-                heading += "\n"
+                heading += "   " + word.speakerLabel(in: files[word.mediaID]) + "\n"
                 headers.append(NSRange(location: offset, length: heading.utf16.count))
                 text += heading
                 offset += heading.utf16.count
@@ -254,23 +259,47 @@ struct TranscriptDocument: Sendable {
                         filter: ReviewFilter) -> ClosedRange<Int>? {
         let runs = runs(filter)
         guard let selection else { return forward ? runs.first : runs.last }
-        if forward {
-            return runs.first { $0.lowerBound > selection.upperBound } ?? runs.first
+        // The ranges are disjoint and sorted in reading order even on a reverse clip.
+        var low = 0, high = runs.count
+        while low < high {
+            let mid = (low + high) / 2
+            let before = forward ? runs[mid].lowerBound <= selection.upperBound : runs[mid].upperBound < selection.lowerBound
+            if before { low = mid + 1 } else { high = mid }
         }
-        return runs.last { $0.upperBound < selection.lowerBound } ?? runs.last
+        if forward { return low == runs.count ? runs.first : runs[low] }
+        return low == 0 ? runs.last : runs[low - 1]
+    }
+
+    /// Identify the current passage for VoiceOver without reading an entire
+    /// selection. An arbitrary selection can span recordings and speakers.
+    func reviewSummary(_ run: ClosedRange<Int>?, files: [UUID: Transcript], rate: FrameRate) -> String {
+        guard let run, words.indices.contains(run.lowerBound), words.indices.contains(run.upperBound) else {
+            return "No passage selected"
+        }
+        let first = words[run.lowerBound]
+        let count = run.count == 1 ? "1 word" : "\(run.count) words"
+        let start = rate.timecode(first.start)
+        guard paragraph(containing: run) != nil else { return "\(count) selected, starting at \(start)" }
+        let label = first.speakerLabel(in: files[first.mediaID])
+        let sample = words[run].prefix(3).map { $0.text.prefix(48) }.joined(separator: " ").prefix(48)
+        return "\(label), \(start), \(count), \(sample)"
     }
 
     func selection(_ characters: NSRange) -> ClosedRange<Int>? {
-        guard characters.location != NSNotFound, characters.length > 0 else { return nil }
+        guard characters.location >= 0, characters.length > 0,
+              characters.location <= Int.max - characters.length else { return nil }
         var low = 0, high = ranges.count
         while low < high {
             let mid = (low + high) / 2
             if NSMaxRange(ranges[mid]) <= characters.location { low = mid + 1 } else { high = mid }
         }
-        guard low < ranges.count, ranges[low].location < NSMaxRange(characters) else { return nil }
-        var last = low
-        while last + 1 < ranges.count && ranges[last + 1].location < NSMaxRange(characters) { last += 1 }
-        return low...last
+        let first = low, end = NSMaxRange(characters)
+        high = ranges.count
+        while low < high {
+            let mid = (low + high) / 2
+            if ranges[mid].location < end { low = mid + 1 } else { high = mid }
+        }
+        return first < low ? first...(low - 1) : nil
     }
 }
 

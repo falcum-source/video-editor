@@ -8,11 +8,29 @@ final class ExportSourceHolds: @unchecked Sendable {
     private var editors: [UUID: Set<UUID>] = [:]
     private var queued: [UUID: Set<String>] = [:]
     private var uncertain = false
+    // The runner checks store membership even for titles and legacy jobs
+    // without snapshots. Keep only pending project IDs, not completed shares.
+    private var persisted = Set<UUID>()
+    private var active = Set<UUID>()
+
+    private static func pending(_ queue: ExportQueue) -> Set<UUID> {
+        Set(queue.items.lazy.filter { $0.status.isPending }.map(\.projectID))
+    }
+
+    func needsProject(_ id: UUID) -> Bool {
+        lock.withLock { persisted.contains(id) || active.contains(id) }
+    }
 
     /// A failed save leaves two possible queues, in memory and on disk. Defer
     /// cleanup until a successful save reconciles them. Also covers unreadable JSON.
-    func deferCleanup() {
-        lock.withLock { uncertain = true }
+    func deferCleanup(queue: ExportQueue? = nil, rendering: Project? = nil) {
+        lock.withLock {
+            uncertain = true
+            if let queue {
+                active = Self.pending(queue)
+                if let rendering { active.insert(rendering.id) }
+            }
+        }
     }
 
     func saved(_ queue: ExportQueue, rendering: Project?) {
@@ -29,6 +47,9 @@ final class ExportSourceHolds: @unchecked Sendable {
         if let rendering { include(rendering) }
         lock.withLock {
             queued = sources
+            persisted = Self.pending(queue)
+            active = persisted
+            if let rendering { active.insert(rendering.id) }
             uncertain = false
         }
     }

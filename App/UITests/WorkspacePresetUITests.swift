@@ -38,7 +38,9 @@ final class WorkspacePresetUITests: XCTestCase {
         shot.lifetime = .keepAlways
         add(shot)
 
-        for (tab, selected) in [("Audio Track Mixer", "Audio Track Mixer panel menu"),
+        for (tab, selected) in [("Source", "Source panel menu"),
+                                ("Effect Controls", "Effect Controls panel menu"),
+                                ("Audio Track Mixer", "Audio Track Mixer panel menu"),
                                 ("Transcript", "Transcript panel menu"),
                                 ("Colour", "Colour panel menu"),
                                 ("Captions", "Captions panel menu")] {
@@ -50,6 +52,21 @@ final class WorkspacePresetUITests: XCTestCase {
             XCTAssertEqual(program.frame, before)
             XCTAssertEqual(sequence.frame, timeline)
             XCTAssertTrue(app.buttons["Back to projects"].isHittable)
+            if tab == "Source" {
+                let choose = app.buttons["Choose source"]
+                XCTAssertTrue(choose.waitForHittable())
+                choose.tap()
+                let red = app.buttons["Choose Red"]
+                XCTAssertTrue(red.waitForHittable())
+                red.tap()
+                let next = app.buttons["Next source frame"]
+                XCTAssertTrue(next.waitForHittable())
+                next.tap()
+                app.buttons["Mark source In"].tap()
+                XCTAssertTrue(app.buttons["Previous source frame"].isEnabled)
+                XCTAssertEqual(program.frame, before)
+                XCTAssertEqual(sequence.frame, timeline)
+            }
             if tab == "Transcript" {
                 XCTAssertTrue(app.buttons["workspace.transcript.open"].waitForHittable())
                 XCTAssertFalse(app.buttons["workspace.captions.open"].exists)
@@ -140,6 +157,21 @@ final class WorkspacePresetUITests: XCTestCase {
         app.buttons["workspace.Review"].tap()
         XCTAssertTrue(app.buttons["Layout"].waitForHittable())
         XCTAssertFalse(effects.exists)
+
+        // Review groups Effects and Sequence in one dock. The last explicit
+        // compact tab choice should survive rotation back to that group.
+        device.orientation = .portrait
+        let timeline = app.buttons["Timeline"]
+        XCTAssertTrue(timeline.waitForHittable())
+        app.buttons["Effects"].tap()
+        XCTAssertTrue(app.buttons["Effects"].isSelected)
+        timeline.tap()
+        XCTAssertTrue(app.scrollViews["editor.timeline"].appears(within: 4))
+        XCTAssertTrue(app.buttons["Back to projects"].isHittable)
+        XCTAssertTrue(app.buttons["Auto captions"].isHittable)
+        device.orientation = .landscapeLeft
+        XCTAssertTrue(app.buttons["Sequence panel menu"].waitForHittable())
+
         choose()
         XCTAssertTrue(app.buttons[name].waitForHittable())
         app.buttons[name].tap()

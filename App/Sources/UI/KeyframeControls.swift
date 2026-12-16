@@ -109,7 +109,8 @@ struct ClipAdjustment: View {
                 .multilineTextAlignment(.trailing)
                 .padding(.horizontal, 6)
                 .frame(minWidth: 62, maxWidth: focused ? .infinity : 80, minHeight: 44)
-                .background(Studio.card, in: RoundedRectangle(cornerRadius: 6))
+                .background(Studio.card)
+                .overlay { Rectangle().strokeBorder(WorkspaceStrip.edge).allowsHitTesting(false) }
                 .accessibilityLabel("\(property.title) value")
                 .accessibilityHint(percent ? "Enter a percentage" : "Enter degrees")
                 .onChange(of: focused) { _, active in
@@ -126,6 +127,23 @@ struct ClipAdjustment: View {
                 .accessibilityLabel("Apply \(property.title)")
                 .disabled(parsed?.isFinite != true)
             }
+        }
+    }
+}
+
+/// Keep the same buttons alive when a nested colour, mask or effect row
+/// crosses a width breakpoint. A tab resize must not dismiss the graph.
+private struct KeyframeNavigationLayout: Layout {
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let frames = InspectorSizing.navigation(width: proposal.width ?? 132)
+        return frames.reduce(CGRect.null) { $0.union($1) }.size
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        let frames = InspectorSizing.navigation(width: bounds.width)
+        for (button, frame) in zip(subviews, frames) {
+            button.place(at: CGPoint(x: bounds.minX + frame.minX, y: bounds.minY + frame.minY),
+                         anchor: .topLeading, proposal: ProposedViewSize(frame.size))
         }
     }
 }
@@ -175,7 +193,7 @@ struct KeyframeControls: View {
     }
 
     private func navigation(_ previous: Time?, _ next: Time?, now: Time, filled: Bool) -> some View {
-        HStack(spacing: 0) {
+        KeyframeNavigationLayout {
             arrow(previous, forward: false)
             Button { toggle(now, filled: filled) } label: {
                 Image(systemName: filled ? "diamond.fill" : "diamond")

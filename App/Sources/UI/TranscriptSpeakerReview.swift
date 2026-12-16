@@ -12,6 +12,7 @@ struct TranscriptSpeakerReview: View {
 
     var body: some View {
         let count = document.unlabelled.count
+        let summary = document.reviewSummary(selection, files: model.transcripts.all, rate: model.project.settings.frameRate)
         HStack(spacing: 2) {
             Button {
                 model.speakerAudition.stop()
@@ -58,9 +59,10 @@ struct TranscriptSpeakerReview: View {
                     Image(systemName: forward ? "chevron.down" : "chevron.up").frame(width: 44, height: 44)
                 }
                 .accessibilityLabel(forward ? "Next speaker passage" : "Previous speaker passage")
+                .accessibilityValue(summary)
                 .disabled(document.runs(filter).isEmpty)
             }
-            PassageButton(audition: model.speakerAudition, enabled: selection != nil) {
+            PassageButton(audition: model.speakerAudition, enabled: selection != nil, summary: summary) {
                 guard let selection else { return }
                 model.speakerAudition.start(model: model, source: source, timeline: document.timeline,
                                             selection: selection)
@@ -91,6 +93,7 @@ struct TranscriptSpeakerReview: View {
     private struct PassageButton: View {
         @ObservedObject var audition: SpeakerAudition
         let enabled: Bool
+        let summary: String
         let play: () -> Void
 
         var body: some View {
@@ -109,7 +112,7 @@ struct TranscriptSpeakerReview: View {
             }
             .accessibilityLabel(audition.active ? "Pause speaker passage" : "Play speaker passage")
             .accessibilityHint("Plays only the selected recording’s microphone tracks.")
-            .accessibilityValue(audition.state == .finished ? "Passage finished" : "")
+            .accessibilityValue(audition.state == .finished ? "Passage finished" : summary)
             .disabled(!enabled && !audition.active)
             .alert("Can’t play passage", isPresented: Binding(get: { error != nil }, set: { shown in
                 if !shown, case .failed = audition.state { audition.stop() }

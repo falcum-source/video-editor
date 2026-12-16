@@ -24,6 +24,7 @@ struct TrackMixerPanel: View {
                     Image(systemName: "arrow.uturn.backward").frame(width: 44, height: 44)
                 }
                 .accessibilityLabel("Undo")
+                .accessibilityValue(model.undoName ?? "")
                 .accessibilityIdentifier("mixer.undo")
                 .disabled(!model.canUndo || model.isDragging)
                 Button { model.addSubmix() } label: {
@@ -31,7 +32,9 @@ struct TrackMixerPanel: View {
                 }
                 .accessibilityLabel("Add submix")
                 .disabled(model.isDragging)
-                Button("Done") { dismiss() }.frame(minWidth: 44, minHeight: 44)
+                Button { dismiss() } label: {
+                    Text("Done").frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
+                }
             }
             .padding(.horizontal, 12).padding(.top, 12)
             Divider()
@@ -53,6 +56,7 @@ struct TrackMixerPanel: View {
                 }
                 .padding(10)
             }
+            .accessibilityIdentifier("mixer.strips")
         }
         .background(Studio.canvas)
         .tint(Studio.sky)
@@ -76,7 +80,6 @@ struct MixerChannel: View {
     var output: UUID?
     var remove: (() -> Void)?
     var embedded = false
-    @State private var expanded: UUID?
     @State private var showDetails = false
     @State private var name = ""
     @State private var renaming = false
@@ -91,38 +94,20 @@ struct MixerChannel: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            HStack(spacing: 4) {
-                if !embedded {
-                    Text(title).lineLimit(1).font(.subheadline.bold()).foregroundStyle(accent)
-                    Spacer(minLength: 0)
-                }
-                if strip != .master {
-                    toggle("M", "Mute", muted, .red) {
-                        switch strip {
-                        case .track(let id): model.setTrackMuted(id, !muted)
-                        case .submix(let id): model.setSubmixMuted(id, !muted)
-                        case .master: break
+            Group {
+                if embedded {
+                    HStack(spacing: 4) { channelActions }
+                } else {
+                    ViewThatFits(in: .horizontal) {
+                        HStack(spacing: 4) { channelName; Spacer(minLength: 0); channelActions }
+                        VStack(alignment: .leading, spacing: 0) {
+                            channelName
+                            HStack(spacing: 4) { channelActions }
                         }
                     }
-                    toggle("S", "Solo", solo, Studio.gold) {
-                        switch strip {
-                        case .track(let id): model.setTrackSolo(id, !solo)
-                        case .submix(let id): model.setSubmixSolo(id, !solo)
-                        case .master: break
-                        }
-                    }
-                    if embedded { route.labelStyle(.iconOnly) } else { route }
-                }
-                if !embedded {
-                    Button { showDetails.toggle() } label: {
-                        Image(systemName: showDetails ? "chevron.up" : "slider.horizontal.3")
-                            .frame(width: 44, height: 44)
-                    }
-                    .accessibilityLabel("\(title) effects and sends")
-                    .accessibilityIdentifier("mixer.details.\(title)")
                 }
             }
-            .disabled(embedded && model.isDragging)
+            .disabled(model.isDragging)
             StereoMeter(meters: model.audioMeters, strip: strip)
             MixerFader(model: model, channel: title, strip: strip, parameter: .volume, base: gain) {
                 volume("Volume", gain) { value in
@@ -146,11 +131,21 @@ struct MixerChannel: View {
                     }
                 }
             }
+            if embedded {
+                Button { showDetails.toggle() } label: {
+                    Label("Effects", systemImage: showDetails ? "chevron.up" : "chevron.down")
+                        .frame(maxWidth: .infinity, minHeight: 44).contentShape(Rectangle())
+                }
+                .accessibilityLabel("\(title) effects")
+                .accessibilityValue(showDetails ? "Expanded" : "Collapsed")
+                .accessibilityIdentifier("mixer.details.\(title)")
+                .disabled(model.isDragging)
+            }
             if showDetails {
                 Divider()
-                effects
-                if case .track(let id) = strip { sends(id) }
-                if case .submix(let id) = strip {
+                MixerInserts(model: model, strip: strip, channel: title, accent: accent)
+                if !embedded, case .track(let id) = strip { sends(id) }
+                if !embedded, case .submix(let id) = strip {
                     HStack {
                         Button("Rename") { name = title; renaming = true }.frame(minHeight: 44)
                         Spacer()
@@ -168,7 +163,42 @@ struct MixerChannel: View {
         .font(.caption)
         .tint(accent)
         .padding(.horizontal, 10).padding(.vertical, 4)
-        .background(Studio.panel, in: .rect(cornerRadius: embedded ? 0 : 10))
+        .background(Studio.panel)
+    }
+
+    private var channelName: some View {
+        Text(title).font(.subheadline.bold()).foregroundStyle(accent)
+            .fixedSize(horizontal: false, vertical: true)
+            .accessibilityAddTraits(.isHeader)
+    }
+
+    @ViewBuilder private var channelActions: some View {
+        if strip != .master {
+            toggle("M", "Mute", muted, .red) {
+                switch strip {
+                case .track(let id): model.setTrackMuted(id, !muted)
+                case .submix(let id): model.setSubmixMuted(id, !muted)
+                case .master: break
+                }
+            }
+            toggle("S", "Solo", solo, Studio.gold) {
+                switch strip {
+                case .track(let id): model.setTrackSolo(id, !solo)
+                case .submix(let id): model.setSubmixSolo(id, !solo)
+                case .master: break
+                }
+            }
+            if embedded { route.labelStyle(.iconOnly) } else { route }
+        }
+        if !embedded {
+            Button { showDetails.toggle() } label: {
+                Image(systemName: showDetails ? "chevron.up" : "slider.horizontal.3")
+                    .frame(width: 44, height: 44)
+            }
+            .accessibilityLabel("\(title) effects and sends")
+            .accessibilityValue(showDetails ? "Expanded" : "Collapsed")
+            .accessibilityIdentifier("mixer.details.\(title)")
+        }
     }
 
     private func toggle(_ symbol: String, _ label: String, _ on: Bool, _ color: Color,
@@ -203,8 +233,10 @@ struct MixerChannel: View {
                 }
             }
         } label: {
-            Label(destination, systemImage: "arrow.turn.down.right").lineLimit(1)
+            Label(destination, systemImage: "arrow.turn.down.right")
+                .fixedSize(horizontal: false, vertical: true)
                 .frame(minWidth: 44, maxWidth: 94, minHeight: 44)
+                .contentShape(Rectangle())
         }
         .accessibilityLabel("\(title) output")
         .accessibilityValue(destination)
@@ -246,65 +278,6 @@ struct MixerChannel: View {
             volume("Send", send.level) { model.setSendLevel(send.id, of: id, $0) }
         }
     }
-
-    @ViewBuilder private var effects: some View {
-        let inserts = model.project.mixEffects(strip)
-        Menu {
-            ForEach(AudioEffectKind.allCases.filter { $0 != .mood }, id: \.self) { kind in
-                Button(kind.title) {
-                    if !model.isDragging { expanded = model.addMixEffect(kind, to: strip)?.id }
-                }
-            }
-        } label: {
-            Label("Add effect", systemImage: "plus").frame(maxWidth: .infinity, minHeight: 44)
-        }
-        .accessibilityIdentifier("mixer.insert.\(title)")
-        ForEach(Array(inserts.enumerated()), id: \.element.id) { index, effect in
-            HStack(spacing: 0) {
-                Button {
-                    model.setMixEffectEnabled(effect.id, in: strip, !effect.enabled)
-                } label: {
-                    Image(systemName: "power").foregroundStyle(effect.enabled ? accent : Studio.muted)
-                        .frame(width: 44, height: 44)
-                }
-                .accessibilityLabel("\(effect.enabled ? "Bypass" : "Enable") \(effect.title)")
-                Button { expanded = expanded == effect.id ? nil : effect.id } label: {
-                    HStack(spacing: 5) {
-                        Text("\(index + 1)").foregroundStyle(Studio.muted).monospacedDigit()
-                        Text(effect.title).lineLimit(1)
-                        Image(systemName: expanded == effect.id ? "chevron.up" : "chevron.down")
-                    }
-                    .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
-                    .contentShape(Rectangle())
-                }
-                .accessibilityLabel(effect.title)
-                .accessibilityValue("Insert \(index + 1) of \(inserts.count)")
-                .accessibilityIdentifier("mixer.effect.\(title).\(index)")
-                Menu {
-                    Button("Move earlier", systemImage: "arrow.up") {
-                        model.moveMixEffect(effect.id, in: strip, to: index - 1)
-                    }.disabled(index == 0)
-                    Button("Move later", systemImage: "arrow.down") {
-                        model.moveMixEffect(effect.id, in: strip, to: index + 1)
-                    }.disabled(index + 1 == inserts.count)
-                    Button("Remove effect", systemImage: "trash", role: .destructive) {
-                        model.removeMixEffect(effect.id, from: strip)
-                    }
-                } label: {
-                    Image(systemName: "ellipsis").frame(width: 44, height: 44).contentShape(Rectangle())
-                }
-                .accessibilityLabel("\(effect.title) insert options")
-                .accessibilityIdentifier("mixer.options.\(title).\(index)")
-            }
-            .disabled(model.isDragging)
-            .background(Studio.card, in: .rect(cornerRadius: 6))
-            if expanded == effect.id {
-                ForEach(effect.kind.parameters, id: \.key) { parameter in
-                    MixerParameter(model: model, channel: title, strip: strip, effect: effect, parameter: parameter)
-                }
-            }
-        }
-    }
 }
 
 struct MixerSlider: View {
@@ -316,6 +289,7 @@ struct MixerSlider: View {
     let readout: String
     let reset: Double
     var stacked = false
+    @Environment(\.dynamicTypeSize) private var typeSize
     let change: (Double) -> Void
 
     var body: some View {
@@ -324,13 +298,16 @@ struct MixerSlider: View {
                                      action: "Mix \(channel) \(name)", identifier: "mixer.\(name)", pauseOnBegin: false)
         let resetButton = Button { if !model.isDragging { change(reset) } } label: {
             Text(readout).monospacedDigit().frame(minWidth: 68, minHeight: 44, alignment: .trailing)
-        }.accessibilityLabel("Reset \(channel) \(name)")
-        if stacked {
+                .contentShape(Rectangle())
+        }
+        .accessibilityLabel("Reset \(channel) \(name)")
+        .accessibilityValue(readout)
+        .disabled(model.isDragging)
+        if stacked || typeSize > .large {
             VStack(spacing: 0) {
-                HStack(spacing: 2) {
-                    Text(name)
-                    Spacer(minLength: 0)
-                    resetButton
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 2) { Text(name); Spacer(minLength: 0); resetButton }
+                    VStack(alignment: .leading, spacing: 0) { Text(name); resetButton }
                 }
                 slider
             }

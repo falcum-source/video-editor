@@ -27,18 +27,25 @@ struct NearbySheet: View {
                     }
                     if transfer.busy {
                         if let question = transfer.question {
-                            Button(question.text.hasPrefix("Compare") ? "Codes match" : "Accept") {
-                                transfer.confirm(question.id)
+                            VStack(spacing: 14) {
+                                Button(question.kind == .code ? "Codes match" : "Accept") {
+                                    transfer.confirm(question.id)
+                                }
+                                .buttonStyle(.borderedProminent)
+                                Button(question.kind == .code ? "Codes don’t match" : "Decline", role: .cancel) {
+                                    transfer.decline(question.id)
+                                }
                             }
                             .id(question.id)
-                            .buttonStyle(.borderedProminent)
                         }
                         ForEach(transfer.peers, id: \.self) { peer in
                             if case .service(let name, _, _, _) = peer {
                                 Button(name) { transfer.select(peer) }.buttonStyle(.bordered)
                             }
                         }
-                        Button("Cancel", role: .cancel) { transfer.stop() }
+                        if transfer.question == nil {
+                            Button("Cancel", role: .cancel) { transfer.stop() }
+                        }
                     } else {
                         if !transfer.received.isEmpty {
                             ShareLink(items: transfer.received, preview: { file in

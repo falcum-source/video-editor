@@ -3,12 +3,13 @@ import Foundation
 enum EditorPane: String, Codable, CaseIterable {
     case project = "Project", effects = "Effects", controls = "Effect Controls"
     case program = "Program", sequence = "Sequence"
+    case source = "Source"
     case colour = "Colour", mixer = "Audio Track Mixer", captions = "Captions", transcript = "Transcript"
 
-    // Workspaces saved before the optional tools existed must not open four
+    // Workspaces saved before the optional tools existed must not open extra
     // floating windows. Only the original five panes are required.
     static let required: [Self] = [.project, .effects, .controls, .program, .sequence]
-    static let tools: [Self] = [.colour, .mixer, .captions, .transcript]
+    static let tools: [Self] = [.source, .colour, .mixer, .captions, .transcript]
 }
 
 enum PanelDock: String, Codable, CaseIterable {
@@ -77,6 +78,7 @@ struct PanelArrangement: Codable, Equatable {
         }
         let partner: EditorPane
         switch pane {
+        case .source: partner = .controls
         case .colour: partner = .mixer
         case .mixer: partner = .colour
         case .captions: partner = .transcript

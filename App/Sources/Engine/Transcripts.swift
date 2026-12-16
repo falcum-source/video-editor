@@ -52,7 +52,42 @@ struct StoredTranscript: Codable {
 final class TranscriptStore: ObservableObject {
     let folder: URL
     /// By media id.
-    @Published private(set) var all: [UUID: Transcript] = [:]
+    @Published private(set) var all: [UUID: Transcript] = [:] {
+        didSet { cachedCaptionNames = nil }
+    }
+
+    // Caption words retain only a number. One recording's name cannot safely
+    // describe another recording's unnamed words with the same number.
+    // Cache the scan so the caption picker never repeats it on playback ticks.
+    private var cachedCaptionNames: [Int: String]?
+    var captionSpeakerNames: [Int: String] {
+        if let cachedCaptionNames { return cachedCaptionNames }
+        var names: [Int: String] = [:], conflicts = Set<Int>()
+        for transcript in all.values {
+            var named = Set<Int>()
+            for (index, value) in transcript.speakers.prefix(64).enumerated() {
+                let name = value.trimmingCharacters(in: .whitespacesAndNewlines)
+                let fallback = "Speaker \(index + 1)"
+                guard !name.isEmpty else { continue }
+                if name == fallback {
+                    // A placeholder used only for padding has no owner.
+                    if names[index] == nil { names[index] = fallback }
+                    continue
+                }
+                named.insert(index)
+                if let known = names[index], known != fallback && known != name { conflicts.insert(index) }
+                names[index] = name
+            }
+            for word in transcript.words {
+                if let index = word.speaker, (0..<64).contains(index), !named.contains(index) {
+                    conflicts.insert(index)
+                }
+            }
+        }
+        for index in conflicts { names[index] = "Speaker \(index + 1)" }
+        cachedCaptionNames = names
+        return names
+    }
 
     private var routes: [UUID: [Int]] = [:]
     // Automatic recognition may listen to the entire mix. Only an explicit user choice
