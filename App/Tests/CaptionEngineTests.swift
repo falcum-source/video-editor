@@ -69,6 +69,25 @@ final class CaptionEngineTests: XCTestCase {
         XCTAssertNil(CaptionGenerationReview.language(for: "sr-Latn-RS", available: [serbian]))
     }
 
+    func testRecognitionAndPickerAgreeOnScriptWithoutForcingBareLanguage() {
+        let cn = Locale(identifier: "zh_CN")
+        let tw = Locale(identifier: "zh_TW")
+        let hk = Locale(identifier: "zh_HK")
+        XCTAssertEqual(SpeechLocalePreference("zh-Hant-TW").candidates([cn, hk, tw]), [tw, hk])
+        XCTAssertEqual(SpeechLocalePreference("zh-Hant").candidates([cn]), [])
+        XCTAssertEqual(SpeechLocalePreference("zh-TW").candidates([cn, hk]), [hk])
+        XCTAssertEqual(SpeechLocalePreference("zh").candidates([tw]), [tw])
+        let latin = RecognitionLanguage(id: "sr-Latn-RS", name: "Latin", onDevice: true)
+        let cyrillic = RecognitionLanguage(id: "sr-Cyrl-RS", name: "Cyrillic", onDevice: false)
+        let variants = [cyrillic, latin]
+        XCTAssertEqual(CaptionGenerationReview.language(for: "sr", available: variants), latin)
+        XCTAssertEqual(CaptionGenerationReview.language(for: "sr-Cyrl", available: variants), cyrillic)
+        XCTAssertEqual(SpeechLocalePreference("sr-Latn").candidates(variants.map { $0.locale }), [latin.locale])
+        let gb = Locale(identifier: "en-GB"), us = Locale(identifier: "en-US")
+        XCTAssertEqual(SpeechLocalePreference("en-BE").candidates([us, gb]), [gb, us])
+        XCTAssertEqual(SpeechLocalePreference("en-US").candidates([gb, us]), [us, gb])
+    }
+
     @MainActor
     func testQuietGapConfirmationRejectsAnInterveningCorrectionAndPreservesTheRoute() throws {
         let store = ProjectStore(root: root.appendingPathComponent("Projects"))

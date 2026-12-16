@@ -43,8 +43,17 @@ struct TranscriptDocument: Sendable {
         // A speaker number can be in use in another source, even without an entry in its names.
         // Collect these once while building the snapshot, off the main thread.
         var used: [UUID: Set<Int>] = [:]
+        // Source words can be omitted by a cut or shown in reverse. Remember
+        // every word starting under earlier speech, including a long utterance
+        // that spans several short words. Do this once in source order.
+        var underSpeech: [UUID: Set<Int>] = [:]
         for file in files.values {
-            for word in file.words {
+            var latestEnd: Time?
+            for (index, word) in file.words.enumerated() {
+                if let latestEnd, latestEnd > word.start {
+                    underSpeech[file.mediaID, default: []].insert(index)
+                }
+                latestEnd = max(latestEnd ?? word.end, word.end)
                 if let speaker = word.speaker, (0..<64).contains(speaker) { used[file.mediaID, default: []].insert(speaker) }
             }
         }
@@ -71,7 +80,7 @@ struct TranscriptDocument: Sendable {
                 original[word.index].speakerCleared == true
             if i == 0 || i - paragraph >= 45 || cleared != wasCleared || word.speaker != words[i - 1].speaker ||
                 word.mediaID != words[i - 1].mediaID || (!self.timeline.isEmpty && self.timeline[i].clipID != self.timeline[i - 1].clipID) {
-                if i > 0 { addPassage(paragraph...(i - 1), files: files) }
+                if i > 0 { addPassage(paragraph...(i - 1), files: files, underSpeech: underSpeech) }
                 paragraph = i
                 var heading = (i == 0 ? "" : "\n\n") + rate.timecode(word.start)
                 if let speaker = word.speaker, (0..<64).contains(speaker) {
@@ -95,7 +104,7 @@ struct TranscriptDocument: Sendable {
             text += word.text
             offset += length
         }
-        if !words.isEmpty { addPassage(paragraph...(words.count - 1), files: files) }
+        if !words.isEmpty { addPassage(paragraph...(words.count - 1), files: files, underSpeech: underSpeech) }
 
         updateDetected(inferred)
     }
@@ -162,7 +171,7 @@ struct TranscriptDocument: Sendable {
     /// Keep paragraph selection available for deliberate batch edits. Speaker navigation
     /// and one-tap confirmation use short, consecutive passages in source time, even
     /// on reversed or sped-up clips. A single long word is never cut in two.
-    private mutating func addPassage(_ run: ClosedRange<Int>, files: [UUID: Transcript]) {
+    private mutating func addPassage(_ run: ClosedRange<Int>, files: [UUID: Transcript], underSpeech: [UUID: Set<Int>]) {
         passages.append(run)
         let first = words[run.lowerBound]
         let labelled = first.speaker.map { (0..<64).contains($0) } ?? false
@@ -181,7 +190,7 @@ struct TranscriptDocument: Sendable {
                 // Isolate both words at a timing overlap. Neither should be swept
                 // into a correction of its otherwise unambiguous neighbours.
                 if gap >= .zero, gap <= Time(seconds: 1), span <= Time(seconds: 8),
-                   low == 0 || original[low - 1].end <= earlier.start,
+                   underSpeech[first.mediaID]?.contains(low) != true,
                    high == original.count - 1 || later.end <= original[high + 1].start { continue }
             }
             addReview(start...(i - 1), labelled: labelled, cleared: cleared)

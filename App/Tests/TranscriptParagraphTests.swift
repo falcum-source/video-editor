@@ -87,6 +87,32 @@ final class TranscriptParagraphTests: XCTestCase {
         XCTAssertEqual(edited.runs(.all).suffix(2), [5...5, 6...6])
     }
 
+    func testLongOverlapIsolatesEveryCoveredWordEvenAcrossCutsAndReverse() {
+        let id = UUID()
+        let words = (0..<8).map { i in
+            TranscriptWord(text: "Word", start: Time(seconds: Double(i)),
+                           duration: Time(seconds: i == 0 ? 6 : 0.5), speaker: 1)
+        }
+        let file = Transcript(mediaID: id, locale: "en", words: words)
+        var clip = Clip(mediaID: id, start: .zero, duration: Time(seconds: 8))
+        let all = clip.timelineWords(file, trackID: UUID())
+        for source in [id, nil] {
+            let doc = TranscriptDocument(timeline: all, source: source, files: [id: file], rate: .fps30,
+                                         inferred: [id: Set(words.indices)])
+            XCTAssertEqual(doc.detected, [0...0, 1...1, 2...2, 3...3, 4...4, 5...5, 6...7])
+            XCTAssertNil(doc.detection(2...5))
+            XCTAssertNotNil(doc.detection(6...7), "An exact end boundary is safe")
+        }
+        for reversed in [false, true] {
+            clip.reversed = reversed
+            let sparse = clip.timelineWords(file, trackID: UUID()).filter { $0.index >= 2 }
+            let doc = TranscriptDocument(timeline: sparse, source: nil, files: [id: file], rate: .fps30,
+                                         inferred: [id: Set(words.indices)])
+            let sourceIndices = doc.detected.map { doc.words[$0].map(\.index) }
+            XCTAssertEqual(sourceIndices, reversed ? [[7, 6], [5], [4], [3], [2]] : [[2], [3], [4], [5], [6, 7]])
+        }
+    }
+
     func testReviewLimitUsesOriginalRecordingEvenInReverse() {
         let id = UUID()
         let words = (0..<10).map {

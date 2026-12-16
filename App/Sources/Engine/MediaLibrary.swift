@@ -123,8 +123,10 @@ final class MediaLibrary {
                 recent.append(previous)
                 if recent.count > 16 { recent.removeFirst() }
             }
-            if let copy = reversed.entry(id), !copy.sourceTrackIDs.isEmpty,
-               entry?.streams.map({ Int($0.trackID) }) != copy.sourceTrackIDs {
+            if let copy = reversed.entry(id),
+               entry?.fileIdentity != copy.sourceRevision ||
+               (copy.sourceLength != nil && entry?.length != copy.sourceLength) ||
+               (!copy.sourceTrackIDs.isEmpty && entry?.streams.map({ Int($0.trackID) }) != copy.sourceTrackIDs) {
                 reversed.forget(id)
             }
             let video = entry?.video == nil ? nil : entry?.fileIdentity
@@ -143,11 +145,10 @@ final class MediaLibrary {
             if !item.matchesAudioTrackIDs(copy.sourceTrackIDs) {
                 guard copy.video != nil, copy.audio == nil, copy.audioStreams.isEmpty else { return false }
             }
-            if !copy.sourceTrackIDs.isEmpty {
-                guard let original = loaded[item.id],
-                      original.asset.url.standardizedFileURL == url(item).standardizedFileURL,
-                      original.streams.map({ Int($0.trackID) }) == copy.sourceTrackIDs else { return false }
-            }
+            guard let original = loaded[item.id], original.fileIdentity == copy.sourceRevision,
+                  original.asset.url.standardizedFileURL == url(item).standardizedFileURL,
+                  copy.sourceLength == nil || (original.length == copy.sourceLength && item.duration == copy.sourceLength),
+                  copy.sourceTrackIDs.isEmpty || original.streams.map({ Int($0.trackID) }) == copy.sourceTrackIDs else { return false }
             reversed.set(copy, for: item.id)
             return true
         }

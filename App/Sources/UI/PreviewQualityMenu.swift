@@ -38,6 +38,7 @@ struct PreviewQualityMenu: View {
                 .contentShape(Rectangle())
             } else {
                 Label("Preview quality", systemImage: "play.rectangle")
+                    .frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
             }
         }
         .accessibilityLabel("Preview quality")

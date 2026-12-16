@@ -69,12 +69,13 @@ final class RenderCacheController: ObservableObject {
     private var barNeedsRefresh = false
     /// Units that couldn't be rendered this time the project is open: not tried again until it is reopened.
     private var failed: Set<String> = []
+    private var hdrSupport = HDRCacheSupport()
     /// Asked for by `renderInToOut` / `renderAll`.
     private var requested: Set<String> = []
     private let buildQueue = DispatchQueue(label: "editor.render-cache-build", qos: .utility)
     private var preparing: UUID?
     private var sizeScan: UUID?
-    private var job: (unit: RenderUnit, job: RenderUnitJob, task: Task<Void, Never>)?
+    private var job: (unit: RenderUnit, job: RenderUnitJob, task: Task<Void, Never>, format: HDRCacheFormat?)?
     /// The units last worked out (for the builds and for `followed`).
     private var plan: (project: Project, settings: RenderCacheSettings, revisions: PictureRevisions, units: [RenderUnit])?
     /// At most one passive plan is in flight. A manual render or a player build can
@@ -258,6 +259,7 @@ final class RenderCacheController: ObservableObject {
     }
 
     private func request(_ units: [RenderUnit]) {
+        hdrSupport.retry()
         for unit in units { failed.remove(unit.hash); requested.insert(unit.hash) }
         tick()
     }
@@ -317,10 +319,33 @@ final class RenderCacheController: ObservableObject {
             if waiting != 0 { waiting = 0 }
             return
         }
+        let projectSettings = followed.project.settings
+        let format = HDRCacheFormat(settings: followed.settings, frameRate: projectSettings.frameRate,
+                                    range: projectSettings.dynamicRange)
+        if hdrSupport.answer(for: format) == false {
+            requested.removeAll()
+            if waiting != 0 { waiting = 0 }
+            return
+        }
         let candidates = queue(followedUnits, at: now)
         if waiting != candidates.count { waiting = candidates.count }
         guard let next = candidates.first else { return }
-        start(next, project: followed.project, settings: followed.settings)
+        start(next, project: followed.project, settings: followed.settings, format: format)
+    }
+
+    private func unsupportedHDR(_ format: HDRCacheFormat) {
+        hdrSupport.record(false, for: format)
+        guard let model else { return }
+        let project = model.project
+        guard HDRCacheFormat(settings: settings(for: project), frameRate: project.settings.frameRate,
+                             range: project.settings.dynamicRange) == format else { return }
+        if !requested.isEmpty {
+            requested.removeAll()
+            if model.message == nil {
+                model.message = "This device can’t cache HDR at this preview size. Playback stays live. Try a smaller preview."
+            }
+        }
+        if waiting != 0 { waiting = 0 }
     }
 
     private func canRender(at now: TimeInterval, requested: Bool) -> Bool {
@@ -424,7 +449,7 @@ final class RenderCacheController: ObservableObject {
         }
     }
 
-    private func start(_ unit: RenderUnit, project: Project, settings: RenderCacheSettings) {
+    private func start(_ unit: RenderUnit, project: Project, settings: RenderCacheSettings, format: HDRCacheFormat?) {
         guard let model, let revisions = followed?.revisions,
               revisions === model.library.pictureRevisions else { return }
         // File checks and constructing every lane of a long composition can span several
@@ -432,9 +457,11 @@ final class RenderCacheController: ObservableObject {
         let library = model.library, filler = model.filler, store = self.store
         let token = UUID()
         preparing = token
+        let support = hdrSupport
         buildQueue.async { [weak self] in
             let made: RenderUnitJob?
-            if (!project.settings.dynamicRange.isHDR || RenderUnitJob.canWriteHEVC),
+            let supported = support.check(format, probe: RenderUnitJob.supportsMain10)
+            if supported != false,
                Self.sourcesReady(project, range: unit.range, library: library),
                let built = CompositionBuilder.build(project, library: library, filler: filler) {
                 made = try? RenderUnitJob(unit: unit, built: built, settings: settings,
@@ -451,17 +478,22 @@ final class RenderCacheController: ObservableObject {
                       !model.reverseProgress.isRunning, model.project == project, self.settings(for: project) == settings,
                       self.canRender(at: ProcessInfo.processInfo.systemUptime,
                                      requested: self.requested.contains(unit.hash)) else { return }
+                if let format, supported == false {
+                    self.unsupportedHDR(format)
+                    return
+                }
+                self.hdrSupport.record(supported, for: format)
                 guard let made else {
                     self.failed.insert(unit.hash)
                     self.requested.remove(unit.hash)
                     return
                 }
-                self.run(made)
+                self.run(made, format: format)
             }
         }
     }
 
-    private func run(_ made: RenderUnitJob) {
+    private func run(_ made: RenderUnitJob, format: HDRCacheFormat?) {
         let unit = made.unit
         made.onProgress = { [weak self, weak made] value in
             DispatchQueue.main.async { [weak self, weak made] in
@@ -480,7 +512,7 @@ final class RenderCacheController: ObservableObject {
             }
             self?.finished(made, error: outcome)
         }
-        job = (unit, made, task)
+        job = (unit, made, task, format)
         current = (unit.range, 0)
         refreshBar()
     }
@@ -515,6 +547,9 @@ final class RenderCacheController: ObservableObject {
 
     private func finished(_ made: RenderUnitJob, error: Error?) {
         guard job?.job === made else { return }
+        if let error, let format = job?.format, RenderUnitJob.missingEncoder(error) {
+            unsupportedHDR(format)
+        }
         let unit = made.unit
         job = nil
         current = nil

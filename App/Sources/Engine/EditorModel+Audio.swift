@@ -335,6 +335,14 @@ extension EditorModel {
     /// A stretch of a file's sound as 48 kHz mono floats.
     static func readMono(asset: AVAsset, track: AVAssetTrack, range: TimeRange,
                          alignToSource: Bool = false) throws -> [Float] {
+        var decoded = IndexSet()
+        return try readMono(asset: asset, track: track, range: range, alignToSource: alignToSource, decoded: &decoded)
+    }
+
+    /// A zero-filled gap keeps the clock aligned, but cannot demonstrate silence.
+    static func readMono(asset: AVAsset, track: AVAssetTrack, range: TimeRange,
+                         alignToSource: Bool, decoded: inout IndexSet) throws -> [Float] {
+        decoded.removeAll()
         let reader = try AVAssetReader(asset: asset)
         reader.timeRange = range.cm
         let output = AVAssetReaderTrackOutput(track: track, outputSettings: [
@@ -361,14 +369,20 @@ extension EditorModel {
             guard SampleBufferPCM.floats(buffer, into: &block) else { continue }
             if alignToSource {
                 let stamp = CMSampleBufferGetPresentationTimeStamp(buffer)
-                guard stamp.isNumeric else { continue }
-                let offset = (Time(stamp) - range.start).seconds * LoudnessAnalyzer.sampleRate
-                SpeakerReadWindow.place(block, at: Int(offset.rounded()), into: &all)
+                guard stamp.isNumeric, block.count == CMSampleBufferGetNumSamples(buffer),
+                      let format = CMSampleBufferGetFormatDescription(buffer),
+                      let pcm = CMAudioFormatDescriptionGetStreamBasicDescription(format)?.pointee,
+                      pcm.mChannelsPerFrame == 1, pcm.mBytesPerFrame == 4, pcm.mSampleRate == LoudnessAnalyzer.sampleRate,
+                      let offset = Int(exactly: ((Time(stamp) - range.start).seconds * LoudnessAnalyzer.sampleRate).rounded())
+                else { continue }
+                decoded.insert(integersIn: SpeakerReadWindow.place(block, at: offset, into: &all))
             } else {
                 all += block
             }
         }
-        if reader.status == .failed { throw LoudnessAnalyzer.Failure.reading(reader.error) }
+        if reader.status == .failed || (alignToSource && reader.status != .completed) {
+            throw LoudnessAnalyzer.Failure.reading(reader.error)
+        }
         return all
     }
 

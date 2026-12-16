@@ -19,8 +19,8 @@ extension ProxyMode {
 /// runs in the background, one proxy at a time (making several at once only heats the device and slows editing).
 ///
 /// Proxies live in one cache folder for the whole app (`Library/Caches/Proxies`), named by `ProxyCacheKey`: they are
-/// never part of a project's folder, so duplicating a project copies none (the copy finds the same ones: its media
-/// keep their ids), nor are they backed up. A proxy is written as `….partial.mov` and renamed when done; a partial
+/// never part of a project's folder. Copies have their own file revisions even if the media IDs match.
+/// A proxy is written as `….partial.mov` and renamed when done; a partial
 /// one found when the project opens was cut short (the app closed) and is made again.
 final class MediaManager: ObservableObject {
     /// Each media item's proxy; an item not listed has none (`.none`).
@@ -47,7 +47,7 @@ final class MediaManager: ObservableObject {
     private var started = false
     private var traits: [UUID: VideoTraits] = [:]
     /// Ready proxies, opened: what the preview reads (`previewResolver`).
-    private var proxies: [UUID: MediaLibrary.Loaded] = [:]
+    private var proxies: [UUID: (original: AVURLAsset, media: MediaLibrary.Loaded)] = [:]
     private var queue: [UUID] = []
     private var cacheGeneration = UUID()
     private var running: (id: UUID, flag: JobFlag)?
@@ -192,14 +192,24 @@ final class MediaManager: ObservableObject {
         }
     }
 
-    func status(_ id: UUID) -> ProxyStatus { proxyStatuses[id] ?? ProxyStatus.none }
+    func status(_ id: UUID) -> ProxyStatus {
+        if proxyStatuses[id] == .ready, let proxy = proxies[id], let current = library.entry(id),
+           current.asset !== proxy.original { return .none }
+        return proxyStatuses[id] ?? .none
+    }
 
     /// Which file the preview reads for each item: its proxy where one is ready and proxies are on.
     func previewResolver(_ mode: ProxyMode) -> MediaResolver {
         let base = MediaResolver.originals(library)
         guard mode.usesProxies, !proxies.isEmpty else { return base }
         let ready = proxies
-        return base.preferring { ready[$0] }
+        return base.preferring { id in
+            guard let proxy = ready[id] else { return nil }
+            // Preserve a detached proxy, but never pair its previous audio
+            // tracks with a newly opened recording at the same URL.
+            if let current = base.entry(id), current.asset !== proxy.original { return nil }
+            return proxy.media
+        }
     }
 
     /// Queues proxies for these items (videos that have none and aren't being made), whatever the mode.
@@ -282,7 +292,8 @@ final class MediaManager: ObservableObject {
             var read = known
             if read == nil { read = await ProxyMaker.traits(of: track) }
             // The name says whether it is an HDR proxy, so it is known only with the traits.
-            guard let traits = read, let finalURL = proxyURL(item, hdr: traits.isHDR) else {
+            guard let traits = read, let revision = entry.fileIdentity,
+                  await MediaFileIdentity.read(entry.asset.url) == revision else {
                 finish(id, flag, nil, cancelled: flag.isCancelled)
                 return
             }
@@ -290,6 +301,7 @@ final class MediaManager: ObservableObject {
                 finish(id, flag, nil, cancelled: true)
                 return
             }
+            let finalURL = cacheFolder.appendingPathComponent(MediaDerivativeKey.proxy(item, revision: revision, hdr: traits.isHDR))
             if self.traits[id] == nil { self.traits[id] = traits }
             let partialURL = cacheFolder.appendingPathComponent(ProxyCacheKey.partialName(finalURL.lastPathComponent))
             try? FileManager.default.createDirectory(at: cacheFolder, withIntermediateDirectories: true)
@@ -307,7 +319,8 @@ final class MediaManager: ObservableObject {
             }
             // Cancellation can land after encoding succeeds but before this task
             // resumes. Leave every finished proxy alone in that case.
-            guard !flag.isCancelled, isCurrent(item), library.entry(id)?.asset === entry.asset else {
+            let verified = await MediaFileIdentity.read(entry.asset.url) == revision
+            guard verified, !flag.isCancelled, isCurrent(item), library.entry(id)?.asset === entry.asset else {
                 try? FileManager.default.removeItem(at: partialURL)
                 finish(id, flag, nil, cancelled: true)
                 return
@@ -315,10 +328,8 @@ final class MediaManager: ObservableObject {
             switch result {
             case .success:
                 try? FileManager.default.removeItem(at: finalURL)
-                // Older proxies of the same item (an 8-bit one made of an HDR file before HDR proxies) go.
-                for name in cacheFiles() where ProxyCacheKey.belongs(name, to: id) && !ProxyCacheKey.isPartial(name) {
-                    try? FileManager.default.removeItem(at: cacheFolder.appendingPathComponent(name))
-                }
+                // Other revisions of this ID may still be playing in another
+                // window or a duplicate project. Leave them for explicit cleanup.
                 if !flag.isCancelled, (try? FileManager.default.moveItem(at: partialURL, to: finalURL)) != nil {
                     let opened = await openProxy(finalURL, for: id)
                     finish(id, flag, opened, cancelled: !isCurrent(item) || library.entry(id)?.asset !== entry.asset)
@@ -339,8 +350,8 @@ final class MediaManager: ObservableObject {
         running = nil
         // Still part of the project (not forgotten meanwhile)?
         if !cancelled, !flag.isCancelled, media.contains(where: { $0.id == id }) {
-            if let proxy {
-                proxies[id] = proxy
+            if let proxy, let original = library.entry(id)?.asset {
+                proxies[id] = (original, proxy)
                 proxyStatuses[id] = .ready
                 if mode.usesProxies { reloadPreview() }
             } else {
@@ -355,18 +366,20 @@ final class MediaManager: ObservableObject {
     /// Opens an item's finished proxy, if there is one. True if it is ready.
     @MainActor
     private func openFinished(_ item: MediaItem) async -> Bool {
-        guard let url = proxyURL(item, hdr: traits[item.id]?.isHDR ?? false),
-              FileManager.default.fileExists(atPath: url.path) else { return false }
+        guard let entry = library.entry(item.id), let revision = entry.fileIdentity else { return false }
+        let name = MediaDerivativeKey.proxy(item, revision: revision, hdr: traits[item.id]?.isHDR ?? false)
+        let url = cacheFolder.appendingPathComponent(name)
+        guard FileManager.default.fileExists(atPath: url.path) else { return false }
         let generation = cacheGeneration
         let opened = await openProxy(url, for: item.id)
         guard generation == cacheGeneration, !status(item.id).isBusy,
-              isCurrent(item) else { return false }
+              isCurrent(item), library.entry(item.id)?.asset === entry.asset else { return false }
         guard let proxy = opened else {
             // Unreadable: made again when wanted.
             try? FileManager.default.removeItem(at: url)
             return false
         }
-        proxies[item.id] = proxy
+        proxies[item.id] = (entry.asset, proxy)
         proxyStatuses[item.id] = .ready
         if mode.usesProxies { reloadPreview() }
         return true
@@ -389,15 +402,6 @@ final class MediaManager: ObservableObject {
                                    preferredTransform: original.preferredTransform, length: original.length,
                                    audioTracks: original.audioTracks, fileIdentity: revision == current ? revision : nil,
                                    hold: hold)
-    }
-
-    /// Where an item's proxy goes (`hdr`: the file is HLG or PQ, `VideoTraits.isHDR`); nil for an item whose file
-    /// can't be found.
-    private func proxyURL(_ item: MediaItem, hdr: Bool) -> URL? {
-        let file = library.url(item)
-        guard let size = (try? file.resourceValues(forKeys: [.fileSizeKey]))?.fileSize else { return nil }
-        return cacheFolder.appendingPathComponent(ProxyCacheKey.fileName(mediaID: item.id, fileName: item.fileName,
-                                                                         byteCount: Int64(size), hdr: hdr))
     }
 
     private func cacheFiles() -> [String] {

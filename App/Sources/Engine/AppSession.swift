@@ -7,6 +7,8 @@ import UIKit
 /// The projects list shows when `current` is nil. Used from the main thread.
 final class AppSession: ObservableObject {
     let store: ProjectStore
+    /// A final transfer receipt belongs to this window, even after the sheet closes.
+    @MainActor private(set) lazy var nearby = NearbyTransfer()
     /// The open project; nil while the projects list shows.
     @Published private(set) var current: EditorModel?
     /// Projects whose file couldn't be read at launch, each with the newest saved version it can be brought back

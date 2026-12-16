@@ -57,6 +57,42 @@ final class ProjectRecoveryTests: XCTestCase {
         XCTAssertFalse(refreshed.canRecover)
     }
 
+    func testNewerReadableVersionInvalidatesARecoveryNotice() throws {
+        try damaged.write(to: file)
+        let indexURL = versions.appendingPathComponent(VersionIndex.indexFileName)
+        var index = try VersionIndex.decode(Data(contentsOf: indexURL))
+        let older = try XCTUnwrap(index.newest)
+        var edit = project
+        edit.name = "Recovered edits"
+        let data = try ProjectFile.encode(edit)
+        let newer = ProjectVersion(name: "Auto-save", kind: .automatic, created: older.created.addingTimeInterval(60),
+                                   project: edit, byteCount: data.count, fingerprint: VersionIndex.fingerprint(data))
+        index.add(newer)
+        try index.encoded().write(to: indexURL)
+        let stale = try XCTUnwrap(ProjectRecovery.scan(root).first)
+        XCTAssertEqual(stale.version, older)
+        // The newest file becomes available after the scan. Both the older
+        // file and the index are unchanged, but the recovery choice is stale.
+        try data.write(to: versions.appendingPathComponent(newer.fileName))
+        XCTAssertThrowsError(try stale.recover(in: root))
+        XCTAssertEqual(try Data(contentsOf: file), damaged)
+        let refreshed = try XCTUnwrap(ProjectRecovery.scan(root).first)
+        XCTAssertEqual(refreshed.version, newer)
+        try refreshed.recover(in: root)
+        XCTAssertEqual(try ProjectFile.decode(Data(contentsOf: file)), edit)
+    }
+
+    func testRemovedVersionFileLeftOnDiskCannotBeRestoredFromAnOldNotice() throws {
+        try damaged.write(to: file)
+        let stale = try XCTUnwrap(ProjectRecovery.scan(root).first)
+        let old = try XCTUnwrap(stale.version)
+        let indexURL = versions.appendingPathComponent(VersionIndex.indexFileName)
+        try VersionIndex().encoded().write(to: indexURL)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: versions.appendingPathComponent(old.fileName).path))
+        XCTAssertThrowsError(try stale.recover(in: root))
+        XCTAssertEqual(try Data(contentsOf: file), damaged)
+    }
+
     func testScanSkipsChangedNewestVersionAndRestoresOlderCopy() throws {
         try damaged.write(to: file)
         let indexURL = versions.appendingPathComponent(VersionIndex.indexFileName)

@@ -17,6 +17,33 @@ final class TitleRendererTests: XCTestCase {
         return bytes
     }
 
+    func testPreviewReusesStaticGraphUntilEvictionAndMatchesFinalPixels() throws {
+        let renderer = TitleRenderer()
+        let size = CGSize(width: 640, height: 360)
+        var calls = 0
+        var title = TitleContent(text: "Replay begins", background: .black, shadow: .black)
+        func frame(_ seconds: Double, preview: Bool = true) throws -> CIImage {
+            try XCTUnwrap(renderer.image(title, size: size, preview: preview) {
+                calls += 1
+                return title.layout(at: Time(seconds: seconds), clipDuration: Time(seconds: 3))
+            })
+        }
+        let first = try frame(0)
+        let last = try frame(2.9)
+        XCTAssertEqual(calls, 1)
+        let final = try frame(2.9, preview: false)
+        XCTAssertEqual(calls, 2)
+        XCTAssertEqual(try pixels(last, in: last.extent), try pixels(final, in: final.extent))
+        renderer.clear()
+        _ = try frame(1)
+        XCTAssertEqual(calls, 3)
+        title.highlight = .black
+        _ = try frame(0)
+        let highlighted = try frame(1)
+        XCTAssertEqual(calls, 5)
+        XCTAssertNotEqual(try pixels(first, in: first.extent), try pixels(highlighted, in: highlighted.extent))
+    }
+
     func testWordSpansKeepGraphemesAndLogicalOrderAcrossWrappedLines() {
         let words = ["مَرْحَبًا", "שָׁלוֹם", "cafe\u{301}", "👩🏽‍💻", String(repeating: "また明日", count: 6)]
         let title = TitleContent(text: words.joined(separator: " "), size: 0.045)

@@ -7,6 +7,25 @@ final class TemplatePreviewTests: XCTestCase {
     private let size = CGSize(width: 200, height: 100)
     private let length = Time(seconds: 8)
 
+    func testLastFramePlacementMatchesWhatTheRendererCanShow() throws {
+        for (w, h) in [(640, 360), (360, 640), (480, 480)] {
+            let settings = ProjectSettings(width: w, height: h, frameRate: .ntsc60)
+            let frame = settings.frameRate.frame
+            for template in GraphicTemplate.allCases where template.defaultDuration == nil {
+                let options = TemplateOptions.defaults(for: template)
+                let parts = template.parts(options, aspect: Double(w) / Double(h), duration: frame)
+                let image = TemplatePreviewRenderer.picture(parts: parts, size: CGSize(width: w, height: h),
+                                                            time: .zero, duration: frame)
+                let pixels = try XCTUnwrap(ScopeTap.shrink(image, context: ColorFrames.context, colorSpace: nil))
+                let empty = pixels.bytes.allSatisfy { $0 == 0 }
+                XCTAssertEqual(TemplatePlacementCheck.needsMoreTime(template, options: options, settings: settings,
+                                                                   duration: frame), empty, template.title)
+                XCTAssertFalse(TemplatePlacementCheck.needsMoreTime(template, options: options, settings: settings,
+                                                                    duration: frame + frame), template.title)
+            }
+        }
+    }
+
     func testOnlySettingsFollowTheClockAndNeverReadPastTheLastFrame() {
         let settings = ProjectSettings(width: 2160, height: 3840, frameRate: .fps30)
         func request(_ cropped: Bool, _ progress: Double) -> TemplatePreviewRequest {

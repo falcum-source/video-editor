@@ -21,7 +21,7 @@ struct ExportRequest {
     var readerPixelFormat: OSType = kCVPixelFormatType_32BGRA
     /// Gain and true-peak limit on the finished sound (a loudness target); nil: as mixed.
     var audioFinish: AudioFinish? = nil
-    /// Soft subtitles and chapters (ExportTextTracks.swift); left out when the writer won't take one.
+    /// Soft subtitles and chapters (ExportTextTracks.swift); all requested tracks are required.
     var textTracks: [ExportTextTrack] = []
 }
 
@@ -40,6 +40,7 @@ final class ExportRenderer: @unchecked Sendable {
 
     private let lock = NSLock()
     private var cancelled = false
+    private var failedText: ExportTextTrack.Role?
     private var paused = false
     private var reader: AVAssetReader?
     private var writer: AVAssetWriter?
@@ -81,6 +82,14 @@ final class ExportRenderer: @unchecked Sendable {
                 } catch {
                     done.resume(throwing: error)
                 }
+            }
+            do {
+                try await ExportTextTracks.verify(request.textTracks.map(\.role), at: request.url)
+                guard !isCancelled else { throw CancellationError() }
+                onProgress?(1)
+            } catch {
+                try? FileManager.default.removeItem(at: request.url)
+                throw error
             }
         } onCancel: {
             cancel()
@@ -145,7 +154,7 @@ final class ExportRenderer: @unchecked Sendable {
         guard !pairs.isEmpty else { throw request.videoComposition == nil ? Failure.noSound : Failure.noVideo }
 
         // Text tracks: their samples are all made beforehand and fed like the others, on their own queue.
-        var texts: [(input: AVAssetWriterInput, samples: [CMSampleBuffer])] = []
+        var texts: [(input: AVAssetWriterInput, track: ExportTextTrack)] = []
         for track in request.textTracks {
             let input = AVAssetWriterInput(mediaType: track.mediaType, outputSettings: nil, sourceFormatHint: track.format)
             input.expectsMediaDataInRealTime = false
@@ -153,15 +162,9 @@ final class ExportRenderer: @unchecked Sendable {
             input.languageCode = track.languageCode
             // A chapter track isn't shown as a track of its own: players read it through the video's association.
             if track.role == .chapters { input.marksOutputTrackAsEnabled = false }
-            guard writer.canAdd(input) else { continue }
-            writer.add(input)
-            if track.role == .chapters, let video = pairs.first(where: \.isVideo)?.input {
-                let type = AVAssetTrack.AssociationType.chapterList.rawValue
-                if video.canAddTrackAssociation(withTrackOf: input, type: type) {
-                    video.addTrackAssociation(withTrackOf: input, type: type)
-                }
-            }
-            texts.append((input, track.samples))
+            try ExportTextTracks.install(input, role: track.role, writer: writer,
+                                         video: pairs.first(where: \.isVideo)?.input)
+            texts.append((input, track))
         }
 
         lock.lock()
@@ -224,10 +227,13 @@ final class ExportRenderer: @unchecked Sendable {
             var next = 0
             text.input.requestMediaDataWhenReady(on: textQueues[index]) { [self] in
                 while text.input.isReadyForMoreMediaData {
-                    guard !isCancelled, next < text.samples.count, writer.status == .writing else {
+                    guard !isCancelled, next < text.track.samples.count, writer.status == .writing else {
                         end.run(markFinished: writer.status == .writing && !isCancelled); return
                     }
-                    if !text.input.append(text.samples[next]) {
+                    if !text.input.append(text.track.samples[next]) {
+                        lock.lock()
+                        failedText = text.track.role
+                        lock.unlock()
                         reader.cancelReading()
                         endAll(); return
                     }
@@ -258,6 +264,12 @@ final class ExportRenderer: @unchecked Sendable {
                 finished(.failure(Failure.writing(error)))
                 return
             }
+            if let failedText {
+                if writer.status == .writing { writer.cancelWriting() }
+                try? FileManager.default.removeItem(at: url)
+                finished(.failure(failedText.unavailable))
+                return
+            }
             if reader.status == .failed {
                 let error = reader.error
                 if writer.status == .writing { writer.cancelWriting() }
@@ -267,7 +279,6 @@ final class ExportRenderer: @unchecked Sendable {
             }
             writer.finishWriting { [self] in
                 if writer.status == .completed, !isCancelled {
-                    onProgress?(1)
                     finished(.success(()))
                 } else {
                     try? FileManager.default.removeItem(at: url)

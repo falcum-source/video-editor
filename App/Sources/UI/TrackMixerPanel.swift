@@ -65,7 +65,7 @@ struct TrackMixerPanel: View {
     }
 }
 
-private struct MixerChannel: View {
+struct MixerChannel: View {
     @ObservedObject var model: EditorModel
     let strip: MixStrip
     let title: String
@@ -75,6 +75,7 @@ private struct MixerChannel: View {
     var solo = false
     var output: UUID?
     var remove: (() -> Void)?
+    var embedded = false
     @State private var expanded: UUID?
     @State private var showDetails = false
     @State private var name = ""
@@ -91,8 +92,10 @@ private struct MixerChannel: View {
     var body: some View {
         VStack(spacing: 0) {
             HStack(spacing: 4) {
-                Text(title).lineLimit(1).font(.subheadline.bold()).foregroundStyle(accent)
-                Spacer(minLength: 0)
+                if !embedded {
+                    Text(title).lineLimit(1).font(.subheadline.bold()).foregroundStyle(accent)
+                    Spacer(minLength: 0)
+                }
                 if strip != .master {
                     toggle("M", "Mute", muted, .red) {
                         switch strip {
@@ -108,15 +111,18 @@ private struct MixerChannel: View {
                         case .master: break
                         }
                     }
-                    route
+                    if embedded { route.labelStyle(.iconOnly) } else { route }
                 }
-                Button { showDetails.toggle() } label: {
-                    Image(systemName: showDetails ? "chevron.up" : "slider.horizontal.3")
-                        .frame(width: 44, height: 44)
+                if !embedded {
+                    Button { showDetails.toggle() } label: {
+                        Image(systemName: showDetails ? "chevron.up" : "slider.horizontal.3")
+                            .frame(width: 44, height: 44)
+                    }
+                    .accessibilityLabel("\(title) effects and sends")
+                    .accessibilityIdentifier("mixer.details.\(title)")
                 }
-                .accessibilityLabel("\(title) effects and sends")
-                .accessibilityIdentifier("mixer.details.\(title)")
             }
+            .disabled(embedded && model.isDragging)
             StereoMeter(meters: model.audioMeters, strip: strip)
             MixerFader(model: model, channel: title, strip: strip, parameter: .volume, base: gain) {
                 volume("Volume", gain) { value in
@@ -131,7 +137,7 @@ private struct MixerChannel: View {
                 MixerFader(model: model, channel: title, strip: strip, parameter: .pan, base: pan) {
                     let position = abs(pan) < 0.005 ? "Centre" : "\(pan < 0 ? "L" : "R") \(Int((abs(pan) * 100).rounded()))"
                     MixerSlider(model: model, name: "Pan", channel: title, value: pan, range: Mixer.panRange,
-                                readout: position, reset: 0) { value in
+                                readout: position, reset: 0, stacked: embedded) { value in
                         switch strip {
                         case .track(let id): model.setTrackPan(id, value)
                         case .submix(let id): model.setSubmixPan(id, value)
@@ -162,7 +168,7 @@ private struct MixerChannel: View {
         .font(.caption)
         .tint(accent)
         .padding(.horizontal, 10).padding(.vertical, 4)
-        .background(Studio.panel, in: .rect(cornerRadius: 10))
+        .background(Studio.panel, in: .rect(cornerRadius: embedded ? 0 : 10))
     }
 
     private func toggle(_ symbol: String, _ label: String, _ on: Bool, _ color: Color,
@@ -208,7 +214,7 @@ private struct MixerChannel: View {
         let db = Mixer.decibels(value)
         let text = value == 0 ? "−∞ dB" : String(format: "%.1f dB", db)
         return MixerSlider(model: model, name: label, channel: title, value: max(-60, db),
-                           range: -60...Mixer.decibels(Mixer.volumeRange.upperBound), readout: text, reset: 0) {
+                           range: -60...Mixer.decibels(Mixer.volumeRange.upperBound), readout: text, reset: 0, stacked: embedded) {
             change($0 <= -60 ? 0 : Mixer.gain(decibels: $0))
         }
     }
@@ -309,17 +315,31 @@ struct MixerSlider: View {
     let range: ClosedRange<Double>
     let readout: String
     let reset: Double
+    var stacked = false
     let change: (Double) -> Void
 
     var body: some View {
-        HStack {
-            Text(name).frame(minWidth: 52, alignment: .leading)
-            InspectorSlider(model: model, label: "\(channel) \(name)", reading: readout,
-                            value: Binding(get: { value }, set: change), limits: range,
-                            action: "Mix \(channel) \(name)", identifier: "mixer.\(name)", pauseOnBegin: false)
-            Button { if !model.isDragging { change(reset) } } label: {
-                Text(readout).monospacedDigit().frame(minWidth: 68, minHeight: 44, alignment: .trailing)
-            }.accessibilityLabel("Reset \(channel) \(name)")
+        let slider = InspectorSlider(model: model, label: "\(channel) \(name)", reading: readout,
+                                     value: Binding(get: { value }, set: change), limits: range,
+                                     action: "Mix \(channel) \(name)", identifier: "mixer.\(name)", pauseOnBegin: false)
+        let resetButton = Button { if !model.isDragging { change(reset) } } label: {
+            Text(readout).monospacedDigit().frame(minWidth: 68, minHeight: 44, alignment: .trailing)
+        }.accessibilityLabel("Reset \(channel) \(name)")
+        if stacked {
+            VStack(spacing: 0) {
+                HStack(spacing: 2) {
+                    Text(name)
+                    Spacer(minLength: 0)
+                    resetButton
+                }
+                slider
+            }
+        } else {
+            HStack {
+                Text(name).frame(minWidth: 52, alignment: .leading)
+                slider
+                resetButton
+            }
         }
     }
 }

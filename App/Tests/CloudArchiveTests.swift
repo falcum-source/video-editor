@@ -32,15 +32,18 @@ final class CloudArchiveTests: XCTestCase {
         try await assertDuplicate(at: target)
     }
 
-    func testCopyPreservesShareSourceAndDoesNotReplacePreviousCopy() throws {
+    func testCopyPreservesShareSourceAndDoesNotReplacePreviousCopy() async throws {
         let sharing = source.appendingPathComponent(target.lastPathComponent)
         let first = Data("first".utf8)
         let second = Data("second".utf8)
         try first.write(to: sharing)
-        let published = try CloudArchives.save(sharing, in: folder)
+        let published = try await CloudArchives.save(sharing, in: folder)
         XCTAssertEqual(try Data(contentsOf: sharing), first)
         try second.write(to: sharing)
-        XCTAssertThrowsError(try CloudArchives.save(sharing, in: folder))
+        do {
+            _ = try await CloudArchives.save(sharing, in: folder)
+            XCTFail("An existing archive must not be replaced")
+        } catch CloudArchives.Failure.alreadyExists {}
         XCTAssertEqual(try Data(contentsOf: published), first)
         XCTAssertEqual(try Data(contentsOf: sharing), second)
     }

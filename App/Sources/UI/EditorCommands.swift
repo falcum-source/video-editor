@@ -30,6 +30,9 @@ struct EditorCommands: ViewModifier {
                 switch request.actionID {
                 case "view.commandPalette": sheet = .palette(inputID: nil)
                 case "view.shortcuts": sheet = .shortcuts
+                case "text.captions":
+                    model.player.pause()
+                    sheet = .captions
                 case "file.export":
                     model.player.pause()
                     sheet = .export
