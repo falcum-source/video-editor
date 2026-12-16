@@ -144,6 +144,57 @@ extension ExportQueueEngineTests {
 }
 
 extension ExportQueueEngineTests {
+    func testPartialExportIncludesBothTransitionHandlesOnlyInsidePlayedWindow() async throws {
+        let (store, project) = try await makeStore()
+        let model = EditorModel(project: project, store: store, exportOnly: true)
+        defer { model.release() }
+        await model.open()
+        var edit = project
+        let video = try XCTUnwrap(edit.tracks.firstIndex { $0.kind == .video && $0.clips.count >= 2 })
+        let incoming = edit.tracks[video].clips[1]
+        try edit.setTransition(incoming.id, Transition())
+        let window = try XCTUnwrap(edit.playedTransitions(trackIndex: video).first).window
+        let frame = edit.settings.frameRate.frame
+        func validatePicture(_ time: Time) throws {
+            try model.validateExportSources(edit, range: TimeRange(start: time, duration: frame), video: true, audio: false)
+        }
+
+        // The incoming reverse copy is unavailable before the cut, even with its original open.
+        try validatePicture(incoming.start - frame)
+        edit.tracks[video].clips[1].reversed = true
+        XCTAssertThrowsError(try validatePicture(incoming.start - frame))
+        XCTAssertNoThrow(try validatePicture(window.start - frame))
+        edit.tracks[video].clips[1].reversed = false
+        let outgoing = edit.tracks[video].clips[0]
+        let index = try XCTUnwrap(edit.media.firstIndex { $0.id == outgoing.mediaID })
+        edit.media[index].fileName = "offline.mov"
+        XCTAssertThrowsError(try validatePicture(incoming.start))
+        XCTAssertNoThrow(try validatePicture(window.end))
+
+        // The audio mix also draws on the incoming handle before the cut.
+        let audio = try XCTUnwrap(edit.tracks.firstIndex { $0.kind == .audio && !$0.clips.isEmpty })
+        let tone = edit.tracks[audio].clips[0].mediaID
+        let missing = MediaItem(name: "Mic", kind: .audio, fileName: "missing.wav", duration: Time(seconds: 9), hasAudio: true)
+        edit.media.append(missing)
+        edit.tracks[audio].clips = [
+            Clip(mediaID: tone, start: .zero, duration: incoming.start),
+            Clip(mediaID: missing.id, start: incoming.start, duration: Time(seconds: 3),
+                 sourceStart: Time(seconds: 1), transitionIn: Transition())
+        ]
+        let before = TimeRange(start: incoming.start - frame, duration: frame)
+        XCTAssertThrowsError(try model.validateExportSources(edit, range: before, video: false, audio: true))
+        let bus = edit.addSubmix()
+        try edit.setSubmixSolo(bus.id, true)
+        XCTAssertNoThrow(try model.validateExportSources(edit, range: before, video: false, audio: true))
+        _ = try edit.addSend(from: edit.tracks[audio].id, to: bus.id)
+        XCTAssertThrowsError(try model.validateExportSources(edit, range: before, video: false, audio: true))
+        edit.tracks[audio].clips[1].muted = true
+        XCTAssertNoThrow(try model.validateExportSources(edit, range: before, video: false, audio: true))
+        edit.tracks[audio].clips[1].muted = false
+        edit.tracks[audio].clips[1].sourceStart = .zero
+        XCTAssertNoThrow(try model.validateExportSources(edit, range: before, video: false, audio: true))
+    }
+
     func testMissingOriginalFailsOnlyWhenUsedByTheRequestedRange() async throws {
         let (store, project) = try await makeStore()
         let model = EditorModel(project: project, store: store, exportOnly: true)
