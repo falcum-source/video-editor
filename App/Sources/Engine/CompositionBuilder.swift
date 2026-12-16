@@ -80,7 +80,10 @@ enum CompositionBuilder {
                 let before = into.map { clip.start - $0.window.start } ?? .zero
                 let after = outOf.map { $0.window.end - clip.end } ?? .zero
                 let reversedCopy = clip.reversed ? library.reversed.entry(item.id) : nil
-                let piece = Handles(clip: clip, before: before, after: after, mediaLength: media.length, frame: frame)
+                var hold = reversedCopy?.video == nil ? media.hold : (reversedCopy?.hold ?? media.hold)
+                if hold.nominal == nil { hold.nominal = item.frameRate?.frame }
+                let piece = Handles(clip: clip, before: before, after: after, mediaLength: media.length, frame: frame,
+                                    hold: hold)
 
                 if track.kind == .video, !track.hidden, let from = media.video {
                     if videoLanes[lane] == nil {
@@ -97,10 +100,13 @@ enum CompositionBuilder {
                         }
                         blendOf[clip.id] = TimeRemapRenderer.blendTrack(
                             for: clip, item: item, before: before, after: after, mediaLength: media.length, from: from,
-                            reversedFrom: reversedCopy?.video, lane: &blendLanes[lane], composition: composition, frame: frame)
+                            reversedFrom: reversedCopy?.video, lane: &blendLanes[lane], composition: composition, frame: frame, hold: hold)
                         previousOf[clip.id] = TimeRemapRenderer.previousFrameTrack(
                             for: clip, item: item, before: before, after: after, mediaLength: media.length, from: from,
-                            reversedFrom: reversedCopy?.video, lane: &previousLanes[lane], composition: composition, frame: frame)
+                            reversedFrom: reversedCopy?.video, lane: &previousLanes[lane], composition: composition, frame: frame, hold: hold)
+                    } else if clip.freeze || before > .zero || after > .zero {
+                        // Never export an empty gap in place of a held picture.
+                        return nil
                     }
                 }
                 // A clip at volume 0 is left out, unless keyframes make it heard later. A video clip whose sound is
@@ -303,6 +309,7 @@ private struct Handles {
     let mediaLength: Time
     /// The project's frame (how finely a speed ramp is cut).
     let frame: Time
+    let hold: PictureHold
 
     /// Puts it on a composition track (`reversed`: the same kind of track of the file's reversed copy, if made).
     /// False if nothing could be put there.
@@ -310,7 +317,7 @@ private struct Handles {
         // Ramps, reverse and freeze frames: many pieces (TimeRemapRenderer.swift).
         if clip.isRemapped {
             return TimeRemapRenderer.insert(clip, before: before, after: after, mediaLength: mediaLength, from: from,
-                                            reversedFrom: reversed, into: to, video: freezeEdges, frame: self.frame)
+                                            reversedFrom: reversed, into: to, video: freezeEdges, frame: self.frame, hold: hold)
         }
         let speed = clip.speed
         let sourceStart = clip.sourceStart, sourceEnd = clip.sourceStart + clip.sourceDuration
@@ -323,30 +330,20 @@ private struct Handles {
         let source = CMTimeRange(start: (sourceStart - earlier).cm, duration: (clip.sourceDuration + earlier + later).cm)
         let at = clip.start - earlierOnTimeline
         let length = clip.duration + earlierOnTimeline + laterOnTimeline
-        guard (try? to.insertTimeRange(source, of: from, at: at.cm)) != nil else { return false }
+        // Insert in chronological order. Inserting a missing lead handle
+        // after the body can move the body later than its linked sound.
+        let bounds = TimeRange(start: sourceStart - earlier, end: sourceEnd + later)
+        func insertHold(at time: Time, place: Time, duration: Time) -> Bool {
+            guard freezeEdges, duration > .zero else { return true }
+            guard let picture = hold.source(at: time, within: bounds),
+                  (try? to.insertTimeRange(picture.cm, of: from, at: place.cm)) != nil else { return false }
+            to.scaleTimeRange(CMTimeRange(start: place.cm, duration: picture.duration.cm), toDuration: duration.cm)
+            return true
+        }
+        guard insertHold(at: bounds.start, place: clip.start - before, duration: before - earlierOnTimeline),
+              (try? to.insertTimeRange(source, of: from, at: at.cm)) != nil else { return false }
         if source.duration != length.cm { to.scaleTimeRange(CMTimeRange(start: at.cm, duration: source.duration), toDuration: length.cm) }
-
-        guard freezeEdges else { return true }
-        let frame = Time(seconds: 1.0 / 60)
-        // Held first frame before.
-        let missingBefore = before - earlierOnTimeline
-        if missingBefore > .zero {
-            let first = CMTimeRange(start: (sourceStart - earlier).cm, duration: min(frame, clip.sourceDuration).cm)
-            let place = clip.start - before
-            if (try? to.insertTimeRange(first, of: from, at: place.cm)) != nil {
-                to.scaleTimeRange(CMTimeRange(start: place.cm, duration: first.duration), toDuration: missingBefore.cm)
-            }
-        }
-        // Held last frame after.
-        let missingAfter = after - laterOnTimeline
-        if missingAfter > .zero {
-            let lastStart = max(sourceStart, sourceEnd + later - frame)
-            let last = CMTimeRange(start: lastStart.cm, duration: (sourceEnd + later - lastStart).cm)
-            let place = clip.end + laterOnTimeline
-            if last.duration > .zero, (try? to.insertTimeRange(last, of: from, at: place.cm)) != nil {
-                to.scaleTimeRange(CMTimeRange(start: place.cm, duration: last.duration), toDuration: missingAfter.cm)
-            }
-        }
+        guard insertHold(at: bounds.end, place: clip.end + laterOnTimeline, duration: after - laterOnTimeline) else { return false }
         return true
     }
 }

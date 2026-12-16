@@ -382,7 +382,7 @@ final class MediaManager: ObservableObject {
         // Every sound track comes from the original (proxies have none of their own).
         return MediaLibrary.Loaded(asset: asset, video: track, audio: original.audio, naturalSize: size,
                                    preferredTransform: original.preferredTransform, length: original.length,
-                                   audioTracks: original.audioTracks)
+                                   audioTracks: original.audioTracks, hold: await PictureHold.load(track))
     }
 
     /// Where an item's proxy goes (`hdr`: the file is HLG or PQ, `VideoTraits.isHDR`); nil for an item whose file
