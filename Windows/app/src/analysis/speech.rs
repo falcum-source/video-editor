@@ -147,7 +147,12 @@ pub fn transcribe_timeline(project: &Project, file_of: &dyn Fn(&MediaItem) -> Pa
 pub fn captions_job(project: Project, file_of: impl Fn(&MediaItem) -> PathBuf + Send + 'static, style: CaptionStyle) -> Job<Vec<TimedCaption>> {
     Job::spawn("Captions", move |cancel, progress| {
         let mut recognizer = platform_recognizer(crate::prefs::get().caption_language.as_deref())?;
-        let words = transcribe_timeline(&project, &file_of, recognizer.as_mut(), cancel, progress)?;
+        let mut words = transcribe_timeline(&project, &file_of, recognizer.as_mut(), cancel, progress)?;
+        // Who says what, when the speaker model is downloaded (else everything is one speaker).
+        if let Some(mut embedder) = super::speakers::platform_embedder() {
+            let mut sound = |a: Time, b: Time| timeline_sound(&project, &file_of, TimeRange::new(a, b - a), SAMPLE_RATE, cancel);
+            super::speakers::label(&mut words, embedder.as_mut(), &mut sound, cancel)?;
+        }
         let lines = captions::timed_caption_lines(&words, &style, project.settings.frame_rate);
         if lines.is_empty() { return Err(AnalysisError::Failed("No speech was found on the timeline.".into())); }
         Ok(lines)
