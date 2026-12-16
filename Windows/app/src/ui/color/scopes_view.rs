@@ -237,7 +237,7 @@ pub fn colour_bars(width: u32, height: u32) -> Frame {
             rgba.extend_from_slice(&[c[0], c[1], c[2], 255]);
         }
     }
-    Frame { width, height, rgba, card: None, time: editor_core::Time::ZERO }
+    Frame { width, height, rgba, card: None, deep: None, time: editor_core::Time::ZERO }
 }
 
 #[cfg(test)]

@@ -267,7 +267,7 @@ pub fn ui(ui: &mut egui::Ui, editor: &mut Editor, state: &mut TrackingPanel) {
     if *path_clip != clip.id { return; }
     if let Some((a, b)) = path.span() {
         let rate = editor.project().settings.frame_rate;
-        hint(ui, &format!("Followed for {} ({} frames).", rate.timecode(clip.timeline_time_at_source(b) - clip.timeline_time_at_source(a)).trim_start_matches("00:"), path.samples().len()));
+        hint(ui, &format!("Followed for {} ({} frames).", crate::ui::widgets::time_text(rate, clip.timeline_time_at_source(b) - clip.timeline_time_at_source(a)).trim_start_matches("00:"), path.samples().len()));
     }
 
     widgets::section(ui, "Apply the track");

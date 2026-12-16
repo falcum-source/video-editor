@@ -18,6 +18,7 @@ pub(crate) fn cpu_layers(layers: &[LayerInput], canvas: &mut Image) {
             LayerSource::Rgba8 { size, pixels, bgra: false, premultiplied: false } => Image::from_rgba(size.0 as usize, size.1 as usize, pixels),
             LayerSource::Rgba8 { size, pixels, bgra: true, premultiplied: true } =>
                 Image::from_bgra_premultiplied(size.0 as usize, size.1 as usize, pixels),
+            LayerSource::Rgba16 { size, pixels } => Image::from_rgba16(size.0 as usize, size.1 as usize, pixels),
             LayerSource::Canvas => canvas.clone(),
             LayerSource::Nested(inner) => {
                 let mut content = Image::new(size.0, size.1);

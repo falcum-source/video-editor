@@ -167,7 +167,7 @@ impl CensorSection {
                     let mut on = !self.skipped.contains(&id);
                     if ui.checkbox(&mut on, "").changed() { if on { self.skipped.remove(&id); } else { self.skipped.insert(id.clone()); } }
                     if ui.link(RichText::new(&hit.text).strong()).on_hover_text("Go to the word").clicked() { go_to = Some(hit.range.start); }
-                    ui.label(RichText::new(rate.timecode(hit.range.start)).font(theme::timecode(theme::SMALL_SIZE)).color(theme::TEXT_DIM));
+                    ui.label(RichText::new(crate::ui::widgets::time_text(rate, hit.range.start)).font(theme::timecode(theme::SMALL_SIZE)).color(theme::TEXT_DIM));
                 });
             }
             let chosen: HashMap<String, CensorSound> = hits.iter().map(|h| word_id(h.clip_id, h.index)).filter(|id| !self.skipped.contains(id))
@@ -195,7 +195,7 @@ impl CensorSection {
                 for c in &placed {
                     ui.horizontal(|ui| {
                         let what = match c.censor.sound { CensorSound::Bleep => "bleep", CensorSound::Mute => "silence", CensorSound::Reverse => "backwards", CensorSound::Custom => "your sound" };
-                        if ui.link(rate.timecode(c.timeline.start)).on_hover_text("Go there").clicked() { go_to = Some(c.timeline.start); }
+                        if ui.link(crate::ui::widgets::time_text(rate, c.timeline.start)).on_hover_text("Go there").clicked() { go_to = Some(c.timeline.start); }
                         ui.label(RichText::new(what).color(theme::TEXT_DIM));
                         if ui.small_button("Remove").on_hover_text("Uncensor this word").clicked() { remove = Some(c.clone()); }
                     });

@@ -8,19 +8,19 @@ use serde_json::Value;
 /// How a value goes from one keyframe to the next: the core's curves, the same numbers as Swift's to the bit.
 pub use editor_core::Easing;
 
-/// A value at a moment of a clip, in the clip's SOURCE time.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Keyframe {
-    pub time: Time,
-    pub value: f64,
-    /// How the value goes from here to the next keyframe.
-    pub easing: Easing,
+/// A value at a moment of a clip, in the clip's SOURCE time: the core's, Bézier handles included.
+pub use editor_core::Keyframe;
+
+/// Reading and evaluating keyframes for the sound.
+pub trait KeyframeRead: Sized {
+    fn list_from_json(v: Option<&Value>) -> Vec<Self>;
+    fn value(keyframes: &[Self], time: Time, fallback: f64) -> f64;
 }
 
-impl Keyframe {
+impl KeyframeRead for Keyframe {
     /// A list as saved (`[{"time": …, "value": …, "easing": …}]`). Entries without a time or a value are left
     /// out; the rest are put in time order.
-    pub fn list_from_json(v: Option<&Value>) -> Vec<Keyframe> {
+    fn list_from_json(v: Option<&Value>) -> Vec<Keyframe> {
         let mut out: Vec<Keyframe> = v
             .and_then(Value::as_array)
             .map(|a| {
@@ -28,7 +28,11 @@ impl Keyframe {
                     .filter_map(|k| {
                         let time = Time(k.get("time")?.as_i64()?);
                         let value = k.get("value")?.as_f64()?;
-                        Some(Keyframe { time, value, easing: Easing::from_json(k.get("easing")) })
+                        Some(Keyframe {
+                            temporal: k.get("temporal").and_then(|t| serde_json::from_value(t.clone()).ok()),
+                            spatial: k.get("spatial").and_then(|t| serde_json::from_value(t.clone()).ok()),
+                            ..Keyframe::new(time, value, Easing::from_json(k.get("easing")))
+                        })
                     })
                     .collect()
             })
@@ -39,17 +43,8 @@ impl Keyframe {
 
     /// The value at a source time: before the first keyframe its value, after the last its value, in between by
     /// the earlier one's easing. `fallback` when there are none.
-    pub fn value(keyframes: &[Keyframe], time: Time, fallback: f64) -> f64 {
-        let (Some(first), Some(last)) = (keyframes.first(), keyframes.last()) else { return fallback };
-        if time <= first.time { return first.value; }
-        if time >= last.time { return last.value; }
-        // The last keyframe at or before `time`.
-        let low = keyframes.partition_point(|k| k.time <= time) - 1;
-        let (a, b) = (keyframes[low], keyframes[low + 1]);
-        let span = (b.time - a.time).0 as f64;
-        let f = if span > 0.0 { (time - a.time).0 as f64 / span } else { 1.0 };
-        if a.easing == Easing::Hold { return a.value; }
-        a.value + (b.value - a.value) * a.easing.progress(f)
+    fn value(keyframes: &[Keyframe], time: Time, fallback: f64) -> f64 {
+        editor_core::keyframes::keyframe_value(keyframes, time, fallback)
     }
 }
 
