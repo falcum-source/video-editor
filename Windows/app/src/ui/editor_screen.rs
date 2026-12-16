@@ -733,63 +733,9 @@ impl EditorScreen {
         if !frame.rgba.is_empty() { super::recent::save_thumbnail(&self.editor.folder, frame.width, frame.height, &frame.rgba); }
     }
 
-    /// The program monitor: its toolbar (multicam, statistics, quality) and the picture.
+    /// The program monitor: the picture, and under it the transport with the monitor's View and settings menus.
     fn program_panel(&mut self, ui: &mut egui::Ui, frames: &FrameServer, waveforms: &Waveforms) {
         let pad = theme::PANEL_PAD;
-        let quality = &mut self.layout.preview_quality;
-        let stats = &mut self.layout.playback_stats;
-        let multicam = &mut self.multicam_view;
-        let proxies = &mut self.analysis.proxies;
-        let preview = &mut self.preview;
-        let (safe, guides, site) = (&mut self.layout.safe_margins, &mut self.layout.guides, &mut self.layout.safe_site);
-        widgets::panel_header(ui, &[], 0, |ui| {
-            let on = proxies.use_for_preview();
-            let label = "Proxies: play the small copies of heavy videos where they are ready (export always uses the originals)";
-            if widgets::tool_toggle(ui, icons::LAYERS, label, on).clicked() { proxies.set_use_for_preview(!on); }
-            let label = shortcuts::tip("Multi-camera view: every angle of the multicam clip under the playhead; click one or press 1–9 to cut to it", Action::ToggleMulticamView);
-            if widgets::tool_toggle(ui, icons::GRID, &label, *multicam).clicked() { *multicam = !*multicam; }
-            let on = *stats;
-            if widgets::tool_toggle(ui, icons::GAUGE, "Playback statistics: frames a second and dropped frames", on).clicked() { *stats = !on; }
-            // The monitor's view: zoom, before/after, safe margins and guides.
-            let view = egui::Button::new(RichText::new(format!("{} View", icons::SEARCH)).size(theme::TEXT_SIZE)).frame_when_inactive(false)
-                .min_size(egui::vec2(0.0, theme::CONTROL));
-            let (r, _) = egui::containers::menu::MenuButton::from_button(view).ui(ui, |ui| {
-                ui.set_min_width(220.0);
-                ui.label(RichText::new("Zoom").color(theme::TEXT_DIM).size(theme::SMALL_SIZE));
-                if widgets::menu_check(ui, "Fit", "", preview.zoom.is_none()) { preview.zoom = None; ui.close(); }
-                for z in super::monitor_view::ZOOMS {
-                    let text = format!("{:.0}%", z * 100.0);
-                    if widgets::menu_check(ui, &text, "", preview.zoom == Some(z)) { preview.zoom = Some(z); ui.close(); }
-                }
-                ui.separator();
-                ui.label(RichText::new("Compare the selected clip").color(theme::TEXT_DIM).size(theme::SMALL_SIZE));
-                for c in super::monitor_view::Compare::ALL {
-                    if widgets::menu_check(ui, c.title(), "", preview.compare == c) { preview.compare = c; ui.close(); }
-                }
-                for b in super::monitor_view::Before::ALL {
-                    if widgets::menu_check(ui, b.title(), "", preview.before_shows == b) { preview.before_shows = b; ui.close(); }
-                }
-                ui.separator();
-                if widgets::menu_check(ui, "Safe margins (title and action)", "", *safe) { *safe = !*safe; ui.close(); }
-                if widgets::menu_check(ui, "Guides (thirds)", "", *guides) { *guides = !*guides; ui.close(); }
-                ui.separator();
-                ui.label(RichText::new("What a site covers (tall projects)").color(theme::TEXT_DIM).size(theme::SMALL_SIZE));
-                if widgets::menu_check(ui, "None", "", site.is_none()) { *site = None; ui.close(); }
-                for p in editor_core::platform_presets::SocialPlatform::ALL.into_iter().filter(|p| p.is_vertical()) {
-                    if widgets::menu_check(ui, p.title(), "", *site == Some(p)) { *site = Some(p); ui.close(); }
-                }
-            });
-            r.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, "Monitor view: zoom, compare, safe margins, guides"));
-            r.on_hover_text("Zoom (middle-drag pans when zoomed in), before and after for the selected clip, safe margins and guides");
-            if let Some(z) = preview.zoom { ui.label(RichText::new(format!("{:.0}%", z * 100.0)).size(theme::SMALL_SIZE).color(theme::ACCENT)); }
-            let (quality_text, quality_why) = preview.quality_status(*quality);
-            let combo = egui::ComboBox::from_id_salt("preview-quality").selected_text(format!("Quality: {quality_text}")).width(190.0)
-                .show_ui(ui, |ui| {
-                    for q in PreviewQuality::ALL { ui.selectable_value(quality, q, q.title()); }
-                });
-            combo.response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::ComboBox, true, "Playback resolution"));
-            combo.response.on_hover_text(quality_why);
-        });
         self.preview.quality = self.layout.preview_quality;
         self.preview.show_stats = self.layout.playback_stats;
         self.preview.safe_margins = self.layout.safe_margins;
@@ -826,6 +772,68 @@ impl EditorScreen {
             proxy_tag(&child, frame, &self.editor, &self.preview.proxies);
         }
         ui.advance_cursor_after_rect(rect);
+        if let Some(slot) = self.preview.settings_slot.take() { self.monitor_menus(ui, slot); }
+    }
+
+    /// The Program monitor's two menus, at the right end of its transport bar: View (zoom, before and after, safe
+    /// margins, guides) and the monitor's settings (quality, proxies, multi-camera, statistics).
+    fn monitor_menus(&mut self, ui: &mut egui::Ui, slot: egui::Rect) {
+        let quality = &mut self.layout.preview_quality;
+        let stats = &mut self.layout.playback_stats;
+        let multicam = &mut self.multicam_view;
+        let proxies = &mut self.analysis.proxies;
+        let preview = &mut self.preview;
+        let (safe, guides, site) = (&mut self.layout.safe_margins, &mut self.layout.guides, &mut self.layout.safe_site);
+        let mut row = ui.new_child(egui::UiBuilder::new().max_rect(slot).layout(egui::Layout::left_to_right(egui::Align::Center)));
+        row.spacing_mut().item_spacing.x = 2.0;
+        let ui = &mut row;
+        let icon_button = |text: &str| egui::Button::new(RichText::new(text).size(theme::ICON_SIZE)).frame_when_inactive(false)
+            .min_size(egui::vec2(theme::CONTROL, theme::CONTROL));
+            // The monitor's view: zoom, before/after, safe margins and guides.
+            let (r, _) = egui::containers::menu::MenuButton::from_button(icon_button(icons::SEARCH)).ui(ui, |ui| {
+                ui.set_min_width(220.0);
+                widgets::menu_heading(ui, "Zoom");
+                if widgets::menu_check(ui, "Fit", "", preview.zoom.is_none()) { preview.zoom = None; ui.close(); }
+                for z in super::monitor_view::ZOOMS {
+                    let text = format!("{:.0}%", z * 100.0);
+                    if widgets::menu_check(ui, &text, "", preview.zoom == Some(z)) { preview.zoom = Some(z); ui.close(); }
+                }
+                ui.separator();
+                widgets::menu_heading(ui, "Compare the selected clip");
+                for c in super::monitor_view::Compare::ALL {
+                    if widgets::menu_check(ui, c.title(), "", preview.compare == c) { preview.compare = c; ui.close(); }
+                }
+                for b in super::monitor_view::Before::ALL {
+                    if widgets::menu_check(ui, b.title(), "", preview.before_shows == b) { preview.before_shows = b; ui.close(); }
+                }
+                ui.separator();
+                if widgets::menu_check(ui, "Safe margins (title and action)", "", *safe) { *safe = !*safe; ui.close(); }
+                if widgets::menu_check(ui, "Guides (thirds)", "", *guides) { *guides = !*guides; ui.close(); }
+                ui.separator();
+                widgets::menu_heading(ui, "What a site covers");
+                if widgets::menu_check(ui, "None", "", site.is_none()) { *site = None; ui.close(); }
+                for p in editor_core::platform_presets::SocialPlatform::ALL.into_iter().filter(|p| p.is_vertical()) {
+                    if widgets::menu_check(ui, p.title(), "", *site == Some(p)) { *site = Some(p); ui.close(); }
+                }
+            });
+            r.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, "Monitor view: zoom, compare, safe margins, guides"));
+            let zoom = preview.zoom.map_or("Fit".to_string(), |z| format!("{:.0}%", z * 100.0));
+            r.on_hover_text(format!("View ({zoom}): zoom (middle-drag pans when zoomed in), before and after for the selected clip, safe margins and guides"));
+            let (quality_text, quality_why) = preview.quality_status(*quality);
+            let (r, _) = egui::containers::menu::MenuButton::from_button(icon_button(icons::GAUGE)).ui(ui, |ui| {
+                ui.set_min_width(260.0);
+                widgets::menu_heading(ui, "Playback quality");
+                for q in PreviewQuality::ALL {
+                    if widgets::menu_check(ui, q.title(), "", *quality == q) { *quality = q; ui.close(); }
+                }
+                ui.separator();
+                let on = proxies.use_for_preview();
+                if widgets::menu_check(ui, "Play proxies where ready", "", on) { proxies.set_use_for_preview(!on); ui.close(); }
+                if widgets::menu_check(ui, "Multi-camera view", &shortcuts::text(Action::ToggleMulticamView), *multicam) { *multicam = !*multicam; ui.close(); }
+                if widgets::menu_check(ui, "Playback statistics", "", *stats) { *stats = !*stats; ui.close(); }
+            });
+            r.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, "Monitor settings: quality, proxies, multi-camera view, statistics"));
+            r.on_hover_text(format!("Quality: {quality_text}. {quality_why}\nAlso proxies, the multi-camera view and playback statistics"));
     }
 
     /// The sequence panel: its toolbar (tools, edits, zoom, Export) and the timeline.
@@ -848,7 +856,7 @@ impl EditorScreen {
             let mut pressed = None;
             let tools: [(Action, &str, Option<egui::Color32>); 6] = [
                 (Action::Import, icons::SQUARE_PLUS, None), (Action::AddTitle, icons::TYPE, None), (Action::Split, icons::SCISSORS, None),
-                (Action::Delete, icons::TRASH, None), (Action::RippleDelete, icons::RIPPLE, None), (Action::AddMarker, icons::BOOKMARK_PLUS, Some(theme::AMBER)),
+                (Action::Delete, icons::TRASH, None), (Action::RippleDelete, icons::RIPPLE, None), (Action::AddMarker, icons::BOOKMARK_PLUS, None),
             ];
             for (action, icon, colour) in tools {
                 let label = shortcuts::tip(action.title(), action);

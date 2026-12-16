@@ -713,17 +713,17 @@ fn big_action(ui: &mut egui::Ui, width: f32, icon: &str, title: &str, detail: &s
     let (hover, down) = (r.hovered(), r.is_pointer_button_down_on());
     let radius = f32::from(theme::PANEL_RADIUS) + 2.0;
     if primary {
-        let top = if down { egui::Color32::from_rgb(150, 198, 246) } else if hover { egui::Color32::from_rgb(184, 222, 255) } else { theme::ACCENT_FILL };
-        widgets::gradient_rect(p, rect, radius, top, top.lerp_to_gamma(egui::Color32::from_rgb(110, 168, 232), 0.55));
+        let fill = if down { theme::PRIMARY_DOWN } else if hover { theme::PRIMARY_HOVER } else { theme::PRIMARY };
+        p.rect_filled(rect, radius as u8, fill);
     } else {
         let top = if down { theme::PRESSED } else if hover { theme::HOVER } else { theme::RAISED };
         widgets::gradient_rect(p, rect, radius, *top, top.lerp_to_gamma(*theme::PANEL, 0.5));
         p.rect_stroke(rect, radius as u8, egui::Stroke::new(1.0_f32, if hover { theme::LINE_STRONG } else { theme::LINE }), egui::StrokeKind::Inside);
     }
-    let (ink, sub) = if primary { (*theme::BG, egui::Color32::from_rgb(28, 52, 84)) } else { (egui::Color32::WHITE, *theme::TEXT_DIM) };
+    let (ink, sub) = if primary { (egui::Color32::WHITE, egui::Color32::from_white_alpha(190)) } else { (egui::Color32::WHITE, *theme::TEXT_DIM) };
     let tile = egui::Rect::from_min_size(egui::pos2(rect.min.x + 14.0, rect.center().y - 20.0), egui::vec2(40.0, 40.0));
-    p.rect_filled(tile, crate::ui::theme::corner(9), if primary { egui::Color32::from_white_alpha(70) } else { *theme::ACCENT_DIM });
-    p.text(tile.center(), egui::Align2::CENTER_CENTER, icon, egui::FontId::proportional(19.0), if primary { *theme::BG } else { theme::ACCENT });
+    p.rect_filled(tile, crate::ui::theme::corner(9), if primary { egui::Color32::from_white_alpha(36) } else { *theme::SURFACE });
+    p.text(tile.center(), egui::Align2::CENTER_CENTER, icon, egui::FontId::proportional(19.0), if primary { egui::Color32::WHITE } else { *theme::TEXT });
     let x = tile.max.x + 14.0;
     p.text(egui::pos2(x, rect.center().y - 9.0), egui::Align2::LEFT_CENTER, title, theme::bold(theme::HEADING_SIZE), ink);
     let mut job = egui::text::LayoutJob::simple_singleline(detail.to_string(), egui::FontId::proportional(theme::SMALL_SIZE + 0.5), sub);

@@ -97,6 +97,11 @@ pub const LANE_LINE: Swatch = Swatch(20);
 pub const ACCENT: Color32 = Color32::from_rgb(140, 200, 255);
 /// A filled accent button (dark text on it).
 pub const ACCENT_FILL: Color32 = Color32::from_rgb(168, 212, 255);
+/// The one filled button of a screen (a dialog's OK, New project): a solid blue with white words, as desktop
+/// editors draw theirs; lighter under the pointer, darker held down.
+pub const PRIMARY: Color32 = Color32::from_rgb(42, 112, 208);
+pub const PRIMARY_HOVER: Color32 = Color32::from_rgb(56, 128, 226);
+pub const PRIMARY_DOWN: Color32 = Color32::from_rgb(34, 94, 178);
 /// A stronger accent fill: sliders' filled part, a pressed chosen tool.
 pub const ACCENT_MID: Color32 = Color32::from_rgb(84, 150, 220);
 pub const AMBER: Color32 = Color32::from_rgb(245, 181, 68);
@@ -167,7 +172,7 @@ pub const CONTROL: f32 = 24.0;
 /// A row of tools (toolbars) and list rows that hold buttons.
 pub const ROW: f32 = 26.0;
 /// The tab strip at the top of each panel.
-pub const TAB_HEIGHT: f32 = 32.0;
+pub const TAB_HEIGHT: f32 = 26.0;
 /// The menu bar (with the app's mark) and the status bar.
 pub const MENU_HEIGHT: f32 = 30.0;
 pub const STATUS_HEIGHT: f32 = 24.0;
