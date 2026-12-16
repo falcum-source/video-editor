@@ -47,11 +47,7 @@ pub enum Action {
 
 impl Action {
     /// Every action, in menu order.
-<<<<<<< HEAD
-    pub const ALL: [Action; 127] = {
-=======
-    pub const ALL: [Action; 126] = {
->>>>>>> origin/claude/win-screens
+    pub const ALL: [Action; 128] = {
         use Action::*;
         [NewProject, OpenProject, Save, Import, ImportProject, Export, CloseProject, Exit,
          ArchiveProject, Versions, OpenArchive, ExportFrame, ExportGif, ExportForEditors, ExportChapters,
