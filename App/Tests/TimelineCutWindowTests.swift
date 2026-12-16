@@ -19,6 +19,33 @@ final class TimelineCutWindowTests: XCTestCase {
         XCTAssertFalse(track.acceptsIncomingTransition(at: visible.startIndex))
     }
 
+    func testPinchOnlyVisitsMountedClipsUntilRelease() {
+        let media = UUID()
+        let clips = (0..<4000).map {
+            Clip(mediaID: media, start: Time(seconds: Double($0) / 4), duration: Time(seconds: 0.25))
+        }
+        var scale = TimelineScale(rate: .fps30, duration: Time(seconds: 1000))
+        func span(_ scale: TimelineScale) -> Range<CGFloat> {
+            let bounds = CGRect(x: scale.x(Time(seconds: 500)), y: 0, width: 1024, height: 70)
+            return TimelineClipWindow(bounds: bounds, rowHeight: 70, rowCount: 1,
+                                      pointsPerSecond: scale.pointsPerSecond).span
+        }
+        let mounted = scale.visible(clips, in: span(scale)).indices
+        var fullPass = 0, pinchPass = 0
+        for tick in 0..<120 {
+            scale.zoom(from: 72, by: pow(18.0, -CGFloat(tick) / 119))
+            let window = span(scale)
+            let all = scale.visible(clips, in: window).indices
+            let stretched = scale.visible(clips, in: window, limitingTo: mounted).indices
+            XCTAssertEqual(stretched, all.clamped(to: mounted))
+            fullPass += all.count
+            pinchPass += stretched.count
+        }
+        XCTAssertLessThan(pinchPass * 4, fullPass)
+        XCTAssertGreaterThan(scale.visible(clips, in: span(scale)).count, mounted.count)
+        XCTAssertTrue(scale.visible([], in: span(scale), limitingTo: mounted).isEmpty)
+    }
+
     func testReplayAndSeeksPreserveEveryVisibleCut() {
         let buttons = (0..<64).map { i in
             CGRect(x: CGFloat(i) * 72 - 22, y: CGFloat(i % 3) * 70, width: 44, height: 44)

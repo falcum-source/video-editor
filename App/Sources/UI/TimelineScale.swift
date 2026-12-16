@@ -33,14 +33,16 @@ struct TimelineScale {
     }
 
     // Clips on each track are sorted and never overlap.
-    func visible(_ clips: [Clip], in window: Range<CGFloat>) -> ArraySlice<Clip> {
-        var low = 0, high = clips.count
+    func visible(_ clips: [Clip], in window: Range<CGFloat>,
+                 limitingTo mounted: Range<Int>? = nil) -> ArraySlice<Clip> {
+        let candidates = mounted?.clamped(to: clips.indices) ?? clips.indices
+        var low = candidates.lowerBound, high = candidates.upperBound
         while low < high {
             let mid = low + (high - low) / 2
             if x(clips[mid].end) <= window.lowerBound { low = mid + 1 } else { high = mid }
         }
         var end = low
-        while end < clips.count && x(clips[end].start) < window.upperBound { end += 1 }
+        while end < candidates.upperBound && x(clips[end].start) < window.upperBound { end += 1 }
         return clips[low..<end]
     }
 }

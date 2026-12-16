@@ -72,6 +72,7 @@ final class TimelineSurface: UIView, UIScrollViewDelegate {
     private var position = Time.zero
     private var updating = false
     private var zoomStart: CGFloat?
+    private var pinchRows: [Int: Range<Int>] = [:]
     private weak var zoom: TimelineZoom?
     private var scrubbing = false
     private var gesture: TimelineDrag?
@@ -182,6 +183,7 @@ final class TimelineSurface: UIView, UIScrollViewDelegate {
             action.subtitle = option.instruction
             return action
         } + [duplicate])
+        updateHandleLabels(rate: scale.rate)
         positionHandles()
     }
 
@@ -221,6 +223,7 @@ final class TimelineSurface: UIView, UIScrollViewDelegate {
             selection = model.selection
             // A scroll tick must not look up the same clip across the whole project.
             handleClip = model.selectedClip
+            updateHandleLabels(rate: model.project.settings.frameRate)
             explicitSelection = model.selectedClipIDs
             selectedIDs = selection == nil && explicitSelection.isEmpty ? [] : Set(model.selectedIDs)
             if !refreshed {
@@ -411,11 +414,21 @@ final class TimelineSurface: UIView, UIScrollViewDelegate {
             model?.player.pause()
             scrubbing = false
             zoomStart = scale.pointsPerSecond
+            // During the gesture only existing views stretch. A zoom-out can reveal
+            // thousands of edits which are not mounted until the final full paint.
+            pinchRows.removeAll(keepingCapacity: true)
+            if let clipWindow {
+                for index in clipWindow.rows {
+                    pinchRows[index] = scale.visible(rows[index].clips, in: clipWindow.span).indices
+                }
+            }
+            positionHandles()
         case .changed:
             guard let initial = zoomStart else { return }
             // Keep the frame under the playhead, even when fingers move off centre.
+            let previous = scale.pointsPerSecond
             scale.zoom(from: initial, by: gesture.scale)
-            setNeedsLayout()
+            if previous != scale.pointsPerSecond { setNeedsLayout() }
         default:
             zoomStart = nil
             zoom?.lastScale = scale.pointsPerSecond
@@ -452,14 +465,15 @@ final class TimelineSurface: UIView, UIScrollViewDelegate {
         for index in window.rows {
             let row = rows[index]
             let y = CGFloat(index) * rowHeight
-            for clipIndex in scale.visible(row.clips, in: window.span).indices {
+            let mounted = zoomStart == nil ? nil : (pinchRows[index] ?? 0..<0)
+            for clipIndex in scale.visible(row.clips, in: window.span, limitingTo: mounted).indices {
                 let clip = row.clips[clipIndex]
+                if zoomStart != nil && visible[clip.id] == nil { continue }
                 guard let item = media[clip.mediaID] else { continue }
                 stale.remove(clip.id)
                 let start = max(window.span.lowerBound, scale.x(clip.start))
                 let end = min(window.span.upperBound, scale.x(clip.end))
                 let frame = CGRect(x: padding + start, y: y + 2, width: max(1, end - start), height: rowHeight - 4)
-                if zoomStart != nil && visible[clip.id] == nil { continue }
                 let view = visible[clip.id] ?? pool.popLast() ?? TimelineClip()
                 if view.superview != nil && view.frame == frame { continue }
                 if view.superview == nil {
@@ -487,8 +501,8 @@ final class TimelineSurface: UIView, UIScrollViewDelegate {
             }
         }
         recycle(stale)
-        // A pinch stretches existing views without filling new slots until it ends.
-        if zoomStart == nil { clipWindow = window }
+        // The end of a pinch invalidates this cache before filling new slots.
+        clipWindow = window
     }
 
     private func cutButton(_ clip: Clip, name: String, audio: Bool) -> UIButton {
@@ -535,13 +549,42 @@ final class TimelineSurface: UIView, UIScrollViewDelegate {
         cutWindow = window
     }
 
+    // The clock moves the handles, but only an edit, selection or tool change
+    // affects what VoiceOver should read. Avoid formatting timecodes on each tick.
+    private func updateHandleLabels(rate: FrameRate) {
+        guard let clip = handleClip else { return }
+        if tool.usesBody {
+            bodyHandle.accessibilityIdentifier = "timeline.bodyTrim"
+            bodyHandle.accessibilityLabel = "\(tool.rawValue) clip"
+            bodyHandle.accessibilityHint = tool.instruction
+            bodyHandle.accessibilityValue = rate.timecode(tool == .slip ? clip.sourceStart : clip.start)
+            return
+        }
+        if tool == .select {
+            fadeIn.accessibilityValue = rate.timecode(clip.fadeIn)
+            fadeOut.accessibilityValue = rate.timecode(clip.fadeOut)
+        }
+        for handle in [startHandle, endHandle] {
+            let start = handle === startHandle
+            let edge = start ? "start" : "end"
+            handle.accessibilityLabel = tool == .select ? "Trim \(edge)" : "\(tool.rawValue) \(edge)"
+            handle.accessibilityHint = tool.instruction
+            handle.accessibilityValue = tool == .ripple ? "Duration " + rate.timecode(clip.duration)
+                : rate.timecode(start ? clip.start : clip.end)
+        }
+    }
+
     private func positionHandles() {
-        defer { positionCuts() }
-        bodyHandle.isHidden = true
-        startHandle.isHidden = true
-        endHandle.isHidden = true
-        fadeIn.isHidden = true
-        fadeOut.isHidden = true
+        var showBody = false, showStart = false, showEnd = false
+        var showIncoming = false, showOutgoing = false
+        defer {
+            if bodyHandle.isHidden == showBody { bodyHandle.isHidden = !showBody }
+            if startHandle.isHidden == showStart { startHandle.isHidden = !showStart }
+            if endHandle.isHidden == showEnd { endHandle.isHidden = !showEnd }
+            if fadeIn.isHidden == showIncoming { fadeIn.isHidden = !showIncoming }
+            if fadeOut.isHidden == showOutgoing { fadeOut.isHidden = !showOutgoing }
+            positionCuts()
+        }
         guard gesture == nil, fading == nil, !scrubbing, zoomStart == nil,
               let clip = handleClip, clip.id == model?.selection,
               let view = visible[clip.id], view.isEnabled else { return }
@@ -551,11 +594,7 @@ final class TimelineSurface: UIView, UIScrollViewDelegate {
             guard !frame.isNull, frame.height >= 44 else { return }
             bodyHandle.center = CGPoint(x: min(max(frame.midX, scroll.frame.minX + 22), scroll.frame.maxX - 22),
                                         y: frame.midY)
-            bodyHandle.accessibilityIdentifier = "timeline.bodyTrim"
-            bodyHandle.accessibilityLabel = "\(tool.rawValue) clip"
-            bodyHandle.accessibilityHint = tool.instruction
-            bodyHandle.accessibilityValue = scale.rate.timecode(tool == .slip ? clip.sourceStart : clip.start)
-            bodyHandle.isHidden = false
+            showBody = true
             return
         }
         let left = scroll.frame.midX + scale.x(clip.start) - scroll.contentOffset.x
@@ -573,24 +612,16 @@ final class TimelineSurface: UIView, UIScrollViewDelegate {
             let center = CGPoint(x: x, y: y - 22)
             guard scroll.frame.insetBy(dx: 0, dy: 22).contains(center) else { continue }
             handle.center = center
-            handle.isHidden = false
-            let length = handle === fadeIn ? clip.fadeIn : clip.fadeOut
-            handle.accessibilityValue = scale.rate.timecode(length)
+            if handle === fadeIn { showIncoming = true } else { showOutgoing = true }
         }
         guard y >= scroll.frame.minY, y <= scroll.frame.maxY - 44 else { return }
         let spread = max(0, (44 - (right - left)) / 2)
         for (handle, x) in [(startHandle, left - spread), (endHandle, right + spread)] {
             guard x >= scroll.frame.minX, x <= scroll.frame.maxX else { continue }
-            let start = handle === startHandle
-            let edge = start ? "start" : "end"
-            handle.accessibilityLabel = tool == .select ? "Trim \(edge)" : "\(tool.rawValue) \(edge)"
-            handle.accessibilityHint = tool.instruction
-            handle.accessibilityValue = tool == .ripple ? "Duration " + scale.rate.timecode(clip.duration)
-                : scale.rate.timecode(start ? clip.start : clip.end)
             handle.center = CGPoint(x: x, y: y + 22)
             let height = min(42, max(10, rowCenter + rowHeight / 2 - 3 - y))
             handle.subviews.first?.frame = CGRect(x: 18, y: 0, width: 8, height: height)
-            handle.isHidden = false
+            if handle === startHandle { showStart = true } else { showEnd = true }
         }
     }
 
