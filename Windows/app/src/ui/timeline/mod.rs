@@ -1011,9 +1011,11 @@ impl Timeline {
                     self.cut_target(editor.project(), rows, areas, pos).map(|(id, _)| id)
                 } else if let Hit::Clip { id, .. } = self.hit(editor.project(), rows, areas, pos) { Some(id) } else { None };
                 if let Some(id) = target {
-                    multi_select::select_only(editor, id);
-                    // The clip is selected and Effect Controls come forward, the new effect open in it.
-                    if super::effects::apply_drag(editor, id, *drag) { self.wants_controls = true; }
+                    // Dropped on a clip of the selection: all the selected clips get it, and the selection stays.
+                    let selected = editor.selected_ids();
+                    let clips = if selected.contains(&id) { selected } else { multi_select::select_only(editor, id); vec![id] };
+                    // The clips are selected and Effect Controls come forward, the new effect open in it.
+                    if super::effects::apply_drag_to(editor, &clips, *drag) { self.wants_controls = true; }
                 }
             }
         }
@@ -1656,6 +1658,22 @@ mod tests {
         assert!(crate::editor::looks::effects(clip).into_iter().flatten().any(|f| f.kind == "gaussianBlur"), "the Blur effect is on the clip");
         assert_eq!(editor.selection, Some(target), "the clip is selected");
         assert!(tl.wants_controls, "Effect Controls are asked for");
+    }
+
+    #[test]
+    fn dropping_an_effect_on_a_selected_clip_adds_it_to_every_selected_clip_in_one_undo_step() {
+        use crate::media::AudioPlayer;
+        let mut editor = Editor::new(std::env::temp_dir().join("destinova-drag-many"), crate::store::demo_project().unwrap(), AudioPlayer::new(), std::sync::Arc::new(|| {}));
+        let mut tl = Timeline::default();
+        let clips: Vec<Id> = editor.project().tracks.iter().filter(|t| t.kind == TrackKind::Video).flat_map(|t| t.clips.iter().map(|c| c.id)).collect();
+        editor.set_selection(Some(clips[1]), vec![clips[2]]);
+        let before = editor.undo_names().len();
+        drag_from_effects("Blur", |tl, e| clip_centre(tl, e, clips[1]), &mut editor, &mut tl);
+        for id in [clips[1], clips[2]] {
+            assert!(crate::editor::looks::effects(editor.project().clip(id).unwrap()).into_iter().flatten().any(|f| f.kind == "gaussianBlur"), "clip has the effect");
+        }
+        assert_eq!(editor.selected_ids().len(), 2, "the selection stays");
+        assert_eq!(editor.undo_names().len(), before + 1, "one undo step");
     }
 
     #[test]

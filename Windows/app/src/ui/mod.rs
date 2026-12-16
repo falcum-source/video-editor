@@ -34,7 +34,7 @@ mod mask_controls;
 pub mod layout;
 mod look_worker;
 mod media_bin;
-pub(crate) mod export_presets; mod project_settings; mod title_styles; mod graphic_styles; mod sound_review; mod keyboard_map; mod detect; mod export_queue; mod key_overlay; mod welcome; mod title_edit; pub(crate) mod library; mod effect_presets; mod graphics_inspector; mod markers_panel; mod templates_panel; mod transcript_panel; mod mixer; pub(crate) mod multi_select; pub(crate) mod recent; mod multicam; mod nesting; mod gaps; mod clip_rename; mod shot_review; mod facecam; mod new_project; mod subtitle_export;
+pub(crate) mod export_presets; mod project_settings; mod title_styles; mod graphic_styles; mod sound_review; mod keyboard_map; mod detect; mod export_queue; mod key_overlay; mod welcome; mod title_edit; pub(crate) mod library; mod effect_presets; mod graphics_inspector; mod markers_panel; mod templates_panel; mod transcript_panel; mod mixer; pub(crate) mod multi_select; pub(crate) mod multi_edit; pub(crate) mod recent; mod multicam; mod nesting; mod gaps; mod clip_rename; mod shot_review; mod facecam; mod new_project; mod subtitle_export;
 #[cfg(test)]
 mod access_audit;
 mod menu;

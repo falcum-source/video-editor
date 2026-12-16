@@ -295,6 +295,13 @@ impl Editor {
         self.edit(name, |p| p.adjust(id, change));
     }
 
+    /// Changes every selected clip in one edit (one undo step).
+    pub fn adjust_selected(&mut self, name: &str, change: impl Fn(&mut editor_core::Clip)) {
+        let ids = self.selected_ids();
+        if ids.is_empty() { return; }
+        self.edit(name, |p| { for &id in &ids { p.adjust(id, &change)?; } Ok(()) });
+    }
+
     pub fn set_transition(&mut self, clip: Id, transition: Option<Transition>) {
         self.edit("Transition", |p| p.set_transition(clip, transition));
     }
