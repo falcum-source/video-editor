@@ -76,7 +76,7 @@ extension EditorModel {
             return nil
         }
         do {
-            try invalidateRelinkAnalysis(mediaID)
+            try invalidateRelinkAnalysis(mediaID, from: wanted.fileName, to: copied.fileName)
         } catch {
             message = "Couldn’t update the saved analysis for \(wanted.name). Reopen the project and try again."
             return nil
@@ -95,7 +95,7 @@ extension EditorModel {
     /// Waveforms and proxies include the copied filename in their keys. The following caches
     /// retain a media ID across replacements and need explicit invalidation.
     @MainActor
-    private func invalidateRelinkAnalysis(_ id: UUID) throws {
+    private func invalidateRelinkAnalysis(_ id: UUID, from source: String, to target: String) throws {
         let folder = analysisFolder
         for name in [HighlightLibrary.fileName(id), SceneLibrary.fileName(id)] {
             do {
@@ -110,7 +110,7 @@ extension EditorModel {
         SceneLibrary.shared.forget(id)
         analysisAudio.forget(id)
         thumbnails.removeAll()
-        try transcripts.archiveForRelink(id)
+        try transcripts.archiveForRelink(id, from: source, restoring: target)
     }
 
     /// The Core edit updates one timeline at a time. Review every use before committing any of them.

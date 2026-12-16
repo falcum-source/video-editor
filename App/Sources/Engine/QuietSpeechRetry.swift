@@ -10,8 +10,8 @@ extension SpeechPass {
         guard sampleRate.isFinite, sampleRate >= 8000, sampleRate <= 192000 else { return nil }
         let segment = SpeechPresence.analyze(samples, sampleRate: sampleRate)
         if firstPass.mayHaveSpeech && segment.mayHaveSpeech { return (samples, false) }
-        guard onDevice, segment.seconds >= 4, !segment.isSilent, segment.loudestDB < -38,
-              !segment.mayHaveSpeech else { return nil }
+        guard onDevice, sampleRate == 16_000, segment.seconds >= 4, segment.seconds <= 6,
+              !segment.isSilent, segment.loudestDB < -38, !segment.mayHaveSpeech else { return nil }
 
         // Look for both voiced and consonant-like sounds in active 20 ms
         // frames. A pulsing note or steady hiss alone is not enough.
@@ -40,10 +40,58 @@ extension SpeechPass {
                 if changes > 48 { high += 1 }
             }
         }
-        guard low >= 15, high >= 2, peak > 0, !repeatingBeat(levels) else { return nil }
+        guard low >= 15, high >= 2, peak > 0, !repeatingBeat(levels),
+              hasVoicedVariation(samples, loudestDB: segment.loudestDB) else { return nil }
         let gain = min(16, 0.95 / peak)
         let boosted = samples.map { $0 * gain }
         return SpeechPresence.analyze(boosted, sampleRate: sampleRate).mayHaveSpeech ? (boosted, true) : nil
+    }
+
+    /// A changing fan or ringing keystrokes can pass the level and crossing
+    /// checks. Look for several voiced periods in the 16 kHz mono retry audio.
+    private static func hasVoicedVariation(_ samples: [Float], loudestDB: Double) -> Bool {
+        let threshold = 640 * pow(10.0, (loudestDB - 20) / 10)
+        var frame = [Float](repeating: 0, count: 160)
+        var histogram = [Int](repeating: 0, count: 51)
+        var voiced = 0
+        for start in stride(from: 0, through: samples.count - 640, by: 640) {
+            if Task.isCancelled { return false }
+            // Average down to 4 kHz. Reuse one 40 ms buffer across the clip.
+            var energy = 0.0
+            for j in frame.indices {
+                let i = start + j * 4
+                var sum: Float = 0
+                for k in i..<(i + 4) {
+                    let x = samples[k]
+                    energy += Double(x * x)
+                    sum += x
+                }
+                frame[j] = sum * 0.25
+            }
+            guard energy > threshold else { continue }
+            let mean = frame.reduce(0, +) / Float(frame.count)
+            for j in frame.indices { frame[j] -= mean }
+            // First strong repetition in the 80–400 Hz range. Counting all
+            // multiples would mistake a single ringing tone for varying pitch.
+            for lag in 10...50 {
+                var dot: Float = 0, norm: Float = 0
+                for j in lag..<frame.count {
+                    let a = frame[j], b = frame[j - lag]
+                    dot += a * b
+                    norm += a * a + b * b
+                }
+                if 2 * dot > 0.7 * norm {
+                    histogram[lag] += 1
+                    voiced += 1
+                    break
+                }
+            }
+        }
+        // At least 480 ms voiced, including 320 ms outside a single pitch band.
+        guard voiced >= 12 else { return false }
+        return (11...49).allSatisfy { lag in
+            voiced - histogram[lag - 1] - histogram[lag] - histogram[lag + 1] >= 8
+        }
     }
 
     /// A drum and hi-hat can alternate low and high frequencies just like
