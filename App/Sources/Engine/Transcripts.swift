@@ -453,6 +453,20 @@ final class TranscriptStore: ObservableObject {
         try switchSources(changes)
     }
 
+    /// Staging a recovery copy may unlink a missing recording. Its edited
+    /// words and chosen streams still belong to that same offline item.
+    func markNewlyOffline(from original: Project, to copy: Project) throws {
+        for item in original.media where item.hasFile && !item.fileName.isEmpty {
+            let id = item.id
+            guard copy.mediaItem(id)?.fileName == "", let record = all[id] else { continue }
+            guard sources[id] == item.fileName else { throw StaleTranscript() }
+            try checkCurrent([id])
+            let detached = try StoredTranscript(record, streams: routes[id], confirmed: confirmed.contains(id), source: "")
+            try detached.encoded().write(to: file(id), options: .atomic)
+            sources[id] = ""
+        }
+    }
+
     func archiveForRelink(_ id: UUID, from source: String? = nil, restoring target: String? = nil) throws {
         try switchSources([(id, source ?? sources[id], target)])
     }
