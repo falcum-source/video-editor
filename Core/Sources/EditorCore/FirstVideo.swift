@@ -15,11 +15,12 @@ extension Project {
     /// Makes an empty project match the first video put in it: its frame rate (snapped to a standard one), so a
     /// 60 fps recording plays at 60 and not at the default 30, and, while the size is still the default nobody
     /// picked (`ProjectSettings.sizeChosen` false and 1920 × 1080), its upright size (even numbers, as encoders
-    /// need). Does nothing once the timeline has a clip, or for anything but a video. Call it before placing the
-    /// video, in the same edit, so it is one undo step with it. True if anything changed.
+    /// need). Does nothing once the timeline has a clip, or for anything but a video, or inside a nested sequence
+    /// (the main timeline, not in that view, would stay on the old frames). Call it before placing the video, in
+    /// the same edit, so it is one undo step with it. True if anything changed.
     @discardableResult
     public mutating func matchFirstVideo(_ item: MediaItem) -> Bool {
-        guard isEmpty, item.kind == .video else { return false }
+        guard isEmpty, focusedSequence == nil, item.kind == .video else { return false }
         var next = settings
         if let rate = item.frameRate { next.frameRate = FrameRate.nearestStandard(to: rate.framesPerSecond) }
         if !next.sizeChosen, next.width == ProjectSettings.defaultWidth, next.height == ProjectSettings.defaultHeight,
