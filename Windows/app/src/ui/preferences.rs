@@ -83,6 +83,12 @@ impl PreferencesWindow {
         self.page = Page::Appearance;
     }
 
+    /// Opens on a page by name, for the build's screenshots (DESTINOVA_DEMO_SCENE "dlg-prefs-<page>").
+    pub fn open_on(&mut self, name: &str) {
+        self.open();
+        if let Some(p) = Page::ALL.iter().find(|p| p.title().to_lowercase().starts_with(name)) { self.page = *p; }
+    }
+
     /// Opens on the Audio page (the build's screenshot of it).
     pub fn open_on_audio(&mut self) {
         self.open();
