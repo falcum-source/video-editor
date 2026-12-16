@@ -758,6 +758,19 @@ extension AudioStreamEngineTests {
         let treatments: [WordCensor.Sound] = [.bleep, .mute, .reverse, .custom]
         let choices = Dictionary(uniqueKeysWithValues: zip(hits.map(\.id), treatments))
         let custom = try XCTUnwrap(hits.last)
+        // Cancel on the same actor before yielding. Even an otherwise valid
+        // review must not install a partial edit or create an undo step.
+        let reviewed = model.project
+        let cancelled = Task { @MainActor in
+            await model.autoCensor(choices, cleanup: cleanup, pitch: 800, level: 0.35, blur: false,
+                                   custom: [custom.id: chime.id], removing: [], reviewed: reviewed,
+                                   reviewedFiles: files, sourceStreams: routes)
+        }
+        cancelled.cancel()
+        let changed = await cancelled.value
+        XCTAssertFalse(changed)
+        XCTAssertEqual(model.project, reviewed)
+        XCTAssertFalse(model.canUndo)
         let applied = await model.autoCensor(choices, cleanup: cleanup, pitch: 800, level: 0.35, blur: false,
                                              custom: [custom.id: chime.id], removing: [], reviewed: model.project,
                                              reviewedFiles: files, sourceStreams: routes)
@@ -767,9 +780,13 @@ extension AudioStreamEngineTests {
         XCTAssertTrue(model.setAudioStream(1, clipID: picture.id))
         XCTAssertEqual(model.audioStream(of: picture.id), 1)
         let range = TimeRange(start: Time(seconds: 0.1), end: Time(seconds: 1.9))
-        for state in ["swapped", "merged", "separated"] {
+        for state in ["swapped", "merged", "separated", "muted"] {
             if state == "merged" { XCTAssertTrue(model.mergeAudioStreams(clipID: picture.id)) }
             if state == "separated" { XCTAssertTrue(model.separateAudioStreams(clipID: picture.id)) }
+            if state == "muted" {
+                let mic = try XCTUnwrap(model.project.audioTracks.first { $0.clips.first?.audioStreamIndex == 1 })
+                XCTAssertTrue(model.edit("Mute microphone") { try $0.setTrackMuted(mic.id, true) })
+            }
             let edit = model.project
             XCTAssertEqual(edit.audioTracks.flatMap(\.clips).count, state == "merged" ? 1 : 2)
             try model.validateExportSources(edit, range: range, video: false, audio: true)
@@ -783,12 +800,12 @@ extension AudioStreamEngineTests {
                 let name = state + (preview ? "-preview" : "-export")
                 let output = root.appendingPathComponent(name + ".wav")
                 try await ExportRenderer(ExportFormats.audioRequest(built, .wav, range: range, to: output)).run()
-                try verifyCensoredMix(at: output, offset: range.start.seconds)
+                try verifyCensoredMix(at: output, offset: range.start.seconds, micMuted: state == "muted")
             }
         }
     }
 
-    private func verifyCensoredMix(at url: URL, offset: Double) throws {
+    private func verifyCensoredMix(at url: URL, offset: Double, micMuted: Bool) throws {
         let file = try AVAudioFile(forReading: url, commonFormat: .pcmFormatFloat32, interleaved: false)
         XCTAssertEqual(file.processingFormat.sampleRate, 48_000)
         XCTAssertEqual(file.processingFormat.channelCount, 2)
@@ -823,7 +840,8 @@ extension AudioStreamEngineTests {
                 XCTAssertEqual(amplitude(440, at: time), game, accuracy: game * 0.15, label)
                 for tone in [800.0, 1000, 1400, 1600] {
                     let strength = amplitude(tone, at: time)
-                    if wanted == tone {
+                    // Track mute must silence the replacements as well as untreated speech.
+                    if !micMuted && wanted == tone {
                         XCTAssertGreaterThan(strength, game * 0.08, "Missing \(tone) Hz in \(label)")
                     } else {
                         XCTAssertLessThan(strength, game * 0.025, "Unexpected \(tone) Hz in \(label)")
