@@ -1124,6 +1124,14 @@ impl Timeline {
             if !rect.intersects(clip) { continue; }
             let track = editor.project().tracks[row.track].clone();
             let audio = draw::audio_index(editor.project(), row.track);
+            // With track keyframes shown, a tall enough sound track's header reads the value at the playhead.
+            if let (Some(param), TrackKind::Audio) = (self.track_keys, track.kind) {
+                if row.height >= theme::ROW + 20.0 {
+                    let (text, automated) = track_keys::readout(editor.project(), track.id, param, editor.playhead());
+                    ui.painter().with_clip_rect(clip).text(egui::pos2(rect.min.x + 18.0, top + theme::ROW + 2.0), egui::Align2::LEFT_TOP, text,
+                        egui::FontId::monospace(theme::SMALL_SIZE - 1.0), if automated { track_keys::LINE } else { theme::TEXT_DIM });
+                }
+            }
             // The buttons sit in the header's top part on tall tracks, centred on short ones.
             let band = Rect::from_min_size(rect.min, egui::vec2(rect.width(), rect.height().min(theme::ROW + 4.0)));
             let inside = Rect::from_min_max(band.min + egui::vec2(12.0, 3.0), band.max - egui::vec2(8.0, 1.0));
