@@ -305,39 +305,86 @@ fn ready_stride(cache: &mut FrameCache, path: &Path, t: Time, size: u32, step: T
     n
 }
 
-/// How playback is moving through a file, from the playing requests' times: pictures per request (the
-/// preview asks once a frame), negative when playing backwards. 1 when not playing or after a jump.
-#[derive(Clone, Copy, Debug, Default)]
+/// How playback is moving through a file: pictures per request (the preview asks once a frame), negative when
+/// playing backwards; 1 when not playing or after a jump. Measured as media time per wall-clock time over a
+/// short window, not from the gap between two requests: while the decoder is busy several requests arrive and
+/// only the newest is handled, so at 1× the gaps it sees are often 3 or 4 frames.
+#[derive(Clone, Copy, Debug)]
 struct Motion {
+    /// Where the window started: the request's time and when it came.
+    anchor: Option<(Time, Instant)>,
     last: Option<Time>,
     stride: i64,
 }
 
-/// Further than this between two playing requests is a jump, not a speed.
+impl Default for Motion {
+    fn default() -> Self { Motion { anchor: None, last: None, stride: 1 } }
+}
+
+/// Further than this between two playing requests (beyond what the fastest speed covers) is a jump.
 const JUMP: Time = Time(Time::PER_SECOND * 2);
 /// The fastest speed (pictures per frame) handled as a speed: 16×.
 const MAX_STRIDE: i64 = 16;
+/// How long playback is watched before its speed is taken.
+const MOTION_WINDOW: Duration = Duration::from_millis(200);
 
 impl Motion {
     /// Takes a request in: the stride to use for it (never 0).
-    fn note(&mut self, req: &Request, frame_len: Time) -> i64 {
+    fn note(&mut self, req: &Request, now: Instant) -> i64 {
         if !req.playing {
-            *self = Motion { last: None, stride: 1 };
+            *self = Motion::default();
             return 1;
         }
-        if let Some(prev) = self.last {
-            let d = req.t - prev;
-            if d.0.abs() > JUMP.0 {
-                self.stride = 1;
-            } else if d.0 != 0 {
-                let s = (d.0 as f64 / frame_len.0.max(1) as f64).round() as i64;
-                self.stride = if s == 0 { d.0.signum() } else { s.clamp(-MAX_STRIDE, MAX_STRIDE) };
-            }
+        let Some((t0, w0)) = self.anchor else {
+            self.anchor = Some((req.t, now));
+            self.last = Some(req.t);
+            return self.stride;
+        };
+        let wall = now.saturating_duration_since(w0).as_secs_f64();
+        let d = req.t - t0;
+        let reach = JUMP.0 as f64 + MAX_STRIDE as f64 * wall * Time::PER_SECOND as f64;
+        let back = self.last.is_some_and(|l| req.t < l);
+        let on = self.last.is_some_and(|l| req.t > l);
+        if d.0.abs() as f64 > reach {
+            // A jump: start measuring again from here.
+            *self = Motion { anchor: Some((req.t, now)), last: Some(req.t), stride: 1 };
+            return 1;
         }
-        if self.stride == 0 { self.stride = 1; }
+        if (back && self.stride > 0) || (on && self.stride < 0) {
+            // The direction changed: that shows at once; the speed is measured again.
+            self.stride = if back { -1 } else { 1 };
+            self.anchor = Some((req.t, now));
+        } else if wall >= MOTION_WINDOW.as_secs_f64() {
+            // Pictures per output frame, taking the file's frame rate as the output's. Rounded only when close to
+            // a whole speed; otherwise down, so no picture that is shown is passed over.
+            let speed = d.as_seconds() / wall;
+            let a = speed.abs();
+            let whole = if (a - a.round()).abs() < 0.15 { a.round() } else { a.floor() };
+            let s = (whole as i64).clamp(1, MAX_STRIDE);
+            self.stride = if speed < 0.0 { -s } else { s };
+            self.anchor = Some((req.t, now));
+        }
         self.last = Some(req.t);
         self.stride
     }
+}
+
+/// The clock playback speed is measured with; tests move it on a frame per request.
+#[cfg(not(test))]
+fn motion_now() -> Instant { Instant::now() }
+
+#[cfg(test)]
+thread_local! {
+    static TEST_CLOCK: std::cell::Cell<Option<Instant>> = const { std::cell::Cell::new(None) };
+}
+
+#[cfg(test)]
+fn motion_now() -> Instant {
+    TEST_CLOCK.with(|c| {
+        let t = c.get().map_or_else(Instant::now, |t| t + Duration::from_nanos(1_000_000_000 / 30));
+        c.set(Some(t));
+        t
+    })
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -630,7 +677,7 @@ impl<O: Open> FileDecoder<O> {
     fn decode(&mut self, mut req: Request, rx: &Receiver<Request>) -> Step {
         let Some(frame_len) = self.decoder.as_ref().map(|d| d.d.frame_len().max(Time(1))) else { return Step::Done };
         // Played backwards (a reversed clip) or fast (a speed ramp): only every `stride`-th picture is shown.
-        let stride = self.motion.note(&req, frame_len);
+        let stride = self.motion.note(&req, motion_now());
         if req.playing && stride < 0 { return self.decode_backwards(req, rx, -stride); }
         let step = Time(frame_len.0 * stride.max(1));
         let Some(counted) = self.decoder.as_mut() else { return Step::Done };
@@ -1030,8 +1077,9 @@ mod tests {
         }
         // Every picture decoded on the way, but only the shown ones (and those read ahead) copied out.
         assert!(r.n(&r.log.reads) >= 160);
-        // (The first request reads ahead a picture at a time: the speed shows from the second.)
-        assert!(r.n(&r.log.pictures) <= 40 + 2 * (AHEAD.0 / FL.0) as usize + 4, "{} pictures", r.n(&r.log.pictures));
+        // (Until the speed shows, after MOTION_WINDOW, reading ahead copies out every picture.)
+        let window = (MOTION_WINDOW.as_millis() as usize * 30).div_ceil(1000) * 4;
+        assert!(r.n(&r.log.pictures) <= 40 + window + 2 * (AHEAD.0 / FL.0) as usize + 4, "{} pictures", r.n(&r.log.pictures));
         assert!(r.n(&r.log.pictures) * 2 < r.n(&r.log.reads));
         assert!(!r.cached(201) && !r.cached(202));
         // Backwards and fast together.
@@ -1042,6 +1090,32 @@ mod tests {
             assert!(r.cached(f), "frame {f} not ready when shown");
         }
         assert!(!r.cached(899));
+    }
+
+    #[test]
+    fn speed_is_measured_against_the_clock_not_from_the_gaps_between_requests() {
+        let start = Instant::now();
+        let ms = |n: u64| start + Duration::from_millis(n);
+        // 1×, but the decoder only gets to every third or fourth request: still one picture a frame.
+        let mut m = Motion::default();
+        let mut t = 0u64;
+        for gap in [3, 4, 3, 3, 4, 4, 3, 4, 3, 3, 4, 3] {
+            t += gap * 33;
+            assert_eq!(m.note(&play((t / 33) as i64), ms(t)), 1, "at {t} ms");
+        }
+        // 4×, measured the same way.
+        let mut m = Motion::default();
+        let mut s = 0;
+        for k in 0..20u64 { s = m.note(&play(4 * k as i64 * 3), ms(k * 100)); }
+        assert_eq!(s, 4);
+        // Backwards shows at once; 1.5× is taken down to 1 (no shown picture passed over).
+        assert_eq!(m.note(&play(200), ms(2100)), -1);
+        let mut m = Motion::default();
+        for k in 0..20u64 { s = m.note(&play((k * 3 / 2) as i64), ms(k * 33)); }
+        assert_eq!(s, 1);
+        // A jump starts again at 1; stopping too.
+        assert_eq!(m.note(&play(5000), ms(700)), 1);
+        assert_eq!(m.note(&scrub(10), ms(733)), 1);
     }
 
     #[test]
