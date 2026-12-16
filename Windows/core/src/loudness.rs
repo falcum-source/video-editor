@@ -63,7 +63,7 @@ impl Clip {
                     let (low, high) = (at.min(next), at.max(next));
                     let every = Time(1.max(finest).max(step.0.min((high - low).0 / Self::CURVE_POINTS)));
                     let mut t = low + every;
-                    while t < high { times.insert(t); t = t + every; }
+                    while t < high { times.insert(t); t += every; }
                 }
             }
         }
