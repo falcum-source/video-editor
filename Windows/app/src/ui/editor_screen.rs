@@ -440,7 +440,7 @@ impl EditorScreen {
         let wake = self.editor.tick();
         if let Some(w) = wake { ctx.request_repaint_after(w); }
         if self.editor.is_playing() { ctx.request_repaint(); }
-        self.analysis.tick(ctx, &mut self.editor);
+        super::frame_profile::section("analysis tick", || self.analysis.tick(ctx, &mut self.editor));
         if self.analysis.essential.take_duck_request() { self.ducking.open(&self.editor); }
         self.analysis.detect.tick(ctx, &mut self.editor, waveforms);
         self.sound_review.ui(ctx, &mut self.editor, waveforms);
@@ -453,10 +453,10 @@ impl EditorScreen {
         self.models.ui(ctx, &mut self.editor);
         self.timeline.cut_preview = self.analysis.detect.cut_preview().iter().copied()
             .chain(if self.workspaces.in_front(Panel::Transcript) { self.analysis.transcript.cut_preview() } else { vec![] }).collect();
-        self.preview.proxies = self.analysis.preview_files(&self.editor);
-        self.render_cache.tick(&self.editor, ctx);
+        super::frame_profile::section("proxy files", || self.preview.proxies = self.analysis.preview_files(&self.editor));
+        super::frame_profile::section("render cache tick", || self.render_cache.tick(&self.editor, ctx));
         self.preview.cached = self.render_cache.cached_at(&self.editor, self.editor.playhead());
-        self.timeline.render_bar = self.render_cache.bar(&self.editor);
+        super::frame_profile::section("render cache bar", || self.timeline.render_bar = self.render_cache.bar(&self.editor));
         if let Some(rx) = &self.picked {
             if let Ok(answer) = rx.try_recv() {
                 self.picked = None;
@@ -477,7 +477,8 @@ impl EditorScreen {
         self.scrub_sound_step(ctx);
         // 1–9 cut between angles while the multicam view shows.
         if self.multicam_view && !busy { super::multicam::multicam_keys(ctx, &mut self.editor); }
-        if !busy { let p = self.editor.project().clone(); self.source.angle_keys(ctx, &p); }
+        // The project lent, not copied: a copy every frame cost about a millisecond with a few hundred clips.
+        if !busy { self.source.angle_keys(ctx, self.editor.project()); }
         let used = shortcuts::pressed(&shortcuts::current(), &ctx.input(|i| i.events.clone()), ctx.wants_keyboard_input() || busy);
         shortcuts::consume(ctx, &used);
         if self.editor.is_dragging() && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) { self.editor.cancel_drag(); }
@@ -488,7 +489,7 @@ impl EditorScreen {
             self.name = self.editor.project().name.clone();
         }
 
-        let state = self.menu_state();
+        let state = super::frame_profile::section("menu state", || self.menu_state());
         egui::TopBottomPanel::top("menu-bar").exact_height(theme::MENU_HEIGHT).show_separator_line(false).frame(menu::frame())
             .show(ctx, |ui| {
                 // The project's name at the right first, then the menus in the room left of it.
@@ -512,7 +513,7 @@ impl EditorScreen {
             .show_separator_line(false)
             .frame(egui::Frame::new().fill(*theme::BG).inner_margin(Margin::symmetric(10, 0)))
             .show(ctx, |ui| self.status(ui));
-        self.workspace_area(ctx, frames, waveforms);
+        super::frame_profile::section("workspace (panels and their frames)", || self.workspace_area(ctx, frames, waveforms));
         if std::mem::take(&mut self.voice_toggle) { self.voice.toggle(&mut self.editor, waveforms); }
         // The program full screen on a display of its own, the same picture as the Program monitor's.
         self.output.chooser(ctx);
@@ -575,7 +576,7 @@ impl EditorScreen {
         for a in std::mem::take(&mut self.timeline.asks) { if self.can(a) { self.run(a, ctx); } }
         if std::mem::take(&mut self.timeline.wants_controls) { self.workspaces.focus(Panel::EffectControls); }
         self.save_workspace_window(ctx);
-        self.remember_layout(ctx);
+        super::frame_profile::section("remember layout", || self.remember_layout(ctx));
         self.go.take().unwrap_or(Go::Stay)
     }
 
@@ -631,9 +632,9 @@ impl EditorScreen {
             // Timeline and the Program monitor stay, see is_closeable); the Window menu brings one back where it
             // belongs, and Reset layout brings them all back.
             dock.translations.tab_context_menu.close_button = "Close panel".to_string();
-            DockArea::new(&mut dock).id(egui::Id::new("workspace")).style(style)
+            super::frame_profile::section("panels (dock, all)", || DockArea::new(&mut dock).id(egui::Id::new("workspace")).style(style)
                 .show_close_buttons(true).show_leaf_collapse_buttons(false).show_leaf_close_all_buttons(false)
-                .show_inside(ui, &mut viewer);
+                .show_inside(ui, &mut viewer));
             *self.workspaces.live_mut() = dock;
             // Floating windows and a maximised panel keep the sequence tabs in a row of their own.
             self.timeline_alone = false;
@@ -1902,6 +1903,13 @@ impl EditorScreen {
         }
     }
 
+    /// For measuring frame times: the playhead a frame on, as while playing (without the sound).
+    pub fn step_playhead_for_measuring(&mut self) {
+        let e = &mut self.editor;
+        let t = e.playhead() + e.project().frame();
+        e.seek(if t >= e.project().duration() { Time::ZERO } else { t });
+    }
+
     /// Clip → Speed…: the speed as a percentage, a few common ones, OK and Cancel.
     fn speed_window(&mut self, ctx: &egui::Context) {
         let Some(mut value) = self.speed else { return };
@@ -2079,7 +2087,8 @@ impl egui_dock::TabViewer for Viewer<'_> {
         let (ctx, frames, waveforms) = (self.ctx, self.frames, self.waveforms);
         // The dock's tab names the panel; panels with tools (the monitor, the timeline) keep their toolbar under it.
         if !matches!(tab, Panel::Program | Panel::Timeline) { ui.add_space(4.0); }
-        match tab {
+        let name = tab.title();
+        super::frame_profile::section(name, || match tab {
             Panel::Project => {
                 if s.bin.ui(ui, &mut s.editor, frames) { s.ask_for_media(ctx); }
                 if let Some(id) = s.bin.opened.take() {
@@ -2149,7 +2158,7 @@ impl egui_dock::TabViewer for Viewer<'_> {
                 s.analysis.tab_ui(ui, &mut s.editor);
                 s.analysis.tab = kept;
             }
-        }
+        });
     }
 }
 
