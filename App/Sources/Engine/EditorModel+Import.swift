@@ -18,7 +18,8 @@ extension EditorModel {
         defer { if scoped { url.stopAccessingSecurityScopedResource() } }
         let copied: MediaItem
         do {
-            copied = try await library.importFile(at: url, name: wanted.name)
+            // Publish only the accepted replacement under the original media ID.
+            copied = try await library.stageImport(at: url, name: wanted.name).item
         } catch {
             message = "Couldn't use \(url.lastPathComponent): \(error.localizedDescription)"
             return nil

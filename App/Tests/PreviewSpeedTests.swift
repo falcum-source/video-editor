@@ -297,6 +297,10 @@ final class PreviewSpeedTests: XCTestCase {
         let purple: SampleMedia.RGB = (150, 60, 200)
         try await SampleMedia.makeVideo(at: file, width: 640, height: 360, seconds: 2, color: purple, marker: false)
         let item = try await library.importFile(at: file, name: "Plain")
+        let imported = try XCTUnwrap(library.entry(item.id))
+        XCTAssertNotNil(imported.video)
+        XCTAssertEqual(imported.asset.url.standardizedFileURL, library.url(item).standardizedFileURL)
+        XCTAssertEqual(item.audioStreams, [])
         project.media.append(item)
         let track = try XCTUnwrap(project.videoTracks.first).id
         try project.insert(media: item.id, inTrack: track, at: .zero)
