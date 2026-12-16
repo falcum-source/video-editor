@@ -293,6 +293,53 @@ fn ready_from(cache: &mut FrameCache, path: &Path, t: Time, size: u32, frame_len
     n
 }
 
+/// How many pictures in a row are cached at `t`, `t + step`, `t + 2·step`… (`step` may be negative: playing
+/// backwards), stopping at `limit` or before time zero.
+fn ready_stride(cache: &mut FrameCache, path: &Path, t: Time, size: u32, step: Time, limit: usize) -> usize {
+    let mut n = 0;
+    while n < limit {
+        let at = t + Time(step.0 * n as i64);
+        if at < Time::ZERO || cache.exact(path, at, size).is_none() { break; }
+        n += 1;
+    }
+    n
+}
+
+/// How playback is moving through a file, from the playing requests' times: pictures per request (the
+/// preview asks once a frame), negative when playing backwards. 1 when not playing or after a jump.
+#[derive(Clone, Copy, Debug, Default)]
+struct Motion {
+    last: Option<Time>,
+    stride: i64,
+}
+
+/// Further than this between two playing requests is a jump, not a speed.
+const JUMP: Time = Time(Time::PER_SECOND * 2);
+/// The fastest speed (pictures per frame) handled as a speed: 16×.
+const MAX_STRIDE: i64 = 16;
+
+impl Motion {
+    /// Takes a request in: the stride to use for it (never 0).
+    fn note(&mut self, req: &Request, frame_len: Time) -> i64 {
+        if !req.playing {
+            *self = Motion { last: None, stride: 1 };
+            return 1;
+        }
+        if let Some(prev) = self.last {
+            let d = req.t - prev;
+            if d.0.abs() > JUMP.0 {
+                self.stride = 1;
+            } else if d.0 != 0 {
+                let s = (d.0 as f64 / frame_len.0.max(1) as f64).round() as i64;
+                self.stride = if s == 0 { d.0.signum() } else { s.clamp(-MAX_STRIDE, MAX_STRIDE) };
+            }
+        }
+        if self.stride == 0 { self.stride = 1; }
+        self.last = Some(req.t);
+        self.stride
+    }
+}
+
 // ---------------------------------------------------------------------------------------------------------------
 // Choosing a lane
 // ---------------------------------------------------------------------------------------------------------------
@@ -324,7 +371,9 @@ pub fn pick_lane(lanes: &[LaneInfo], req: &Request, now: Instant) -> Pick {
     let distance = |l: &LaneInfo, reach: Time| {
         let last = l.last.filter(|last| last.max_width == req.max_width)?;
         let d = req.t - last.t;
-        (d >= -NEAR_BEHIND && d <= reach).then_some(d.0.abs())
+        // Playing backwards (a reversed clip) steps back from the lane's last picture: still that lane's.
+        let behind = if req.playing && last.playing { PLAY_REACH } else { NEAR_BEHIND };
+        (d >= -behind && d <= reach).then_some(d.0.abs())
     };
     if req.prefetch && lanes.iter().any(|l| l.busy(now) && distance(l, PLAY_REACH).is_some()) {
         // Playback reads ahead into it anyway.
@@ -502,12 +551,13 @@ struct FileDecoder<O: Open> {
     gpu: bool,
     failed_at: Option<(Instant, u32)>,
     late_until: Time,
+    motion: Motion,
 }
 
 impl<O: Open> FileDecoder<O> {
     fn new(path: PathBuf, shared: Arc<Shared>, opener: Arc<O>) -> FileDecoder<O> {
         let picture = maths::is_picture_path(&path);
-        FileDecoder { path, shared, opener, picture, decoder: None, gpu: true, failed_at: None, late_until: Time::ZERO }
+        FileDecoder { path, shared, opener, picture, decoder: None, gpu: true, failed_at: None, late_until: Time::ZERO, motion: Motion::default() }
     }
 
     fn run(mut self, rx: Receiver<Request>) {
@@ -578,15 +628,24 @@ impl<O: Open> FileDecoder<O> {
     /// Decodes on (seeking first when that's quicker) until the picture at the asked time is there, and while
     /// playing, a little further.
     fn decode(&mut self, mut req: Request, rx: &Receiver<Request>) -> Step {
+        let Some(frame_len) = self.decoder.as_ref().map(|d| d.d.frame_len().max(Time(1))) else { return Step::Done };
+        // Played backwards (a reversed clip) or fast (a speed ramp): only every `stride`-th picture is shown.
+        let stride = self.motion.note(&req, frame_len);
+        if req.playing && stride < 0 { return self.decode_backwards(req, rx, -stride); }
+        let step = Time(frame_len.0 * stride.max(1));
         let Some(counted) = self.decoder.as_mut() else { return Step::Done };
         let dec = &mut counted.d;
         let path = self.path.as_path();
         let shared = &*self.shared;
         let stats = &shared.stats;
-        let frame_len = dec.frame_len().max(Time(1));
         let ahead_frames = ((AHEAD.0 / frame_len.0) as usize).max(2).min((AHEAD_BYTES / dec.frame_bytes().max(1)).max(3));
         let ready = |req: &Request| {
-            let n = ready_from(&mut shared.cache.lock(), path, req.t, req.max_width, frame_len, ahead_frames);
+            let mut cache = shared.cache.lock();
+            let n = if step == frame_len {
+                ready_from(&mut cache, path, req.t, req.max_width, frame_len, ahead_frames)
+            } else {
+                ready_stride(&mut cache, path, req.t, req.max_width, step, ahead_frames)
+            };
             if req.playing { stats.buffered.store(n, Ordering::Relaxed); }
             n
         };
@@ -595,7 +654,7 @@ impl<O: Open> FileDecoder<O> {
         let have = ready(&req);
         if req.playing && have >= ahead_frames { return Step::Done; }
         // The first picture that's missing: decode on to it unless the decoder is past it or far before it.
-        let want = req.t + Time(frame_len.0 * have as i64);
+        let want = req.t + Time(step.0 * have as i64);
         let p = dec.position().unwrap_or(Time::ZERO);
         let begun = std::time::Instant::now();
         let mut seek_tries = 0u32;
@@ -670,6 +729,11 @@ impl<O: Open> FileDecoder<O> {
                 last = Some(sample);
                 continue;
             }
+            // Fast: only the pictures that will be shown are copied out (the others are decoded on the way).
+            if req.playing && step > frame_len {
+                let k = ((sample.time() - req.t).0.max(0) as u64).div_ceil(step.0 as u64) as i64;
+                if !sample.covers(req.t + Time(step.0 * k)) { last = Some(sample); continue; }
+            }
             let have = shared.cache.lock().exact(path, sample.time(), req.max_width).is_some();
             if !have {
                 match dec.picture(&sample) {
@@ -687,6 +751,59 @@ impl<O: Open> FileDecoder<O> {
             }
             if !req.playing || ready(&req) >= ahead_frames { return Step::Done; }
             last = Some(sample);
+        }
+    }
+
+    /// Playing backwards, `stride` pictures a frame: the pictures before the playhead are decoded forwards in
+    /// stretches (from the key frame before each stretch) and kept, then shown from the cache as the playhead goes
+    /// back over them. A stretch is as many pictures as reading ahead keeps.
+    fn decode_backwards(&mut self, req: Request, rx: &Receiver<Request>, stride: i64) -> Step {
+        let Some(counted) = self.decoder.as_mut() else { return Step::Done };
+        let dec = &mut counted.d;
+        let path = self.path.as_path();
+        let shared = &*self.shared;
+        let stats = &shared.stats;
+        let frame_len = dec.frame_len().max(Time(1));
+        let step = Time(frame_len.0 * stride);
+        let ahead_frames = ((AHEAD.0 / frame_len.0) as usize).max(2).min((AHEAD_BYTES / dec.frame_bytes().max(1)).max(3));
+        note_late(&mut self.late_until, shared, path, &req, frame_len);
+        let have = ready_stride(&mut shared.cache.lock(), path, req.t, req.max_width, -step, ahead_frames);
+        stats.buffered.store(have, Ordering::Relaxed);
+        // A new stretch once half of the one before has been played back over (so each costs one seek).
+        if have > ahead_frames / 2 { return Step::Done; }
+        // The latest picture missing below the playhead, and a whole stretch down from it.
+        let top = req.t - Time(step.0 * have as i64);
+        if top < Time::ZERO { return Step::Done; }
+        let bottom = (top - Time(step.0 * ahead_frames as i64 - frame_len.0)).max(Time::ZERO);
+        if dec.seek(bottom).is_err() { return self.lost(req); }
+        stats.seeks.fetch_add(1, Ordering::Relaxed);
+        loop {
+            match newest(rx) {
+                Err(()) => return Step::Closed,
+                // Still going back through this stretch: carry on filling it; anything else starts again.
+                Ok(Some(n)) if !(n.playing && n.max_width == req.max_width && n.t >= bottom && n.t <= req.t) => return Step::Newer(n),
+                _ => {}
+            }
+            let sample = match dec.read() {
+                Ok(Some(s)) => s,
+                Ok(None) => return Step::Done,
+                Err(()) => return self.lost(req),
+            };
+            stats.decoded.fetch_add(1, Ordering::Relaxed);
+            if sample.time() > top { return Step::Done; }
+            // The shown time this picture covers, if any: req.t − k·step for some k.
+            let k = ((req.t - (sample.time() + sample.duration() - Time(1))).0.max(0) as u64).div_ceil(step.0 as u64) as i64;
+            let shown = req.t - Time(step.0 * k);
+            if shown < bottom || !sample.covers(shown) || shown < sample.time() { continue; }
+            if shared.cache.lock().exact(path, sample.time(), req.max_width).is_some() { continue; }
+            match dec.picture(&sample) {
+                Ok(f) => {
+                    shared.cache.lock().insert(path, req.max_width, Arc::new(f), sample.duration());
+                    stats.ready.fetch_add(1, Ordering::Relaxed);
+                    shared.tell();
+                }
+                Err(()) => return self.lost(req),
+            }
         }
     }
 
@@ -877,12 +994,54 @@ mod tests {
         assert_eq!(r.n(&r.log.seeks), 1);
         // Everything up to `ahead` was copied out: nothing skipped after the key frame's run-up.
         assert_eq!(r.n(&r.log.pictures) as i64, ahead);
-        // The playhead moves on: reads further ahead from where it is.
-        r.serve(play(110));
+        // The playhead moves on, a frame at a time: reads further ahead from where it is.
+        for f in 101..=110 { r.serve(play(f)); }
         assert!((110..110 + ahead).all(|f| r.cached(f)));
         assert_eq!(r.n(&r.log.seeks), 1);
         assert_eq!(r.n(&r.log.pictures) as i64, ahead + 10);
         assert!(r.shared.stats.snapshot().buffered >= ahead as usize);
+    }
+
+    #[test]
+    fn playing_backwards_decodes_stretches_forwards_and_shows_them_back() {
+        let mut r = rig(15, true);
+        let ahead = AHEAD.0 / FL.0;
+        // A reversed clip: the playhead goes back a frame at a time from 600.
+        for f in (450..=600).rev() {
+            r.serve(play(f));
+            assert!(r.cached(f), "frame {f} not ready when shown");
+        }
+        // One seek per stretch, not one per frame.
+        let stretches = (150 / ahead) as usize + 2;
+        assert!(r.n(&r.log.seeks) <= stretches + 1, "{} seeks for {stretches} stretches", r.n(&r.log.seeks));
+        // Each shown picture copied out once, plus what the first request read ahead (the direction shows from the
+        // second) and the last stretch's pictures below where the test stops.
+        assert!(r.n(&r.log.pictures) <= 151 + 2 * ahead as usize + 4, "{} pictures", r.n(&r.log.pictures));
+    }
+
+    #[test]
+    fn playing_fast_copies_out_only_the_pictures_shown() {
+        let mut r = rig(15, true);
+        // Four times as fast: every fourth picture is asked for.
+        for k in 0..40 {
+            let f = 100 + 4 * k;
+            r.serve(play(f));
+            assert!(r.cached(f), "frame {f} not ready when shown");
+        }
+        // Every picture decoded on the way, but only the shown ones (and those read ahead) copied out.
+        assert!(r.n(&r.log.reads) >= 160);
+        // (The first request reads ahead a picture at a time: the speed shows from the second.)
+        assert!(r.n(&r.log.pictures) <= 40 + 2 * (AHEAD.0 / FL.0) as usize + 4, "{} pictures", r.n(&r.log.pictures));
+        assert!(r.n(&r.log.pictures) * 2 < r.n(&r.log.reads));
+        assert!(!r.cached(201) && !r.cached(202));
+        // Backwards and fast together.
+        let mut r = rig(15, true);
+        for k in 0..30 {
+            let f = 900 - 3 * k;
+            r.serve(play(f));
+            assert!(r.cached(f), "frame {f} not ready when shown");
+        }
+        assert!(!r.cached(899));
     }
 
     #[test]
