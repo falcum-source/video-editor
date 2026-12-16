@@ -64,6 +64,33 @@ final class TemplatePreviewTests: XCTestCase {
         XCTAssertEqual(try pixels(part, Time(seconds: 4)), middle)
     }
 
+    func testTightRasterRetainsTheFullFrameShadowArrowheadAndPartialReveal() throws {
+        // A transparent frame-sized shape forces the reference to use every pixel.
+        let sentinel = GraphicShape(kind: .rectangle, width: 1, height: 1, fill: nil)
+        let shadow = GraphicShadow(radius: 0.015, offsetX: -0.02, offsetY: 0.04)
+        let arrow = GraphicShape(kind: .arrow, width: 0.44, rotation: 18, stroke: .white,
+                                 strokeWidth: 0.025, shadow: shadow, arrowHead: 0.45)
+        let bar = GraphicShape(kind: .roundedRectangle, width: 0.65, height: 0.05, rotation: -12,
+                               cornerRadius: 0.5, stroke: .white, strokeWidth: 0.01,
+                               shadow: shadow, revealFollowsClip: true)
+        func pixels(_ shapes: [GraphicShape]) throws -> [UInt8] {
+            let image = GraphicRenderer.shared.image(GraphicContent(shapes: shapes), size: size,
+                                                      sourceTime: .zero, clipProgress: 0.6)
+            return try XCTUnwrap(ScopeTap.shrink(image, context: ColorFrames.context, colorSpace: nil)).bytes
+        }
+        for shape in [arrow, bar] {
+            let reference = try pixels([sentinel, shape])
+            let trimmed = try pixels([shape])
+            guard trimmed.count == reference.count else { return XCTFail("Unexpected raster dimensions") }
+            let ink = stride(from: 3, to: reference.count, by: 4).filter { reference[$0] > 0 }
+            XCTAssertFalse(ink.isEmpty)
+            let state = shape.state(at: .zero, clipProgress: 0.6, frameWidth: 200, frameHeight: 100)
+            let region = GraphicRasterBounds.rect(shape, state, frameHeight: 100)
+            XCTAssertLessThan(region.height, size.height)
+            XCTAssertTrue(ink.allSatisfy { trimmed[$0] > 0 }, "Lost coverage for \(shape.kind)")
+        }
+    }
+
     private func pixel(_ image: CIImage, _ x: Int, _ y: Int) -> [UInt8] {
         let rect = CGRect(x: x, y: Int(image.extent.height) - 1 - y, width: 1, height: 1)
         var bytes = [UInt8](repeating: 0, count: 4)
