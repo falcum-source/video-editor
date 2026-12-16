@@ -4,6 +4,7 @@
 use super::engine::{Engine, Params, Tex};
 use crate::export::plan::Affine;
 use crate::render::color::{hue_value, white_balance, MonotoneCubic};
+use crate::analysis::subject_masks::SubjectMasks;
 use crate::render::effects::{hash21, hsb, motion, Affine2};
 use crate::render::look::{ColorAdjustment, Effect, EffectKind, Mask, MaskMode, MaskShape};
 use crate::render::lut::{CubeLut, LutKind, LutLibrary};
@@ -165,18 +166,44 @@ pub fn glitch(e: &mut Engine, t: Tex, seed: f32, intensity: f32, block: f32, blo
 // MARK: Effects (render/effects.rs)
 
 /// Every switched-on effect, in order (`effects::apply_all`); consumes `t`.
-pub fn effects(e: &mut Engine, mut t: Tex, effects: &[Effect], pixel_scale: f32, source_time: Time) -> Tex {
-    for fx in effects.iter().filter(|f| f.enabled) { t = effect(e, t, fx, pixel_scale, source_time); }
+pub fn effects(e: &mut Engine, mut t: Tex, effects: &[Effect], pixel_scale: f32, source_time: Time,
+               subject: Option<&SubjectMasks>) -> Tex {
+    for fx in effects.iter().filter(|f| f.enabled) { t = effect(e, t, fx, pixel_scale, source_time, subject); }
     t
 }
 
-fn effect(e: &mut Engine, t: Tex, effect: &Effect, ps: f32, st: Time) -> Tex {
+fn effect(e: &mut Engine, t: Tex, effect: &Effect, ps: f32, st: Time, subject: Option<&SubjectMasks>) -> Tex {
     let v = |key: &str| effect.value(key, st);
     let px = |key: &str| v(key) as f32 * ps;
     let (wu, hu) = e.size(t);
     let (w, h) = (wu as f32, hu as f32);
     match effect.kind {
-        EffectKind::MotionBlur | EffectKind::RemoveBackground => t,
+        EffectKind::MotionBlur => t,
+        EffectKind::RemoveBackground => {
+            // Without masks the picture is left as it is, as on the processor.
+            let Some((masks, mask)) = subject.and_then(|m| m.at(st).map(|k| (m, k))) else { return t };
+            let (mw, mh) = (masks.width, masks.height);
+            if mw == 0 || mh == 0 || mask.len() < (mw * mh) as usize { return t; }
+            let small = e.upload((mw, mh), wgpu::TextureFormat::R8Unorm, &mask[..(mw * mh) as usize], mw);
+            let mut m = e.run("subject_stretch", None, Some(small), (wu, hu), Params::new());
+            e.release(small);
+            let feather = px("feather");
+            if feather >= 0.3 { let soft = gaussian(e, m, feather / 2.0); e.release(m); m = soft; }
+            let background = v("background").round() as i32;
+            let blur = px("blur");
+            let back = (background == 1).then(|| if blur >= 0.3 { gaussian(e, t, blur) } else { t });
+            let fill = if background == 2 {
+                let c = hsb(v("hue"), v("saturation"), v("brightness"));
+                [c[0], c[1], c[2], 1.0]
+            } else { [0.0; 4] };
+            let out = e.acquire((wu, hu));
+            e.pass3("subject_mix", t, m, back, out, Params::new().u(0, back.is_some() as u32)
+                .f(1, fill[0]).f(2, fill[1]).f(3, fill[2]).f(4, fill[3]));
+            e.release(m);
+            if let Some(b) = back.filter(|b| *b != t) { e.release(b); }
+            e.release(t);
+            out
+        }
         EffectKind::Vhs => {
             let seed = crate::render::effects::vhs_seed(st);
             let t = e.then("vhs", t, Params::new().f(0, v("amount") as f32).f(1, v("scanlines") as f32).f(2, v("lines") as f32)

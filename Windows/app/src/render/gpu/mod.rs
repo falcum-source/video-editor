@@ -412,8 +412,7 @@ impl GpuRenderer {
     fn process(&mut self, t: Tex, l: &LayerInput) -> Tex {
         let look = l.look;
         if super::changes_nothing(look) { return t; }
-        // Remove background with its masks is drawn on the processor (the masks are there).
-        if needs_cpu(&look.effects) || look.subject.is_some() {
+        if needs_cpu(&look.effects) {
             let mut img = match &l.source {
                 LayerSource::Linear(img) => (*img).clone(),
                 LayerSource::Rgba8 { size, pixels, bgra: false, premultiplied: false } =>
@@ -429,7 +428,8 @@ impl GpuRenderer {
         let e = &mut self.engine;
         // An HDR file's picture is read as what it is first (render/hdr.rs).
         let t = match &look.hdr { Some(h) => layer::hdr(e, t, h), None => t };
-        let t = layer::effects(e, t, &look.effects, l.pixel_scale, l.source_time);
+        let t = layer::effects(e, t, &look.effects, l.pixel_scale, l.source_time,
+                               look.subject.as_ref().map(|s| &*s.0));
         let t = layer::colour(e, t, &look.color, l.source_time, l.luts);
         layer::masks(e, t, &look.masks, l.pixel_scale, l.source_time)
     }

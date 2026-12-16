@@ -824,6 +824,44 @@ fn mask_redact(@builtin(global_invocation_id) id: vec3<u32>) {
     put(id, h * k + here(id) * (1.0 - k));
 }
 
+// MARK: Remove background (render/effects.rs `remove_background`)
+
+// The subject mask (B, one channel, 255 the subject) stretched over the picture as `SubjectMasks::sample` does,
+// in every channel.
+@compute @workgroup_size(8, 8)
+fn subject_stretch(@builtin(global_invocation_id) id: vec3<u32>) {
+    if (outside(id)) { return; }
+    let s = size_of(B);
+    let o = vec2<f32>(textureDimensions(dst));
+    let fx = clamp(((f32(id.x) + 0.5) / o.x) * f32(s.x) - 0.5, 0.0, f32(s.x - 1));
+    let fy = clamp(((f32(id.y) + 0.5) / o.y) * f32(s.y) - 0.5, 0.0, f32(s.y - 1));
+    let x0 = i32(fx);
+    let y0 = i32(fy);
+    let x1 = min(x0 + 1, s.x - 1);
+    let y1 = min(y0 + 1, s.y - 1);
+    let ax = fx - f32(x0);
+    let ay = fy - f32(y0);
+    let g00 = textureLoad(B, vec2<i32>(x0, y0), 0).r;
+    let g10 = textureLoad(B, vec2<i32>(x1, y0), 0).r;
+    let g01 = textureLoad(B, vec2<i32>(x0, y1), 0).r;
+    let g11 = textureLoad(B, vec2<i32>(x1, y1), 0).r;
+    let top = g00 * (1.0 - ax) + g10 * ax;
+    let bottom = g01 * (1.0 - ax) + g11 * ax;
+    let k = top * (1.0 - ay) + bottom * ay;
+    put(id, vec4<f32>(k));
+}
+
+// The picture (A) where the mask (B) keeps it, and behind it the blurred copy (C) when 0 is 1, else the colour 1…4
+// (clear for see-through).
+@compute @workgroup_size(8, 8)
+fn subject_mix(@builtin(global_invocation_id) id: vec3<u32>) {
+    if (outside(id)) { return; }
+    let k = clamp(textureLoad(B, vec2<i32>(id.xy), 0).a, 0.0, 1.0);
+    var back = vec4<f32>(pf(1u), pf(2u), pf(3u), pf(4u));
+    if (pu(0u) == 1u) { back = textureLoad(C, vec2<i32>(id.xy), 0); }
+    put(id, here(id) * k + back * (1.0 - k));
+}
+
 // MARK: Placing (render/place.rs)
 
 // Half the size each way (`Image::halved`).

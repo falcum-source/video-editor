@@ -559,3 +559,37 @@ fn unused_sizes_are_let_go() {
     r.trim();
     assert_eq!(r.engine.slots_alive(), 1, "only the last frame's canvas is kept: {}", kinds(r));
 }
+
+/// Remove background with made masks: see-through, a blurred copy and a colour behind, feathered or not.
+#[test]
+fn remove_background_is_drawn_alike() {
+    use crate::analysis::subject_masks::SubjectMasks;
+    use crate::render::look::SubjectRef;
+    let luts = LutLibrary::new(None);
+    let img = picture(96, 64, 2);
+    // A 12 × 8 mask: an oval subject, shown at the layer's time (1.25 s).
+    let mask: Vec<u8> = (0..8).flat_map(|y| (0..12).map(move |x| {
+        let (dx, dy) = ((x as f32 - 5.5) / 4.0, (y as f32 - 3.5) / 3.0);
+        if dx * dx + dy * dy < 1.0 { 255 } else if dx * dx + dy * dy < 1.4 { 128 } else { 0 }
+    })).collect();
+    let masks = std::sync::Arc::new(SubjectMasks { media_id: editor_core::Id::new(), any_subject: false, width: 12, height: 8,
+        frame_len: Time::seconds(1.0 / 30.0), frames: vec![(Time::seconds(1.25), mask)] });
+    let cases = [
+        json!({"feather": 0}),
+        json!({"feather": 6}),
+        json!({"feather": 3, "background": 1, "blur": 8}),
+        json!({"feather": 4, "background": 2, "hue": 200, "saturation": 0.8, "brightness": 0.9}),
+    ];
+    for values in cases {
+        let name = format!("removeBackground {values}");
+        let mut look = ClipLook::read(&clip_with(vec![effect("removeBackground", values)], json!({}), vec![], "normal"));
+        look.subject = Some(SubjectRef(masks.clone()));
+        let mut l = layer(&img, &look, &luts, SIZE);
+        l.pixel_scale = 1.0;
+        let plain = ClipLook::read(&clip_with(vec![], json!({}), vec![], "normal"));
+        let mut untouched = layer(&img, &plain, &luts, SIZE);
+        untouched.pixel_scale = 1.0;
+        assert!(difference(&cpu_frame(&[untouched], SIZE), &cpu_frame(std::slice::from_ref(&l), SIZE)).0 > 4, "{name} changed nothing");
+        check(&name, &[l], SIZE, 0.0);
+    }
+}
