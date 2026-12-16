@@ -21,13 +21,22 @@ struct InspectorTools: View {
     let video: Bool
     let hasSound: Bool
     @Binding var selection: InspectorTool?
+    enum Section { case all, shared, individual }
+    var section: Section = .all
 
     @Environment(\.dynamicTypeSize) private var typeSize
     @ScaledMetric(relativeTo: .caption) private var column: CGFloat = 64
 
-    var body: some View {
-        let tools: [InspectorTool] = (video ? [.motion, .masks] : [])
+    private var availableTools: [InspectorTool] {
+        let common: [InspectorTool] = [.motion, .fades]
+        if section == .shared { return common }
+        let all: [InspectorTool] = (video ? [.motion, .masks] : [])
             + (hasSound ? [.audio] : []) + [.fades, .timing, .clip]
+        return section == .individual ? all.filter { !common.contains($0) } : all
+    }
+
+    var body: some View {
+        let tools: [InspectorTool] = availableTools
         let size: GridItem.Size = typeSize.isAccessibilitySize ? .flexible(minimum: 44)
             : .adaptive(minimum: max(64, column))
         LazyVGrid(columns: [GridItem(size, spacing: 1)], spacing: 1) {
