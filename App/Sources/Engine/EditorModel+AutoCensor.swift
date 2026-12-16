@@ -1,12 +1,26 @@
+import AVFoundation
 import EditorCore
 import Foundation
 
 extension EditorModel {
+    /// Pin the opened files once per review. A replacement in Files can
+    /// keep its name, microphone IDs and even its exact byte count.
+    @MainActor
+    func censorReviewRevisions() -> [UUID: MediaFileIdentity] {
+        var revisions: [UUID: MediaFileIdentity] = [:]
+        for item in project.media where item.kind == .audio || item.kind == .video {
+            revisions[item.id] = library.entry(item.id)?.fileIdentity
+        }
+        return revisions
+    }
+
     @MainActor
     func autoCensor(_ choices: [String: WordCensor.Sound], cleanup: CaptionCleanup,
                     pitch: Double, level: Double, blur: Bool, custom: [String: UUID],
                     removing: Set<PreviousCensor>, reviewed: Project, reviewedFiles: [UUID: Transcript],
-                    sourceStreams: [UUID: [Int]]) async -> Bool {
+                    sourceStreams: [UUID: [Int]], reviewedRevisions: [UUID: MediaFileIdentity] = [:]) async -> Bool {
+        guard !Task.isCancelled, !isGone else { return false }
+        let sequence = timelinePath
         let files = transcripts.all
         let original = project
         guard files == reviewedFiles, original == reviewed, transcripts.confirmedMicrophones == sourceStreams else {
@@ -30,12 +44,35 @@ extension EditorModel {
             guard let clip = original.clip(edit.clipID) else { return false }
             routes[clip.mediaID, default: []].insert(edit.stream)
         }
-        if routes.keys.contains(where: { library.entry($0) == nil }) { await open() }
+        var pictureIDs = Set<UUID>()
+        var targets: [(MouthBlur, String)] = []
+        if blur {
+            var processed: [UUID: Set<TimeRange>] = [:]
+            for hit in hits {
+                guard let target = MouthBlur(project: original, word: hit),
+                      let picture = original.clip(target.clipID) else {
+                    message = "Mouth blur needs one visible linked video covering every word. Skip this word or turn blur off."
+                    return false
+                }
+                if !processed[target.clipID, default: []].insert(target.source).inserted { continue }
+                pictureIDs.insert(picture.mediaID)
+                targets.append((target, hit.text))
+            }
+        }
+        let ids = pictureIDs.union(routes.keys)
+        var expected = reviewedRevisions
+        for id in ids where expected[id] == nil { expected[id] = library.entry(id)?.fileIdentity }
+        if ids.contains(where: { library.entry($0) == nil }) { await open() }
         func checkedSources() -> [UUID: MediaLibrary.Loaded]? {
             var sources: [UUID: MediaLibrary.Loaded] = [:]
             for (id, indices) in routes {
                 guard let item = original.mediaItem(id),
                       let entry = library.reviewedAudio(item, streams: Array(indices)) else { return nil }
+                sources[id] = entry
+            }
+            for id in pictureIDs where sources[id] == nil {
+                guard let item = original.mediaItem(id), let entry = library.entry(id),
+                      entry.asset.url.standardizedFileURL == library.url(item).standardizedFileURL else { return nil }
                 sources[id] = entry
             }
             return sources
@@ -45,8 +82,39 @@ extension EditorModel {
             message = SpeakerMicrophones.Failure.changed.errorDescription
             return false
         }
+        // A scan checks one recording as it finishes. Recheck the whole
+        // batch before publishing, including a separate camera, replacement
+        // sound or earlier word that could change while another was scanned.
+        func verifyBatch() async -> Bool {
+            let changed = "A recording changed. Reopen the project and check the transcript before applying Auto censor."
+            do {
+                for (id, entry) in sources {
+                    guard expected[id] == nil || expected[id] == entry.fileIdentity else {
+                        message = changed
+                        return false
+                    }
+                    try await entry.requireCurrentSpeechSource()
+                }
+            } catch {
+                if !Task.isCancelled { message = changed }
+                return false
+            }
+            guard !Task.isCancelled, !isGone else { return false }
+            guard !isDragging, sequence == timelinePath, original == project, files == transcripts.all,
+                  sourceStreams == transcripts.confirmedMicrophones, let current = checkedSources(),
+                  sources.allSatisfy({ current[$0.key]?.asset === $0.value.asset &&
+                                      current[$0.key]?.fileIdentity == $0.value.fileIdentity }) else {
+                message = "The recording, transcript or timeline changed. Review these words again."
+                return false
+            }
+            return true
+        }
         var pcm: [String: [Int: Data]] = [:]
-        if choices.values.contains(.custom) || choices.values.contains(.reverse) {
+        let needsPCM = choices.values.contains(.custom) || choices.values.contains(.reverse)
+        if needsPCM || !targets.isEmpty {
+            guard await verifyBatch() else { return false }
+        }
+        if needsPCM {
             let flag = AnalysisCancelFlag()
             let read = Task.detached(priority: .userInitiated) { () -> [String: [Int: Data]]? in
                 var rendered: [String: [Int: Data]] = [:]
@@ -80,36 +148,23 @@ extension EditorModel {
             pcm = rendered
         }
         var masks: [(MouthBlur, TrackedPath)] = []
-        if blur {
-            var processed: [UUID: Set<TimeRange>] = [:]
-            for hit in hits {
-                guard let target = MouthBlur(project: original, word: hit) else {
-                    message = "Mouth blur needs one visible linked video covering every word. Skip this word or turn blur off."
-                    return false
-                }
-                if !processed[target.clipID, default: []].insert(target.source).inserted { continue }
-                if Task.isCancelled { return false }
-                guard let result = await analyse(.faces, clipID: target.clipID, work: { reader, report in
-                    try VisionAnalysis.mouth(reader, target: target, progress: report)
-                }) else { return false }
-                guard let path = result else {
-                    message = "Couldn’t track one clear mouth throughout “\(hit.text)”. Skip this word or turn blur off."
-                    return false
-                }
-                let tracked = stabilized(path, in: target.clipID)
-                guard tracked.samples.count == path.samples.count else {
-                    message = "Couldn’t position the mouth blur on the stabilised picture."
-                    return false
-                }
-                masks.append((target, tracked))
+        for (target, text) in targets {
+            if Task.isCancelled { return false }
+            guard let result = await analyse(.faces, clipID: target.clipID, work: { reader, report in
+                try VisionAnalysis.mouth(reader, target: target, progress: report)
+            }) else { return false }
+            guard let path = result else {
+                message = "Couldn’t track one clear mouth throughout “\(text)”. Skip this word or turn blur off."
+                return false
             }
+            let tracked = stabilized(path, in: target.clipID)
+            guard tracked.samples.count == path.samples.count else {
+                message = "Couldn’t position the mouth blur on the stabilised picture."
+                return false
+            }
+            masks.append((target, tracked))
         }
-        guard !Task.isCancelled else { return false }
-        guard original == project, files == transcripts.all, sourceStreams == transcripts.confirmedMicrophones,
-              checkedSources() != nil else {
-            message = "The transcript, microphones or timeline changed. Review these words again."
-            return false
-        }
+        guard await verifyBatch() else { return false }
         // Another editor window can replace the saved microphone choices without changing the words.
         do {
             try transcripts.checkCurrent(Set(original.transcribedClips().map { $0.clip.mediaID }))

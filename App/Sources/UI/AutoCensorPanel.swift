@@ -14,6 +14,7 @@ struct AutoCensorPanel: View {
     @State private var filter = ProfanityFilter.mask
     @State private var pitch = 880.0
     @State private var level = 0.2
+    @State private var reviewedRevisions: [UUID: MediaFileIdentity]?
     @State private var review: Input?
     @State private var results = CensorReview()
     @State private var custom: [String: UUID] = [:]
@@ -81,7 +82,8 @@ struct AutoCensorPanel: View {
                         if await model.autoCensor(changes, cleanup: request.rules, pitch: pitch, level: level,
                                                   blur: blur, custom: custom, removing: removals,
                                                   reviewed: request.project, reviewedFiles: request.files,
-                                                  sourceStreams: request.sourceStreams) {
+                                                  sourceStreams: request.sourceStreams,
+                                                  reviewedRevisions: reviewedRevisions ?? [:]) {
                             dismiss()
                         } else if !Task.isCancelled {
                             error = model.message ?? "Couldn’t apply these changes."
@@ -180,6 +182,7 @@ struct AutoCensorPanel: View {
         .presentationDetents(typeSize.isAccessibilitySize ? [.large] : [.height(440), .large])
         .onChange(of: scope) { _, _ in removing = [] }
         .task(id: request) {
+            if reviewedRevisions == nil { reviewedRevisions = model.censorReviewRevisions() }
             error = nil
             try? await Task.sleep(for: .milliseconds(180))
             guard !Task.isCancelled else { return }
