@@ -5,7 +5,7 @@
 
 use super::audio_fx::{AudioEffect, EffectChain, Loudness, TruePeakLimiter, VolumeCurve};
 use super::lanes::{LaneMixer, LanePlan, RoutingPlan, StagePlan};
-use editor_core::routing::{MixRole, MixStrip};
+use editor_core::mix::{MixRole, MixStrip};
 use editor_core::{Clip, Project, Time, TimeRange, Track, TrackKind};
 use std::path::{Path, PathBuf};
 
@@ -595,8 +595,8 @@ mod tests {
     #[test]
     fn a_master_limiter_holds_the_routed_mix_down() {
         let mut p = project(&[(0.0, 2.0)]);
-        let fx = p.add_mix_effect("limiter", editor_core::routing::MixStrip::Master).unwrap();
-        p.set_mix_effect_parameter("ceiling", fx.id, editor_core::routing::MixStrip::Master, -12.0, None).unwrap();
+        let fx = p.add_mix_effect("limiter", editor_core::mix::MixStrip::Master).unwrap();
+        p.set_mix_effect_parameter("ceiling", fx.id, editor_core::mix::MixStrip::Master, -12.0, None).unwrap();
         let mut mix = OfflineMix::new(&p, Path::new("/m"), open_steady(0.9));
         let mut out = vec![];
         mix.render(0, 48_000, &mut out);

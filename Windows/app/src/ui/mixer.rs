@@ -17,7 +17,7 @@ use crate::editor::Editor;
 use crate::media::audio_fx::{LoudnessReport, LoudnessTarget};
 use crate::media::{self, AudioLevels};
 use crossbeam_channel::Receiver;
-use editor_core::routing::MixStrip;
+use editor_core::mix::MixStrip;
 use editor_core::{mixer as rules, EditError, Id, Project, TrackKind};
 use egui::{Align2, Color32, CornerRadius, FontId, Pos2, Rect, Response, RichText, Sense, Stroke, Ui, Vec2};
 use std::collections::HashMap;

@@ -10,7 +10,7 @@ use crate::media::audio_fx;
 use crate::media::audio_fx::moods::SoundMood;
 use crate::media::audio_fx::voice::VoiceMic;
 use editor_core::audio_effects::{AudioEffect, AUDIO_EFFECTS};
-use editor_core::routing::MixStrip;
+use editor_core::mix::MixStrip;
 use editor_core::{Clip, EditError, Id, Project, Time};
 use egui::RichText;
 

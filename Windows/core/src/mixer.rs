@@ -26,21 +26,21 @@ pub fn decibels(gain: f64) -> f64 { if gain > 0.0 { 20.0 * gain.log10() } else {
 pub fn gain(decibels: f64) -> f64 { if decibels.is_finite() { 10f64.powf(decibels / 20.0) } else { 0.0 } }
 
 impl Project {
-    /// Whether any track or submix is soloed: then only soloed tracks, and tracks going into a soloed submix, are
-    /// heard.
+    /// Whether any track or submix is soloed: then only soloed tracks, and tracks going into a soloed submix,
+    /// are heard.
     pub fn has_solo(&self) -> bool {
         self.tracks.iter().any(|t| t.solo) || self.mix_store.as_ref().is_some_and(|m| m.submixes.iter().any(|s| s.solo))
     }
 
     /// Whether a track's sound is heard through its output: not muted, no submix on the way muted, and soloed (or
-    /// going into a soloed submix) if anything is. Its sends may still be heard when this is false (`mix_paths`).
+    /// going into a soloed submix) if anything is. Its sends may still be heard when this is false.
     pub fn is_audible(&self, track: &Track) -> bool {
         let output = self.mix_store.as_ref().and_then(|m| m.track(track.id)).and_then(|t| t.output);
-        Project::audible_through(track, &self.submix_chain(output), self.has_solo())
+        self.is_audible_through(track, &self.submix_chain(output), self.has_solo())
     }
 
-    /// What the mix does to a track's sound through its output: its fader times the faders of the submixes on the
-    /// way and the master, or 0 when it isn't heard there. Effects and pans aside.
+    /// What the mix does to a track's sound through its output: its fader times the faders of the submixes on
+    /// the way and the master, or 0 when it isn't heard there. Effects and pans aside.
     pub fn mix_gain(&self, track: &Track) -> f64 {
         self.mix_paths(track).iter().find(|p| p.send.is_none()).map_or(0.0, |p| p.gain())
     }

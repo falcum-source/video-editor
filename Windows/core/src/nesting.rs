@@ -422,13 +422,14 @@ impl Project {
     pub fn flattened_for_playback(&self) -> Project {
         if !self.tracks.iter().any(|t| t.clips.iter().any(|c| self.is_compound_clip(c))) { return self.clone(); }
         let (mut video, mut audio, mut hosts) = (vec![], vec![], vec![]);
-        fn walk(p: &Project, timeline: &[Track], depth: usize, video: &mut Vec<Track>, audio: &mut Vec<Track>, hosts: &mut Vec<(Id, Id)>) {
+        fn walk(p: &Project, timeline: &[Track], depth: usize, video: &mut Vec<Track>, audio: &mut Vec<Track>,
+                hosts: &mut Vec<(Id, Id)>) {
             if depth >= 32 { return; }   // a cycle (never made by the edits) can't hang playing
             for track in timeline {
                 for clip in track.clips.iter().filter(|c| p.is_compound_clip(c)) {
                     let inner = p.expanded_tracks(clip, track, timeline);
                     for t in &inner { if t.kind == TrackKind::Video { video.push(t.clone()) } else { audio.push(t.clone()) } }
-                    // Content tracks are routed and metered as the track the compound clip is on (routing.rs).
+                    // The content plays with the routing and effects of the track it is on (mix.rs).
                     hosts.extend(inner.iter().map(|t| (t.id, track.id)));
                     walk(p, &inner, depth + 1, video, audio, hosts);
                 }

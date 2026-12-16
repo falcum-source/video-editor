@@ -186,6 +186,10 @@ pub struct Clip {
     /// Clips with the same group id are one group (groups.rs); None: not grouped.
     #[serde(rename = "groupID", skip_serializing_if = "Option::is_none", default)]
     pub group_id: Option<Id>,
+    /// Which sound track of its media it plays, for media with several (audio_streams.rs): None the first,
+    /// `Clip::ALL_AUDIO_STREAMS` all of them mixed.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub audio_stream: Option<i64>,
     /// Fields this app doesn't know yet (newer iPad features): kept as read and written back unchanged.
     #[serde(flatten)]
     pub extra: serde_json::Map<String, Value>,
@@ -199,7 +203,7 @@ impl Clip {
             fade_out: Time::ZERO, color: identity_color(), transition_in: None, title: None, effects: vec![],
             keyframes: no_keyframes(), blend_mode: normal_blend(), masks: vec![], audio_effects: vec![], link_id: None,
             speed_ramp: None, reversed: false, freeze: false, slow_motion_quality: SlowMotionQuality::FrameSampling,
-            multicam_angle: None, stabilization: None, graphic: None, group_id: None,
+            multicam_angle: None, stabilization: None, graphic: None, group_id: None, audio_stream: None,
             extra: Default::default(),
         }
     }
@@ -400,6 +404,9 @@ pub struct ProjectSettings {
     /// False until the user picks the dynamic range; written only when set.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub dynamic_range_chosen: bool,
+    /// How a file with several sound tracks is placed (audio_streams.rs); written only when not the default.
+    #[serde(skip_serializing_if = "crate::audio_streams::AudioStreamLayout::is_separate")]
+    pub audio_stream_layout: crate::audio_streams::AudioStreamLayout,
 }
 
 /// What a project's picture is drawn and exported in: HDR.swift's `ProjectDynamicRange` (hdr.rs), under the name the
@@ -413,7 +420,7 @@ impl ProjectSettings {
 impl Default for ProjectSettings {
     fn default() -> Self {
         ProjectSettings { width: 1920, height: 1080, frame_rate: FrameRate::FPS30, size_chosen: false, default_fit: FitMode::Fit,
-                          dynamic_range: DynamicRange::Sdr, dynamic_range_chosen: false }
+                          dynamic_range: DynamicRange::Sdr, dynamic_range_chosen: false, audio_stream_layout: Default::default() }
     }
 }
 impl<'de> Deserialize<'de> for ProjectSettings {
@@ -421,12 +428,14 @@ impl<'de> Deserialize<'de> for ProjectSettings {
         #[derive(Deserialize)]
         #[serde(rename_all = "camelCase")]
         struct Raw { width: i64, height: i64, frame_rate: FrameRate, size_chosen: Option<bool>, default_fit: Option<FitMode>,
-                     dynamic_range: Option<DynamicRange>, dynamic_range_chosen: Option<bool> }
+                     dynamic_range: Option<DynamicRange>, dynamic_range_chosen: Option<bool>,
+                     audio_stream_layout: Option<crate::audio_streams::AudioStreamLayout> }
         let r = Raw::deserialize(d)?;
         // Older project files count as chosen.
         Ok(ProjectSettings { width: r.width, height: r.height, frame_rate: r.frame_rate,
             size_chosen: r.size_chosen.unwrap_or(true), default_fit: r.default_fit.unwrap_or_default(),
-            dynamic_range: r.dynamic_range.unwrap_or_default(), dynamic_range_chosen: r.dynamic_range_chosen.unwrap_or(false) })
+            dynamic_range: r.dynamic_range.unwrap_or_default(), dynamic_range_chosen: r.dynamic_range_chosen.unwrap_or(false),
+            audio_stream_layout: r.audio_stream_layout.unwrap_or_default() })
     }
 }
 
@@ -459,10 +468,10 @@ pub struct Project {
     /// while there is none. Read and change it through `panel()` and `set_panel`.
     #[serde(rename = "panel", skip_serializing_if = "Option::is_none", default)]
     pub panel_store: Option<crate::bins::ProjectPanel>,
-    /// Track, submix and master effects, submixes, outputs and sends (routing.rs); None, and not saved, while
-    /// nothing is set. Read and change it through `mix()` and `set_mix`.
+    /// Submixes, sends and the strips' effects (mix.rs); None, and not saved, while nothing is set. Read and
+    /// change it through `mix()` and `set_mix`.
     #[serde(rename = "mix", skip_serializing_if = "Option::is_none", default)]
-    pub mix_store: Option<crate::routing::MixRouting>,
+    pub mix_store: Option<crate::mix::MixRouting>,
     /// Set (and never saved) on a project made by `focused`: `tracks` are then this nested sequence's tracks.
     #[serde(skip)]
     pub focused_sequence: Option<Id>,

@@ -106,6 +106,8 @@ impl Project {
         // Sound effects only on media with sound.
         let sounds = item.kind == MediaKind::Audio || ((item.kind == MediaKind::Video || item.kind == MediaKind::Sequence) && item.has_audio);
         if !sounds || clip.freeze { out.audio_effects.clear(); }
+        // A sound track the new media doesn't have: its first.
+        if clip.audio_stream.is_some_and(|s| s > 0 && s >= item.audio_stream_count()) { out.audio_stream = None; }
         if item.has_no_length() {
             // A picture: normal speed from its start; keyframes stay where they were in the clip.
             out.speed = 1.0; out.speed_ramp = None; out.reversed = false; out.freeze = false;
@@ -127,7 +129,10 @@ impl Project {
             }
         };
         let latest = if clip.freeze { (item.duration - self.frame()).max(Time::ZERO) } else { (item.duration - need).max(Time::ZERO) };
-        let start = start.clamped(Time::ZERO, latest);
+        let mut start = start.clamped(Time::ZERO, latest);
+        // A nested sequence's time is on the project's frames: a compound clip starts in it on one (or unnesting it
+        // would cut its content between frames).
+        if item.kind == MediaKind::Sequence { start = self.settings.frame_rate.floor(start).max(Time::ZERO); }
         out.source_start = start;
         out.shift_source_keyframes(start - clip.source_start);
         Ok(out)
@@ -157,7 +162,11 @@ impl Project {
                 let member = p.tracks[t].clips[c].clone();
                 if member.media_id != main.media_id { continue; }
                 let kind = p.tracks[t].kind;
-                if Self::fits(&item, kind) {
+                if kind == TrackKind::Audio && member.id != main.id && !member.plays_all_audio_streams()
+                    && member.audio_stream_index() > 0 && member.audio_stream_index() >= item.audio_stream_count() {
+                    // The sound clip of a stream the new media doesn't have goes.
+                    gone.push(member.id);
+                } else if Self::fits(&item, kind) {
                     // Members play the same part of the same media, so they get the same start and stay in sync.
                     p.tracks[t].clips[c] = p.replaced(&member, kind, &item, alignment)?;
                     done.push(member.id);
