@@ -142,7 +142,7 @@ final class AppSession: ObservableObject {
     @MainActor
     @discardableResult
     func duplicateProject(_ id: UUID) throws -> ProjectSummary {
-        if let current, current.project.id == id, !current.saveNow() { throw SessionError.unsaved }
+        if let current, current.project.id == id, !current.ownsSavedSource() || !current.saveNow() { throw SessionError.unsaved }
         return try store.duplicate(id)
     }
 

@@ -1,6 +1,7 @@
 import AVFoundation
 import EditorCore
 import Foundation
+import UIKit
 
 // Voice-over: record the microphone while the timeline plays, and put the recording where it was recorded.
 extension EditorModel {
@@ -48,8 +49,12 @@ extension EditorModel {
         guard let url = voiceOver.stop() else { return }
         player.seek(to: start)
         pendingVoiceOvers += 1
+        let time = VoiceOverSaveTime()
         Task { @MainActor in
-            defer { self.pendingVoiceOvers -= 1 }
+            defer {
+                self.pendingVoiceOvers -= 1
+                time.finish()
+            }
             await self.placeVoiceOver(url, at: start)
         }
     }
@@ -99,6 +104,9 @@ extension EditorModel {
             _ = try project.insert(media: item.id, inTrack: track, at: start, mode: .overwrite)
         }
         if placed {
+            // The scene may already be in the background. Do not wait for
+            // another edit or the debounce timer to persist a finished take.
+            saveNow()
             // Made now, so the timeline can draw it straight away.
             waveforms.waveform(for: item) { _ in }
         } else {
@@ -115,5 +123,24 @@ extension EditorModel {
             return Int(item.name.dropFirst(prefix.count))
         }.max() ?? 0
         return prefix + String(highest + 1)
+    }
+}
+
+/// Keep the short file probe and project save together when the app goes
+/// into the background. Each pending take owns its own expiration handler.
+@MainActor
+private final class VoiceOverSaveTime {
+    private var task = UIBackgroundTaskIdentifier.invalid
+
+    init() {
+        task = UIApplication.shared.beginBackgroundTask(withName: "Save voice-over") { [weak self] in
+            MainActor.assumeIsolated { self?.finish() }
+        }
+    }
+
+    func finish() {
+        guard task != .invalid else { return }
+        UIApplication.shared.endBackgroundTask(task)
+        task = .invalid
     }
 }

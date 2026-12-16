@@ -74,10 +74,12 @@ extension EditorModel {
                 copy.media[index].fileName = ""
             }
         }
-        for name in ProjectArchive.sideFolders {
-            let folder = source.appendingPathComponent(name, isDirectory: true)
-            if files.fileExists(atPath: folder.path) {
-                try files.copyItem(at: folder, to: staging.appendingPathComponent(name, isDirectory: true))
+        // Relinking parks words beside the transcript folder. The recording
+        // aliases are needed to match an optimised file to the same source.
+        for name in ProjectArchive.sideFolders + ["Previous Transcripts", ".optimized-audio-sources.json"] {
+            let url = source.appendingPathComponent(name)
+            if files.fileExists(atPath: url.path) {
+                try files.copyItem(at: url, to: staging.appendingPathComponent(name))
             }
         }
         return copy

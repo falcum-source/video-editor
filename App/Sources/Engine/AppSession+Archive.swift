@@ -20,7 +20,7 @@ extension AppSession {
 
     @MainActor
     private func projectForArchive(_ id: UUID) throws -> Project {
-        if let current, current.project.id == id { current.saveNow() }
+        if let current, current.project.id == id, !current.ownsSavedSource() || !current.saveNow() { throw SessionError.unsaved }
         guard let project = store.savedProject(id) else { throw ArchiveFailure.nothingToShare }
         return project
     }

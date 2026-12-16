@@ -15,7 +15,7 @@ extension EditorModel {
     /// saved first, so the copy has its latest changes. Returns the copy (not opened).
     @MainActor
     func duplicateProject(_ id: UUID) async throws -> Project {
-        if id == project.id, store.contains(id) { saveNow() }
+        if id == project.id, store.contains(id), !ownsSavedSource() || !saveNow() { throw AppSession.SessionError.unsaved }
         let copy = try store.duplicate(id)
         return try store.savedProject(copy.id) ?? store.open(copy.id)
     }
