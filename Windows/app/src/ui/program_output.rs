@@ -78,9 +78,9 @@ impl ProgramOutput {
     pub fn chooser(&mut self, ctx: &egui::Context) {
         let Some((list, picked)) = &mut self.choosing else { return };
         let (mut go, mut close) = (false, false);
-        let modal = egui::Modal::new(egui::Id::new("program-output-chooser")).show(ctx, |ui| {
+        let modal = egui::Modal::new(egui::Id::new("program-output-chooser")).frame(super::widgets::dialog_frame(ctx)).show(ctx, |ui| {
             ui.set_width(360.0);
-            ui.label(RichText::new("Show program on").font(theme::bold(theme::HEADING_SIZE)).color(Color32::WHITE));
+            super::widgets::dialog_title(ui, "Show program on", true);
             ui.add_space(6.0);
             for (i, d) in list.iter().enumerate() { ui.radio_value(picked, i, display_title(i, d)); }
             ui.add_space(6.0);

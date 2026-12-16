@@ -611,7 +611,7 @@ impl EditorScreen {
         let (mut save, mut close) = (false, false);
         let modal = egui::Modal::new(egui::Id::new("save-workspace")).frame(super::widgets::dialog_frame(ctx)).show(ctx, |ui| {
             ui.set_width(320.0);
-            ui.label(RichText::new("New workspace").font(theme::bold(theme::HEADING_SIZE)).color(egui::Color32::WHITE));
+            super::widgets::dialog_title(ui, "New workspace", true);
             ui.add_space(6.0);
             let field = ui.add(egui::TextEdit::singleline(&mut name).hint_text("Name").desired_width(f32::INFINITY));
             field.widget_info(|| egui::WidgetInfo::text_edit(true, name.clone(), "", "Workspace name"));
@@ -1679,7 +1679,7 @@ impl EditorScreen {
         let mut apply = false;
         let modal = egui::Modal::new(egui::Id::new("speed-dialog")).frame(super::widgets::dialog_frame(ctx)).show(ctx, |ui| {
             ui.set_width(300.0);
-            ui.label(RichText::new("Clip speed").font(theme::bold(theme::HEADING_SIZE)).color(egui::Color32::WHITE));
+            super::widgets::dialog_title(ui, "Clip speed", true);
             ui.add_space(6.0);
             ui.horizontal(|ui| {
                 ui.label("Speed");
