@@ -42,12 +42,12 @@ pub enum Action {
     // The Source monitor's edits and their opposites on the timeline (source_monitor.rs)
     InsertSource, OverwriteSource, MakeSubclip,
     // Clip tools with a window, and groups (clip_tools.rs); media whose file is missing (relink.rs)
-    PipLayout, Group, Ungroup, PasteAttributes, RemoveAttributes, ReplaceClip, RelinkMedia,
+    PipLayout, Group, Ungroup, PasteAttributes, RemoveAttributes, ReplaceClip, RelinkMedia, BackgroundRender,
 }
 
 impl Action {
     /// Every action, in menu order.
-    pub const ALL: [Action; 180] = {
+    pub const ALL: [Action; 181] = {
         use Action::*;
         [NewProject, NewSequence, OpenProject, Save, Import, ImportProject, Export, CloseProject, Exit,
          ArchiveProject, Versions, OpenArchive, ExportQueue, ProjectSettings, PlayAround, SoundReview, Caches, ExportFrame, ExportGif, ExportForEditors, ExportChapters,
@@ -67,7 +67,7 @@ impl Action {
          Shortcuts, CheckUpdates, About, GettingStarted,
          AutoCaptions, Stabilize, TrackObject, ReverseClip, ImportSubtitles, ExportSubtitles, ShowCaptions, ShowProxies, ShowTranscript, ShowTemplates, ShowLibrary,
          InsertSource, OverwriteSource, MakeSubclip,
-         PipLayout, Group, Ungroup, PasteAttributes, RemoveAttributes, ReplaceClip, RelinkMedia]
+         PipLayout, Group, Ungroup, PasteAttributes, RemoveAttributes, ReplaceClip, RelinkMedia, BackgroundRender]
     };
 
     /// The words in menus and in the shortcuts list.
@@ -115,6 +115,7 @@ impl Action {
             InsertSource => "Insert from source", OverwriteSource => "Overwrite from source", MakeSubclip => "Make subclip from source in to out",
             PipLayout => "Picture in picture…", Group => "Group", Ungroup => "Ungroup", PasteAttributes => "Paste attributes…",
             RemoveAttributes => "Remove attributes…", ReplaceClip => "Replace with clip…", RelinkMedia => "Relink media…",
+            BackgroundRender => "Render in background",
         }
     }
 
@@ -147,6 +148,7 @@ impl Action {
             PipLayout | Group | Ungroup | ReplaceClip => "Clip",
             PasteAttributes | RemoveAttributes => "Edit",
             RelinkMedia => "File",
+            BackgroundRender => "Sequence",
         }
     }
 

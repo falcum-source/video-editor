@@ -102,6 +102,9 @@ pub struct Prefs {
     pub audio_scrubbing: bool,
     /// How J and L sound at speeds other than 1×.
     pub shuttle_sound: crate::media::scrub_sound::ShuttleSound,
+    /// While nothing happens for a few seconds, the heavy parts of in to out (or of the whole timeline) are rendered
+    /// to the render cache (Sequence > Render in background).
+    pub background_render: bool,
 }
 
 impl Default for Prefs {
@@ -110,7 +113,7 @@ impl Default for Prefs {
             autosave_minutes: 5, autosave_keep: 10, preview_quality: Default::default(), renderer: Renderer::Auto,
             cache_folder: None, cache_limit_gb: crate::render_cache::store::DEFAULT_LIMIT as f64 / 1e9, transition_seconds: 1.0, default_transition: "crossDissolve".into(), audio_crossfade_seconds: 1.0,
             still_seconds: 5.0, snap: true, check_updates: true, ui_scale: 1.0, high_contrast: false, microphone: None, library_folder: None, timeline_look: Default::default(), project_columns_off: None, pre_roll_seconds: 2.0, post_roll_seconds: 2.0, time_display: TimeDisplay::Timecode, audio_output: None,
-            audio_scrubbing: true, shuttle_sound: Default::default(),
+            audio_scrubbing: true, shuttle_sound: Default::default(), background_render: false,
         }
     }
 }

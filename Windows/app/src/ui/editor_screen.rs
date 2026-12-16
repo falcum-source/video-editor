@@ -381,6 +381,7 @@ impl EditorScreen {
             .chain(if self.workspaces.in_front(Panel::Transcript) { self.analysis.transcript.cut_preview() } else { vec![] }).collect();
         self.preview.proxies = self.analysis.preview_files(&self.editor);
         self.render_cache.tick(&self.editor, ctx);
+        self.render_cache.background_tick(&self.editor, ctx, crate::prefs::get().background_render);
         self.preview.cached = self.render_cache.cached_at(&self.editor, self.editor.playhead());
         self.timeline.render_bar = self.render_cache.bar(&self.editor);
         if let Some(rx) = &self.picked {
@@ -1116,6 +1117,7 @@ impl EditorScreen {
         for a in Action::ALL { s.enabled.insert(a, self.can(a)); }
         for (a, p) in PANEL_ACTIONS { s.checked.insert(a, self.workspaces.in_front(p)); }
         s.checked.insert(Action::TogglePlaybackStats, self.layout.playback_stats);
+        s.checked.insert(Action::BackgroundRender, crate::prefs::get().background_render);
         s.checked.insert(Action::ToggleMulticamView, self.multicam_view);
         s.checked.insert(Action::ProgramOutput, self.output.is_showing());
         {
@@ -1495,6 +1497,13 @@ impl EditorScreen {
             OverwriteSource => self.source_edit(editor_core::SourceEditMode::Overwrite, false),
             PipLayout => self.clip_tools.open_pip(),
             RelinkMedia => self.relink.open(),
+            BackgroundRender => {
+                let mut prefs = crate::prefs::get();
+                prefs.background_render = !prefs.background_render;
+                let on = prefs.background_render;
+                if let Err(e) = crate::prefs::set(prefs) { self.editor.show_message(e); }
+                self.editor.show_message(if on { "Render in background: on. The heavy parts of in to out (or the whole timeline) render while you pause." } else { "Render in background: off." });
+            }
             Group => self.editor.group_selection(),
             Ungroup => self.editor.ungroup_selection(),
             PasteAttributes => { let ids = self.editor.selected_ids(); self.clip_tools.open_paste_attributes(self.editor.project(), &self.clipboard, &ids); }

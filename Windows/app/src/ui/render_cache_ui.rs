@@ -10,6 +10,15 @@ use std::time::{Duration, Instant};
 /// After an edit, units are worked out again once the project has stayed the same this long (not during a drag).
 const SETTLE: Duration = Duration::from_millis(300);
 
+/// Render in background waits this long after the last thing done (an edit, a key, the pointer moving).
+const IDLE: Duration = Duration::from_secs(3);
+
+/// Whether a background render should start now: switched on, the units fresh, nothing playing or being dragged, no
+/// render going, quiet for a while, and not already tried for this state of the project.
+pub fn should_start(on: bool, usable: bool, busy: bool, rendering: bool, quiet: bool, tried: bool) -> bool {
+    on && usable && !busy && !rendering && quiet && !tried
+}
+
 /// The bar is worked out again at most this often (the finished files are looked at once a second anyway).
 const BAR_EVERY: Duration = Duration::from_millis(250);
 
@@ -29,6 +38,13 @@ pub struct CacheUi {
     /// Units being worked out on a thread of their own (hashing every clip takes tens of ms on a long project),
     /// for the generation given.
     working: Option<(u64, crossbeam_channel::Receiver<Vec<Unit>>)>,
+    /// Rendering in the background (Sequence > Render in background), for that generation of the project.
+    background: Option<u64>,
+    /// The generation a background render was last started or found nothing to do for: not tried again until the
+    /// project changes (None: try again, after playing stopped one).
+    tried: Option<u64>,
+    /// When the person last did something (an edit, a key, the pointer).
+    last_activity: Option<Instant>,
 }
 
 impl CacheUi {
@@ -76,6 +92,41 @@ impl CacheUi {
             }
         } else {
             ctx.request_repaint_after(SETTLE);
+        }
+    }
+
+    /// Render in background: called every frame after `tick`. Once nothing has happened for `IDLE`, nothing plays and
+    /// no render is going, the heavy parts of in to out (of the whole timeline when there are no marks) are rendered;
+    /// playing, an edit, or the setting turned off stops it (what was finished is kept), and it starts again once
+    /// idle. A render asked for from the menu is never stopped here.
+    pub fn background_tick(&mut self, editor: &Editor, ctx: &egui::Context, on: bool) {
+        if ctx.input(|i| !i.events.is_empty() || i.pointer.is_moving()) || self.changed_at.is_some_and(|t| t.elapsed() < IDLE) {
+            self.last_activity = Some(Instant::now());
+        }
+        if let Some(generation) = self.background {
+            if !self.cache.is_rendering() { self.background = None; }
+            else if !on || editor.is_playing() || generation != self.generation {
+                self.cache.cancel();
+                self.background = None;
+                self.tried = None;
+                self.bar = None;
+            }
+            return;
+        }
+        let quiet = self.last_activity.is_none_or(|t| t.elapsed() >= IDLE);
+        let wanted = should_start(on, self.usable(editor), editor.is_playing() || editor.is_dragging(), self.cache.is_rendering(),
+            quiet, self.tried == Some(self.generation));
+        if !wanted {
+            if on && !quiet { ctx.request_repaint_after(IDLE); }
+            return;
+        }
+        self.tried = Some(self.generation);
+        let project = editor.root_project();
+        let within = project.marked_range();
+        let n = self.cache.render(project, editor.media_folder(), &self.units, editor.playhead(), within, within.is_none());
+        if n > 0 {
+            self.background = Some(self.generation);
+            self.bar = None;
         }
     }
 
@@ -145,7 +196,8 @@ impl CacheUi {
         if !self.cache.is_rendering() { return None; }
         let p = self.cache.progress()?;
         let share = if p.total > 0 { (p.done as f32 + p.current_progress) / p.total as f32 } else { 0.0 };
-        Some(format!("Rendering {} of {} ({:.0}%)", (p.done + 1).min(p.total), p.total, share * 100.0))
+        let what = if self.background.is_some() { "Rendering in background" } else { "Rendering" };
+        Some(format!("{what} {} of {} ({:.0}%)", (p.done + 1).min(p.total), p.total, share * 100.0))
     }
 }
 
@@ -158,4 +210,20 @@ fn selected_span(editor: &Editor) -> Option<editor_core::TimeRange> {
         b = Some(b.map_or(c.end(), |x: editor_core::Time| x.max(c.end())));
     }
     Some(editor_core::TimeRange::new(a?, b? - a?))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::should_start;
+
+    #[test]
+    fn a_background_render_waits_for_quiet_and_runs_once_per_change() {
+        assert!(should_start(true, true, false, false, true, false));
+        assert!(!should_start(false, true, false, false, true, false), "switched off");
+        assert!(!should_start(true, false, false, false, true, false), "units not worked out yet");
+        assert!(!should_start(true, true, true, false, true, false), "playing or dragging");
+        assert!(!should_start(true, true, false, true, true, false), "a render is going");
+        assert!(!should_start(true, true, false, false, false, false), "something happened just now");
+        assert!(!should_start(true, true, false, false, true, true), "already tried for this project");
+    }
 }
