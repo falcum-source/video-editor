@@ -32,7 +32,62 @@ final class TimelineDiamondIndexTests: XCTestCase {
         }
     }
 
+    func testClipMountWaitsForSelectionAndCoalescesTrackedChannelsBeforeRetime() {
+        let scale = TimelineScale(rate: .fps30, duration: Time(seconds: 10))
+        var clip = Clip(mediaID: UUID(), start: Time(seconds: 1), duration: Time(seconds: 6),
+                        sourceStart: Time(seconds: 0.75), linkID: UUID())
+        clip.reversed = true
+        clip.speedRamp = [SpeedKey(time: .zero, speed: 0.45), SpeedKey(time: clip.duration, speed: 1.55)]
+        let keys = (0..<1000).map { Keyframe(time: Time(seconds: Double($0) / 120), value: 0.3) }
+        let audio = TimelineDiamondIndex(clip)
+        XCTAssertFalse(audio.pending)
+        clip.keyframes.x = keys
+        clip.keyframes.y = keys
+        var mask = Mask(shape: .ellipse)
+        for p in [MaskParameter.centerX, .centerY, .width, .height] { mask[p].keyframes = keys }
+        clip.masks = [mask]
+        let video = TimelineDiamondIndex(clip)
+        let expected = keys.compactMap { KeyframeTrack.position($0, in: clip) }.sorted()
+        for x in 0..<120 {
+            XCTAssertTrue(video.visible(scale: scale, left: CGFloat(x), width: 60, selected: false).isEmpty)
+        }
+        XCTAssertTrue(video.pending)
+        XCTAssertTrue(audio.visible(scale: scale, left: 0, width: 720, selected: true).isEmpty)
+        XCTAssertEqual(Array(video.visible(scale: scale, left: 0, width: 720, selected: true)), expected)
+        XCTAssertFalse(video.pending)
+        XCTAssertTrue(video.visible(scale: scale, left: 0, width: 720, selected: false).isEmpty)
+        let slice = video.visible(scale: scale, left: 100, width: 40, selected: true)
+        XCTAssertEqual(Array(slice), expected.filter { (100...140).contains(scale.x($0)) })
+        XCTAssertFalse(video.pending)
+    }
+
     #if canImport(UIKit)
+    @MainActor
+    func testLinkedSelectionKeepsBothTraitsAndOnlyItsOwnKeys() throws {
+        let parent = UIView()
+        let scale = TimelineScale(rate: .fps30, duration: Time(seconds: 4), pointsPerSecond: 50)
+        let link = UUID()
+        var cells: [TimelineClip] = []
+        for i in 1...2 {
+            let cell = TimelineClip(frame: CGRect(x: 0, y: 0, width: 120, height: 44))
+            var clip = Clip(mediaID: UUID(), start: .zero, duration: scale.duration, linkID: link)
+            clip.keyframes[i == 1 ? .x : .volume] = [Keyframe(time: Time(seconds: Double(i)), value: 0.3)]
+            parent.addSubview(cell)
+            cell.showKeyframes(clip, scale: scale, left: 0, selected: false)
+            XCTAssertTrue(cell.accessibilityTraits.contains(.button))
+            XCTAssertFalse(cell.accessibilityTraits.contains(.selected))
+            cells.append(cell)
+        }
+        for cell in cells { cell.isSelected = true }
+        for (i, cell) in cells.enumerated() {
+            XCTAssertTrue(cell.accessibilityTraits.contains(.selected))
+            let layer = try XCTUnwrap(cell.layer.sublayers?.compactMap { $0 as? CAShapeLayer }.first)
+            XCTAssertEqual(layer.path?.boundingBox.midX, CGFloat(i + 1) * 50)
+        }
+        cells[0].isSelected = false
+        XCTAssertTrue(cells[1].accessibilityTraits.contains(.selected))
+    }
+
     @MainActor
     func testSelectionAndReuseWithTheSameClipIDAfterTrim() throws {
         let parent = UIView()
