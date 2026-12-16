@@ -45,15 +45,14 @@ final class AudioAnalysisProgress: ObservableObject {
     }
 
     /// A reporter for part `index` of `parts` (several files read one after the other), callable from any thread.
-    func reporter(part index: Int = 0, of parts: Int = 1) -> (Double) -> Void {
+    @MainActor
+    func reporter(part index: Int = 0, of parts: Int = 1) -> @Sendable (Double) -> Void {
         let run = self.run
         let n = Double(max(1, parts))
-        return { [weak self] value in
-            DispatchQueue.main.async {
-                guard let self, self.job != nil, self.run == run else { return }
-                let next = min(1, max(self.fraction, (Double(index) + min(max(value, 0), 1)) / n))
-                if next != self.fraction { self.fraction = next }
-            }
+        return MediaReadProgress.reporter { [weak self] value in
+            guard let self, self.job != nil, self.run == run else { return }
+            let next = min(1, max(self.fraction, (Double(index) + min(max(value, 0), 1)) / n))
+            if next != self.fraction { self.fraction = next }
         }
     }
 
