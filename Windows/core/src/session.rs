@@ -123,6 +123,8 @@ struct Request {
     level: Option<f64>,
     pre_fader: Option<bool>,
     strip: Option<String>,
+    /// A pass of a strip's fader or pan automation, for `setMixAutomation`.
+    points: Option<Vec<AutomationPoint>>,
     // `autoCensor` (censor.rs): a transcript used for every media file, the clean-up rules, the sound for every
     // swear word found, the bleep's pitch, the replacement's samples, and whether censors whose word is gone go too.
     transcript: Option<crate::transcript::Transcript>,
@@ -194,6 +196,12 @@ struct Request {
     frame_rate: Option<crate::time::FrameRate>,
 }
 
+#[derive(Deserialize)]
+struct AutomationPoint {
+    time: Time,
+    value: f64,
+}
+
 pub struct Session {
     history: History,
     /// The nested sequence being edited (`openSequence`): edits work on its tracks, as in the iPad app.
@@ -228,6 +236,11 @@ fn mix_strip(r: &Request) -> Result<crate::mix::MixStrip, String> {
         Some("submix") => Ok(MixStrip::Submix(need(r.submix_id)?)),
         _ => Err(MISSING.to_string()),
     }
+}
+
+fn mix_automation_parameter(r: &Request) -> Result<crate::mix::MixAutomation, String> {
+    let name = need(r.parameter.clone())?;
+    crate::mix::MixAutomation::from_raw(&name).ok_or_else(|| format!("Unknown request: parameter {name}"))
 }
 
 /// What edits work on: the open nested sequence's tracks in place of the timeline's, or the project.
@@ -1114,6 +1127,15 @@ impl Session {
             "removeMixEffectKeyframe" => {
                 let (strip, e, key, time) = (mix_strip(&r)?, need(r.effect_id)?, need(r.key.clone())?, need(r.time)?);
                 edit(perform(h, open, "Remove mix keyframe", |p| p.remove_mix_effect_keyframe(&key, e, strip, time)))?;
+            }
+            "setMixAutomation" => {
+                let (strip, param, points) = (mix_strip(&r)?, mix_automation_parameter(&r)?, need(r.points.as_ref())?);
+                let points: Vec<(Time, f64)> = points.iter().map(|p| (p.time, p.value)).collect();
+                edit(perform(h, open, "Mix automation", |p| p.set_mix_automation(&points, param, strip)))?;
+            }
+            "clearMixAutomation" => {
+                let (strip, param) = (mix_strip(&r)?, mix_automation_parameter(&r)?);
+                edit(perform(h, open, "Clear mix automation", |p| p.clear_mix_automation(param, strip)))?;
             }
             "setMixVoiceMic" => {
                 let (strip, e, mic) = (mix_strip(&r)?, need(r.effect_id)?, need(r.voice_mic.clone())?);

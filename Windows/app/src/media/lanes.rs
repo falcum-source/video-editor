@@ -6,8 +6,9 @@
 //! Without routing (no track or master effects, submixes or sends) none of this is used: the fader, master and pan
 //! go straight into each clip's gain, as before.
 
-use super::audio_fx::{AudioEffect, EffectChain};
+use super::audio_fx::{AudioEffect, EffectChain, STRETCH};
 use super::maths::TrackPeaks;
+use editor_core::keyframes::{keyframe_value, Keyframe};
 use editor_core::Time;
 use std::sync::Arc;
 
@@ -19,6 +20,9 @@ pub struct StagePlan {
     pub pan: f64,
     /// The meter that shows the sound after this stage (`TrackPeaks`' slot: a track's, or a submix's).
     pub meter: Option<usize>,
+    /// Automation (timeline time): when there are keyframes they give the gain and pan over time instead.
+    pub gain_keys: Vec<Keyframe>,
+    pub pan_keys: Vec<Keyframe>,
 }
 
 /// A heard track's lane and the paths it takes.
@@ -42,12 +46,17 @@ struct Stage {
     gain: f32,
     pan: (f32, f32),
     meter: Option<usize>,
+    gain_keys: Vec<Keyframe>,
+    pan_keys: Vec<Keyframe>,
 }
 
 impl Stage {
     fn new(plan: &StagePlan, rate: u32, ch: usize) -> Stage {
         let (l, r) = super::mix::pan_gains(plan.pan);
-        Stage { chain: EffectChain::new(&plan.effects, rate, ch), gain: plan.gain, pan: (l as f32, r as f32), meter: plan.meter }
+        Stage {
+            chain: EffectChain::new(&plan.effects, rate, ch), gain: plan.gain, pan: (l as f32, r as f32), meter: plan.meter,
+            gain_keys: plan.gain_keys.clone(), pan_keys: plan.pan_keys.clone(),
+        }
     }
 
     /// Takes new settings for the same effects; false when the effects themselves differ.
@@ -57,7 +66,41 @@ impl Stage {
         self.gain = plan.gain;
         self.pan = (l as f32, r as f32);
         self.meter = plan.meter;
+        self.gain_keys.clone_from(&plan.gain_keys);
+        self.pan_keys.clone_from(&plan.pan_keys);
         true
+    }
+}
+
+impl Stage {
+    /// Gain and pan (left, right) at a timeline time, from the automation where there is some.
+    fn at(&self, t: Time) -> (f32, f32, f32) {
+        let g = if self.gain_keys.is_empty() { self.gain } else { keyframe_value(&self.gain_keys, t, self.gain as f64).clamp(0.0, 4.0) as f32 };
+        let (l, r) = if self.pan_keys.is_empty() { self.pan } else {
+            let (l, r) = super::mix::pan_gains(keyframe_value(&self.pan_keys, t, 0.0));
+            (l as f32, r as f32)
+        };
+        (g, l, r)
+    }
+
+    /// Automated gain and pan over a block whose first frame is at `start`: in stretches of `STRETCH` frames,
+    /// each moving in a straight line from its start's values to its end's, so a moving fader never steps.
+    fn ramp(&self, x: &mut [f32], ch: usize, start: Time, flicks_per_frame: f64) {
+        let time = |k: usize| start + Time((k as f64 * flicks_per_frame).round() as i64);
+        for (n, stretch) in x.chunks_mut(STRETCH * ch).enumerate() {
+            let frames = stretch.len() / ch;
+            let (g0, l0, r0) = self.at(time(n * STRETCH));
+            let (g1, l1, r1) = self.at(time(n * STRETCH + frames));
+            for (i, frame) in stretch.chunks_exact_mut(ch).enumerate() {
+                let f = i as f32 / frames.max(1) as f32;
+                let g = g0 + (g1 - g0) * f;
+                let (l, r) = (l0 + (l1 - l0) * f, r0 + (r1 - r0) * f);
+                for (c, s) in frame.iter_mut().enumerate() {
+                    let pan = if ch >= 2 && c == 0 { l } else if ch >= 2 && c == 1 { r } else { 1.0 };
+                    *s *= g * pan;
+                }
+            }
+        }
     }
 }
 
@@ -151,7 +194,9 @@ impl LaneMixer {
                 for stage in path.iter_mut() {
                     stage.chain.run_timeline(&mut self.work, start, flicks_per_frame);
                     let (g, (pl, pr)) = (stage.gain, stage.pan);
-                    if g != 1.0 || pl != 1.0 || pr != 1.0 {
+                    if !stage.gain_keys.is_empty() || !stage.pan_keys.is_empty() {
+                        stage.ramp(&mut self.work, ch, start, flicks_per_frame);
+                    } else if g != 1.0 || pl != 1.0 || pr != 1.0 {
                         for frame in self.work.chunks_exact_mut(ch) {
                             for (c, s) in frame.iter_mut().enumerate() {
                                 let pan = if ch >= 2 && c == 0 { pl } else if ch >= 2 && c == 1 { pr } else { 1.0 };
@@ -179,7 +224,7 @@ mod tests {
     use super::*;
     use crate::media::audio_fx::AudioEffectKind;
 
-    fn stage(gain: f32, pan: f64) -> StagePlan { StagePlan { effects: vec![], gain, pan, meter: None } }
+    fn stage(gain: f32, pan: f64) -> StagePlan { StagePlan { effects: vec![], gain, pan, meter: None, gain_keys: vec![], pan_keys: vec![] } }
 
     #[test]
     fn each_path_is_added_with_its_gains_and_pans() {
@@ -203,6 +248,22 @@ mod tests {
         assert!((out[1] - 0.4).abs() < 1e-6, "{out:?}");
         // No stage is the track's meter here.
         assert_eq!(peaks.0[1], [0.0, 0.0]);
+    }
+
+    #[test]
+    fn automation_ramps_the_gain_without_steps() {
+        let key = |t: f64, v: f64| Keyframe::new(Time::seconds(t), v, editor_core::easing::Easing::Linear);
+        let mut ramp = stage(0.5, 0.0);
+        ramp.gain_keys = vec![key(0.0, 1.0), key(1.0, 0.0)];
+        let plan = Arc::new(RoutingPlan { lanes: vec![LanePlan { track: 0, meter: 0, paths: vec![vec![ramp]] }] });
+        let mut m = LaneMixer::new(plan, 48_000, 1, 48_000);
+        m.begin(48_000);
+        m.lane(0).unwrap().iter_mut().for_each(|s| *s = 1.0);
+        let mut out = vec![0.0f32; 48_000];
+        m.finish(&mut out, Time::ZERO, 14_700.0, None);
+        // From 1 down to 0 over the second, never stepping by more than a little, ignoring the static 0.5.
+        assert!((out[0] - 1.0).abs() < 1e-3 && (out[24_000] - 0.5).abs() < 1e-3 && out[47_999] < 1e-3, "{} {} {}", out[0], out[24_000], out[47_999]);
+        assert!(out.windows(2).all(|w| (w[0] - w[1]).abs() < 1e-3));
     }
 
     #[test]
