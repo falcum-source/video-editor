@@ -36,7 +36,9 @@ mod windows_writer;
 
 // The preview draws its frames with the export's drawer (ui/program.rs).
 pub(crate) use driver::{card_renderer, draw_frame, draw_frame_gpu, time_export, Kept, Media, PatternMedia, VideoSource};
-pub(crate) use picture::{quarter_turns, Picture};
+pub(crate) use picture::Picture;
+#[cfg(windows)]
+pub(crate) use picture::quarter_turns;
 #[cfg(windows)]
 pub(crate) use windows_media::read_p010;
 /// The processor's 10-bit conversions, which the GPU renderer's tests compare with.

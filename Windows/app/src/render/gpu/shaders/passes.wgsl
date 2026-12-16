@@ -706,11 +706,38 @@ fn colour(@builtin(global_invocation_id) id: vec3<u32>) {
                       dot(vec3<f32>(pf(12u), pf(13u), pf(14u)), c));
     }
     if ((flags & 8u) != 0u) {
+        // An HDR picture drawn for HDR: the grade works on the light up to white, what is above is added back.
+        var above = vec3<f32>(0.0);
+        if ((flags & 32768u) != 0u) { above = max(c - vec3<f32>(1.0), vec3<f32>(0.0)); c = min(c, vec3<f32>(1.0)); }
         c = to_display3(c);
+        if ((flags & 8192u) != 0u) {
+            // Lumetri's tone (`color::ToneOps`): highlights, shadows, whites, blacks at D[t…t+3].
+            let t = pu(16u);
+            let y = clamp(luma709(c), 0.0, 1.0);
+            let push = 0.25 * (D[t + 1u] * (1.0 - ramp(y, 0.0, 0.6)) + D[t] * ramp(y, 0.4, 1.0))
+                + 0.15 * (D[t + 3u] * (1.0 - ramp(y, 0.0, 0.25)) + D[t + 2u] * ramp(y, 0.75, 1.0));
+            c = c + vec3<f32>(push);
+        }
         if ((flags & 16u) != 0u) { c = lut_apply(c, 48u, L0); }
         if ((flags & 32u) != 0u) {
             let looked = lut_apply(c, 56u, L1);
             c = c + (looked - c) * pf(15u);
+        }
+        if ((flags & 16384u) != 0u) {
+            // The creative section (`color::CreativeOps`): vibrance, faded film, the shadow and highlight tints
+            // (times their amounts) and the pivot, at D[k…k+8].
+            let k = pu(17u);
+            if (D[k] != 0.0) {
+                let y = luma709(c);
+                let v = max(1.0 + D[k] * (1.0 - hue_sat_turns(c).y), 0.0);
+                c = vec3<f32>(y) + (c - vec3<f32>(y)) * v;
+            }
+            if (D[k + 1u] != 0.0) { c = c + (vec3<f32>(0.12) + c * 0.82 - c) * D[k + 1u]; }
+            let st = vec3<f32>(D[k + 2u], D[k + 3u], D[k + 4u]);
+            let ht = vec3<f32>(D[k + 5u], D[k + 6u], D[k + 7u]);
+            let pivot = D[k + 8u];
+            let y = clamp(luma709(c), 0.0, 1.0);
+            c = c + (st * (1.0 - ramp(y, 0.0, 2.0 * pivot)) + ht * ramp(y, 2.0 * pivot - 1.0, 1.0));
         }
         let cur = pu(7u);
         if ((flags & 64u) != 0u) {
@@ -767,9 +794,39 @@ fn colour(@builtin(global_invocation_id) id: vec3<u32>) {
                 c = c + (changed - c) * m;
             }
         }
-        c = to_linear3(c);
+        c = to_linear3(c) + above;
     }
     put(id, vec4<f32>(c * a, a));
+}
+
+// The grade's vignette (`render::grade_on_picture`, `GradeVignette`): 0 amount, 1 midpoint, 2 roundness, 3 feather,
+// 4 the picture's width over its height, 5 keep the light above white (HDR drawn for HDR).
+@compute @workgroup_size(8, 8)
+fn grade_vignette(@builtin(global_invocation_id) id: vec3<u32>) {
+    if (outside(id)) { return; }
+    let s = here(id);
+    let a = s.a;
+    if (a <= 0.0) { put(id, s); return; }
+    let size = vec2<f32>(textureDimensions(dst));
+    let x = (f32(id.x) + 0.5) / size.x - 0.5;
+    let y = (f32(id.y) + 0.5) / size.y - 0.5;
+    let round = pf(2u);
+    let xs = abs(x) * 2.0 * (1.0 + (pf(4u) - 1.0) * max(round, 0.0));
+    let ys = abs(y) * 2.0;
+    let p = 2.0 * pow(4.0, max(-round, 0.0));
+    // pow of 0 isn't defined everywhere: 0 by hand.
+    let sum = select(0.0, pow(xs, p), xs > 0.0) + select(0.0, pow(ys, p), ys > 0.0);
+    let d = select(0.0, pow(sum, 1.0 / p), sum > 0.0);
+    let r = 0.3 + 0.7 * pf(1u);
+    let soft = max(pf(3u), 0.01);
+    let k = ramp(d, r - soft / 2.0, r + soft / 2.0) * pf(0u);
+    if (k == 0.0) { put(id, s); return; }
+    var c = s.rgb / a;
+    var above = vec3<f32>(0.0);
+    if (pu(5u) != 0u) { above = max(c - vec3<f32>(1.0), vec3<f32>(0.0)); c = min(c, vec3<f32>(1.0)); }
+    c = to_display3(c);
+    if (k < 0.0) { c = c * (1.0 + k); } else { c = c + (vec3<f32>(1.0) - c) * k; }
+    put(id, vec4<f32>((to_linear3(c) + above) * a, a));
 }
 
 // MARK: Masks (render/masks.rs)

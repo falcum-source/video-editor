@@ -87,11 +87,11 @@ pub struct Engine {
 }
 
 /// Every pass, for `warm_up` and the background compile.
-const ENTRIES: [&str; 50] = [
+const ENTRIES: [&str; 51] = [
     "in_rgba8", "in_rgba16", "in_nv12", "copy", "scale", "gauss", "box_blur", "comb_line", "comb_zoom", "spin", "grow", "bloom", "sharpen",
     "vignette", "chroma_key", "grain", "pixelate", "warp", "rgb_split", "glitch", "rgb_apart", "vhs", "flash", "whiten",
     "mirror", "kaleidoscope", "lens", "posterize", "invert", "letterbox", "pad", "colourise", "outline_under",
-    "outline_over", "hdr_in", "colour", "mask_cut", "mask_redact", "subject_stretch", "subject_mix", "halve", "place", "light_leak", "luma_fade", "finish",
+    "outline_over", "hdr_in", "colour", "mask_cut", "mask_redact", "subject_stretch", "subject_mix", "grade_vignette", "halve", "place", "light_leak", "luma_fade", "finish",
     "blend", "fill", "encode", "nv12", "p010",
 ];
 

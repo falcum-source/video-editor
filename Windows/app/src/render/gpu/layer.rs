@@ -3,10 +3,10 @@
 
 use super::engine::{Engine, Params, Tex};
 use crate::export::plan::Affine;
-use crate::render::color::{hue_value, white_balance, MonotoneCubic};
+use crate::render::color::{hue_value, white_balance, CreativeOps, MonotoneCubic, ToneOps};
 use crate::analysis::subject_masks::SubjectMasks;
 use crate::render::effects::{hash21, hsb, motion, Affine2};
-use crate::render::look::{ColorAdjustment, Effect, EffectKind, Mask, MaskMode, MaskShape};
+use crate::render::look::{ColorAdjustment, Effect, EffectKind, Grade, Mask, MaskMode, MaskShape};
 use crate::render::lut::{CubeLut, LutKind, LutLibrary};
 use crate::render::place::Rect;
 use editor_core::{Time, TransitionDirection, TransitionKind as K};
@@ -409,7 +409,7 @@ fn lut_params(e: &mut Engine, p: Params, at: usize, table: &Arc<CubeLut>) -> (Pa
 }
 
 /// The clip's colour (`render::adjust`); consumes `t`.
-pub fn colour(e: &mut Engine, t: Tex, c: &ColorAdjustment, source_time: Time, luts: &LutLibrary) -> Tex {
+pub fn colour(e: &mut Engine, t: Tex, c: &ColorAdjustment, source_time: Time, luts: &LutLibrary, keep_highlights: bool) -> Tex {
     if c.is_identity() { return t; }
     let mut flags = 0u32;
     let mut p = Params::new();
@@ -429,6 +429,20 @@ pub fn colour(e: &mut Engine, t: Tex, c: &ColorAdjustment, source_time: Time, lu
     if !c.is_basic_only() {
         let g = &c.grade;
         let mut grade = 0u32;
+        if keep_highlights { grade |= 32768; }
+        if !g.tone.is_identity() {
+            let t = ToneOps::new(&g.tone);
+            p = p.u(16, e.push_data(&[t.highlights, t.shadows, t.whites, t.blacks]));
+            grade |= 8192;
+        }
+        if let Some(k) = CreativeOps::new(&g.creative) {
+            let mut v = vec![k.vibrance, k.faded_film];
+            v.extend(k.shadow);
+            v.extend(k.highlight);
+            v.push(k.pivot);
+            p = p.u(17, e.push_data(&v));
+            grade |= 16384;
+        }
         if let Some(m) = &g.color_match {
             let table = luts.match_table(m);
             let (q, l) = lut_params(e, p, 48, &table);
@@ -487,13 +501,31 @@ pub fn colour(e: &mut Engine, t: Tex, c: &ColorAdjustment, source_time: Time, lu
             }
             p = p.f(41, turn.cos() as f32).f(42, turn.sin() as f32).f(43, s.saturation as f32).f(44, s.brightness as f32);
         }
-        if grade != 0 { flags |= 8 | grade; }
+        // Keeping the light above white alone draws nothing.
+        if grade & !32768 != 0 { flags |= 8 | grade; }
     }
     if flags == 0 { return t; }
     let out = e.acquire(e.size(t));
     e.pass_luts("colour", Some(t), None, out, p.u(0, flags), l0, l1);
     e.release(t);
     out
+}
+
+/// The grade's sharpen and vignette (`render::grade_on_picture`); consumes `t`.
+pub fn grade_on_picture(e: &mut Engine, mut t: Tex, g: &Grade, pixel_scale: f32, keep_highlights: bool) -> Tex {
+    let size = e.size(t);
+    let sharpen = g.creative.sharpen as f32;
+    if sharpen.abs() > 0.001 {
+        let blurred = gaussian(e, t, (2.5 * pixel_scale).max(0.5));
+        let out = e.run("sharpen", Some(t), Some(blurred), size, Params::new().f(0, sharpen));
+        e.release(t);
+        e.release(blurred);
+        t = out;
+    }
+    let v = g.vignette;
+    if v.is_identity() { return t; }
+    e.then("grade_vignette", t, Params::new().f(0, v.amount as f32).f(1, v.midpoint as f32).f(2, v.roundness as f32)
+        .f(3, v.feather as f32).f(4, size.0 as f32 / size.1.max(1) as f32).b(5, keep_highlights))
 }
 
 // MARK: Masks (render/masks.rs)

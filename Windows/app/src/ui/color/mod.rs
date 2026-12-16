@@ -1,8 +1,10 @@
 //! The Color panel: the iPad's colour grading (pull requests #34 and #35) for the selected clip, laid out as
 //! Premiere's Lumetri: live scopes of the frame on screen (beside the controls when the panel is wide, else on top),
-//! then the sections Basic correction (exposure … tint, with presets), Creative (built-in looks and imported `.cube`
-//! files, with an intensity that can be animated), Curves (RGB, luma, hue vs saturation), Colour wheels & match
-//! (Auto, lift / gamma / gain, matching another clip), HSL secondary and Vignette, and resetting the grade.
+//! then the sections Basic correction (exposure … tint, presets, and the tone: highlights, shadows, whites, blacks),
+//! Creative (built-in looks and imported `.cube` files with an intensity that can be animated, faded film, sharpen,
+//! vibrance, the shadow and highlight tints), Curves (RGB, luma, hue vs saturation), Colour wheels & match (Auto,
+//! lift / gamma / gain, matching another clip), HSL secondary and Vignette, and resetting the grade. Each grade
+//! section has a switch that turns it off without losing its settings (`ColorGrade::off`).
 //!
 //! Every change goes through the editor as one undo step; a drag (a slider, a wheel's puck, a curve's point) is one
 //! step for the whole drag. The clip's `color` is written exactly as the Swift core writes it (model.rs).
@@ -21,7 +23,7 @@ use crate::media::{Frame, FrameServer};
 use crate::scopes::{analysis, FramePixels};
 use editor_core::{Clip, Id, MediaKind, Time, TrackKind};
 use egui::{Response, RichText};
-use model::{set_color, ColorAdjustment, ColorMatch};
+use model::{set_color, ColorAdjustment, ColorMatch, GradeSection};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -113,10 +115,22 @@ impl ColorPanel {
     /// Vignette.
     fn clip_ui(&mut self, ui: &mut egui::Ui, editor: &mut Editor, clip: &Clip, title: bool) {
         let color = ColorAdjustment::of(clip);
-        fold(ui, "Basic correction", true, |ui| basic(ui, editor, clip.id, &color));
-        fold(ui, "Creative", true, |ui| self.luts.ui(ui, editor, clip, &color));
-        fold(ui, "Curves", true, |ui| self.curves.ui(ui, editor, clip.id, &color));
+        fold(ui, "Basic correction", true, |ui| {
+            basic(ui, editor, clip.id, &color);
+            ui.add_space(4.0);
+            tone(ui, editor, clip.id, &color);
+        });
+        fold(ui, "Creative", true, |ui| {
+            self.luts.ui(ui, editor, clip, &color);
+            ui.add_space(4.0);
+            creative(ui, editor, clip.id, &color);
+        });
+        fold(ui, "Curves", true, |ui| {
+            section_switch(ui, editor, clip.id, &color, GradeSection::Curves, "Curves");
+            self.curves.ui(ui, editor, clip.id, &color);
+        });
         fold(ui, "Colour wheels & match", true, |ui| {
+            section_switch(ui, editor, clip.id, &color, GradeSection::Wheels, "Colour wheels");
             if !title {
                 let auto = widgets::flat_tool(ui, icons::SPARKLES, "Auto colour", "Set exposure and balance from the frame at the playhead", true, true, Some(theme::ACCENT));
                 if auto.clicked() { self.start_measuring(editor, clip.id, None); }
@@ -129,8 +143,14 @@ impl ColorPanel {
                 self.match_ui(ui, editor, clip, &color);
             }
         });
-        fold(ui, "HSL secondary", false, |ui| hsl::ui(ui, editor, clip.id, &color));
-        fold(ui, "Vignette", false, |ui| vignette::ui(ui, editor, clip));
+        fold(ui, "HSL secondary", false, |ui| {
+            section_switch(ui, editor, clip.id, &color, GradeSection::Secondary, "HSL secondary");
+            hsl::ui(ui, editor, clip.id, &color);
+        });
+        fold(ui, "Vignette", false, |ui| {
+            section_switch(ui, editor, clip.id, &color, GradeSection::Vignette, "Vignette");
+            vignette::ui(ui, editor, clip, &color);
+        });
         if color.grade.secondary.is_some_and(|s| s.show_mask) {
             ui.label(RichText::new(format!("{}  The HSL mask shows in exports until you hide it.", icons::ALERT)).color(theme::AMBER).size(12.0));
             if ui.button("Hide HSL mask").clicked() {
@@ -142,7 +162,7 @@ impl ColorPanel {
         ui.add_space(4.0);
         ui.horizontal(|ui| {
             let r = ui.add_enabled(color.grade != model::ColorGrade::default(), egui::Button::new(format!("{}  Reset grade", icons::RESET)))
-                .on_hover_text("Takes away the wheels, curves, HSL and match; keeps the basic correction and the look");
+                .on_hover_text("Takes away the tone, creative settings, wheels, curves, HSL, match and vignette; keeps the basic correction and the look");
             if r.clicked() {
                 let mut next = color.clone();
                 next.grade = Default::default();
@@ -296,6 +316,57 @@ fn basic(ui: &mut egui::Ui, editor: &mut Editor, id: Id, color: &ColorAdjustment
             commit(editor, id, "Reset correction", &next);
         }
     });
+}
+
+/// Lumetri's tone, under the basic correction: each pushes one part of the range up or down.
+fn tone(ui: &mut egui::Ui, editor: &mut Editor, id: Id, color: &ColorAdjustment) {
+    ui.label(RichText::new("Tone").font(theme::bold(12.5)).color(theme::TEXT_DIM));
+    section_switch(ui, editor, id, color, GradeSection::Tone, "Tone");
+    let push = |v: f64| format!("{v:+.2}");
+    let t = color.grade.tone;
+    slider(ui, editor, id, color, "Highlights", t.highlights, -1.0..=1.0, 0.0, push, |c, v| c.grade.tone.highlights = v);
+    slider(ui, editor, id, color, "Shadows", t.shadows, -1.0..=1.0, 0.0, push, |c, v| c.grade.tone.shadows = v);
+    slider(ui, editor, id, color, "Whites", t.whites, -1.0..=1.0, 0.0, push, |c, v| c.grade.tone.whites = v);
+    slider(ui, editor, id, color, "Blacks", t.blacks, -1.0..=1.0, 0.0, push, |c, v| c.grade.tone.blacks = v);
+}
+
+/// Lumetri's Creative adjustments, under the look: faded film, sharpen, vibrance and the two tints.
+fn creative(ui: &mut egui::Ui, editor: &mut Editor, id: Id, color: &ColorAdjustment) {
+    ui.label(RichText::new("Adjustments").font(theme::bold(12.5)).color(theme::TEXT_DIM));
+    section_switch(ui, editor, id, color, GradeSection::Creative, "Creative adjustments");
+    let push = |v: f64| format!("{v:+.2}");
+    let degrees = |v: f64| format!("{v:.0}°");
+    let c = color.grade.creative;
+    slider(ui, editor, id, color, "Faded film", c.faded_film, 0.0..=1.0, 0.0, percent, |c, v| c.grade.creative.faded_film = v);
+    slider(ui, editor, id, color, "Sharpen", c.sharpen, -1.0..=1.0, 0.0, push, |c, v| c.grade.creative.sharpen = v);
+    slider(ui, editor, id, color, "Vibrance", c.vibrance, -1.0..=1.0, 0.0, push, |c, v| c.grade.creative.vibrance = v);
+    slider(ui, editor, id, color, "Shadow tint", c.shadow_tint_amount, 0.0..=1.0, 0.0, percent, |c, v| c.grade.creative.shadow_tint_amount = v);
+    hue_bar(ui, c.shadow_tint_hue);
+    slider(ui, editor, id, color, "Shadow tint colour", c.shadow_tint_hue, 0.0..=360.0, 0.0, degrees, |c, v| c.grade.creative.shadow_tint_hue = v);
+    slider(ui, editor, id, color, "Highlight tint", c.highlight_tint_amount, 0.0..=1.0, 0.0, percent, |c, v| c.grade.creative.highlight_tint_amount = v);
+    hue_bar(ui, c.highlight_tint_hue);
+    slider(ui, editor, id, color, "Highlight tint colour", c.highlight_tint_hue, 0.0..=360.0, 0.0, degrees, |c, v| c.grade.creative.highlight_tint_hue = v);
+    slider(ui, editor, id, color, "Tint balance", c.tint_balance, -1.0..=1.0, 0.0, push, |c, v| c.grade.creative.tint_balance = v);
+}
+
+/// A thin strip of the tint's colour, so the hue's number has something to look at.
+fn hue_bar(ui: &mut egui::Ui, hue: f64) {
+    let [r, g, b] = editor_core::color::hue_color(hue).map(|v| (v * 255.0).round() as u8);
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 4.0), egui::Sense::hover());
+    ui.painter().rect_filled(rect, 2.0, egui::Color32::from_rgb(r, g, b));
+}
+
+/// A grade section's switch: off keeps its settings but doesn't draw them (Lumetri's per-section tick).
+pub(super) fn section_switch(ui: &mut egui::Ui, editor: &mut Editor, id: Id, color: &ColorAdjustment, section: GradeSection, name: &str) {
+    let mut on = color.grade.is_on(section);
+    let r = ui.checkbox(&mut on, format!("{name} on"));
+    r.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::Checkbox, true, on, format!("{name} on")));
+    if r.on_hover_text(format!("Turns {} off without losing its settings", name.to_lowercase())).changed() {
+        let mut next = color.clone();
+        next.grade.off.retain(|s| *s != section);
+        if !on { next.grade.off.push(section); }
+        commit(editor, id, &format!("Turn {} {}", name.to_lowercase(), if on { "on" } else { "off" }), &next);
+    }
 }
 
 // MARK: Shared pieces

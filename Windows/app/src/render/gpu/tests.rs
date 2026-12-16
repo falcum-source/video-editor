@@ -281,12 +281,31 @@ fn colour_is_drawn_alike() {
         json!({"grade": {"match": {"source": {"mean": [50, 5, 10], "deviation": [20, 10, 12]},
                                          "target": {"mean": [60, -5, 0], "deviation": [25, 8, 10]}, "strength": 0.8,
                                          "matchesLightness": true}}}),
+
+        // Lumetri's tone, creative section, sharpen and vignette (editor_core::color).
+        json!({"grade": {"tone": {"highlights": -0.6, "shadows": 0.5, "whites": 0.3, "blacks": -0.4}}}),
+        json!({"grade": {"creative": {"vibrance": 0.8, "fadedFilm": 0.4, "shadowTintHue": 210, "shadowTintAmount": 0.7,
+                                      "highlightTintHue": 30, "highlightTintAmount": 0.6, "tintBalance": 0.3}},
+               "lut": {"id": "builtin.tealOrange", "name": "Teal", "intensity": 0.5}}),
+        json!({"grade": {"creative": {"sharpen": 0.8}}}),
+        json!({"grade": {"creative": {"sharpen": -0.7}}}),
+        json!({"grade": {"vignette": {"amount": -0.8, "midpoint": 0.3, "roundness": 0.6, "feather": 0.5}}}),
+        json!({"grade": {"vignette": {"amount": 0.6, "midpoint": 0.5, "roundness": -0.8, "feather": 0.2},
+                         "tone": {"shadows": 0.3}, "creative": {"vibrance": -0.5, "sharpen": 0.4}}}),
     ];
     for (i, c) in cases.into_iter().enumerate() {
         let look = ClipLook::read(&clip_with(vec![], c.clone(), vec![], "normal"));
         assert!(!look.color.is_identity(), "case {i} was read as no change: {c}");
         check(&format!("colour {i}"), &[layer(&img, &look, &luts, SIZE)], SIZE, 0.002);
     }
+    // An HDR clip drawn for HDR keeps its light above white through the grade and the vignette.
+    use crate::render::hdr::HdrSource;
+    use editor_core::hdr::{ColorPrimariesKind, TransferFunction};
+    let bright = Image::generate(96, 64, |x, y| { let v = 0.2 + 3.0 * x as f32 / 96.0 + y as f32 / 64.0; [v, v * 0.8, v * 0.6, 1.0] });
+    let base = ClipLook::read(&clip_with(vec![], json!({"grade": {"tone": {"highlights": -0.4},
+        "vignette": {"amount": -0.5, "midpoint": 0.4}}}), vec![], "normal"));
+    let look = ClipLook { hdr: Some(HdrSource::new(TransferFunction::Pq, ColorPrimariesKind::Rec2020, None)), ..base };
+    check("colour, HDR kept", &[layer(&bright, &look, &luts, SIZE)], SIZE, 0.002);
 }
 
 #[test]
