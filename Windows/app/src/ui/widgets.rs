@@ -184,8 +184,32 @@ pub fn slider(ui: &mut Ui, enabled: bool, value: &mut f64, range: std::ops::Rang
 /// shadow.
 pub fn dialog_frame(ctx: &egui::Context) -> egui::Frame {
     egui::Frame::popup(&ctx.style()).fill(theme::PANEL).stroke(egui::Stroke::new(1.0_f32, theme::LINE_STRONG))
-        .inner_margin(18).corner_radius(theme::PANEL_RADIUS + 2)
+        .inner_margin(DIALOG_MARGIN).corner_radius(theme::PANEL_RADIUS + 2)
 }
+
+/// The title bar of a dialog, matching the windows' own: the name centred in bold, a close button at the right
+/// (when `closable`) and a hairline under it across the whole dialog. The close button closes the dialog the way
+/// Esc does (egui's `ui.close()`, which the dialog's `should_close` reports). For dialogs in `dialog_frame`.
+pub fn dialog_title(ui: &mut Ui, title: &str, closable: bool) {
+    let margin = DIALOG_MARGIN as f32;
+    let width = ui.available_width();
+    let (bar, _) = ui.allocate_exact_size(egui::vec2(width, theme::CONTROL + 4.0), Sense::hover());
+    let p = ui.painter();
+    p.text(bar.center(), egui::Align2::CENTER_CENTER, title, theme::bold(theme::HEADING_SIZE), Color32::WHITE);
+    p.hline(egui::Rangef::new(bar.min.x - margin, bar.max.x + margin), bar.max.y + margin / 2.0, egui::Stroke::new(1.0_f32, theme::LINE));
+    if closable {
+        let x = egui::Rect::from_center_size(egui::pos2(bar.max.x - theme::CONTROL / 2.0 + 4.0, bar.center().y), egui::vec2(theme::CONTROL, theme::CONTROL));
+        let r = ui.interact(x, ui.id().with(("dialog-close", title)), Sense::click());
+        if r.hovered() { ui.painter().rect_filled(x, theme::RADIUS, theme::HOVER); }
+        ui.painter().text(x.center(), egui::Align2::CENTER_CENTER, icons::CLOSE, FontId::proportional(theme::ICON_SIZE), if r.hovered() { Color32::WHITE } else { theme::TEXT_DIM });
+        r.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, "Close"));
+        if r.on_hover_text("Close (Esc)").clicked() { ui.close(); }
+    }
+    ui.add_space(margin);
+}
+
+/// The room inside a dialog's frame.
+pub const DIALOG_MARGIN: i8 = 18;
 
 /// A card inside a panel: a slightly lighter box with a hairline edge and rounded corners.
 pub fn card() -> egui::Frame {

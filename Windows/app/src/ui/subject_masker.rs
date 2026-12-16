@@ -198,9 +198,10 @@ impl SubjectMasker {
         ctx.request_repaint_after(std::time::Duration::from_millis(200));
         let (done, total) = running.job.progress();
         let mut cancel = false;
-        egui::Window::new("Remove background").id(egui::Id::new("subject-masker")).collapsible(false).resizable(false)
+        let mut x_open = true;
+        egui::Window::new("Remove background").open(&mut x_open).id(egui::Id::new("subject-masker")).collapsible(false).resizable(false)
             .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
-            .frame(egui::Frame::popup(&ctx.style()).fill(theme::PANEL).inner_margin(14).corner_radius(4))
+            .frame(super::widgets::dialog_frame(ctx))
             .show(ctx, |ui| {
                 ui.set_width(360.0);
                 ui.label(RichText::new("The subject is followed through the clip once; then the preview and export draw it without waiting.")
@@ -210,6 +211,8 @@ impl SubjectMasker {
                 ui.add(egui::ProgressBar::new(share).text(format!("Frame {done} of {total}")));
                 if ui.button("Cancel").clicked() { cancel = true; }
             });
+        // The title bar's close button does what Cancel does.
+        if !x_open { cancel = true; }
         if cancel { running.job.cancel.cancel(); }
     }
 }
