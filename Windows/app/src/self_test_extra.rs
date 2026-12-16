@@ -113,6 +113,9 @@ pub fn run_checks(folder: &Path, report: &mut Report, made: &Made) {
     report.step("split edit", |r| split_edit_check(r, folder, made));
     report.step("music remix", |r| music_remix_check(r, folder, made));
 
+    report.group("Lumetri Auto");
+    report.step("auto tone", |r| auto_tone_check(r, folder, made));
+
     report.group("slow motion in export");
     report.step("slow motion", |r| slow_motion_check(r, folder, made));
 
@@ -2145,30 +2148,68 @@ fn music_remix_check(r: &mut Report, folder: &Path, made: &Made) -> Result<(), S
 /// little in every frame).
 fn slow_motion_check(r: &mut Report, folder: &Path, made: &Made) -> Result<(), String> {
     use editor_core::SlowMotionQuality;
+    let path = made.media.join("moving-square.mp4");
+    // SAFETY: Media Foundation calls on objects made there; started by the first part of the self-test.
+    unsafe { super::win::write_moving_square_mp4(&path) }.map_err(|e| e.message())?;
+    let probe = media::probe(&path)?;
     let server = FrameServer::new();
-    let mut distinct = vec![];
+    let mut moved = vec![];
     for (name, quality) in [("frame sampling", SlowMotionQuality::FrameSampling), ("frame blending", SlowMotionQuality::FrameBlending), ("optical flow", SlowMotionQuality::OpticalFlow)] {
-        let (mut p, ids) = pattern_project(made, name, 1)?;
-        let c = ids[0];
+        let mut p = Project::new(name);
+        p.settings = made.project.settings.clone();
+        let item = super::win::item("moving square", &path, &probe);
+        let id = item.id;
+        p.media.push(item);
+        let v1 = p.tracks[0].id;
+        let c = p.insert(id, v1, Time::ZERO, PlaceMode::NearestFree, false).map_err(|e| format!("place: {e:?}"))?.id;
         p.trim_end(c, secs(2.0), false).map_err(|e| format!("trim: {e:?}"))?;
-        p.slip_to_source_start(c, secs(1.0)).map_err(|e| format!("slip: {e:?}"))?;
+        p.slip_to_source_start(c, secs(0.5)).map_err(|e| format!("slip: {e:?}"))?;
         p.set_speed(c, 0.25).map_err(|e| format!("speed: {e:?}"))?;
         p.set_slow_motion_quality(c, quality).map_err(|e| format!("quality: {e:?}"))?;
         let out = folder.join(format!("export-slow-{}.mp4", name.replace(' ', "-")));
         let t = Instant::now();
         run_export(r, &format!("slow motion export ({name})"), ExportJob::start(p.clone(), made.media.clone(), out.clone(), ExportSettings::for_project(&p)))?;
-        // Eight output frames in a row from frame 6: where the square's left edge is in each.
-        let mut edges = vec![];
+        // Eight output frames in a row: where the bright square's middle is in each.
+        let mut at = vec![];
         for n in 6..14u32 {
             let f = exact_frame(&server, &out, (n as f64 + 0.5) / SRC_FPS as f64, SRC_W, SRC_FPS)?;
-            edges.push(super::square_x(f.width, f.height, &f.rgba));
+            at.push(crate::render::flow::bright(&f.rgba, f.width as usize).0);
         }
-        let steps = edges.windows(2).filter(|w| matches!((w[0], w[1]), (Some(a), Some(b)) if (b - a).abs() > 0.4)).count();
-        log(&format!("note: slow motion {name}: edges {edges:?}, {steps} of 7 steps moved, {:.1} s", t.elapsed().as_secs_f64()));
-        distinct.push((name, steps));
+        let steps = at.windows(2).filter(|w| (w[1] - w[0]).abs() > 0.3).count();
+        log(&format!("note: slow motion {name}: square at {at:.1?}, {steps} of 7 steps moved, {:.1} s", t.elapsed().as_secs_f64()));
+        moved.push(steps);
     }
-    let (sampling, flow) = (distinct[0].1, distinct[2].1);
-    r.check("slow motion: frame sampling repeats frames (the square moves in jumps)", sampling <= 3, format!("{sampling} of 7 steps moved"));
-    r.check("slow motion: optical flow gives new in-between frames (the square moves nearly every frame)", flow >= 6, format!("{flow} of 7 steps moved"));
+    r.check("slow motion: frame sampling repeats frames (the square moves in jumps)", moved[0] <= 3, format!("{} of 7 steps moved", moved[0]));
+    r.check("slow motion: optical flow gives new in-between frames (the square moves nearly every frame)", moved[2] >= 6, format!("{} of 7 steps moved", moved[2]));
+    Ok(())
+}
+
+// MARK: Lumetri Auto
+
+fn median_luma(f: &media::Frame) -> f64 {
+    let mut l: Vec<f64> = f.rgba.chunks_exact(4).map(|q| (0.2126 * q[0] as f64 + 0.7152 * q[1] as f64 + 0.0722 * q[2] as f64) / 255.0).collect();
+    l.sort_by(|a, b| a.total_cmp(b));
+    l[l.len() / 2]
+}
+
+/// Auto on a dark clip measures its picture and lifts it towards the middle, and the export shows it.
+fn auto_tone_check(r: &mut Report, folder: &Path, made: &Made) -> Result<(), String> {
+    use editor_core::auto_tone::{AutoTone, FrameColorStats};
+    let (mut p, ids) = pattern_project(made, "Auto tone", 1)?;
+    let c = ids[0];
+    // Two stops under: a dark picture.
+    p.adjust(c, |x| x.color = serde_json::json!({"exposure": -2.0, "contrast": 1.0, "saturation": 1.0, "temperature": 0.0, "tint": 0.0})).map_err(|e| format!("{e:?}"))?;
+    let (before_path, after_path) = (folder.join("export-auto-before.mp4"), folder.join("export-auto-after.mp4"));
+    run_export(r, "auto tone export before", ExportJob::start(p.clone(), made.media.clone(), before_path.clone(), ExportSettings::for_project(&p)))?;
+    let server = FrameServer::new();
+    let before = exact_frame(&server, &before_path, 0.5, SRC_W, SRC_FPS)?;
+    let colours: Vec<[f64; 3]> = before.rgba.chunks_exact(4).map(|q| [q[0], q[1], q[2]].map(|v| v as f64 / 255.0)).collect();
+    let suggested = AutoTone::suggest(&FrameColorStats::measure(&colours), 0.42);
+    p.apply_auto_tone(&suggested, c, Some(secs(0.5))).map_err(|e| format!("{e:?}"))?;
+    r.check("auto tone: no problems and exposure raised", p.problems().is_empty() && suggested.exposure > 0.5, format!("suggested exposure {:+.2}, contrast {:.2}, {:?}", suggested.exposure, suggested.contrast, p.problems()));
+    run_export(r, "auto tone export after", ExportJob::start(p.clone(), made.media.clone(), after_path.clone(), ExportSettings::for_project(&p)))?;
+    let after = exact_frame(&server, &after_path, 0.5, SRC_W, SRC_FPS)?;
+    let (mb, ma) = (median_luma(&before), median_luma(&after));
+    r.check("auto tone: the picture is brighter and nearer the middle", ma > mb + 0.05 && (ma - 0.42).abs() < (mb - 0.42).abs(), format!("median luma {mb:.3} → {ma:.3} (aim 0.42)"));
     Ok(())
 }
