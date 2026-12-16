@@ -363,7 +363,21 @@ struct PanelArrangement: Codable, Equatable {
     /// dock must win over the end of a gesture that started on an old frame.
     mutating func place(_ pane: EditorPane, frame: CGRect, from start: FloatingPlacement, in area: CGSize) {
         guard windows.contains(pane), floatingPlacement(for: pane, in: area) == start else { return }
-        place(pane, frame: frame)
+        // A temporary Stage Manager constraint is not a user resize.
+        // Keep the saved vertical geometry on a purely horizontal edit
+        // (and vice versa), but anchor any resized axis at its visible edge.
+        var saved = frame
+        if let original = start.savedFrame {
+            if frame.minX == start.frame.minX && frame.width == start.frame.width {
+                saved.origin.x = original.origin.x
+                saved.size.width = original.size.width
+            }
+            if frame.minY == start.frame.minY && frame.height == start.frame.height {
+                saved.origin.y = original.origin.y
+                saved.size.height = original.size.height
+            }
+        }
+        place(pane, frame: saved)
     }
 
     func frame(for pane: EditorPane, in area: CGSize, move: CGSize = .zero, resize: CGSize = .zero) -> CGRect {
@@ -385,7 +399,7 @@ struct PanelArrangement: Codable, Equatable {
         let x = min(area.width - width, max(0, (saved?.minX ?? startX)))
         let y = min(area.height - height, max(0, (saved?.minY ?? startY)))
         return FloatingPlacement(frame: CGRect(x: x, y: y, width: width, height: height),
-                                 minimum: CGSize(width: minWidth, height: minHeight), area: area)
+                                 minimum: CGSize(width: minWidth, height: minHeight), area: area, savedFrame: saved)
     }
 }
 
@@ -395,6 +409,9 @@ struct FloatingPlacement: Equatable {
     let frame: CGRect
     let minimum: CGSize
     let area: CGSize
+    // Different windows can clamp distinct saved rectangles to one visible
+    // frame. Include the original in the stale-gesture equality check.
+    let savedFrame: CGRect?
 
     func target(move: CGSize, resize: CGSize) -> CGRect {
         let x = frame.origin.x, y = frame.origin.y
