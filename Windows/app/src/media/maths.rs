@@ -98,6 +98,22 @@ pub fn decode_size(native_w: u32, native_h: u32, rotation: u32, max_width: u32) 
 }
 
 /// Picture files are read with Windows' picture decoders (WIC), everything else with Media Foundation.
+/// A file's sound track other than the first, as a path the sound readers understand: "clip.mkv?stream=2" is the
+/// third sound track of clip.mkv (a file name can't hold a question mark, so it can't be a real file). Track 0 is
+/// the plain path.
+pub fn stream_path(path: &Path, stream: usize) -> PathBuf {
+    if stream == 0 { path.to_path_buf() } else { PathBuf::from(format!("{}?stream={stream}", path.display())) }
+}
+
+/// The file and the sound track a path from `stream_path` stands for (a plain path: track 0).
+pub fn split_stream_path(path: &Path) -> (PathBuf, usize) {
+    let text = path.to_string_lossy();
+    match text.rsplit_once("?stream=").and_then(|(file, n)| n.parse::<usize>().ok().map(|n| (file, n))) {
+        Some((file, n)) => (PathBuf::from(file), n),
+        None => (path.to_path_buf(), 0),
+    }
+}
+
 pub fn is_picture_path(path: &Path) -> bool {
     let ext = path.extension().and_then(|e| e.to_str()).map(|e| e.to_ascii_lowercase()).unwrap_or_default();
     matches!(
@@ -1155,5 +1171,16 @@ mod tests {
         assert_eq!(&out[..4], &[0.25, 0.25, 0.0, 0.0]);
         assert_eq!(peaks(&[0.1, -0.7, 0.3, 0.2], 2), (0.3, 0.7));
         assert_eq!(peaks(&[0.4], 1), (0.4, 0.4));
+    }
+
+    #[test]
+    fn sound_tracks_travel_in_the_path_and_come_back_out() {
+        let p = Path::new("C:\\Media\\game.mkv");
+        assert_eq!(stream_path(p, 0), p);
+        let third = stream_path(p, 2);
+        assert_eq!(split_stream_path(&third), (p.to_path_buf(), 2));
+        assert_eq!(split_stream_path(p), (p.to_path_buf(), 0));
+        // Something that only looks alike is left alone.
+        assert_eq!(split_stream_path(Path::new("a?stream=x")), (PathBuf::from("a?stream=x"), 0));
     }
 }

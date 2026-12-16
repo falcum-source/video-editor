@@ -25,7 +25,7 @@ pub fn probe(path: &Path) -> Result<Probe, String> {
 
 fn picture_probe(path: &Path) -> windows::core::Result<Probe> {
     let (width, height) = picture::size(path)?;
-    Ok(Probe { kind: MediaKind::Image, duration: Time::ZERO, width: width as i64, height: height as i64, frame_rate: None, has_audio: false, color: None })
+    Ok(Probe { kind: MediaKind::Image, duration: Time::ZERO, width: width as i64, height: height as i64, frame_rate: None, has_audio: false, color: None, audio_streams: vec![] })
 }
 
 fn media_probe(path: &Path) -> windows::core::Result<Probe> {
@@ -40,9 +40,12 @@ fn media_probe(path: &Path) -> windows::core::Result<Probe> {
             .map(|hns| maths::time_from_hns(hns.min(i64::MAX as u64) as i64))
             .unwrap_or(Time::ZERO);
         let has_audio = reader.GetNativeMediaType(MF_SOURCE_READER_FIRST_AUDIO_STREAM.0 as u32, 0).is_ok();
+        let audio_streams = com::audio_tracks(&reader).iter().enumerate().map(|(i, (stream, channels))| editor_core::audio_streams::MediaAudioStream {
+            index: i as i64, track_id: *stream as i64, channels: *channels as i64, name: None, language: None, duration, enabled: true,
+        }).collect();
         let Ok(video) = reader.GetNativeMediaType(MF_SOURCE_READER_FIRST_VIDEO_STREAM.0 as u32, 0) else {
             if has_audio {
-                return Ok(Probe { kind: MediaKind::Audio, duration, width: 0, height: 0, frame_rate: None, has_audio, color: None });
+                return Ok(Probe { kind: MediaKind::Audio, duration, width: 0, height: 0, frame_rate: None, has_audio, color: None, audio_streams });
             }
             return Err(MF_E_UNSUPPORTED_BYTESTREAM_TYPE.into());
         };
@@ -61,7 +64,7 @@ fn media_probe(path: &Path) -> windows::core::Result<Probe> {
             VideoDecoder::open(path, 64, false)?;
         }
         let (width, height) = maths::upright_size(w, h, rotation);
-        Ok(Probe { kind: MediaKind::Video, duration, width: width as i64, height: height as i64, frame_rate, has_audio, color })
+        Ok(Probe { kind: MediaKind::Video, duration, width: width as i64, height: height as i64, frame_rate, has_audio, color, audio_streams })
     }
 }
 
