@@ -113,7 +113,9 @@ fn main() {
     }
     // Tidies up after an update and, once a day, looks for a new build in the background (never for screenshots,
     // and not when the preferences say not to).
+    startup::mark("arguments read");
     update::startup(!screenshot_mode && prefs::get().check_updates);
+    startup::mark("updates and prefs");
     // This run's log (the last run's is kept for the crash report); not for the build's screenshots.
     if !screenshot_mode { applog::start(); }
     let options = eframe::NativeOptions {
@@ -136,6 +138,7 @@ fn main() {
         centered: true,
         ..Default::default()
     };
+    startup::mark("starting the window");
     let code = exit_code.clone();
     let result = eframe::run_native(
         "Destinova Studio",

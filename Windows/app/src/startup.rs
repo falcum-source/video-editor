@@ -21,10 +21,14 @@ pub fn mark(step: &str) {
     eprintln!("start: {step} at {ms:.0} ms{mb}");
 }
 
+/// True while measuring: the window then keeps drawing, so the first frames come without anyone moving the mouse.
+pub fn measuring() -> bool { on() }
+
 /// Called every frame: after the first few, the summary and quit (only while measuring).
 pub fn frame_drawn(n: u64) {
     if !on() { return; }
-    if n == 1 { mark("first frame"); }
+    // Each of the first frames on its own: a slow one points at work done in the draw instead of before it.
+    if n <= 5 { mark(&format!("frame {n} drawn")); }
     if n == 5 {
         mark("fifth frame");
         std::process::exit(0);
