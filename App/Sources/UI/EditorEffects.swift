@@ -135,6 +135,9 @@ struct EditorEffects: View {
             ColourGrading(model: model, clip: clip)
                 .id(clip.id)
             DisclosureGroup(isExpanded: $showColour) {
+                if let media = model.project.mediaItem(clip.mediaID), media.kind == .video || media.kind == .image {
+                    AutoToneButton(model: model, clip: clip).id(clip.id)
+                }
                 ForEach(ColorParameter.allCases.filter { $0.gradeSection == nil }, id: \.self) { parameter in
                     ColorParameterSlider(model: model, clip: clip, parameter: parameter,
                                          label: parameter.title, limits: parameter.range) {
