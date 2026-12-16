@@ -59,6 +59,29 @@ final class GradeRenderCacheTests: XCTestCase {
         try check { $0.secondary?.temperature = 0.4 }
         try check { $0.secondary?.showMask = true }
 
+        // A cache keyed on the legacy first correction misses both rearrangements
+        // and mask changes elsewhere in a stack.
+        var sky = HSLSecondary(hue: 200)
+        sky.brightness = -0.25
+        var skin = HSLSecondary(hue: 30)
+        skin.tint = 0.1
+        var maskedSky = sky
+        maskedSky.showMask = true
+        var seen = warm
+        for stack in [[key, sky, skin], [key, skin, sky], [key, skin, maskedSky]] {
+            var next = grade
+            next.secondaries = stack
+            var edited = project
+            try edited.setGrade(next, of: clip.id)
+            let units = selected(edited)
+            XCTAssertEqual(units.last, original.last)
+            XCTAssertEqual(units.count, original.count)
+            let hashes = Set(units.dropLast().map(\.hash))
+            XCTAssertTrue(hashes.isDisjoint(with: seen))
+            seen.formUnion(hashes)
+        }
+        XCTAssertEqual(selected(project), original)
+
         var previews = Set<String>()
         for mode in SecondaryPreview.allCases {
             var preview = project
@@ -88,7 +111,9 @@ final class GradeRenderCacheTests: XCTestCase {
         var key = HSLSecondary(hue: 0)
         key.showMask = true
         key.maskPreview = .whiteOnBlack
-        var grade = ColorGrade(secondary: key)
+        var first = HSLSecondary(hue: 0)
+        first.temperature = 0.2
+        var grade = ColorGrade(secondaries: [first, key])
         grade.curves.hueVsHue = HueCurve(points: [CurvePoint(0, 1.2)])
         try project.setGrade(grade, of: clip.id)
         let unit = try XCTUnwrap(RenderCachePlan.units(project, settings: settings).first)

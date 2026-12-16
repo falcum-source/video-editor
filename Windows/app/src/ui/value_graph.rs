@@ -251,6 +251,10 @@ pub fn move_key(target: Target, clip_id: ClipId, from: Time, to: Time, value: f6
                 keyframes::easing_change(target, clip_id, to, easing)(p)?;
                 if to != from { p.remove_color_keyframe(c, clip_id, from)?; }
             }
+            Target::Mask { mask, parameter } => {
+                p.set_mask_keyframe(parameter, mask, clip_id, to, value, easing)?;
+                if to != from { p.remove_mask_keyframe(parameter, mask, clip_id, from)?; }
+            }
         }
         Ok(())
     }

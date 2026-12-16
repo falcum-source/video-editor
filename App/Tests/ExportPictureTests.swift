@@ -11,7 +11,12 @@ final class ExportPictureTests: XCTestCase {
             key.maskPreview = mode
             key.temperature = 0.3
             key.blur = 0.5
-            let color = ColorAdjustment(grade: ColorGrade(secondary: key))
+            var early = HSLSecondary(hue: 15)
+            early.tint = -0.25
+            var last = HSLSecondary(hue: 270)
+            last.showMask = true
+            last.contrast = 0.1
+            let color = ColorAdjustment(grade: ColorGrade(secondaries: [early, key, last]))
             var project = Project(name: "Shared")
             project.tracks[0].clips = [Clip(mediaID: UUID(), start: .zero, duration: Time(seconds: 2), color: color)]
             let clip = Clip(mediaID: UUID(), start: .zero, duration: Time(seconds: 2), color: color)
@@ -22,8 +27,9 @@ final class ExportPictureTests: XCTestCase {
             let rendered = snapshot.withoutGradePreviews()
             XCTAssertEqual(snapshot, project)
             key.showMask = false
-            XCTAssertEqual(rendered.tracks[0].clips[0].color.grade.secondary, key)
-            XCTAssertEqual(rendered.nested[0].tracks[0].clips[0].color.grade.secondary, key)
+            last.showMask = false
+            XCTAssertEqual(rendered.tracks[0].clips[0].color.grade.secondaries, [early, key, last])
+            XCTAssertEqual(rendered.nested[0].tracks[0].clips[0].color.grade.secondaries, [early, key, last])
             XCTAssertEqual(rendered.withoutGradePreviews(), rendered)
         }
     }

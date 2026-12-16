@@ -51,7 +51,6 @@ impl ModelDownload {
                     }
                 });
                 ui.add_space(6.0);
-                ui.label(RichText::new(dl::SAM2_NOTE).size(theme::SMALL_SIZE).color(theme::TEXT_DIM));
                 ui.add_space(8.0);
                 self.job.progress_ui(ui);
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {

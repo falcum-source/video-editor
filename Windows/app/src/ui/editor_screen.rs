@@ -759,6 +759,7 @@ impl EditorScreen {
             let frame = self.preview.ui(&mut program, &mut self.editor, frames);
             self.analysis.preview_overlay(&mut program, &self.editor, frame);
             self.title_edit.overlay(&mut program, &mut self.editor, frame);
+            if !self.masker.is_running() { super::program_handles::overlay(&mut program, &mut self.editor, frame); }
             self.masker.overlay(&mut program, frame, &mut self.editor);
             shuttle_badge(&program, frame, self.shuttle);
             proxy_tag(&program, frame, &self.editor, &self.preview.proxies);
@@ -767,6 +768,7 @@ impl EditorScreen {
             let frame = self.preview.ui(&mut child, &mut self.editor, frames);
             self.analysis.preview_overlay(&mut child, &self.editor, frame);
             self.title_edit.overlay(&mut child, &mut self.editor, frame);
+            if !self.masker.is_running() { super::program_handles::overlay(&mut child, &mut self.editor, frame); }
             self.masker.overlay(&mut child, frame, &mut self.editor);
             shuttle_badge(&child, frame, self.shuttle);
             proxy_tag(&child, frame, &self.editor, &self.preview.proxies);
@@ -1213,6 +1215,9 @@ impl EditorScreen {
             AutoDuck => self.ducking.open(&self.editor),
             RemixMusic => self.remix.open(&mut self.editor),
             ReduceNoise => self.noise.start(&self.editor),
+            // The first time, the models aren't there yet: offer the download instead of an error.
+            PrepareRemoveBackground if crate::analysis::model_download::OFFERED
+                && crate::analysis::subject_masks::find_models().is_none() => self.models.open(),
             PrepareRemoveBackground => self.masker.start(&mut self.editor),
             GetCutoutModels => if crate::analysis::model_download::OFFERED { self.models.open() },
             ExportChapters => self.exchange.open_chapters(&self.editor),

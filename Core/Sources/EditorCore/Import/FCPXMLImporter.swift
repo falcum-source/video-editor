@@ -38,6 +38,8 @@ enum FCPXMLImporter {
         var effects: [String: XMLNode] = [:]
         var media: [String: XMLNode] = [:]
         var builder = ImportBuilder(name: "", settings: ProjectSettings())
+        /// The compound clips' sequences being read, so one that holds itself isn't read for ever.
+        var reading: Set<String> = []
 
         init(root: XMLNode) {
             self.root = root
@@ -163,7 +165,9 @@ enum FCPXMLImporter {
                 added = plainClip(el, start: start, duration: duration, ctx, transition: transition, label: label)
             case "title":
                 added = title(el, start: start, duration: duration, ctx, transition: transition)
-            case "ref-clip", "sync-clip", "mc-clip":
+            case "ref-clip":
+                added = compoundClip(el, start: start, duration: duration, ctx, transition: transition, label: label)
+            case "sync-clip", "mc-clip":
                 added = container(el, start: start, duration: duration, ctx, transition: transition, label: label)
             case "audition":
                 // The first clip of an audition is the one in use.
@@ -251,6 +255,7 @@ enum FCPXMLImporter {
             var raw = ImportBuilder.RawClip(media: a.key, name: label, start: start, duration: duration,
                                             sourceStart: retime.source - a.start, speed: retime.speed)
             raw.transitionIn = transition
+            raw.reversed = retime.reversed
             adjustments(el, into: &raw, label: label, localStart: localStart)
             let asVideo = a.video && enable != "audio"
             if asVideo { raw.muted = raw.muted || enable == "video" || !a.audio }
@@ -285,6 +290,7 @@ enum FCPXMLImporter {
             var raw = ImportBuilder.RawClip(media: a.key, name: label, start: start, duration: duration,
                                             sourceStart: source - a.start, speed: retime.speed)
             raw.transitionIn = transition
+            raw.reversed = retime.reversed
             adjustments(el, into: &raw, label: label, localStart: localStart)
             if el.name == "clip" {
                 for p in el.children where p.name == "video" || p.name == "audio" { adjustments(p, into: &raw, label: label, localStart: localStart) }
@@ -318,13 +324,14 @@ enum FCPXMLImporter {
         }
 
         /// Where in its file a clip starts and how fast it plays, from its `timeMap` (speed changes) if it has one.
-        mutating func timing(_ el: XMLNode, localStart: Time, duration: Time, label: String) -> (source: Time, speed: Double) {
-            guard let map = el.child("timeMap") else { return (localStart, 1) }
+        /// Where a clip starts in its file, its speed, and whether it plays backwards (a time map going down).
+        mutating func timing(_ el: XMLNode, localStart: Time, duration: Time, label: String) -> (source: Time, speed: Double, reversed: Bool) {
+            guard let map = el.child("timeMap") else { return (localStart, 1, false) }
             let points = map.children("timept").compactMap { p -> (Time, Time)? in
                 guard let t = ImportTime.rational(p["time"]), let v = ImportTime.rational(p["value"]) else { return nil }
                 return (t, v)
             }.sorted { $0.0 < $1.0 }
-            guard points.count >= 2 else { return (points.first?.1 ?? localStart, 1) }
+            guard points.count >= 2 else { return (points.first?.1 ?? localStart, 1, false) }
             func value(_ t: Time) -> Time {
                 var i = 0
                 while i < points.count - 2, points[i + 1].0 <= t { i += 1 }
@@ -342,8 +349,7 @@ enum FCPXMLImporter {
                 if slope.isFinite, abs(slope) < 1e6 { slopes.insert(Int64((slope * 1000).rounded())) }
             }
             if slopes.count > 1 { builder.warn("The speed ramp on \(label) was brought in as one steady speed.") }
-            if speed < 0 { builder.warn("\(label) plays backwards in the original; it plays forwards here.") }
-            return (speed < 0 ? b : a, ImportTime.speed(speed))
+            return (speed < 0 ? b : a, ImportTime.speed(speed), speed < 0)
         }
 
         /// Volume, opacity and position, where simple; anything else is named in a warning. `localStart` is the
@@ -484,7 +490,60 @@ enum FCPXMLImporter {
             return .crossDissolve
         }
 
-        /// Compound, synchronised and multicam clips: their contents are laid out on the timeline in their place.
+        /// A compound clip: its sequence read once into a nested sequence of its own, and a clip of it here.
+        mutating func compoundClip(_ el: XMLNode, start: Time, duration: Time, _ ctx: Context, transition: Transition?,
+                                   label: String) -> Added? {
+            guard let ref = el["ref"], let resource = media[ref], let seq = resource.child("sequence"),
+                  let spine = seq.child("spine") else {
+                builder.warn("The compound clip \(label) is missing its contents; it was left out.")
+                return nil
+            }
+            let key = "sequence:" + ref
+            // A compound clip's own timeline starts at its sequence's start timecode.
+            let tc = ImportTime.rational(seq["tcStart"]) ?? .zero
+            if !builder.hasMedia(key) {
+                guard !reading.contains(key) else {
+                    builder.warn("The compound clip \(label) holds itself; it was left out.")
+                    return nil
+                }
+                reading.insert(key)
+                let (outerVideo, outerAudio, outerMarkers) = (builder.video, builder.audio, builder.markers)
+                builder.video = [:]
+                builder.audio = [:]
+                walkSpine(spine, Context(map: Mapping(timeline: .zero, local: tc), lane: 0), lane: 0)
+                let name = resource["name"].flatMap { $0.isEmpty ? nil : $0 } ?? "Compound clip"
+                let hasVideo = builder.video.values.contains { !$0.clips.isEmpty }
+                let hasAudio = builder.audio.values.contains { !$0.clips.isEmpty }
+                    || builder.video.values.contains { $0.clips.contains { c in !c.muted && c.media.flatMap { builder.media(for: $0)?.hasAudio } == true } }
+                builder.sequences.append(ImportBuilder.SequenceDraft(key: key, name: name, video: builder.video, audio: builder.audio))
+                (builder.video, builder.audio, builder.markers) = (outerVideo, outerAudio, outerMarkers)
+                reading.remove(key)
+                var d = ImportBuilder.MediaDraft(key: key, name: name)
+                d.kind = .sequence
+                d.duration = ImportTime.rational(seq["duration"])
+                d.width = builder.settings.width
+                d.height = builder.settings.height
+                d.frameRate = builder.settings.frameRate
+                d.hasAudio = hasAudio
+                d.hasVideo = hasVideo
+                builder.addMedia(d)
+            }
+            let draft = builder.media(for: key)
+            let hasVideo = draft?.hasVideo ?? true, hasAudio = draft?.hasAudio ?? false
+            let localStart = ImportTime.rational(el["start"]) ?? tc
+            let enable = el["srcEnable"] ?? "all"
+            let retime = timing(el, localStart: localStart, duration: duration, label: label)
+            var raw = ImportBuilder.RawClip(media: key, name: label, start: start, duration: duration,
+                                            sourceStart: retime.source - tc, speed: retime.speed)
+            raw.transitionIn = transition
+            raw.reversed = retime.reversed
+            adjustments(el, into: &raw, label: label, localStart: localStart)
+            let asVideo = hasVideo && enable != "audio"
+            if asVideo { raw.muted = raw.muted || enable == "video" || !hasAudio }
+            return add(raw, video: asVideo, ctx)
+        }
+
+        /// Synchronised and multicam clips: their contents are laid out on the timeline in their place.
         mutating func container(_ el: XMLNode, start: Time, duration: Time, _ ctx: Context, transition: Transition?,
                                 label: String) -> Added? {
             let localStart = ImportTime.rational(el["start"]) ?? .zero
@@ -499,17 +558,6 @@ enum FCPXMLImporter {
                     inner.map = Mapping(timeline: inner.map(offset), local: ImportTime.rational(first?["offset"]) ?? offset)
                     walkSpine(spine, inner, lane: ctx.lane)
                 }
-            case "ref-clip":
-                guard let seq = el["ref"].flatMap({ media[$0] })?.child("sequence"), let spine = seq.child("spine") else {
-                    builder.warn("The compound clip \(label) is missing its contents; it was left out.")
-                    return nil
-                }
-                inner.map.local = localStart
-                // A compound clip's own timeline starts at its sequence's start timecode.
-                let tc = ImportTime.rational(seq["tcStart"]) ?? .zero
-                if ImportTime.rational(el["start"]) == nil { inner.map.local = tc }
-                walkSpine(spine, inner, lane: ctx.lane)
-                builder.warn("Compound clips were opened up: their contents are on the timeline as separate clips.")
             default: // mc-clip
                 guard let multicam = el["ref"].flatMap({ media[$0] })?.child("multicam") else {
                     builder.warn("The multicam clip \(label) is missing its angles; it was left out.")

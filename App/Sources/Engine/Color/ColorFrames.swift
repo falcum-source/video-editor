@@ -29,7 +29,10 @@ enum ColorFrames {
         var picture: CIImage?
         switch item.kind {
         case .video:
-            let asset = library.entry(item.id)?.asset ?? AVURLAsset(url: library.url(item))
+            let url = library.url(item)
+            let loaded = library.entry(item.id)?.asset
+            let asset = loaded.flatMap { $0.url.standardizedFileURL == url.standardizedFileURL ? $0 : nil }
+                ?? AVURLAsset(url: url)
             let generator = AVAssetImageGenerator(asset: asset)
             generator.appliesPreferredTrackTransform = true
             generator.maximumSize = CGSize(width: readSide, height: readSide)
@@ -54,10 +57,14 @@ enum ColorFrames {
 extension EditorModel {
     /// Display and sample the same thumbnail, even when a mask preview is active.
     @MainActor
-    func secondaryFrame(of clip: Clip, at time: Time) async -> (pixels: FramePixels, image: CGImage)? {
-        let input = SecondarySample.input(clip.color, at: clip.sourceTime(at: time))
-        guard let pixels = await ColorFrames.pixels(of: clip, in: project, library: library, at: time, color: input),
-              !Task.isCancelled, !isGone, selection == clip.id, project.clip(clip.id) == clip,
+    func secondaryFrame(of clip: Clip, at time: Time, before index: Int = 0) async -> (pixels: FramePixels, image: CGImage)? {
+        let snapshot = project, path = timelinePath
+        guard SecondarySample.accepts(index, in: clip.color.grade),
+              let item = snapshot.mediaItem(clip.mediaID), snapshot.clip(clip.id) == clip else { return nil }
+        let input = SecondarySample.input(clip.color, at: clip.sourceTime(at: time), before: index)
+        guard let pixels = await ColorFrames.pixels(of: clip, in: snapshot, library: library, at: time, color: input),
+              !Task.isCancelled, !isGone, selection == clip.id, timelinePath == path,
+              project.mediaItem(clip.mediaID) == item, project.clip(clip.id) == clip,
               pixels.layout == .rgba,
               let provider = CGDataProvider(data: Data(pixels.bytes) as CFData),
               let image = CGImage(width: pixels.width, height: pixels.height, bitsPerComponent: 8,

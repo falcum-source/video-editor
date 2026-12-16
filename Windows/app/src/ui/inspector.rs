@@ -255,6 +255,7 @@ fn clip_ui(ui: &mut egui::Ui, editor: &mut Editor, clip: &Clip, title: &mut Titl
                 if mode != current { editor.edit("Blend mode", |p| p.set_blend_mode(mode, id)); }
             });
         });
+        fold(ui, "Masks", true, |ui| super::mask_controls::ui(ui, editor, clip, track.locked));
         effects_ui(ui, editor, clip, track.locked);
     }
     if let Some(color) = editor_core::hdr::media_color(&item).filter(|c| c.is_hdr()) {

@@ -5,8 +5,8 @@
 //! What can be fetched: BEN2 Base (PramaLLC, MIT) from Hugging Face at a fixed commit, and ONNX Runtime with
 //! DirectML (Microsoft, MIT) and DirectML itself (Microsoft's DirectML licence: free to use and pass on with apps on
 //! Windows, not open source) from NuGet, at the versions the Windows check tests. SAM 2.1's graphs aren't published
-//! anywhere as files: they are made from Meta's SAM 2.1 (Apache 2.0) with Windows/cutout/models/export_sam2.py and
-//! copied into the `sam2` folder by hand until there is a place to download them from.
+//! as files by Meta: the `SAM 2.1 models` workflow makes them from Meta's SAM 2.1 (Apache 2.0) with
+//! Windows/cutout/models/export_sam2.py and publishes them as this repository's release asset.
 
 use super::job::{AnalysisError, AnalysisResult, Cancel, Job};
 use sha2::{Digest, Sha256};
@@ -28,11 +28,20 @@ pub struct Download {
     pub keep_as: &'static str,
 }
 
-/// Whether the app offers the download at all. Off until the owner agrees to it: the menu item is hidden and the
-/// missing-models message doesn't mention it.
-pub const OFFERED: bool = false;
+/// Whether the app offers the download at all (the owner agreed on Dec 16, 2026).
+pub const OFFERED: bool = true;
 
-pub const DOWNLOADS: [Download; 3] = [
+pub const DOWNLOADS: [Download; 4] = [
+    Download {
+        title: "SAM 2.1 Tiny (chooses and follows the subject)",
+        url: "https://github.com/falcum-source/video-editor/releases/download/models-sam2.1-tiny/sam2.1-tiny-onnx.zip",
+        sha256: "6afbe03e86e5579a93a77139368aa4a8970a749e7e2c57561e1b89cc12dcd244",
+        size: 217_717_076,
+        licence: "Apache 2.0 (Meta); made from Meta's release by Windows/cutout/models/export_sam2.py",
+        // A name ending in / takes the whole folder.
+        extract: &[("sam2/", "sam2/")],
+        keep_as: "",
+    },
     Download {
         title: "BEN2 Base (draws the edge: hair, fur, motion blur)",
         url: "https://huggingface.co/PramaLLC/BEN2/resolve/e48a20765fb421d19dcdb0bf3cc61e802ca5ec8f/BEN2_Base.onnx",
@@ -63,9 +72,6 @@ pub const DOWNLOADS: [Download; 3] = [
     },
 ];
 
-/// What isn't downloadable, in words for the dialog.
-pub const SAM2_NOTE: &str = "SAM 2.1 (chooses and follows the subject; Apache 2.0, Meta) isn't published as files to \
-download: its graphs are made with Windows/cutout/models/export_sam2.py and go in the Models folder's sam2 folder.";
 
 /// The folder the downloads go to.
 pub fn models_folder() -> PathBuf {
@@ -74,7 +80,11 @@ pub fn models_folder() -> PathBuf {
 
 /// Whether a download's files are all in the folder already.
 pub fn is_present(d: &Download, folder: &Path) -> bool {
-    if d.extract.is_empty() { folder.join(d.keep_as).is_file() } else { d.extract.iter().all(|(_, name)| folder.join(name).is_file()) }
+    if d.extract.is_empty() { return folder.join(d.keep_as).is_file(); }
+    d.extract.iter().all(|(_, name)| match name.strip_suffix('/') {
+        Some(dir) => folder.join(dir).join("sam2_encoder.onnx").is_file(),
+        None => folder.join(name).is_file(),
+    })
 }
 
 fn agent() -> ureq::Agent {
@@ -122,6 +132,22 @@ pub fn keep(d: &Download, downloaded: &Path, folder: &Path) -> AnalysisResult<()
     let file = std::fs::File::open(downloaded).map_err(|e| failed(e.to_string()))?;
     let mut zip = zip::ZipArchive::new(file).map_err(|e| failed(format!("The package can't be opened ({e}).")))?;
     for (inside, name) in d.extract {
+        if inside.ends_with('/') {
+            let names: Vec<String> = zip.file_names().filter_map(|n| n.ok().map(|n| n.to_string())).filter(|n| n.starts_with(inside) && !n.ends_with('/')).collect();
+            if names.is_empty() { return Err(failed(format!("{inside} isn't in the package."))); }
+            for n in names {
+                let mut entry = zip.by_name(&n).map_err(|e| failed(e.to_string()))?;
+                let target = folder.join(name).join(&n[inside.len()..]);
+                if let Some(parent) = target.parent() { std::fs::create_dir_all(parent).map_err(|e| failed(e.to_string()))?; }
+                let part = target.with_extension("partial");
+                let mut out = std::fs::File::create(&part).map_err(|e| failed(e.to_string()))?;
+                std::io::copy(&mut entry, &mut out).map_err(|e| failed(e.to_string()))?;
+                drop(out);
+                let _ = std::fs::remove_file(&target);
+                std::fs::rename(&part, &target).map_err(|e| failed(format!("Couldn't keep {n} ({e}).")))?;
+            }
+            continue;
+        }
         let mut entry = zip.by_name(inside).map_err(|_| failed(format!("{inside} isn't in the package.")))?;
         let part = folder.join(format!("{name}.partial"));
         let mut out = std::fs::File::create(&part).map_err(|e| failed(e.to_string()))?;
@@ -189,11 +215,33 @@ mod tests {
             w.write_all(b"shared").unwrap();
             w.finish().unwrap();
         }
-        let d = &DOWNLOADS[1];
+        let d = DOWNLOADS.iter().find(|d| d.title.starts_with("ONNX Runtime")).unwrap();
         assert!(!is_present(d, &folder));
         keep(d, &package, &folder).unwrap();
         assert!(is_present(d, &folder));
         assert_eq!(std::fs::read(folder.join("onnxruntime.dll")).unwrap(), b"runtime");
+        let _ = std::fs::remove_dir_all(folder);
+    }
+
+    #[test]
+    fn a_folder_in_a_package_is_kept_whole() {
+        let folder = std::env::temp_dir().join(format!("destinova-models-{}", editor_core::Id::new()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let package = folder.join("sam2.zip");
+        {
+            let mut w = zip::ZipWriter::new(std::fs::File::create(&package).unwrap());
+            w.add_directory("sam2/", zip::write::SimpleFileOptions::default()).unwrap();
+            for name in ["sam2/sam2_encoder.onnx", "sam2/sam2_memory_attention.onnx"] {
+                w.start_file(name, zip::write::SimpleFileOptions::default()).unwrap();
+                w.write_all(name.as_bytes()).unwrap();
+            }
+            w.finish().unwrap();
+        }
+        let d = DOWNLOADS.iter().find(|d| d.title.starts_with("SAM 2.1")).unwrap();
+        assert!(!is_present(d, &folder));
+        keep(d, &package, &folder).unwrap();
+        assert!(is_present(d, &folder));
+        assert_eq!(std::fs::read(folder.join("sam2/sam2_memory_attention.onnx")).unwrap(), b"sam2/sam2_memory_attention.onnx");
         let _ = std::fs::remove_dir_all(folder);
     }
 }
