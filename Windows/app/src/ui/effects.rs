@@ -25,22 +25,39 @@ const FOLDERS: [(&str, &[&str]); 6] = [
 pub enum FxDrag { Effect(&'static str), AudioEffect(&'static str), Transition(TransitionKind) }
 
 /// Puts what was dragged on a clip (for a transition: on the cut before it), as one undo step. Gives whether it worked.
-pub fn apply_drag(editor: &mut Editor, clip: editor_core::Id, drag: FxDrag) -> bool {
+pub fn apply_drag(editor: &mut Editor, clip: editor_core::Id, drag: FxDrag) -> bool { apply_drag_to(editor, &[clip], drag) }
+
+/// The same on several clips (the selection a clip belongs to), all in one undo step.
+pub fn apply_drag_to(editor: &mut Editor, clips: &[editor_core::Id], drag: FxDrag) -> bool {
+    let video: Vec<editor_core::Id> = clips.iter().copied()
+        .filter(|&c| editor.project().locate(c).is_some_and(|(t, _)| editor.project().tracks[t].kind == TrackKind::Video)).collect();
     match drag {
         FxDrag::Effect(raw) => {
-            let on_video = editor.project().locate(clip).is_some_and(|(t, _)| editor.project().tracks[t].kind == TrackKind::Video);
             let Some(kind) = looks::EFFECT_KINDS.iter().find(|k| k.raw == raw) else { return false };
-            if !on_video { editor.show_message("Effects go on clips on a video track."); return false; }
+            if video.is_empty() { editor.show_message("Effects go on clips on a video track."); return false; }
             editor.pause();
-            editor.edit("Add effect", |p| looks::add_effect(p, kind, clip))
+            editor.edit("Add effect", |p| {
+                let mut first_error = None;
+                let mut any = false;
+                for &c in &video { match looks::add_effect(p, kind, c) { Ok(_) => any = true, Err(e) => { first_error.get_or_insert(e); } } }
+                if any { Ok(()) } else { Err(first_error.unwrap_or(editor_core::EditError::NoSuchClip)) }
+            })
         }
-        FxDrag::AudioEffect(raw) => editor.edit("Add audio effect", |p| p.add_audio_effect(raw, clip).map(|_| ())),
+        FxDrag::AudioEffect(raw) => editor.edit("Add audio effect", |p| {
+            let mut first_error = None;
+            let mut any = false;
+            for &c in clips { match p.add_audio_effect(raw, c) { Ok(_) => any = true, Err(e) => { first_error.get_or_insert(e); } } }
+            if any { Ok(()) } else { Err(first_error.unwrap_or(editor_core::EditError::NoSuchClip)) }
+        }),
         FxDrag::Transition(kind) => {
-            if !editor.project().can_have_transition(clip) { return false; }
             let rate = editor.project().settings.frame_rate;
-            let duration = editor.project().clip(clip).and_then(|c| c.transition_in).map(|t| t.duration).unwrap_or_else(|| crate::prefs::transition_length(rate));
-            editor.set_transition(clip, Some(Transition::new(kind, duration)));
-            true
+            let can: Vec<editor_core::Id> = clips.iter().copied().filter(|&c| editor.project().can_have_transition(c)).collect();
+            if can.is_empty() { return false; }
+            let lengths: Vec<_> = can.iter().map(|&c| editor.project().clip(c).and_then(|x| x.transition_in).map(|t| t.duration).unwrap_or_else(|| crate::prefs::transition_length(rate))).collect();
+            editor.edit("Transition", |p| {
+                for (&c, &d) in can.iter().zip(&lengths) { p.set_transition(c, Some(Transition::new(kind, d)))?; }
+                Ok(())
+            })
         }
     }
 }
@@ -138,14 +155,9 @@ pub fn ui(ui: &mut egui::Ui, editor: &mut Editor) -> bool {
             folder(ui, "Presets", false, !q.is_empty(), |ui| { if super::effect_presets::section(ui, editor) { added = true; } });
         }
     });
-    if let (Some(kind), Some(clip)) = (chosen, &target) {
-        let id = clip.id;
-        editor.pause();
-        added |= editor.edit("Add effect", |p| looks::add_effect(p, kind, id));
-    }
-    if let (Some(raw), Some(id)) = (chosen_audio, audio_target) {
-        added |= editor.edit("Add audio effect", |p| p.add_audio_effect(raw, id).map(|_| ()));
-    }
+    // With several clips selected, an effect goes on all of them.
+    if let (Some(kind), Some(_)) = (chosen, &target) { added |= apply_drag_to(editor, &editor.selected_ids(), FxDrag::Effect(kind.raw)); }
+    if let (Some(raw), Some(_)) = (chosen_audio, audio_target) { added |= apply_drag_to(editor, &editor.selected_ids(), FxDrag::AudioEffect(raw)); }
     added
 }
 
