@@ -351,11 +351,10 @@ enum ProjectArchiver {
         let reader = try ZipReader(url: url, codec: CompressionZipCodec())
         var paths: Set<String> = []
         for entry in reader.entries where !entry.isDirectory {
-            // Stored entries are streamed by compressedSize but space and
-            // progress are computed from uncompressedSize. They must agree.
-            guard entry.method != ZipMethod.store.rawValue || entry.uncompressedSize == entry.compressedSize,
-                  entry.localHeaderOffset <= UInt64(Int64.max), entry.compressedSize <= UInt64(Int64.max),
-                  paths.insert(entry.path).inserted else { throw ArchiveFailure.damaged }
+            try Task.checkCancellation()
+            // ZipReader validates the byte ranges. A project must also have one
+            // unambiguous entry per destination, including the two JSON files.
+            guard paths.insert(entry.path).inserted else { throw ArchiveFailure.damaged }
         }
         return reader
     }

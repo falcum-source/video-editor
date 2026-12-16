@@ -18,10 +18,8 @@ struct ArchiveExportSheet: View {
     @State private var operation: UUID?
     @State private var percent = 0
 
-    // Sharing uses one temporary archive across windows. Direct saves stage their own file.
-    private final class Slot {}
-    @MainActor private static weak var active: Slot?
-    @State private var slot = Slot()
+    @State private var work: Task<Void, Never>?
+    @State private var cancelling = false
 
     private static let sky = Color(red: 0.49, green: 0.75, blue: 1)
     private static let card = Color(red: 0.137, green: 0.153, blue: 0.196)
@@ -33,10 +31,17 @@ struct ArchiveExportSheet: View {
                     Text(project.name).font(.headline)
                     if operation != nil {
                         ProgressView(value: Double(percent), total: 100) {
-                            Text(percent == 100 ? "Finishing…" : "Preparing archive…")
+                            Text(cancelling ? "Cancelling…" : percent == 100 ? "Finishing…" : "Preparing archive…")
                         } currentValueLabel: {
                             Text("\(percent)%").monospacedDigit()
                         }
+                        Button {
+                            cancelling = true
+                            work?.cancel()
+                        } label: {
+                            Text("Cancel export").frame(minHeight: 44).contentShape(Rectangle())
+                        }
+                        .disabled(cancelling)
                     } else if let archive {
                         ready(archive)
                     } else {
@@ -160,13 +165,7 @@ struct ArchiveExportSheet: View {
 
     @MainActor private func start(toCloud: Bool) {
         guard operation == nil, archive == nil else { return }
-        if !toCloud {
-            guard Self.active == nil else {
-                issue = "Finish sharing the archive in the other window first."
-                return
-            }
-            Self.active = slot
-        }
+        cancelling = false
         let id = UUID()
         operation = id
         issue = nil
@@ -176,12 +175,13 @@ struct ArchiveExportSheet: View {
             let next = Int(min(1, max(0, value)) * 100)
             if operation == id, next > percent { percent = next }
         }
-        Task { @MainActor in
+        work = Task { @MainActor in
             defer {
                 operation = nil
-                if !toCloud, archive == nil { Self.active = nil }
+                work = nil
             }
             do {
+                try Task.checkCancellation()
                 let result: ArchiveExport
                 if toCloud {
                     result = try await session.saveArchiveToCloudWithDetails(project.id, options: options, progress: progress)

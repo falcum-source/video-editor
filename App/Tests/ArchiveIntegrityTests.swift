@@ -38,11 +38,19 @@ final class ArchiveIntegrityTests: XCTestCase {
 
     func testCancellationDuringLastMediaPreservesPreviousExport() async throws {
         let project = try fixture()
+        let file = media.appendingPathComponent(project.media[0].fileName)
         let original = Data("previous".utf8)
         try original.write(to: target)
         let task = Task {
             try await ProjectArchiver.export(project, from: source, to: target, options: ArchiveOptions()) { _ in
                 withUnsafeCurrentTask { $0?.cancel() }
+                // If packing reads another chunk it will fail with sourceChanged,
+                // rather than stopping at the requested cancellation boundary.
+                do {
+                    let writer = try FileHandle(forWritingTo: file)
+                    defer { try? writer.close() }
+                    try writer.truncate(atOffset: 1 << 20)
+                } catch { XCTFail(error.localizedDescription) }
             }
         }
         do {
