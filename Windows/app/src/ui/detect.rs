@@ -6,7 +6,7 @@
 
 use super::analysis_jobs::{Finished, JobSlot};
 use super::shortcuts::Action;
-use super::{theme, widgets};
+use super::widgets;
 use crate::analysis::{beats, scenes, silence};
 use crate::editor::Editor;
 use crate::media::waveform::{Waveform, Waveforms};

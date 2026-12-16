@@ -3,8 +3,7 @@
 //! shows what the Program monitor shows; Esc (or the same command again) closes it. With one display it covers
 //! that one, so it works everywhere.
 
-use super::theme;
-use egui::{Color32, Pos2, Rect, RichText, Vec2};
+use egui::{Color32, Pos2, Rect, Vec2};
 
 /// One display: its name and where it is on the desktop, in physical pixels.
 #[derive(Clone, Debug, PartialEq)]

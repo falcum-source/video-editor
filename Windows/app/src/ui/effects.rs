@@ -3,7 +3,7 @@
 //! effect puts it on the selected clip (at the end of its stack, shown in Effect Controls); a transition goes on the
 //! cut before the selected clip. Search opens the folders that hold a match. Hovering a row shows a small preview.
 
-use super::{icons, theme, widgets};
+use super::{icons, theme};
 use crate::editor::looks::{self, EffectKind};
 use crate::editor::Editor;
 use editor_core::audio_effects::AUDIO_EFFECTS;
@@ -19,6 +19,31 @@ const FOLDERS: [(&str, &[&str]); 6] = [
     ("Stylize", &["glow", "outlineGlow", "filmGrain", "pixelate", "vhs", "glitch", "flash"]),
     ("Transform", &["crop", "letterbox"]),
 ];
+
+/// What is carried while an effect or transition is dragged from the panel to the timeline.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum FxDrag { Effect(&'static str), AudioEffect(&'static str), Transition(TransitionKind) }
+
+/// Puts what was dragged on a clip (for a transition: on the cut before it), as one undo step. Gives whether it worked.
+pub fn apply_drag(editor: &mut Editor, clip: editor_core::Id, drag: FxDrag) -> bool {
+    match drag {
+        FxDrag::Effect(raw) => {
+            let on_video = editor.project().locate(clip).is_some_and(|(t, _)| editor.project().tracks[t].kind == TrackKind::Video);
+            let Some(kind) = looks::EFFECT_KINDS.iter().find(|k| k.raw == raw) else { return false };
+            if !on_video { editor.show_message("Effects go on clips on a video track."); return false; }
+            editor.pause();
+            editor.edit("Add effect", |p| looks::add_effect(p, kind, clip))
+        }
+        FxDrag::AudioEffect(raw) => editor.edit("Add audio effect", |p| p.add_audio_effect(raw, clip).map(|_| ())),
+        FxDrag::Transition(kind) => {
+            if !editor.project().can_have_transition(clip) { return false; }
+            let rate = editor.project().settings.frame_rate;
+            let duration = editor.project().clip(clip).and_then(|c| c.transition_in).map(|t| t.duration).unwrap_or_else(|| crate::prefs::transition_length(rate));
+            editor.set_transition(clip, Some(Transition::new(kind, duration)));
+            true
+        }
+    }
+}
 
 /// The size of the preview shown while a row is hovered.
 const PREVIEW: egui::Vec2 = egui::vec2(176.0, 99.0);
@@ -67,7 +92,7 @@ pub fn ui(ui: &mut egui::Ui, editor: &mut Editor) -> bool {
                             let kind = &looks::EFFECT_KINDS[i];
                             let on = used.iter().any(|k| k == kind.raw);
                             let tip = if usable { format!("Add {} to the selected clip", kind.title) } else { why.to_string() };
-                            if row(ui, kind.title, icons::SPARKLES, on, usable, Some(super::effect_previews::Key::Effect(kind.raw)), &tip).clicked() { chosen = Some(kind); }
+                            if row(ui, kind.title, icons::SPARKLES, on, usable, Some(super::effect_previews::Key::Effect(kind.raw)), &tip, FxDrag::Effect(kind.raw)).clicked() { chosen = Some(kind); }
                         }
                     });
                 }
@@ -79,7 +104,7 @@ pub fn ui(ui: &mut egui::Ui, editor: &mut Editor) -> bool {
             folder(ui, "Audio Effects", false, !q.is_empty(), |ui| {
                 for k in audio {
                     let tip = if audio_target.is_some() { format!("Add {} to the selected clip", k.title) } else { "Select a clip first".to_string() };
-                    if row(ui, k.title, icons::VOLUME, false, audio_target.is_some(), None, &tip).clicked() { chosen_audio = Some(k.raw); }
+                    if row(ui, k.title, icons::VOLUME, false, audio_target.is_some(), None, &tip, FxDrag::AudioEffect(k.raw)).clicked() { chosen_audio = Some(k.raw); }
                 }
             });
         }
@@ -95,7 +120,7 @@ pub fn ui(ui: &mut egui::Ui, editor: &mut Editor) -> bool {
                     let on = current == Some(kind);
                     let tip = if t_target.is_none() { "Select the clip after a cut to put a transition there" }
                         else if on { "Used on the cut before the selected clip" } else { "Put it on the cut before the selected clip" };
-                    if row(ui, kind.title(), icons::SWAP, on, t_target.is_some(), Some(super::effect_previews::Key::Transition(kind)), tip).clicked() { picked = Some(kind); }
+                    if row(ui, kind.title(), icons::SWAP, on, t_target.is_some(), Some(super::effect_previews::Key::Transition(kind)), tip, FxDrag::Transition(kind)).clicked() { picked = Some(kind); }
                 }
             });
         }
@@ -134,19 +159,26 @@ fn folder(ui: &mut egui::Ui, title: &str, open_at_start: bool, force_open: bool,
 
 /// One effect or transition as a compact row: "fx" (or the kind's icon), its name, a tick when it is on the clip.
 /// Hovering shows its tip and, when there is one, a small preview (a transition plays its frames).
-fn row(ui: &mut egui::Ui, name: &str, icon: &str, on: bool, enabled: bool, key: Option<super::effect_previews::Key>, tip: &str) -> egui::Response {
-    let (rect, r) = ui.allocate_exact_size(egui::vec2(ui.available_width(), theme::ROW), if enabled { Sense::click() } else { Sense::hover() });
-    let p = ui.painter();
-    if r.hovered() && enabled { p.rect_filled(rect, theme::corner(3), theme::HOVER); }
-    let colour = if enabled || on { *theme::TEXT } else { *theme::TEXT_DIM };
-    let mark = if icon == icons::SPARKLES { "fx" } else { icon };
-    let mark_font = if mark == "fx" { theme::bold(theme::SMALL_SIZE) } else { FontId::proportional(theme::ICON_SIZE - 2.0) };
-    p.text(egui::pos2(rect.min.x + 8.0, rect.center().y), Align2::LEFT_CENTER, mark, mark_font, if enabled { theme::ACCENT } else { *theme::TEXT_FAINT });
-    p.text(egui::pos2(rect.min.x + 32.0, rect.center().y), Align2::LEFT_CENTER, name, FontId::proportional(theme::TEXT_SIZE), colour);
-    if on { p.text(egui::pos2(rect.max.x - 8.0, rect.center().y), Align2::RIGHT_CENTER, icons::CHECK, FontId::proportional(theme::ICON_SIZE - 2.0), theme::ACCENT); }
+#[allow(clippy::too_many_arguments)]
+fn row(ui: &mut egui::Ui, name: &str, icon: &str, on: bool, enabled: bool, key: Option<super::effect_previews::Key>, tip: &str, drag: FxDrag) -> egui::Response {
+    // Dragging always works (the drop picks the clip); a click needs the selected clip.
+    let id = egui::Id::new(("effects-row", format!("{drag:?}")));
+    let source = ui.dnd_drag_source(id, drag, |ui| {
+        let (rect, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), theme::ROW), Sense::hover());
+        let p = ui.painter();
+        if ui.rect_contains_pointer(rect) { p.rect_filled(rect, theme::corner(3), theme::HOVER); }
+        let colour = if enabled || on { *theme::TEXT } else { *theme::TEXT_DIM };
+        let mark = if icon == icons::SPARKLES { "fx" } else { icon };
+        let mark_font = if mark == "fx" { theme::bold(theme::SMALL_SIZE) } else { FontId::proportional(theme::ICON_SIZE - 2.0) };
+        p.text(egui::pos2(rect.min.x + 8.0, rect.center().y), Align2::LEFT_CENTER, mark, mark_font, theme::ACCENT);
+        p.text(egui::pos2(rect.min.x + 32.0, rect.center().y), Align2::LEFT_CENTER, name, FontId::proportional(theme::TEXT_SIZE), colour);
+        if on { p.text(egui::pos2(rect.max.x - 8.0, rect.center().y), Align2::RIGHT_CENTER, icons::CHECK, FontId::proportional(theme::ICON_SIZE - 2.0), theme::ACCENT); }
+    });
+    let r = ui.interact(source.response.rect, id.with("click"), if enabled { Sense::click() } else { Sense::hover() });
     r.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::Button, enabled, on, name));
-    let r = r.on_hover_ui(|ui| {
-        ui.label(tip);
+    if egui::DragAndDrop::has_any_payload(ui.ctx()) { return r; }
+    r.on_hover_ui(|ui| {
+        ui.label(format!("{tip}. Or drag it onto a clip{}.", if matches!(drag, FxDrag::Transition(_)) { " cut" } else { "" }));
         if let Some(key) = &key {
             if let Some(frames) = super::effect_previews::frames(ui.ctx(), key).filter(|f| !f.is_empty()) {
                 let i = if frames.len() > 1 {
@@ -156,8 +188,7 @@ fn row(ui: &mut egui::Ui, name: &str, icon: &str, on: bool, enabled: bool, key: 
                 ui.add(egui::Image::new((frames[i].id(), PREVIEW)).corner_radius(theme::RADIUS));
             }
         }
-    });
-    r
+    })
 }
 
 #[cfg(test)]
@@ -173,5 +204,22 @@ mod tests {
         for (_, raws) in FOLDERS {
             for raw in raws { assert!(looks::EFFECT_KINDS.iter().any(|k| k.raw == *raw), "{raw} isn't an effect"); }
         }
+    }
+
+    #[test]
+    fn a_dragged_effect_or_transition_lands_on_its_clip_in_one_undo_step() {
+        let mut e = Editor::new(std::env::temp_dir().join(format!("destinova-fx-{}", editor_core::Id::new())), crate::store::demo_project().unwrap(),
+            crate::media::AudioPlayer::new(), std::sync::Arc::new(|| {}));
+        let video = e.project().tracks.iter().find(|t| t.kind == TrackKind::Video && !t.clips.is_empty()).unwrap().clips[0].id;
+        assert!(apply_drag(&mut e, video, FxDrag::Effect("gaussianBlur")));
+        assert!(e.project().clip(video).is_some_and(|c| looks::effects(c).into_iter().flatten().any(|f| f.kind == "gaussianBlur")));
+        assert_eq!(e.undo_name(), Some("Add effect"));
+        assert!(!apply_drag(&mut e, video, FxDrag::Effect("nonsense")));
+        let later = e.project().tracks.iter().flat_map(|t| &t.clips).map(|c| c.id).find(|&id| e.project().can_have_transition(id));
+        if let Some(later) = later {
+            assert!(apply_drag(&mut e, later, FxDrag::Transition(TransitionKind::CrossDissolve)));
+            assert!(e.project().clip(later).unwrap().transition_in.is_some());
+        }
+        assert!(e.project().problems().is_empty());
     }
 }

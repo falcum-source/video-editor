@@ -462,6 +462,24 @@ impl Timeline {
         geometry::row_edge_at(rows, pos.y - areas.tracks.min.y + self.scroll_y)
     }
 
+    /// The cut a transition dragged over `pos` would go on: the clip after the cut (the one that gets `transition_in`)
+    /// and the rectangle of that clip, for a cut within a few pixels of the pointer. None when nothing there can take one.
+    fn cut_target(&self, project: &Project, rows: &[Row], areas: Areas, pos: Pos2) -> Option<(Id, Rect)> {
+        const NEAR: f32 = 16.0;
+        let Hit::Clip { id, .. } = self.hit(project, rows, areas, pos) else { return None };
+        let rect = self.clip_rect(project, rows, areas, id)?;
+        let later = if pos.x - rect.min.x <= NEAR {
+            Some(id)
+        } else if rect.max.x - pos.x <= NEAR {
+            let (t, i) = project.locate(id)?;
+            let end = project.clip(id)?.end();
+            let next = project.tracks[t].clips.get(i + 1).filter(|n| n.start == end)?;
+            Some(next.id)
+        } else { None }?;
+        if !project.can_have_transition(later) { return None; }
+        Some((later, self.clip_rect(project, rows, areas, later)?))
+    }
+
     /// A clip's rectangle on screen.
     fn clip_rect(&self, project: &Project, rows: &[Row], areas: Areas, id: Id) -> Option<Rect> {
         let (t, _) = project.locate(id)?;
@@ -949,6 +967,39 @@ impl Timeline {
                 if let Hit::Clip { id, .. } = self.hit(editor.project(), rows, areas, pos) {
                     multi_select::select_only(editor, id);
                     super::effect_presets::apply_drag(editor, id, &drag);
+                }
+            }
+        }
+        // An effect from the Effects panel goes on the clip under the pointer; a transition on the cut it is nearest.
+        if let Some(drag) = response.dnd_hover_payload::<super::effects::FxDrag>() {
+            if areas.lanes.contains(pos) {
+                let accent = egui::Stroke::new(2.0_f32, theme::ACCENT);
+                let lanes = ui.painter().with_clip_rect(areas.lanes);
+                if let super::effects::FxDrag::Transition(_) = *drag {
+                    if let Some((_, rect)) = self.cut_target(editor.project(), rows, areas, pos) {
+                        lanes.rect_filled(Rect::from_x_y_ranges(rect.min.x - 3.0..=rect.min.x + 3.0, rect.y_range()), 0, theme::ACCENT);
+                        ui.ctx().set_cursor_icon(CursorIcon::Copy);
+                    } else {
+                        ui.ctx().set_cursor_icon(CursorIcon::NotAllowed);
+                    }
+                } else if let Hit::Clip { id, .. } = self.hit(editor.project(), rows, areas, pos) {
+                    if let Some(rect) = self.clip_rect(editor.project(), rows, areas, id) {
+                        lanes.rect_stroke(rect, crate::ui::theme::corner(4), accent, egui::StrokeKind::Inside);
+                    }
+                    ui.ctx().set_cursor_icon(CursorIcon::Copy);
+                } else {
+                    ui.ctx().set_cursor_icon(CursorIcon::NotAllowed);
+                }
+            }
+        }
+        if let Some(drag) = response.dnd_release_payload::<super::effects::FxDrag>() {
+            if areas.lanes.contains(pos) {
+                let target = if let super::effects::FxDrag::Transition(_) = *drag {
+                    self.cut_target(editor.project(), rows, areas, pos).map(|(id, _)| id)
+                } else if let Hit::Clip { id, .. } = self.hit(editor.project(), rows, areas, pos) { Some(id) } else { None };
+                if let Some(id) = target {
+                    multi_select::select_only(editor, id);
+                    super::effects::apply_drag(editor, id, *drag);
                 }
             }
         }

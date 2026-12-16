@@ -2,12 +2,11 @@
 //! track (the core's `Project::auto_duck`, from the media's waveforms), as volume keyframes on the music clips, in
 //! one undo step.
 
-use super::{theme, widgets};
+use super::widgets;
 use crate::editor::Editor;
 use crate::media::waveform::{Waveform, Waveforms};
 use editor_core::ducking::DuckingSettings;
 use editor_core::{Id, MediaKind, Time, TrackKind};
-use egui::{Align, Layout, RichText};
 use std::collections::HashMap;
 use std::sync::Arc;
 
