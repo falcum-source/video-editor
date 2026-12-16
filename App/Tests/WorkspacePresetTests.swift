@@ -8,6 +8,24 @@ final class WorkspacePresetTests: XCTestCase {
         CGSize(width: 1366, height: 930)
     ]
 
+    func testCompactAndDesktopTabsHaveOneSelectionAcrossRotation() {
+        let choices: [WorkspaceSelection] = [.project, .timeline, .effects, .controls]
+        XCTAssertEqual(choices.map(\.pane), [.project, .sequence, .effects, .controls])
+        for current in choices {
+            for first in [WorkspaceSelection.project, .timeline] {
+                for separate in [true, false] {
+                    let tabs: [WorkspaceSelection] = separate ? [first, .effects] : [first, .effects, .controls]
+                    let active = tabs.filter { $0.isSelected(for: current, separateInspector: separate) }
+                    switch current {
+                    case .project, .timeline: XCTAssertEqual(active, [first])
+                    case .effects: XCTAssertEqual(active, [.effects])
+                    case .controls: XCTAssertEqual(active, [separate ? .effects : .controls])
+                    }
+                }
+            }
+        }
+    }
+
     func testFocusReservesCloseOnlyWhenEveryTabStillFits() throws {
         let saved = try XCTUnwrap(WorkspacePreset.wide.layout.panels)
         for width in 132...440 {

@@ -187,7 +187,7 @@ struct PanelWorkspace<Content: View>: View {
             }
             Button("Restore layout") { perform(restore) }
         } label: {
-            Image(systemName: "ellipsis").foregroundStyle(sky).frame(width: 44, height: 44)
+            WorkspaceIcon(symbol: "ellipsis").foregroundStyle(sky)
         }
         .menuOrder(.fixed)
         .accessibilityLabel("\(pane.rawValue) panel menu")

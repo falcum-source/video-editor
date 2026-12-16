@@ -72,7 +72,7 @@ struct FloatingPanel<Content: View>: View {
             Divider()
             Button("Restore layout") { perform(from: snapshot, restore) }
         } label: {
-            Image(systemName: "ellipsis").frame(width: 44, height: 44)
+            WorkspaceIcon(symbol: "ellipsis")
         }
         .menuOrder(.fixed)
         .accessibilityLabel("Floating \(pane.rawValue) menu")

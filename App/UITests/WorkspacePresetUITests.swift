@@ -254,7 +254,10 @@ final class WorkspacePresetUITests: XCTestCase {
         field.tap()
         field.typeText(name)
         XCTAssertEqual(field.value as? String, name)
-        app.buttons["workspace.confirm"].tap()
+        let confirm = app.buttons["workspace.confirm"]
+        XCTAssertTrue(confirm.waitForHittable())
+        assertMinimumTouchTarget(confirm)
+        confirm.coordinate(withNormalizedOffset: CGVector(dx: 0.12, dy: 0.8)).tap()
         XCTAssertTrue(app.buttons[name].appears(within: 4))
         app.buttons["workspace.Review"].tap()
         XCTAssertTrue(app.buttons["Layout"].waitForHittable())
