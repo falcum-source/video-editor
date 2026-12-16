@@ -6,7 +6,7 @@
 //! Text lengths are counted in characters (Swift counts what a reader sees as one letter; the two differ only for
 //! letters made of several characters, such as some emoji).
 
-use crate::model::{Id, MediaItem, MediaKind, Project, TrackKind};
+use crate::model::{Id, MediaKind, Project, TrackKind};
 use crate::time::{FrameRate, Time, TimeRange};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -18,14 +18,21 @@ pub struct TranscribedWord {
     pub text: String,
     pub start: Time,
     pub duration: Time,
-    /// How sure the recogniser is, 0…1 (0 when it doesn't say).
+    /// How sure the recogniser is, 0…1 (1 when it doesn't say).
+    #[serde(default = "one")]
     pub confidence: f64,
+    /// Who says it (an index into the transcript's speakers); None when not known.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub speaker: Option<i64>,
 }
+
+fn one() -> f64 { 1.0 }
 
 impl TranscribedWord {
     pub fn new(text: &str, start: Time, duration: Time, confidence: f64) -> TranscribedWord {
-        TranscribedWord { text: text.into(), start, duration, confidence }
+        TranscribedWord { text: text.into(), start, duration, confidence, speaker: None }
     }
+    pub fn said_by(self, speaker: Option<i64>) -> TranscribedWord { TranscribedWord { speaker, ..self } }
     pub fn end(&self) -> Time { self.start + self.duration }
 }
 
@@ -61,32 +68,76 @@ pub fn with_look(title: &Value, look: &Value) -> Value {
     out
 }
 
-/// Every number of a title inside its range (TitleContent.clamped).
-fn clamped_title(title: &Value) -> Value {
-    let mut t = title.clone();
-    let mut clamp = |key: &str, lo: f64, hi: f64, normal: f64| {
-        if let Some(v) = t.get(key).and_then(Value::as_f64) { t[key] = json!(if v.is_finite() { v.clamp(lo, hi) } else { normal }); }
-    };
-    clamp("size", 0.01, 1.0, 0.08);
-    clamp("outlineWidth", 0.0, 0.5, 0.08);
-    clamp("shadowRadius", 0.0, 2.0, 0.15);
-    clamp("shadowOffsetX", -1.0, 1.0, 0.0);
-    clamp("shadowOffsetY", -1.0, 1.0, 0.06);
-    if let Some(words) = t.get_mut("words").and_then(Value::as_array_mut) {
-        for w in words {
-            for key in ["start", "duration"] {
-                if let Some(v) = w.get(key).and_then(Value::as_i64) { w[key] = json!(v.max(0)); }
-            }
-        }
-    }
-    t
-}
 
 // MARK: Style and presets
 
+/// How much is shown at once.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum CaptionMode {
+    /// Full captions of up to `max_lines` lines.
+    #[default]
+    Lines,
+    /// A few words at a time on one line (`max_words_per_caption`, 3 when 0).
+    ShortPhrases,
+    /// One word at a time.
+    SingleWord,
+}
+
+impl CaptionMode {
+    pub const ALL: [CaptionMode; 3] = [CaptionMode::Lines, CaptionMode::ShortPhrases, CaptionMode::SingleWord];
+    pub fn title(self) -> &'static str {
+        match self { CaptionMode::Lines => "Lines", CaptionMode::ShortPhrases => "Short phrases", CaptionMode::SingleWord => "One word at a time" }
+    }
+}
+
+// A mode this version doesn't know reads as lines, as Swift reads it.
+fn mode_or_lines<'de, D: serde::Deserializer<'de>>(d: D) -> Result<CaptionMode, D::Error> {
+    Ok(serde_json::from_value(Value::deserialize(d)?).unwrap_or_default())
+}
+
+/// How one speaker's captions look and sit. Anything None keeps the style's own.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct CaptionSpeakerStyle {
+    pub speaker: i64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub color: Option<Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub highlight: Option<Value>,
+    /// Frame heights down from the centre (the clip's `transform.y`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub vertical_position: Option<f64>,
+    /// Frame widths right of the centre (the clip's `transform.x`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub horizontal_position: Option<f64>,
+}
+
+
+impl CaptionSpeakerStyle {
+    /// Colours easy to tell apart on video, for speakers in order (white first: the main voice stays plain).
+    pub fn palette() -> [Value; 6] {
+        [rgba(1.0, 1.0, 1.0, 1.0), rgba(1.0, 0.86, 0.1, 1.0), rgba(0.35, 0.85, 1.0, 1.0), rgba(0.45, 1.0, 0.5, 1.0),
+         rgba(1.0, 0.55, 0.8, 1.0), rgba(1.0, 0.6, 0.25, 1.0)]
+    }
+}
+
+/// The limits a style actually cuts by, after its mode.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct CaptionRules {
+    pub(crate) per_line: usize,
+    pub(crate) lines: usize,
+    pub(crate) max_words: usize,
+    pub(crate) min_duration: Time,
+    pub(crate) max_duration: Time,
+    pub(crate) gap_to_split: Time,
+    pub(crate) close_gaps: Time,
+    pub(crate) keep_together: bool,
+}
+
 /// How spoken words are cut into captions and how the captions look.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", default)]
 pub struct CaptionStyle {
     pub max_characters_per_line: usize,
     pub max_lines: usize,
@@ -100,12 +151,27 @@ pub struct CaptionStyle {
     pub title: Value,
     /// Where the captions sit: the title clips' `transform.y`, in frame heights down from the centre.
     pub vertical_position: f64,
+    /// Full lines, short phrases or one word at a time.
+    #[serde(deserialize_with = "mode_or_lines")]
+    pub mode: CaptionMode,
+    /// At most this many words in a caption; 0 for no limit (`ShortPhrases` then shows 3).
+    pub max_words_per_caption: usize,
+    /// A gap shorter than this between two captions is closed.
+    pub close_gaps_under: Time,
+    /// Never break inside a number or a name, and avoid ending on "the".
+    pub keep_names_and_numbers_together: bool,
+    /// Swear words and filler sounds, in the captions only.
+    pub cleanup: crate::censor::CaptionCleanup,
+    /// Per-speaker colour and place, for words with speakers.
+    pub speaker_styles: Vec<CaptionSpeakerStyle>,
 }
 
 impl Default for CaptionStyle {
     fn default() -> Self {
         CaptionStyle { max_characters_per_line: 32, max_lines: 2, min_duration: Time::seconds(0.8), max_duration: Time::seconds(5.0),
-            gap_to_split: Time::seconds(0.6), title: Self::default_title(), vertical_position: 0.38 }
+            gap_to_split: Time::seconds(0.6), title: Self::default_title(), vertical_position: 0.38, mode: CaptionMode::Lines,
+            max_words_per_caption: 0, close_gaps_under: Time::seconds(0.25), keep_names_and_numbers_together: true,
+            cleanup: Default::default(), speaker_styles: vec![] }
     }
 }
 
@@ -118,6 +184,54 @@ impl CaptionStyle {
     /// This style's cutting rules with the look (`title`, `vertical_position`) of another.
     pub fn with_look_of(&self, other: &CaptionStyle) -> CaptionStyle {
         CaptionStyle { title: other.title.clone(), vertical_position: other.vertical_position, ..self.clone() }
+    }
+
+    /// The same look with another way of cutting: short phrases and single words also get one line.
+    pub fn with_mode(&self, mode: CaptionMode) -> CaptionStyle {
+        let mut out = CaptionStyle { mode, ..self.clone() };
+        if mode != CaptionMode::Lines { out.max_lines = 1; }
+        out
+    }
+
+    /// The style with a colour from the palette for each of `count` speakers (keeping any already set).
+    pub fn with_speaker_colors(&self, count: usize) -> CaptionStyle {
+        let mut out = self.clone();
+        let palette = CaptionSpeakerStyle::palette();
+        for speaker in 0..count.min(64) as i64 {
+            if out.speaker_styles.iter().any(|s| s.speaker == speaker) { continue; }
+            out.speaker_styles.push(CaptionSpeakerStyle { speaker, color: Some(palette[speaker as usize % palette.len()].clone()), ..Default::default() });
+        }
+        out
+    }
+
+    /// The look and place of a caption said by `speaker`: (title, x, y).
+    pub fn look(&self, speaker: Option<i64>) -> (Value, Option<f64>, f64) {
+        let mut title = self.title.clone();
+        let mut y = if self.vertical_position.is_finite() { self.vertical_position } else { 0.0 };
+        let mut x = None;
+        if let Some(s) = speaker.and_then(|sp| self.speaker_styles.iter().find(|s| s.speaker == sp)) {
+            if let Some(c) = &s.color { title["color"] = c.clone(); }
+            if let Some(h) = &s.highlight { title["highlight"] = h.clone(); }
+            if let Some(v) = s.vertical_position.filter(|v| v.is_finite()) { y = v; }
+            if let Some(h) = s.horizontal_position.filter(|v| v.is_finite()) { x = Some(h); }
+        }
+        (title, x, y)
+    }
+
+    pub(crate) fn rules(&self) -> CaptionRules {
+        let mut r = CaptionRules {
+            per_line: self.max_characters_per_line.max(1), lines: self.max_lines.clamp(1, 2),
+            max_words: if self.max_words_per_caption > 0 { self.max_words_per_caption } else { usize::MAX },
+            min_duration: self.min_duration.max(Time::ZERO), max_duration: self.max_duration.max(Time::seconds(0.1)),
+            gap_to_split: self.gap_to_split.max(Time::ZERO), close_gaps: self.close_gaps_under.max(Time::ZERO),
+            keep_together: self.keep_names_and_numbers_together,
+        };
+        match self.mode {
+            CaptionMode::Lines => {}
+            CaptionMode::ShortPhrases => { r.lines = 1; if self.max_words_per_caption == 0 { r.max_words = 3; } }
+            CaptionMode::SingleWord => r.max_words = 1,
+        }
+        r
     }
 }
 
@@ -203,7 +317,12 @@ pub enum CaptionError {
     NoCaptionsOnTrack,
     NoSuchTrack,
     TrackLocked,
+    /// `set_caption_speaker` on a clip that isn't a title.
+    NotATitle,
+    Edit(crate::EditError),
 }
+
+impl From<crate::EditError> for CaptionError { fn from(e: crate::EditError) -> Self { CaptionError::Edit(e) } }
 
 impl fmt::Display for CaptionError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -212,6 +331,8 @@ impl fmt::Display for CaptionError {
             CaptionError::NoCaptionsOnTrack => "That track has no captions.",
             CaptionError::NoSuchTrack => "That track is no longer there.",
             CaptionError::TrackLocked => "The track is locked.",
+            CaptionError::NotATitle => "That clip isn't a title.",
+            CaptionError::Edit(e) => return write!(f, "{e}"),
         })
     }
 }
@@ -260,34 +381,15 @@ pub fn caption_lines(words: &[TranscribedWord], style: &CaptionStyle, frame_rate
     timed_caption_lines(words, style, frame_rate).into_iter().map(|c| (c.text, c.range)).collect()
 }
 
-/// `caption_lines`, each caption with the heard words it was made of.
+/// `caption_lines`, each caption with the heard words it was made of (as shown: cleaned).
 pub fn timed_caption_lines(words: &[TranscribedWord], style: &CaptionStyle, rate: FrameRate) -> Vec<TimedCaption> {
-    let per_line = style.max_characters_per_line.max(1);
-    let lines = style.max_lines.max(1);
-    let words = cleaned(words);
+    let r = style.rules();
+    let words = cleaned_caption_words(&cleaned(words), &style.cleanup);
     if words.is_empty() { return vec![]; }
-
-    let mut groups: Vec<Vec<TranscribedWord>> = vec![];
-    let mut group: Vec<TranscribedWord> = vec![];
-    for word in words {
-        if let Some(last) = group.last() {
-            let mut texts: Vec<&str> = group.iter().map(|w| w.text.as_str()).collect();
-            let joined_len = chars(&texts.join(" "));
-            texts.push(&word.text);
-            let split = word.start - last.end() >= style.gap_to_split
-                || ends_sentence(&last.text)
-                || (ends_clause(&last.text) && joined_len >= per_line)
-                || wrap(&texts, per_line).len() > lines
-                || word.end() - group[0].start > style.max_duration;
-            if split { groups.push(std::mem::take(&mut group)); }
-        }
-        group.push(word);
-    }
-    if !group.is_empty() { groups.push(group); }
-
+    let groups = segment(words, &r);
     let frame = rate.frame();
-    let shortest = frame.max(rate.ceil(style.min_duration));
-    let longest = frame.max(rate.floor(style.max_duration));
+    let shortest = frame.max(rate.ceil(r.min_duration));
+    let longest = frame.max(rate.floor(r.max_duration));
     // Starts first, each at least a frame after the one before, so every caption gets a frame or more.
     let mut starts: Vec<Time> = vec![];
     for g in &groups {
@@ -299,85 +401,247 @@ pub fn timed_caption_lines(words: &[TranscribedWord], style: &CaptionStyle, rate
         let start = starts[i];
         let mut end = rate.snap(g[g.len() - 1].end()).max(start + shortest);
         end = end.min(start + longest);
-        if i + 1 < starts.len() { end = end.min(starts[i + 1]); }
+        if i + 1 < starts.len() {
+            let next = starts[i + 1];
+            if next > end && next - end < r.close_gaps { end = next.min(start + longest); }
+            end = end.min(next);
+        }
         end = end.max(start + frame);
         let texts: Vec<&str> = g.iter().map(|w| w.text.as_str()).collect();
-        TimedCaption { text: balanced(&texts, per_line).join("\n"), range: TimeRange::new(start, end - start), words: g }
+        TimedCaption { text: balanced_keeping(&texts, r.per_line, r.keep_together).join("\n"), range: TimeRange::new(start, end - start), words: g }
     }).collect()
 }
 
-/// Puts captions on the timeline: a new video track named "Captions" on top of the others, with each caption a
-/// title clip at its exact time (on frames), in the style's look and place, its heard words kept on its title
-/// (timed from the clip's start) so word-by-word styles follow the speech. Gives the new track's id. One edit:
-/// nothing changes when it fails.
+/// Clean words cut into captions' groups.
+fn segment(words: Vec<TranscribedWord>, r: &CaptionRules) -> Vec<Vec<TranscribedWord>> {
+    let fits = |g: &[TranscribedWord]| {
+        let texts: Vec<&str> = g.iter().map(|w| w.text.as_str()).collect();
+        g.len() <= r.max_words && wrap(&texts, r.per_line).len() <= r.lines
+            && (g.len() == 1 || g[g.len() - 1].end() - g[0].start <= r.max_duration)
+    };
+    let mut groups: Vec<Vec<TranscribedWord>> = vec![];
+    let mut group: Vec<TranscribedWord> = vec![];
+    for word in words {
+        let Some(last) = group.last() else { group = vec![word]; continue };
+        let joined: Vec<&str> = group.iter().map(|w| w.text.as_str()).collect();
+        let hard = word.start - last.end() >= r.gap_to_split
+            || ends_sentence(&last.text)
+            || last.speaker != word.speaker
+            || (ends_clause(&last.text) && chars(&joined.join(" ")) >= r.per_line);
+        if hard { groups.push(std::mem::replace(&mut group, vec![word])); continue; }
+        let mut candidate = group.clone();
+        candidate.push(word.clone());
+        if fits(&candidate) { group = candidate; continue; }
+        let k = best_break(&group, &word, r, groups.last().and_then(|g| g.last()));
+        groups.push(group[..k].to_vec());
+        let mut tail = group[k..].to_vec();
+        tail.push(word.clone());
+        if fits(&tail) {
+            group = tail;
+        } else {
+            if k < group.len() { groups.push(group[k..].to_vec()); }
+            group = vec![word];
+        }
+    }
+    if !group.is_empty() { groups.push(group); }
+    groups
+}
+
+/// The words as captions show them: filler sounds left out (a sentence end they carried moves to the word before,
+/// and the next word gets the capital) and swear words masked. Timing is kept.
+pub fn cleaned_caption_words(words: &[TranscribedWord], cleanup: &crate::censor::CaptionCleanup) -> Vec<TranscribedWord> {
+    use crate::transcript::search::token;
+    if cleanup.is_off() { return words.to_vec(); }
+    let mut out: Vec<TranscribedWord> = vec![];
+    let mut capitalise_next = false;
+    let phrases = if cleanup.remove_fillers { cleanup.filler_phrases() } else { vec![] };
+    let tokens: Vec<String> = words.iter().map(|w| token(&w.text)).collect();
+    let mut i = 0;
+    while i < words.len() {
+        if let Some(phrase) = phrases.iter().find(|p| i + p.len() <= tokens.len() && tokens[i..i + p.len()] == p[..]) {
+            let dropped = &words[i..i + phrase.len()];
+            let last_text = dropped.last().map_or("", |w| w.text.as_str());
+            if ends_sentence(last_text) {
+                if let Some(before) = out.last_mut().filter(|b| !ends_sentence(&b.text)) {
+                    let mark: String = { let mut v: Vec<char> = last_text.chars().rev().take_while(|c| !c.is_alphanumeric()).collect(); v.reverse(); v.into_iter().collect() };
+                    before.text = before.text.trim_matches(|c| ",;:—".contains(c)).to_string() + &mark;
+                }
+            }
+            if dropped.first().and_then(|w| w.text.chars().next()).is_some_and(|c| c.is_uppercase())
+                && out.last().is_none_or(|w| ends_sentence(&w.text)) { capitalise_next = true; }
+            i += phrase.len();
+            continue;
+        }
+        let mut w = words[i].clone();
+        if cleanup.profanity != crate::censor::ProfanityFilter::Off && cleanup.is_profane(&w.text) { w.text = cleanup.masked(&w.text); }
+        if capitalise_next {
+            if let Some(first) = w.text.chars().next().filter(|c| c.is_lowercase()) {
+                w.text = first.to_uppercase().collect::<String>() + &w.text[first.len_utf8()..];
+            }
+        }
+        capitalise_next = false;
+        out.push(w);
+        i += 1;
+    }
+    out
+}
+
+/// Where swear words are said (timeline stretches, not snapped), for bleeps: one per word, in time order.
+pub fn profanity_ranges(words: &[TranscribedWord], cleanup: &crate::censor::CaptionCleanup) -> Vec<TimeRange> {
+    let mut check = cleanup.clone();
+    if check.profanity == crate::censor::ProfanityFilter::Off { check.profanity = crate::censor::ProfanityFilter::Mask; }
+    let mut out: Vec<TimeRange> = words.iter().filter(|w| check.is_profane(&w.text)).map(|w| TimeRange::new(w.start, w.duration)).collect();
+    out.sort_by_key(|r| r.start);
+    out
+}
+
+/// Words a number is said with ("20 kills", "5 million", "60 fps").
+const UNIT_WORDS: &[&str] = &[
+    "percent", "k", "m", "b", "million", "millions", "billion", "billions", "thousand", "thousands", "hundred",
+    "hundreds", "fps", "hz", "ms", "kg", "km", "mph", "kph", "gb", "mb", "tb", "hp", "dollars", "dollar", "euros",
+    "euro", "pounds", "kills", "kill", "deaths", "dmg", "damage", "points", "pts", "xp", "am", "pm", "seconds",
+    "minutes", "hours", "years", "days", "times", "x", "procent", "miljoen", "duizend", "mille",
+];
+
+/// Short words that read badly at the end of a line or caption ("the | game").
+const LEADING_WORDS: &[&str] = &[
+    "a", "an", "the", "to", "of", "in", "on", "at", "for", "and", "or", "but", "my", "your", "his", "her", "our",
+    "their", "its", "with", "from", "by", "de", "het", "een", "van", "le", "la", "les", "un", "une", "des", "du",
+    "der", "die", "das", "ein", "eine", "el", "los", "las", "il", "lo", "gli", "o", "os", "as",
+];
+
+/// How bad a break between two words is: 0 fine, about 1.5 to avoid (after "the"), 4 or more not inside a number
+/// or a name. `before` is the word before `a`.
+pub(crate) fn break_cost(a: &str, b: &str, before: Option<&str>) -> f64 {
+    use crate::transcript::search::token;
+    if a.chars().last().is_some_and(|c| ".,;:!?…。，？！—)]\"'”’»".contains(c)) { return 0.0; }
+    let (ta, tb) = (token(a), token(b));
+    let a_digit = a.chars().last().is_some_and(|c| c.is_numeric());
+    let b_digit = b.chars().next().is_some_and(|c| c.is_numeric());
+    if a_digit && (b_digit || UNIT_WORDS.contains(&tb.as_str()) || b.starts_with('%')) { return 5.0; }
+    if chars(a) <= 2 && a.chars().all(|c| "$€£¥#@+-".contains(c)) { return 5.0; }
+    if b_digit && a.chars().last().is_some_and(|c| c.is_alphabetic()) { return 4.0; }
+    if a.ends_with('-') || b.starts_with('-') { return 5.0; }
+    let a_cap = a.chars().next().is_some_and(|c| c.is_uppercase());
+    let b_cap = b.chars().next().is_some_and(|c| c.is_uppercase());
+    let pronoun = ["i", "im", "ill", "ive", "id"];
+    if a_cap && b_cap && !pronoun.contains(&ta.as_str()) && !pronoun.contains(&tb.as_str()) {
+        // A capital after a sentence's end is just its first word, not a name.
+        return match before { Some(w) => if ends_sentence(w) { 1.0 } else { 4.0 }, None => 2.0 };
+    }
+    if LEADING_WORDS.contains(&ta.as_str()) { return 1.5; }
+    0.0
+}
+
+/// The best place to end a caption in `group` when adding `next` would make it too much: the index of the first
+/// word to carry over (`group.len()`: start the next caption with `next` alone).
+fn best_break(group: &[TranscribedWord], next: &TranscribedWord, r: &CaptionRules, before: Option<&TranscribedWord>) -> usize {
+    let n = group.len();
+    if n <= 1 { return n; }
+    let capacity = (r.per_line * r.lines) as f64;
+    let mut all = group.to_vec();
+    all.push(next.clone());
+    let (mut best, mut best_score) = (n, f64::NEG_INFINITY);
+    for k in 1..=n {
+        let head_chars = group[..k].iter().map(|w| chars(&w.text)).sum::<usize>() + k - 1;
+        let mut fill = head_chars as f64 / capacity.max(1.0);
+        if r.max_words < usize::MAX { fill = fill.max(k as f64 / r.max_words as f64); }
+        let tail = &all[k..];
+        if k < n {
+            let texts: Vec<&str> = tail.iter().map(|w| w.text.as_str()).collect();
+            if !(fill >= 0.5 && tail.len() <= r.max_words && wrap(&texts, r.per_line).len() <= r.lines
+                 && tail[tail.len() - 1].end() - tail[0].start <= r.max_duration) { continue; }
+        }
+        let (a, b) = (&all[k - 1], &all[k]);
+        let mut score = fill.min(1.0) * 2.0;
+        if ends_sentence(&a.text) { score += 3.0 } else if ends_clause(&a.text) { score += 2.0 }
+        let gap = b.start - a.end();
+        if r.gap_to_split > Time::ZERO && gap > Time::ZERO { score += (gap.0 as f64 / r.gap_to_split.0 as f64).min(1.0) * 1.5; }
+        if r.keep_together {
+            let prior = if k >= 2 { Some(all[k - 2].text.as_str()) } else { before.map(|w| w.text.as_str()) };
+            score -= break_cost(&a.text, &b.text, prior);
+        }
+        if score >= best_score { best = k; best_score = score; }
+    }
+    best
+}
+
+/// Puts captions on the timeline: a new video track ("Captions") on top of the others, with each caption a title
+/// clip at its exact time (on frames), in the style's look and place (its speaker's, when its words have one), its
+/// heard words kept on its title (timed from the clip's start) so word-by-word styles follow the speech. Gives the
+/// new track's id. One edit: nothing changes when it fails.
 pub fn add_captions(project: &mut Project, captions: &[TimedCaption], style: &CaptionStyle) -> Result<Id, CaptionError> {
+    add_captions_named(project, captions, style, "Captions")
+}
+
+/// `add_captions` on a track with another name.
+pub fn add_captions_named(project: &mut Project, captions: &[TimedCaption], style: &CaptionStyle, name: &str) -> Result<Id, CaptionError> {
     let rate = project.settings.frame_rate;
-    let mut usable: Vec<&TimedCaption> = captions.iter()
-        .filter(|c| !c.text.trim().is_empty() && rate.floor(c.range.duration) >= rate.frame() && c.range.end() > Time::ZERO)
-        .collect();
-    if usable.is_empty() { return Err(CaptionError::NothingToCaption); }
-    usable.sort_by_key(|c| c.range.start);
+    if !captions.iter().any(|c| is_usable(c, rate)) { return Err(CaptionError::NothingToCaption); }
     let mut p = project.clone();
     let track_id = p.add_track(TrackKind::Video);
     let t = p.tracks.iter().position(|x| x.id == track_id).expect("just added");
-    p.tracks[t].name = "Captions".into();
-    let y = if style.vertical_position.is_finite() { style.vertical_position } else { 0.0 };
-    for caption in usable {
-        let text = caption.text.trim();
-        let start = rate.snap(caption.range.start).max(Time::ZERO);
-        let end = rate.snap(caption.range.end());
-        if end <= start { continue; }
-        let mut content = style.title.clone();
-        content["text"] = json!(text);
-        content["words"] = serde_json::to_value(title_words(&caption.words, text, start)).expect("encodes");
-        let content = clamped_title(&content);
-        let first_line = text.lines().next().unwrap_or("");
-        let item = MediaItem {
-            id: Id::new(), name: if first_line.is_empty() { "Title".into() } else { first_line.chars().take(40).collect() },
-            kind: MediaKind::Title, file_name: String::new(), duration: Time::ZERO, width: 0, height: 0, frame_rate: None,
-            has_audio: false, extra: Default::default(),
-        };
-        let length = rate.frame().max(rate.floor(end - start));
-        let mut clip = crate::Clip::new(item.id, start, length);
-        clip.title = Some(content);
-        clip.transform.y = y;
-        p.media.push(item);
-        // Overwrite: a caption given over the one before cuts that one short, so nothing overlaps.
-        overwrite(&mut p.tracks[t].clips, clip);
-    }
+    p.tracks[t].name = name.into();
+    place_captions(&mut p, captions, style, track_id, &[])?;
+    if p.tracks[t].clips.is_empty() { return Err(CaptionError::NothingToCaption); }
     *project = p;
     Ok(track_id)
 }
 
-/// Puts a title clip on a track's clips, cutting back what it covers (a clip around it is cut in two).
-fn overwrite(clips: &mut Vec<crate::Clip>, clip: crate::Clip) {
-    let range = clip.range();
-    let mut out = vec![];
-    for c in std::mem::take(clips) {
-        if !c.range().overlaps(&range) { out.push(c); continue; }
-        if c.start < range.start {
-            let mut left = c.clone();
-            left.duration = range.start - c.start;
-            left.fade_out = left.fade_out.min(left.duration);
-            out.push(left);
-        }
-        if c.end() > range.end() {
-            let mut right = c.clone();
-            if c.start < range.start { right.id = Id::new(); }
-            right.source_start = c.source_start + (range.end() - c.start);
-            right.start = range.end();
-            right.duration = c.end() - range.end();
-            right.fade_in = Time::ZERO;
-            right.transition_in = None;
-            out.push(right);
-        }
-    }
-    out.push(clip);
-    out.sort_by_key(|c| c.start);
-    *clips = out;
+pub(crate) fn is_usable(caption: &TimedCaption, rate: FrameRate) -> bool {
+    !caption.text.trim().is_empty() && rate.floor(caption.range.duration) >= rate.frame() && caption.range.end() > Time::ZERO
 }
 
-/// Gives every caption (title clip) on a track another look at once, keeping its words, timing and place across.
+/// Puts captions as title clips on a video track (over what is there), each in its speaker's look, or in `kept[i]`
+/// (a look and place kept from before) when given.
+pub(crate) fn place_captions(p: &mut Project, captions: &[TimedCaption], style: &CaptionStyle, track_id: Id,
+                             kept: &[Option<(Value, crate::ClipTransform)>]) -> Result<(), CaptionError> {
+    let rate = p.settings.frame_rate;
+    let t = p.tracks.iter().position(|x| x.id == track_id).ok_or(CaptionError::NoSuchTrack)?;
+    let mut order: Vec<usize> = (0..captions.len()).collect();
+    order.sort_by_key(|&i| captions[i].range.start);
+    for i in order {
+        let caption = &captions[i];
+        if !is_usable(caption, rate) { continue; }
+        let speaker = main_speaker(&caption.words);
+        let (look, x, y) = style.look(speaker);
+        let keep = kept.get(i).cloned().flatten();
+        let mut content: crate::title::TitleContent = serde_json::from_value(keep.as_ref().map_or(look, |k| k.0.clone()))
+            .unwrap_or_default();
+        content.text = caption.text.trim().to_string();
+        let start = rate.snap(caption.range.start).max(Time::ZERO);
+        let end = rate.snap(caption.range.end());
+        if end <= start { continue; }
+        content.words = title_words(&caption.words, &content.text, start);
+        // Overwrite: a caption given over the one before cuts that one short, so nothing overlaps.
+        let clip = p.insert_title(&content, track_id, start, end - start, crate::PlaceMode::Overwrite).map_err(CaptionError::Edit)?;
+        if let Some(c) = p.tracks[t].clips.iter().position(|c| c.id == clip.id) {
+            match keep {
+                Some((_, transform)) => p.tracks[t].clips[c].transform = transform,
+                None => {
+                    p.tracks[t].clips[c].transform.y = if y.is_finite() { y } else { 0.0 };
+                    if let Some(x) = x.filter(|x| x.is_finite()) { p.tracks[t].clips[c].transform.x = x; }
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// The speaker of most of the words (the first of equals); None when none is known.
+pub fn main_speaker(words: &[TranscribedWord]) -> Option<i64> {
+    let mut counts: Vec<(i64, usize)> = vec![];
+    for w in words {
+        let Some(s) = w.speaker else { continue };
+        match counts.iter_mut().find(|c| c.0 == s) { Some(c) => c.1 += 1, None => counts.push((s, 1)) }
+    }
+    let mut best: Option<(i64, usize)> = None;
+    for c in counts { if best.is_none_or(|b| c.1 > b.1) { best = Some(c); } }
+    best.map(|b| b.0)
+}
+
+/// Gives every caption (title clip) on a track another look at once, keeping its words, timing and place across:
+/// the style's look and place, or its speaker's. The captions are not cut again.
 pub fn restyle_captions(project: &mut Project, track_id: Id, style: &CaptionStyle) -> Result<(), CaptionError> {
     let t = project.tracks.iter().position(|x| x.id == track_id).ok_or(CaptionError::NoSuchTrack)?;
     if project.tracks[t].locked { return Err(CaptionError::TrackLocked); }
@@ -386,31 +650,27 @@ pub fn restyle_captions(project: &mut Project, track_id: Id, style: &CaptionStyl
         clip.title.is_some() && project.media_item(clip.media_id).is_some_and(|m| m.kind == MediaKind::Title)
     }).collect();
     if titles.is_empty() { return Err(CaptionError::NoCaptionsOnTrack); }
-    let look = clamped_title(&style.title);
-    let y = if style.vertical_position.is_finite() { style.vertical_position } else { 0.0 };
     for c in titles {
+        let Some(title) = project.tracks[t].clips[c].title_content() else { continue };
+        let speaker = main_speaker(&title.words.iter().map(|w| TranscribedWord::new(&w.text, w.start, w.duration, 1.0).said_by(w.speaker)).collect::<Vec<_>>());
+        let (look, x, y) = style.look(speaker);
+        let look: crate::title::TitleContent = serde_json::from_value(look).unwrap_or_default();
         let clip = &mut project.tracks[t].clips[c];
-        if let Some(title) = &clip.title { clip.title = Some(with_look(title, &look)); }
+        clip.title = Some(title.with_look_of(&look.clamped()).to_value());
         clip.transform.y = y;
+        if let Some(x) = x { clip.transform.x = x; }
     }
     Ok(())
 }
 
-/// When one word of a title is said (TitleWord), in the title clip's own time.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct TitleWord {
-    pub text: String,
-    pub start: Time,
-    pub duration: Time,
-    #[serde(default)]
-    pub emphasis: bool,
-}
+/// When one word of a title is said, in the title clip's own time.
+pub use crate::title::TitleWord;
 
 /// The heard words of a caption as its title's word timing, one for each word of `text` (a heard word with a space
 /// in it shares its time between its parts). When the counts still differ, each drawn word takes the timing of the
 /// heard word at the same place along the caption.
 pub fn title_words(heard: &[TranscribedWord], text: &str, clip_start: Time) -> Vec<TitleWord> {
-    let tokens: Vec<&str> = text.split_whitespace().collect();
+    let tokens: Vec<&str> = crate::subtitles::word_ranges(text).into_iter().map(|r| &text[r]).collect();
     if tokens.is_empty() || heard.is_empty() { return vec![]; }
     let mut parts: Vec<TitleWord> = vec![];
     for word in heard {
@@ -418,13 +678,14 @@ pub fn title_words(heard: &[TranscribedWord], text: &str, clip_start: Time) -> V
         if pieces.is_empty() { continue; }
         let each = Time(word.duration.0 / pieces.len() as i64);
         for (k, piece) in pieces.iter().enumerate() {
-            parts.push(TitleWord { text: piece.to_string(), start: word.start + Time(each.0 * k as i64) - clip_start, duration: each, emphasis: false });
+            parts.push(TitleWord { text: piece.to_string(), start: word.start + Time(each.0 * k as i64) - clip_start, duration: each,
+                                   emphasis: false, speaker: word.speaker });
         }
     }
     if parts.is_empty() { return vec![]; }
     tokens.iter().enumerate().map(|(i, token)| {
         let part = if parts.len() == tokens.len() { &parts[i] } else { &parts[(parts.len() - 1).min(i * parts.len() / tokens.len())] };
-        TitleWord { text: token.to_string(), start: part.start.max(Time::ZERO), duration: part.duration, emphasis: is_emphatic(token) }
+        TitleWord { text: token.to_string(), start: part.start.max(Time::ZERO), duration: part.duration, emphasis: is_emphatic(token), speaker: part.speaker }
     }).collect()
 }
 
@@ -488,16 +749,24 @@ pub fn wrap(words: &[&str], per_line: usize) -> Vec<String> {
 }
 
 /// Like `wrap`, but two lines are made about the same length (easier to read than a full line and a short one).
-pub fn balanced(words: &[&str], per_line: usize) -> Vec<String> {
+pub fn balanced(words: &[&str], per_line: usize) -> Vec<String> { balanced_keeping(words, per_line, false) }
+
+/// `balanced`; with `keep_together`, the line break also avoids splitting a number or a name and prefers punctuation.
+pub fn balanced_keeping(words: &[&str], per_line: usize, keep_together: bool) -> Vec<String> {
     let greedy = wrap(words, per_line);
     if greedy.len() != 2 || words.len() <= 1 { return greedy; }
-    let mut best = greedy.clone();
-    let mut best_longest = greedy.iter().map(|l| chars(l)).max().unwrap_or(0);
+    let mut best = greedy;
+    let mut best_cost = f64::INFINITY;
     for cut in 1..words.len() {
         let (top, bottom) = (words[..cut].join(" "), words[cut..].join(" "));
         if chars(&top) > per_line || chars(&bottom) > per_line { continue; }
-        let longest = chars(&top).max(chars(&bottom));
-        if longest < best_longest { best_longest = longest; best = vec![top, bottom]; }
+        let mut cost = chars(&top).max(chars(&bottom)) as f64;
+        if keep_together {
+            let a = words[cut - 1];
+            cost += break_cost(a, words[cut], if cut >= 2 { Some(words[cut - 2]) } else { None }) * per_line as f64 / 4.0;
+            if ends_clause(a) || ends_sentence(a) { cost -= 3.0; }
+        }
+        if cost < best_cost { best = vec![top, bottom]; best_cost = cost; }
     }
     best
 }
@@ -515,7 +784,7 @@ pub fn captions_on_track(project: &Project, track_id: Id) -> Vec<TimedCaption> {
         let words: Vec<TitleWord> = title.get("words").cloned().and_then(|w| serde_json::from_value(w).ok()).unwrap_or_default();
         let words = words.into_iter().map(|w| {
             let start = clip.timeline_time_at_source(w.start);
-            TranscribedWord { text: w.text, start, duration: clip.timeline_time_at_source(w.start + w.duration) - start, confidence: 1.0 }
+            TranscribedWord { text: w.text, start, duration: clip.timeline_time_at_source(w.start + w.duration) - start, confidence: 1.0, speaker: w.speaker }
         }).collect();
         Some(TimedCaption { text, range: clip.range(), words })
     }).collect()
@@ -528,6 +797,160 @@ pub fn caption_tracks(project: &Project) -> Vec<Id> {
         .collect();
     out.sort_by_key(|t| t.name != "Captions");
     out.into_iter().map(|t| t.id).collect()
+}
+
+// MARK: Working on captions already on the timeline (CaptionTracks.swift)
+
+/// The words of a text transcript on the timeline, with their speakers, as caption words.
+pub fn caption_words(words: &[crate::transcript::TimelineWord]) -> Vec<TranscribedWord> {
+    words.iter().map(|w| TranscribedWord { text: w.text.clone(), start: w.range.start, duration: w.range.duration, confidence: w.confidence, speaker: w.speaker }).collect()
+}
+
+/// A text's words spread over a stretch by their length, each word its share of the time: for a translation or a
+/// typed caption, which have no heard timing.
+pub fn words_by_length(text: &str, range: TimeRange, speaker: Option<i64>) -> Vec<TranscribedWord> {
+    let tokens: Vec<&str> = crate::subtitles::word_ranges(text).into_iter().map(|r| &text[r]).collect();
+    if tokens.is_empty() || range.duration <= Time::ZERO { return vec![]; }
+    let weights: Vec<i64> = tokens.iter().map(|t| chars(t) as i64 + 1).collect();
+    let total: i64 = weights.iter().sum();
+    let at = |part: i64| range.start + Time((range.duration.0 as f64 * part as f64 / total as f64).floor() as i64);
+    let mut out = vec![];
+    let mut sum = 0i64;
+    for (token, weight) in tokens.iter().zip(&weights) {
+        let a = at(sum);
+        sum += weight;
+        let b = if sum == total { range.end() } else { at(sum) };
+        out.push(TranscribedWord { text: token.to_string(), start: a, duration: (b - a).max(Time::ZERO), confidence: 1.0, speaker });
+    }
+    out
+}
+
+/// The title clips of a track, in time order.
+fn caption_clips(project: &Project, track_id: Id) -> Result<Vec<crate::Clip>, CaptionError> {
+    let track = project.track(track_id).ok_or(CaptionError::NoSuchTrack)?;
+    Ok(track.clips.iter().filter(|c| c.title.is_some() && project.media_item(c.media_id).is_some_and(|m| m.kind == MediaKind::Title)).cloned().collect())
+}
+
+/// The words a track's captions show, timed on the timeline, each with its clip: a title's own word timing where it
+/// still matches the text, else the text spread over the clip by length.
+pub fn caption_track_words(project: &Project, track_id: Id) -> Result<Vec<(TranscribedWord, Id)>, CaptionError> {
+    let clips = caption_clips(project, track_id)?;
+    if clips.is_empty() { return Err(CaptionError::NoCaptionsOnTrack); }
+    let mut out = vec![];
+    for clip in &clips {
+        let Some(title) = clip.title_content() else { continue };
+        let tokens: Vec<&str> = crate::subtitles::word_ranges(&title.text).into_iter().map(|r| &title.text[r]).collect();
+        if tokens.is_empty() { continue; }
+        if title.words.len() == tokens.len() {
+            for (token, w) in tokens.iter().zip(&title.words) {
+                let a = clip.timeline_time_at_source(w.start).clamped(clip.start, clip.end());
+                let b = clip.timeline_time_at_source(w.start + w.duration).clamped(a, clip.end());
+                out.push((TranscribedWord { text: token.to_string(), start: a, duration: b - a, confidence: 1.0, speaker: w.speaker }, clip.id));
+            }
+        } else {
+            let speaker = main_speaker(&title.words.iter().map(|w| TranscribedWord::new(&w.text, w.start, w.duration, 1.0).said_by(w.speaker)).collect::<Vec<_>>());
+            for w in words_by_length(&title.text, clip.range(), speaker) { out.push((w, clip.id)); }
+        }
+    }
+    out.sort_by_key(|w| w.0.start);
+    Ok(out)
+}
+
+/// Cuts a track's captions again with other rules, in the same track: the words keep their timing and any fixes
+/// typed into the captions. With `keep_looks`, each new caption keeps the look and place of the caption its first
+/// word was in; otherwise it gets the style's (or its speaker's). One edit.
+pub fn resegment_captions(project: &mut Project, track_id: Id, style: &CaptionStyle, keep_looks: bool) -> Result<(), CaptionError> {
+    let t = project.tracks.iter().position(|x| x.id == track_id).ok_or(CaptionError::NoSuchTrack)?;
+    if project.tracks[t].locked { return Err(CaptionError::TrackLocked); }
+    let words = caption_track_words(project, track_id)?;
+    let clips = caption_clips(project, track_id)?;
+    let plain: Vec<TranscribedWord> = words.iter().map(|w| w.0.clone()).collect();
+    let captions = timed_caption_lines(&plain, style, project.settings.frame_rate);
+    if captions.is_empty() { return Err(CaptionError::NothingToCaption); }
+    let mut owner: std::collections::HashMap<i64, Id> = std::collections::HashMap::new();
+    for (w, clip) in &words { owner.entry(w.start.0).or_insert(*clip); }
+    let kept: Vec<Option<(Value, crate::ClipTransform)>> = captions.iter().map(|caption| {
+        if !keep_looks { return None; }
+        let first = caption.words.first()?;
+        let clip = clips.iter().find(|c| Some(&c.id) == owner.get(&first.start.0))?;
+        Some((clip.title.clone()?, clip.transform))
+    }).collect();
+    let mut p = project.clone();
+    let gone: Vec<Id> = clips.iter().map(|c| c.id).collect();
+    let links: Vec<Id> = p.tracks[t].clips.iter().filter(|c| gone.contains(&c.id)).filter_map(|c| c.link_id).collect();
+    for link in links { p.dissolve_link(link); }
+    p.tracks[t].clips.retain(|c| !gone.contains(&c.id));
+    place_captions(&mut p, &captions, style, track_id, &kept)?;
+    *project = p;
+    Ok(())
+}
+
+/// Says who speaks in a caption (None: nobody in particular): every word of it gets the speaker, and with a style the
+/// caption takes that speaker's look and place. A caption with no word timing gets its words spread over it first.
+pub fn set_caption_speaker(project: &mut Project, clip_id: Id, speaker: Option<i64>, style: Option<&CaptionStyle>) -> Result<(), CaptionError> {
+    let (t, c) = project.locate(clip_id).ok_or(CaptionError::Edit(crate::EditError::NoSuchClip))?;
+    if project.tracks[t].locked { return Err(CaptionError::TrackLocked); }
+    let clip = project.tracks[t].clips[c].clone();
+    let is_title = project.media_item(clip.media_id).is_some_and(|m| m.kind == MediaKind::Title);
+    let Some(mut title) = clip.title_content().filter(|_| is_title) else { return Err(CaptionError::NotATitle) };
+    let tokens = crate::subtitles::word_ranges(&title.text).len();
+    if title.words.len() != tokens {
+        // In the clip's own time (from its source start), as title words are.
+        let own = TimeRange::new(clip.source_start, clip.duration);
+        title.words = words_by_length(&title.text, own, None).into_iter()
+            .map(|w| TitleWord { emphasis: is_emphatic(&w.text), text: w.text, start: w.start, duration: w.duration, speaker: None }).collect();
+    }
+    for w in &mut title.words { w.speaker = speaker; }
+    let mut transform = clip.transform;
+    if let Some(style) = style {
+        let (look, x, y) = style.look(speaker);
+        let look: crate::title::TitleContent = serde_json::from_value(look).unwrap_or_default();
+        title = title.with_look_of(&look);
+        transform.y = y;
+        if let Some(x) = x { transform.x = x; }
+    }
+    let mut p = project.clone();
+    p.set_title(clip_id, &title).map_err(CaptionError::Edit)?;
+    let (t, c) = p.locate(clip_id).expect("still there");
+    p.tracks[t].clips[c].transform = transform;
+    *project = p;
+    Ok(())
+}
+
+/// A copy of a captions track in another language, as a new captions track on top ("Captions (fr)"): each caption
+/// with a translation (by the source clip's id) keeps its time, look and place; its words are timed by length and
+/// keep its speaker. Gives the new track's id.
+pub fn add_translated_captions(project: &mut Project, track_id: Id, translations: &std::collections::HashMap<Id, String>,
+                               language: &str, style: &CaptionStyle) -> Result<Id, CaptionError> {
+    let clips = caption_clips(project, track_id)?;
+    if clips.is_empty() { return Err(CaptionError::NoCaptionsOnTrack); }
+    let rules = style.rules();
+    let (mut captions, mut kept) = (vec![], vec![]);
+    for clip in &clips {
+        let (Some(title), Some(raw)) = (clip.title_content(), translations.get(&clip.id)) else { continue };
+        let flat = raw.split_whitespace().collect::<Vec<_>>().join(" ");
+        if flat.is_empty() { continue; }
+        let speaker = main_speaker(&title.words.iter().map(|w| TranscribedWord::new(&w.text, w.start, w.duration, 1.0).said_by(w.speaker)).collect::<Vec<_>>());
+        let tokens: Vec<&str> = flat.split(' ').collect();
+        let mut per_line = rules.per_line;
+        // Too long for the lines: longer lines rather than cut words.
+        if wrap(&tokens, per_line).len() > rules.lines { per_line = per_line.max(chars(&flat).div_ceil(rules.lines) + 4); }
+        let text = balanced_keeping(&tokens, per_line, rules.keep_together).join("\n");
+        let words = words_by_length(&text, clip.range(), speaker);
+        captions.push(TimedCaption { text, range: clip.range(), words });
+        kept.push(Some((clip.title.clone().unwrap_or_default(), clip.transform)));
+    }
+    if captions.is_empty() { return Err(CaptionError::NothingToCaption); }
+    let code = language.trim();
+    let name = if code.is_empty() { "Captions".to_string() } else { format!("Captions ({code})") };
+    let mut p = project.clone();
+    let id = p.add_track(TrackKind::Video);
+    let t = p.tracks.iter().position(|x| x.id == id).expect("just added");
+    p.tracks[t].name = name;
+    place_captions(&mut p, &captions, style, id, &kept)?;
+    if p.tracks[t].clips.is_empty() { return Err(CaptionError::NothingToCaption); }
+    *project = p;
+    Ok(id)
 }
 
 // MARK: Layout for the picture renderer
@@ -723,7 +1146,7 @@ fn cue_text(body: &[&str], start: Time, end: Time, vtt: bool) -> (String, Vec<Tr
     let words = timed.iter().enumerate().map(|(k, (w, _))| {
         let s = starts[k];
         let next = starts[k + 1..].iter().find(|t| **t > s).copied().unwrap_or(end);
-        TranscribedWord { text: w.clone(), start: s, duration: (next - s).max(Time::ZERO), confidence: 1.0 }
+        TranscribedWord { text: w.clone(), start: s, duration: (next - s).max(Time::ZERO), confidence: 1.0, speaker: None }
     }).collect();
     (text, words)
 }
