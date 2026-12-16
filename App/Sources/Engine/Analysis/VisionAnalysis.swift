@@ -78,28 +78,30 @@ enum VisionAnalysis {
 
     // MARK: Tracking a box
 
-    /// Follows a box from a media time towards the end of `range` (and, with `backwards`, also towards its start).
-    /// Stops in a direction where the tracker loses it.
-    static func track(_ reader: FrameReader, box: PictureBox, at start: Time, range: TimeRange, backwards: Bool,
+    /// Both directions start on the exact upright frame used by the inspector.
+    static func track(_ reader: FrameReader, box: PictureBox, window: TrackingWindow, backwards: Bool,
                       progress: (Double) -> Void) throws -> TrackedPath {
-        let forwardRange = TimeRange(start: max(range.start, start), end: range.end)
-        let backwardRange = TimeRange(start: range.start, end: min(range.end, start + Time(seconds: 0.001)))
-        let total = Double(max(1, (forwardRange.duration + (backwards ? backwardRange.duration : .zero)).flicks))
-        let forward = try follow(reader, box: box, range: forwardRange, reversed: false) { share in
-            progress(share * Double(forwardRange.duration.flicks) / total)
-        }
-        let done = Double(forwardRange.duration.flicks) / total
-        var path = TrackedPath(forward + [TrackSample(time: start, box: box)])
-        if backwards, backwardRange.duration > .zero {
-            let back = try follow(reader, box: box, range: backwardRange, reversed: true) { share in
-                progress(done + share * (1 - done))
+        let anchor = try reader.trackingAnchor(window)
+        let directions = backwards ? [false, true] : [false]
+        let ranges = directions.map { window.sweep(from: anchor.time, backwards: $0) }
+        let total = max(1, ranges.reduce(0.0) { $0 + Double($1.duration.flicks) })
+        var done = 0.0
+        var samples: [TrackSample] = []
+        for (reversed, range) in zip(directions, ranges) where !range.isEmpty {
+            try Task.checkCancellation()
+            let weight = Double(range.duration.flicks) / total
+            let found = try follow(reader, box: box, anchor: anchor, window: window, range: range, reversed: reversed) {
+                progress(done + $0 * weight)
             }
-            path = TrackedPath(back).merged(with: path)
+            samples.append(contentsOf: found)
+            done += weight
         }
-        return path
+        samples.append(TrackSample(time: window.source, box: box))
+        return TrackedPath(samples)
     }
 
-    private static func follow(_ reader: FrameReader, box: PictureBox, range: TimeRange, reversed: Bool,
+    private static func follow(_ reader: FrameReader, box: PictureBox, anchor: FrameReader.Frame,
+                               window: TrackingWindow, range: TimeRange, reversed: Bool,
                                progress: (Double) -> Void) throws -> [TrackSample] {
         let r = box.lowerLeft
         let rect = CGRect(x: r.x, y: r.y, width: r.width, height: r.height)
@@ -109,16 +111,19 @@ enum VisionAnalysis {
         request.trackingLevel = .accurate
         let sequence = VNSequenceRequestHandler()
         var samples: [TrackSample] = []
-        var first = true
+        // A bounding box alone is not a reference image. Vision must see
+        // the selected frame before it can search for it in another frame.
+        try sequence.perform([request], on: anchor.buffer)
+        if let seed = request.results?.first as? VNDetectedObjectObservation { request.inputObservation = seed }
         func each(_ frame: FrameReader.Frame) throws -> Bool {
             progress(reversed ? 1 - fraction(frame.time, in: range) : fraction(frame.time, in: range))
-            // The first frame is the one the box was drawn on.
-            if first { first = false; return true }
+            guard let time = window.sampleTime(frame.time, duration: frame.duration,
+                                               anchor: anchor.time, backwards: reversed) else { return true }
             guard (try? sequence.perform([request], on: frame.buffer)) != nil,
                   let seen = request.results?.first as? VNDetectedObjectObservation, seen.confidence >= 0.3 else { return false }
             request.inputObservation = seen
             let b = seen.boundingBox
-            samples.append(TrackSample(time: frame.time,
+            samples.append(TrackSample(time: time,
                                        box: PictureBox(lowerLeftX: Double(b.minX), y: Double(b.minY), width: Double(b.width), height: Double(b.height)),
                                        confidence: Double(seen.confidence)))
             return true

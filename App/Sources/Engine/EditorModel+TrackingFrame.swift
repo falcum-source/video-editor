@@ -12,25 +12,15 @@ extension EditorModel {
         guard let reader = try? FrameReader.make(for: item, library: library, longSide: 640, context: context) else {
             return nil
         }
-        let source = clip.sourceTime(at: time)
-        let range = clip.sourceRange
+        guard let window = TrackingWindow(clip: clip, at: time) else { return nil }
         let job = Task.detached(priority: .userInitiated) { () -> CGImage? in
-            var image: CGImage?
-            func first(_ frame: FrameReader.Frame) -> Bool {
-                let input = CIImage(cvPixelBuffer: frame.buffer)
-                let picture = AnalysisRenderer.stabilize(input, clip.stabilization, sourceTime: source)
-                image = context.createCGImage(picture, from: picture.extent)
-                return false
-            }
-            if source < range.end {
-                try? reader.forEachFrame(in: TimeRange(start: max(source, range.start), end: range.end), first)
-            }
-            if image == nil, !Task.isCancelled {
-                try? reader.forEachFrameBackwards(in: range, first)
-            }
-            return image
+            guard let frame = try? reader.trackingAnchor(window), !Task.isCancelled else { return nil }
+            let input = CIImage(cvPixelBuffer: frame.buffer)
+            let picture = AnalysisRenderer.stabilize(input, clip.stabilization, sourceTime: window.source)
+            return context.createCGImage(picture, from: picture.extent)
         }
         let result = await withTaskCancellationHandler(operation: { await job.value }, onCancel: { job.cancel() })
+        guard !Task.isCancelled, library.entry(item.id)?.asset === reader.asset else { return nil }
         return result.map { UIImage(cgImage: $0) }
     }
 }
