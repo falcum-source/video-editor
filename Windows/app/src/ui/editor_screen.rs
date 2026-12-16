@@ -296,6 +296,7 @@ impl EditorScreen {
         if let Some(w) = wake { ctx.request_repaint_after(w); }
         if self.editor.is_playing() { ctx.request_repaint(); }
         self.analysis.tick(ctx, &mut self.editor);
+        if self.analysis.essential.take_duck_request() { self.ducking.open(&self.editor); }
         self.analysis.detect.tick(ctx, &mut self.editor, waveforms);
         self.ducking.ui(ctx, &mut self.editor, waveforms);
         self.noise.ui(ctx, &mut self.editor);
