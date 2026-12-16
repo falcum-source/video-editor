@@ -2,6 +2,7 @@ import AVFoundation
 import Combine
 import CoreGraphics
 import EditorCore
+import ImageIO
 import QuartzCore
 
 /// A value with a publisher of its own (`$name`) that does NOT announce the object holding it as changed: for
@@ -255,7 +256,7 @@ final class PlayerEngine: ObservableObject {
         if !layout.sourceLoads.isEmpty, let current = item.videoComposition,
            built.videoComposition.renderSize == fullComposition?.renderSize,
            current.renderSize == (keptSize ?? previewRenderSize(for: built.videoComposition.renderSize)),
-           Self.samePlainDrawing(current, built.videoComposition) {
+           Self.sameVideoDrawing(current, built.videoComposition) {
             item.audioMix = built.audioMix
             return true
         }
@@ -285,19 +286,35 @@ final class PlayerEngine: ObservableObject {
 
     /// Only after matching the AV track mappings, URLs, source revisions,
     /// full canvas and requested preview size. No rendered buffers are kept.
-    private static func samePlainDrawing(_ current: AVVideoComposition, _ next: AVVideoComposition) -> Bool {
+    private static func sameVideoDrawing(_ current: AVVideoComposition, _ next: AVVideoComposition) -> Bool {
         guard current.instructions.count == 1, next.instructions.count == 1,
               let old = current.instructions.first as? FrameInstruction,
               let new = next.instructions.first as? FrameInstruction,
               !old.finalQuality, !new.finalQuality, old.frame == new.frame, old.sourceFrame == new.sourceFrame,
               old.timeRange.start == new.timeRange.start, old.timeRange.duration == new.timeRange.duration,
-              let plain = old.plain, plain == new.plain,
+              sameSingleLayer(old, new),
               let a = current.customVideoCompositorClass, let b = next.customVideoCompositorClass,
               ObjectIdentifier(a) == ObjectIdentifier(b) else { return false }
         return current.frameDuration == next.frameDuration && current.renderScale == next.renderScale
             && current.sourceTrackIDForFrameTiming == next.sourceTrackIDForFrameTiming
             && current.colorPrimaries == next.colorPrimaries && current.colorTransferFunction == next.colorTransferFunction
             && current.colorYCbCrMatrix == next.colorYCbCrMatrix
+    }
+
+    private static func sameSingleLayer(_ old: FrameInstruction, _ new: FrameInstruction) -> Bool {
+        if let plain = old.plain { return plain == new.plain }
+        // Keyed effects are safe to retain: the existing instruction still
+        // samples the same keys at each frame. Exclude dependent lanes and
+        // segmentation, which can use state outside the clip.
+        guard new.plain == nil, old.containsTweening == new.containsTweening,
+              old.layers.count == 1, new.layers.count == 1,
+              let a = old.layers.first, let b = new.layers.first,
+              case let .track(id, orientation) = a.source,
+              case let .track(nextID, nextOrientation) = b.source,
+              id == nextID, orientation == nextOrientation, a.original == b.original,
+              a.transition == nil, b.transition == nil, a.blend == nil, b.blend == nil,
+              a.previous == nil, b.previous == nil, a.maskInputs == nil, b.maskInputs == nil else { return false }
+        return PlainPlayback.sameVideoSettings(a.clip, b.clip)
     }
 
     private struct Layout: Equatable {

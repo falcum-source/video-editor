@@ -322,6 +322,34 @@ final class AudioStreamEngineTests: XCTestCase {
         try project.adjust(picture.id) { $0.color.exposure = 0.25 }
         XCTAssertTrue(engine.update(try build(project, .sdrToneMapped)))
         XCTAssertEqual(redraws, 2)
+
+        // One continuous video, including an active animated glow, can
+        // keep playing while a mic fader or a bypassed effect is edited.
+        var stacked = project
+        let glow = try stacked.addEffect(.radiantGlow, to: picture.id)
+        let bypassed = try stacked.addEffect(.radiantGlow, to: picture.id)
+        try stacked.setEffectEnabled(bypassed.id, in: picture.id, false)
+        try stacked.setKeyframing(true, parameter: "exposure", of: glow.id, in: picture.id, at: .zero)
+        let later = Time(seconds: 0.9)
+        try stacked.setEffectParameter("exposure", of: glow.id, in: picture.id, to: 1, at: later)
+        XCTAssertTrue(engine.update(try build(stacked, .sdrToneMapped)))
+        XCTAssertEqual(redraws, 3)
+        for gain in [0.1, 0.4, 0.75] {
+            try stacked.adjust(mic.id) { $0.volume = gain }
+            try stacked.setEffectParameter("threshold", of: bypassed.id, in: picture.id, to: gain, at: nil)
+            XCTAssertTrue(engine.update(try build(stacked, .sdrToneMapped)))
+            XCTAssertEqual(redraws, 3)
+            XCTAssertTrue(engine.player.currentItem === original)
+            XCTAssertEqual(engine.time, target)
+        }
+        // Keys away from the paused frame matter to future playback.
+        try stacked.setEffectParameter("exposure", of: glow.id, in: picture.id, to: 2, at: later)
+        XCTAssertTrue(engine.update(try build(stacked, .sdrToneMapped)))
+        XCTAssertEqual(redraws, 4)
+        try stacked.setEffectEnabled(bypassed.id, in: picture.id, true)
+        XCTAssertTrue(engine.update(try build(stacked, .sdrToneMapped)))
+        XCTAssertEqual(redraws, 5)
+
         try project.setTrackMuted(sound.id, true)
         let muted = try build(project)
         XCTAssertFalse(engine.update(muted))

@@ -54,4 +54,33 @@ final class PlainPlaybackTests: XCTestCase {
         XCTAssertNil(plan { $0.transform.rotation = 10 })
         XCTAssertNil(plan { $0.opacity = 0.998 })
     }
+
+    func testStackedVideoKeepsOnlyIdenticalEnabledAnimationAcrossMixEdits() {
+        var glow = Effect(kind: .radiantGlow)
+        glow.parameters["exposure"]?.keyframes = [
+            Keyframe(time: .zero, value: 0), Keyframe(time: Time(seconds: 600), value: 1)
+        ]
+        var bypassed = Effect(kind: .radiantGlow)
+        bypassed.enabled = false
+        let source = Clip(mediaID: UUID(), start: .zero, duration: Time(seconds: 7200),
+                          effects: [glow, bypassed, Effect(kind: .crop)])
+        func same(_ change: (inout Clip) -> Void) -> Bool {
+            var next = source
+            change(&next)
+            return PlainPlayback.sameVideoSettings(source, next)
+        }
+        XCTAssertTrue(same { $0.volume = 0.1 })
+        XCTAssertTrue(same { $0.keyframes.volume = [Keyframe(time: .zero, value: 0.2)] })
+        XCTAssertTrue(same { $0.effects[1].parameters["threshold"]?.value = 0.9 })
+        XCTAssertTrue(same { $0.effects.remove(at: 1) })
+        XCTAssertFalse(same { $0.effects[1].enabled = true })
+        XCTAssertFalse(same { $0.effects.swapAt(0, 2) })
+        XCTAssertFalse(same { $0.effects[0].parameters["exposure"]?.keyframes[1].value = 2 })
+        XCTAssertFalse(same { $0.keyframes.opacity = [Keyframe(time: .zero, value: 0.1)] })
+        XCTAssertFalse(same { $0.toneMapping = .highlights })
+        XCTAssertFalse(same { $0.color.exposure = 0.1 })
+        XCTAssertFalse(same { $0.sourceStart = Time(seconds: 1) })
+        XCTAssertFalse(same { $0.reversed = true })
+        XCTAssertFalse(same { $0.masks.append(Mask(shape: .ellipse)) })
+    }
 }

@@ -29,6 +29,25 @@ struct PlainPlayback: Equatable {
         self.toneMapping = clip.toneMapping
     }
 
+    /// Only for an otherwise identical video source. Keep the whole
+    /// enabled stack, including order and keys away from the playhead.
+    /// Comparing the clip also protects any new picture fields by default.
+    static func sameVideoSettings(_ current: Clip, _ next: Clip) -> Bool {
+        guard current.masks.isEmpty, next.masks.isEmpty,
+              !current.effects.contains(where: { $0.enabled && $0.kind == .removeBackground }) else { return false }
+        var picture = next
+        picture.volume = current.volume
+        picture.muted = current.muted
+        picture.keyframes.volume = current.keyframes.volume
+        picture.audioEffects = current.audioEffects
+        if current.effects.contains(where: { !$0.enabled }) || next.effects.contains(where: { !$0.enabled }) {
+            guard current.effects.lazy.filter(\.enabled).elementsEqual(next.effects.lazy.filter(\.enabled))
+            else { return false }
+            picture.effects = current.effects
+        }
+        return current == picture
+    }
+
     /// A continuous source must be requested by *every* instruction. A
     /// caption can divide it into many instructions without creating a gap.
     static func covers(_ segments: [RenderSegment], duration: Time, video: UUID?) -> Bool {
