@@ -108,7 +108,18 @@ private extension Window {
             }
         }
         self.speaker = speaker
-        reading = downmix ? SpeakerReading.measure(mono[...]) : capture.resolve(mediaID: file, microphoneCount: 2)
+        if downmix {
+            reading = SpeakerReading.measure(mono[...])
+        } else {
+            #if STEREO_TEST
+            // Match SplitStereo.reading. An active side alone cannot start a pitch group.
+            var split = capture.resolve(mediaID: file, microphoneCount: 2)
+            split?.requiresIndependentMic = true
+            reading = split
+            #else
+            reading = capture.resolve(mediaID: file, microphoneCount: 2)
+            #endif
+        }
     }
 }
 #endif
