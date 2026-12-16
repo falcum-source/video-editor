@@ -126,6 +126,69 @@ final class TranscriptRelinkTests: XCTestCase {
         XCTAssertEqual(reopened.transcript(item.id), first)
     }
 
+    func testOptimizationSharesCorrectionsButNotWithOtherRecordings() throws {
+        let item = MediaItem(name: "Camera", kind: .video, fileName: "camera.mov", duration: Time(seconds: 2))
+        let id = item.id
+        var original = Project(name: "Interview")
+        original.media = [item]
+        var optimized = original
+        optimized.media[0].fileName = "constant.mov"
+        var other = original
+        other.media[0].fileName = "other.mov"
+
+        let store = TranscriptStore(folder: folder, media: original.media)
+        let word = TranscriptWord(text: "First", start: .zero, duration: Time(seconds: 1), speaker: 1)
+        var transcript = Transcript(mediaID: id, locale: "en", words: [word], speakers: ["Kai", "Bea"])
+        try store.saveDetected([id: transcript], streams: [id: [0, 2]], chosen: [id])
+        try store.useOptimizedCopy(id, from: item.fileName, to: optimized.media[0].fileName)
+        let file = folder.appendingPathComponent(id.uuidString + ".json")
+        let archived = try JSONDecoder().decode(StoredTranscript.self, from: Data(contentsOf: file))
+        XCTAssertEqual(archived.source, optimized.media[0].fileName)
+        XCTAssertEqual(archived.value, transcript)
+        XCTAssertTrue(archived.confirmed)
+
+        transcript.words[0].text = "Updated after optimisation"
+        try store.save(transcript)
+        // Reopen the older project before a pending save. Both copies still
+        // refer to the same audio and must keep the editor's latest correction.
+        let reopened = TranscriptStore(folder: folder, media: original.media)
+        XCTAssertEqual(reopened.transcript(id), transcript)
+        XCTAssertEqual(reopened.confirmedMicrophones[id], [0, 2])
+        transcript.words[0].speaker = nil
+        transcript.words[0].speakerCleared = true
+        try reopened.save(transcript)
+        try reopened.followRelinkHistory(from: original, to: optimized)
+        XCTAssertEqual(reopened.transcript(id), transcript)
+        try reopened.followRelinkHistory(from: optimized, to: other)
+        XCTAssertNil(reopened.transcript(id))
+        XCTAssertNil(reopened.sourceStreams(id))
+        try reopened.followRelinkHistory(from: other, to: original)
+        XCTAssertEqual(reopened.transcript(id), transcript)
+        XCTAssertEqual(reopened.confirmedMicrophones[id], [0, 2])
+        let restored = try JSONDecoder().decode(StoredTranscript.self, from: Data(contentsOf: file))
+        XCTAssertEqual(restored.source, item.fileName)
+    }
+
+    func testTranscriptFirstCreatedAfterOptimizationAndLaterReoptimized() throws {
+        let id = UUID()
+        let store = TranscriptStore(folder: folder)
+        try store.useOptimizedCopy(id, from: "first.mov", to: "second.mov")
+        let latest = Transcript(mediaID: id, locale: "en", words: [], speakers: ["Kai"])
+        try store.save(latest, streams: [1])
+        try store.useOptimizedCopy(id, from: "second.mov", to: "third.mov")
+        try store.archiveForRelink(id, from: "third.mov", restoring: "first.mov")
+        XCTAssertEqual(store.transcript(id), latest)
+        XCTAssertEqual(store.sourceStreams(id), [1])
+        XCTAssertNil(store.confirmedMicrophones[id])
+
+        let other = TranscriptStore(folder: folder)
+        var correction = latest
+        correction.speakers = ["Guest"]
+        try other.save(correction)
+        XCTAssertThrowsError(try store.useOptimizedCopy(id, from: "first.mov", to: "stale.mov"))
+        XCTAssertEqual(TranscriptStore(folder: folder).transcript(id), correction)
+    }
+
     func testDamagedBackupCannotDisplaceActiveTranscript() throws {
         let store = TranscriptStore(folder: folder)
         let id = UUID()

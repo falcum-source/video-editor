@@ -62,9 +62,17 @@ final class TranscriptStore: ObservableObject {
     func sourceStreams(_ id: UUID) -> [Int]? { routes[id] }
 
     private var sources: [UUID: String] = [:]
+    // Local to the editable project. Portable archives use the actual filename
+    // saved in StoredTranscript and never need the optimiser's history.
+    private var originals: [String: String] = [:]
+    private var sourceMap: URL {
+        folder.deletingLastPathComponent().appendingPathComponent(".optimized-audio-sources.json")
+    }
 
     init(folder: URL, media: [MediaItem] = []) {
         self.folder = folder
+        if let data = try? Data(contentsOf: sourceMap),
+           let saved = try? JSONDecoder().decode([String: String].self, from: data) { originals = saved }
         let files = (try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)) ?? []
         var found: [UUID: Transcript] = [:]
         for file in files where file.pathExtension == "json" {
@@ -210,8 +218,37 @@ final class TranscriptStore: ObservableObject {
     // The copied filename identifies a particular recording across versions and
     // restarts. Hash it for a bounded, path-safe backup name and verify it on read.
     private var backups: URL { folder.deletingLastPathComponent().appendingPathComponent("Previous Transcripts") }
+    private func recording(_ id: UUID, _ source: String) -> String {
+        originals[id.uuidString + "/" + source] ?? source
+    }
+
     private func backupName(_ id: UUID, _ source: String) -> String {
-        id.uuidString + "-" + TransferEncoding.hex(TransferHashing.sha256(Array(source.utf8))) + ".json"
+        let digest = TransferHashing.sha256(Array(recording(id, source).utf8))
+        return id.uuidString + "-" + TransferEncoding.hex(digest) + ".json"
+    }
+
+    /// Only the optimiser may register two copies of the same sound. A normal
+    /// relink, even with identical track names and order, remains independent.
+    func useOptimizedCopy(_ id: UUID, from source: String, to copy: String) throws {
+        guard !source.isEmpty, !copy.isEmpty, source != copy,
+              sources[id] == nil || sources[id] == source else { throw StaleTranscript() }
+        try checkCurrent([id])
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let key = id.uuidString + "/" + copy
+        let saved: [String: String]
+        do { saved = try JSONDecoder().decode([String: String].self, from: Data(contentsOf: sourceMap)) }
+        catch let error as CocoaError where error.code == .fileReadNoSuchFile { saved = [:] }
+        guard saved[key] == nil else { throw StaleTranscript() }
+        originals = saved
+        originals[key] = recording(id, source)
+        do {
+            try JSONEncoder().encode(originals).write(to: sourceMap, options: .atomic)
+            try switchSources([(id, source, copy)])
+        } catch {
+            originals = saved
+            try? JSONEncoder().encode(originals).write(to: sourceMap, options: .atomic)
+            throw error
+        }
     }
 
     private func backupFiles() -> Set<String> {
@@ -241,11 +278,18 @@ final class TranscriptStore: ObservableObject {
     private func switchSources(_ changes: [Switch]) throws {
         guard !changes.isEmpty else { return }
         let fm = FileManager.default
-        var incoming: [UUID: (URL, StoredTranscript)] = [:]
+        var rebound: [UUID: (original: Data, record: StoredTranscript)] = [:]
+        var incoming: [UUID: (URL, StoredTranscript, rebind: Bool)] = [:]
         var outgoing: [UUID: (URL, Data)] = [:]
         for (id, from, to) in changes {
             if let original = try checkedOriginal(id) {
                 let record = try JSONDecoder().decode(StoredTranscript.self, from: original)
+                if let from, let to, recording(id, from) == recording(id, to) {
+                    let next = try StoredTranscript(record.value, streams: record.streams, confirmed: record.confirmed,
+                                                    source: to)
+                    rebound[id] = (original, next)
+                    continue
+                }
                 let source = from ?? UUID().uuidString
                 let bound = try StoredTranscript(record.value, streams: record.streams, confirmed: record.confirmed,
                                                 source: source)
@@ -257,8 +301,10 @@ final class TranscriptStore: ObservableObject {
             do { data = try Data(contentsOf: url) }
             catch let error as CocoaError where error.code == .fileReadNoSuchFile { continue }
             let record = try JSONDecoder().decode(StoredTranscript.self, from: data)
-            guard record.value.mediaID == id, record.source == to else { throw StaleTranscript() }
-            incoming[id] = (url, record)
+            guard record.value.mediaID == id, let source = record.source,
+                  recording(id, source) == recording(id, to) else { throw StaleTranscript() }
+            incoming[id] = (url, try StoredTranscript(record.value, streams: record.streams,
+                                                      confirmed: record.confirmed, source: to), source != to)
         }
         if !outgoing.isEmpty { try fm.createDirectory(at: backups, withIntermediateDirectories: true) }
         if !incoming.isEmpty { try fm.createDirectory(at: folder, withIntermediateDirectories: true) }
@@ -266,7 +312,10 @@ final class TranscriptStore: ObservableObject {
         var installed: [UUID] = []
         do {
             for (id, _, _) in changes {
-                if let (url, _) = incoming[id] {
+                if let change = rebound[id] {
+                    try change.record.encoded().write(to: file(id), options: .atomic)
+                } else if let (url, record, rebind) = incoming[id] {
+                    if rebind { try record.encoded().write(to: url, options: .atomic) }
                     if outgoing[id] != nil { try replace(file(id), with: url) }
                     else { try fm.moveItem(at: url, to: file(id)) }
                 } else if outgoing[id] != nil {
@@ -276,14 +325,18 @@ final class TranscriptStore: ObservableObject {
             }
         } catch {
             for id in installed.reversed() {
-                if let (url, _) = incoming[id] { try? fm.moveItem(at: file(id), to: url) }
+                if let change = rebound[id] {
+                    try? change.original.write(to: file(id), options: .atomic)
+                    continue
+                }
+                if let (url, _, _) = incoming[id] { try? fm.moveItem(at: file(id), to: url) }
                 if let (url, _) = outgoing[id] { try? fm.moveItem(at: url, to: file(id)) }
             }
             throw error
         }
         var active = all
         for (id, _, to) in changes {
-            let next = incoming[id]?.1
+            let next = rebound[id]?.record ?? incoming[id]?.1
             sources[id] = to
             if next?.confirmed == true { confirmed.insert(id) } else { confirmed.remove(id) }
             routes[id] = next?.streams
