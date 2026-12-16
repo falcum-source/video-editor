@@ -155,7 +155,8 @@ impl ClipTools {
         let title = if dialog.mode == AttributesMode::Paste { "Paste Attributes" } else { "Remove Attributes" };
         let mut close = false;
         let mut apply = false;
-        egui::Window::new(title).collapsible(false).resizable(false).show(ctx, |ui| {
+        let mut x_open = true;
+        egui::Window::new(title).open(&mut x_open).collapsible(false).resizable(false).show(ctx, |ui| {
             let what = if dialog.mode == AttributesMode::Paste { "Settings of the copied clip to put on" } else { "Settings to put back to their defaults on" };
             ui.label(format!("{what} {} clip{}:", ids.len(), if ids.len() == 1 { "" } else { "s" }));
             ui.add_space(4.0);
@@ -177,6 +178,8 @@ impl ClipTools {
                 if widgets::plain_button(ui, "Cancel", "Cancel", true).clicked() { close = true; }
             });
         });
+        // The title bar's close button does what Cancel does.
+        if !x_open { close = true; }
         if apply {
             let chosen = dialog.chosen.intersection(offer);
             let done = match dialog.mode {
@@ -197,7 +200,8 @@ impl ClipTools {
         let options = replacements(editor.project(), clip);
         let mut close = false;
         let mut apply = false;
-        egui::Window::new("Replace with clip").collapsible(false).resizable(false).show(ctx, |ui| {
+        let mut x_open = true;
+        egui::Window::new("Replace with clip").open(&mut x_open).collapsible(false).resizable(false).show(ctx, |ui| {
             ui.label("Shows another file in the selected clip's place, keeping its length, effects, motion and keyframes.");
             ui.add_space(4.0);
             let shown = dialog.media.and_then(|m| options.iter().find(|o| o.0 == m)).map(|o| o.1.clone()).unwrap_or_else(|| "Choose…".into());
@@ -215,6 +219,8 @@ impl ClipTools {
                 if widgets::plain_button(ui, "Cancel", "Cancel", true).clicked() { close = true; }
             });
         });
+        // The title bar's close button does what Cancel does.
+        if !x_open { close = true; }
         if apply {
             if let Some(media) = dialog.media {
                 let align = if dialog.same_time { ReplaceAlignment::SameSourceTime } else { ReplaceAlignment::SourceIn };

@@ -557,7 +557,8 @@ impl MediaBin {
     fn smart_window(&mut self, ctx: &egui::Context, editor: &mut Editor) {
         let Some(d) = &mut self.draft else { return };
         let (mut save, mut close) = (false, false);
-        egui::Window::new("Smart bin").collapsible(false).resizable(false).anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0]).show(ctx, |ui| {
+        let mut x_open = true;
+        egui::Window::new("Smart bin").open(&mut x_open).collapsible(false).resizable(false).anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0]).show(ctx, |ui| {
             ui.set_width(300.0);
             ui.label("A smart bin shows whatever matches its search, now and later.");
             ui.add_space(4.0);
@@ -588,6 +589,8 @@ impl MediaBin {
                 if widgets::plain_button(ui, "Cancel", "Close without saving", true).clicked() { close = true; }
             });
         });
+        // The title bar's close button does what Cancel does.
+        if !x_open { close = true; }
         if save {
             let (editing, name, filter) = (d.editing, d.name.clone(), d.filter.clone());
             let parent = self.bin;

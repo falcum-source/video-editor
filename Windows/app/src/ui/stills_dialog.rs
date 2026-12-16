@@ -8,7 +8,7 @@ use crate::export::stills;
 use crossbeam_channel::Receiver;
 use editor_core::export_settings::{ExportRange, ExportResolution};
 use editor_core::still_export::{AnimatedColorQuality, AnimatedExportSettings, StillExportSettings, StillImageFormat};
-use egui::{Align, Color32, Layout, RichText};
+use egui::{Align, Layout, RichText};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
@@ -60,11 +60,11 @@ impl StillsDialog {
         }
         let busy = self.running.is_some() || self.picking.is_some();
         let modal = egui::Modal::new(egui::Id::new("stills-dialog"))
-            .frame(egui::Frame::popup(&ctx.style()).fill(theme::PANEL).inner_margin(14).corner_radius(4))
+            .frame(super::widgets::dialog_frame(ctx))
             .show(ctx, |ui| {
                 ui.set_width(400.0);
                 let title = if kind == Kind::Frame { "Export frame" } else { "Export GIF" };
-                ui.label(RichText::new(title).font(theme::bold(theme::HEADING_SIZE)).color(Color32::WHITE));
+                super::widgets::dialog_title(ui, title, true);
                 ui.add_space(6.0);
                 ui.add_enabled_ui(!busy, |ui| match kind {
                     Kind::Frame => self.frame_options(ui, &project),
