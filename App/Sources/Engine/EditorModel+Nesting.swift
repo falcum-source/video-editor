@@ -28,6 +28,19 @@ extension EditorModel {
 
     // MARK: Nesting
 
+    /// Copy the sequence in the bin without switching timelines. A multicam copy
+    /// is an ordinary sequence whose tracks can be edited independently.
+    @discardableResult
+    func duplicateSequence(_ id: UUID) -> UUID? {
+        guard timelinePath.isEmpty, !isDragging else { return nil }
+        var copy: UUID?
+        guard edit("Duplicate sequence", { copy = try $0.duplicateSequence(id) }) else {
+            message = "Couldn’t duplicate this sequence."
+            return nil
+        }
+        return copy
+    }
+
     /// Turns clips (default: the selected clips, with their linked and grouped clips) into one compound clip, which is then
     /// selected. False when there is nothing to nest or a track is locked.
     @discardableResult

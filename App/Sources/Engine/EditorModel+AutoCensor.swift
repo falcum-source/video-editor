@@ -54,7 +54,7 @@ extension EditorModel {
             var processed: [UUID: Set<TimeRange>] = [:]
             for hit in original.censorHits(files, cleanup: cleanup, sourceStreams: sourceStreams) where choices[hit.id] != nil {
                 let video = original.linkedClips(of: hit.clipID).first { clip in
-                    guard let at = original.locate(clip.id) else { return false }
+                    guard clip.isEnabled, let at = original.locate(clip.id) else { return false }
                     return original.tracks[at.track].kind == .video && original.mediaItem(clip.mediaID)?.kind == .video
                 }
                 guard let video, video.range.start <= hit.start, video.range.end >= hit.end, !video.freeze else {

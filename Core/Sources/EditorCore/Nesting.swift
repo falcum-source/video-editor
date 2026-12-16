@@ -372,6 +372,7 @@ extension Project {
     /// tracks left out are hidden and muted. Its clips' ids are derived from the compound clip's, the same each
     /// time, so they match the layers of `RenderPlan.videoSegments`.
     public func expandedTracks(of compound: Clip, on track: Track, among timeline: [Track]) -> [Track] {
+        guard compound.isEnabled else { return [] }
         let soundLinked = track.kind == .video && compound.linkID != nil && timeline.contains { t in
             t.kind == .audio && t.clips.contains { $0.linkID == compound.linkID && $0.mediaID == compound.mediaID }
         }
