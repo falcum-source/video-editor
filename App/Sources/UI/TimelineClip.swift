@@ -18,6 +18,9 @@ final class TimelineClip: UIControl {
     private var waitingForSound: AnyCancellable?
     private var soundMuted = false
     private var title = ""
+    private var route: String?
+    private var effects = false
+    private var selectionEdge: CALayer?
     private var labelTint: UIColor?
     private var disabledClip = false
     private let slopes = CAShapeLayer()
@@ -121,9 +124,34 @@ final class TimelineClip: UIControl {
     override var isSelected: Bool {
         didSet {
             drawDiamonds()
-            layer.borderWidth = isSelected ? 2 : 0
+            layer.borderColor = UIColor(isSelected ? Studio.gold : Studio.canvas).cgColor
+            if isSelected && selectionEdge == nil {
+                // A dark inner keyline keeps the gold selection legible on
+                // yellow or white footage. Never invalidate a thumbnail for it.
+                let edge = CALayer()
+                edge.borderWidth = 1
+                edge.borderColor = UIColor(Studio.canvas).cgColor
+                edge.actions = ["position": NSNull(), "bounds": NSNull(), "hidden": NSNull()]
+                layer.addSublayer(edge)
+                selectionEdge = edge
+            }
+            updateOutline()
             accessibilityTraits = isSelected ? [.button, .selected] : .button
         }
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        updateOutline()
+    }
+
+    private func updateOutline() {
+        // A short clip at Fit can be just a pixel or two. Keep its colour.
+        let width: CGFloat = isSelected ? 2 : (bounds.width >= 5 ? 1 : 0)
+        if layer.borderWidth != width { layer.borderWidth = width }
+        guard let selectionEdge else { return }
+        selectionEdge.isHidden = !isSelected || bounds.width < 8
+        if !selectionEdge.isHidden { selectionEdge.frame = bounds.insetBy(dx: 2, dy: 2) }
     }
 
     // A project refresh can change streams without changing the clip ID or its frame.
@@ -172,9 +200,15 @@ final class TimelineClip: UIControl {
         } else if words != nil { title = "Title" }
         self.hasSound = hasSound
         soundMuted = hasSound && (clip.muted || track.muted)
-        if hasSound, item.audioStreamCount > 1, clip.audioStreamIndex < item.audioStreamCount {
+        route = hasSound ? TimelineClipHeader.route(clip, count: item.audioStreamCount) : nil
+        effects = (!audioOnly && clip.effects.contains(where: \.enabled)) ||
+            (hasSound && clip.audioEffects.contains(where: \.enabled))
+        var audioName: String?
+        if route != nil {
             let stream = item.audioStream(clip.audioStreamIndex)?.label ?? "Track \(clip.audioStreamIndex + 1)"
-            title = (clip.playsAllAudioStreams ? "All audio tracks" : stream) + " · " + title
+            let name = clip.playsAllAudioStreams ? "All audio tracks" : stream
+            if clip.name != nil { audioName = name }
+            title = name + " · " + title
         }
         if let name = clip.name { title = name }
         labelTint = clip.label?.swatch
@@ -186,7 +220,8 @@ final class TimelineClip: UIControl {
         linked = clip.linkID != nil
         let state: String? = grouped ? (linked ? "Grouped, linked" : "Grouped") : (linked ? "Linked" : nil)
         let status = soundMuted ? (state.map { $0 + ", muted" } ?? "Muted") : state
-        let details = [status, clip.label.map { $0.title + " label" }, disabledClip ? "Disabled" : nil].compactMap { $0 }
+        let details = [status, clip.label.map { $0.title + " label" }, disabledClip ? "Disabled" : nil,
+                       audioName, effects ? "Effects enabled" : nil].compactMap { $0 }
         accessibilityValue = details.isEmpty ? nil : details.joined(separator: ", ")
         accessibilityHint = compound ? "Double tap the clip on the timeline or choose Open Nested Sequence in Clip actions." : nil
         isEnabled = !track.locked
@@ -198,8 +233,7 @@ final class TimelineClip: UIControl {
         if compound { backgroundColor = UIColor(red: 0.22, green: 0.26, blue: 0.54, alpha: 1) }
         // A disabled clip must still accept selection so it can be enabled again.
         alpha = disabledClip ? 0.48 : (track.hidden || track.locked ? 0.55 : 1)
-        layer.cornerRadius = 4
-        layer.borderColor = UIColor(Studio.gold).cgColor
+        layer.cornerRadius = 0
         clipsToBounds = true
         setNeedsDisplay()
         guard model.isOpen, words == nil else { return }
@@ -269,35 +303,42 @@ final class TimelineClip: UIControl {
                                      attributes: [.font: UIFont.systemFont(ofSize: 15, weight: .semibold),
                                                   .foregroundColor: UIColor.white], context: nil)
         }
-        var textStart: CGFloat = 5
         if let labelTint {
             labelTint.setFill()
             UIRectFill(CGRect(x: 0, y: 0, width: 5, height: bounds.height))
-            textStart += 5
         }
         guard rect.minY < 18 else { return }
-        if disabledClip {
-            UIImage(systemName: "nosign")?.withTintColor(.white, renderingMode: .alwaysOriginal)
-                .draw(in: CGRect(x: textStart, y: 2, width: 14, height: 14))
-            textStart += 18
+        let strip = TimelineClipHeader(width: bounds.width, labelled: labelTint != nil, disabled: disabledClip,
+                                       linked: linked, nested: compound, grouped: grouped, route: route, effects: effects)
+        for icon in strip.icons {
+            UIImage(systemName: icon.value)?.withTintColor(.white, renderingMode: .alwaysOriginal).draw(in: icon.frame)
         }
-        if linked {
-            UIImage(systemName: "link")?.withTintColor(.white, renderingMode: .alwaysOriginal)
-                .draw(in: CGRect(x: textStart, y: 2, width: 16, height: 14))
-            textStart += 18
+        for badge in strip.badges {
+            UIColor(Studio.canvas).setFill()
+            UIRectFill(badge.frame)
+            (badge.value as NSString).draw(in: badge.frame, withAttributes: [
+                .font: UIFont.monospacedSystemFont(ofSize: 10, weight: .semibold),
+                .paragraphStyle: Self.centred,
+                .foregroundColor: UIColor(badge.value == "FX" ? Studio.lilac : Studio.mint)
+            ])
         }
-        if compound {
-            UIImage(systemName: "square.stack.3d.up")?.withTintColor(.white, renderingMode: .alwaysOriginal)
-                .draw(in: CGRect(x: textStart, y: 1, width: 15, height: 15))
-            textStart += 18
+        if !strip.title.isEmpty {
+            (title as NSString).draw(in: strip.title, withAttributes: [
+                .font: UIFont.systemFont(ofSize: 12, weight: .medium),
+                .paragraphStyle: Self.tail, .foregroundColor: UIColor.white
+            ])
         }
-        if grouped {
-            UIImage(systemName: "square.on.square")?.withTintColor(.white, renderingMode: .alwaysOriginal)
-                .draw(in: CGRect(x: textStart, y: 2, width: 14, height: 14))
-            textStart += 18
-        }
-        (title as NSString).draw(in: CGRect(x: textStart, y: 1, width: max(0, bounds.width - textStart - 5), height: 17),
-                                 withAttributes: [.font: UIFont.systemFont(ofSize: 12, weight: .medium),
-                                                  .foregroundColor: UIColor.white])
     }
+
+    private static let tail: NSParagraphStyle = {
+        let style = NSMutableParagraphStyle()
+        style.lineBreakMode = .byTruncatingTail
+        return style
+    }()
+
+    private static let centred: NSParagraphStyle = {
+        let style = NSMutableParagraphStyle()
+        style.alignment = .center
+        return style
+    }()
 }

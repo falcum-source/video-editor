@@ -65,7 +65,7 @@ final class TimelineSurface: UIView, UIScrollViewDelegate {
     private let renderStrip = TimelineRenderStrip()
     private let addMarker = UIButton(type: .system)
     private let markers = MarkerRibbon()
-    private let playhead = UIView()
+    private let playhead = TimelinePlayhead()
     private var rowHeight: CGFloat { traitCollection.userInterfaceIdiom == .pad ? 70 : 92 }
     private var scale = TimelineScale(rate: .fps30, duration: .zero)
     private var rows: [Track] = []
@@ -180,7 +180,8 @@ final class TimelineSurface: UIView, UIScrollViewDelegate {
         trimMenu.accessibilityLabel = "Trim tool"
         addSubview(trimMenu)
         chooseTool(.select)
-        playhead.backgroundColor = .systemBlue
+        playhead.isOpaque = false
+        playhead.contentMode = .redraw
         playhead.isUserInteractionEnabled = false
         [scroll, headers, ruler, playhead, startHandle, endHandle, bodyHandle, fadeIn, fadeOut, trimReadout]
             .forEach { addSubview($0) }
@@ -428,7 +429,7 @@ final class TimelineSurface: UIView, UIScrollViewDelegate {
         ruler.frame = CGRect(x: gutter, y: 0, width: scroll.bounds.width, height: 44)
         renderStrip.frame = CGRect(x: 0, y: ruler.bounds.height - 4, width: ruler.bounds.width, height: 4)
         markers.frame = ruler.bounds
-        playhead.frame = CGRect(x: scroll.frame.midX - 1, y: 0, width: 2, height: bounds.height)
+        playhead.frame = CGRect(x: scroll.frame.midX - 6, y: 0, width: 12, height: bounds.height)
         for (i, header) in headers.subviews.enumerated() {
             header.frame = CGRect(x: 0, y: CGFloat(i) * rowHeight, width: gutter, height: rowHeight - 2)
         }
@@ -1377,19 +1378,42 @@ private final class TimelineTickLabels: UIView {
     }
 
     override func draw(_ rect: CGRect) {
-        let step = scale.tickFrames
-        let first = scale.rate.frameIndex(at: scale.time(left)) / step * step
-        let last = scale.rate.frameIndex(at: scale.time(left + bounds.width))
-        for index in stride(from: first, through: last, by: Int(step)) {
-            let time = scale.rate.time(ofFrame: index)
-            let x = scale.x(time) - left
-            (scale.rate.timecode(time) as NSString).draw(at: CGPoint(x: x + 3, y: 3), withAttributes: [
-                .font: UIFont.monospacedDigitSystemFont(ofSize: 11, weight: .medium),
-                .foregroundColor: UIColor.secondaryLabel
-            ])
-            UIColor.secondaryLabel.setFill()
-            UIRectFill(CGRect(x: x, y: 19, width: 1, height: 6))
+        let attributes: [NSAttributedString.Key: Any] = [
+            .font: UIFont.monospacedDigitSystemFont(ofSize: 11, weight: .medium),
+            .foregroundColor: UIColor(Studio.muted)
+        ]
+        let strong = UIColor(Studio.muted)
+        let subtle = strong.withAlphaComponent(0.55)
+        TimelineTickPlan(scale).draw(scale: scale, left: left, width: bounds.width) { x, height, label in
+            if let label {
+                (label as NSString).draw(at: CGPoint(x: x + 3, y: 2), withAttributes: attributes)
+            }
+            (height == 3 ? subtle : strong).setFill()
+            UIRectFill(CGRect(x: x, y: 25 - height, width: 1, height: height))
         }
+    }
+}
+
+/// Keep the two-point cursor visible on sky, white and black thumbnails.
+/// Its pointer sits above the marker ribbon, which starts at y = 26.
+private final class TimelinePlayhead: UIView {
+    override func draw(_ rect: CGRect) {
+        let x = bounds.midX
+        let contrast = UIColor(Studio.canvas)
+        contrast.setFill()
+        UIRectFill(CGRect(x: x - 2, y: 20, width: 4, height: max(0, bounds.height - 20)))
+        UIColor(Studio.sky).setFill()
+        UIRectFill(CGRect(x: x - 1, y: 20, width: 2, height: max(0, bounds.height - 20)))
+        let pointer = UIBezierPath()
+        pointer.move(to: CGPoint(x: x - 5, y: 17))
+        pointer.addLine(to: CGPoint(x: x + 5, y: 17))
+        pointer.addLine(to: CGPoint(x: x + 5, y: 20))
+        pointer.addLine(to: CGPoint(x: x, y: 25))
+        pointer.addLine(to: CGPoint(x: x - 5, y: 20))
+        pointer.close()
+        pointer.fill()
+        contrast.setStroke()
+        pointer.stroke()
     }
 }
 
