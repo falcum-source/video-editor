@@ -72,8 +72,8 @@ struct ImportBuilder {
     var audio: [Int: TrackDraft] = [:]
     var markers: [Marker] = []
     private(set) var warnings: [String] = []
-    /// Stereo files often come as the same clip on two audio tracks (one per channel): keep one, or it plays twice
-    /// as loud.
+    /// EDLs can repeat a clip once per channel. XML importers resolve channel
+    /// selectors themselves; equal edit times alone never identify a stereo pair.
     var mergeChannelCopies = false
     /// In Final Cut Pro 7 XML and EDLs a video clip's sound is its own clip on an audio track, so the video clip
     /// itself is silent.
@@ -305,23 +305,20 @@ struct ImportBuilder {
     /// Drops audio clips that repeat one on an earlier audio track exactly (same file, place and part of the file).
     /// In the main timeline and in each nested sequence.
     private mutating func mergeAudioCopies() {
-        // Explicitly routed tracks may deliberately repeat the same microphone
-        // with separate gain or mute settings. Keep those strips independent.
-        let routed = Set(media.keys.filter { (media[$0]?.audioStreams?.count ?? 0) > 1 })
-        var merged = Self.mergeAudioCopies(&audio, routed: routed)
-        for i in sequences.indices { merged += Self.mergeAudioCopies(&sequences[i].audio, routed: routed) }
+        var merged = Self.mergeAudioCopies(&audio)
+        for i in sequences.indices { merged += Self.mergeAudioCopies(&sequences[i].audio) }
         if merged > 0 {
             warn("\(merged) audio clip\(merged == 1 ? "" : "s") repeating another channel of the same file \(merged == 1 ? "was" : "were") merged into one (a video's sound is stereo in one clip here).")
         }
     }
 
-    private static func mergeAudioCopies(_ audio: inout [Int: TrackDraft], routed: Set<String>) -> Int {
+    private static func mergeAudioCopies(_ audio: inout [Int: TrackDraft]) -> Int {
         struct Key: Hashable { var media: String; var start: Time; var duration: Time; var source: Time }
         var seen = Set<Key>()
         var merged = 0
         for key in audio.keys.sorted() {
             audio[key]!.clips.removeAll { clip in
-                guard let m = clip.media, !routed.contains(m) else { return false }
+                guard let m = clip.media else { return false }
                 let k = Key(media: m, start: clip.start, duration: clip.duration, source: clip.sourceStart)
                 if seen.insert(k).inserted { return false }
                 merged += 1

@@ -55,7 +55,6 @@ enum XMEMLImporter {
             }
             let title = sequence.value("name") ?? ""
             builder = ImportBuilder(name: title.isEmpty ? fallbackName : title, settings: settings)
-            builder.mergeChannelCopies = true
             builder.videoClipsSilent = true
             if XMEMLImporter.rate(sequence) == nil { builder.warn("The sequence's frame rate isn't given; 30 frames per second was used.") }
             // A file is described in full once and then referred to by its id.
@@ -87,17 +86,32 @@ enum XMEMLImporter {
         /// independent microphone on the second file track.
         mutating func readAudio(_ media: XMLNode?) {
             let tracks = media?.child("audio")?.children("track") ?? []
-            var groups: [String: Int] = [:]
+            // Group numbers are local to one set of linked clips, not unique
+            // within a sequence. Never combine surviving halves of two pairs.
+            struct Group: Hashable {
+                let number: Int
+                let members: [String]
+            }
+            var groups: [String: Group] = [:]
+            var conflicts = Set<String>()
             var filesUsed: [String: [(piece: XMLNode, enabled: Bool)]] = [:]
             // A group may be declared by a linked picture instead of by the
             // channel strips. IDs are local to this sequence.
             let video = media?.child("video")?.children("track") ?? []
             for track in video + tracks {
                 for item in track.children("clipitem") {
+                    var links: [Int: Set<String>] = [:]
                     for link in item.children("link") where link.value("mediatype")?.lowercased() == "audio" {
                         guard let id = link.value("linkclipref"), let group = link.value("groupindex").flatMap(Int.init),
                               group > 0 else { continue }
-                        groups[id] = group
+                        links[group, default: []].insert(id)
+                    }
+                    for (number, members) in links {
+                        let group = Group(number: number, members: members.sorted())
+                        for id in members {
+                            if let other = groups[id], other != group { conflicts.insert(id) }
+                            groups[id] = group
+                        }
                     }
                 }
             }
@@ -109,29 +123,38 @@ enum XMEMLImporter {
                 }
             }
             struct Pair: Hashable {
-                let group: Int, source: Int
+                let group: Group?
+                let source: Int
                 let times: [String?]
             }
             var routes: [ObjectIdentifier: AudioRoute] = [:]
             for (file, uses) in filesUsed {
-                guard let audio = files[file]?.child("media")?.children("audio"), !audio.isEmpty else { continue }
+                let audio = files[file]?.child("media")?.children("audio") ?? []
                 let widths = audio.map { $0.value("channelcount").flatMap(Int.init) ?? 0 }
-                let grouped = widths.contains(2) && uses.contains { $0.piece["id"].flatMap { groups[$0] } != nil }
+                let grouped = uses.contains { $0.piece["id"].flatMap { groups[$0] } != nil }
                 var channels: [(source: Int, side: Int)] = []
                 if grouped && widths.allSatisfy({ (1...2).contains($0) }) {
                     for (i, count) in widths.enumerated() { for side in 0..<count { channels.append((i, side)) } }
                 }
-                var pairs: [Pair: [(item: XMLNode, side: Int)]] = [:]
+                var pairs: [Pair: [(item: XMLNode, side: Int, enabled: Bool)]] = [:]
                 for (item, enabled) in uses {
                     let target = ObjectIdentifier(item)
                     let index = item.child("sourcetrack")?.value("trackindex")
+                    let times = ["start", "end", "in", "out"].map { item.value($0) }
                     guard grouped else {
-                        // A single stereo source may appear twice in legacy
-                        // files. Only reject an explicitly impossible index.
                         if widths.count == 1, let index, let width = widths.first, width > 0,
                            !(1...width).contains(Int(index) ?? 0) { routes[target] = .mute }
+                        // Old exports can represent a single stereo source as
+                        // two ungrouped strips. A repeated index (including two
+                        // identical exports of stream 1) is an independent mix.
+                        if widths == [2], let n = index.flatMap(Int.init), (1...2).contains(n) {
+                            let pair = Pair(group: nil, source: 0, times: times)
+                            pairs[pair, default: []].append((item, n - 1, enabled))
+                        }
                         continue
                     }
+                    // Grouped indexes address flattened channels. Without every
+                    // width, even index 2 could be the right side of source 1.
                     routes[target] = .mute
                     guard let n = index.flatMap(Int.init), n > 0, n <= channels.count else { continue }
                     let (source, side) = channels[n - 1]
@@ -139,21 +162,43 @@ enum XMEMLImporter {
                         routes[target] = .source(source)
                         continue
                     }
-                    guard enabled, let group = item["id"].flatMap({ groups[$0] }) else { continue }
-                    let pair = Pair(group: group, source: source, times: ["start", "end", "in", "out"].map { item.value($0) })
-                    pairs[pair, default: []].append((item, side))
+                    guard let id = item["id"], !conflicts.contains(id),
+                          let group = groups[id], group.members.count == 2 else { continue }
+                    let pair = Pair(group: group, source: source, times: times)
+                    pairs[pair, default: []].append((item, side, enabled))
                 }
                 for (pair, parts) in pairs {
                     guard parts.count == 2, let left = parts.first(where: { $0.side == 0 })?.item,
-                          let right = parts.first(where: { $0.side == 1 })?.item,
-                          XMEMLImporter.rate(left) == XMEMLImporter.rate(right),
-                          Self.sameFilters(left, right) else { continue }
+                          let right = parts.first(where: { $0.side == 1 })?.item else { continue }
+                    // A surviving half cannot play both sides. This also
+                    // covers legacy pairs split across enabled/muted tracks.
+                    routes[ObjectIdentifier(left)] = .mute
+                    routes[ObjectIdentifier(right)] = .mute
+                    guard parts.allSatisfy(\.enabled), pair.group == nil || left["id"] != right["id"],
+                          XMEMLImporter.rate(left) == XMEMLImporter.rate(right) else { continue }
+                    if !Self.sameFilters(left, right) {
+                        // FCP 7 can put the pair's shared level on channel one.
+                        // Never discard a level on the other side or a timed edit.
+                        guard pair.group == nil, Self.hasOnlyStaticLevel(left), right.children("filter").isEmpty else { continue }
+                        builder.warn("An ungrouped stereo pair used the first channel’s level. Check the mix.")
+                    }
                     routes[ObjectIdentifier(left)] = .source(pair.source)
                     routes[ObjectIdentifier(right)] = .duplicate
-                    builder.warn("Linked stereo channels were brought in as a single stereo clip.")
+                    builder.warn("Two channels were merged into one stereo clip.")
                 }
             }
             for (i, track) in tracks.enumerated() { readTrack(track, video: false, key: i, routes: routes) }
+        }
+
+        static func hasOnlyStaticLevel(_ item: XMLNode) -> Bool {
+            let filters = item.children("filter")
+            guard filters.count == 1, let effect = filters[0].child("effect"),
+                  effect.value("effectid")?.lowercased() == "audiolevels" else { return false }
+            let params = effect.children("parameter")
+            guard params.count == 1, params[0].value("parameterid")?.lowercased() == "level",
+                  params[0].children("keyframe").isEmpty, let value = params[0].value("value").flatMap(Double.init)
+            else { return false }
+            return value.isFinite && value >= 0
         }
 
         /// Independent channel gain or timing would be lost by folding two

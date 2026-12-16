@@ -4,29 +4,30 @@ import XCTest
 final class PremiereAudioImportTests: XCTestCase {
     /// One linked stereo pair followed by a separate microphone. Track
     /// indexes here address channels, while file audio elements describe sources.
-    private func read(_ widths: [Int], channels: [Int], grouped: Bool = false, disabled: Int? = nil,
-                      nested: Bool = false) throws -> ImportedProject {
-        let audio = widths.map { "<audio><channelcount>\($0)</channelcount></audio>" }.joined()
+    private func read(_ widths: [Int], channels: [Int], grouped: Bool = false, disabled: Set<Int> = [],
+                      linksByStrip: [[Int]]? = nil, filters: [Int: String] = [:], nested: Bool = false) throws -> ImportedProject {
+        let audio = widths.map { $0 == 0 ? "<audio/>" : "<audio><channelcount>\($0)</channelcount></audio>" }.joined()
         let file = """
         <file id="f"><name>Take</name><pathurl>Media/take.wav</pathurl><duration>30</duration>
           <media>\(audio)</media>
         </file>
         """
-        let links = grouped ? [1, 2].map { i in
-            """
-            <link><linkclipref>c\(i)</linkclipref><mediatype>audio</mediatype><trackindex>\(i)</trackindex>
-              <clipindex>1</clipindex><groupindex>1</groupindex>
-            </link>
-            """
-        }.joined() : ""
         let tracks = channels.enumerated().map { i, n in
-            """
-            <track><clipitem id="c\(n)">
-              <enabled>\(disabled == n ? "FALSE" : "TRUE")</enabled>
+            let peers = linksByStrip?[i] ?? (grouped ? [1, 2] : [])
+            let links = peers.map { other in
+                """
+                <link><linkclipref>c\(other)</linkclipref><mediatype>audio</mediatype><trackindex>\(other)</trackindex>
+                  <clipindex>1</clipindex><groupindex>1</groupindex>
+                </link>
+                """
+            }.joined()
+            return """
+            <track><clipitem id="c\(i + 1)">
+              <enabled>\(disabled.contains(i + 1) ? "FALSE" : "TRUE")</enabled>
               <start>0</start><end>30</end><in>0</in><out>30</out>
               \(i == 0 ? file : "<file id=\"f\"/>")
               <sourcetrack><mediatype>audio</mediatype><trackindex>\(n)</trackindex></sourcetrack>
-              \(links)
+              \(links)\(filters[i + 1] ?? "")
             </clipitem></track>
             """
         }.joined()
@@ -58,7 +59,7 @@ final class PremiereAudioImportTests: XCTestCase {
     }
 
     func testIncompletePairAndImpossibleIndexesAreSilent() throws {
-        for result in [try read([2, 1], channels: [1, 2], grouped: true, disabled: 1),
+        for result in [try read([2, 1], channels: [1, 2], grouped: true, disabled: [1]),
                        try read([1], channels: [2]), try read([2], channels: [8]), try read([2], channels: [0])] {
             XCTAssertTrue(try XCTUnwrap(result.project.audioTracks.first?.clips.first).muted)
             XCTAssertTrue(result.warnings.contains { $0.contains("muted") })
@@ -69,6 +70,71 @@ final class PremiereAudioImportTests: XCTestCase {
         for (widths, channels, expected) in [([1], [1], [0]), ([2], [1, 2], [0]), ([2, 1], [2], [1])] {
             let result = try read(widths, channels: channels)
             XCTAssertEqual(result.project.audioTracks.flatMap(\.clips).filter { !$0.muted }.map(\.audioStreamIndex), expected)
+        }
+    }
+
+    func testRepeatedGroupNumbersOnlyPairChannelsInTheSameLinkSet() throws {
+        let peers = [[1, 2], [2, 1], [3, 4], [4, 3]]
+        for widths in [[2], [2, 1]] {
+            for nested in [false, true] {
+                for disabled: Set<Int> in [[], [2, 3]] {
+                    let result = try read(widths, channels: [1, 2, 1, 2], disabled: disabled,
+                                          linksByStrip: peers, nested: nested)
+                    let tracks = nested ? try XCTUnwrap(result.project.nested.first).tracks : result.project.tracks
+                    let sounds = tracks.flatMap(\.clips).filter { !$0.muted }
+                    XCTAssertEqual(sounds.map(\.audioStreamIndex), disabled.isEmpty ? [0, 0] : [])
+                    XCTAssertTrue(result.warnings.contains { $0.contains(disabled.isEmpty ? "stereo" : "muted") })
+                }
+            }
+        }
+    }
+
+    func testGroupedChannelsWithUnknownWidthsOrConflictingLinksStaySilent() throws {
+        for widths in [[], [0, 1], [6, 1], [2, 0]] {
+            let result = try read(widths, channels: [1, 2], grouped: true, disabled: [1])
+            XCTAssertTrue(try XCTUnwrap(result.project.audioTracks.first?.clips.first).muted)
+            XCTAssertTrue(result.warnings.contains { $0.contains("muted") })
+        }
+        let conflict = try read([2, 1], channels: [1, 2], linksByStrip: [[1, 2], [2, 3]])
+        XCTAssertEqual(conflict.project.audioTracks.flatMap(\.clips).map(\.muted), [true, true])
+    }
+
+    func testStereoPairCannotRestoreADisabledChannelOrIgnoreASeparateMute() throws {
+        let silent = """
+        <filter><effect><effectid>audiolevels</effectid>
+        <parameter><parameterid>level</parameterid><value>0</value></parameter></effect></filter>
+        """
+        for grouped in [false, true] {
+            for result in [try read([2], channels: [1, 2], grouped: grouped, disabled: [2]),
+                           try read([2], channels: [1, 2], grouped: grouped, filters: [2: silent])] {
+                let clips = result.project.audioTracks.flatMap(\.clips)
+                XCTAssertFalse(clips.isEmpty)
+                XCTAssertTrue(clips.allSatisfy(\.muted))
+                XCTAssertTrue(result.warnings.contains { $0.contains("muted") })
+            }
+        }
+    }
+
+    func testParallelMixesOfASingleSourceKeepTheirOwnMutesAndLevels() throws {
+        for width in [1, 2] {
+            var project = Project(name: "Dub")
+            var item = MediaItem(name: "Take", kind: .audio, fileName: "take.wav", duration: Time(seconds: 3), hasAudio: true)
+            item.audioStreams = [MediaAudioStream(index: 0, trackID: 1, channels: width)]
+            project.media = [item]
+            let id = project.audioTracks[0].id
+            var dub = try project.insert(media: item.id, inTrack: id, at: .zero)
+            dub.id = UUID()
+            dub.volume = 0.5
+            project.tracks.append(Track(kind: .audio, name: "Dub", clips: [dub]))
+            for muted in [false, true] {
+                try project.setTrackMuted(id, muted)
+                let xml = ExchangeExporter.export(project, format: .xmeml)
+                let result = try ProjectImporter.importProject(data: xml.data, fileName: xml.fileName)
+                let tracks = result.project.audioTracks
+                XCTAssertEqual(tracks.map(\.muted), [muted, false])
+                XCTAssertEqual(tracks.flatMap(\.clips).map(\.volume), [1, 0.5])
+                XCTAssertTrue(result.project.problems().isEmpty)
+            }
         }
     }
 }
