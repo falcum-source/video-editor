@@ -24,6 +24,10 @@ public enum TextAnimationStyle: String, Codable, CaseIterable, Sendable {
     /// Each word punches in from big when it is said, slightly tilted (each word its own way, the same every time);
     /// emphasised words shake. Loud gaming-video captions.
     case punch
+    /// Snaps in: the first frame a little larger (105 %) and motion-blurred, settling to its size over the in-time.
+    case snap
+    /// The same snap, word by word: the line builds up as each word is said (its time in `TitleContent.words`).
+    case wordSnap
 
     public var title: String {
         switch self {
@@ -37,11 +41,15 @@ public enum TextAnimationStyle: String, Codable, CaseIterable, Sendable {
         case .wordPop: return "Word pop"
         case .karaoke: return "Karaoke"
         case .punch: return "Punch"
+        case .snap: return "Snap"
+        case .wordSnap: return "Word snap"
         }
     }
 
     /// Whether it moves word by word (following `TitleContent.words`) rather than the title as a whole.
-    public var isPerWord: Bool { self == .typewriter || self == .wordPop || self == .karaoke || self == .punch }
+    public var isPerWord: Bool {
+        self == .typewriter || self == .wordPop || self == .karaoke || self == .punch || self == .wordSnap
+    }
 }
 
 /// How a title (or caption) goes out.
@@ -137,10 +145,14 @@ public struct TitleWordState: Hashable, Sendable {
     public var visibleCharacters: Int?
     /// How much of the character after `visibleCharacters` shows, 0…1 (typewriter: each letter fades in).
     public var nextCharacterOpacity: Double
+    /// How motion-blurred it is, 0 (sharp) … 1 (the most, a snap's first frame): a blur outwards from its centre of
+    /// about 4 % of the letters' size at 1.
+    public var blur: Double
 
     public init(opacity: Double = 1, scale: Double = 1, offsetX: Double = 0, offsetY: Double = 0, rotation: Double = 0,
                 highlight: Double = 0, isCurrent: Bool = false, emphasis: Bool = false,
-                visibleCharacters: Int? = nil, nextCharacterOpacity: Double = 0) {
+                visibleCharacters: Int? = nil, nextCharacterOpacity: Double = 0, blur: Double = 0) {
+        self.blur = blur
         self.opacity = opacity; self.scale = scale; self.offsetX = offsetX; self.offsetY = offsetY
         self.rotation = rotation; self.highlight = highlight; self.isCurrent = isCurrent
         self.emphasis = emphasis; self.visibleCharacters = visibleCharacters
@@ -151,7 +163,7 @@ public struct TitleWordState: Hashable, Sendable {
     public var highlighted: Bool { highlight >= 0.5 }
 
     /// Drawn fully and in place (highlighting, emphasis and a word's resting tilt and size aside).
-    public var isSettled: Bool { opacity == 1 && offsetX == 0 && offsetY == 0 && visibleCharacters == nil }
+    public var isSettled: Bool { opacity == 1 && offsetX == 0 && offsetY == 0 && visibleCharacters == nil && blur == 0 }
 }
 
 /// The box drawn behind the word being said (`TitleContent.highlightBackground`): it glides from the word said
@@ -182,15 +194,18 @@ public struct TitleFrameState: Hashable, Sendable {
     /// Where the box behind the word being said is (only drawn when the title has a `highlightBackground`); nil
     /// before the first word is said.
     public var box: TitleHighlightBox?
+    /// How motion-blurred the whole title is, 0…1 (see `TitleWordState.blur`).
+    public var blur: Double
 
     public init(opacity: Double = 1, scale: Double = 1, offsetX: Double = 0, offsetY: Double = 0,
-                words: [TitleWordState] = [], box: TitleHighlightBox? = nil) {
+                words: [TitleWordState] = [], box: TitleHighlightBox? = nil, blur: Double = 0) {
+        self.blur = blur
         self.opacity = opacity; self.scale = scale; self.offsetX = offsetX; self.offsetY = offsetY; self.words = words
         self.box = box
     }
 
     /// The whole title is in place, at full strength (its words may still move).
-    public var isWholeAtRest: Bool { opacity == 1 && scale == 1 && offsetX == 0 && offsetY == 0 }
+    public var isWholeAtRest: Bool { opacity == 1 && scale == 1 && offsetX == 0 && offsetY == 0 && blur == 0 }
     /// Nothing moves: the whole title and every word are at rest (highlighting aside).
     public var isAtRest: Bool { isWholeAtRest && words.allSatisfy(\.isSettled) }
 
@@ -207,7 +222,9 @@ public struct TitleFrameState: Hashable, Sendable {
             out.words[i].highlight = colour ? q(out.words[i].highlight, 128) : 0
             out.words[i].isCurrent = false      // drawn through `box`
             out.words[i].nextCharacterOpacity = q(out.words[i].nextCharacterOpacity, 64)
+            out.words[i].blur = q(out.words[i].blur, 64)
         }
+        out.blur = q(out.blur, 64)
         if back, var b = out.box {
             b.progress = q(b.progress, 256)
             out.box = b
@@ -287,7 +304,8 @@ extension TitleContent {
     /// where the clip starts in its own time (`clip.sourceStart`: not zero for a piece cut off another title), so
     /// word timing stays with the speech. All the movement of titles and captions is worked out here, from the time
     /// alone (nothing is remembered from frame to frame), and every value changes smoothly: nothing jumps from one
-    /// frame to the next except where a clip starts or ends without an in- or out-style.
+    /// frame to the next except where a clip starts or ends without an in- or out-style, and where `.wordSnap` cuts a
+    /// word in (at full strength, on purpose).
     public func layout(at time: Time, clipDuration: Time, wordClockOffset: Time = .zero) -> TitleFrameState {
         let text = displayText
         let ranges = TitleContent.wordRanges(in: text)
@@ -343,7 +361,12 @@ extension TitleContent {
         if lengths.in > .zero, time < lengths.in, !style.isPerWord || style == .typewriter {
             let p = Ease.progress(time, over: lengths.in)
             switch style {
-            case .none, .wordPop, .karaoke, .punch: break
+            case .none, .wordPop, .karaoke, .punch, .wordSnap: break
+            case .snap:
+                // Full strength from the first frame, a little larger and blurred, settling quickly.
+                let settle = Ease.outCubic(p)
+                state.scale = 1 + Ease.snapGrowth * (1 - settle)
+                state.blur = 1 - settle
             case .fade:
                 state.opacity = Ease.inOut(p)
             case .pop:
@@ -395,6 +418,20 @@ extension TitleContent {
                     state.words[i].opacity = Ease.outCubic(Ease.part(p, of: 0.4))
                     state.words[i].scale = rest * (0.5 + 0.5 * Ease.outBack(p))
                     state.words[i].offsetY = 0.25 * (1 - Ease.outCubic(p))
+                }
+            }
+        }
+        if style == .wordSnap {
+            // Each word as `.snap`, when it is said; the ones not said yet aren't shown.
+            let snap = max(.zero, animation.inDuration)
+            for i in state.words.indices {
+                let w = times[i]
+                if time < w.start {
+                    state.words[i].opacity = 0
+                } else if snap > .zero, time < w.start + snap {
+                    let settle = Ease.outCubic(Ease.progress(time - w.start, over: snap))
+                    state.words[i].scale *= 1 + Ease.snapGrowth * (1 - settle)
+                    state.words[i].blur = 1 - settle
                 }
             }
         }
@@ -492,6 +529,8 @@ enum Ease {
     static let quickestFade = Time(seconds: 0.06)
     /// How long a karaoke page takes to come in.
     static let pageIn = Time(seconds: 0.16)
+    /// How much larger a snap's first frame is.
+    static let snapGrowth = 0.05
 
     /// How far along the first `share` of a stretch `t` is, 0…1 (1 for the rest of it).
     static func part(_ t: Double, of share: Double) -> Double { share > 0 ? min(max(t / share, 0), 1) : 1 }

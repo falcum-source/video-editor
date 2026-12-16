@@ -48,6 +48,7 @@ pub fn title_content(changes: Value) -> Value {
         "alignment": "center", "background": rgba(0.0, 0.0, 0.0, 0.0), "backgroundStyle": "box", "outlineWidth": 0.08,
         "shadowRadius": 0.15, "shadowOffsetX": 0.0, "shadowOffsetY": 0.06, "uppercase": false,
         "animation": animation("none", "none", 0.3, 0.2), "words": [],
+        "extrudeOffsetX": 0.05, "extrudeOffsetY": 0.05, "glowRadius": 0.25,
     });
     if let (Some(t), Value::Object(c)) = (t.as_object_mut(), changes) {
         for (k, v) in c { t.insert(k, v); }
@@ -111,11 +112,30 @@ pub struct CaptionSpeakerStyle {
     /// Frame widths right of the centre (the clip's `transform.x`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub horizontal_position: Option<f64>,
+    /// The outline round this speaker's letters (the title's `outline`); its extrusion is a darker shade of it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub outline: Option<Value>,
+    /// A glow round this speaker's letters (the title's `glow`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub glow: Option<Value>,
+    /// Where this speaker's head is over time (a tracked box, in sequence time), for captions that follow the
+    /// speaker (`CaptionStyle::follow_speaker`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub follow_path: Option<crate::tracking::TrackedPath>,
+    /// Fields this app doesn't know yet: kept as read and written back unchanged.
+    #[serde(flatten)]
+    pub extra: serde_json::Map<String, Value>,
 }
 
 
 impl CaptionSpeakerStyle {
     /// Colours easy to tell apart on video, for speakers in order (white first: the main voice stays plain).
+    /// The extrusion's colour for an outline: the same colour, darker.
+    pub fn extrusion(outline: &Value) -> Value {
+        let c = |k: &str| outline.get(k).and_then(Value::as_f64).unwrap_or(0.0);
+        rgba(c("red") * 0.55, c("green") * 0.55, c("blue") * 0.55, outline.get("alpha").and_then(Value::as_f64).unwrap_or(1.0))
+    }
+
     pub fn palette() -> [Value; 6] {
         [rgba(1.0, 1.0, 1.0, 1.0), rgba(1.0, 0.86, 0.1, 1.0), rgba(0.35, 0.85, 1.0, 1.0), rgba(0.45, 1.0, 0.5, 1.0),
          rgba(1.0, 0.55, 0.8, 1.0), rgba(1.0, 0.6, 0.25, 1.0)]
@@ -164,6 +184,12 @@ pub struct CaptionStyle {
     pub cleanup: crate::censor::CaptionCleanup,
     /// Per-speaker colour and place, for words with speakers.
     pub speaker_styles: Vec<CaptionSpeakerStyle>,
+    /// Captions sit just above the speaker's head and follow it while it is on screen (each speaker style's
+    /// `follow_path`), and go back to `vertical_position` when it isn't.
+    pub follow_speaker: bool,
+    /// Fields this app doesn't know yet: kept as read and written back unchanged.
+    #[serde(flatten)]
+    pub extra: serde_json::Map<String, Value>,
 }
 
 impl Default for CaptionStyle {
@@ -171,7 +197,7 @@ impl Default for CaptionStyle {
         CaptionStyle { max_characters_per_line: 32, max_lines: 2, min_duration: Time::seconds(0.8), max_duration: Time::seconds(5.0),
             gap_to_split: Time::seconds(0.6), title: Self::default_title(), vertical_position: 0.38, mode: CaptionMode::Lines,
             max_words_per_caption: 0, close_gaps_under: Time::seconds(0.25), keep_names_and_numbers_together: true,
-            cleanup: Default::default(), speaker_styles: vec![] }
+            cleanup: Default::default(), speaker_styles: vec![], follow_speaker: false, extra: Default::default() }
     }
 }
 
@@ -212,6 +238,12 @@ impl CaptionStyle {
         if let Some(s) = speaker.and_then(|sp| self.speaker_styles.iter().find(|s| s.speaker == sp)) {
             if let Some(c) = &s.color { title["color"] = c.clone(); }
             if let Some(h) = &s.highlight { title["highlight"] = h.clone(); }
+            if let Some(o) = &s.outline {
+                title["outline"] = o.clone();
+                // A title with an extrusion gets it in a darker shade of the speaker's outline.
+                if title.get("extrude").is_some_and(|e| !e.is_null()) { title["extrude"] = CaptionSpeakerStyle::extrusion(o); }
+            }
+            if let Some(g) = &s.glow { title["glow"] = g.clone(); }
             if let Some(v) = s.vertical_position.filter(|v| v.is_finite()) { y = v; }
             if let Some(h) = s.horizontal_position.filter(|v| v.is_finite()) { x = Some(h); }
         }

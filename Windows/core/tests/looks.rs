@@ -393,3 +393,52 @@ fn a_compound_clip_at_the_end_of_its_sequence_stays_on_the_new_frames() {
     p.unnest(after.id).unwrap();
     assert!(p.problems().is_empty(), "{:?}", p.problems());
 }
+
+/// The fields for the owner's reference caption style (docs/captions-reference-style.md).
+#[test]
+fn reference_caption_style_fields_read_old_files_and_round_trip() {
+    use editor_core::captions::{CaptionSpeakerStyle, CaptionStyle};
+    use editor_core::title::{Rgba, TextAnimationStyle, TitleContent};
+    use editor_core::tracking::{PictureBox, TrackSample, TrackedPath};
+    // An old title and style: the new fields off, at their defaults.
+    let t: TitleContent = serde_json::from_value(json!({"text": "Hi", "fontName": "HelveticaNeue-Bold", "size": 0.08,
+        "color": {"red": 1, "green": 1, "blue": 1, "alpha": 1}, "alignment": "center",
+        "background": {"red": 0, "green": 0, "blue": 0, "alpha": 0}})).unwrap();
+    assert!(t.extrude.is_none() && t.glow.is_none());
+    assert_eq!((t.extrude_offset_x, t.extrude_offset_y, t.glow_radius), (0.05, 0.05, 0.25));
+    let style: CaptionStyle = serde_json::from_value(json!({"maxLines": 1, "speakerStyles": [{"speaker": 1}], "future": 3})).unwrap();
+    assert!(!style.follow_speaker);
+    assert!(style.speaker_styles[0].outline.is_none() && style.speaker_styles[0].follow_path.is_none());
+    // A field this app doesn't know is kept.
+    assert_eq!(serde_json::to_value(&style).unwrap()["future"], json!(3));
+    // Kept in range.
+    let mut t2 = TitleContent::new("OH");
+    t2.extrude = Some(Rgba::new(2.0, 0.1, 0.1, 1.0));
+    t2.extrude_offset_x = 3.0;
+    t2.extrude_offset_y = f64::NAN;
+    t2.glow_radius = -1.0;
+    let c = t2.clamped();
+    assert_eq!(c.extrude, Some(Rgba::new(1.0, 0.1, 0.1, 1.0)));
+    assert_eq!((c.extrude_offset_x, c.extrude_offset_y, c.glow_radius), (1.0, 0.05, 0.0));
+    assert_eq!(serde_json::from_value::<TitleContent>(c.to_value()).unwrap(), c);
+    assert_eq!((TextAnimationStyle::Snap.title(), TextAnimationStyle::WordSnap.title()), ("Snap", "Word snap"));
+    assert!(TextAnimationStyle::WordSnap.is_per_word() && !TextAnimationStyle::Snap.is_per_word());
+    assert_eq!(serde_json::to_value(TextAnimationStyle::WordSnap).unwrap(), json!("wordSnap"));
+    // A speaker's outline, glow and path; the extrusion follows the outline.
+    let red = json!({"red": 0.88, "green": 0.06, "blue": 0.12, "alpha": 1.0});
+    let path = TrackedPath::new(vec![TrackSample::new(secs(1.0), PictureBox::new(0.2, -0.1, 0.1, 0.2)),
+                                     TrackSample::new(Time::ZERO, PictureBox::new(0.0, 0.0, 0.1, 0.2))]);
+    let mut style = CaptionStyle { follow_speaker: true, ..Default::default() };
+    style.title["extrude"] = json!({"red": 0, "green": 0, "blue": 0, "alpha": 1});
+    style.speaker_styles = vec![CaptionSpeakerStyle { speaker: 0, outline: Some(red.clone()), glow: Some(red.clone()),
+                                                      follow_path: Some(path), ..Default::default() }];
+    let (title, _, _) = style.look(Some(0));
+    assert_eq!(title["outline"], red);
+    assert_eq!(title["glow"], red);
+    assert_eq!(title["extrude"], CaptionSpeakerStyle::extrusion(&red));
+    let written = serde_json::to_value(&style).unwrap();
+    assert_eq!(written["followSpeaker"], json!(true));
+    let times: Vec<i64> = written["speakerStyles"][0]["followPath"]["samples"].as_array().unwrap().iter().map(|s| s["time"].as_i64().unwrap()).collect();
+    assert_eq!(times, [0, Time::PER_SECOND]);
+    assert_eq!(serde_json::from_value::<CaptionStyle>(written).unwrap(), style);
+}
