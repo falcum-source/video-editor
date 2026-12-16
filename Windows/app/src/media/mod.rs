@@ -106,6 +106,9 @@ pub struct Frame {
     pub rgba: Vec<u8>,
     /// The picture on the graphics card, nothing copied to the processor (zero-copy decoding).
     pub card: Option<CardFrame>,
+    /// An HDR video's picture in 10 bits, so its PQ or HLG steps don't band: RGBA, 16 bits a channel, opaque, in
+    /// the file's own coding, `width` × `height` (as `export::Picture::deep`). `rgba` holds its 8-bit copy.
+    pub deep: Option<Arc<Vec<u16>>>,
     /// The media time this picture shows.
     pub time: Time,
 }

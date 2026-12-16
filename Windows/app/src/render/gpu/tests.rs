@@ -179,6 +179,37 @@ fn hdr_clips_are_read_and_tone_mapped_alike() {
     }
 }
 
+/// An HDR video's frame read in 10 bits (16-bit RGBA in the file's coding) is drawn as the processor draws it, its
+/// fine steps kept: a ramp's neighbouring 10-bit codes stay apart after the PQ reading.
+#[test]
+fn ten_bit_hdr_frames_are_read_alike() {
+    use crate::render::hdr::HdrSource;
+    use editor_core::hdr::{ColorPrimariesKind, HdrToneMapping, TransferFunction};
+    let luts = LutLibrary::new(None);
+    // 10-bit codes (shifted up to 16 bits as P010 is), a slow ramp across, a colour down.
+    let (w, h) = SIZE;
+    let pixels: Vec<u16> = (0..h).flat_map(|y| (0..w).flat_map(move |x| {
+        let code = |v: u32| ((v.min(1023)) << 6) as u16 | ((v.min(1023)) >> 4) as u16;
+        [code(300 + x * 4), code(200 + y * 6), code(700 - x * 3), 65535]
+    })).collect();
+    // Only its size is used: the layer's placing.
+    let shape = Image::new(w as usize, h as usize);
+    let mut steps = 0;
+    for (transfer, mapping) in [(TransferFunction::Pq, Some(HdrToneMapping::Natural)), (TransferFunction::Hlg, None)] {
+        for look_json in [json!({}), json!({"exposure": 0.4, "contrast": 1.2})] {
+            let base = ClipLook::read(&clip_with(vec![], look_json.clone(), vec![], "normal"));
+            let look = ClipLook { hdr: Some(HdrSource::new(transfer, ColorPrimariesKind::Rec2020, mapping)), ..base };
+            let mut l = layer(&shape, &look, &luts, SIZE);
+            l.source = LayerSource::Rgba16 { size: SIZE, pixels: &pixels };
+            let frame = cpu_frame(std::slice::from_ref(&l), SIZE);
+            // Not all one colour: the ramp shows.
+            steps += frame.chunks(4).take(w as usize).collect::<std::collections::HashSet<_>>().len();
+            check(&format!("16 bits {transfer:?} {look_json}"), &[l], SIZE, 0.002);
+        }
+    }
+    assert!(steps > 40, "{steps}");
+}
+
 #[test]
 fn titles_animate_on_the_card_alike() {
     use crate::render::title_motion::{words_centre, TitleState};
@@ -250,12 +281,31 @@ fn colour_is_drawn_alike() {
         json!({"grade": {"match": {"source": {"mean": [50, 5, 10], "deviation": [20, 10, 12]},
                                          "target": {"mean": [60, -5, 0], "deviation": [25, 8, 10]}, "strength": 0.8,
                                          "matchesLightness": true}}}),
+
+        // Lumetri's tone, creative section, sharpen and vignette (editor_core::color).
+        json!({"grade": {"tone": {"highlights": -0.6, "shadows": 0.5, "whites": 0.3, "blacks": -0.4}}}),
+        json!({"grade": {"creative": {"vibrance": 0.8, "fadedFilm": 0.4, "shadowTintHue": 210, "shadowTintAmount": 0.7,
+                                      "highlightTintHue": 30, "highlightTintAmount": 0.6, "tintBalance": 0.3}},
+               "lut": {"id": "builtin.tealOrange", "name": "Teal", "intensity": 0.5}}),
+        json!({"grade": {"creative": {"sharpen": 0.8}}}),
+        json!({"grade": {"creative": {"sharpen": -0.7}}}),
+        json!({"grade": {"vignette": {"amount": -0.8, "midpoint": 0.3, "roundness": 0.6, "feather": 0.5}}}),
+        json!({"grade": {"vignette": {"amount": 0.6, "midpoint": 0.5, "roundness": -0.8, "feather": 0.2},
+                         "tone": {"shadows": 0.3}, "creative": {"vibrance": -0.5, "sharpen": 0.4}}}),
     ];
     for (i, c) in cases.into_iter().enumerate() {
         let look = ClipLook::read(&clip_with(vec![], c.clone(), vec![], "normal"));
         assert!(!look.color.is_identity(), "case {i} was read as no change: {c}");
         check(&format!("colour {i}"), &[layer(&img, &look, &luts, SIZE)], SIZE, 0.002);
     }
+    // An HDR clip drawn for HDR keeps its light above white through the grade and the vignette.
+    use crate::render::hdr::HdrSource;
+    use editor_core::hdr::{ColorPrimariesKind, TransferFunction};
+    let bright = Image::generate(96, 64, |x, y| { let v = 0.2 + 3.0 * x as f32 / 96.0 + y as f32 / 64.0; [v, v * 0.8, v * 0.6, 1.0] });
+    let base = ClipLook::read(&clip_with(vec![], json!({"grade": {"tone": {"highlights": -0.4},
+        "vignette": {"amount": -0.5, "midpoint": 0.4}}}), vec![], "normal"));
+    let look = ClipLook { hdr: Some(HdrSource::new(TransferFunction::Pq, ColorPrimariesKind::Rec2020, None)), ..base };
+    check("colour, HDR kept", &[layer(&bright, &look, &luts, SIZE)], SIZE, 0.002);
 }
 
 #[test]
@@ -558,4 +608,38 @@ fn unused_sizes_are_let_go() {
     assert!(!kinds(r).contains("64x48"), "{}", kinds(r));
     r.trim();
     assert_eq!(r.engine.slots_alive(), 1, "only the last frame's canvas is kept: {}", kinds(r));
+}
+
+/// Remove background with made masks: see-through, a blurred copy and a colour behind, feathered or not.
+#[test]
+fn remove_background_is_drawn_alike() {
+    use crate::analysis::subject_masks::SubjectMasks;
+    use crate::render::look::SubjectRef;
+    let luts = LutLibrary::new(None);
+    let img = picture(96, 64, 2);
+    // A 12 × 8 mask: an oval subject, shown at the layer's time (1.25 s).
+    let mask: Vec<u8> = (0..8).flat_map(|y| (0..12).map(move |x| {
+        let (dx, dy) = ((x as f32 - 5.5) / 4.0, (y as f32 - 3.5) / 3.0);
+        if dx * dx + dy * dy < 1.0 { 255 } else if dx * dx + dy * dy < 1.4 { 128 } else { 0 }
+    })).collect();
+    let masks = std::sync::Arc::new(SubjectMasks { media_id: editor_core::Id::new(), any_subject: false, width: 12, height: 8,
+        frame_len: Time::seconds(1.0 / 30.0), frames: vec![(Time::seconds(1.25), mask)] });
+    let cases = [
+        json!({"feather": 0}),
+        json!({"feather": 6}),
+        json!({"feather": 3, "background": 1, "blur": 8}),
+        json!({"feather": 4, "background": 2, "hue": 200, "saturation": 0.8, "brightness": 0.9}),
+    ];
+    for values in cases {
+        let name = format!("removeBackground {values}");
+        let mut look = ClipLook::read(&clip_with(vec![effect("removeBackground", values)], json!({}), vec![], "normal"));
+        look.subject = Some(SubjectRef(masks.clone()));
+        let mut l = layer(&img, &look, &luts, SIZE);
+        l.pixel_scale = 1.0;
+        let plain = ClipLook::read(&clip_with(vec![], json!({}), vec![], "normal"));
+        let mut untouched = layer(&img, &plain, &luts, SIZE);
+        untouched.pixel_scale = 1.0;
+        assert!(difference(&cpu_frame(&[untouched], SIZE), &cpu_frame(std::slice::from_ref(&l), SIZE)).0 > 4, "{name} changed nothing");
+        check(&name, &[l], SIZE, 0.0);
+    }
 }
