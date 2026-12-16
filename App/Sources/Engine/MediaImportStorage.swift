@@ -88,7 +88,8 @@ enum MediaImportStorage {
             try await coordinatedCopy(source, to: staged, expected: expected, progress: progress)
         }
         try Task.checkCancellation()
-        guard let before = MediaFileIdentity.readOnWorker(staged) else { throw Changed() }
+        guard let before = MediaFileIdentity.readOnWorker(staged),
+              !moving || expected == nil || expected == before else { throw Changed() }
         guard renamex_np(staged.path, target.path, UInt32(RENAME_EXCL)) == 0 else {
             let code = errno
             if code == ENOSPC { throw CocoaError(.fileWriteOutOfSpace) }

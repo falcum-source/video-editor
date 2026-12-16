@@ -43,6 +43,8 @@ final class MediaBatchCommitTests: XCTestCase {
         XCTAssertTrue(model.message?.contains("2 of 3") == true)
         let reopened = try ProjectStore(root: store.root).open(project.id)
         XCTAssertEqual(reopened.media.map(\.name), ["Mic", "Mic"])
+        XCTAssertTrue(model.pendingImports.isEmpty)
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: store.importReceipts(project.id).path), [])
         XCTAssertEqual(Set(reopened.media.map(\.fileName)).count, 2)
         XCTAssertEqual(reopened.audioTracks.flatMap(\.clips).map(\.mediaID), reopened.media.map(\.id))
         for (item, url) in zip(reopened.media, [a, b]) {
@@ -190,5 +192,38 @@ final class MediaBatchCommitTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: second), substitute)
         model.undo()
         XCTAssertTrue(model.rootProject.media.isEmpty)
+    }
+
+    @MainActor
+    func testSecondWindowCannotCopyFirstProbeBeforeCancellation() async throws {
+        let store = ProjectStore(root: root.appendingPathComponent("Projects"))
+        let project = try store.create(name: "Cut")
+        let model = EditorModel(project: project, store: store)
+        let other = EditorModel(project: project, store: store)
+        defer { finish(model); finish(other) }
+        let files = try [sample("A", frequency: 220), sample("B", frequency: 880)]
+        var copied = false
+        let progress = model.galleryImport
+        let observer = progress.$checking.sink { step in
+            guard step?.index == 2 else { return }
+            do {
+                let media = store.mediaFolder(project.id)
+                XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: media.path).count, 1)
+                XCTAssertTrue(other.saveNow())
+                let duplicate = try store.duplicate(project.id)
+                let folder = store.mediaFolder(duplicate.id)
+                XCTAssertTrue(try FileManager.default.contentsOfDirectory(atPath: folder.path).isEmpty)
+                copied = true
+            } catch { XCTFail(error.localizedDescription) }
+            progress.cancel()
+        }
+        defer { observer.cancel() }
+        await model.importFiles(files)
+        XCTAssertTrue(copied)
+        XCTAssertEqual(model.rootProject, project)
+        XCTAssertTrue(model.pendingImports.isEmpty)
+        XCTAssertTrue(try FileManager.default.contentsOfDirectory(atPath: store.mediaFolder(project.id).path).isEmpty)
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: store.importReceipts(project.id).path), [])
+        XCTAssertTrue(files.allSatisfy { FileManager.default.fileExists(atPath: $0.path) })
     }
 }

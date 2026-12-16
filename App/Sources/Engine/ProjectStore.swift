@@ -18,6 +18,10 @@ final class ProjectStore: ObservableObject {
     func recordingReviews(_ projectID: UUID) -> RecordingReviews {
         RecordingReviews(root: reviews, project: projectID)
     }
+    func importReceipts(_ id: UUID) -> URL {
+        reviews.appendingPathComponent("PendingImports").appendingPathComponent(id.uuidString)
+    }
+
     func captionDrafts(_ projectID: UUID) -> CaptionDraftLedger {
         CaptionDraftLedger(projectID: projectID, file: reviews.appendingPathComponent(projectID.uuidString + ".drafts"))
     }
@@ -282,12 +286,13 @@ final class ProjectStore: ObservableObject {
             let recovery = VoiceOverRecovery(project: id, media: mediaFolder(id))
             guard let snapshot = savedProject(id), let revision = onDisk[id]?.identity else { throw Failure.noSuchProject }
             let sources = try ProjectCopySources(folder: folder(id), project: snapshot, revision: revision, restoring: restoring)
-            let excluded = try recovery.privateRecordings(in: snapshot)
+            var excluded = try recovery.privateRecordings(in: snapshot)
+            excluded.formUnion(try MediaImportReceipt.unpublished(in: importReceipts(id), saved: snapshot, restoring: restoring))
             if excluded.isEmpty {
                 try files.copyItem(at: folder(id), to: making)
             } else {
-                // Skip private takes before copying. Even a failed duplicate
-                // must not leave another recording without a recovery receipt.
+                // Skip private takes and unfinished imports before copying.
+                // Even a failed duplicate must not leave a second recording.
                 try files.createDirectory(at: making, withIntermediateDirectories: false)
                 for source in try files.contentsOfDirectory(at: folder(id), includingPropertiesForKeys: nil) {
                     let target = making.appendingPathComponent(source.lastPathComponent)
@@ -343,6 +348,7 @@ final class ProjectStore: ObservableObject {
         if let source = coverSource(id) { try? FileManager.default.removeItem(at: source.receipt) }
         try? FileManager.default.removeItem(at: recordingReviews(id).file)
         try? FileManager.default.removeItem(at: captionDrafts(id).file)
+        try? FileManager.default.removeItem(at: importReceipts(id))
         try? FileManager.default.removeItem(at: SpeakerReviewReceipt.directory(folder(id)))
         summaries.removeAll { $0.id == id }
         projects.removeAll { $0.id == id }

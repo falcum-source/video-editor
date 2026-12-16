@@ -421,8 +421,11 @@ struct MediaImportProgress: View {
         if progress.isRunning {
             HStack(spacing: 8) {
                 ProgressView(value: progress.displayedFraction) {
-                    Text("Importing \(max(1, progress.current)) of \(progress.total)")
-                        .font(.footnote.monospacedDigit())
+                    if let checking = progress.checking {
+                        Text("Checking \(checking.index) of \(checking.count)").font(.footnote.monospacedDigit())
+                    } else {
+                        Text("Importing \(max(1, progress.current)) of \(progress.total)").font(.footnote.monospacedDigit())
+                    }
                 }
                 .frame(maxWidth: 164)
                 if progress.canCancel {

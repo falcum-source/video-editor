@@ -136,7 +136,10 @@ extension EditorModel {
         let generation = progress.generation
         defer { progress.end() }
         var used = Set(rootProject.media.map(\.name))
-        var staged: [MediaLibrary.Staged] = []
+        var batch: MediaImportBatch
+        do { batch = try MediaImportBatch(root: store.root) }
+        catch { message = "Couldn’t prepare the import. Check available storage."; return [] }
+        defer { batch.cleanUp() }
         var failures: [Error] = []
         for (index, provider) in providers.enumerated() {
             if isGone { break }
@@ -162,11 +165,12 @@ extension EditorModel {
             used.insert(file.name)
             defer { file.remove() }
             do {
-                staged.append(try await library.stageImport(at: file.url, name: file.name, moving: true))
+                try await batch.add(file.url, index: index, name: file.name, moving: true)
             } catch {
                 failures.append(error)
             }
         }
+        let staged = await prepareImports(batch, progress: progress) { _, error in failures.append(error) }
         if !failures.isEmpty { message = EditorModel.transferMessage(failures, of: providers.count, verb: verb) }
         return await commitImports(staged, at: destination, track: track, path: path)
     }

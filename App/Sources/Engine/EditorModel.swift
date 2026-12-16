@@ -1,4 +1,5 @@
 import Combine
+import Darwin
 import EditorCore
 import Foundation
 import os
@@ -159,6 +160,7 @@ final class EditorModel: ObservableObject {
     var isGone: Bool { retired || (saveBase != nil && saved == nil) }
     private var pendingSave: DispatchWorkItem?
     private var exporting = false
+    var pendingImports: [MediaImportReceipt] = []
     /// How many imports are going on (the photo picker, the Files app and the gallery can overlap).
     var imports = 0 {
         didSet { if isImporting != (imports > 0) { isImporting = imports > 0 } }
@@ -616,7 +618,10 @@ final class EditorModel: ObservableObject {
     private func runImport(files urls: [URL], at time: Time, path: [UUID]) async {
         let progress = galleryImport
         let generation = progress.generation
-        var staged: [MediaLibrary.Staged] = []
+        var batch: MediaImportBatch
+        do { batch = try MediaImportBatch(root: store.root) }
+        catch { message = "Couldn’t prepare the import. Check available storage."; return }
+        defer { batch.cleanUp() }
         var problem: String?
         let originals = await MediaImportStorage.selections(urls)
         guard !Task.isCancelled, originals.count == urls.count else { return }
@@ -626,9 +631,9 @@ final class EditorModel: ObservableObject {
             let scoped = url.startAccessingSecurityScopedResource()
             defer { if scoped { url.stopAccessingSecurityScopedResource() } }
             do {
-                staged.append(try await library.stageImport(at: url, expected: originals[index]) { part in
+                try await batch.add(url, index: index, expected: originals[index]) { part in
                     Task { @MainActor in progress.within(index, part, generation: generation) }
-                })
+                }
             } catch {
                 if Task.isCancelled { break }
                 importLog.error("Files import failed: \(String(describing: error), privacy: .private)")
@@ -639,9 +644,16 @@ final class EditorModel: ObservableObject {
                 if problem == nil { problem = "Couldn't open \(url.lastPathComponent): \(error.localizedDescription)" }
             }
         }
+        let staged = await prepareImports(batch, progress: progress) { index, error in
+            if EditorModel.isOutOfSpace(error) {
+                problem = "Storage is full. Free up space before importing more media."
+            } else if problem == nil {
+                problem = "Couldn't open \(urls[index].lastPathComponent): \(error.localizedDescription)"
+            }
+        }
         progress.finishCopying()
         if Task.isCancelled || isGone {
-            if !staged.isEmpty { discard(staged) }
+            discard(staged)
             return
         }
         if let problem {
@@ -690,7 +702,7 @@ final class EditorModel: ObservableObject {
     }
 
     /// Removes what an import copied in for a project that was deleted meanwhile.
-    private func discard(_ staged: [MediaLibrary.Staged]) {
+    func discard(_ staged: [MediaLibrary.Staged]) {
         let files = FileManager.default
         for media in staged { library.discard(media) }
         guard isGone else { return }
@@ -698,7 +710,9 @@ final class EditorModel: ObservableObject {
         let folder = store.folder(project.id), media = store.mediaFolder(project.id)
         if (try? files.contentsOfDirectory(atPath: folder.path)) == [media.lastPathComponent],
            (try? files.contentsOfDirectory(atPath: media.path))?.isEmpty == true {
-            try? files.removeItem(at: folder)
+            // Another process can restore files after enumeration. Never
+            // recursively remove a directory while cleaning up a cancelled batch.
+            if rmdir(media.path) == 0 { _ = rmdir(folder.path) }
         }
     }
 
@@ -971,6 +985,10 @@ final class EditorModel: ObservableObject {
                     : "Couldn't save the project."
                 return false
             }
+        }
+        if !pendingImports.isEmpty, snapshot == saveBase {
+            let folder = library.folder
+            pendingImports.removeAll { $0.retire(saved: snapshot, media: folder) }
         }
         clearConflictDraft()
         if saveConflict != nil { saveConflict = nil }
