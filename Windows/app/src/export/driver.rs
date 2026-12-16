@@ -721,6 +721,9 @@ fn run_with(project: &Project, folder: &Path, settings: &ExportSettings, media: 
         let mut next_sound = 0;
         let mut playing: Vec<ClipSound> = vec![];
         let mut mix: Vec<f32> = vec![];
+        // A card frame on its way back, with the rest of its packet: sent once the next frame is drawn, so the
+        // card draws one frame while the last one is read back.
+        let mut waiting: Option<(crate::render::gpu::PendingRead, Packet)> = None;
 
         for n in 0..total {
             if shared.is_cancelled() { break; }
@@ -776,17 +779,30 @@ fn run_with(project: &Project, folder: &Path, settings: &ExportSettings, media: 
             let mut packet = recycled.try_recv().unwrap_or(Packet { frame: 0, nv12: vec![], p010: vec![], pcm: vec![], first_sample: 0 });
             packet.frame = n;
             packet.first_sample = s0 - first_sample;
+            let mut started = None;
             match (&on_card, gpu.as_deref_mut()) {
                 (Some(_), Some(g)) if deep => g.read_p010(output, &mut packet.p010),
-                (Some(frame), Some(g)) => g.read_nv12(frame, &mut packet.nv12),
+                (Some(frame), Some(g)) => started = Some(g.start_nv12(frame)),
                 _ if deep && output.is_hdr() => picture::to_p010_hdr(&canvas, &mut packet.p010, output),
                 _ if deep => picture::to_p010(&canvas, &mut packet.p010),
                 _ => picture::to_nv12(&finished, &mut packet.nv12, threads),
             }
             sound::to_pcm16(&mix, &mut packet.pcm);
+            let ready = match (started, gpu.as_deref_mut()) {
+                (Some(pending), Some(g)) => waiting.replace((pending, packet)).map(|(p, mut earlier)| {
+                    g.finish_read(p, &mut earlier.nv12);
+                    earlier
+                }),
+                _ => Some(packet),
+            };
             // The encoder stopped (it failed): its error is the export's.
-            if to_encoder.send(packet).is_err() { break; }
+            if let Some(packet) = ready { if to_encoder.send(packet).is_err() { break; } }
             shared.set_progress(measuring_share as f32 + (0.99 - measuring_share as f32) * (n + 1) as f32 / total as f32);
+        }
+        // The last card frame.
+        if let (Some((p, mut packet)), Some(g)) = (waiting.take(), gpu.as_mut()) {
+            g.finish_read(p, &mut packet.nv12);
+            if !shared.is_cancelled() { let _ = to_encoder.send(packet); }
         }
         drop(to_encoder);
         if let Some(finish) = &finished_mix {

@@ -54,6 +54,11 @@ Done: 1 detection screens; 2, 9, 17 (win-screens); 3, 5, 12, 13, 16 (win-analysi
 - Owner-only checks on a real PC: sound out, the microphone, hardware encoders (NVIDIA, Intel, AMD), the card preview
   and export, 10-bit HEVC export, the updater's swap, `DestinovaStudio.exe --benchmark` and `--self-test <folder>`.
 
+- Dec 16 night jobs: win-parity Paste/Remove attributes; win-gpu-render preview frame-time self-test and fixes;
+  win-gpu-decode decode-ahead ring, scrub cache, 10-minute drift test; win-design full visual pass against
+  reference.png (before/after in Windows/design/after/); win-curves transform handles and mask editing on Program,
+  graph editor and motion path; win-screens caption panel options once captions are on main.
+
 Still unassigned (ask the lead first): ideas welcome.
 
 ## Rules that still hold

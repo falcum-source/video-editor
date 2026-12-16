@@ -115,6 +115,10 @@ struct Request {
     attributes: Option<crate::ClipAttributes>,
     streams: Option<crate::audio_streams::AudioStreamLayout>,
     audio_stream: Option<i64>,
+    #[serde(rename = "clipEnabled")]
+    clip_enabled: Option<bool>,
+    #[serde(rename = "clipLabel")]
+    clip_label: Option<String>,
     // The mixer's routing (mix.rs): a submix, where something goes (None: the master), a send, its level and
     // pre-fader switch, a strip ("master", "track" with `trackID`, "submix" with `submixID`).
     #[serde(rename = "submixID")]
@@ -125,6 +129,8 @@ struct Request {
     level: Option<f64>,
     pre_fader: Option<bool>,
     strip: Option<String>,
+    /// A pass of a strip's fader or pan automation, for `setMixAutomation`.
+    points: Option<Vec<AutomationPoint>>,
     // `autoCensor` (censor.rs): a transcript used for every media file, the clean-up rules, the sound for every
     // swear word found, the bleep's pitch, the replacement's samples, and whether censors whose word is gone go too.
     transcript: Option<crate::transcript::Transcript>,
@@ -179,6 +185,13 @@ struct Request {
     /// For `applyMusicRemix`: the plan worked out and how its joins are crossfaded.
     plan: Option<crate::music_remix::MusicRemixPlan>,
     crossfade: Option<crate::music_remix::MusicRemixCrossfade>,
+    /// Captions: words heard, how they are cut and look, keeping each caption's look, who speaks, and translations
+    /// (in the order of `clipIDs`) with their language (`name`).
+    caption_words: Option<Vec<crate::captions::TranscribedWord>>,
+    caption_style: Option<crate::captions::CaptionStyle>,
+    keep_looks: Option<bool>,
+    speaker: Option<i64>,
+    translations: Option<Vec<String>>,
     spatial: Option<crate::keyframe_graph::SpatialInterpolation>,
     // For `lumetri`: a colour and the frame's shape.
     rgb: Option<Vec<f64>>,
@@ -187,6 +200,12 @@ struct Request {
     width: Option<i64>,
     height: Option<i64>,
     frame_rate: Option<crate::time::FrameRate>,
+}
+
+#[derive(Deserialize)]
+struct AutomationPoint {
+    time: Time,
+    value: f64,
 }
 
 pub struct Session {
@@ -223,6 +242,11 @@ fn mix_strip(r: &Request) -> Result<crate::mix::MixStrip, String> {
         Some("submix") => Ok(MixStrip::Submix(need(r.submix_id)?)),
         _ => Err(MISSING.to_string()),
     }
+}
+
+fn mix_automation_parameter(r: &Request) -> Result<crate::mix::MixAutomation, String> {
+    let name = need(r.parameter.clone())?;
+    crate::mix::MixAutomation::from_raw(&name).ok_or_else(|| format!("Unknown request: parameter {name}"))
 }
 
 /// What edits work on: the open nested sequence's tracks in place of the timeline's, or the project.
@@ -996,7 +1020,25 @@ impl Session {
             }
 
             // Graphics (graphics.rs).
+            // Enable, name and label (clip_appearance.rs).
+            "setClipEnabled" => {
+                let (c, on) = (need(r.clip_id)?, need(r.clip_enabled)?);
+                edit(perform(h, open, if on { "Enable clip" } else { "Disable clip" }, |p| p.set_clip_enabled(c, on)))?;
+            }
+            "renameClip" => {
+                let c = need(r.clip_id)?;
+                let name = r.name.clone();
+                edit(perform(h, open, "Rename clip", |p| p.rename_clip(c, name.as_deref())))?;
+            }
+            "setClipLabel" => {
+                let c = need(r.clip_id)?;
+                let label = r.clip_label.clone();
+                edit(perform(h, open, "Label clip", |p| p.set_clip_label(c, label.as_deref())))?;
+            }
             // Sound tracks of a file (audio_streams.rs).
+            "addCaptions" | "restyleCaptions" | "resegmentCaptions" | "setCaptionSpeaker" | "addTranslatedCaptions" => {
+                caption_request(h, open, &r)?;
+            }
             "applyMusicRemix" => {
                 let (c, plan) = (need(r.clip_id)?, need(r.plan.clone())?);
                 let fade = r.crossfade.unwrap_or_default();
@@ -1108,9 +1150,30 @@ impl Session {
                 let (strip, e, key, time) = (mix_strip(&r)?, need(r.effect_id)?, need(r.key.clone())?, need(r.time)?);
                 edit(perform(h, open, "Remove mix keyframe", |p| p.remove_mix_effect_keyframe(&key, e, strip, time)))?;
             }
+            "setMixAutomation" => {
+                let (strip, param, points) = (mix_strip(&r)?, mix_automation_parameter(&r)?, need(r.points.as_ref())?);
+                let points: Vec<(Time, f64)> = points.iter().map(|p| (p.time, p.value)).collect();
+                edit(perform(h, open, "Mix automation", |p| p.set_mix_automation(&points, param, strip)))?;
+            }
+            "clearMixAutomation" => {
+                let (strip, param) = (mix_strip(&r)?, mix_automation_parameter(&r)?);
+                edit(perform(h, open, "Clear mix automation", |p| p.clear_mix_automation(param, strip)))?;
+            }
             "setMixVoiceMic" => {
                 let (strip, e, mic) = (mix_strip(&r)?, need(r.effect_id)?, need(r.voice_mic.clone())?);
                 edit(perform(h, open, "Microphone", |p| p.set_mix_voice_mic(&mic, e, strip)))?;
+            }
+            "closeGaps" => {
+                let id = need(r.track_id)?;
+                edit(perform(h, open, "Close gaps", |p| p.close_gaps(id)))?;
+            }
+            "newSequence" => {
+                let name = r.name.clone().unwrap_or_default();
+                out["sequenceID"] = json!(edit(perform(h, None, "New sequence", |p| p.new_sequence(&name)))?);
+            }
+            "duplicateSequence" => {
+                let id = need(r.sequence_id)?;
+                out["sequenceID"] = json!(edit(perform(h, None, "Duplicate sequence", |p| p.duplicate_sequence(id)))?);
             }
             "highlights" => {
                 use crate::highlights::*;
@@ -1234,3 +1297,41 @@ fn named<T: serde::de::DeserializeOwned>(name: &Option<String>) -> Result<T, Str
 }
 fn color_parameter(name: &Option<String>) -> Result<ColorParameter, String> { named(name) }
 fn mask_parameter(name: &Option<String>) -> Result<MaskParameter, String> { named(name) }
+/// The captions' requests (captions.rs).
+fn caption_request(h: &mut History, open: Option<Id>, r: &Request) -> Result<(), String> {
+    use crate::captions::{self, CaptionError, CaptionStyle};
+    let style = || r.caption_style.clone().unwrap_or_default();
+    match r.op.as_str() {
+        "addCaptions" => {
+            let words = need(r.caption_words.clone())?;
+            let style = style();
+            let name = r.name.clone().unwrap_or_else(|| "Captions".into());
+            perform_any(h, open, "Add captions", |p| -> Result<(), CaptionError> {
+                let lines = captions::timed_caption_lines(&words, &style, p.settings.frame_rate);
+                captions::add_captions_named(p, &lines, &style, &name).map(|_| ())
+            })?;
+        }
+        "restyleCaptions" => {
+            let (track, style) = (need(r.track_id)?, need(r.caption_style.clone())?);
+            perform_any(h, open, "Caption style", |p| captions::restyle_captions(p, track, &style))?;
+        }
+        "resegmentCaptions" => {
+            let (track, style) = (need(r.track_id)?, need(r.caption_style.clone())?);
+            let keep = r.keep_looks.unwrap_or(true);
+            perform_any(h, open, "Captions", |p| captions::resegment_captions(p, track, &style, keep))?;
+        }
+        "setCaptionSpeaker" => {
+            let id = need(r.clip_id)?;
+            let style: Option<CaptionStyle> = r.caption_style.clone();
+            perform_any(h, open, "Speaker", |p| captions::set_caption_speaker(p, id, r.speaker, style.as_ref()))?;
+        }
+        _ => {
+            let (track, ids, texts) = (need(r.track_id)?, need(r.clip_ids.clone())?, need(r.translations.clone())?);
+            let translations: std::collections::HashMap<Id, String> = ids.into_iter().zip(texts).collect();
+            let language = r.name.clone().unwrap_or_default();
+            let style = style();
+            perform_any(h, open, "Translated captions", |p| captions::add_translated_captions(p, track, &translations, &language, &style).map(|_| ()))?;
+        }
+    }
+    Ok(())
+}

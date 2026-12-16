@@ -238,7 +238,7 @@ pub(super) fn read_sound(path: &Path) -> Result<(Vec<f32>, u32), String> {
 }
 
 /// Measures a file's loudness as the app does (a project of just that file).
-fn loudness_check(r: &mut Report, name: &str, path: &Path, target: f64) -> Result<(), String> {
+pub(super) fn loudness_check(r: &mut Report, name: &str, path: &Path, target: f64) -> Result<(), String> {
     let probe = media::probe(path)?;
     let folder = path.parent().ok_or("no folder")?;
     let mut p = Project::new("Loudness");

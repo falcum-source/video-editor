@@ -36,6 +36,15 @@ const MEDIA_EXTENSIONS: &[&str] = &[
 const SLOW: f64 = 0.25;
 
 /// The Window menu's command for each panel (Shift+1 and its neighbours).
+/// The actions that open a dialog, for the accessibility audit (nothing here may start a file dialog of Windows').
+#[cfg(test)]
+const AUDIT_DIALOGS: [Action; 16] = [Action::Export, Action::ExportQueue, Action::ProjectSettings, Action::Preferences, Action::CommandPalette,
+    Action::ArchiveProject, Action::Versions, Action::Caches, Action::Speed, Action::PipLayout, Action::RelinkMedia, Action::GettingStarted, Action::DetectBeats, Action::SplitAtScenes, Action::RemoveSilences, Action::CreateMulticam];
+
+/// How many steps the audit has: every panel, then every dialog.
+#[cfg(test)]
+pub(super) const AUDIT_STEPS: (usize, usize) = (PANEL_ACTIONS.len(), AUDIT_DIALOGS.len());
+
 const PANEL_ACTIONS: [(Action, Panel); 16] = [
     (Action::ToggleHistoryPanel, Panel::History),
     (Action::ToggleSourcePanel, Panel::Source),
@@ -71,6 +80,7 @@ pub struct EditorScreen {
     versions: super::archive_dialog::VersionsWindow,
     reframe_copy: super::reframe_copy::ReframeCopy,
     caches: super::caches_dialog::CachesDialog,
+    rename_clip: super::clip_rename::RenameClip,
     /// The Voice-over key was pressed: start or stop recording (done where the waveforms are at hand).
     voice_toggle: bool,
     stills: super::stills_dialog::StillsDialog,
@@ -152,7 +162,7 @@ impl EditorScreen {
         let saved_workspaces = workspaces.to_json();
         EditorScreen {
             editor, timeline: Timeline::default(), preview: Preview::default(), bin: MediaBin::default(),
-            inspector: Inspector::default(), voice: Default::default(), color: Default::default(), name, picked: None, export: ExportDialog::default(), export_queue: Default::default(), project_settings: Default::default(), archive: Default::default(), versions: Default::default(), reframe_copy: Default::default(), caches: Default::default(), voice_toggle: false, stills: Default::default(), exchange: Default::default(), ducking: Default::default(), noise: Default::default(), masker: Default::default(), markers_panel: Default::default(), templates: Default::default(), library: Default::default(), title_edit: Default::default(),
+            inspector: Inspector::default(), voice: Default::default(), color: Default::default(), name, picked: None, export: ExportDialog::default(), export_queue: Default::default(), project_settings: Default::default(), archive: Default::default(), versions: Default::default(), reframe_copy: Default::default(), caches: Default::default(), rename_clip: Default::default(), voice_toggle: false, stills: Default::default(), exchange: Default::default(), ducking: Default::default(), noise: Default::default(), masker: Default::default(), markers_panel: Default::default(), templates: Default::default(), library: Default::default(), title_edit: Default::default(),
             layout, saved_layout: layout, workspaces, saved_workspaces, remember: true, maximized: None, panel_rects: HashMap::new(),
             new_workspace: None, speed: None, show_about: false,
             clipboard: Default::default(), shuttle: 0.0, go: None, analysis: Default::default(), source: Default::default(), clip_tools: Default::default(), relink: Default::default(),
@@ -353,7 +363,7 @@ impl EditorScreen {
             }
         }
         // While the Export window (or another window that takes the keyboard) is open, the project stays as it is.
-        let busy = self.export.is_open() || self.archive.is_open() || self.versions.is_open() || self.reframe_copy.is_open() || self.caches.is_open() || self.stills.is_open() || self.exchange.is_open() || self.ducking.is_open() || self.noise.is_running() || self.masker.is_running() || self.speed.is_some() || self.multicam_dialog.open || self.preferences.is_open() || self.palette.is_open() || blocked;
+        let busy = self.export.is_open() || self.archive.is_open() || self.versions.is_open() || self.reframe_copy.is_open() || self.caches.is_open() || self.rename_clip.is_open() || self.stills.is_open() || self.exchange.is_open() || self.ducking.is_open() || self.noise.is_running() || self.masker.is_running() || self.speed.is_some() || self.multicam_dialog.open || self.preferences.is_open() || self.palette.is_open() || blocked;
         self.dropped_files(ctx, busy);
         self.shuttle_step(ctx);
         // 1–9 cut between angles while the multicam view shows.
@@ -419,6 +429,7 @@ impl EditorScreen {
         self.exchange.ui(ctx, &mut self.editor);
         self.versions.ui(ctx, &mut self.editor);
         if let Some(folder) = self.reframe_copy.ui(ctx, &mut self.editor) { self.go = Some(Go::Open(folder)); }
+        self.rename_clip.ui(ctx, &mut self.editor);
         let wanted = self.caches.ui(ctx, &self.editor);
         if !wanted.is_empty() {
             use super::caches_dialog::{CachesDialog, Kind};
@@ -449,6 +460,7 @@ impl EditorScreen {
         if let Some(a) = chosen { self.run(a, ctx); }
         self.speed_window(ctx);
         menu::about_window(ctx, &mut self.show_about);
+        self.escape_closes_window(ctx);
         if ctx.input(|i| !i.raw.hovered_files.is_empty()) && !busy { self.drop_hint(ctx); }
         for a in std::mem::take(&mut self.timeline.asks) { if self.can(a) { self.run(a, ctx); } }
         if std::mem::take(&mut self.timeline.wants_controls) { self.workspaces.focus(Panel::EffectControls); }
@@ -924,6 +936,26 @@ impl EditorScreen {
         self.workspaces.focus(Panel::Source);
     }
 
+    /// Reverse match frame: the playhead goes to where the timeline shows the moment the Source monitor is on (the
+    /// nearest clip of that file that covers it).
+    fn reverse_match_frame(&mut self) {
+        let Some(media) = self.source.media() else { return };
+        let at = self.source.time();
+        let playhead = self.editor.playhead();
+        let found = self.editor.project().tracks.iter().flat_map(|t| t.clips.iter()).filter(|c| c.media_id == media && c.enabled)
+            .filter_map(|c| {
+                let (a, b) = (c.source_time(c.start), c.source_time(c.end()));
+                if at < a.min(b) || at > a.max(b) { return None; }
+                let t = c.timeline_time_at_source(at).clamped(c.start, c.end());
+                Some(t)
+            })
+            .min_by_key(|t| (t.0 - playhead.0).abs());
+        match found {
+            Some(t) => { self.editor.seek(t); self.workspaces.focus(Panel::Program); }
+            None => self.editor.show_message("No clip on the timeline shows that moment of the file."),
+        }
+    }
+
     /// Reveal in Project panel: the selected clip's media is shown and selected in the list.
     fn reveal_in_bin(&mut self) {
         let Some(clip) = self.clip_for_match(true) else {
@@ -996,6 +1028,7 @@ impl EditorScreen {
             Lift | Extract => p.marked_range().is_some(),
             NudgeBackFive | NudgeForwardFive => self.timeline.trim_edit.is_some(),
             MatchFrame => !p.is_empty(),
+            ReverseMatchFrame => self.source.media().is_some(),
             RevealInBin => clip.is_some(),
             PipLayout => self.editor.selected_ids().iter().any(|id| p.locate(*id).is_some_and(|(t, _)| p.tracks[t].kind == TrackKind::Video && !p.tracks[t].locked)),
             Group => self.editor.selected_ids().len() > 1 && unlocked,
@@ -1014,6 +1047,7 @@ impl EditorScreen {
             NudgeClipBack | NudgeClipForward | NudgeClipBackFive | NudgeClipForwardFive => unlocked,
             CloseGaps => !p.is_empty(),
             ClearAllMarkers => !p.markers.is_empty(),
+            ToggleClipEnabled | RenameClip => unlocked && !self.editor.selected_ids().is_empty(),
             MarkSelection | ExtendEdit => !self.editor.selected_ids().is_empty(),
             NextGap => super::gaps::next_gap(p, self.editor.playhead()).is_some(),
             PreviousGap => super::gaps::previous_gap(p, self.editor.playhead()).is_some(),
@@ -1050,6 +1084,40 @@ impl EditorScreen {
     }
 
     /// Carries out an action (from a menu, a button, a key or a right-click menu).
+    /// For the accessibility audit: brings a panel to the front, or opens the dialog an action opens (when it can be
+    /// used). Gives false when nothing was done.
+    #[cfg(test)]
+    pub(super) fn audit_open(&mut self, step: usize, ctx: &egui::Context) -> bool {
+        if let Some((_, panel)) = PANEL_ACTIONS.get(step) { self.workspaces.focus(*panel); return true; }
+        let Some(a) = AUDIT_DIALOGS.get(step - PANEL_ACTIONS.len()).copied() else { return false };
+        // A video clip is selected, so the dialogs that work on a clip can open.
+        let p = self.editor.project();
+        let video = p.tracks.iter().filter(|t| t.kind == TrackKind::Video).flat_map(|t| &t.clips)
+            .find(|c| p.media_item(c.media_id).is_some_and(|m| m.kind == editor_core::MediaKind::Video)).map(|c| c.id);
+        if let Some(id) = video { super::multi_select::select_only(&mut self.editor, id); }
+        if !self.can(a) { return true; }
+        self.run(a, ctx);
+        true
+    }
+
+    /// Esc closes the window on top, for the windows that have no Escape of their own (the dialogs that are modal
+    /// close themselves).
+    fn escape_closes_window(&mut self, ctx: &egui::Context) {
+        let Some(top) = ctx.top_layer_id().filter(|l| l.order == egui::Order::Middle) else { return };
+        if !ctx.input(|i| i.key_pressed(egui::Key::Escape)) { return; }
+        let is = |title: &str| top.id == egui::Id::new(title);
+        if is("Detect beats") || is("Split at scene cuts") || is("Remove silences") { self.analysis.detect.close_windows(); }
+        else if is("lut-browser") { self.color.close_luts(); }
+        else if is("Export queue") { self.export_queue.open = false; }
+        else if is("About Destinova Studio") { self.show_about = false; }
+        else if is("mixer effects") { self.mixer.close_effects(); }
+        else if is("Create multicam") { self.multicam_dialog.open = false; }
+        else if is("Picture in picture") { self.clip_tools.close_pip(); }
+        else if is("Relink media") { self.relink.close_unless_busy(); }
+        else { return; }
+        ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
+    }
+
     fn run(&mut self, a: Action, ctx: &egui::Context) {
         use Action::*;
         if self.source_has_keys() && self.source_key(a) { return; }
@@ -1083,7 +1151,7 @@ impl EditorScreen {
             ExportForEditors => self.exchange.open_editors(),
             AutoDuck => self.ducking.open(&self.editor),
             ReduceNoise => self.noise.start(&self.editor),
-            PrepareRemoveBackground => self.masker.start(&self.editor),
+            PrepareRemoveBackground => self.masker.start(&mut self.editor),
             ExportChapters => self.exchange.open_chapters(&self.editor),
             OpenArchive => {}
             Versions => self.versions.open(),
@@ -1091,6 +1159,7 @@ impl EditorScreen {
             Caches => self.caches.open(&self.editor),
             VoiceOver => self.voice_toggle = true,
             MatchFrame => self.match_frame(),
+            ReverseMatchFrame => self.reverse_match_frame(),
             RevealInBin => self.reveal_in_bin(),
             TrimMode => { self.timeline.trim_mode = !self.timeline.trim_mode; if !self.timeline.trim_mode { self.timeline.trim_edit = None; } }
             // In trim mode with an edit picked, the comma and full stop nudge it instead of inserting or overwriting.
@@ -1163,6 +1232,16 @@ impl EditorScreen {
             AddVideoTrack => e.add_track(TrackKind::Video),
             AddAudioTrack => e.add_track(TrackKind::Audio),
             AddMarker => e.add_marker(),
+            AddChapterMarker => {
+                // A marker of the chapter kind, named in order, at the playhead.
+                let n = e.project().markers.iter().filter(|m| super::marker_extras::kind_of(m) == super::marker_extras::MarkerKind::Chapter).count() + 1;
+                let at = playhead;
+                e.edit("Add chapter marker", |p: &mut Project| {
+                    let id = p.add_marker(at, &format!("Chapter {n}"), editor_core::MarkerColor::Green).id;
+                    if let Some(m) = p.markers.iter_mut().find(|m| m.id == id) { super::marker_extras::set_kind(m, super::marker_extras::MarkerKind::Chapter); }
+                    Ok::<_, editor_core::EditError>(())
+                });
+            }
             AddRangeMarker => {
                 // A marker over the marked part, as long as it: one undo step.
                 if let Some(range) = e.project().marked_range() {
@@ -1194,6 +1273,12 @@ impl EditorScreen {
             SelectClipAtPlayhead => {
                 let found = e.project().tracks.iter().rev().find_map(|t| t.clip_at(playhead)).map(|c| c.id);
                 if let Some(id) = found { super::multi_select::select_only(e, id); }
+            }
+            RenameClip => self.rename_clip.start(&self.editor),
+            ToggleClipEnabled => {
+                let ids = e.selected_ids();
+                let on = ids.iter().filter_map(|&id| e.project().clip(id)).any(|c| !c.enabled);
+                e.edit(if on { "Enable clip" } else { "Disable clip" }, |p: &mut Project| { for id in ids { p.set_clip_enabled(id, on)?; } Ok(()) });
             }
             ClearAllMarkers => { e.edit("Clear all markers", |p: &mut Project| { p.markers.clear(); Ok::<_, editor_core::EditError>(()) }); }
             MarkSelection => {
@@ -1230,6 +1315,7 @@ impl EditorScreen {
             ZoomIn => self.timeline.zoom_around_playhead(1.5, playhead),
             ZoomOut => self.timeline.zoom_around_playhead(1.0 / 1.5, playhead),
             ZoomFit => self.timeline.zoom_to_fit(e.project().duration()),
+            RenderSelection => { let said = self.render_cache.render_selection(e); e.show_message(said); }
             RenderInToOut | RenderAll => {
                 let said = self.render_cache.render(e, a == RenderInToOut);
                 e.show_message(said);

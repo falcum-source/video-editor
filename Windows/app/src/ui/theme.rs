@@ -155,7 +155,8 @@ fn style_widgets(style: &mut egui::Style) {
     w.hovered.expansion = 0.0;
     w.active.bg_fill = PRESSED;
     w.active.weak_bg_fill = PRESSED;
-    w.active.bg_stroke = Stroke::new(1.0_f32, ACCENT);
+    // A control Tab has reached (egui shows focus as the "active" look): a two-point ring in the accent.
+    w.active.bg_stroke = Stroke::new(2.0_f32, ACCENT);
     w.active.fg_stroke = Stroke::new(1.5_f32, Color32::WHITE);
     w.active.expansion = 0.0;
     w.open.bg_fill = RAISED;

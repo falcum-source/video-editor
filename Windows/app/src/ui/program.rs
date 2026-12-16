@@ -310,13 +310,19 @@ impl Gpu {
         }
         let shared = match RENDER_STATE.get() {
             Some(state) => match crate::render::gpu::GpuRenderer::new(state.device.clone(), state.queue.clone()) {
-                Ok(r) => return (Gpu::Shared(r, state.clone()), None),
+                Ok(mut r) => {
+                    r.shrink_before_effects = true;
+                    return (Gpu::Shared(r, state.clone()), None);
+                }
                 Err(e) => format!("the window's graphics device: {e}"),
             },
             None => "no window graphics device".into(),
         };
         match crate::render::gpu::headless(false) {
-            Ok(r) => (Gpu::Headless(r), Some(shared)),
+            Ok(mut r) => {
+                r.shrink_before_effects = true;
+                (Gpu::Headless(r), Some(shared))
+            }
             Err(e) => (Gpu::None, Some(format!("{shared}; no other graphics card: {e}"))),
         }
     }
@@ -796,7 +802,9 @@ mod tests {
             for _ in 0..n { run(); }
             eprintln!("{what}: {:.1} ms", at.elapsed().as_secs_f64() * 1000.0 / n as f64);
         };
-        if let Ok(g) = crate::render::gpu::headless(true) {
+        if let Ok(mut g) = crate::render::gpu::headless(true) {
+            // As the preview's renderer (`Gpu::new`).
+            g.shrink_before_effects = true;
             let mut gpu = Gpu::Headless(g);
             let mut titles = Titles::default();
             let mut plain = p.clone();

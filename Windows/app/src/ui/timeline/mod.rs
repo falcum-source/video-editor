@@ -911,6 +911,20 @@ impl Timeline {
                 if item(ui, Action::Cut, !locked) { self.asks.push(Action::Cut); }
                 if item(ui, Action::Copy, true) { self.asks.push(Action::Copy); }
                 if item(ui, Action::Duplicate, !locked) { self.asks.push(Action::Duplicate); }
+                let enabled = clip.enabled;
+                if item(ui, Action::ToggleClipEnabled, !locked) { self.asks.push(Action::ToggleClipEnabled); }
+                if widgets::menu_item(ui, "Rename…", "", !locked) { self.asks.push(Action::RenameClip); ui.close(); }
+                ui.menu_button("Label", |ui| {
+                    for name in editor_core::clip_appearance::CLIP_LABELS {
+                        let on = clip.label.as_deref() == Some(name);
+                        if widgets::menu_check(ui, &(name[..1].to_uppercase() + &name[1..]), "", on) {
+                            let ids = editor.selected_ids();
+                            editor.edit("Label clip", |p| { for id in ids { p.set_clip_label(id, if on { None } else { Some(name) })?; } Ok(()) });
+                            ui.close();
+                        }
+                    }
+                });
+                let _ = enabled;
                 if widgets::menu_item(ui, "Group", "", several && !locked) { editor.group_selection(); }
                 if widgets::menu_item(ui, "Ungroup", "", grouped && !locked) { editor.ungroup_selection(); }
                 ui.separator();
