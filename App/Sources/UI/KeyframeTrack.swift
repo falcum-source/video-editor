@@ -3,6 +3,7 @@ import Foundation
 
 enum KeyframeTrack {
     case lookIntensity
+    case color(ColorParameter)
     case property(ClipProperty)
     case audio(AudioEffect, EffectParameter)
     case parameter(Effect, EffectParameter)
@@ -11,6 +12,7 @@ enum KeyframeTrack {
     var graphProperty: KeyframedProperty {
         switch self {
         case .lookIntensity: return .lutIntensity
+        case let .color(parameter): return .color(parameter)
         case let .property(property): return .clip(property)
         case let .audio(effect, parameter): return .audioEffect(effect.id, parameter: parameter.key)
         case let .parameter(effect, parameter): return .effect(effect.id, parameter: parameter.key)
@@ -21,6 +23,7 @@ enum KeyframeTrack {
     func keys(in clip: Clip) -> [Keyframe] {
         switch self {
         case .lookIntensity: return clip.color.lut?.intensityKeyframes ?? []
+        case let .color(parameter): return clip.color.keyframes[parameter] ?? []
         case let .property(property): return clip.keyframes[property]
         case let .mask(mask, parameter): return mask[parameter].keyframes
         case let .audio(effect, parameter): return effect.parameters[parameter.key]?.keyframes ?? []
@@ -31,6 +34,7 @@ enum KeyframeTrack {
     func value(in clip: Clip, at time: Time) -> Double {
         switch self {
         case .lookIntensity: return clip.color.lut?.intensity(at: clip.sourceTime(at: time)) ?? 0
+        case let .color(parameter): return clip.color.value(of: parameter, at: clip.sourceTime(at: time))
         case let .property(property): return clip.value(of: property, at: time)
         case let .mask(mask, parameter): return mask.value(parameter, at: clip.sourceTime(at: time))
         case let .audio(effect, parameter):
@@ -98,6 +102,11 @@ enum KeyframeTrack {
         var times = Set<Time>()
         for property in ClipProperty.allCases {
             for key in clip.keyframes[property] {
+                if let time = position(key, in: clip) { times.insert(time) }
+            }
+        }
+        for keys in clip.color.keyframes.values {
+            for key in keys {
                 if let time = position(key, in: clip) { times.insert(time) }
             }
         }

@@ -5,7 +5,7 @@ import Foundation
 
 // Pro colour for the screens: creative looks (LUTs), the Lumetri-style grade, scopes, Auto and Match to. Every
 // change to the selected clip is one undo step; wrap slider drags in `beginDrag()` / `endDrag(name)`.
-// The basic correction (exposure … tint) stays `adjustSelection("Colour") { $0.color.exposure = … }`.
+// Use editorSetColorValue for basic and grade sliders so animated values follow the playhead.
 extension EditorModel {
     // MARK: Looks
 
@@ -107,7 +107,11 @@ extension EditorModel {
 
     /// Puts the selected clip's grade back to nothing (the basic correction and look stay).
     func resetGrade() {
-        adjustGrade("Reset grade") { $0 = .identity }
+        adjustSelection("Reset grade") { $0.color.clearGrade() }
+    }
+
+    func resetGradeSection(_ section: GradeSection) {
+        adjustSelection("Reset " + section.rawValue) { $0.color.clearGrade(section) }
     }
 
     // MARK: Auto and Match
@@ -126,7 +130,14 @@ extension EditorModel {
         }
         let result = await Task.detached { ColorAnalysis.auto(pixels) }.value
         guard selection == id, project.clip(id) == clip, !isGone, !isDragging, !Task.isCancelled else { return false }
-        return edit("Auto colour") { try $0.applyAutoColor(result, to: id) }
+        return edit("Auto colour") { project in
+            try project.applyAutoColor(result, to: id)
+            // Use the frame measured at the start of the request, even if the
+            // playhead moved while analysing. Static exposure is handled above.
+            if clip.color.keyframes[.exposure]?.isEmpty == false {
+                try project.setColorValue(.exposure, result.exposure, of: id, at: time)
+            }
+        }
     }
 
     /// "Match to": makes the selected clip's colour (after its basic correction) like another clip's frame as it
@@ -138,7 +149,7 @@ extension EditorModel {
               let reference = project.clip(referenceClipID) else { return false }
         var basic = clip.color
         basic.lut = nil
-        basic.grade = .identity
+        basic.clearGrade()
         let playhead = player.time
         guard let source = await ColorFrames.pixels(of: clip, in: project, library: library,
                                                     at: EditorModel.analysisTime(clip, playhead: playhead), color: basic),

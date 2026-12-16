@@ -11,7 +11,9 @@ enum ColorGradeRenderer {
 
     static func apply(_ image: CIImage, _ color: ColorAdjustment, sourceTime: Time,
                       keepHighlights: Bool = false) -> CIImage {
-        let grade = color.grade.active
+        // Compositor.adjust has already resolved the basic correction and cleared the
+        // keys. A direct grade render still accepts the stored, animated adjustment.
+        let grade = color.at(sourceTime).grade.active
         guard color.lut != nil || !grade.isIdentity else { return image }
         if keepHighlights {
             return HDRRenderer.gradeKeepingHighlights(image) {
