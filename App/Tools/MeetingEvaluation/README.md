@@ -122,3 +122,61 @@ from 256 to 224 on first scans and from 125 to 107 on guarded rescans. Correct
 counts stayed at 141 and 88. Overlap labels fell from 149 to 131 and 88 to 74.
 Only two meetings (`tst00` and `trn00`) improved. These correlated probes do
 not establish accuracy on new recordings.
+
+## Fixed windows and microphone interference
+
+```bash
+reports=$(mktemp -d)
+FIXED=1 "$tool" "$audio" 'a79aac8d^' > "$reports/before.txt"
+FIXED=1 "$tool" "$audio" a79aac8d > "$reports/after.txt"
+diff -u <(grep -E '^(dev|trn|tst|total|pair)' "$reports/before.txt") <(grep -E '^(dev|trn|tst|total|pair)' "$reports/after.txt")
+```
+
+Run this mode separately from corrections and rescans. The same 14 recordings
+are reused across probes. They are mono and include repeated speakers.
+Numbers below use Swift 6.2.3 and FFmpeg 7.1.5.
+
+**Real mono speech.** Score complete, nonoverlapping windows starting at zero.
+Group all usable measurements before consulting the annotations for scoring.
+A window touching only one voice is solo, even if partly silent. Any simultaneous
+speech counts as overlap. Multiple speakers without overlap count as a handoff.
+Silence means no annotated speech. Fractions count labels over all windows in
+each category, including those without a usable reading.
+
+| ms | Solo labels | Solo readings | Matched | Majority | Overlap labels | Overlap readings | Handoff labels | Silence labels |
+|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| 320 | 25/599 | 141 | 22 | 21 | 11/230 | 29 | 0/5 | 0/468 |
+| 200 | 56/959 | 229 | 42 | 47 | 22/353 | 55 | 0/4 | 0/784 |
+| 500 | 6/371 | 85 | 4 | 3 | 1/168 | 26 | 0/6 | 0/295 |
+
+Both revisions gave identical mono results. Only three recordings received solo
+labels at 320 ms. Two of them account for ten of the eleven overlap labels.
+At 200 ms the best anonymous mapping trails the majority guess. The readings
+are sparse and these timings do not model a recognizer's word boundaries.
+
+**Simulated second microphone.** Fractions count accepted primary microphone
+readings before speaker grouping. Use windows fully inside one solo turn.
+Clean pairs the window with silence. Delay pairs it with a copy attenuated by
+24 dB and delayed 20 ms with zero padding. For the three interference tests
+both windows must have usable pitch. Scale the second to 24 dB below the first
+in RMS. Different pairs distinct reference speakers from different clips.
+Similar pitch also requires pitches within two semitones. Same voice uses two
+different excerpts of one speaker from one clip separated by at least a window.
+That is a test of unrelated sound passing as a copy, not a speaker identity error.
+
+For each column separately, in clip and time order, take the first eligible
+unused partner and test both directions. Windows are used at most once per
+pairing scheme. The directions and columns are correlated. Compare only if
+the detector producing the candidate pool is unchanged.
+
+| ms | Clean | Delay | Different | Similar pitch | Same voice |
+|---:|---:|---:|---:|---:|---:|
+| 320 | 147/531 | 96/531 | 24→2 /138 | 22→1 /128 | 20→10 /118 |
+| 200 | 238/890 | 134/890 | 77→3 /224 | 88→20 /202 | 80→14 /206 |
+| 500 | 79/310 | 62/310 | 2→0 /76 | 4→2 /66 | 8→1 /64 |
+
+For a microphone-only veto, require identical per-clip mono, clean and delay
+counts plus fewer accepted interference readings across all three durations.
+This change met that check. It still admits short, similar-pitch interference
+and misses many delayed copies. Actual simultaneous microphone recordings and
+independent speakers are needed before changing thresholds.
