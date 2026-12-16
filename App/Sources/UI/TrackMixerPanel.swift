@@ -12,31 +12,44 @@ struct TrackMixerPanel: View {
         let project = model.project
         VStack(spacing: 0) {
             HStack(spacing: 2) {
-                Text("Audio mixer").font(.headline)
+                ViewThatFits() {
+                    Text("Audio mixer").fixedSize()
+                    Text("Mixer").fixedSize()
+                    Image(systemName: "slider.vertical.3").font(.system(size: 18))
+                }
+                .font(.headline)
+                .accessibilityLabel("Audio mixer")
+                .accessibilityAddTraits(.isHeader)
                 Spacer(minLength: 0)
                 Button { model.player.togglePlay() } label: {
-                    Image(systemName: playing ? "pause.fill" : "play.fill").frame(width: 44, height: 44)
+                    headerIcon(playing ? "pause.fill" : "play.fill")
                 }
                 .accessibilityLabel(playing ? "Pause" : "Play")
                 .accessibilityIdentifier("mixer.transport")
                 .onReceive(model.player.$isPlaying.removeDuplicates()) { playing = $0 }
                 Button { model.undo() } label: {
-                    Image(systemName: "arrow.uturn.backward").frame(width: 44, height: 44)
+                    headerIcon("arrow.uturn.backward")
                 }
                 .accessibilityLabel("Undo")
                 .accessibilityValue(model.undoName ?? "")
                 .accessibilityIdentifier("mixer.undo")
                 .disabled(!model.canUndo || model.isDragging)
                 Button { model.addSubmix() } label: {
-                    Image(systemName: "plus").frame(width: 44, height: 44)
+                    headerIcon("plus")
                 }
                 .accessibilityLabel("Add submix")
                 .disabled(model.isDragging)
                 Button { dismiss() } label: {
-                    Text("Done").frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
+                    ViewThatFits() {
+                        Text("Done").fixedSize()
+                        Image(systemName: "checkmark").font(.system(size: 18, weight: .semibold))
+                    }
+                    .frame(width: 52, height: 48).contentShape(Rectangle())
                 }
+                .accessibilityLabel("Done")
             }
-            .padding(.horizontal, 12).padding(.top, 12)
+            .frame(height: 48)
+            .padding(.horizontal, 12).padding(.top, 8)
             Divider()
             ScrollView {
                 VStack(spacing: 8) {
@@ -66,6 +79,11 @@ struct TrackMixerPanel: View {
         ), titleVisibility: .visible, presenting: removing) { bus in
             Button("Remove submix", role: .destructive) { model.removeSubmix(bus.id) }
         }
+    }
+
+    private func headerIcon(_ symbol: String) -> some View {
+        Image(systemName: symbol).font(.system(size: 17))
+            .frame(width: 48, height: 48).contentShape(Rectangle())
     }
 }
 
@@ -206,7 +224,7 @@ struct MixerChannel: View {
         Button(action: action) {
             Text(symbol).bold().foregroundStyle(on ? Color.black : Color.primary)
                 .frame(width: 44, height: 34)
-                .background(on ? color : Studio.card, in: .rect(cornerRadius: 6))
+                .background(on ? color : Studio.card)
                 .frame(height: 44).contentShape(Rectangle())
         }
         .accessibilityLabel("\(label) \(title)")
@@ -312,11 +330,30 @@ struct MixerSlider: View {
                 slider
             }
         } else {
-            HStack {
-                Text(name).frame(minWidth: 52, alignment: .leading)
+            MixerSliderLayout {
+                Text(name).frame(maxWidth: .infinity, alignment: .leading)
                 slider
-                resetButton
+                resetButton.lineLimit(1).minimumScaleFactor(0.75)
             }
+            .frame(maxWidth: .infinity)
+        }
+    }
+}
+
+// Reposition the same UISlider when the sheet crosses a grid breakpoint.
+// Creating a second candidate slider could interrupt a live undo group.
+private struct MixerSliderLayout: Layout {
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let proposed = proposal.width ?? 256
+        let width = proposed.isFinite ? max(68, proposed) : 256
+        return CGSize(width: width, height: MixerSliderFrames(width: width).slider.maxY)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        let frames = MixerSliderFrames(width: bounds.width)
+        for (item, rect) in zip(subviews, [frames.title, frames.slider, frames.reset]) {
+            item.place(at: CGPoint(x: bounds.minX + rect.midX, y: bounds.minY + rect.midY),
+                       anchor: .center, proposal: ProposedViewSize(rect.size))
         }
     }
 }
@@ -345,8 +382,12 @@ private struct StereoMeter: View {
                     }.frame(height: 5)
                 }
             }
-            Text(display).monospacedDigit().foregroundStyle(peak >= 0 ? Color.red : Studio.muted)
-                .frame(width: 46, alignment: .trailing)
+            Text("−60.0").monospacedDigit().fixedSize().hidden()
+                .frame(minWidth: 46)
+                .overlay(alignment: .trailing) {
+                    Text(display).monospacedDigit().foregroundStyle(peak >= 0 ? Color.red : Studio.muted)
+                        .lineLimit(1).minimumScaleFactor(0.8)
+                }
         }
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("Stereo peak")

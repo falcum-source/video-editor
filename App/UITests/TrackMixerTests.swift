@@ -59,6 +59,13 @@ final class TrackMixerTests: XCTestCase {
         XCTAssertTrue(master.waitForHittable())
         XCTAssertEqual(master.value as? String, "0.0 dB")
         let transport = app.buttons["mixer.transport"]
+        let header = [transport, app.buttons["mixer.undo"], app.buttons["Add submix"], app.buttons["Done"].firstMatch]
+        for item in header { assertMinimumTouchTarget(item, name: item.label) }
+        let frames = header.map { $0.frame }
+        for (left, right) in zip(frames, frames.dropFirst()) {
+            XCTAssertLessThanOrEqual(left.maxX, right.minX + 1)
+        }
+        XCTAssertGreaterThanOrEqual(master.frame.width, 96)
         transport.tap()
         let playing = XCTNSPredicateExpectation(predicate: NSPredicate(format: "label == 'Pause'"), object: transport)
         XCTAssertEqual(XCTWaiter.wait(for: [playing], timeout: 5), .completed)
