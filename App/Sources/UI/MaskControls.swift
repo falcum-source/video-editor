@@ -138,8 +138,9 @@ struct MaskControls: View {
                 }
             }
         }
-        .padding(6)
-        .background(Studio.card, in: RoundedRectangle(cornerRadius: 8))
+        .padding(5)
+        .background(WorkspaceStrip.surface)
+        .overlay { Rectangle().strokeBorder(WorkspaceStrip.edge).allowsHitTesting(false) }
     }
 }
 
@@ -172,10 +173,7 @@ private struct MaskSlider: View {
             }
         })
         VStack(spacing: 0) {
-            HStack {
-                Text(parameter.title)
-                Spacer(minLength: 0)
-                Text(label).foregroundStyle(Color.accentColor)
+            InspectorParameterHeading(title: parameter.title, reading: label) {
                 Button {
                     guard !model.isDragging else { return }
                     binding.wrappedValue = parameter.defaultValue

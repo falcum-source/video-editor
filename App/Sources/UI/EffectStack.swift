@@ -144,8 +144,8 @@ struct EffectStack: View {
     @State private var expanded: UUID?
 
     var body: some View {
-        ForEach(clip.effects) { effect in
-            card(effect)
+        ForEach(Array(clip.effects.enumerated()), id: \.element.id) { index, effect in
+            card(effect, index: index)
         }
         .onChange(of: clip.effects.map(\.id), initial: true) { previous, current in
             if previous == current {
@@ -164,11 +164,11 @@ struct EffectStack: View {
         ViewThatFits(in: .horizontal) {
             HStack(spacing: 0) {
                 actions(effect, index: index)
-                disclosure(effect, folded: folded)
+                disclosure(effect, index: index, folded: folded)
                 removeButton(effect)
             }
             VStack(spacing: 0) {
-                disclosure(effect, folded: folded)
+                disclosure(effect, index: index, folded: folded)
                     .padding(.horizontal, 8)
                 HStack(spacing: 0) {
                     actions(effect, index: index)
@@ -205,14 +205,15 @@ struct EffectStack: View {
         .accessibilityValue(effect.enabled ? "Enabled" : "Bypassed")
     }
 
-    private func disclosure(_ effect: Effect, folded: Bool) -> some View {
+    private func disclosure(_ effect: Effect, index: Int, folded: Bool) -> some View {
         Button {
             expanded = folded ? effect.id : nil
         } label: {
             HStack(spacing: 4) {
                 Image(systemName: folded ? "chevron.right" : "chevron.down").font(.caption2)
-                Text(effect.kind.title)
-                    .font(.caption.bold())
+                Text("\(index + 1). \(effect.kind.title)")
+                    .font(.caption.weight(.semibold))
+                    .fixedSize(horizontal: false, vertical: true)
                     .multilineTextAlignment(.leading)
             }
             .frame(minWidth: 44, maxWidth: .infinity, minHeight: 44, alignment: .leading)
@@ -232,25 +233,22 @@ struct EffectStack: View {
         .accessibilityIdentifier("effect.remove.\(effect.kind.rawValue)")
     }
 
-    private func card(_ effect: Effect) -> some View {
-        let index = clip.effects.firstIndex { $0.id == effect.id } ?? 0
+    private func card(_ effect: Effect, index: Int) -> some View {
         let folded = expanded != effect.id
         return VStack(spacing: 0) {
             heading(effect, index: index, folded: folded)
                 .buttonStyle(.plain)
-                .background(Studio.header)
+                .background { WorkspaceStrip() }
             if !folded {
                 ForEach(effect.kind.parameters, id: \.key) { parameter in
                     Divider()
                     EffectParameterSlider(model: model, player: model.player, clip: clip, effect: effect, parameter: parameter)
-                        .padding(.horizontal, 8)
                 }
             }
         }
-        .background(Studio.card)
-        .clipShape(.rect(cornerRadius: 6))
+        .background(WorkspaceStrip.surface)
         .overlay {
-            RoundedRectangle(cornerRadius: 6)
+            Rectangle()
                 .strokeBorder(destination == effect.id ? Studio.sky : Studio.line)
                 .allowsHitTesting(false)
         }
@@ -299,10 +297,7 @@ private struct EffectParameterSlider: View {
             : value.formatted(.number.precision(.fractionLength(0...2))) + parameter.unit
         let binding = Binding<Double>(get: { value }, set: setValue)
         VStack(spacing: 0) {
-            HStack {
-                Text(parameter.title)
-                Spacer(minLength: 0)
-                if choices == nil { Text(label).foregroundStyle(Studio.sky) }
+            InspectorParameterHeading(title: parameter.title, reading: choices == nil ? label : nil) {
                 Button { setValue(parameter.defaultValue) } label: {
                     Image(systemName: "arrow.counterclockwise").frame(width: 44, height: 44)
                 }
@@ -310,7 +305,7 @@ private struct EffectParameterSlider: View {
                 .disabled(outside || value == parameter.defaultValue)
             }
             if isQuality {
-                Text(qualityHint(value)).font(.caption).foregroundStyle(.secondary)
+                Text(qualityHint(value)).font(.caption2).foregroundStyle(Studio.muted).padding(.horizontal, 6)
             }
             if let choices {
                 Picker(parameter.title, selection: Binding(
@@ -331,6 +326,7 @@ private struct EffectParameterSlider: View {
                                 limits: parameter.range, step: isQuality ? 1 : nil, action: "Adjust effect",
                                 identifier: "effect.parameter.\(effect.kind.rawValue).\(parameter.key)")
                     .disabled(outside)
+                    .padding(.horizontal, 6)
             }
             EffectKeyframes(model: model, clip: clip, effect: effect, parameter: parameter)
         }
