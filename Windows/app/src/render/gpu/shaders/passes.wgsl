@@ -687,14 +687,8 @@ fn wheel(x0: f32, lift: f32, gamma: f32, gain: f32) -> f32 {
 
 // The basic correction in linear light, then the grade on display values (`render::adjust`). The flags and
 // numbers are laid out by `layer::colour_params`.
-@compute @workgroup_size(8, 8)
-fn colour(@builtin(global_invocation_id) id: vec3<u32>) {
-    if (outside(id)) { return; }
-    let s = here(id);
-    let a = s.a;
-    if (a <= 0.0) { put(id, s); return; }
-    let flags = pu(0u);
-    var c = s.rgb / a;
+fn colour_basic(c0: vec3<f32>, flags: u32) -> vec3<f32> {
+    var c = c0;
     // Basic.
     if ((flags & 1u) != 0u) { c = c * pf(1u); }
     if ((flags & 2u) != 0u) {
@@ -705,98 +699,153 @@ fn colour(@builtin(global_invocation_id) id: vec3<u32>) {
         c = vec3<f32>(dot(vec3<f32>(pf(4u), pf(5u), pf(6u)), c), dot(vec3<f32>(pf(8u), pf(9u), pf(10u)), c),
                       dot(vec3<f32>(pf(12u), pf(13u), pf(14u)), c));
     }
+    return c;
+}
+
+// The grade before the creative section's sharpen: tone, match, look, creative (on display values).
+fn grade_first(c0: vec3<f32>, flags: u32) -> vec3<f32> {
+    var c = c0;
+    if ((flags & 8192u) != 0u) {
+        // Lumetri's tone (`color::ToneOps`): highlights, shadows, whites, blacks at D[t…t+3].
+        let t = pu(16u);
+        let y = clamp(luma709(c), 0.0, 1.0);
+        let push = 0.25 * (D[t + 1u] * (1.0 - ramp(y, 0.0, 0.6)) + D[t] * ramp(y, 0.4, 1.0))
+            + 0.15 * (D[t + 3u] * (1.0 - ramp(y, 0.0, 0.25)) + D[t + 2u] * ramp(y, 0.75, 1.0));
+        c = c + vec3<f32>(push);
+    }
+    if ((flags & 16u) != 0u) { c = lut_apply(c, 48u, L0); }
+    if ((flags & 32u) != 0u) {
+        let looked = lut_apply(c, 56u, L1);
+        c = c + (looked - c) * pf(15u);
+    }
+    if ((flags & 16384u) != 0u) {
+        // The creative section (`color::CreativeOps`): vibrance, faded film, the shadow and highlight tints
+        // (times their amounts) and the pivot, at D[k…k+8].
+        let k = pu(17u);
+        if (D[k] != 0.0) {
+            let y = luma709(c);
+            let v = max(1.0 + D[k] * (1.0 - hue_sat_turns(c).y), 0.0);
+            c = vec3<f32>(y) + (c - vec3<f32>(y)) * v;
+        }
+        if (D[k + 1u] != 0.0) { c = c + (vec3<f32>(0.12) + c * 0.82 - c) * D[k + 1u]; }
+        let st = vec3<f32>(D[k + 2u], D[k + 3u], D[k + 4u]);
+        let ht = vec3<f32>(D[k + 5u], D[k + 6u], D[k + 7u]);
+        let pivot = D[k + 8u];
+        let y = clamp(luma709(c), 0.0, 1.0);
+        c = c + (st * (1.0 - ramp(y, 0.0, 2.0 * pivot)) + ht * ramp(y, 2.0 * pivot - 1.0, 1.0));
+    }
+    return c;
+}
+
+// The grade after sharpen: curves, wheels, secondary (on display values).
+fn grade_second(c0: vec3<f32>, flags: u32) -> vec3<f32> {
+    var c = c0;
+    let cur = pu(7u);
+    if ((flags & 64u) != 0u) {
+        let y = luma709(c);
+        c = c + vec3<f32>(table_at(cur, y) - y);
+    }
+    if ((flags & 128u) != 0u) {
+        c = vec3<f32>(table_at(cur + 1024u, c.r), table_at(cur + 2048u, c.g), table_at(cur + 3072u, c.b));
+    }
+    if ((flags & 256u) != 0u) {
+        let h = hue_sat_turns(c).x * 60.0 / 360.0 * 1024.0;
+        let i0 = min(u32(h), 1023u);
+        let f = h - f32(i0);
+        var i1 = i0 + 1u;
+        if (i1 >= 1024u) { i1 = 0u; }
+        let k = D[cur + 4096u + i0] + (D[cur + 4096u + i1] - D[cur + 4096u + i0]) * f;
+        let y = luma709(c);
+        c = vec3<f32>(y) + (c - vec3<f32>(y)) * k;
+    }
+    if ((flags & 512u) != 0u) {
+        c = vec3<f32>(wheel(c.r, pf(20u), pf(24u), pf(28u)), wheel(c.g, pf(21u), pf(25u), pf(29u)),
+                      wheel(c.b, pf(22u), pf(26u), pf(30u)));
+    }
+    if ((flags & 1024u) != 0u) {
+        let hs = hue_sat_turns(c);
+        let hue = hs.x * 60.0;
+        var d = abs(hue - pf(32u)) % 360.0;
+        d = min(d, 360.0 - d);
+        let mh = 1.0 - ramp(d, pf(33u), pf(33u) + pf(34u));
+        let sl = pf(35u);
+        let shi = pf(36u);
+        let ss = pf(37u);
+        let ms = ramp(hs.y, sl - ss, sl) * (1.0 - ramp(hs.y, shi, shi + ss));
+        let y = luma709(c);
+        let ll = pf(38u);
+        let lh = pf(39u);
+        let ls = pf(40u);
+        let ml = ramp(y, ll - ls, ll) * (1.0 - ramp(y, lh, lh + ls));
+        var m = mh * ms * ml;
+        if ((flags & 4096u) != 0u) { m = 1.0 - m; }
+        if ((flags & 2048u) != 0u) {
+            c = vec3<f32>(y) + (c - vec3<f32>(y)) * m;
+        } else {
+            let k = 1.0 / 3.0;
+            let r3 = sqrt(k);
+            let ca = pf(41u);
+            let sa = pf(42u);
+            let m0 = vec3<f32>(ca + (1.0 - ca) * k, k * (1.0 - ca) - r3 * sa, k * (1.0 - ca) + r3 * sa);
+            let m1 = vec3<f32>(k * (1.0 - ca) + r3 * sa, ca + k * (1.0 - ca), k * (1.0 - ca) - r3 * sa);
+            let m2 = vec3<f32>(k * (1.0 - ca) - r3 * sa, k * (1.0 - ca) + r3 * sa, ca + k * (1.0 - ca));
+            let t = vec3<f32>(dot(m0, c), dot(m1, c), dot(m2, c));
+            let y2 = luma709(t);
+            let changed = vec3<f32>(y2) + (t - vec3<f32>(y2)) * pf(43u) + pf(44u);
+            c = c + (changed - c) * m;
+        }
+    }
+    return c;
+}
+
+// The clip's colour (`render::adjust_keeping`). 18: the stage: 0 all of it; 1 up to the creative section, giving
+// premultiplied display values for sharpen (`grade_detail`); 2 the rest from those (A), the light above white
+// worked out again from the colour before (B).
+@compute @workgroup_size(8, 8)
+fn colour(@builtin(global_invocation_id) id: vec3<u32>) {
+    if (outside(id)) { return; }
+    let s = here(id);
+    let a = s.a;
+    if (a <= 0.0) { put(id, s); return; }
+    let flags = pu(0u);
+    let keep = (flags & 32768u) != 0u;
+    if (pu(18u) == 2u) {
+        let c = grade_second(s.rgb / a, flags);
+        var above = vec3<f32>(0.0);
+        if (keep) {
+            let b = textureLoad(B, vec2<i32>(id.xy), 0);
+            above = max(colour_basic(b.rgb / b.a, flags) - vec3<f32>(1.0), vec3<f32>(0.0));
+        }
+        put(id, vec4<f32>((to_linear3(c) + above) * a, a));
+        return;
+    }
+    var c = colour_basic(s.rgb / a, flags);
     if ((flags & 8u) != 0u) {
         // An HDR picture drawn for HDR: the grade works on the light up to white, what is above is added back.
         var above = vec3<f32>(0.0);
-        if ((flags & 32768u) != 0u) { above = max(c - vec3<f32>(1.0), vec3<f32>(0.0)); c = min(c, vec3<f32>(1.0)); }
-        c = to_display3(c);
-        if ((flags & 8192u) != 0u) {
-            // Lumetri's tone (`color::ToneOps`): highlights, shadows, whites, blacks at D[t…t+3].
-            let t = pu(16u);
-            let y = clamp(luma709(c), 0.0, 1.0);
-            let push = 0.25 * (D[t + 1u] * (1.0 - ramp(y, 0.0, 0.6)) + D[t] * ramp(y, 0.4, 1.0))
-                + 0.15 * (D[t + 3u] * (1.0 - ramp(y, 0.0, 0.25)) + D[t + 2u] * ramp(y, 0.75, 1.0));
-            c = c + vec3<f32>(push);
-        }
-        if ((flags & 16u) != 0u) { c = lut_apply(c, 48u, L0); }
-        if ((flags & 32u) != 0u) {
-            let looked = lut_apply(c, 56u, L1);
-            c = c + (looked - c) * pf(15u);
-        }
-        if ((flags & 16384u) != 0u) {
-            // The creative section (`color::CreativeOps`): vibrance, faded film, the shadow and highlight tints
-            // (times their amounts) and the pivot, at D[k…k+8].
-            let k = pu(17u);
-            if (D[k] != 0.0) {
-                let y = luma709(c);
-                let v = max(1.0 + D[k] * (1.0 - hue_sat_turns(c).y), 0.0);
-                c = vec3<f32>(y) + (c - vec3<f32>(y)) * v;
-            }
-            if (D[k + 1u] != 0.0) { c = c + (vec3<f32>(0.12) + c * 0.82 - c) * D[k + 1u]; }
-            let st = vec3<f32>(D[k + 2u], D[k + 3u], D[k + 4u]);
-            let ht = vec3<f32>(D[k + 5u], D[k + 6u], D[k + 7u]);
-            let pivot = D[k + 8u];
-            let y = clamp(luma709(c), 0.0, 1.0);
-            c = c + (st * (1.0 - ramp(y, 0.0, 2.0 * pivot)) + ht * ramp(y, 2.0 * pivot - 1.0, 1.0));
-        }
-        let cur = pu(7u);
-        if ((flags & 64u) != 0u) {
-            let y = luma709(c);
-            c = c + vec3<f32>(table_at(cur, y) - y);
-        }
-        if ((flags & 128u) != 0u) {
-            c = vec3<f32>(table_at(cur + 1024u, c.r), table_at(cur + 2048u, c.g), table_at(cur + 3072u, c.b));
-        }
-        if ((flags & 256u) != 0u) {
-            let h = hue_sat_turns(c).x * 60.0 / 360.0 * 1024.0;
-            let i0 = min(u32(h), 1023u);
-            let f = h - f32(i0);
-            var i1 = i0 + 1u;
-            if (i1 >= 1024u) { i1 = 0u; }
-            let k = D[cur + 4096u + i0] + (D[cur + 4096u + i1] - D[cur + 4096u + i0]) * f;
-            let y = luma709(c);
-            c = vec3<f32>(y) + (c - vec3<f32>(y)) * k;
-        }
-        if ((flags & 512u) != 0u) {
-            c = vec3<f32>(wheel(c.r, pf(20u), pf(24u), pf(28u)), wheel(c.g, pf(21u), pf(25u), pf(29u)),
-                          wheel(c.b, pf(22u), pf(26u), pf(30u)));
-        }
-        if ((flags & 1024u) != 0u) {
-            let hs = hue_sat_turns(c);
-            let hue = hs.x * 60.0;
-            var d = abs(hue - pf(32u)) % 360.0;
-            d = min(d, 360.0 - d);
-            let mh = 1.0 - ramp(d, pf(33u), pf(33u) + pf(34u));
-            let sl = pf(35u);
-            let shi = pf(36u);
-            let ss = pf(37u);
-            let ms = ramp(hs.y, sl - ss, sl) * (1.0 - ramp(hs.y, shi, shi + ss));
-            let y = luma709(c);
-            let ll = pf(38u);
-            let lh = pf(39u);
-            let ls = pf(40u);
-            let ml = ramp(y, ll - ls, ll) * (1.0 - ramp(y, lh, lh + ls));
-            var m = mh * ms * ml;
-            if ((flags & 4096u) != 0u) { m = 1.0 - m; }
-            if ((flags & 2048u) != 0u) {
-                c = vec3<f32>(y) + (c - vec3<f32>(y)) * m;
-            } else {
-                let k = 1.0 / 3.0;
-                let r3 = sqrt(k);
-                let ca = pf(41u);
-                let sa = pf(42u);
-                let m0 = vec3<f32>(ca + (1.0 - ca) * k, k * (1.0 - ca) - r3 * sa, k * (1.0 - ca) + r3 * sa);
-                let m1 = vec3<f32>(k * (1.0 - ca) + r3 * sa, ca + k * (1.0 - ca), k * (1.0 - ca) - r3 * sa);
-                let m2 = vec3<f32>(k * (1.0 - ca) - r3 * sa, k * (1.0 - ca) + r3 * sa, ca + k * (1.0 - ca));
-                let t = vec3<f32>(dot(m0, c), dot(m1, c), dot(m2, c));
-                let y2 = luma709(t);
-                let changed = vec3<f32>(y2) + (t - vec3<f32>(y2)) * pf(43u) + pf(44u);
-                c = c + (changed - c) * m;
-            }
-        }
-        c = to_linear3(c) + above;
+        if (keep) { above = max(c - vec3<f32>(1.0), vec3<f32>(0.0)); c = min(c, vec3<f32>(1.0)); }
+        c = grade_first(to_display3(c), flags);
+        if (pu(18u) == 1u) { put(id, vec4<f32>(c * a, a)); return; }
+        c = to_linear3(grade_second(c, flags)) + above;
     }
     put(id, vec4<f32>(c * a, a));
+}
+
+// The creative section's sharpen (`render::grade_detail`, the iPad's `gradeDetail`) on premultiplied display
+// values: 0 the amount.
+@compute @workgroup_size(8, 8)
+fn grade_detail(@builtin(global_invocation_id) id: vec3<u32>) {
+    if (outside(id)) { return; }
+    let s = here(id);
+    if (s.a <= 0.0) { put(id, s); return; }
+    let m = size_of(A) - vec2<i32>(1);
+    let p = vec2<i32>(id.xy);
+    let l = textureLoad(A, clamp(p - vec2<i32>(1, 0), vec2<i32>(0), m), 0);
+    let r = textureLoad(A, clamp(p + vec2<i32>(1, 0), vec2<i32>(0), m), 0);
+    let u = textureLoad(A, clamp(p - vec2<i32>(0, 1), vec2<i32>(0), m), 0);
+    let d = textureLoad(A, clamp(p + vec2<i32>(0, 1), vec2<i32>(0), m), 0);
+    let sum = 4.0 * s + l + r + u + d;
+    put(id, vec4<f32>(s.rgb + pf(0u) * (s.rgb - sum.rgb * (s.a / sum.a)), s.a));
 }
 
 // The grade's vignette (`render::grade_on_picture`, `GradeVignette`): 0 amount, 1 midpoint, 2 roundness, 3 feather,

@@ -504,6 +504,24 @@ pub fn colour(e: &mut Engine, t: Tex, c: &ColorAdjustment, source_time: Time, lu
         // Keeping the light above white alone draws nothing.
         if grade & !32768 != 0 { flags |= 8 | grade; }
     }
+    let sharpen = c.grade.creative.sharpen as f32;
+    let sharpen = if sharpen.is_finite() && sharpen != 0.0 { sharpen.clamp(-1.0, 1.0) } else { 0.0 };
+    if sharpen != 0.0 {
+        // Sharpen sits between the creative section and the curves, on display values (as `render::adjust_keeping`):
+        // the colour pass in two halves around it.
+        flags |= 8;
+        if keep_highlights { flags |= 32768; }
+        let size = e.size(t);
+        let first = e.acquire(size);
+        e.pass_luts("colour", Some(t), None, first, p.u(0, flags).u(18, 1), l0, l1);
+        let detailed = e.run("grade_detail", Some(first), None, size, Params::new().f(0, sharpen));
+        e.release(first);
+        let out = e.acquire(size);
+        e.pass_luts("colour", Some(detailed), Some(t), out, p.u(0, flags).u(18, 2), l0, l1);
+        e.release(detailed);
+        e.release(t);
+        return out;
+    }
     if flags == 0 { return t; }
     let out = e.acquire(e.size(t));
     e.pass_luts("colour", Some(t), None, out, p.u(0, flags), l0, l1);
@@ -511,17 +529,9 @@ pub fn colour(e: &mut Engine, t: Tex, c: &ColorAdjustment, source_time: Time, lu
     out
 }
 
-/// The grade's sharpen and vignette (`render::grade_on_picture`); consumes `t`.
-pub fn grade_on_picture(e: &mut Engine, mut t: Tex, g: &Grade, pixel_scale: f32, keep_highlights: bool) -> Tex {
+/// The grade's vignette (`render::grade_on_picture`); consumes `t`.
+pub fn grade_on_picture(e: &mut Engine, t: Tex, g: &Grade, keep_highlights: bool) -> Tex {
     let size = e.size(t);
-    let sharpen = g.creative.sharpen as f32;
-    if sharpen.abs() > 0.001 {
-        let blurred = gaussian(e, t, (2.5 * pixel_scale).max(0.5));
-        let out = e.run("sharpen", Some(t), Some(blurred), size, Params::new().f(0, sharpen));
-        e.release(t);
-        e.release(blurred);
-        t = out;
-    }
     let v = g.vignette;
     if v.is_identity() { return t; }
     e.then("grade_vignette", t, Params::new().f(0, v.amount as f32).f(1, v.midpoint as f32).f(2, v.roundness as f32)

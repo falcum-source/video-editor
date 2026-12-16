@@ -427,7 +427,11 @@ impl GradeOps {
     }
 
     #[inline]
-    pub fn apply(&self, mut c: [f32; 3]) -> [f32; 3] {
+    pub fn apply(&self, c: [f32; 3]) -> [f32; 3] { self.after_sharpen(self.before_sharpen(c)) }
+
+    /// Tone, match, look, creative: the part before the creative section's sharpen (`ColorGradeRenderer`).
+    #[inline]
+    pub fn before_sharpen(&self, mut c: [f32; 3]) -> [f32; 3] {
         if let Some(t) = &self.tone { c = t.apply(c); }
         if let Some(t) = &self.color_match { c = t.apply(c); }
         if let Some((t, k)) = &self.look {
@@ -435,6 +439,12 @@ impl GradeOps {
             c = std::array::from_fn(|i| c[i] + (looked[i] - c[i]) * k);
         }
         if let Some(cr) = &self.creative { c = cr.apply(c); }
+        c
+    }
+
+    /// Curves, wheels, secondary: the part after sharpen.
+    #[inline]
+    pub fn after_sharpen(&self, mut c: [f32; 3]) -> [f32; 3] {
         if let Some(curves) = &self.curves { c = curves.apply(c); }
         if let Some((l, g, e)) = &self.wheels { c = wheels(c, *l, *g, *e); }
         if let Some(s) = &self.secondary { c = s.apply(c); }
