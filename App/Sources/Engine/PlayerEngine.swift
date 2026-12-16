@@ -91,6 +91,14 @@ final class PlayerEngine: ObservableObject {
     private weak var loadedItem: AVPlayerItem?
     /// The loaded timeline's drawing as built, at the project's size; the player gets a copy at the preview size.
     private var fullComposition: AVVideoComposition?
+
+    /// The SDR working space is a sequence-wide choice, including for an
+    /// Automatic clip. Read the installed drawing without scanning the edit.
+    var usesManualToneMapping: Bool {
+        guard let kind = fullComposition?.customVideoCompositorClass else { return false }
+        return ObjectIdentifier(kind) == ObjectIdentifier(ToneMappingCompositor.self)
+    }
+
     /// The preview picture's size on the screen in pixels (`setViewPixelSize`), for `PreviewQuality.auto`.
     private var viewPixelSize: CGSize?
     private var pendingViewSize: DispatchWorkItem?

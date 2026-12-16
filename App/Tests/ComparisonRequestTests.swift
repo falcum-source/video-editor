@@ -29,6 +29,43 @@ final class ComparisonRequestTests: XCTestCase {
                                  url: URL(fileURLWithPath: #filePath), revision: revision, load: nil, reverseLoad: nil)
     }
 
+    func testWithoutColourKeepsMixedSequenceToneMappingWhenIsolated() throws {
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: file) }
+        try Data([1]).write(to: file)
+        let revision = try XCTUnwrap(MediaFileIdentity.readOnWorker(file))
+        for transfer in [TransferFunction.hlg, .pq] {
+            var p = Project(name: "Mixed")
+            let track = p.videoTracks[0].id
+            for t in [transfer, transfer == .hlg ? .pq : .hlg] {
+                var item = MediaItem(name: t.rawValue, kind: .video, fileName: t.rawValue + ".mov",
+                                     duration: Time(seconds: 3), width: 1920, height: 1080, frameRate: .fps30)
+                item.color = MediaColorInfo(transfer: t, primaries: .rec2020, bitDepth: 10)
+                p.media.append(item)
+                _ = try p.insert(media: item.id, inTrack: track, at: p.duration)
+            }
+            p.tracks[0].clips[0].effects = [Effect(kind: .radiantGlow)]
+            let automatic = request(p, source: .withoutColour, revision: revision)
+            XCTAssertEqual(automatic.displayPipeline(for: automatic.isolated()), .sdr)
+            for manual in [HDRToneMapping.natural, .clip, .highlights] {
+                p.tracks[0].clips[1].toneMapping = manual
+                XCTAssertTrue(p.problems().isEmpty)
+                var before = request(p, source: .withoutColour, revision: revision)
+                before.programToneMapsHDR = p.colorPipeline() == .sdrToneMapped
+                XCTAssertNotEqual(before, automatic)
+                let isolated = before.isolated()
+                XCTAssertEqual(isolated.colorPipeline(), .sdr)
+                XCTAssertEqual(isolated.tracks[0].clips[0].effects, before.clip.effects)
+                XCTAssertEqual(before.displayPipeline(for: isolated), .sdrToneMapped)
+                let export = try ExportSettings(codec: .hevc, dynamicRange: .sdr).resolved(for: p)
+                XCTAssertEqual(before.displayPipeline(for: isolated), export.colorPipeline(for: p))
+                var original = request(p, source: .original, revision: revision)
+                original.programToneMapsHDR = true
+                XCTAssertEqual(original.displayPipeline(for: original.isolated()), .sdr)
+            }
+        }
+    }
+
     func testSelectedPictureUsesDisplayedFrameAndHalfOpenBounds() throws {
         var p = fixture()
         let clip = p.tracks[0].clips[0]

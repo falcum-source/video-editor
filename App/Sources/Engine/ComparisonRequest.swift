@@ -20,6 +20,15 @@ struct ComparisonRequest: Equatable, Sendable {
     let revision: MediaFileIdentity
     let load: UUID?
     let reverseLoad: UUID?
+    var programToneMapsHDR = false
+
+    /// A manual curve on another clip puts the whole SDR sequence in
+    /// linear BT.2020 and gives Automatic HDR clips the Natural knee.
+    /// Original deliberately drops the sequence and clip treatments.
+    func displayPipeline(for isolated: Project) -> ColorPipeline {
+        if source == .withoutColour && programToneMapsHDR { return .sdrToneMapped }
+        return isolated.colorPipeline(output: .sdr)
+    }
 
     static func target(_ project: Project, selection: UUID?, at time: Time) -> (Clip, MediaItem, Time)? {
         guard let selection, let index = project.locate(selection) else { return nil }
