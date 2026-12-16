@@ -405,7 +405,14 @@ extension PreviewSpeedTests {
         engine.load(built)
         defer { engine.load(nil) }
         let item = try XCTUnwrap(engine.player.currentItem)
-        engine.scrub(to: Time(seconds: 6))
+        // All these taps arrive before the first seek completion can run on main.
+        for _ in 0..<5 {
+            engine.scrub(to: Time(seconds: 6))
+            engine.scrub(to: engine.duration)
+            engine.play()
+            XCTAssertEqual(engine.clock.time, .zero)
+            engine.pause()
+        }
         engine.scrub(to: engine.duration)
         engine.play()
         // The end notification can already be on the main queue when Play is tapped.
