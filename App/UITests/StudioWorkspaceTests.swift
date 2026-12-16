@@ -185,6 +185,24 @@ final class StudioWorkspaceTests: XCTestCase {
         undo.tap()
         XCTAssertFalse(undo.isEnabled, "A drop adds one effect in one undo step.")
         XCTAssertFalse(panel.buttons["effect.remove.motionBlur"].exists)
+
+        // A tile dropped on Green must not go to the selected Red clip.
+        let green = app.buttons.matching(NSPredicate(
+            format: "identifier BEGINSWITH 'editor.clip.' AND label BEGINSWITH 'Green,'"
+        )).firstMatch
+        XCTAssertTrue(green.waitForHittable())
+        XCTAssertTrue(clip.isSelected)
+        let greenPoint = green.coordinate(withNormalizedOffset: CGVector(dx: 0.3, dy: 0.5))
+        start.press(forDuration: 0.8, thenDragTo: greenPoint, withVelocity: .slow, thenHoldForDuration: 0.25)
+        XCTAssertTrue(undo.waitForHittable())
+        XCTAssertTrue(clip.isSelected)
+        XCTAssertFalse(panel.buttons["effect.remove.motionBlur"].exists)
+        greenPoint.tap()
+        XCTAssertTrue(panel.buttons["effect.remove.motionBlur"].waitForHittable())
+        undo.tap()
+        XCTAssertFalse(undo.isEnabled)
+        XCTAssertFalse(panel.buttons["effect.remove.motionBlur"].exists)
+        if !clip.isSelected { clip.tap() }
         for id in ["motionBlur", "crop"] {
             let tile = app.buttons["effect.add." + id]
             XCTAssertTrue(tile.waitForHittable())

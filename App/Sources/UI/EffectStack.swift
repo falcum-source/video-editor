@@ -139,8 +139,8 @@ struct EffectBrowser: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .help(browsing ? "Preview \(title)" : (session == nil
-              ? "Add \(title) · Hold for a larger preview" : "Add \(title) or drag to Effect Controls"))
+        .help(session == nil ? (browsing ? "Preview \(title)" : "Add \(title) · Hold for a larger preview")
+              : "Drag \(title) onto a visible video clip or into Effect Controls.")
         .accessibilityLabel(browsing ? "Preview \(title)" : "Add \(title)")
         .accessibilityHint(browsing ? "Shows a larger sample." : "Adds this effect and opens Effect Controls.")
         .accessibilityIdentifier((browsing ? "effect.preview." : "effect.add.") + kind.rawValue)
@@ -152,9 +152,9 @@ struct EffectBrowser: View {
             if let sample = preview, sample.kind == kind { sampleView(sample, title: title) }
         }
 
-        if let session, let target {
+        if let session {
             button.onDrag {
-                target.provider(kind, model: model, session: session)
+                EffectDragSnapshot.provider(kind, source: target, model: model, session: session)
             } preview: {
                 Image(kind.previewAsset).resizable().frame(width: 144, height: 81)
             }

@@ -185,7 +185,7 @@ struct EditorView: View {
             .onPreferenceChange(ProjectSearchActive.self) { active in
                 compactSearchWidth = active && viewport == .rows ? size.width : nil
             }
-            .environment(\.effectDragSession, (docked ? separate : splitEffects) ? timelineZoom.mediaSession : nil)
+            .environment(\.effectDragSession, (docked || splitEffects) ? timelineZoom.mediaSession : nil)
             .allowsHitTesting(!showVoiceOver && !showWorkspaces)
             .accessibilityHidden(showVoiceOver || showWorkspaces)
             .modifier(PanelDragSurface(enabled: docked && !showVoiceOver && !showWorkspaces && !model.isDragging, layout: canvas,
@@ -438,7 +438,8 @@ struct EditorView: View {
                     // one (e.g. behind Source) must open after an explicit Add.
                     if !arrangement.isVisible(.controls) || arrangement.floating { selectPane(.controls) }
                 }
-                .environment(\.effectDragSession, separate && arrangement.isVisible(.controls) ? timelineZoom.mediaSession : nil)
+                .environment(\.effectDragSession, arrangement.isVisible(.sequence) || (separate && arrangement.isVisible(.controls))
+                             ? timelineZoom.mediaSession : nil)
             }
         }
         .environment(\.workspaceColourVisible, arrangement.isVisible(.colour))
