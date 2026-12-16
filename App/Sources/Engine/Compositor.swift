@@ -415,7 +415,10 @@ class Compositor: NSObject, AVVideoCompositing, @unchecked Sendable {
               case .track = layer.source, layer.transition == nil else { return nil }
         let clip = layer.clip
         var color = clip.color
-        if !color.grade.off.isEmpty { color.grade = color.grade.active }
+        // A saved hue selection or a bypassed section can differ from the
+        // default grade without changing any pixels. Match the renderer.
+        guard color.grade.active.isIdentity else { return nil }
+        color.grade = .identity
         guard !clip.effects.contains(where: \.enabled), color.isIdentity, clip.masks.isEmpty, clip.stabilization == nil,
               clip.blendMode == .normal, layer.strength(at: time) >= 0.999 else { return nil }
         let t = clip.transform(at: time)
