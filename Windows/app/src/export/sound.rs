@@ -24,7 +24,8 @@ impl ClipSound {
     pub fn with_mix(source: Box<dyn SoundSource>, clip: &Clip, envelope: Envelope, mix: TrackMix) -> ClipSound {
         let (first, last) = (envelope.first, envelope.last);
         let shape = keyframed_envelope(clip, move |t| envelope.gain(t));
-        ClipSound(ClipVoice::new(source, clip, first, last, shape, mix))
+        // The clip's censored words are covered here too, as in playback and the loudness-matched export.
+        ClipSound(ClipVoice::new(source, clip, first, last, shape, mix).with_censors_of(clip.audio_stream_index()))
     }
 
     /// Done with: nothing of it is heard from this 48 kHz sample on.
