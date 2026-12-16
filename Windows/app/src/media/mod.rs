@@ -212,8 +212,10 @@ pub struct SoundClip {
     pub mix: mix::TrackMix,
     /// Its switched-on audio effects with the clip (for their keyframes' source times); None: no effects.
     pub effects: Option<Arc<ClipEffects>>,
-    /// Its track's place in the project, for the track meters.
+    /// Its track's place in the played project (`mix::Played`), for its lane.
     pub track: usize,
+    /// The timeline track whose meter shows it (for a compound clip's content, the compound clip's track).
+    pub meter: usize,
 }
 
 /// A clip's audio effects, as playback runs them.
@@ -229,7 +231,7 @@ impl SoundClip {
     pub fn plain(path: PathBuf, start: Time, duration: Time, source_start: Time, speed: f64, volume: f64) -> SoundClip {
         SoundClip {
             path, start, duration, source_start, speed, volume, fade_in: Time::ZERO, fade_out: Time::ZERO,
-            loudness: None, mix: mix::TrackMix::UNITY, effects: None, track: 0,
+            loudness: None, mix: mix::TrackMix::UNITY, effects: None, track: 0, meter: 0,
         }
     }
 
@@ -246,8 +248,11 @@ impl SoundClip {
 /// not muted; on tracks heard by the mixer's mute and solo), with its loudness (volume keyframes, fades,
 /// transitions), its track's fader, master and pan, and its audio effects, in timeline order. Give it to
 /// `AudioPlayer::play` / `update`.
-pub fn sound_clips(project: &Project, media_folder: &Path) -> Vec<SoundClip> {
-    let mut out: Vec<SoundClip> = mix::heard_clips(project)
+pub fn sound_clips(project: &Project, media_folder: &Path) -> Vec<SoundClip> { played_clips(&mix::Played::of(project), media_folder) }
+
+fn played_clips(played: &mix::Played, media_folder: &Path) -> Vec<SoundClip> {
+    let project = &played.project;
+    let mut out: Vec<SoundClip> = mix::heard_clips(played)
         .into_iter()
         .filter_map(|h| {
             let clip = &project.tracks[h.track].clips[h.clip];
@@ -266,6 +271,7 @@ pub fn sound_clips(project: &Project, media_folder: &Path) -> Vec<SoundClip> {
                 mix: h.mix,
                 effects: (!effects.is_empty()).then(|| Arc::new(ClipEffects { clip: clip.clone(), effects })),
                 track: h.track,
+                meter: h.meter,
             })
         })
         .collect();
@@ -287,7 +293,8 @@ impl From<Vec<SoundClip>> for SoundMix {
 
 /// The project's sound for playback: `sound_clips` with the routing.
 pub fn sound_mix(project: &Project, media_folder: &Path) -> SoundMix {
-    SoundMix { clips: sound_clips(project, media_folder), routing: mix::routing_plan(project).map(Arc::new) }
+    let played = mix::Played::of(project);
+    SoundMix { clips: played_clips(&played, media_folder), routing: mix::routing_plan(&played).map(Arc::new) }
 }
 
 /// One channel of the meters, dBFS (never under `AudioLevels::FLOOR`).

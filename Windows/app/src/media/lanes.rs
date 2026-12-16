@@ -24,7 +24,10 @@ pub struct StagePlan {
 /// A heard track's lane and the paths it takes.
 #[derive(Clone, Debug, PartialEq)]
 pub struct LanePlan {
+    /// Its track in the played project (`SoundClip::track`).
     pub track: usize,
+    /// The timeline track whose meter shows it.
+    pub meter: usize,
     pub paths: Vec<Vec<StagePlan>>,
 }
 
@@ -60,6 +63,7 @@ impl Stage {
 
 struct Lane {
     track: usize,
+    meter: usize,
     buf: Vec<f32>,
     paths: Vec<Vec<Stage>>,
 }
@@ -85,6 +89,7 @@ impl LaneMixer {
             .iter()
             .map(|l| Lane {
                 track: l.track,
+                meter: l.meter,
                 buf: Vec::with_capacity(max_frames * ch),
                 paths: l.paths.iter().map(|p| p.iter().map(|s| Stage::new(s, rate, ch)).collect()).collect(),
             })
@@ -101,7 +106,7 @@ impl LaneMixer {
     pub fn retune(&mut self, plan: Arc<RoutingPlan>) -> bool {
         let same_shape = plan.lanes.len() == self.lanes.len()
             && plan.lanes.iter().zip(&self.lanes).all(|(p, l)| {
-                p.track == l.track && p.paths.len() == l.paths.len()
+                p.track == l.track && p.meter == l.meter && p.paths.len() == l.paths.len()
                     && p.paths.iter().zip(&l.paths).all(|(a, b)| a.len() == b.len())
             });
         if !same_shape { return false; }
@@ -155,7 +160,7 @@ impl LaneMixer {
                         }
                     }
                     if stage.track_meter {
-                        if let Some(slot) = peaks.as_deref_mut().and_then(|p| p.0.get_mut(lane.track)) {
+                        if let Some(slot) = peaks.as_deref_mut().and_then(|p| p.0.get_mut(lane.meter)) {
                             for frame in self.work.chunks_exact(ch) {
                                 slot[0] = slot[0].max(frame[0].abs());
                                 slot[1] = slot[1].max(frame[if ch >= 2 { 1 } else { 0 }].abs());
@@ -182,6 +187,7 @@ mod tests {
         let plan = Arc::new(RoutingPlan {
             lanes: vec![LanePlan {
                 track: 1,
+                meter: 1,
                 paths: vec![vec![stage(0.5, 0.0), stage(0.8, 0.0)], vec![stage(1.0, 0.0), stage(0.25, -1.0)]],
             }],
         });
@@ -203,7 +209,7 @@ mod tests {
     fn the_track_meter_reads_after_its_own_stage_and_retune_keeps_the_shape() {
         let mut own = stage(0.5, 0.0);
         own.track_meter = true;
-        let plan = Arc::new(RoutingPlan { lanes: vec![LanePlan { track: 0, paths: vec![vec![own.clone(), stage(0.5, 0.0)]] }] });
+        let plan = Arc::new(RoutingPlan { lanes: vec![LanePlan { track: 0, meter: 0, paths: vec![vec![own.clone(), stage(0.5, 0.0)]] }] });
         let mut m = LaneMixer::new(plan.clone(), 48_000, 2, 16);
         m.begin(2);
         m.lane(0).unwrap().iter_mut().for_each(|s| *s = 1.0);

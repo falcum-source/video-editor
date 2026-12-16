@@ -74,18 +74,56 @@ pub fn played_transitions(project: &Project, track: usize) -> Vec<(usize, usize,
     out
 }
 
+/// What is played: the project with every compound clip's content as tracks of its own
+/// (`Project::flattened_for_playback`, as the iPad), and for each of its tracks the place in the timeline's own
+/// tracks whose meter shows it (a compound clip's content: the track the compound clip is on).
+pub struct Played {
+    pub project: Project,
+    pub meters: Vec<usize>,
+}
+
+impl Played {
+    pub fn of(project: &Project) -> Played {
+        let flat = project.flattened_for_playback();
+        let index_of = |id| project.tracks.iter().position(|t| t.id == id);
+        let meters = flat
+            .tracks
+            .iter()
+            .enumerate()
+            .map(|(i, t)| {
+                let host = flat.mix_store.as_ref().and_then(|m| m.track(t.id)).and_then(|m| m.meter_track).unwrap_or(t.id);
+                index_of(host).or_else(|| index_of(t.id)).unwrap_or(i)
+            })
+            .collect();
+        Played { project: flat, meters }
+    }
+
+    /// Whether this needs more than each clip's own gain and pan: routing, or compound clips (their content is
+    /// only heard through the flattened project).
+    pub fn needs_mix(project: &Project) -> bool {
+        is_routed(project) || project.tracks.iter().any(|t| t.clips.iter().any(|c| project.is_compound_clip(c)))
+    }
+
+    fn meter(&self, track: usize) -> usize { self.meters.get(track).copied().unwrap_or(track) }
+}
+
 /// One clip that is heard.
 #[derive(Clone, Debug)]
 pub struct HeardClip {
+    /// Its place in the played project.
     pub track: usize,
     pub clip: usize,
     pub loudness: Loudness,
     pub mix: TrackMix,
+    /// The timeline track whose meter shows it.
+    pub meter: usize,
 }
 
 /// Every clip that is heard, earliest first: audio clips and video clips that play their own sound, not muted, on
 /// tracks that are heard (mute and solo), with their loudness and their track's place in the mix.
-pub fn heard_clips(project: &Project) -> Vec<HeardClip> {
+pub fn heard_clips(played: &Played) -> Vec<HeardClip> {
+    let project = &played.project;
+    let meter_of = |track: usize| played.meter(track);
     let mut out = vec![];
     let routed = is_routed(project);
     for (ti, track) in project.tracks.iter().enumerate() {
@@ -95,7 +133,8 @@ pub fn heard_clips(project: &Project) -> Vec<HeardClip> {
         if !heard { continue; }
         let played = played_transitions(project, ti);
         for (ci, clip) in track.clips.iter().enumerate() {
-            if clip.muted { continue; }
+            // A compound clip is heard through its content (tracks of their own in the played project).
+            if clip.muted || project.is_compound_clip(clip) { continue; }
             // On an audio track a clip is heard if its media has sound; on a video track only if no linked clip on
             // an audio track plays that sound instead.
             let own = match track.kind {
@@ -106,7 +145,7 @@ pub fn heard_clips(project: &Project) -> Vec<HeardClip> {
             let into = played.iter().find(|p| p.1 == ci).map(|p| p.2);
             let out_of = played.iter().find(|p| p.0 == ci).map(|p| p.2);
             if let Some(loudness) = Loudness::new(clip, into, out_of) {
-                out.push(HeardClip { track: ti, clip: ci, loudness, mix });
+                out.push(HeardClip { track: ti, clip: ci, loudness, mix, meter: meter_of(ti) });
             }
         }
     }
@@ -123,7 +162,8 @@ pub fn heard_clips(project: &Project) -> Vec<HeardClip> {
 pub fn is_routed(project: &Project) -> bool { project.mix_store.as_ref().is_some_and(|m| !m.is_empty()) }
 
 /// The lanes and paths of a routed project; None without routing.
-pub fn routing_plan(project: &Project) -> Option<RoutingPlan> {
+pub fn routing_plan(played: &Played) -> Option<RoutingPlan> {
+    let project = &played.project;
     if !is_routed(project) { return None; }
     let lanes = project
         .tracks
@@ -152,7 +192,7 @@ pub fn routing_plan(project: &Project) -> Option<RoutingPlan> {
                         .collect()
                 })
                 .collect();
-            (!paths.is_empty()).then_some(LanePlan { track: ti, paths })
+            (!paths.is_empty()).then_some(LanePlan { track: ti, meter: played.meter(ti), paths })
         })
         .collect();
     Some(RoutingPlan { lanes })
@@ -319,7 +359,7 @@ pub type OpenSound<'a> = dyn FnMut(&Path, Time) -> Result<Box<dyn SoundSource>, 
 
 /// The project's mix, rendered in order from any sample on.
 pub struct OfflineMix<'a> {
-    project: &'a Project,
+    played: Played,
     folder: PathBuf,
     heard: Vec<HeardClip>,
     next: usize,
@@ -335,10 +375,11 @@ pub struct OfflineMix<'a> {
 
 impl<'a> OfflineMix<'a> {
     /// `folder`: where the project's media files are.
-    pub fn new(project: &'a Project, folder: &Path, open: Box<OpenSound<'a>>) -> OfflineMix<'a> {
-        let lanes = routing_plan(project).map(|p| LaneMixer::new(std::sync::Arc::new(p), SAMPLE_RATE, 2, SAMPLE_RATE as usize));
+    pub fn new(project: &Project, folder: &Path, open: Box<OpenSound<'a>>) -> OfflineMix<'a> {
+        let played = Played::of(project);
+        let lanes = routing_plan(&played).map(|p| LaneMixer::new(std::sync::Arc::new(p), SAMPLE_RATE, 2, SAMPLE_RATE as usize));
         OfflineMix {
-            project, folder: folder.to_path_buf(), heard: heard_clips(project), next: 0, playing: vec![], open, lanes,
+            heard: heard_clips(&played), played, folder: folder.to_path_buf(), next: 0, playing: vec![], open, lanes,
             playing_tracks: vec![], missing: vec![],
         }
     }
@@ -352,8 +393,8 @@ impl<'a> OfflineMix<'a> {
             let h = self.heard[self.next].clone();
             self.next += 1;
             if h.loudness.last.0 < s0 * FLICKS_PER_SAMPLE { continue; } // over before this block
-            let clip = &self.project.tracks[h.track].clips[h.clip];
-            let Some(item) = self.project.media_item(clip.media_id) else { continue };
+            let clip = &self.played.project.tracks[h.track].clips[h.clip];
+            let Some(item) = self.played.project.media_item(clip.media_id) else { continue };
             let from_time = h.loudness.first.max(Time(s0 * FLICKS_PER_SAMPLE));
             let from = clip.source_time(from_time).max(Time::ZERO);
             let path = self.folder.join(&item.file_name);
@@ -590,6 +631,40 @@ mod tests {
         let mut mix = OfflineMix::new(&p, Path::new("/m"), open_steady(0.25));
         mix.render(0, 48_000, &mut out);
         assert!((out[2000] - 0.1).abs() < 1e-6 && (out[2001] - 0.1).abs() < 1e-6, "{:?}", &out[2000..2002]);
+    }
+
+    #[test]
+    fn a_compound_clips_content_is_heard_through_its_track() {
+        // Track 1's clip nested into a compound clip on track 1: heard once, with track 1's fader, on its meter.
+        let mut p = project(&[(0.0, 2.0), (0.0, 2.0)]);
+        let inner = p.tracks[1].clips[0].id;
+        p.nest(&[inner], Some("Nest")).unwrap();
+        assert!(p.tracks.iter().any(|t| t.clips.iter().any(|c| p.is_compound_clip(c))));
+        p.set_track_volume(p.tracks[1].id, 0.5).unwrap();
+        let played = Played::of(&p);
+        let heard = heard_clips(&played);
+        assert_eq!(heard.len(), 2, "the plain clip and the content, not the compound clip itself");
+        assert!(heard.iter().all(|h| h.meter < p.tracks.len()));
+        assert!(heard.iter().any(|h| h.meter == 1 && h.track != 1), "the content is metered as its host track");
+        let mut mix = OfflineMix::new(&p, Path::new("/m"), open_steady(0.25));
+        let mut out = vec![];
+        mix.render(0, 48_000, &mut out);
+        assert!((out[2000] - (0.25 + 0.125)).abs() < 1e-6, "{}", out[2000]);
+        assert!(mix.missing.is_empty(), "{:?}", mix.missing);
+    }
+
+    #[test]
+    fn a_compound_clips_content_takes_its_tracks_routing() {
+        let mut p = project(&[(0.0, 2.0)]);
+        let inner = p.tracks[0].clips[0].id;
+        p.nest(&[inner], Some("Nest")).unwrap();
+        let bus = p.add_submix(Some("Left")).id;
+        p.set_submix_pan(bus, -1.0).unwrap();
+        p.set_track_output(p.tracks[0].id, Some(bus)).unwrap();
+        let mut mix = OfflineMix::new(&p, Path::new("/m"), open_steady(0.25));
+        let mut out = vec![];
+        mix.render(0, 48_000, &mut out);
+        assert!((out[2000] - 0.25).abs() < 1e-6 && out[2001].abs() < 1e-6, "{:?}", &out[2000..2002]);
     }
 
     #[test]

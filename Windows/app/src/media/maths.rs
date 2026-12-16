@@ -404,8 +404,10 @@ pub struct Gain {
     pub mix: f32,
     /// Left and right gains of the track's pan.
     pub pan: (f32, f32),
-    /// The track, for its meter.
+    /// Its track in the played project, for its lane.
     pub track: usize,
+    /// The timeline track whose meter shows it.
+    pub meter: usize,
 }
 
 impl Gain {
@@ -418,6 +420,7 @@ impl Gain {
             mix: if clip.mix.gain.is_finite() { clip.mix.gain.max(0.0) as f32 } else { 1.0 },
             pan: (l as f32, r as f32),
             track: clip.track,
+            meter: clip.meter,
         }
     }
 
@@ -774,7 +777,7 @@ pub fn mix_block(
             }
         }
         if ch == 1 { peak[1] = peak[0]; }
-        if let Some(slot) = peaks.0.get_mut(gain.track) {
+        if let Some(slot) = peaks.0.get_mut(gain.meter) {
             slot[0] = slot[0].max(peak[0]);
             slot[1] = slot[1].max(peak[1]);
         }

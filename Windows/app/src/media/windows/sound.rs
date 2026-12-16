@@ -219,7 +219,7 @@ impl AudioPlayer {
     }
 
     fn count_tracks(&self, clips: &[SoundClip]) {
-        let n = clips.iter().map(|c| c.track + 1).max().unwrap_or(0);
+        let n = clips.iter().map(|c| c.meter + 1).max().unwrap_or(0);
         self.shared.track_count.store(n as u32, Ordering::Relaxed);
     }
 
