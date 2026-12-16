@@ -63,6 +63,15 @@ const NEAR_BEHIND: Time = Time(Time::PER_SECOND / 10);
 const BUSY: Duration = Duration::from_millis(150);
 /// After a file fails to decode, wait this long before trying it again.
 pub const RETRY: Duration = Duration::from_secs(5);
+/// A request still being made this long after it was sent is sent again.
+const RESEND: Duration = Duration::from_secs(1);
+
+/// Whether `req` goes to a lane whose last request was `last`: a new one does; the same one is sent once, but again
+/// after `RESEND`, as a decode that failed (the file is then left alone for `RETRY`) or a request lost on the way
+/// would otherwise leave that picture never asked for again.
+fn should_send(last: Option<Request>, req: &Request) -> bool {
+    last != Some(*req) || last.is_some_and(|l| req.asked.saturating_duration_since(l.asked) > RESEND)
+}
 /// When scrubbing lands more than this many frames after a key frame, the key frame is shown meanwhile.
 const STAND_IN_AFTER: u32 = 2;
 
@@ -575,7 +584,7 @@ impl<O: Open> Previews<O> {
         let Some(lane) = lanes.get_mut(i) else { return };
         lane.info.used = now;
         if req.playing { lane.info.played = Some(now); }
-        if lane.info.last != Some(req) {
+        if should_send(lane.info.last, &req) {
             if lane.tx.send(req).is_err() {
                 lanes.remove(i);
                 return;
@@ -1264,6 +1273,16 @@ mod tests {
         // Pictures on the card: no more than a third of what is left of its budget.
         assert_eq!(budget_for(mb(16 << 10), Some((mb(1024), mb(2048)))), (mb(1024) / 3) as usize);
         assert_eq!(budget_for(mb(16 << 10), Some((mb(2000), mb(2048)))), CACHE_BYTES);
+    }
+
+    #[test]
+    fn a_picture_still_asked_for_a_while_later_is_asked_again() {
+        let first = scrub(10);
+        let at = |ms: u64| Request { asked: first.asked + Duration::from_millis(ms), ..first };
+        assert!(should_send(None, &first));
+        assert!(should_send(Some(first), &scrub(11)));
+        assert!(!should_send(Some(first), &at(200)));
+        assert!(should_send(Some(first), &at(RESEND.as_millis() as u64 + 1)));
     }
 
     #[test]
