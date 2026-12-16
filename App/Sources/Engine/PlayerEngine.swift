@@ -79,6 +79,7 @@ final class PlayerEngine: ObservableObject {
     private var displayLink: CADisplayLink?
     private var lastDisplayTick: CFTimeInterval?
     private var endObserver: NSObjectProtocol?
+    private var sessionObservers: [NSObjectProtocol] = []
     private var statusObservation: NSKeyValueObservation?
     /// How the loaded timeline's files are laid out in time (`layout(of:)`), so `update` can tell whether a new
     /// timeline only draws or mixes differently.
@@ -113,14 +114,30 @@ final class PlayerEngine: ObservableObject {
         // an empty buffer can become a pause, requiring another tap to continue.
         player.automaticallyWaitsToMinimizeStalling = true
         // Sound plays with the silent switch on, as in any video app. Not being able to set it is no reason to stop.
-        try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .default, options: [])
+        let session = AVAudioSession.sharedInstance()
+        try? session.setCategory(.playback, mode: .default, options: [])
+        // AVPlayer can already be paused while a replay or a timeline replacement is
+        // seeking. There may be no rate change to cancel the deferred Play in that case.
+        let center = NotificationCenter.default
+        sessionObservers.append(center.addObserver(forName: AVAudioSession.routeChangeNotification, object: session,
+                                                    queue: .main) { [weak self] note in
+            let reason = note.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt
+            if reason == AVAudioSession.RouteChangeReason.oldDeviceUnavailable.rawValue {
+                self?.pauseForAudioLoss()
+            }
+        })
+        sessionObservers.append(center.addObserver(forName: AVAudioSession.interruptionNotification, object: session,
+                                                    queue: .main) { [weak self] note in
+            let type = note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt
+            if type == AVAudioSession.InterruptionType.began.rawValue { self?.pauseForAudioLoss() }
+        })
 
         timeObserver = player.addPeriodicTimeObserver(forInterval: CMTime(value: 1, timescale: 60),
                                                       queue: DispatchQueue.main) { [weak self] _ in
             guard let self, self.isPlaying,
                   Self.needsPeriodicTick(lastDisplay: self.lastDisplayTick, now: CACurrentMediaTime()) else { return }
             // A callback queued before a seek can arrive after it completes. Read the current item now.
-            self.follow(self.player.currentTime())
+            self.follow()
         }
 
         endObserver = NotificationCenter.default.addObserver(forName: .AVPlayerItemDidPlayToEndTime, object: nil,
@@ -144,6 +161,7 @@ final class PlayerEngine: ObservableObject {
         displayLink?.invalidate()
         if let timeObserver = timeObserver { player.removeTimeObserver(timeObserver) }
         if let endObserver = endObserver { NotificationCenter.default.removeObserver(endObserver) }
+        for observer in sessionObservers { NotificationCenter.default.removeObserver(observer) }
         statusObservation?.invalidate()
     }
 
@@ -302,6 +320,12 @@ final class PlayerEngine: ObservableObject {
         setPlaying(false)
     }
 
+    private func pauseForAudioLoss() {
+        guard isPlaying else { return }
+        // Keep the seek so the exact reviewed frame still lands, but release playback intent.
+        pause()
+    }
+
     func togglePlay() {
         if isPlaying { pause() } else { play() }
     }
@@ -348,6 +372,9 @@ final class PlayerEngine: ObservableObject {
         // With the transport already running the playhead can advance between the
         // decoder landing and the main queue receiving its completion.
         if isPlaying && !playWhenSeekLands && reverseStepper == nil { seeks.invalidatePicture() }
+        // A short jump can look like dozens of dropped frames. Suspend the
+        // counter through the whole chase and start a fresh window on the next tick.
+        if isPlaying { meter.stop() }
         let generation = seekGeneration
         let tolerance = near ? PlayerEngine.scrubTolerance : .zero
         // Never allow a tolerant scrub to land in the empty interval at duration.
@@ -557,10 +584,12 @@ final class PlayerEngine: ObservableObject {
     }
 
     /// The playhead follows the player's time while playing.
-    private func follow(_ now: CMTime) {
-        // Paused, the playhead is what the last seek asked for; during a seek the player still reports the time
-        // it is leaving.
-        guard isPlaying, !seeks.inFlight, reverseStepper == nil, now.isNumeric else { return }
+    private func follow() {
+        // During a seek the player still reports the time it is leaving. Avoid
+        // asking AVFoundation for that stale clock on every display refresh.
+        guard isPlaying, !seeks.inFlight, reverseStepper == nil else { return }
+        let now = player.currentTime()
+        guard now.isNumeric else { return }
         setTime(Time(now).clamped(.zero, duration))
         refreshStats()
     }
@@ -576,7 +605,7 @@ final class PlayerEngine: ObservableObject {
         let link = CADisplayLink(target: DisplayLinkTarget { [weak self] in
             guard let self else { return }
             self.lastDisplayTick = CACurrentMediaTime()
-            self.follow(self.player.currentTime())
+            self.follow()
         }, selector: #selector(DisplayLinkTarget.tick))
         link.preferredFrameRateRange = CAFrameRateRange(minimum: 30, maximum: 120, preferred: 120)
         link.add(to: .main, forMode: .common)
