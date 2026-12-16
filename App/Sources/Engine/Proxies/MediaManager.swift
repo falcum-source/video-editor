@@ -52,6 +52,7 @@ final class MediaManager: ObservableObject {
     private var cacheGeneration = UUID()
     private var running: (id: UUID, flag: JobFlag)?
     private var optimizeFlags: [UUID: JobFlag] = [:]
+    private var trackMismatches = Set<UUID>()
     private var timingChecked: Set<UUID> = []
     /// Files of media taken out of the project (file name → media id), removed once nothing can bring them back.
     private var pendingRemovals: [String: UUID] = [:]
@@ -442,11 +443,28 @@ final class MediaManager: ObservableObject {
         }
     }
 
+    func optimizationTrackMismatch(_ id: UUID) -> Bool { trackMismatches.contains(id) }
+
     /// Makes the constant-rate copy of a video in the project's media folder. Returns its file name, or nil
     /// (cancelled, or it failed).
     @MainActor
-    func makeOptimized(_ item: MediaItem) async -> (fileName: String, rate: FrameRate)? {
+    func makeOptimized(_ item: MediaItem) async -> (fileName: String, rate: FrameRate, streams: [MediaAudioStream])? {
+        trackMismatches.remove(item.id)
         guard optimizing[item.id] == nil, let entry = library.entry(item.id), let video = entry.video else { return nil }
+        let saved = item.audioStreams ?? []
+        let ids = entry.streams.map { Int($0.trackID) }
+        guard entry.asset.url.standardizedFileURL == library.url(item).standardizedFileURL,
+              !item.hasAudio || !saved.isEmpty, MediaOptimizer.matchesSource(saved, ids: ids) else {
+            trackMismatches.insert(item.id)
+            return nil
+        }
+        let flag = JobFlag()
+        optimizeFlags[item.id] = flag
+        optimizing[item.id] = 0
+        defer {
+            optimizeFlags[item.id] = nil
+            optimizing[item.id] = nil
+        }
         let rate: FrameRate
         if let known = variableFrameRate[item.id] {
             rate = known
@@ -464,13 +482,7 @@ final class MediaManager: ObservableObject {
         // Every sound track is copied over (a game recording's microphone and voice chat included).
         var audio: [(track: AVAssetTrack, format: CMFormatDescription?)] = []
         for track in entry.streams { audio.append((track, (try? await track.load(.formatDescriptions))?.first)) }
-        let flag = JobFlag()
-        optimizeFlags[item.id] = flag
-        optimizing[item.id] = 0
-        defer {
-            optimizeFlags[item.id] = nil
-            optimizing[item.id] = nil
-        }
+        guard !flag.isCancelled, !Task.isCancelled else { return nil }
         let name = UUID().uuidString + ".mov"
         let url = library.folder.appendingPathComponent(name)
         let id = item.id
@@ -478,7 +490,7 @@ final class MediaManager: ObservableObject {
             DispatchQueue.global(qos: .utility).async {
                 do {
                     try MediaOptimizer.makeConstantRate(asset: entry.asset, video: video, videoFormat: videoFormats.first,
-                                                        audio: audio, traits: traits,
+                                                        audio: audio, trackNames: MediaOptimizer.trackNames(saved), traits: traits,
                                                         transform: transform, range: range, rate: rate, to: url,
                                                         flag: flag) { p in
                         DispatchQueue.main.async { [weak self] in
@@ -497,7 +509,24 @@ final class MediaManager: ObservableObject {
             try? FileManager.default.removeItem(at: url)
             return nil
         }
-        return (name, rate)
+        // Read the completed file in the same order the editor will use. A writer
+        // may assign different IDs, even when it copied every sample unchanged.
+        let copy = AVURLAsset(url: url)
+        let tracks = try? await copy.loadTracks(withMediaType: .audio)
+        let output = await MediaLibrary.audioStreams(of: tracks ?? [])
+        withExtendedLifetime(copy) {}
+        guard tracks != nil, let current = library.entry(item.id), current.asset === entry.asset,
+              current.streams.map({ Int($0.trackID) }) == ids,
+              let streams = MediaOptimizer.verifiedStreams(saved, output: output) else {
+            trackMismatches.insert(id)
+            try? FileManager.default.removeItem(at: url)
+            return nil
+        }
+        guard !flag.isCancelled, !Task.isCancelled else {
+            try? FileManager.default.removeItem(at: url)
+            return nil
+        }
+        return (name, rate, streams)
     }
 
     /// The optimised copy took the item's place. Both files wait: whichever the project uses when it closes stays

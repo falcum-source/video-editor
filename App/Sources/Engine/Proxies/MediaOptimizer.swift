@@ -37,13 +37,42 @@ enum MediaOptimizer {
         return times.sorted()
     }
 
+    /// Track IDs are local to each QuickTime file. Only rebind IDs after
+    /// checking the saved order against the source and the written order
+    /// against the labels attached to the corresponding passthrough inputs.
+    static func matchesSource(_ saved: [MediaAudioStream], ids: [Int]) -> Bool {
+        saved.count == ids.count && Set(ids).count == ids.count && saved.indices.allSatisfy {
+            saved[$0].index == $0 && ids[$0] != 0 && saved[$0].trackID == ids[$0]
+        }
+    }
+
+    static func trackNames(_ saved: [MediaAudioStream]) -> [String] {
+        guard saved.count > 1 else { return [] }
+        let names = saved.compactMap { $0.name?.trimmingCharacters(in: .whitespacesAndNewlines) }
+        if Set(names).count == saved.count, !names.contains("") { return names }
+        return saved.indices.map { "Track \($0 + 1)" }
+    }
+
+    static func verifiedStreams(_ saved: [MediaAudioStream], output: [MediaAudioStream]) -> [MediaAudioStream]? {
+        guard saved.count == output.count, Set(output.map(\.trackID)).count == output.count else { return nil }
+        let names = trackNames(saved)
+        var result = saved
+        for i in saved.indices {
+            guard output[i].index == i, output[i].trackID != 0,
+                  names.isEmpty || output[i].name == names[i] else { return nil }
+            result[i].trackID = output[i].trackID
+        }
+        return result
+    }
+
     /// Writes a constant-rate copy of `asset` to `url` (.mov): every frame of the copy shows the source frame that
     /// was on screen at its time, from the picture's own start to its end, so the copy lasts as long and its sound
     /// stays in step. Every sound track in `audio` is copied as it is, in order (a game recording's microphone and
     /// voice chat stay tracks of their own). The tracks' formats, transform and time range are loaded by the
     /// caller. Blocks: call it off the main thread.
     static func makeConstantRate(asset: AVAsset, video: AVAssetTrack, videoFormat: CMFormatDescription?,
-                                 audio: [(track: AVAssetTrack, format: CMFormatDescription?)], traits: VideoTraits,
+                                 audio: [(track: AVAssetTrack, format: CMFormatDescription?)], trackNames: [String],
+                                 traits: VideoTraits,
                                  transform: CGAffineTransform, range: CMTimeRange, rate: FrameRate, to url: URL,
                                  flag: JobFlag, progress: @escaping (Double) -> Void) throws {
         guard range.isValid, range.duration.isNumeric, range.duration > .zero else { throw ProxyFailure.cantRead }
@@ -68,7 +97,9 @@ enum MediaOptimizer {
         var audioOuts: [(out: AVAssetReaderTrackOutput, format: CMFormatDescription?)] = []
         for (track, format) in audio {
             let out = AVAssetReaderTrackOutput(track: track, outputSettings: nil)
-            if reader.canAdd(out) { reader.add(out); audioOuts.append((out, format)) }
+            guard reader.canAdd(out) else { throw ProxyFailure.cantRead }
+            reader.add(out)
+            audioOuts.append((out, format))
         }
 
         let writer: AVAssetWriter
@@ -97,9 +128,17 @@ enum MediaOptimizer {
         guard writer.canAdd(videoIn) else { throw ProxyFailure.cantWrite }
         writer.add(videoIn)
         var audioPairs: [(input: AVAssetWriterInput, out: AVAssetReaderTrackOutput)] = []
-        for (out, format) in audioOuts {
+        guard trackNames.isEmpty || trackNames.count == audioOuts.count else { throw ProxyFailure.cantWrite }
+        for (index, pair) in audioOuts.enumerated() {
+            let (out, format) = pair
             let input = AVAssetWriterInput(mediaType: .audio, outputSettings: nil, sourceFormatHint: format)
             input.expectsMediaDataInRealTime = false
+            if !trackNames.isEmpty {
+                let label = AVMutableMetadataItem()
+                label.identifier = .quickTimeUserDataTrackName
+                label.value = trackNames[index] as NSString
+                input.metadata = [label]
+            }
             guard writer.canAdd(input) else { throw ProxyFailure.cantWrite }
             writer.add(input)
             audioPairs.append((input, out))

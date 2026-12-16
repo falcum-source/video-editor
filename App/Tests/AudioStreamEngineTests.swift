@@ -362,25 +362,31 @@ final class AudioStreamEngineTests: XCTestCase {
         XCTAssertGreaterThan(samples.high[8], 0.85)
     }
 
+    @MainActor
     func testOptimisedCopyKeepsEverySoundTrack() async throws {
         let (_, library, item) = try await importGame()
         let entry = try XCTUnwrap(library.entry(item.id))
-        let video = try XCTUnwrap(entry.video)
-        let read = await ProxyMaker.traits(of: video)
-        let traits = try XCTUnwrap(read)
-        let (transform, range, formats) = try await video.load(.preferredTransform, .timeRange, .formatDescriptions)
-        var audio: [(track: AVAssetTrack, format: CMFormatDescription?)] = []
-        for track in entry.streams { audio.append((track, try await track.load(.formatDescriptions).first)) }
-        let out = root.appendingPathComponent("optimised.mov")
-        let asset = entry.asset
-        try await Task.detached {
-            try MediaOptimizer.makeConstantRate(asset: asset, video: video, videoFormat: formats.first, audio: audio,
-                                                traits: traits, transform: transform, range: range, rate: .fps30,
-                                                to: out, flag: JobFlag()) { _ in }
-        }.value
-        let copy = AVURLAsset(url: out)
-        let tracks = try await copy.loadTracks(withMediaType: .audio)
-        XCTAssertEqual(tracks.count, 2)
+        let manager = MediaManager(library: library, projectFolder: root)
+        var swapped = entry
+        swapped.audioTracks.reverse()
+        library.install(swapped, for: item.id)
+        let rejected = await manager.makeOptimized(item)
+        XCTAssertNil(rejected)
+        XCTAssertTrue(manager.optimizationTrackMismatch(item.id))
+
+        library.install(entry, for: item.id)
+        let result = await manager.makeOptimized(item)
+        let made = try XCTUnwrap(result)
+        XCTAssertFalse(manager.optimizationTrackMismatch(item.id))
+        var optimized = item
+        optimized.fileName = made.fileName
+        optimized.audioStreams = made.streams
+        let reopened = await library.prepare(optimized)
+        XCTAssertEqual(reopened.streams.count, 2)
+        XCTAssertTrue(reopened.matchesCensorTracks(of: optimized))
+        XCTAssertEqual(made.streams.map(\.name), item.audioStreams?.map(\.name))
+        let output = await MediaLibrary.audioStreams(of: reopened.streams)
+        XCTAssertEqual(output.compactMap(\.name), MediaOptimizer.trackNames(made.streams))
     }
 
     func testCaptionListeningBuildsTheVoiceOnly() async throws {
