@@ -118,8 +118,10 @@ enum ColorGradeRenderer {
         try? CIColorKernel(functionName: "gradeMix", fromMetalLibraryData: $0)
     }
 
-    static func mix(_ a: CIImage, _ b: CIImage, _ t: Double) -> CIImage {
-        if let kernel = mixKernel, let mixed = kernel.apply(extent: a.extent, arguments: [a, b, t]) { return mixed }
+    /// Interpolate premultiplied pixels, including transparent areas
+    /// where a translated shutter sample has no coverage.
+    static func mix(_ a: CIImage, _ b: CIImage, _ t: Double, extent: CGRect? = nil) -> CIImage {
+        if let kernel = mixKernel, let mixed = kernel.apply(extent: extent ?? a.extent, arguments: [a, b, t]) { return mixed }
         return b.applyingFilter("CIDissolveTransition", parameters: [kCIInputTargetImageKey: a, kCIInputTimeKey: 1 - t])
     }
 
