@@ -267,7 +267,11 @@ impl Mixer {
             let peaks = levels.tracks.get(i).copied().unwrap_or(floor);
             self.meters.entry(track.id).or_insert_with(MeterState::new).feed(peaks, floor, dt);
         }
-        self.meters.retain(|id, _| project.track(*id).is_some());
+        for (k, submix) in project.mix().submixes.iter().enumerate() {
+            let peaks = levels.submixes.get(k).copied().unwrap_or(floor);
+            self.meters.entry(submix.id).or_insert_with(MeterState::new).feed(peaks, floor, dt);
+        }
+        self.meters.retain(|id, _| project.track(*id).is_some() || project.submix(*id).is_some());
     }
 
     // MARK: A strip
@@ -350,15 +354,11 @@ impl Mixer {
         let fader_rect = Rect::from_min_max(area.min, Pos2::new(area.left() + 34.0, area.bottom()));
         let meter_rect = Rect::from_min_max(Pos2::new(area.right() - 20.0, area.top()), area.max);
         self.fader(ui, editor, strip, volume, fader_rect, &name);
-        // Submixes have no meter of their own yet: their sound is measured on the tracks going in and the master.
         let state = match strip {
-            MixStrip::Track(id) => Some(self.meters.entry(id).or_insert_with(MeterState::new)),
-            MixStrip::Master => Some(&mut self.master),
-            MixStrip::Submix(_) => None,
+            MixStrip::Track(id) | MixStrip::Submix(id) => self.meters.entry(id).or_insert_with(MeterState::new),
+            MixStrip::Master => &mut self.master,
         };
-        if let Some(state) = state {
-            if meter(ui, state, meter_rect, master, !audible) { state.clipped = false; }
-        }
+        if meter(ui, state, meter_rect, master, !audible) { state.clipped = false; }
 
         // The fader's value and the name.
         let value = Rect::from_min_size(Pos2::new(inner.left(), bottom), Vec2::new(inner.width(), 16.0));
@@ -742,6 +742,7 @@ fn demo_levels(project: &Project) -> AudioLevels {
         n += 1;
         match n { 1 => [-7.5, -9.0], 2 => [-12.0, -12.0], _ => [AudioLevels::FLOOR; 2] }
     }).collect();
+    levels.submixes = project.mix().submixes.iter().map(|_| [-21.0, -19.5]).collect();
     levels
 }
 

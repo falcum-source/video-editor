@@ -244,6 +244,8 @@ enum Target {
     Submix(usize), Send(usize), MixEffect(usize, usize),
     /// An audio effect on a clip, and one of its kind's settings, as `Effect`.
     AudioEffect(usize, usize),
+    /// Clips on audio tracks (what a remix works on).
+    Sound(usize),
 }
 
 fn resolve(project: &Project, target: Target) -> Value {
@@ -291,6 +293,10 @@ fn resolve(project: &Project, target: Target) -> Value {
             let clip = graphics.get(i % graphics.len().max(1));
             if matches!(target, Target::Graphic(_)) { clip.map(|c| c.id) }
             else { clip.and_then(|c| c.graphic.as_ref()?.shapes.first().map(|s| s.id)) }
+        }
+        Target::Sound(i) => {
+            let sounds: Vec<Id> = project.tracks.iter().filter(|t| t.kind == TrackKind::Audio).flat_map(|t| &t.clips).map(|c| c.id).collect();
+            sounds.get(i % sounds.len().max(1)).copied()
         }
         Target::Title(i) => {
             let titles: Vec<&&Clip> = clips.iter().filter(|c| c.title.is_some()).collect();
@@ -751,6 +757,14 @@ fn random_request(rng: &mut Rng, dragging: bool) -> (Value, Vec<(&'static str, T
             (request, vec![("audioEffect", Target::AudioEffect(rng.below(20), rng.below(8)))])
         }
         99..=110 => random_graph_request(rng),
+        // Remix: a plan of a few pieces of the clip's file (shares of its length, made into times on each side).
+        111..=114 => {
+            let pieces: Vec<(f64, f64)> = (0..1 + rng.below(4)).map(|_| { let a = rng.unit() * 0.8; (a, (a + 0.05 + rng.unit() * 0.4).min(1.05)) }).collect();
+            let mut r = json!({"op": "applyMusicRemix", "remixPieces": pieces,
+                               "crossfade": rng.pick(&["none", "short", "beat"]), "beat": rng.time(1)});
+            if rng.chance(40) { r["time"] = json!(rng.time(30)); }
+            (r, vec![("clipID", if rng.chance(80) { Target::Sound(rng.below(8)) } else { clip })])
+        }
         _ => {
             // Fades, volume, opacity and position through setClip: built on each side from its own clip.
             // Now and then its colour too (values out of range on purpose), and new words for a title.
@@ -1312,6 +1326,17 @@ fn concrete(template: &Value, targets: &[(&str, Target)], project: &Project) -> 
     }
     // Shares of the clip's length: the times on the timeline they fall at.
     let clip = request.get("clipID").and_then(|v| serde_json::from_value::<Id>(v.clone()).ok()).and_then(|id| project.clip(id)).cloned();
+    // A remix plan from shares of the clip's file.
+    if let Some(pieces) = request.as_object_mut().and_then(|r| r.remove("remixPieces")) {
+        let length = clip.as_ref().and_then(|c| project.media_item(c.media_id)).map_or(Time::seconds(5.0), |m| m.duration);
+        let at = |share: f64| Time((share * length.0 as f64) as i64);
+        let pieces: Vec<(Time, Time)> = pieces.as_array().unwrap().iter().map(|p| (at(p[0].as_f64().unwrap()), at(p[1].as_f64().unwrap()))).collect();
+        let total: i64 = pieces.iter().map(|(a, b)| (*b - *a).0).sum();
+        let beat = request.as_object_mut().unwrap().remove("beat").unwrap();
+        request["plan"] = json!({"segments": pieces.iter().map(|(a, b)| json!({"sourceStart": a, "sourceEnd": b})).collect::<Vec<_>>(),
+            "jumps": [], "target": total, "duration": total, "beat": beat, "withinTolerance": true,
+            "songRange": {"start": 0, "duration": length}});
+    }
     let time_of = |share: &Value| -> i64 { clip.as_ref().map_or(0, |c| c.start.0 + (share.as_f64().unwrap() * c.duration.0 as f64) as i64) };
     for (from, to) in [("at", "time"), ("handleAt", "handleTime")] {
         if let Some(share) = request.as_object_mut().and_then(|r| r.remove(from)) { request[to] = json!(time_of(&share)); }

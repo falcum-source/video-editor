@@ -6,7 +6,7 @@
 use super::timeline::marker_colour;
 use super::{icons, theme, widgets};
 use crate::editor::Editor;
-use editor_core::{Id, Marker, MarkerColor};
+use editor_core::{Id, Marker, MarkerColor, Time};
 use egui::{Color32, RichText, Sense};
 use std::collections::{HashMap, HashSet};
 
@@ -16,6 +16,8 @@ pub struct MarkersPanel {
     filter: HashSet<MarkerColor>,
     /// Text being typed in a field, by marker and field, until it is kept.
     drafts: HashMap<(Id, Field), String>,
+    /// Words to find in the markers' names and notes.
+    search: String,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -27,6 +29,12 @@ pub fn note_of(m: &Marker) -> &str { m.extra.get("note").and_then(|v| v.as_str()
 /// The markers to list: in time order (the model keeps them so), only the ticked colours when any are.
 pub fn visible<'a>(markers: &'a [Marker], filter: &HashSet<MarkerColor>) -> Vec<&'a Marker> {
     markers.iter().filter(|m| filter.is_empty() || filter.contains(&m.color)).collect()
+}
+
+/// Whether a marker's name or note holds every word of `search` (any case).
+pub fn matches(m: &Marker, search: &str) -> bool {
+    let hay = format!("{} {}", m.name, note_of(m)).to_lowercase();
+    search.to_lowercase().split_whitespace().all(|w| hay.contains(w))
 }
 
 impl MarkersPanel {
@@ -47,13 +55,15 @@ impl MarkersPanel {
             }
             if !self.filter.is_empty() && widgets::plain_button(ui, "All", "Show every colour", true).clicked() { self.filter.clear(); }
         });
+        let find = ui.add(egui::TextEdit::singleline(&mut self.search).hint_text(format!("{}  Find in names and notes", icons::SEARCH)).desired_width(f32::INFINITY));
+        find.widget_info(|| egui::WidgetInfo::text_edit(true, self.search.clone(), "", "Find markers"));
         ui.add_space(4.0);
-        let shown: Vec<Marker> = visible(&editor.project().markers, &self.filter).into_iter().cloned().collect();
+        let shown: Vec<Marker> = visible(&editor.project().markers, &self.filter).into_iter().filter(|m| matches(m, &self.search)).cloned().collect();
         if shown.is_empty() {
             ui.add_space(20.0);
             ui.vertical_centered(|ui| {
                 let words = if total == 0 { "No markers yet. Press M, or the marker button, to add one at the playhead." }
-                    else { "No markers in these colours." };
+                    else if !self.search.trim().is_empty() { "No marker has those words." } else { "No markers in these colours." };
                 ui.label(RichText::new(words).color(theme::TEXT_DIM));
             });
             return;
@@ -82,7 +92,16 @@ impl MarkersPanel {
                                 }
                             }
                         });
-                        ui.label(RichText::new(rate.timecode(m.time)).monospace().size(theme::SMALL_SIZE).color(theme::TEXT_DIM));
+                        ui.label(RichText::new(crate::ui::widgets::time_text(rate, m.time)).monospace().size(theme::SMALL_SIZE).color(theme::TEXT_DIM));
+                        // Its length (0: a marker at one moment), in seconds, on frames.
+                        let mut secs = super::marker_extras::duration_of(&m).as_seconds();
+                        let len = ui.add(egui::DragValue::new(&mut secs).range(0.0..=36_000.0).speed(0.05).suffix(" s").max_decimals(2));
+                        len.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::DragValue, true, format!("Length of {}", m.name)));
+                        let len = len.on_hover_text("Length: a range marker spans this long (0: one moment)");
+                        if len.changed() {
+                            let d = rate.snap(Time::seconds(secs));
+                            editor.update_marker("Marker length", m.id, |x| super::marker_extras::set_duration(x, d));
+                        }
                         let width = (ui.available_width() - theme::CONTROL - 14.0).max(40.0);
                         self.field(ui, editor, &m, Field::Name, "Name", width);
                         let gone = widgets::icon_button(ui, icons::TRASH, &format!("Delete marker {}", m.name), true);
@@ -124,7 +143,7 @@ impl MarkersPanel {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use editor_core::{Project, Time};
+    use editor_core::Project;
 
     #[test]
     fn the_filter_lists_the_ticked_colours_or_all() {
@@ -137,6 +156,17 @@ mod tests {
         filter.insert(MarkerColor::Red);
         let names: Vec<&str> = visible(&p.markers, &filter).iter().map(|m| m.name.as_str()).collect();
         assert_eq!(names, ["a", "c"]);
+    }
+
+    #[test]
+    fn search_finds_words_in_names_and_notes() {
+        let mut p = Project::new("t");
+        let m = p.add_marker(Time::seconds(1.0), "Chorus start", MarkerColor::Red);
+        p.update_marker(m.id, |x| { x.extra.insert("note".into(), "Fix the colour".into()); });
+        assert!(matches(&p.markers[0], "chorus"));
+        assert!(matches(&p.markers[0], "colour CHORUS"));
+        assert!(!matches(&p.markers[0], "verse"));
+        assert!(matches(&p.markers[0], ""));
     }
 
     #[test]

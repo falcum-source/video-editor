@@ -163,6 +163,9 @@ struct Request {
     influence: Option<f64>,
     break_handles: Option<bool>,
     point: Option<crate::keyframe_graph::PathPoint>,
+    /// For `applyMusicRemix`: the plan worked out and how its joins are crossfaded.
+    plan: Option<crate::music_remix::MusicRemixPlan>,
+    crossfade: Option<crate::music_remix::MusicRemixCrossfade>,
     spatial: Option<crate::keyframe_graph::SpatialInterpolation>,
     // For `lumetri`: a colour and the frame's shape.
     rgb: Option<Vec<f64>>,
@@ -947,6 +950,11 @@ impl Session {
 
             // Graphics (graphics.rs).
             // Sound tracks of a file (audio_streams.rs).
+            "applyMusicRemix" => {
+                let (c, plan) = (need(r.clip_id)?, need(r.plan.clone())?);
+                let fade = r.crossfade.unwrap_or_default();
+                perform_any(h, open, "Remix", |p| p.apply_music_remix(&plan, c, r.time, fade).map(|_| ()))?;
+            }
             "setAudioStream" => {
                 let c = need(r.clip_id)?;
                 edit(perform(h, open, "Audio track", |p| p.set_audio_stream(c, r.audio_stream)))?;

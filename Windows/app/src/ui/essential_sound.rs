@@ -177,6 +177,7 @@ pub fn ui(ui: &mut egui::Ui, editor: &mut Editor, state: &mut EssentialSound) {
         }
         Role::Music => {
             loudness(ui, state, editor);
+            effect_row(ui, editor, &clip, "Stereo width", "stereoWidth", "width", 1.0, "0 is mono, 1 the sound as it is, 2 twice as wide", locked);
             if widgets::plain_button(ui, "Duck under dialogue…", "Lower the music while someone speaks (the Auto duck window)", !locked).clicked() { state.ask_duck = true; }
         }
         Role::Effects | Role::Ambience => {
@@ -188,6 +189,7 @@ pub fn ui(ui: &mut egui::Ui, editor: &mut Editor, state: &mut EssentialSound) {
                 }
             });
             effect_row(ui, editor, &clip, "Reverb", "reverb", "mix", 0.3, "Puts the sound in a room", locked);
+            effect_row(ui, editor, &clip, "Stereo width", "stereoWidth", "width", 1.0, "0 is mono, 1 the sound as it is, 2 twice as wide", locked);
             if role == Role::Ambience {
                 effect_row(ui, editor, &clip, "Soften the highs", "lowPass", "frequency", 8000.0, "Takes the edge off the top, so it sits behind the dialogue", locked);
             }

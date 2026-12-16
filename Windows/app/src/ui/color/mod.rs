@@ -184,7 +184,7 @@ impl ColorPanel {
             .filter(|c| c.id != clip.id && c.title.is_none())
             .filter_map(|c| {
                 let item = project.media_item(c.media_id)?;
-                (item.kind != MediaKind::Title).then(|| (c.id, format!("{} · {}", item.name, rate.timecode(c.start))))
+                (item.kind != MediaKind::Title).then(|| (c.id, format!("{} · {}", item.name, crate::ui::widgets::time_text(rate, c.start))))
             }).collect();
         if references.is_empty() {
             hint(ui, "Add another video or photo to match its colour.");

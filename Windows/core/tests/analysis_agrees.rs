@@ -191,3 +191,62 @@ fn silences_agree_with_swift() {
         assert_eq!(ours, their_ranges, "{rate:?}");
     }
 }
+
+/// A made-up song: a click on every beat (louder on the bar's first) over chords that change every bar in a
+/// repeating four-bar pattern, so there are places that sound the same to join.
+fn song(bpm: f64, seconds: f64, rate: f64) -> AnalysisSignal {
+    let n = (seconds * rate) as usize;
+    let beat = 60.0 / bpm;
+    let chords: [[f64; 3]; 4] = [[220.0, 277.18, 329.63], [246.94, 311.13, 369.99], [196.0, 246.94, 293.66], [174.61, 220.0, 261.63]];
+    let mut samples = vec![0f32; n];
+    for (i, s) in samples.iter_mut().enumerate() {
+        let t = i as f64 / rate;
+        // A little silence before the music starts and after it ends.
+        if !(0.5..seconds - 0.7).contains(&t) { continue; }
+        let m = t - 0.5;
+        let bar = (m / (4.0 * beat)) as usize;
+        let chord = chords[bar % 4];
+        let mut v = chord.iter().map(|f| (2.0 * std::f64::consts::PI * f * t).sin()).sum::<f64>() * 0.08;
+        let into = m % beat;
+        if into < 0.03 {
+            let accent = if ((m / beat) as usize) % 4 == 0 { 0.9 } else { 0.5 };
+            v += accent * (1.0 - into / 0.03) * (2.0 * std::f64::consts::PI * 1800.0 * t).sin();
+        }
+        *s = v as f32;
+    }
+    AnalysisSignal::new(rate, samples)
+}
+
+#[test]
+fn music_remix_agrees_with_swift() {
+    use editor_core::music_remix::{self, MusicRemixPlan, MusicRemixSettings};
+    let Some(mut swift) = Swift::start() else { return };
+    let rate = AnalysisSignal::STANDARD_RATE;
+    let signal = song(120.0, 40.0, rate);
+    let settings = MusicRemixSettings::default();
+    let mut planned = 0;
+    for (target, keep) in [(20.0, 2), (31.3, 2), (55.0, 2), (12.0, 1), (39.0, 2), (3.0, 2), (95.0, 0)] {
+        let settings = MusicRemixSettings { keep_intro_bars: keep, keep_outro_bars: keep, ..settings };
+        let theirs = swift.analyze(json!({"kind": "musicRemix", "sampleRate": rate, "samples": signal.samples,
+                                          "target": Time::seconds(target), "remixSettings": settings}));
+        let ours = music_remix::plan_remix(&signal, None, Time::seconds(target), &settings, &mut |_| {}, &|| false);
+        match (ours, theirs["plan"].is_null()) {
+            (Ok(ours), false) => {
+                let theirs: MusicRemixPlan = serde_json::from_value(theirs["plan"].clone()).unwrap();
+                assert_eq!(ours.segments, theirs.segments, "{target}: segments");
+                assert_eq!(ours.duration, theirs.duration, "{target}");
+                assert_eq!(ours.within_tolerance, theirs.within_tolerance, "{target}");
+                assert_eq!(ours.song_range, theirs.song_range, "{target}");
+                assert!((ours.beat.0 - theirs.beat.0).abs() <= 1, "{target}: beat");
+                for (a, b) in ours.jumps.iter().zip(&theirs.jumps) {
+                    assert_eq!((a.from, a.to, a.on_downbeat, a.keeps_bar), (b.from, b.to, b.on_downbeat, b.keeps_bar), "{target}");
+                    assert!((a.similarity - b.similarity).abs() < 1e-5, "{target}: similarity");
+                }
+                planned += 1;
+            }
+            (Err(e), true) => eprintln!("{target}: both refused ({e}, Swift: {})", theirs["remixError"]),
+            (ours, _) => panic!("{target}: one side planned: rust {ours:?}, swift {theirs}"),
+        }
+    }
+    assert!(planned >= 4, "only {planned} remixes were planned");
+}

@@ -808,12 +808,17 @@ impl Voice {
 }
 
 /// Each track's loudest sample (left, right) in the blocks mixed since the last reading, by the track's place in
-/// the project. Fixed size, so the sound thread never allocates; tracks past the end aren't metered.
-pub struct TrackPeaks(pub [[f32; 2]; MAX_METERED_TRACKS]);
+/// the project; then each submix's, by its place in the mixer (from `SUBMIX_METERS`). Fixed size, so the sound
+/// thread never allocates; tracks and submixes past the end aren't metered.
+pub struct TrackPeaks(pub [[f32; 2]; METER_SLOTS]);
 pub const MAX_METERED_TRACKS: usize = 64;
+pub const MAX_METERED_SUBMIXES: usize = 16;
+/// The slot of the first submix's meter.
+pub const SUBMIX_METERS: usize = MAX_METERED_TRACKS;
+const METER_SLOTS: usize = MAX_METERED_TRACKS + MAX_METERED_SUBMIXES;
 
 impl TrackPeaks {
-    pub fn new() -> TrackPeaks { TrackPeaks([[0.0; 2]; MAX_METERED_TRACKS]) }
+    pub fn new() -> TrackPeaks { TrackPeaks([[0.0; 2]; METER_SLOTS]) }
 }
 
 impl Default for TrackPeaks {
@@ -934,6 +939,7 @@ impl MeterAccumulator {
                 .then(|| super::audio_fx::meter::lufs(taken.momentary_power).max(AudioLevels::FLOOR)),
             tracks: taken.tracks.0.iter().take(track_count.min(MAX_METERED_TRACKS))
                 .map(|p| [db(p[0] as f64), db(p[1] as f64)]).collect(),
+            submixes: taken.tracks.0[SUBMIX_METERS..].iter().map(|p| [db(p[0] as f64), db(p[1] as f64)]).collect(),
         }
     }
 }
