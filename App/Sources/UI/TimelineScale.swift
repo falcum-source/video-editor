@@ -47,7 +47,8 @@ struct TimelineScale {
     }
 }
 
-/// The clip layout is stable while scrolling within the same 256-point sections and track rows.
+/// Keep a long clip's existing thumbnails and waveform until its mounted slice
+/// approaches either edge. Crossing a grid line must not restart both requests.
 struct TimelineClipWindow: Equatable {
     let span: Range<CGFloat>
     let rows: Range<Int>
@@ -55,14 +56,30 @@ struct TimelineClipWindow: Equatable {
     private let rowHeight: CGFloat
     private let pointsPerSecond: CGFloat
 
-    init(bounds: CGRect, rowHeight: CGFloat, rowCount: Int, pointsPerSecond: CGFloat) {
+    init(bounds: CGRect, rowHeight: CGFloat, rowCount: Int, pointsPerSecond: CGFloat,
+         previous: TimelineClipWindow? = nil) {
         width = bounds.width
         self.rowHeight = rowHeight
         self.pointsPerSecond = pointsPerSecond
         let left = bounds.minX - width / 2
-        let lower = floor(left / 256) * 256
-        let upper = ceil((left + width) / 256) * 256
-        span = lower..<upper
+        let right = left + width
+        // Aim for eight seconds across both edges. At low zoom each
+        // extra point can mount many short clips, so use a smaller buffer.
+        let buffer = min(384, max(288, pointsPerSecond * 8))
+        let ahead = buffer - 64
+        if let previous, previous.width == width, previous.pointsPerSecond == pointsPerSecond {
+            // A 44-point cut button can enter before the clip itself. Keep at
+            // least 32 points mounted and leave room for a small reversal.
+            if left < previous.span.lowerBound + 32 {
+                span = (left - ahead)..<(right + 64)
+            } else if right > previous.span.upperBound - 32 {
+                span = (left - 64)..<(right + ahead)
+            } else {
+                span = previous.span
+            }
+        } else {
+            span = (left - buffer / 2)..<(right + buffer / 2)
+        }
         let first = Int(floor(bounds.minY / rowHeight))
         let end = Int(ceil(bounds.maxY / rowHeight))
         rows = (first..<end).clamped(to: 0..<rowCount)

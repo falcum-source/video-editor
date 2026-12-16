@@ -507,7 +507,8 @@ final class TimelineSurface: UIView, UIScrollViewDelegate {
         // UIKit scrolls existing clip views. Handles and cut buttons still follow every offset.
         defer { positionHandles() }
         let window = TimelineClipWindow(bounds: scroll.bounds, rowHeight: rowHeight,
-                                        rowCount: rows.count, pointsPerSecond: scale.pointsPerSecond)
+                                        rowCount: rows.count, pointsPerSecond: scale.pointsPerSecond,
+                                        previous: clipWindow)
         guard window != clipWindow else { return }
         var stale = Set(visible.keys)
         for index in window.rows {

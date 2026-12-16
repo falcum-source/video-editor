@@ -77,6 +77,79 @@ final class TimelineCutWindowTests: XCTestCase {
         XCTAssertTrue(hidden.isEmpty, "Reused timeline views must be visible")
     }
 
+    func testPlaybackAcrossDenseCutsAndLongRecordings() {
+        // A 1280-point iPad minus the track headers. Three picture tracks
+        // and two audio tracks share the same 25-minute timeline.
+        let media = UUID()
+        let scale = TimelineScale(rate: .fps30, duration: Time(seconds: 1500))
+        let rows: [[Clip]] = [1.0, 0.5, 750, 750, 7.5].map { seconds in
+            (0..<Int(1500 / seconds)).map { index in
+                Clip(mediaID: media, start: Time(seconds: Double(index) * seconds), duration: Time(seconds: seconds))
+            }
+        }
+        var previous: TimelineClipWindow?
+        var mounted: [UUID: Range<CGFloat>] = [:]
+        var layouts = 0, tiles = 0, waveforms = 0, peak = 0
+        for tick in 0..<(120 * 120) {
+            let bounds = CGRect(x: CGFloat(tick) * 72 / 120, y: 0, width: 1186, height: 350)
+            let window = TimelineClipWindow(bounds: bounds, rowHeight: 70, rowCount: rows.count,
+                                            pointsPerSecond: scale.pointsPerSecond, previous: previous)
+            // Even a cut centred just outside the frame must still be mounted.
+            XCTAssertLessThanOrEqual(window.span.lowerBound, bounds.minX - 593 - 22)
+            XCTAssertGreaterThanOrEqual(window.span.upperBound, bounds.minX + 593 + 22)
+            guard window != previous else { continue }
+            previous = window
+            layouts += 1
+            var next: [UUID: Range<CGFloat>] = [:]
+            for row in window.rows {
+                for clip in scale.visible(rows[row], in: window.span) {
+                    let slice = (scale.x(clip.start)..<scale.x(clip.end)).clamped(to: window.span)
+                    next[clip.id] = slice
+                    // As in paint(), only new or reframed slices request media.
+                    guard mounted[clip.id] != slice else { continue }
+                    if row < 3 { tiles += Int(ceil((slice.upperBound - slice.lowerBound) / 72)) }
+                    else { waveforms += 1 }
+                }
+            }
+            mounted = next
+            peak = max(peak, mounted.count)
+        }
+        XCTAssertLessThan(layouts, 35)
+        XCTAssertLessThan(tiles, 1250)
+        XCTAssertLessThan(waveforms, 115)
+        XCTAssertLessThan(peak, 80)
+    }
+
+    func testSmallReversalsKeepSlicesButSeeksZoomAndRowsRefresh() {
+        func window(_ x: CGFloat, y: CGFloat = 0, width: CGFloat = 1186,
+                    zoom: CGFloat = 72, previous: TimelineClipWindow? = nil) -> TimelineClipWindow {
+            TimelineClipWindow(bounds: CGRect(x: x, y: y, width: width, height: 140),
+                               rowHeight: 70, rowCount: 10, pointsPerSecond: zoom, previous: previous)
+        }
+        let start = window(849)
+        for delta: CGFloat in [-1, 1, -12, 12] {
+            XCTAssertEqual(window(849 + delta, previous: start), start)
+        }
+        let next = window(8000, previous: start)
+        XCTAssertTrue(next.span.contains(8593))
+        XCTAssertEqual(window(7980, previous: next), next)
+        let back = window(849, previous: next)
+        XCTAssertTrue(back.span.contains(256))
+        XCTAssertEqual(window(860, previous: back), back)
+        XCTAssertNotEqual(window(849, width: 960, previous: start), start)
+        XCTAssertNotEqual(window(849, zoom: 144, previous: start), start)
+        for zoom: CGFloat in [0.1, 4, 12, 36] {
+            let dense = window(849, zoom: zoom, previous: start)
+            let forward = window(1000, zoom: zoom, previous: dense)
+            for span in [dense.span, forward.span] {
+                XCTAssertLessThanOrEqual(span.upperBound - span.lowerBound, 1186 + 288)
+            }
+        }
+        let down = window(849, y: 140, previous: start)
+        XCTAssertEqual(down.rows, 2..<4)
+        XCTAssertEqual(down.span, start.span)
+    }
+
     func testReplayAndSeeksPreserveEveryVisibleCut() {
         let buttons = (0..<64).map { i in
             CGRect(x: CGFloat(i) * 72 - 22, y: CGFloat(i % 3) * 70, width: 44, height: 44)
@@ -89,7 +162,8 @@ final class TimelineCutWindowTests: XCTestCase {
         for tick in 0..<2400 {
             let x = CGFloat(tick % 1200) * 72 / 120
             let viewport = CGRect(x: x, y: 0, width: 960, height: 195)
-            let clips = TimelineClipWindow(bounds: viewport, rowHeight: 70, rowCount: 3, pointsPerSecond: 72)
+            let clips = TimelineClipWindow(bounds: viewport, rowHeight: 70, rowCount: 3,
+                                           pointsPerSecond: 72, previous: clipWindow)
             if clipWindow != clips {
                 clipWindow = clips
                 window = nil
