@@ -19,7 +19,7 @@ final class StudioWorkspaceTests: XCTestCase {
         let clip = app.buttons.matching(NSPredicate(
             format: "identifier BEGINSWITH 'editor.clip.' AND label BEGINSWITH 'Red,'"
         )).firstMatch
-        XCTAssertTrue(clip.waitForExistence(timeout: 5))
+        XCTAssertTrue(clip.appears(within: 5))
         if clip.isSelected { clip.tap() }
         XCTAssertFalse(clip.isSelected)
         let quality = app.buttons["Preview quality"].firstMatch
@@ -43,7 +43,7 @@ final class StudioWorkspaceTests: XCTestCase {
         // Open Effects before selecting anything, then toggle the timeline clip while
         // the browser is open. Neither selection nor dismissal may split the dock.
         effects.tap()
-        XCTAssertTrue(app.scrollViews["editor.effectBrowser"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.scrollViews["editor.effectBrowser"].appears(within: 5))
         checkDock()
         for selected in [true, false, true] {
             clip.tap()
@@ -65,7 +65,7 @@ final class StudioWorkspaceTests: XCTestCase {
         app.buttons["Layout"].tap()
         app.descendants(matching: .any)["Show both effects panels"].firstMatch.tap()
         let combine = app.buttons["Combine effects tabs"]
-        XCTAssertTrue(combine.waitForExistence(timeout: 4))
+        XCTAssertTrue(combine.appears(within: 4))
         let dockedEdge = quality.frame.maxX
         XCTAssertLessThan(dockedEdge, rightEdge)
         app.buttons["Project"].tap()
@@ -74,11 +74,11 @@ final class StudioWorkspaceTests: XCTestCase {
         app.buttons["Effects"].tap()
         XCTAssertEqual(quality.frame.maxX, dockedEdge, accuracy: 1)
         let tile = app.buttons["effect.add.motionBlur"]
-        XCTAssertTrue(tile.waitForExistence(timeout: 4))
+        XCTAssertTrue(tile.appears(within: 4))
         XCTAssertGreaterThanOrEqual(tile.frame.height, 44)
         tile.tap()
         let slider = app.sliders["effect.parameter.motionBlur.shutterAngle"]
-        XCTAssertTrue(slider.waitForExistence(timeout: 4))
+        XCTAssertTrue(slider.appears(within: 4))
         XCTAssertLessThan(tile.frame.maxX, play.frame.minX)
         XCTAssertLessThan(play.frame.maxX, slider.frame.minX)
         app.buttons["Add Shutter angle keyframe"].tap()
@@ -92,7 +92,7 @@ final class StudioWorkspaceTests: XCTestCase {
         let browser = app.scrollViews["editor.effectBrowser"].firstMatch
         for title in ["Gaming", "Presets"] {
             let menu = browser.buttons[title].firstMatch
-            XCTAssertTrue(menu.waitForExistence(timeout: 4))
+            XCTAssertTrue(menu.appears(within: 4))
             assertMinimumTouchTarget(menu, name: title)
             XCTAssertGreaterThanOrEqual(menu.frame.minX, browser.frame.minX - 1)
             XCTAssertLessThanOrEqual(menu.frame.maxX, browser.frame.maxX + 1)
@@ -100,7 +100,7 @@ final class StudioWorkspaceTests: XCTestCase {
         browser.buttons["Gaming"].firstMatch.tap()
         app.buttons["Mirror"].tap()
         let mode = app.buttons["Mode"].firstMatch
-        XCTAssertTrue(mode.waitForExistence(timeout: 4))
+        XCTAssertTrue(mode.appears(within: 4))
         mode.tap()
         app.descendants(matching: .any)["Four ways"].firstMatch.tap()
         let gaming = XCTAttachment(screenshot: app.screenshot())
@@ -109,18 +109,18 @@ final class StudioWorkspaceTests: XCTestCase {
         add(gaming)
         browser.buttons["Presets"].firstMatch.tap()
         app.buttons["Cinematic bars"].tap()
-        XCTAssertTrue(app.buttons["effect.remove.letterbox"].waitForExistence(timeout: 4))
+        XCTAssertTrue(app.buttons["effect.remove.letterbox"].appears(within: 4))
         app.buttons["Undo"].tap()
         XCTAssertFalse(app.buttons["effect.remove.letterbox"].exists)
         app.buttons["Combine effects tabs"].tap()
-        XCTAssertTrue(app.buttons["Effect Controls"].waitForExistence(timeout: 4))
+        XCTAssertTrue(app.buttons["Effect Controls"].appears(within: 4))
         app.buttons["Layout"].tap()
         app.descendants(matching: .any)["Show both effects panels"].firstMatch.tap()
         app.buttons["Layout"].tap()
         app.buttons["Arrange panels"].tap()
         app.buttons["Effect Controls panel menu"].tap()
         app.buttons["Restore layout"].tap()
-        XCTAssertTrue(controls.waitForExistence(timeout: 4))
+        XCTAssertTrue(controls.appears(within: 4))
         XCTAssertFalse(combine.exists)
         XCTAssertEqual(quality.frame.maxX, rightEdge, accuracy: 1)
     }

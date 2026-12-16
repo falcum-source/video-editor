@@ -17,12 +17,12 @@ final class ArchiveImportTests: XCTestCase {
         let demo = app.buttons["Open Demo"]
         XCTAssertTrue(demo.waitForExistence(timeout: 30))
         let open = app.buttons["Open archive"]
-        XCTAssertTrue(open.waitForExistence(timeout: 5))
+        XCTAssertTrue(open.appears(within: 5))
         open.tap()
 
         // Stop before opening Files so personal documents never appear in the screenshot.
         let files = app.buttons["Choose archive in Files"]
-        XCTAssertTrue(files.waitForExistence(timeout: 5))
+        XCTAssertTrue(files.appears(within: 5))
         XCTAssertTrue(files.isHittable)
         let bar = app.navigationBars["Open archive"]
         let close = bar.buttons["Close"]
@@ -34,7 +34,7 @@ final class ArchiveImportTests: XCTestCase {
 
         close.tap()
         XCTAssertTrue(files.waitForNonExistence(timeout: 5))
-        XCTAssertTrue(demo.waitForExistence(timeout: 5))
+        XCTAssertTrue(demo.appears(within: 5))
         XCTAssertTrue(open.isHittable)
     }
 }

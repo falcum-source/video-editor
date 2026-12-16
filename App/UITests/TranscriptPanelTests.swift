@@ -16,7 +16,7 @@ final class TranscriptPanelTests: XCTestCase {
         XCTAssertEqual(XCTWaiter.wait(for: [local], timeout: 5), .completed)
         app.buttons["Transcript source"].tap()
         app.buttons["Tone"].tap()
-        XCTAssertTrue(app.staticTexts["Choose a passage to insert"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["Choose a passage to insert"].appears(within: 5))
         XCTAssertEqual(privacy.value as? String, "1")
         XCTAssertTrue(app.buttons["Speech language"].exists)
         capture(app, "On-device transcription choices")
@@ -30,7 +30,7 @@ final class TranscriptPanelTests: XCTestCase {
         app.buttons["Close"].firstMatch.tap()
         app.buttons["Auto captions"].tap()
         let shared = app.switches["captions.onDeviceOnly"]
-        XCTAssertTrue(shared.waitForExistence(timeout: 5))
+        XCTAssertTrue(shared.appears(within: 5))
         XCTAssertEqual(shared.value as? String, "0")
         if original == "1" { shared.tap() }
     }
@@ -44,9 +44,9 @@ final class TranscriptPanelTests: XCTestCase {
         defer { device.orientation = original }
 
         let app = openTranscript(["-demo"])
-        XCTAssertTrue(app.buttons["Transcribe"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["Transcribe"].appears(within: 5))
         let guidance = app.staticTexts["Select words, then choose Assign speaker in Word options to label the voices."]
-        XCTAssertTrue(guidance.waitForExistence(timeout: 5))
+        XCTAssertTrue(guidance.appears(within: 5))
         XCTAssertFalse(app.buttons["Word options"].exists)
         capture(app, "Transcribe timeline")
         app.buttons["Auto censor"].tap()
@@ -61,7 +61,7 @@ final class TranscriptPanelTests: XCTestCase {
         XCTAssertTrue(app.buttons["Preview cuts"].waitForExistence(timeout: 5))
         capture(app, "Review filler words and pauses")
         app.buttons["Close"].firstMatch.tap()
-        XCTAssertTrue(app.buttons["Transcribe"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["Transcribe"].appears(within: 5))
     }
 
     #if DEBUG
@@ -70,14 +70,14 @@ final class TranscriptPanelTests: XCTestCase {
         continueAfterFailure = false
         let app = openTranscript(["-demo", "-demoSpeakers"])
         let search = app.textFields["Find words"]
-        XCTAssertTrue(search.waitForExistence(timeout: 5))
+        XCTAssertTrue(search.appears(within: 5))
         search.tap()
         search.typeText("you hear\n")
         let review = app.buttons["Review matches"]
-        XCTAssertTrue(review.waitForExistence(timeout: 5))
+        XCTAssertTrue(review.appears(within: 5))
         review.tap()
         let hit = app.buttons["transcript.match.1"]
-        XCTAssertTrue(hit.waitForExistence(timeout: 5))
+        XCTAssertTrue(hit.appears(within: 5))
         XCTAssertFalse(app.buttons["Delete selected"].isEnabled)
         hit.tap()
         XCTAssertTrue(app.buttons["Delete selected"].isEnabled)
@@ -87,7 +87,7 @@ final class TranscriptPanelTests: XCTestCase {
         hit.tap()
         XCTAssertFalse(app.buttons["Lift selected"].isEnabled)
         app.buttons["Cancel"].tap()
-        XCTAssertTrue(app.staticTexts["2 selected"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["2 selected"].appears(within: 5))
     }
 
     @MainActor
@@ -95,11 +95,11 @@ final class TranscriptPanelTests: XCTestCase {
         continueAfterFailure = false
         let app = openTranscript(["-demo", "-demoSpeakers"])
         let review = app.buttons["Review speakers"]
-        XCTAssertTrue(review.waitForExistence(timeout: 5))
+        XCTAssertTrue(review.appears(within: 5))
         review.tap()
-        XCTAssertTrue(app.staticTexts["4 selected"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["4 selected"].appears(within: 5))
         app.buttons["Next speaker passage"].tap()
-        XCTAssertTrue(app.staticTexts["3 selected"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["3 selected"].appears(within: 5))
         app.buttons["Play speaker passage"].tap()
         // The entire reply can play while XCTest waits for the app to become idle.
         // A manual stop or failed play must not satisfy this completion check.
@@ -116,7 +116,7 @@ final class TranscriptPanelTests: XCTestCase {
                                                  object: filter)
         XCTAssertEqual(XCTWaiter.wait(for: [enabled], timeout: 5), .completed)
         app.buttons["Previous speaker passage"].tap()
-        XCTAssertTrue(app.staticTexts["4 selected"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["4 selected"].appears(within: 5))
         filter.tap()
         XCTAssertTrue(app.staticTexts["3 selected"].waitForExistence(timeout: 5))
         capture(app, "Review unlabelled speaker passage")
@@ -125,8 +125,8 @@ final class TranscriptPanelTests: XCTestCase {
         // UIKit can publish the menu buttons before it has activation points.
         // Wait for the menu contents, then let tap resolve the final hit point.
         let second = app.buttons["Speaker 2"].firstMatch
-        XCTAssertTrue(second.waitForExistence(timeout: 5))
-        XCTAssertTrue(app.buttons["New speaker"].firstMatch.waitForExistence(timeout: 5))
+        XCTAssertTrue(second.appears(within: 5))
+        XCTAssertTrue(app.buttons["New speaker"].firstMatch.appears(within: 5))
         XCTAssertTrue(second.isEnabled)
         second.tap()
         let confirmAssign = app.alerts["Assign Speaker 2?"].buttons["Assign"]
@@ -137,7 +137,7 @@ final class TranscriptPanelTests: XCTestCase {
             object: filter)
         XCTAssertEqual(XCTWaiter.wait(for: [restored], timeout: 5), .completed)
         app.buttons["Close speaker review"].tap()
-        XCTAssertTrue(review.waitForExistence(timeout: 5))
+        XCTAssertTrue(review.appears(within: 5))
     }
 
     @MainActor
@@ -148,17 +148,17 @@ final class TranscriptPanelTests: XCTestCase {
         XCTAssertTrue(source.waitForHittable())
         source.tap()
         app.buttons["Tone"].tap()
-        XCTAssertTrue(app.buttons["Retranscribe"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["Retranscribe"].appears(within: 5))
         let review = app.buttons["Review speakers"]
         XCTAssertTrue(review.waitForHittable())
         review.tap()
-        XCTAssertTrue(app.staticTexts["4 selected"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["4 selected"].appears(within: 5))
         app.buttons["Play speaker passage"].tap()
         let finished = NSPredicate(format: "label == 'Play speaker passage' AND value == 'Passage finished'")
         XCTAssertTrue(app.buttons.matching(finished).firstMatch.waitForExistence(timeout: 10))
         app.buttons["Clear speaker"].tap()
         let alert = app.alerts["Clear speaker?"]
-        XCTAssertTrue(alert.waitForExistence(timeout: 5))
+        XCTAssertTrue(alert.appears(within: 5))
         let scope = NSPredicate(format: "label CONTAINS '4 source words in 1 recording' AND label CONTAINS '4 word appearances'")
         XCTAssertTrue(alert.staticTexts.matching(scope).firstMatch.exists)
         capture(app, "Review source speaker scope")
@@ -177,25 +177,25 @@ final class TranscriptPanelTests: XCTestCase {
         let options = app.buttons["Word options"]
         func selectParagraph(_ count: Int) {
             let search = app.textFields["Find words"]
-            XCTAssertTrue(search.waitForExistence(timeout: 5))
+            XCTAssertTrue(search.appears(within: 5))
             search.tap()
             search.typeText("hear\n")
-            XCTAssertTrue(app.staticTexts["1 selected"].waitForExistence(timeout: 5))
+            XCTAssertTrue(app.staticTexts["1 selected"].appears(within: 5))
             options.tap()
             app.buttons["Select paragraph"].tap()
-            XCTAssertTrue(app.staticTexts["\(count) selected"].waitForExistence(timeout: 5))
+            XCTAssertTrue(app.staticTexts["\(count) selected"].appears(within: 5))
         }
 
         selectParagraph(4)
         for action in ["Cancel", "Assign"] {
             options.tap()
             app.buttons["Assign speaker"].tap()
-            XCTAssertTrue(app.buttons["Speaker 1"].waitForExistence(timeout: 5))
+            XCTAssertTrue(app.buttons["Speaker 1"].appears(within: 5))
             XCTAssertTrue(app.buttons["Speaker 2"].exists)
             if action == "Cancel" { capture(app, "Choose a numbered speaker") }
             app.buttons["Speaker 2"].tap()
             let alert = app.alerts["Assign Speaker 2?"]
-            XCTAssertTrue(alert.waitForExistence(timeout: 5))
+            XCTAssertTrue(alert.appears(within: 5))
             alert.buttons[action].tap()
             XCTAssertTrue(alert.waitForNonExistence(timeout: 5))
             if action == "Cancel" { XCTAssertTrue(app.staticTexts["4 selected"].exists) }

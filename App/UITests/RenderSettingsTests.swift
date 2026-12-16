@@ -18,10 +18,10 @@ final class RenderSettingsTests: XCTestCase {
         XCTAssertEqual(XCTWaiter.wait(for: [ready], timeout: 30), .completed)
         app.buttons["Layout"].tap()
         let settings = app.buttons["Render cache"]
-        XCTAssertTrue(settings.waitForExistence(timeout: 5))
+        XCTAssertTrue(settings.appears(within: 5))
         settings.tap()
         let limit = app.buttons["Cache limit"]
-        XCTAssertTrue(limit.waitForExistence(timeout: 5))
+        XCTAssertTrue(limit.appears(within: 5))
         XCTAssertTrue(app.switches["Render when idle"].exists)
         let shot = XCTAttachment(screenshot: app.screenshot())
         shot.name = "Render cache"
@@ -32,14 +32,14 @@ final class RenderSettingsTests: XCTestCase {
         XCTAssertTrue(proxies.isHittable)
         proxies.tap()
         let measure = app.buttons["Refresh storage"]
-        XCTAssertTrue(measure.waitForExistence(timeout: 5))
+        XCTAssertTrue(measure.appears(within: 5))
         XCTAssertTrue(app.buttons["Make all proxies"].exists)
         let proxyShot = XCTAttachment(screenshot: app.screenshot())
         proxyShot.name = "Proxy mode and storage"
         proxyShot.lifetime = .keepAlways
         add(proxyShot)
         app.navigationBars.buttons.firstMatch.tap()
-        XCTAssertTrue(limit.waitForExistence(timeout: 5))
+        XCTAssertTrue(limit.appears(within: 5))
 
         limit.tap()
         XCTAssertTrue(app.buttons["5 GB"].waitForExistence(timeout: 4))

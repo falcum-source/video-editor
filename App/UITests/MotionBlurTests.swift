@@ -16,18 +16,18 @@ final class MotionBlurTests: XCTestCase {
         }
         restoreEditorLayout(app)
         let red = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Red,'")).firstMatch
-        XCTAssertTrue(red.waitForExistence(timeout: 5))
+        XCTAssertTrue(red.appears(within: 5))
         if !red.isSelected { red.tap() }
         app.buttons["Effects"].tap()
 
         let addEffect = app.buttons["effect.add.motionBlur"]
-        XCTAssertTrue(addEffect.waitForExistence(timeout: 3))
+        XCTAssertTrue(addEffect.appears(within: 3))
         let first = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'effect.add.'")).firstMatch
         XCTAssertEqual(first.identifier, addEffect.identifier)
         addEffect.tap()
         let shutter = app.sliders["effect.parameter.motionBlur.shutterAngle"]
         let quality = app.sliders["effect.parameter.motionBlur.quality"]
-        XCTAssertTrue(shutter.waitForExistence(timeout: 3))
+        XCTAssertTrue(shutter.appears(within: 3))
         XCTAssertTrue(quality.exists)
         XCTAssertEqual(shutter.value as? String, "180°")
         XCTAssertEqual(quality.value as? String, "2")
@@ -40,7 +40,7 @@ final class MotionBlurTests: XCTestCase {
         shot.lifetime = .keepAlways
         add(shot)
         undoInspectorEdit(app, expecting: "Adjust effect")
-        XCTAssertTrue(app.staticTexts["Optical flow at quarter resolution"].waitForExistence(timeout: 4))
+        XCTAssertTrue(app.staticTexts["Optical flow at quarter resolution"].appears(within: 4))
         XCTAssertEqual(quality.value as? String, "2")
     }
 }

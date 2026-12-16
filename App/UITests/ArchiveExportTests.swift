@@ -17,15 +17,15 @@ final class ArchiveExportTests: XCTestCase {
         XCTAssertTrue(menu.waitForExistence(timeout: 30))
         menu.tap()
         let archive = app.buttons["Export archive"]
-        XCTAssertTrue(archive.waitForExistence(timeout: 5))
+        XCTAssertTrue(archive.appears(within: 5))
         archive.tap()
         let all = app.buttons["All media"]
-        XCTAssertTrue(all.waitForExistence(timeout: 5))
+        XCTAssertTrue(all.appears(within: 5))
         XCTAssertTrue(all.isSelected)
         XCTAssertFalse(app.buttons["Save a copy"].exists)
         app.buttons["Used parts only"].tap()
         let handles = app.descendants(matching: .any)["archive.handles"]
-        XCTAssertTrue(handles.waitForExistence(timeout: 5))
+        XCTAssertTrue(handles.appears(within: 5))
         // Demo projects must never offer a write into the tester's personal iCloud Drive.
         XCTAssertFalse(app.buttons["Save to iCloud Drive"].exists)
         XCTAssertTrue(app.buttons["Prepare for sharing"].isEnabled)
@@ -43,7 +43,7 @@ final class ArchiveExportTests: XCTestCase {
         XCTAssertTrue(app.staticTexts["Media will need to be relinked."].exists)
         capture(app, "Archive ready to share")
         app.buttons["Done"].tap()
-        XCTAssertTrue(menu.waitForExistence(timeout: 5))
+        XCTAssertTrue(menu.appears(within: 5))
     }
 
     @MainActor

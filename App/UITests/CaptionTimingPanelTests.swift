@@ -12,19 +12,19 @@ final class CaptionTimingPanelTests: XCTestCase {
         XCTAssertEqual(XCTWaiter.wait(for: [ready], timeout: 30), .completed)
         app.buttons["Add title"].tap()
         let words = app.textViews["title.text"]
-        XCTAssertTrue(words.waitForExistence(timeout: 5))
+        XCTAssertTrue(words.appears(within: 5))
         words.tap()
         words.typeText("Last train home")
         app.buttons["Done"].firstMatch.tap()
         app.buttons["Auto captions"].tap()
         let track = app.buttons["captions.track"]
-        XCTAssertTrue(track.waitForExistence(timeout: 5))
+        XCTAssertTrue(track.appears(within: 5))
         track.tap()
         let titleTrack = app.buttons.matching(NSPredicate(format: "label CONTAINS ' · '")).firstMatch
-        XCTAssertTrue(titleTrack.waitForExistence(timeout: 5))
+        XCTAssertTrue(titleTrack.appears(within: 5))
         titleTrack.tap()
         app.buttons["Regroup captions"].tap()
-        XCTAssertTrue(app.staticTexts["captions.timingWarning"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["captions.timingWarning"].appears(within: 5))
         XCTAssertFalse(app.buttons["Review changes"].isEnabled)
         let shot = XCTAttachment(screenshot: app.screenshot())
         shot.name = "Protect mixed tracks when regrouping captions"

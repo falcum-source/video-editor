@@ -13,7 +13,7 @@ final class AutoCaptionTests: XCTestCase {
                                               object: captions)
         XCTAssertEqual(XCTWaiter.wait(for: [ready], timeout: 30), .completed)
         captions.tap()
-        XCTAssertTrue(app.buttons["Generate captions"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["Generate captions"].appears(within: 5))
         return app
     }
 
@@ -22,7 +22,7 @@ final class AutoCaptionTests: XCTestCase {
         let app = openDemoCaptions()
         let privacy = app.switches["captions.onDeviceOnly"]
         let source = app.buttons["captions.source"]
-        XCTAssertTrue(privacy.waitForExistence(timeout: 5))
+        XCTAssertTrue(privacy.appears(within: 5))
         let initial = privacy.value as? String
         if initial == "0" { privacy.tap() }
         XCTAssertEqual(privacy.value as? String, "1")
@@ -57,7 +57,7 @@ final class AutoCaptionTests: XCTestCase {
         XCTAssertTrue(generate.isEnabled)
         listen.tap()
         let mix = app.buttons["Full mix"]
-        XCTAssertTrue(mix.waitForExistence(timeout: 5))
+        XCTAssertTrue(mix.appears(within: 5))
         XCTAssertTrue(app.buttons["Automatic"].isEnabled)
         capture("Caption audio track choices", in: app)
         mix.tap()
@@ -65,13 +65,13 @@ final class AutoCaptionTests: XCTestCase {
 
         source.tap()
         let detect = app.buttons["Detect speakers"]
-        XCTAssertTrue(detect.waitForExistence(timeout: 5))
+        XCTAssertTrue(detect.appears(within: 5))
         XCTAssertTrue(detect.isEnabled)
         capture("Caption sources and speaker detection availability", in: app)
 
         detect.tap()
         let detectAndGenerate = app.buttons["Detect & generate captions"]
-        XCTAssertTrue(detectAndGenerate.waitForExistence(timeout: 5))
+        XCTAssertTrue(detectAndGenerate.appears(within: 5))
         XCTAssertTrue(detectAndGenerate.isEnabled)
         XCTAssertTrue(detectAndGenerate.waitForHittable())
         XCTAssertGreaterThanOrEqual(detectAndGenerate.frame.height, 44)
@@ -94,15 +94,15 @@ final class AutoCaptionTests: XCTestCase {
         // The demo has no transcript. This option should explain why without listening to audio.
         generate.tap()
         let alert = app.alerts["Captions unavailable"]
-        XCTAssertTrue(alert.waitForExistence(timeout: 5))
+        XCTAssertTrue(alert.appears(within: 5))
         alert.buttons["OK"].tap()
-        XCTAssertTrue(generate.waitForExistence(timeout: 5))
+        XCTAssertTrue(generate.appears(within: 5))
         XCTAssertTrue(generate.isEnabled)
         XCTAssertEqual(source.value as? String, "Labelled transcript")
 
         source.tap()
         app.buttons["Timeline audio"].tap()
-        XCTAssertTrue(language.waitForExistence(timeout: 5))
+        XCTAssertTrue(language.appears(within: 5))
         XCTAssertEqual(listen.value as? String, "Full mix")
         XCTAssertTrue(generate.isEnabled)
         app.buttons["Close"].tap()
@@ -142,13 +142,13 @@ final class AutoCaptionTests: XCTestCase {
         XCTAssertFalse(microphones.exists)
         app.buttons["captions.source"].tap()
         app.buttons["Detect speakers"].tap()
-        XCTAssertTrue(microphones.waitForExistence(timeout: 5))
+        XCTAssertTrue(microphones.appears(within: 5))
         XCTAssertEqual(microphones.value as? String, "Automatic")
         XCTAssertTrue(microphones.waitForHittable())
         XCTAssertGreaterThanOrEqual(microphones.frame.height, 44)
         microphones.tap()
         let guest = app.buttons["2 · Guest mic"]
-        XCTAssertTrue(guest.waitForExistence(timeout: 5))
+        XCTAssertTrue(guest.appears(within: 5))
         XCTAssertEqual(app.buttons.matching(NSPredicate(format: "label == %@", "1 · Host mic")).count, 1)
         capture("Speaker microphone selection", in: app)
         guest.tap()
@@ -157,7 +157,7 @@ final class AutoCaptionTests: XCTestCase {
         XCTAssertFalse(app.switches["captions.splitStereo"].firstMatch.exists)
         microphones.tap()
         let host = app.buttons["1 · Host mic"]
-        XCTAssertTrue(host.waitForExistence(timeout: 5))
+        XCTAssertTrue(host.appears(within: 5))
         XCTAssertFalse(host.isEnabled)
         app.buttons["Automatic"].tap()
         XCTAssertTrue(host.waitForNonExistence(timeout: 5))
@@ -168,11 +168,11 @@ final class AutoCaptionTests: XCTestCase {
         saved.buttons["captions.source"].tap()
         saved.buttons["Detect speakers"].tap()
         let locked = saved.buttons["captions.microphones"]
-        XCTAssertTrue(locked.waitForExistence(timeout: 5))
+        XCTAssertTrue(locked.appears(within: 5))
         XCTAssertEqual(locked.value as? String, "Saved")
         XCTAssertFalse(saved.buttons["Spoken language"].exists)
         locked.tap()
-        XCTAssertTrue(saved.descendants(matching: .any)["Saved · Automatic"].firstMatch.waitForExistence(timeout: 5))
+        XCTAssertTrue(saved.descendants(matching: .any)["Saved · Automatic"].firstMatch.appears(within: 5))
         XCTAssertFalse(saved.buttons["1 · Host mic"].exists)
     }
 
@@ -188,7 +188,7 @@ final class AutoCaptionTests: XCTestCase {
         button.tap()
         app.buttons["captions.source"].tap()
         app.buttons["Detect speakers"].tap()
-        XCTAssertTrue(app.buttons["Detect & generate captions"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["Detect & generate captions"].appears(within: 5))
         XCTAssertFalse(app.buttons["Spoken language"].exists)
         XCTAssertTrue(app.staticTexts["captions.guidance"].label.contains("Uses saved words"))
         app.buttons["Close"].firstMatch.tap()
@@ -205,7 +205,7 @@ final class AutoCaptionTests: XCTestCase {
         let headers = app.buttons.matching(NSPredicate(
             format: "identifier BEGINSWITH 'track.' AND label BEGINSWITH[c] 'Captions' AND label ENDSWITH ' track controls'"
         ))
-        XCTAssertTrue(headers.firstMatch.waitForExistence(timeout: 5))
+        XCTAssertTrue(headers.firstMatch.appears(within: 5))
         XCTAssertEqual(headers.count, 1)
         let originalTrack = headers.firstMatch.identifier
         let first = app.buttons.matching(NSPredicate(
@@ -230,7 +230,7 @@ final class AutoCaptionTests: XCTestCase {
         capture("Review repeated caption generation", in: app)
         keep.tap()
         let alert = app.alerts["Captions unavailable"]
-        XCTAssertTrue(alert.waitForExistence(timeout: 5))
+        XCTAssertTrue(alert.appears(within: 5))
         XCTAssertTrue(alert.staticTexts.matching(NSPredicate(format: "label CONTAINS 'already exist'")).firstMatch.exists)
         alert.buttons["OK"].tap()
         app.buttons["Close"].firstMatch.tap()
@@ -260,20 +260,20 @@ final class AutoCaptionTests: XCTestCase {
             XCTAssertLessThan(generate.frame.width, app.frame.width * 0.55)
         }
         let boxed = app.buttons["Boxed"]
-        XCTAssertTrue(boxed.waitForExistence(timeout: 5))
+        XCTAssertTrue(boxed.appears(within: 5))
         boxed.tap()
         XCTAssertTrue(boxed.isSelected)
         capture("Auto captions style choices", in: app)
         app.buttons["Customize style"].tap()
         let apply = app.buttons["Apply"]
-        XCTAssertTrue(apply.waitForExistence(timeout: 5))
+        XCTAssertTrue(apply.appears(within: 5))
         apply.tap()
         let custom = app.buttons["Edit custom style"]
-        XCTAssertTrue(custom.waitForExistence(timeout: 5))
+        XCTAssertTrue(custom.appears(within: 5))
         XCTAssertTrue(custom.isSelected)
         XCTAssertFalse(boxed.isSelected)
         app.buttons["Close"].tap()
-        XCTAssertTrue(app.buttons["Auto captions"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["Auto captions"].appears(within: 5))
     }
 
     @MainActor
