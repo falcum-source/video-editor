@@ -18,11 +18,13 @@ struct TrackMixerPanel: View {
                     Image(systemName: playing ? "pause.fill" : "play.fill").frame(width: 44, height: 44)
                 }
                 .accessibilityLabel(playing ? "Pause" : "Play")
+                .accessibilityIdentifier("mixer.transport")
                 .onReceive(model.player.$isPlaying.removeDuplicates()) { playing = $0 }
                 Button { model.undo() } label: {
                     Image(systemName: "arrow.uturn.backward").frame(width: 44, height: 44)
                 }
                 .accessibilityLabel("Undo")
+                .accessibilityIdentifier("mixer.undo")
                 .disabled(!model.canUndo || model.isDragging)
                 Button { model.addSubmix() } label: {
                     Image(systemName: "plus").frame(width: 44, height: 44)
@@ -308,32 +310,16 @@ struct MixerSlider: View {
     let readout: String
     let reset: Double
     let change: (Double) -> Void
-    @State private var dragging = false
 
     var body: some View {
         HStack {
             Text(name).frame(minWidth: 52, alignment: .leading)
-            Slider(value: Binding(get: { value }, set: { next in
-                if dragging || !model.isDragging { change(next) }
-            }), in: range, onEditingChanged: edit)
-            .frame(minHeight: 44)
-            .accessibilityLabel("\(channel) \(name)")
-            .accessibilityValue(readout)
-            .accessibilityIdentifier("mixer.\(name)")
+            InspectorSlider(model: model, label: "\(channel) \(name)", reading: readout,
+                            value: Binding(get: { value }, set: change), limits: range,
+                            action: "Mix \(channel) \(name)", identifier: "mixer.\(name)", pauseOnBegin: false)
             Button { if !model.isDragging { change(reset) } } label: {
                 Text(readout).monospacedDigit().frame(minWidth: 68, minHeight: 44, alignment: .trailing)
             }.accessibilityLabel("Reset \(channel) \(name)")
-        }
-        .onDisappear { edit(false) }
-    }
-
-    private func edit(_ active: Bool) {
-        if active && !model.isDragging {
-            dragging = true
-            model.beginDrag()
-        } else if !active && dragging {
-            dragging = false
-            model.endDrag("Mix \(channel) \(name)")
         }
     }
 }

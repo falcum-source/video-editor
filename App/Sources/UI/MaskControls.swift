@@ -140,7 +140,7 @@ private struct MaskSlider: View {
     let clip: Clip
     let mask: EditorCore.Mask
     let parameter: MaskParameter
-    @State private var editing = false
+    @State private var stepping = false
 
     var body: some View {
         AnimatedReadout(clock: player.clock, rate: model.project.settings.frameRate, clip: clip,
@@ -157,7 +157,7 @@ private struct MaskSlider: View {
         let label = value.formatted(.number.precision(.fractionLength(0...2))) + parameter.unit
         let name = "Mask \(parameter.title)"
         let binding = Binding<Double>(get: { value }, set: { updated in
-            guard model.selection == clip.id, !model.isDragging || editing else { return }
+            guard model.selection == clip.id else { return }
             model.edit(name) {
                 try $0.setMaskParameter(parameter, of: mask.id, in: clip.id, to: updated, at: time)
             }
@@ -167,33 +167,34 @@ private struct MaskSlider: View {
                 Text(parameter.title)
                 Spacer(minLength: 0)
                 Text(label).foregroundStyle(Color.accentColor)
-                Button { binding.wrappedValue = parameter.defaultValue } label: {
+                Button {
+                    guard !model.isDragging else { return }
+                    binding.wrappedValue = parameter.defaultValue
+                } label: {
                     Image(systemName: "arrow.counterclockwise").frame(width: 44, height: 44)
                 }
                 .accessibilityLabel("Reset \(name)")
                 .disabled(outside || value == parameter.defaultValue)
             }
-            Slider(value: binding, in: parameter.range, onEditingChanged: edit)
-                .frame(minHeight: 44)
+            InspectorSlider(model: model, label: name, reading: label, value: binding,
+                            limits: parameter.range, action: "Adjust mask")
                 .disabled(outside)
-                .accessibilityLabel(name)
-                .accessibilityValue(label)
             if parameter == .rotation {
                 // A slider spans a hundred turns each way. Allow single-degree changes too.
-                Stepper("Mask rotation", value: binding, in: parameter.range, step: 1, onEditingChanged: edit)
+                Stepper("Mask rotation", value: binding, in: parameter.range, step: 1, onEditingChanged: step)
                     .labelsHidden()
                     .frame(minHeight: 44)
-                    .disabled(outside)
+                    .disabled(outside || (model.isDragging && !stepping))
                     .accessibilityValue(label)
             }
             KeyframeControls(model: model, player: player, clip: clip, track: track, name: name)
         }
-        .onDisappear { edit(false) }
+        .onDisappear { step(false) }
     }
 
-    private func edit(_ active: Bool) {
-        guard active != editing, !active || !model.isDragging else { return }
-        editing = active
+    private func step(_ active: Bool) {
+        guard active != stepping, !active || !model.isDragging else { return }
+        stepping = active
         if active {
             player.pause()
             model.beginDrag()

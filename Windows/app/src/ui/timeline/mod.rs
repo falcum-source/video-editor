@@ -1122,7 +1122,13 @@ impl Timeline {
             let top = areas.tracks.min.y + row.top - self.scroll_y;
             let rect = Rect::from_min_size(egui::pos2(areas.whole.min.x, top), egui::vec2(geometry::HEADER_WIDTH, row.height));
             if !rect.intersects(clip) { continue; }
-            let track = editor.project().tracks[row.track].clone();
+            // The header's settings, without the track's clips (a clone of a track of hundreds of clips every frame
+            // was most of the timeline's time on big projects).
+            let track = {
+                let t = &editor.project().tracks[row.track];
+                editor_core::Track { id: t.id, kind: t.kind, name: t.name.clone(), clips: vec![], muted: t.muted, hidden: t.hidden, locked: t.locked,
+                    volume: t.volume, pan: t.pan, solo: t.solo, sync_locked: t.sync_locked, extra: t.extra.clone() }
+            };
             let audio = draw::audio_index(editor.project(), row.track);
             // With track keyframes shown, a tall enough sound track's header reads the value at the playhead.
             if let (Some(param), TrackKind::Audio) = (self.track_keys, track.kind) {
@@ -1336,6 +1342,60 @@ mod tests {
     /// time of a whole frame (layout, painting and egui's tessellation) is printed, and must stay far under what
     /// would make dragging feel slow. The target is 8 ms a frame on the build machine; the bound here is looser
     /// because test machines differ (`cargo test -- --nocapture` shows the numbers).
+    /// The big-project measure (2,000 clips on 12 tracks, waveforms ready): `cargo test --release -p
+    /// destinova-studio two_thousand -- --ignored --nocapture`. Prints the timeline's time per frame (layout,
+    /// painting and egui's tessellation) while scrolling and zooming, and with everything in view.
+    #[test]
+    #[ignore]
+    fn two_thousand_clips_frame_times() {
+        let project = crate::store::sized_demo_project(4);
+        let count: usize = project.tracks.iter().map(|t| t.clips.len()).sum();
+        let mut editor = Editor::new(std::path::PathBuf::from("no such folder"), project, crate::media::AudioPlayer::new(), std::sync::Arc::new(|| {}));
+        let frames = FrameServer::new();
+        let waveforms = crate::media::waveform::Waveforms::with_decoder(None, std::sync::Arc::new(|_: &std::path::Path| Err(String::new())));
+        // A minute of made-up sound for each sound file, as if read.
+        for item in editor.project().media.clone() {
+            let mut b = crate::media::waveform::WaveformBuilder::new(48_000.0, 1);
+            let samples: Vec<f32> = (0..48_000 * 60).map(|i| ((i as f32 * 0.01).sin() * ((i / 9000) % 7) as f32 / 7.0)).collect();
+            b.append(&samples);
+            waveforms.insert(&editor.media_path(&item), b.finish());
+        }
+        let mut timeline = Timeline::default();
+        let ctx = egui::Context::default();
+        theme::apply(&ctx);
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1920.0, 700.0));
+        let mut run = |timeline: &mut Timeline, editor: &mut Editor, n: usize, moving: bool| {
+            let mut times = vec![];
+            for i in 0..n {
+                if moving {
+                    timeline.view.scroll(37.0);
+                    if i % 40 == 39 { timeline.view.zoom_around(if (i / 40) % 4 < 2 { 1.6 } else { 1.0 / 1.6 }, timeline.view.x0 + timeline.view.width / 2.0); }
+                }
+                let input = egui::RawInput { screen_rect: Some(screen), ..Default::default() };
+                let started = std::time::Instant::now();
+                let out = ctx.run(input, |ctx| { egui::CentralPanel::default().show(ctx, |ui| timeline.ui(ui, editor, &frames, &waveforms)); });
+                let laid = started.elapsed();
+                let shapes = out.shapes.len();
+                let meshes = ctx.tessellate(out.shapes, out.pixels_per_point);
+                times.push(started.elapsed());
+                if i == n - 1 {
+                    let triangles: usize = meshes.iter().map(|m| match &m.primitive { egui::epaint::Primitive::Mesh(m) => m.indices.len() / 3, _ => 0 }).sum();
+                    eprintln!("  last frame: drawing {:.2} ms, tessellating {:.2} ms, {shapes} shapes, {triangles} triangles",
+                        laid.as_secs_f64() * 1000.0, (started.elapsed() - laid).as_secs_f64() * 1000.0);
+                }
+            }
+            times
+        };
+        let times = run(&mut timeline, &mut editor, 400, true);
+        eprintln!("{}", profile::summary(&format!("{count} clips, scrolling and zooming"), &times));
+        timeline.zoom_to_fit(editor.project().duration());
+        let times = run(&mut timeline, &mut editor, 120, false);
+        eprintln!("{}", profile::summary(&format!("{count} clips, all in view"), &times));
+        timeline.view.zoom = 200.0;
+        let times = run(&mut timeline, &mut editor, 120, false);
+        eprintln!("{}", profile::summary(&format!("{count} clips, zoomed in"), &times));
+    }
+
     #[test]
     fn a_thousand_clips_draw_within_the_frame_budget() {
         let project = crate::store::sized_demo_project(2);

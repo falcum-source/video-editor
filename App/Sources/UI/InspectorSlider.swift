@@ -13,6 +13,7 @@ struct InspectorSlider: UIViewRepresentable {
     var step: Double?
     var action: String?
     var identifier: String?
+    var pauseOnBegin = true
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
 
@@ -75,7 +76,7 @@ struct InspectorSlider: UIViewRepresentable {
 
         @objc func begin() {
             guard !editing, !control.model.isDragging else { return }
-            control.model.player.pause()
+            if control.pauseOnBegin { control.model.player.pause() }
             selection = control.model.selection
             control.model.beginDrag()
             editing = true

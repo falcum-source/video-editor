@@ -4,7 +4,6 @@ import SwiftUI
 struct RotoscopeInspector: View {
     let model: EditorModel
     let clip: Clip
-    @State private var sliding = false
 
     private let sky = Color(red: 0.49, green: 0.75, blue: 1)
 
@@ -26,12 +25,9 @@ struct RotoscopeInspector: View {
                     let amount = effect.value("feather", at: .zero)
                     let label = amount.formatted(.number.precision(.fractionLength(0...1))) + " px"
                     LabeledContent(feather.title, value: label)
-                    Slider(value: Binding(get: { amount }, set: { set("feather", to: $0, on: effect) }),
-                           in: feather.range, onEditingChanged: edit)
-                        .frame(minHeight: 44)
-                        .accessibilityLabel("Cutout edge feather")
-                        .accessibilityValue(label)
-                        .onDisappear { edit(false) }
+                    InspectorSlider(model: model, label: "Cutout edge feather", reading: label,
+                                    value: Binding(get: { amount }, set: { set("feather", to: $0, on: effect) }),
+                                    limits: feather.range, action: "Feather cutout")
                 } else {
                     LabeledContent("Edge feather", value: "Keyframed")
                         .foregroundStyle(.secondary)
@@ -83,7 +79,10 @@ struct RotoscopeInspector: View {
             let label = animated ? "Keyframed" : (options.indices.contains(current) ? options[current] : "Choose")
             Menu {
                 ForEach(options.indices, id: \.self) { index in
-                    Button { set(key, to: Double(index), on: effect) } label: {
+                    Button {
+                        guard !model.isDragging else { return }
+                        set(key, to: Double(index), on: effect)
+                    } label: {
                         if index == current { Label(options[index], systemImage: "checkmark") }
                         else { Text(options[index]) }
                     }
@@ -106,22 +105,10 @@ struct RotoscopeInspector: View {
     }
 
     private func set(_ key: String, to value: Double, on effect: Effect) {
-        guard model.selection == clip.id, !model.isDragging || sliding,
-              effect.parameters[key]?.isAnimated == false else { return }
+        guard model.selection == clip.id, effect.parameters[key]?.isAnimated == false else { return }
         // A nil time also protects a parameter animated in another inspector since this view drew.
         model.edit("Change cutout") {
             try $0.setEffectParameter(key, of: effect.id, in: clip.id, to: value, at: nil)
-        }
-    }
-
-    private func edit(_ active: Bool) {
-        guard sliding != active, !active || !model.isDragging else { return }
-        sliding = active
-        if active {
-            model.player.pause()
-            model.beginDrag()
-        } else {
-            model.endDrag("Feather cutout")
         }
     }
 }
