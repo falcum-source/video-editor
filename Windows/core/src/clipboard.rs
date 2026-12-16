@@ -205,6 +205,9 @@ impl Project {
                 view.repair_links();
                 seq.tracks = view.tracks;
             }
+            // Its clips may still be in this project under the same ids (the nest that made it was undone, or it
+            // was unnested): new ones, so no clip is in two timelines.
+            seq.renew_clip_ids();
             self.nested.push(seq);
             added_sequence = true;
         }
@@ -279,9 +282,12 @@ impl Project {
         let shift = self.make_room(&ranges, Time::ZERO, mode)?;
         for i in items.iter_mut() { i.0.start += shift; }
         let placed: HashSet<Id> = items.iter().map(|i| i.0.id).collect();
+        let compound = items.iter().any(|i| self.media_item(i.0.media_id).is_some_and(|m| m.kind == MediaKind::Sequence));
         self.put(items);
         if !same_rate { self.repair_links(); }
         self.prune_groups();
+        // A compound clip copied before its sequence got shorter inside plays past its end: its media lengthens.
+        if compound { self.refresh_nested_media(); }
         Ok(self.tracks.iter().flat_map(|t| t.clips.iter().map(|c| c.id)).filter(|id| placed.contains(id)).collect())
     }
 
@@ -306,5 +312,18 @@ impl Project {
     /// Where the latest of these clips (with their links and groups) ends: where Duplicate puts the copies.
     pub fn end_of_clips(&self, clip_ids: &[Id]) -> Option<Time> {
         self.selection_closure(clip_ids).into_iter().filter_map(|id| self.clip(id).map(|c| c.end())).max()
+    }
+}
+
+impl NestedSequence {
+    /// New ids for its clips, their effects, and the links and groups among them.
+    pub(crate) fn renew_clip_ids(&mut self) {
+        let (mut links, mut groups) = (HashMap::new(), HashMap::new());
+        for clip in self.tracks.iter_mut().flat_map(|t| t.clips.iter_mut()) {
+            clip.id = Id::new();
+            clip.renew_effect_ids();
+            clip.link_id = clip.link_id.map(|l| *links.entry(l).or_insert_with(Id::new));
+            clip.group_id = clip.group_id.map(|g| *groups.entry(g).or_insert_with(Id::new));
+        }
     }
 }
