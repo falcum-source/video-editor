@@ -31,16 +31,15 @@ jobs:
   app:
     name: App build and simulator tests (Mac)
     needs: core
-    # Waits for every kind of GitHub Mac at once (one kind can go without a free Mac for a long time, as the voice
-    # app found): the first that starts does the build (the Claim step), the others end in seconds.
+    # Race Apple silicon images only. Intel reached 28 of 107 UI tests in 45 minutes
+    # and repeatedly claimed the job before a faster runner became available.
+    # Only the first Mac builds. Allow time for Xcode setup and the full UI suite.
     strategy:
       fail-fast: false
       matrix:
-        mac: [macos-latest, macos-26, macos-15, macos-15-intel]
+        mac: [macos-latest, macos-26, macos-15]
     runs-on: ${{ matrix.mac }}
-    # An Intel Mac takes well over 45 minutes for the build and tests; a limit that stops it reads as a cancelled
-    # build, so the limit is wide.
-    timeout-minutes: 120
+    timeout-minutes: 60
     steps:
       # Only the first Mac to start builds: it makes the run's claim tag; a Mac that finds the tag there does nothing.
       - name: Claim the build

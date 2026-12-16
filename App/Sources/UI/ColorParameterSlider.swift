@@ -77,6 +77,7 @@ struct ColorParameterSlider: View {
                     finish()
                 }
             }
+            .modifier(InspectorSliderRelease(finish: finish))
             .frame(minHeight: 44)
             .accessibilityLabel(label)
             .accessibilityValue(reading)
@@ -99,5 +100,23 @@ struct ColorParameterSlider: View {
         guard editing else { return }
         editing = false
         model.endDrag("Adjust \(label)")
+    }
+}
+
+
+/// Slider's editing callback starts the history transaction. If a scroll view or
+/// an inspector refresh interrupts tracking, GestureState still resets on release
+/// or cancellation. The owner only finishes an edit that it started.
+struct InspectorSliderRelease: ViewModifier {
+    let finish: () -> Void
+    @GestureState private var tracking = false
+
+    func body(content: Content) -> some View {
+        content
+            .simultaneousGesture(DragGesture(minimumDistance: 2, coordinateSpace: .global)
+                .updating($tracking) { _, tracking, _ in tracking = true })
+            .onChange(of: tracking) { _, active in
+                if !active { finish() }
+            }
     }
 }

@@ -24,6 +24,10 @@ extension EditorModel {
         let progress = captionProgress
         guard progress.begin() else { return false }
         defer { progress.end() }
+        guard CaptionInputs.canListen(choice, in: project) else {
+            message = "No enabled audio clips to listen to. Check the clip and track choices."
+            return false
+        }
         guard await TimelineTranscriber.requestPermission() else {
             message = TimelineTranscriber.Failure.notAllowed.errorDescription
             return false
@@ -34,6 +38,10 @@ extension EditorModel {
         await fillAudioStreams()
         guard !progress.isCancelled else { return false }
         let timeline = project
+        guard CaptionInputs.canListen(choice, in: timeline) else {
+            message = "The audio changed. Choose what to listen to again."
+            return false
+        }
         var tries: [Project] = [timeline.captionListening(choice)]
         if choice == .automatic, tries[0] != timeline { tries.append(timeline) }
         let rate = timeline.settings.frameRate

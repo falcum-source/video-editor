@@ -21,6 +21,7 @@ struct EditorTransport: View {
                     }
                     .frame(minHeight: area.size.height)
                 }
+                .accessibilityIdentifier("editor.transportScroll")
             } else {
                 HStack(spacing: 0) {
                     clockAndRange
@@ -28,6 +29,7 @@ struct EditorTransport: View {
                     ViewThatFits(in: .horizontal) {
                         buttons
                         ScrollView(.horizontal, showsIndicators: false) { buttons }
+                            .accessibilityIdentifier("editor.transportScroll")
                     }
                 }
                 .padding(.horizontal, 8)
@@ -134,8 +136,12 @@ private struct TransportButtons: View {
                 MulticamSwitch(model: model)
             }
             control("Undo", "arrow.uturn.backward", action: model.undo)
+                .accessibilityIdentifier("editor.undo")
+                .accessibilityValue(model.undoName ?? "")
                 .disabled(!model.canUndo)
             control("Redo", "arrow.uturn.forward", action: model.redo)
+                .accessibilityIdentifier("editor.redo")
+                .accessibilityValue(model.redoName ?? "")
                 .disabled(!model.canRedo)
         }
         .disabled(model.isDragging)

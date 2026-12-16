@@ -3,6 +3,37 @@ import XCTest
 
 final class TrackMixerTests: XCTestCase {
     @MainActor
+    func testRecordMasterVolumePointsAndClear() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["-demo"]
+        app.launch()
+        XCTAssertTrue(app.buttons["editor.play"].waitForHittable(timeout: 30))
+        app.buttons["Layout"].tap()
+        app.buttons["Audio mixer"].tap()
+        let open = app.buttons["mixer.fader.Master.volume"]
+        XCTAssertTrue(open.waitForHittable())
+        assertMinimumTouchTarget(open)
+        XCTAssertFalse(app.buttons["mixer.fader.Master.pan"].exists)
+        open.tap()
+        let key = app.buttons["mixer.fader.key"]
+        XCTAssertTrue(key.waitForHittable())
+        key.tap()
+        XCTAssertEqual(key.label, "Remove keyframe")
+        app.buttons["Next frame"].firstMatch.tap()
+        XCTAssertEqual(key.label, "Add keyframe")
+        app.sliders["mixer.fader.value"].adjust(toNormalizedSliderPosition: 0.4)
+        XCTAssertEqual(key.label, "Remove keyframe")
+        capture("Master volume automation", app)
+        app.buttons["Clear automation"].tap()
+        app.buttons["Clear all keyframes"].tap()
+        XCTAssertEqual(key.label, "Add keyframe")
+        app.buttons["mixer.fader.done"].tap()
+        XCTAssertTrue(open.waitForHittable())
+        XCTAssertEqual(open.value as? String, "0 keyframes")
+    }
+
+    @MainActor
     func testMixerControlsAndSubmix() {
         continueAfterFailure = false
         let device = XCUIDevice.shared
