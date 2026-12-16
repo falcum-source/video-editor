@@ -457,6 +457,8 @@ impl VideoSource for CardVideo {
 
 struct MfSound {
     reader: IMFSourceReader,
+    /// The reader's number for the sound track played.
+    stream: u32,
     rate: u32,
     channels: usize,
     /// Where the next piece is expected (file samples), once the first has been read.
@@ -467,17 +469,37 @@ struct MfSound {
 
 impl MfSound {
     fn open(path: &Path, from: Time) -> windows::core::Result<MfSound> {
-        let reader = open_reader(path, AUDIO_STREAM, &MFAudioFormat_Float, false)?;
-        let (rate, channels) = audio_format(&reader)?;
+        // "file?stream=2" is that file's third sound track (media::maths::stream_path).
+        let (path, ordinal) = crate::media::maths::split_stream_path(path);
+        let stream = if ordinal == 0 { AUDIO_STREAM } else {
+            let probe = open_native(&path)?;
+            nth_audio_stream(&probe, ordinal).ok_or_else(windows::core::Error::empty)?
+        };
+        let reader = open_reader(&path, stream, &MFAudioFormat_Float, false)?;
+        let (rate, channels) = audio_format(&reader, stream)?;
         // A little early: a seek may land a little late, and the mixer skips what comes before.
         seek(&reader, plan::to_100ns(from) - 1_000_000)?;
-        Ok(MfSound { reader, rate, channels, next_index: None, ended: false, scratch: vec![] })
+        Ok(MfSound { reader, stream, rate, channels, next_index: None, ended: false, scratch: vec![] })
     }
 }
 
-fn audio_format(reader: &IMFSourceReader) -> windows::core::Result<(u32, usize)> {
+/// The reader's stream number of the file's `ordinal`-th sound track.
+fn nth_audio_stream(reader: &IMFSourceReader, ordinal: usize) -> Option<u32> {
+    let mut seen = 0;
+    for stream in 0..64u32 {
+        // SAFETY: plain getters; an error means there is no such stream.
+        let Ok(t) = (unsafe { reader.GetNativeMediaType(stream, 0) }) else { return None };
+        if unsafe { t.GetGUID(&MF_MT_MAJOR_TYPE) }.is_ok_and(|g| g == MFMediaType_Audio) {
+            if seen == ordinal { return Some(stream); }
+            seen += 1;
+        }
+    }
+    None
+}
+
+fn audio_format(reader: &IMFSourceReader, stream: u32) -> windows::core::Result<(u32, usize)> {
     unsafe {
-        let t = reader.GetCurrentMediaType(AUDIO_STREAM)?;
+        let t = reader.GetCurrentMediaType(stream)?;
         Ok((t.GetUINT32(&MF_MT_AUDIO_SAMPLES_PER_SECOND)?.max(1), t.GetUINT32(&MF_MT_AUDIO_NUM_CHANNELS)?.max(1) as usize))
     }
 }
@@ -488,13 +510,13 @@ impl SoundSource for MfSound {
     fn read(&mut self) -> Option<(i64, Vec<f32>)> {
         if self.ended { return None; }
         let mut changed = false;
-        let Some((sample, time, ended)) = read_sample(&self.reader, AUDIO_STREAM, &mut changed) else {
+        let Some((sample, time, ended)) = read_sample(&self.reader, self.stream, &mut changed) else {
             self.ended = true;
             return None;
         };
         self.ended = ended;
         if changed {
-            match audio_format(&self.reader) {
+            match audio_format(&self.reader, self.stream) {
                 Ok((rate, channels)) if rate == self.rate => self.channels = channels,
                 // The mixer can't follow a change of rate mid-file: the rest is silent.
                 _ => { self.ended = true; return None; }
