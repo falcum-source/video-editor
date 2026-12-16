@@ -22,7 +22,8 @@ final class ProjectStore: ObservableObject {
         CaptionDraftLedger(projectID: projectID, file: reviews.appendingPathComponent(projectID.uuidString + ".drafts"))
     }
 
-    let exportSources = ExportSourceHolds()
+    let exportSources: ExportSourceHolds
+    let conflicts: ConflictDrafts
 
     // A window can still own unsaved edits and recordings while backgrounded.
     // Keep only weak references so closing a scene never retains its player.
@@ -77,6 +78,9 @@ final class ProjectStore: ObservableObject {
     init(root: URL, reviews: URL? = nil) {
         self.root = root
         self.reviews = reviews ?? root.appendingPathComponent(".reviews", isDirectory: true)
+        let drafts = self.reviews.appendingPathComponent("TimelineDrafts", isDirectory: true)
+        conflicts = ConflictDrafts(root: drafts)
+        exportSources = ExportSourceHolds(conflictFolder: drafts)
         try? FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         reload()
     }

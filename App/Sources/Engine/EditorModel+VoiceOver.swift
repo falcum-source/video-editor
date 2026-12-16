@@ -205,7 +205,8 @@ extension EditorModel {
 
     @MainActor
     func discardVoiceOver(_ take: PendingVoiceOver) -> Bool {
-        guard readyToLeave, ownsSavedSource(), let saved = store.savedProject(rootProject.id),
+        guard readyToLeave, ownsSavedSource(), !store.conflicts.protects(rootProject.id),
+              let saved = store.savedProject(rootProject.id),
               !take.receipt.referenced(in: saved) else { return false }
         do {
             versionKeeper.flush()

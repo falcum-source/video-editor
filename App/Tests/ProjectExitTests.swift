@@ -289,4 +289,60 @@ final class ProjectExitTests: XCTestCase {
         try reopened.checkCurrent([mic.id])
         XCTAssertEqual(TranscriptStore(folder: folder).transcript(mic.id), replacement)
     }
+
+    @MainActor
+    func testUnsavedConflictRestartsAsPrivateDraftAndUndoOrCopyRetiresIt() async throws {
+        let store = store()
+        let session = session(store)
+        let model = try session.newProject(name: "Original")
+        let id = model.rootProject.id
+        model.renameProject("Local")
+        try store.rename(id, to: "Other window")
+        session.appDidEnterBackground()
+        XCTAssertTrue(store.conflicts.protects(id))
+        XCTAssertFalse(model.conflictBackupFailed)
+        XCTAssertTrue(model.canUndo)
+        let cold = ProjectStore(root: store.root)
+        cold.conflicts.refresh()
+        XCTAssertEqual(cold.conflicts.available.compactMap(\.name), ["Local"])
+        XCTAssertThrowsError(try self.session(cold).reviewDeletion(id, name: "Other window")) { error in
+            guard case ProjectDeletion.Failure.conflict = error else { return XCTFail("Unexpected error: \(error)") }
+        }
+        model.undo()
+        XCTAssertEqual(model.rootProject.name, "Original")
+        XCTAssertFalse(store.conflicts.protects(id))
+        XCTAssertTrue(model.canRedo)
+        model.redo()
+        XCTAssertFalse(model.saveNow())
+        XCTAssertTrue(store.conflicts.protects(id))
+        let copy = try await session.saveCopyAndClose(model)
+        XCTAssertFalse(store.conflicts.protects(id))
+        XCTAssertEqual(try store.open(copy).name, "Local copy")
+        XCTAssertEqual(try store.open(id).name, "Other window")
+    }
+
+    @MainActor
+    func testConflictingWindowsKeepDistinctDraftsAndClearOnlyTheirOwn() throws {
+        let store = store()
+        let first = session(store), second = session(store)
+        let a = try first.newProject(name: "Original")
+        let id = a.rootProject.id
+        let b = try second.openProject(id)
+        a.renameProject("One")
+        b.renameProject("Two")
+        try store.rename(id, to: "Third")
+        XCTAssertFalse(a.saveNow())
+        XCTAssertFalse(b.saveNow())
+        let cold = ProjectStore(root: store.root)
+        cold.conflicts.refresh()
+        XCTAssertEqual(cold.conflicts.available.compactMap(\.name).sorted(), ["One", "Two"])
+        a.undo()
+        cold.conflicts.refresh()
+        XCTAssertEqual(cold.conflicts.available.compactMap(\.name), ["Two"])
+        b.undo()
+        XCTAssertTrue(first.closeProject())
+        XCTAssertTrue(second.closeProject())
+        XCTAssertFalse(store.conflicts.protects(id))
+        XCTAssertEqual(try store.open(id).name, "Third")
+    }
 }
