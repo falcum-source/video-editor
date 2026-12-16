@@ -48,7 +48,7 @@ final class AutoCaptionTests: XCTestCase {
         let app = openDemoCaptions()
         let privacy = app.switches["captions.onDeviceOnly"]
         let source = app.buttons["captions.source"]
-        XCTAssertTrue(privacy.appears(within: 5))
+        revealCaptionRow(privacy, in: app)
         let initial = privacy.value as? String
         if initial == "0" { privacy.tap() }
         XCTAssertEqual(privacy.value as? String, "1")
@@ -162,7 +162,7 @@ final class AutoCaptionTests: XCTestCase {
         XCTAssertFalse(split.exists)
         source.tap()
         app.buttons["Detect speakers"].tap()
-        XCTAssertTrue(split.waitForHittable())
+        revealCaptionRow(split, in: app, action: "Detect & generate captions")
         XCTAssertEqual(split.value as? String, "0")
         XCTAssertFalse(app.buttons["captions.microphones"].exists)
         split.tap()
@@ -176,7 +176,7 @@ final class AutoCaptionTests: XCTestCase {
         app.buttons["Auto captions"].tap()
         source.tap()
         app.buttons["Detect speakers"].tap()
-        XCTAssertTrue(split.waitForHittable())
+        revealCaptionRow(split, in: app, action: "Detect & generate captions")
         XCTAssertEqual(split.value as? String, "0")
     }
 
@@ -189,7 +189,7 @@ final class AutoCaptionTests: XCTestCase {
         app.buttons["Detect speakers"].tap()
         XCTAssertTrue(microphones.appears(within: 5))
         XCTAssertEqual(microphones.value as? String, "Automatic")
-        XCTAssertTrue(microphones.waitForHittable())
+        revealCaptionRow(microphones, in: app, action: "Detect & generate captions")
         XCTAssertGreaterThanOrEqual(microphones.frame.height, 44)
         microphones.tap()
         let guest = app.buttons["2 · Guest mic"]
@@ -213,7 +213,7 @@ final class AutoCaptionTests: XCTestCase {
         saved.buttons["captions.source"].tap()
         saved.buttons["Detect speakers"].tap()
         let locked = saved.buttons["captions.microphones"]
-        XCTAssertTrue(locked.appears(within: 5))
+        revealCaptionRow(locked, in: saved, action: "Detect & generate captions")
         XCTAssertEqual(locked.value as? String, "Saved")
         XCTAssertFalse(saved.buttons["Spoken language"].exists)
         locked.tap()
@@ -237,9 +237,12 @@ final class AutoCaptionTests: XCTestCase {
         XCTAssertFalse(app.buttons["Spoken language"].exists)
         XCTAssertTrue(app.staticTexts["captions.guidance"].label.contains("Uses saved words"))
         app.buttons["Close"].firstMatch.tap()
-        func generate() {
+        func generate(existingTrack: Bool = false) {
             button.tap()
-            app.buttons["captions.source"].tap()
+            if existingTrack { XCTAssertTrue(app.buttons["caption.speakers"].appears(within: 5)) }
+            let source = app.buttons["captions.source"]
+            revealCaptionRow(source, in: app)
+            source.tap()
             app.buttons["Labelled transcript"].tap()
             app.buttons["Generate captions"].tap()
         }
@@ -269,7 +272,7 @@ final class AutoCaptionTests: XCTestCase {
         XCTAssertTrue(caption.waitForHittable())
         XCTAssertEqual(headers.count, 1)
         XCTAssertEqual(headers.firstMatch.identifier, originalTrack)
-        generate()
+        generate(existingTrack: true)
         let keep = app.buttons["Keep existing tracks visible"]
         XCTAssertTrue(keep.waitForExistence(timeout: 5))
         capture("Review repeated caption generation", in: app)
@@ -305,7 +308,7 @@ final class AutoCaptionTests: XCTestCase {
             XCTAssertLessThan(generate.frame.width, app.frame.width * 0.55)
         }
         let boxed = app.buttons["Boxed"]
-        XCTAssertTrue(boxed.appears(within: 5))
+        revealNextCaptionPreset(boxed, in: app)
         boxed.tap()
         XCTAssertTrue(boxed.isSelected)
         capture("Auto captions style choices", in: app)

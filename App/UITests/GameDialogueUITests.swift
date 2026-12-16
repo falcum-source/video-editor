@@ -26,32 +26,6 @@ final class GameDialogueUITests: XCTestCase {
         return app
     }
 
-    /// Compact height can hide the last rows. Start the drag inside the
-    /// vertical form rather than in the horizontal preset strip.
-    @MainActor
-    private func reveal(_ row: XCUIElement, in app: XCUIApplication, action: String = "Generate captions") {
-        XCTAssertTrue(row.appears(within: 5))
-        // A partially exposed row can be hittable even though the pinned
-        // Generate button covers its label or the switch on the right.
-        let submit = app.buttons[action]
-        XCTAssertTrue(submit.appears(within: 5))
-        XCTAssertTrue(app.buttons["caption.speakers"].appears(within: 5))
-        let form = app.scrollViews.containing(.button, identifier: "caption.speakers").firstMatch
-        for _ in 0..<3 {
-            let missing = row.frame.maxY - submit.frame.minY
-            if missing <= 1 && row.isHittable { break }
-            XCTAssertTrue(form.appears(within: 5))
-            let height = min(form.frame.maxY, submit.frame.minY) - form.frame.minY
-            XCTAssertGreaterThan(height, 0)
-            let start = form.coordinate(withNormalizedOffset: .zero)
-                .withOffset(CGVector(dx: 7, dy: height * 0.8))
-            let distance = min(height * 0.5, max(48, missing + 12))
-            let end = start.withOffset(CGVector(dx: 0, dy: -distance))
-            start.press(forDuration: 0.08, thenDragTo: end, withVelocity: .slow, thenHoldForDuration: 0.2)
-        }
-        XCTAssertTrue(row.waitForHittable())
-    }
-
     @MainActor
     func testGameDialoguePreviewAndPreset() {
         let device = XCUIDevice.shared
@@ -66,8 +40,9 @@ final class GameDialogueUITests: XCTestCase {
         assertMinimumTouchTarget(preset)
         preset.tap()
         XCTAssertTrue(preset.isSelected)
+        XCTAssertTrue(app.buttons["caption.speakers"].appears(within: 5))
         let toggle = app.switches["captions.followSpeaker"]
-        reveal(toggle, in: app, action: "Detect & generate captions")
+        revealCaptionRow(toggle, in: app, action: "Detect & generate captions")
         XCTAssertEqual(toggle.value as? String, "1")
         capture("Game dialogue - preset and tracking", in: app)
         toggle.tap()
@@ -83,20 +58,20 @@ final class GameDialogueUITests: XCTestCase {
         let app = openDemo()
         app.buttons["Auto captions"].tap()
         let speakers = app.buttons["caption.speakers"]
-        reveal(speakers, in: app)
+        revealCaptionRow(speakers, in: app)
         XCTAssertTrue(app.buttons["caption.speaker"].exists)
         assertMinimumTouchTarget(speakers)
         speakers.tap()
         let first = app.buttons["caption.speakers.edit.0"]
         let second = app.buttons["caption.speakers.edit.1"]
-        reveal(second, in: app)
-        XCTAssertTrue(first.waitForHittable())
+        revealCaptionRow(second, in: app)
+        revealCaptionRow(first, in: app)
         XCTAssertTrue(first.label.contains("Nova"))
         XCTAssertTrue(second.label.contains("Rowan"))
         capture("Game dialogue - speakers on this track", in: app)
         first.tap()
         let red = app.buttons["caption.speakers.color.0"]
-        XCTAssertTrue(red.waitForHittable())
+        revealSpeakerSwatch(red, in: app)
         XCTAssertTrue(red.isSelected)
         XCTAssertTrue(app.textFields["caption.speakers.name"].exists)
         let save = app.buttons["caption.speakers.save"]
@@ -104,7 +79,7 @@ final class GameDialogueUITests: XCTestCase {
         XCTAssertFalse(save.isEnabled)
         capture("Game dialogue - speaker name and colour", in: app)
         let yellow = app.buttons["caption.speakers.color.2"]
-        XCTAssertTrue(yellow.waitForHittable())
+        revealSpeakerSwatch(yellow, in: app)
         yellow.tap()
         XCTAssertTrue(yellow.isSelected)
         XCTAssertFalse(red.isSelected)
