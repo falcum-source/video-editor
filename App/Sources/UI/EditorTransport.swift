@@ -112,6 +112,7 @@ private struct TransportButtons<Clock: View>: View {
     let layout: TransportLayout
     let expanded: Bool
     let compact: Bool
+    @Environment(\.dynamicTypeSize) private var typeSize
     @ViewBuilder let clock: () -> Clock
 
     var body: some View {
@@ -186,18 +187,20 @@ private struct TransportButtons<Clock: View>: View {
     }
 
     private var scrolling: some View {
-        HStack(spacing: 0) {
+        let clockFirst = layout.clockFirst(largeText: typeSize > .large)
+        return HStack(spacing: 0) {
             if layout.pinPairs { start }
             play
             ScrollView(.horizontal) {
                 HStack(spacing: 0) {
                     if !layout.pinPairs { start }
+                    if clockFirst { clock() }
                     if layout.markers {
                         jump(forward: false)
                         jump(forward: true)
                     }
                     if layout.multicam { MulticamSwitch(model: model) }
-                    clock()
+                    if !clockFirst { clock() }
                     if !layout.pinPairs { redo }
                 }
                 .frame(minHeight: 44)

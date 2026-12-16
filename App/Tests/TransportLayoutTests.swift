@@ -32,6 +32,23 @@ final class TransportLayoutTests: XCTestCase {
         }
     }
 
+    func testShortProgramShowsTheClockBeforeOptionalJumpsCoverIt() {
+        for width in 280...430 {
+            for markers in [true, false] {
+                for multicam in [true, false] {
+                    let layout = TransportLayout(width: CGFloat(width), markers: markers, multicam: multicam)
+                    let screen = CGFloat(width) - (layout.pinPairs ? 176 : 132)
+                    let extras: CGFloat = (markers ? 88 : 0) + (multicam ? 44 : 0)
+                    let first = layout.clockFirst(largeText: false)
+                    XCTAssertGreaterThanOrEqual(screen - (first ? 0 : extras), 92)
+                    // Keep marker arrows at the front when they already fit.
+                    if screen - extras >= 92 { XCTAssertFalse(first) }
+                    XCTAssertEqual(layout.clockFirst(largeText: true), markers || multicam)
+                }
+            }
+        }
+    }
+
     func testClockAndHistoryOnMarkerTimelines() {
         XCTAssertTrue(TransportLayout(width: 320, markers: false, multicam: false).pinPairs)
         XCTAssertFalse(TransportLayout(width: 320, markers: true, multicam: false).pinPairs)
