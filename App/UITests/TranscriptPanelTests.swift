@@ -215,9 +215,23 @@ final class TranscriptPanelTests: XCTestCase {
         XCTAssertTrue((next.value as? String)?.contains("Speaker 2") == true)
         capture(app, "Compare overlapping words with pinned voice")
         app.buttons["Remove voice example"].tap()
-        XCTAssertTrue(pin.appears(within: 5))
-        XCTAssertFalse(pin.isEnabled)
+        let compare = app.buttons["Choose voice example"]
+        XCTAssertTrue(compare.waitForHittable())
         XCTAssertFalse(example.exists)
+        compare.tap()
+        let second = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Speaker 2 ·'")).firstMatch
+        XCTAssertTrue(second.waitForHittable())
+        second.tap()
+        XCTAssertTrue(example.waitForHittable())
+        XCTAssertTrue((example.value as? String)?.contains("Speaker 2") == true)
+        app.buttons["Switch voice example"].tap()
+        let first = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Speaker 1 ·'")).firstMatch
+        XCTAssertTrue(first.waitForHittable())
+        first.tap()
+        XCTAssertTrue((example.value as? String)?.contains("Speaker 1") == true)
+        XCTAssertTrue((next.value as? String)?.contains("Speaker 2") == true)
+        app.buttons["Remove voice example"].tap()
+        XCTAssertTrue(compare.waitForHittable())
         app.buttons["Clear speaker"].tap()
         let alert = app.alerts["Clear speaker?"]
         XCTAssertTrue(alert.appears(within: 5))

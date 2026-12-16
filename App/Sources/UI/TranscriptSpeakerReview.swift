@@ -12,6 +12,24 @@ struct TranscriptSpeakerReview: View {
     let close: () -> Void
     @State private var pinned: SpeakerExample?
     @State private var playingExample = false
+    private struct Search: Equatable, Sendable {
+        let documentID: UUID
+        let source: UUID?
+        let selection: ClosedRange<Int>
+        let detected: [ClosedRange<Int>]
+    }
+    @State private var found: (search: Search, choices: [SpeakerExample])?
+
+    private var search: Search? {
+        guard let selection, document.position(of: selection, in: .all) != nil,
+              pinned != nil || example(selection) == nil else { return nil }
+        return Search(documentID: document.id, source: source, selection: selection, detected: document.detected)
+    }
+
+    private var choices: [SpeakerExample] {
+        guard let found, found.search == search else { return [] }
+        return found.choices.filter { $0 != pinned }
+    }
 
     private func example(_ run: ClosedRange<Int>?) -> SpeakerExample? {
         SpeakerExample(run, in: document, files: model.transcripts.all,
@@ -37,21 +55,65 @@ struct TranscriptSpeakerReview: View {
                 let label = word.speakerLabel(in: model.transcripts.all[word.mediaID])
                 let rate = model.project.settings.frameRate
                 let summary = document.reviewSummary(reference.run, files: model.transcripts.all, rate: rate)
-                PassageButton(audition: model.speakerAudition, enabled: true, summary: summary,
-                              example: label, time: rate.timecode(word.start), playingExample: $playingExample) {
-                    guard reference == currentExample else { return }
-                    preview(reference.run)
+                HStack(spacing: 2) {
+                    PassageButton(audition: model.speakerAudition, enabled: true, summary: summary,
+                                  example: label, time: rate.timecode(word.start), playingExample: $playingExample) {
+                        guard reference == currentExample else { return }
+                        preview(reference.run)
+                    }
+                    if !choices.isEmpty { examplesMenu(switching: true) }
                 }
             }
         }
         .font(.footnote.weight(.semibold))
+        .task(id: search) {
+            guard let search else { found = nil; return }
+            let files = model.transcripts.all, inferred = model.transcripts.inferredSpeakerWords
+            let root = model.rootProject, doc = document
+            let task = Task.detached(priority: .userInitiated) {
+                SpeakerExample.choices(for: search.selection, in: doc, files: files, inferred: inferred, root: root)
+            }
+            let choices = await withTaskCancellationHandler {
+                await task.value
+            } onCancel: { task.cancel() }
+            guard !Task.isCancelled, self.search == search else { return }
+            found = (search, choices)
+        }
         .onChange(of: selection) { _, _ in model.speakerAudition.stop() }
         .onChange(of: reference) { _, value in
             if value == nil { clearExample() }
         }
-        .onChange(of: document.id) { _, _ in clearExample() }
-        .onChange(of: source) { _, _ in clearExample() }
-        .onDisappear { clearExample() }
+        .onChange(of: document.id) { _, _ in found = nil; clearExample() }
+        .onChange(of: source) { _, _ in found = nil; clearExample() }
+        .onDisappear { found = nil; clearExample() }
+    }
+
+    private func examplesMenu(switching: Bool) -> some View {
+        let request = search
+        return Menu {
+            Section("Compare within this recording") {
+                ForEach(choices, id: \.voice) { choice in
+                    let word = document.words[choice.run.lowerBound]
+                    let name = word.speakerLabel(in: model.transcripts.all[word.mediaID])
+                    let time = model.project.settings.frameRate.timecode(word.start)
+                    Button(name + " · " + time) {
+                        guard request == found?.search, request?.selection == selection,
+                              choice == example(choice.run), choice.canCompare(selection, in: document) else { return }
+                        model.speakerAudition.stop()
+                        playingExample = false
+                        pinned = choice
+                    }
+                }
+            }
+        } label: {
+            HStack(spacing: 0) {
+                Image(systemName: switching ? "arrow.triangle.2.circlepath" : "waveform")
+                    .frame(width: 44, height: 44)
+                if !switching && stacked { Text("Compare").lineLimit(1).minimumScaleFactor(0.75) }
+            }
+        }
+        .accessibilityLabel(switching ? "Switch voice example" : "Choose voice example")
+        .accessibilityHint("Pins a labelled passage without changing the selected words or assigning a speaker.")
     }
 
     private func clearExample() {
@@ -111,25 +173,29 @@ struct TranscriptSpeakerReview: View {
     private func controls(_ reference: SpeakerExample?) -> some View {
         let summary = document.reviewSummary(selection, files: model.transcripts.all, rate: model.project.settings.frameRate)
         return HStack(spacing: 2) {
-            Button {
-                if reference != nil { clearExample() }
-                else {
-                    model.speakerAudition.stop()
-                    pinned = example(selection)
-                }
-            } label: {
-                HStack(spacing: 0) {
-                    Image(systemName: reference == nil ? "pin" : "pin.slash")
-                        .frame(width: 44, height: 44)
-                    if stacked {
-                        Text(reference == nil ? "Pin" : "Unpin").lineLimit(1).minimumScaleFactor(0.75)
+            if reference == nil && !choices.isEmpty {
+                examplesMenu(switching: false)
+            } else {
+                Button {
+                    if reference != nil { clearExample() }
+                    else {
+                        model.speakerAudition.stop()
+                        pinned = example(selection)
+                    }
+                } label: {
+                    HStack(spacing: 0) {
+                        Image(systemName: reference == nil ? "pin" : "pin.slash")
+                            .frame(width: 44, height: 44)
+                        if stacked {
+                            Text(reference == nil ? "Pin" : "Unpin").lineLimit(1).minimumScaleFactor(0.75)
+                        }
                     }
                 }
+                .accessibilityLabel(reference == nil ? "Pin voice example" : "Remove voice example")
+                .accessibilityHint(reference == nil ? "Select up to eight seconds of labelled words. Confirm detections first and avoid overlapping times."
+                                   : "Stops playback and removes the example.")
+                .disabled(reference == nil && example(selection) == nil)
             }
-            .accessibilityLabel(reference == nil ? "Pin voice example" : "Remove voice example")
-            .accessibilityHint(reference == nil ? "Select up to eight seconds of labelled words. Confirm detections first and avoid overlapping times."
-                               : "Stops playback and removes the example.")
-            .disabled(reference == nil && example(selection) == nil)
             if stacked { Spacer(minLength: 0) }
             ForEach([false, true], id: \.self) { forward in
                 Button {

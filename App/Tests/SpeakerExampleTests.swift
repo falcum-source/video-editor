@@ -67,4 +67,77 @@ final class SpeakerExampleTests: XCTestCase {
         let reopened = TranscriptDocument(timeline: words, source: nil, files: files, rate: .ntsc30)
         XCTAssertFalse(example.canCompare(target, in: reopened))
     }
+
+    func testCompareUsesSameWordingWithinEachVoiceAndNeverRanksOnePersonAboveAnotherBySimilarity() throws {
+        var voice = file([0, 1, 0, nil, 1])
+        voice.words[0].text = "Ready?"
+        voice.words[3].text = "ready"
+        let id = voice.mediaID
+        var root = Project(name: "Meeting")
+        root.media = [MediaItem(id: id, name: "A", kind: .audio, fileName: "a.m4a", duration: Time(seconds: 5), hasAudio: true)]
+        func choices(_ pending: Set<Int>) -> [SpeakerExample] {
+            let files = [id: voice]
+            let doc = TranscriptDocument(timeline: [], source: id, files: files, rate: .ntsc30, inferred: [id: pending])
+            return SpeakerExample.choices(for: 3...3, in: doc, files: files, inferred: [id: pending], root: root)
+        }
+        XCTAssertEqual(choices([]).map(\.voice.speaker), [0, 1])
+        XCTAssertEqual(choices([]).map(\.run), [0...0, 4...4])
+        XCTAssertEqual(choices([0]).map(\.run), [2...2, 4...4])
+        voice.words[0].text = "Wait"
+        XCTAssertEqual(choices([]).map(\.run), [2...2, 4...4])
+        XCTAssertTrue(choices([0, 1, 2, 4]).isEmpty)
+    }
+
+    func testShortOverlapsCanCompareCleanCorrectedSubrangesWithoutIncludingGuesses() {
+        var voice = file([0, 0, 0, 1, nil, 1])
+        let id = voice.mediaID
+        var root = Project(name: "Overlapping speech")
+        root.media = [MediaItem(id: id, name: "A", kind: .audio, fileName: "a.m4a", duration: Time(seconds: 6), hasAudio: true)]
+        voice.words[3].duration = Time(seconds: 1.1)
+        voice.words[4].duration = Time(seconds: 0.1)
+        let files = [id: voice]
+        let doc = TranscriptDocument(timeline: [], source: id, files: files, rate: .ntsc30)
+        XCTAssertTrue(doc.includesOverlap(4...4))
+        let choices = SpeakerExample.choices(for: 4...4, in: doc, files: files, inferred: [id: [0, 2]], root: root)
+        XCTAssertEqual(choices.map(\.run), [1...1, 5...5])
+        XCTAssertTrue(SpeakerExample.choices(for: 4...4, in: doc, files: files,
+                                              inferred: [id: [0, 1, 2, 5]], root: root).isEmpty)
+    }
+
+    func testRepeatedSourceWordAndOtherRecordingNeverBecomeExamples() throws {
+        let a = file([0, 1]), b = file([0, 1, 2])
+        let files = [a.mediaID: a, b.mediaID: b]
+        var root = Project(name: "Two edits")
+        root.media = [a, b].map {
+            MediaItem(id: $0.mediaID, name: "Audio", kind: .audio, fileName: "\($0.mediaID).wav",
+                      duration: Time(seconds: 3), hasAudio: true)
+        }
+        let track = root.audioTracks[0].id
+        for (i, item) in [a, b, a].enumerated() {
+            _ = try root.insert(media: item.mediaID, inTrack: track, at: Time(seconds: Double(i) * 3))
+        }
+        let doc = TranscriptDocument(timeline: root.timelineWords(files), source: nil, files: files, rate: .ntsc30)
+        let choices = SpeakerExample.choices(for: 0...0, in: doc, files: files, inferred: [:], root: root)
+        XCTAssertEqual(choices.map(\.voice.speaker), [1])
+        XCTAssertEqual(choices.map(\.run), [1...1])
+        XCTAssertTrue(SpeakerExample.choices(for: 1...2, in: doc, files: files, inferred: [:], root: root).isEmpty)
+    }
+
+    func testCensoredMatchNeverDisplacesAnAudibleAlternative() throws {
+        var voice = file([0, 1, 0, nil])
+        voice.words[0].text = "secret"
+        voice.words[3].text = "Secret?"
+        let id = voice.mediaID
+        var root = Project(name: "Protected example")
+        root.media = [MediaItem(id: id, name: "A", kind: .audio, fileName: "a.m4a", duration: Time(seconds: 4), hasAudio: true)]
+        let clip = try root.insert(media: id, inTrack: root.audioTracks[0].id, at: .zero)
+        let files = [id: voice]
+        let cleanup = CaptionCleanup(profanity: .mask, extraProfanity: ["secret"])
+        let hit = try XCTUnwrap(root.censorHits(files, cleanup: cleanup).first)
+        try root.autoCensor(files, choices: [hit.id: .mute], cleanup: cleanup, pitch: 880, level: 0.4)
+        _ = try root.nest(clipIDs: [clip.id])
+        let doc = TranscriptDocument(timeline: [], source: id, files: files, rate: .ntsc30)
+        let choices = SpeakerExample.choices(for: 3...3, in: doc, files: files, inferred: [:], root: root)
+        XCTAssertEqual(choices.map(\.run), [2...2, 1...1])
+    }
 }
