@@ -311,3 +311,35 @@ extension Project {
         return out
     }
 }
+
+// MARK: Close gaps
+
+extension Project {
+    /// Closes every gap on a track (before its first clip too), as Premiere's Close Gap: what follows each gap moves
+    /// back to the clip before it, and the clips linked to them on other tracks move along. A gap whose closing
+    /// would push a linked clip into another one is left as it is. Gives how many gaps were closed. (The Windows
+    /// app had it first: Windows/core/src/groups.rs.)
+    @discardableResult
+    public mutating func closeGaps(on trackID: UUID) throws -> Int {
+        let t = try locatedTrack(trackID)
+        guard !tracks[t].locked else { throw EditError.trackLocked }
+        var gaps: [TimeRange] = []
+        var end = Time.zero
+        for clip in tracks[t].clips {
+            if clip.start > end { gaps.append(TimeRange(start: end, end: clip.start)) }
+            end = max(end, clip.end)
+        }
+        return transact { p in
+            var closed = 0
+            // From the last gap back, so the earlier gaps stay where they were found.
+            for gap in gaps.reversed() {
+                var copy = p
+                if (try? copy.rippleShift(tracks: [t], from: gap.end, by: -gap.duration)) != nil {
+                    p = copy
+                    closed += 1
+                }
+            }
+            return closed
+        }
+    }
+}

@@ -192,6 +192,9 @@ impl Default for Mixer {
 pub fn mixer_panel(ui: &mut Ui, mixer: &mut Mixer, editor: &mut Editor) { mixer.ui(ui, editor) }
 
 impl Mixer {
+    /// Esc on the effects window of a strip.
+    pub fn close_effects(&mut self) { self.effects_open = None; }
+
     pub fn ui(&mut self, ui: &mut Ui, editor: &mut Editor) {
         self.automate(editor);
         let levels = self.levels(editor);

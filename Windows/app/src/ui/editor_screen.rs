@@ -36,6 +36,15 @@ const MEDIA_EXTENSIONS: &[&str] = &[
 const SLOW: f64 = 0.25;
 
 /// The Window menu's command for each panel (Shift+1 and its neighbours).
+/// The actions that open a dialog, for the accessibility audit (nothing here may start a file dialog of Windows').
+#[cfg(test)]
+const AUDIT_DIALOGS: [Action; 16] = [Action::Export, Action::ExportQueue, Action::ProjectSettings, Action::Preferences, Action::CommandPalette,
+    Action::ArchiveProject, Action::Versions, Action::Caches, Action::Speed, Action::PipLayout, Action::RelinkMedia, Action::GettingStarted, Action::DetectBeats, Action::SplitAtScenes, Action::RemoveSilences, Action::CreateMulticam];
+
+/// How many steps the audit has: every panel, then every dialog.
+#[cfg(test)]
+pub(super) const AUDIT_STEPS: (usize, usize) = (PANEL_ACTIONS.len(), AUDIT_DIALOGS.len());
+
 const PANEL_ACTIONS: [(Action, Panel); 16] = [
     (Action::ToggleHistoryPanel, Panel::History),
     (Action::ToggleSourcePanel, Panel::Source),
@@ -452,6 +461,7 @@ impl EditorScreen {
         if let Some(a) = chosen { self.run(a, ctx); }
         self.speed_window(ctx);
         menu::about_window(ctx, &mut self.show_about);
+        self.escape_closes_window(ctx);
         if ctx.input(|i| !i.raw.hovered_files.is_empty()) && !busy { self.drop_hint(ctx); }
         for a in std::mem::take(&mut self.timeline.asks) { if self.can(a) { self.run(a, ctx); } }
         if std::mem::take(&mut self.timeline.wants_controls) { self.workspaces.focus(Panel::EffectControls); }
@@ -1054,6 +1064,40 @@ impl EditorScreen {
     }
 
     /// Carries out an action (from a menu, a button, a key or a right-click menu).
+    /// For the accessibility audit: brings a panel to the front, or opens the dialog an action opens (when it can be
+    /// used). Gives false when nothing was done.
+    #[cfg(test)]
+    pub(super) fn audit_open(&mut self, step: usize, ctx: &egui::Context) -> bool {
+        if let Some((_, panel)) = PANEL_ACTIONS.get(step) { self.workspaces.focus(*panel); return true; }
+        let Some(a) = AUDIT_DIALOGS.get(step - PANEL_ACTIONS.len()).copied() else { return false };
+        // A video clip is selected, so the dialogs that work on a clip can open.
+        let p = self.editor.project();
+        let video = p.tracks.iter().filter(|t| t.kind == TrackKind::Video).flat_map(|t| &t.clips)
+            .find(|c| p.media_item(c.media_id).is_some_and(|m| m.kind == editor_core::MediaKind::Video)).map(|c| c.id);
+        if let Some(id) = video { super::multi_select::select_only(&mut self.editor, id); }
+        if !self.can(a) { return true; }
+        self.run(a, ctx);
+        true
+    }
+
+    /// Esc closes the window on top, for the windows that have no Escape of their own (the dialogs that are modal
+    /// close themselves).
+    fn escape_closes_window(&mut self, ctx: &egui::Context) {
+        let Some(top) = ctx.top_layer_id().filter(|l| l.order == egui::Order::Middle) else { return };
+        if !ctx.input(|i| i.key_pressed(egui::Key::Escape)) { return; }
+        let is = |title: &str| top.id == egui::Id::new(title);
+        if is("Detect beats") || is("Split at scene cuts") || is("Remove silences") { self.analysis.detect.close_windows(); }
+        else if is("lut-browser") { self.color.close_luts(); }
+        else if is("Export queue") { self.export_queue.open = false; }
+        else if is("About Destinova Studio") { self.show_about = false; }
+        else if is("mixer effects") { self.mixer.close_effects(); }
+        else if is("Create multicam") { self.multicam_dialog.open = false; }
+        else if is("Picture in picture") { self.clip_tools.close_pip(); }
+        else if is("Relink media") { self.relink.close_unless_busy(); }
+        else { return; }
+        ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
+    }
+
     fn run(&mut self, a: Action, ctx: &egui::Context) {
         use Action::*;
         if self.source_has_keys() && self.source_key(a) { return; }
@@ -1088,7 +1132,7 @@ impl EditorScreen {
             AutoDuck => self.ducking.open(&self.editor),
             RemixMusic => self.remix.open(&mut self.editor),
             ReduceNoise => self.noise.start(&self.editor),
-            PrepareRemoveBackground => self.masker.start(&self.editor),
+            PrepareRemoveBackground => self.masker.start(&mut self.editor),
             ExportChapters => self.exchange.open_chapters(&self.editor),
             OpenArchive => {}
             Versions => self.versions.open(),
