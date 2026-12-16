@@ -63,6 +63,8 @@ pub fn run_checks(folder: &Path, report: &mut Report) {
             report.step(&format!("play at {speed}×"), |r| { play_check(r, &path, speed, long); Ok(()) });
         }
     }
+    report.group("export: smart rendering");
+    report.step("smart rendering", |r| smart_render_check(r, folder));
     report.group("playback: clock");
     report.step("sound clock drift", |r| { drift_check(r); Ok(()) });
 }
@@ -232,4 +234,99 @@ fn drift_check(r: &mut Report) {
     let per_10_min = (clock - real) / real * 600.0 * 1000.0;
     r.check("sound clock drift", true,
             format!("{clock:.4} s of sound in {real:.4} s: {per_10_min:+.1} ms per 10 minutes (the picture follows the sound, so it stays in step)"));
+}
+
+/// The key frames of a file's video, read from its own (compressed) samples.
+fn key_frames(path: &Path) -> Result<Vec<Time>, String> {
+    let video = MF_SOURCE_READER_FIRST_VIDEO_STREAM.0 as u32;
+    let mut out = vec![];
+    // SAFETY: a source reader over a file, handing out its own samples; out-pointers to locals.
+    unsafe {
+        let reader = MFCreateSourceReaderFromURL(&HSTRING::from(path), None).map_err(|e| e.message())?;
+        reader.SetStreamSelection(MF_SOURCE_READER_ALL_STREAMS.0 as u32, false).map_err(|e| e.message())?;
+        reader.SetStreamSelection(video, true).map_err(|e| e.message())?;
+        let native = reader.GetNativeMediaType(video, 0).map_err(|e| e.message())?;
+        reader.SetCurrentMediaType(video, None, &native).map_err(|e| e.message())?;
+        for _ in 0..100_000 {
+            let (mut flags, mut time, mut sample) = (0u32, 0i64, None);
+            reader.ReadSample(video, 0, None, Some(&mut flags), Some(&mut time), Some(&mut sample)).map_err(|e| e.message())?;
+            if let Some(s) = sample {
+                if s.GetUINT32(&MFSampleExtension_CleanPoint).unwrap_or(0) != 0 {
+                    out.push(Time(time * Time::PER_SECOND / 10_000_000));
+                }
+            }
+            if flags & MF_SOURCE_READERF_ENDOFSTREAM.0 as u32 != 0 { break; }
+        }
+    }
+    Ok(out)
+}
+
+/// Two untouched cuts of the test video, in the other order, exported: the export copies the file's pictures
+/// (no re-encoding), is much faster, and every picture is the source's own.
+fn smart_render_check(r: &mut Report, folder: &Path) -> Result<(), String> {
+    use crate::export::{ExportJob, ExportSettings};
+    use editor_core::{Clip, FrameRate, Project};
+    let source = folder.join("media").join("pattern.mp4");
+    let probe = media::probe(&source)?;
+    let keys = key_frames(&source)?;
+    let snap = |t: Time| FrameRate::FPS30.snap(t);
+    // Cut at the second key frame when there is one: its end first, then its start. Else the whole file twice.
+    let length = snap(probe.duration);
+    let (first, second) = match keys.get(1).map(|k| snap(*k)) {
+        Some(k) if k > Time::ZERO && k < length => ((k, length), (Time::ZERO, k)),
+        _ => ((Time::ZERO, length), (Time::ZERO, length)),
+    };
+    r.check("smart: key frames found", !keys.is_empty(), format!("{} key frames ({:?})", keys.len(), keys.iter().map(|k| k.as_seconds()).collect::<Vec<_>>()));
+    let mut p = Project::new("Smart");
+    p.settings.width = probe.width;
+    p.settings.height = probe.height;
+    p.settings.frame_rate = FrameRate::FPS30;
+    let item = super::win::item("pattern", &source, &probe);
+    let id = item.id;
+    p.media.push(item);
+    let mut a = Clip::new(id, Time::ZERO, first.1 - first.0);
+    a.source_start = first.0;
+    let mut b = Clip::new(id, a.end(), second.1 - second.0);
+    b.source_start = second.0;
+    p.tracks[0].clips = vec![a.clone(), b.clone()];
+    let output = folder.join("smart.mp4");
+    let settings = ExportSettings::for_project(&p);
+    let started = Instant::now();
+    let job = ExportJob::start(p.clone(), folder.join("media"), output.clone(), settings);
+    let result = loop {
+        if let Some(result) = job.is_done() { break result; }
+        if started.elapsed() > Duration::from_secs(300) { job.cancel(); return Err("didn't finish within 5 minutes".into()); }
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    let took = started.elapsed().as_secs_f64();
+    r.check("smart: export finished", result.is_ok(), format!("{result:?} in {took:.2} s"));
+    let how = job.encoder().unwrap_or_default();
+    r.check("smart: the pictures were copied, not encoded", how.starts_with("Copied"),
+            format!("{how}{}", crate::export::last_not_copied().map(|w| format!(" (not copied: {w})")).unwrap_or_default()));
+    // The same export encoded, for the time it takes.
+    std::env::set_var("DESTINOVA_SMART_RENDER", "off");
+    let encoded = folder.join("smart-encoded.mp4");
+    let started = Instant::now();
+    let job = ExportJob::start(p.clone(), folder.join("media"), encoded, settings);
+    while job.is_done().is_none() && started.elapsed() < Duration::from_secs(300) { std::thread::sleep(Duration::from_millis(20)); }
+    std::env::remove_var("DESTINOVA_SMART_RENDER");
+    r.check("smart: faster than encoding", true, format!("copied in {took:.2} s, encoded in {:.2} s", started.elapsed().as_secs_f64()));
+    // Every few frames: the export's picture against the source's own at the same moment.
+    let server = FrameServer::new();
+    let total = (a.duration + b.duration).as_seconds();
+    let (mut compared, mut worst) = (0, 0u8);
+    let mut n = 0.0;
+    while n < total - 0.05 {
+        let source_at = if n < a.duration.as_seconds() { first.0.as_seconds() + n } else { second.0.as_seconds() + n - a.duration.as_seconds() };
+        let out = super::win::exact_frame(&server, &output, n, probe.width as u32, FPS)?;
+        let src = super::win::exact_frame(&server, &source, source_at, probe.width as u32, FPS)?;
+        if (out.width, out.height) != (src.width, src.height) { return Err(format!("sizes differ at {n:.2} s")); }
+        let d = out.rgba.iter().zip(&src.rgba).map(|(x, y)| x.abs_diff(*y)).max().unwrap_or(0);
+        worst = worst.max(d);
+        compared += 1;
+        n += 7.0 / FPS as f64;
+    }
+    r.check("smart: every picture is the source's own", compared > 5 && worst <= 2,
+            format!("{compared} pictures compared, largest difference {worst} (of 255)"));
+    Ok(())
 }

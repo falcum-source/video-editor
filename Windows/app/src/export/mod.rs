@@ -26,6 +26,7 @@ mod p010;
 mod picture;
 pub(crate) mod plan;
 pub mod smoke;
+mod smart;
 mod sound;
 mod title;
 
@@ -33,6 +34,8 @@ mod title;
 mod windows_media;
 #[cfg(windows)]
 mod windows_writer;
+#[cfg(windows)]
+mod windows_smart;
 
 // The preview draws its frames with the export's drawer (ui/program.rs).
 pub(crate) use driver::{card_renderer, draw_frame, draw_frame_gpu, time_export, Kept, Media, PatternMedia, VideoSource};
@@ -245,6 +248,17 @@ fn remove_partial(output: &Path) {
 
 #[cfg(windows)]
 fn run(project: &Project, folder: &Path, output: &Path, settings: ExportSettings, options: EncodeOptions, shared: &Shared) -> Result<(), String> {
+    // Smart rendering: untouched stretches of files copied as they are, when the whole export is made of them.
+    // `DESTINOVA_SMART_RENDER=off` always encodes.
+    if std::env::var("DESTINOVA_SMART_RENDER").map_or(true, |v| v != "off") {
+        if let Ok(segments) = smart::segments(project, folder, &settings, &options) {
+            match windows_smart::run(project, folder, output, &settings, &options, &segments, shared) {
+                Ok(result) => return result,
+                // Not exactly copyable after all (a cut between key frames, …): encoded below.
+                Err(why) => crate::export::log_not_copied(&why),
+            }
+        }
+    }
     let plan = options.resolve(&settings, &available_encoders()).map_err(|e| e.to_string())?;
     let mut media = windows_media::MfMedia::new()?;
     // Drawn in 10 bits when the first choice of encoder takes them; a fallback to 8 bits gets them rounded.
@@ -255,6 +269,16 @@ fn run(project: &Project, folder: &Path, output: &Path, settings: ExportSettings
     let out = driver::PictureOut { range: options.colour.range(), timecode: options.burn_timecode };
     driver::run_hdr(&shown, folder, &settings, &mut media, encoder, shared, deep, out)
 }
+
+/// Why an export wasn't copied (kept for the self-test and the log; nothing to tell the owner).
+#[cfg_attr(not(windows), allow(dead_code))]
+fn log_not_copied(why: &str) { *NOT_COPIED.lock() = Some(why.to_string()); }
+
+/// Why the last export that could have been copied wasn't.
+#[allow(dead_code)]
+pub(crate) fn last_not_copied() -> Option<String> { NOT_COPIED.lock().clone() }
+
+static NOT_COPIED: Mutex<Option<String>> = Mutex::new(None);
 
 #[cfg(not(windows))]
 fn run(_: &Project, _: &Path, _: &Path, _: ExportSettings, _: EncodeOptions, _: &Shared) -> Result<(), String> {
