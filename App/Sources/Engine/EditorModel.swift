@@ -533,7 +533,7 @@ final class EditorModel: ObservableObject {
         exporting = true
         defer { exporting = false }
         // The media must be open, or the file would come out black and silent.
-        await open()
+        await openForExport()
         await waitForReversedMedia()
         let sources = try validateExportSources(rootProject, range: TimeRange(start: .zero, duration: rootProject.duration),
                                                 video: true, audio: true)

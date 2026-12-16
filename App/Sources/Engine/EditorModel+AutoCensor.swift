@@ -175,6 +175,7 @@ extension EditorModel {
         guard !Task.isCancelled else { return false }
         var conflict = false
         var scans = mouthMasks
+        let previous = rootProject
         let done = proEdit("Auto censor") { p in
             do {
                 try p.autoCensor(files, choices: choices, cleanup: cleanup, pitch: pitch, level: level,
@@ -192,7 +193,10 @@ extension EditorModel {
             }
             CensorReview.syncCaptionNames(from: original, to: &p)
         }
-        if done { mouthMasks = scans }
+        if done {
+            mouthMasks = scans
+            rememberRecordingChecks(previous: previous, audio: Set(hits.map(\.mediaID)), pictures: pictureIDs)
+        }
         if conflict {
             message = "Some words overlap. Skip one or select the previous audio edit to remove."
         }

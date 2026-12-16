@@ -3,6 +3,12 @@ import Foundation
 
 /// Exporting with chosen settings: what the export screen calls. Docs: docs/effects-and-keyframes.md, "Export".
 extension EditorModel {
+    @MainActor
+    func openForExport() async {
+        await open()
+        await store.recordingReviews(rootProject.id).prepareIfNeeded()
+    }
+
     /// The ready-made settings this device can make (ProRes only where it has a ProRes encoder).
     var exportPresets: [ExportPreset] { ExportPreset.all.filter { ExportCapabilities.supports($0.settings.codec) } }
     /// The codecs this device can write.
@@ -39,7 +45,7 @@ extension EditorModel {
             guard let self else { throw CancellationError() }
             guard ExportCapabilities.supports(settings.codec) else { throw ExportError.codecNotSupported(settings.codec) }
             // The media must be open, or the file would come out black and silent.
-            await self.open()
+            await self.openForExport()
             await self.waitForReversedMedia()
             let project = self.rootProject.withoutGradePreviews()   // the whole project, also while a nested sequence is open
             let resolved = try settings.resolved(for: project)
@@ -76,7 +82,7 @@ extension EditorModel {
         }
         job.start { [weak self] in
             guard let self else { throw CancellationError() }
-            await self.open()
+            await self.openForExport()
             await self.waitForReversedMedia()
             let project = self.rootProject   // the whole project, also while a nested sequence is open
             let range = try settings.resolvedRange(for: project)
@@ -150,6 +156,12 @@ extension EditorModel {
             if needsSound, let source {
                 try sources.include(clip, item: item, source: source, reverse: copy)
             }
+        }
+        let required = RecordingReviews.required(project, range: range, video: video, audio: audio)
+        try store.recordingReviews(rootProject.id).require(required) { source in
+            guard let loaded = library.entry(source.media)?.fileIdentity,
+                  source.current(in: library.folder) == loaded else { return nil }
+            return loaded.renderToken
         }
         return sources
     }

@@ -7,9 +7,16 @@ import Foundation
 /// Used from the main thread.
 final class ProjectStore: ObservableObject {
     /// The projects in the app's Documents/Projects folder.
-    static let shared = ProjectStore(root: ProjectStore.documents.appendingPathComponent("Projects", isDirectory: true))
+    static let shared = ProjectStore(root: ProjectStore.documents.appendingPathComponent("Projects", isDirectory: true),
+                                     reviews: FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)
+                                        .first?.appendingPathComponent("RecordingReviews", isDirectory: true))
 
     let root: URL
+    private let reviews: URL
+
+    func recordingReviews(_ projectID: UUID) -> RecordingReviews {
+        RecordingReviews(root: reviews, project: projectID)
+    }
     let exportSources = ExportSourceHolds()
 
     // A window can still own unsaved edits and recordings while backgrounded.
@@ -62,8 +69,9 @@ final class ProjectStore: ObservableObject {
         }
     }
 
-    init(root: URL) {
+    init(root: URL, reviews: URL? = nil) {
         self.root = root
+        self.reviews = reviews ?? root.appendingPathComponent(".reviews", isDirectory: true)
         try? FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         reload()
     }
@@ -272,6 +280,8 @@ final class ProjectStore: ObservableObject {
             let summary = ProjectSummary(project: project, created: now, modified: now)
             try ProjectStore.write(SummaryFile.encode(summary),
                                    to: making.appendingPathComponent("summary.json", isDirectory: false))
+            try recordingReviews(id).transfer(snapshot.media + (restoring?.media ?? []), from: mediaFolder(id),
+                                             to: recordingReviews(newID), in: making.appendingPathComponent("Media"))
             guard sources.unchanged else { throw Failure.changed }
             try files.moveItem(at: making, to: folder(newID))
             cache(project)
@@ -281,6 +291,7 @@ final class ProjectStore: ObservableObject {
             return listed
         } catch {
             try? files.removeItem(at: making)
+            try? files.removeItem(at: recordingReviews(newID).file)
             throw error
         }
     }
@@ -297,6 +308,7 @@ final class ProjectStore: ObservableObject {
         thumbnailer.cancel(id)
         try? FileManager.default.removeItem(at: folder(id))
         guard !FileManager.default.fileExists(atPath: file(id).path) else { return false }
+        try? FileManager.default.removeItem(at: recordingReviews(id).file)
         summaries.removeAll { $0.id == id }
         projects.removeAll { $0.id == id }
         onDisk[id] = nil

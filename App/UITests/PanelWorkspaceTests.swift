@@ -3,12 +3,15 @@ import XCTest
 
 final class PanelWorkspaceTests: XCTestCase {
     @MainActor
-    private func openWorkspace(tab: String) throws -> XCUIApplication {
+    private func openWorkspace(tab: String, largeText: Bool = false) throws -> XCUIApplication {
         try XCTSkipUnless(UIDevice.current.userInterfaceIdiom == .pad)
         continueAfterFailure = false
         let app = XCUIApplication()
         XCUIDevice.shared.orientation = .landscapeLeft
         app.launchArguments = ["-demo"]
+        if largeText {
+            app.launchArguments += ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXL"]
+        }
         app.launch()
         let ready = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == true AND enabled == true"),
                                               object: app.buttons["editor.play"])
@@ -113,6 +116,45 @@ final class PanelWorkspaceTests: XCTestCase {
         XCTAssertTrue(menu.waitForHittable())
         XCTAssertEqual(program.frame.minX, edge, accuracy: 1)
         menu.tap()
+        app.buttons["Restore layout"].tap()
+    }
+
+    @MainActor
+    func testCompactViewerAndGroupedProgramFollowExplicitChoicesAtLargeText() throws {
+        let device = XCUIDevice.shared
+        defer { device.orientation = .portrait }
+        let app = try openWorkspace(tab: "Project", largeText: true)
+        let project = app.buttons["Project"]
+        let program = app.buttons["Program"]
+        let home = app.buttons["Back to projects"]
+        app.buttons["Project panel menu"].tap()
+        app.buttons["Move to Centre"].tap()
+        XCTAssertTrue(program.waitForHittable())
+        XCTAssertTrue(project.isSelected)
+
+        device.orientation = .portrait
+        let browser = app.buttons["Show media browser"]
+        XCTAssertTrue(browser.waitForHittable())
+        browser.tap()
+        let preview = app.buttons["Show preview"]
+        XCTAssertTrue(preview.waitForHittable())
+        preview.tap()
+        XCTAssertTrue(browser.waitForHittable())
+        XCTAssertTrue(home.isHittable)
+
+        device.orientation = .landscapeLeft
+        XCTAssertTrue(app.buttons["Program panel menu"].waitForHittable())
+        XCTAssertTrue(program.isSelected)
+        for control in [program, project, home] {
+            XCTAssertTrue(control.waitForHittable())
+            assertMinimumTouchTarget(control)
+        }
+        project.tap()
+        XCTAssertTrue(project.isSelected)
+        device.orientation = .portrait
+        XCTAssertTrue(preview.waitForHittable())
+        XCTAssertTrue(home.isHittable)
+        app.buttons["Layout"].tap()
         app.buttons["Restore layout"].tap()
     }
 

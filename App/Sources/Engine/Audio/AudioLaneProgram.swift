@@ -153,18 +153,18 @@ struct AudioLaneProgram: Sendable {
     /// a newly reviewed word belongs to just one side, but the opposite
     /// lane can also play it in the handle outside its visible cut.
     mutating func add(_ clip: Clip, boost: Double, stream: Int, into: PlayedTransition?, outOf: PlayedTransition?,
-                      envelope: [LoudnessPoint]? = nil) {
+                      envelope: [LoudnessPoint]? = nil, ramp: AudioRampMap? = nil) {
         add(clip, before: into.map { clip.start - $0.window.start } ?? .zero,
             after: outOf.map { $0.window.end - clip.end } ?? .zero, boost: boost, stream: stream,
             rise: into?.window, fall: outOf?.window, previous: into?.outgoing, next: outOf?.incoming,
-            envelope: envelope)
+            envelope: envelope, ramp: ramp)
     }
 
     /// Adds a clip placed on the lane, if it has audio effects that are on. `before` and `after` are how far it
     /// sounds past its start and end for transitions.
     mutating func add(_ clip: Clip, before: Time = .zero, after: Time = .zero, boost: Double = 1, stream: Int = 0,
                       rise: TimeRange? = nil, fall: TimeRange? = nil, previous: Clip? = nil, next: Clip? = nil,
-                      envelope: [LoudnessPoint]? = nil) {
+                      envelope: [LoudnessPoint]? = nil, ramp: AudioRampMap? = nil) {
         let effects = clip.audioEffects.filter(\.needsProcessing)
         let boost = boost.isFinite ? Float(max(boost, 0)) : 1
         let range = TimeRange(start: clip.start - before, end: clip.end + after)
@@ -175,8 +175,8 @@ struct AudioLaneProgram: Sendable {
             guard let source, source.mediaID == clip.mediaID, !span.isEmpty, !clip.freeze else { return }
             let existing = censors
             for edit in source.censors ?? [] where edit.stream == stream {
-                let a = clip.timelineTime(atSource: edit.source.start)
-                let b = clip.timelineTime(atSource: edit.source.end)
+                let a = ramp?.timelineTime(atSource: edit.source.start) ?? clip.timelineTime(atSource: edit.source.start)
+                let b = ramp?.timelineTime(atSource: edit.source.end) ?? clip.timelineTime(atSource: edit.source.end)
                 let word = TimeRange(start: min(a, b), end: max(a, b))
                 var start = max(span.start, word.start)
                 let end = min(span.end, word.end)

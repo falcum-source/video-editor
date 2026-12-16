@@ -440,8 +440,14 @@ final class MediaManager: ObservableObject {
         let asset = AVURLAsset(url: url, options: [AVURLAssetPreferPreciseDurationAndTimingKey: true])
         guard let track = try? await asset.loadTracks(withMediaType: .video).first,
               let size = try? await track.load(.naturalSize) else { return nil }
+        // An older proxy can round a VFR sample or finish before the
+        // original audio. Never advertise the original duration on a
+        // shorter track or switch clocks as preview quality changes.
         let hold = await PictureHold.load(track)
-        guard await MediaFileIdentity.read(url) == revision,
+        guard let sourceTrack = original.video, let span = original.hold.track, hold.track == span,
+              let scale = try? await sourceTrack.load(.naturalTimeScale), scale > 0,
+              let proxyScale = try? await track.load(.naturalTimeScale), proxyScale > 0, proxyScale % scale == 0,
+              await MediaFileIdentity.read(url) == revision,
               MediaFileIdentity.readOnWorker(original.asset.url) == source,
               library.entry(id)?.asset === original.asset else { return nil }
         // Every sound track comes from the original (proxies have none of their own).

@@ -30,8 +30,17 @@ struct PreviewSeekQueue {
         return true
     }
 
-    /// A changed composition still needs its own redraw at the same time.
+    /// A moving picture is no longer guaranteed to show the exact target.
     mutating func invalidatePicture() { exactTarget = nil }
+
+    /// The caller tracks the newest requested time, including any change
+    /// in the last drawable frame. Multiple redraws need only one exact seek.
+    mutating func redrawIfBusy(at target: Time) -> Bool {
+        guard inFlight else { return false }
+        invalidatePicture()
+        pending = Request(target: target, scrubbing: false)
+        return true
+    }
 
     mutating func complete() -> Request? {
         defer { self = PreviewSeekQueue() }

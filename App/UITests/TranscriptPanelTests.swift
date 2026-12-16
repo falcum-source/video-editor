@@ -244,6 +244,9 @@ final class TranscriptPanelTests: XCTestCase {
         XCTAssertTrue(pin.waitForHittable())
         XCTAssertTrue(pin.isEnabled)
         pin.tap()
+        let selected = app.buttons["Pin selected passage"]
+        XCTAssertTrue(selected.waitForHittable())
+        selected.tap()
         let example = app.buttons["Play voice example"]
         XCTAssertTrue(example.waitForHittable())
         XCTAssertTrue((example.value as? String)?.contains("Speaker 1") == true)
@@ -290,9 +293,18 @@ final class TranscriptPanelTests: XCTestCase {
         XCTAssertTrue(first.waitForHittable())
         first.tap()
         XCTAssertTrue((example.value as? String)?.contains("Speaker 1") == true)
+        let previous = app.buttons["Play previous voice example"]
+        XCTAssertTrue(previous.waitForHittable())
+        XCTAssertTrue((previous.value as? String)?.contains("Speaker 2") == true)
+        previous.tap()
+        XCTAssertTrue(example.waitForHittable())
+        example.tap()
+        XCTAssertTrue(previous.waitForHittable())
+        XCTAssertTrue(app.staticTexts["1 selected"].exists)
         XCTAssertTrue((next.value as? String)?.contains("Speaker 2") == true)
         app.buttons["Remove voice example"].tap()
         XCTAssertTrue(compare.waitForHittable())
+        XCTAssertFalse(previous.exists)
         app.buttons["Clear speaker"].tap()
         let alert = app.alerts["Clear speaker?"]
         XCTAssertTrue(alert.appears(within: 5))

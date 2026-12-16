@@ -61,6 +61,36 @@ enum CaptionTimelineBounds {
         return id
     }
 
+    /// A later split or trim can leave just the transparent first frame of
+    /// a previously longer caption. Repair the drawing copy, so extending
+    /// the clip restores its original animation and speech times.
+    static func drawingTitle(for clip: Clip, frame: Time) -> TitleContent? {
+        guard var title = clip.title, clip.graphic == nil, clip.duration <= frame, clip.duration > .zero,
+              !GameDialogue.matches(title),
+              !title.words.isEmpty, title.animation.inStyle != .none else { return clip.title }
+        let end = clip.sourceStart + clip.duration
+        guard title.words.contains(where: { $0.start < end }) else { return title }
+        let state = title.layout(at: .zero, clipDuration: clip.duration, wordClockOffset: clip.sourceStart)
+        guard state.opacity == 0 || state.words.allSatisfy({ $0.opacity == 0 }) else { return title }
+        if title.animation.inStyle.isPerWord {
+            // Never pull a later word across a cut, or infer alignment
+            // after the user changed the number of words by hand.
+            guard state.words.count == title.words.count else { return title }
+            if title.animation.inStyle == .wordSnap {
+                for i in title.words.indices {
+                    let start = title.words[i].start
+                    guard start > clip.sourceStart, start < end else { continue }
+                    title.words[i].duration += start - clip.sourceStart
+                    title.words[i].start = clip.sourceStart
+                }
+                return title
+            }
+            guard title.words.allSatisfy({ $0.start < end }) else { return title }
+        }
+        title.animation.inStyle = .none
+        return title
+    }
+
     /// The first frame of a fade is transparent. Restyling can bring a fade
     /// back after fitting, including on an internal trim or repeat.
     static func ensureVisible(trackID: UUID, in project: inout Project) {

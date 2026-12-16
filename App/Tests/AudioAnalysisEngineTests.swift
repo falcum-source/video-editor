@@ -1,3 +1,4 @@
+import AVFoundation
 import EditorCore
 import XCTest
 @testable import Editor
@@ -39,6 +40,56 @@ final class AudioAnalysisEngineTests: XCTestCase {
         let cancelled = await model.analysisAudio.signal(for: tone, cancel: flag, progress: { _ in XCTFail("Cancelled read reported progress") })
         XCTAssertNil(cancelled)
         await MainActor.run { model.close() }
+    }
+
+    func testMusicAndSyncUseSeparateStereoReadsThroughRelinkAndUndo() async throws {
+        let library = MediaLibrary(folder: root.appendingPathComponent("Media"))
+        let cache = AnalysisAudioCache(library: library)
+        let url = root.appendingPathComponent("stereo.caf")
+        try autoreleasepool {
+            let rate = AnalysisSignal.standardRate
+            let format = try XCTUnwrap(AVAudioFormat(standardFormatWithSampleRate: rate, channels: 2))
+            let file = try AVAudioFile(forWriting: url, settings: format.settings,
+                                       commonFormat: .pcmFormatFloat32, interleaved: false)
+            let buffer = try XCTUnwrap(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(rate)))
+            buffer.frameLength = buffer.frameCapacity
+            let channels = try XCTUnwrap(buffer.floatChannelData)
+            for i in 0..<Int(buffer.frameLength) {
+                channels[0][i] = Float(0.25 * sin(440 * 2 * Double.pi * Double(i) / rate))
+                channels[1][i] = -channels[0][i]
+            }
+            try file.write(from: buffer)
+        }
+        let song = try await library.importFile(at: url)
+        let original = try XCTUnwrap(library.entry(song.id))
+        func read(_ item: MediaItem, _ mix: AnalysisMix) async throws -> AnalysisSignal {
+            let result = await cache.signal(for: item, mix: mix, cancel: AnalysisCancelFlag()) { _ in }
+            return try XCTUnwrap(result)
+        }
+        let sync = try await read(song, .average)
+        let music = try await read(song, .music)
+        XCTAssertEqual(sync.samples.count, music.samples.count)
+        XCTAssertTrue(sync.samples.allSatisfy { abs($0) < 0.0001 })
+        XCTAssertGreaterThan(music.samples.max() ?? 0, 0.2)
+        let other = root.appendingPathComponent("other.m4a")
+        try SampleMedia.makeTone(at: other, seconds: 3)
+        var replacement = try await library.importFile(at: other)
+        let replaced = try XCTUnwrap(library.entry(replacement.id))
+        replacement.id = song.id
+        library.install(replaced, for: song.id)
+        let relinked = try await read(replacement, .music)
+        XCTAssertEqual(relinked.duration.seconds, 3, accuracy: 0.1)
+        library.install(original, for: song.id)
+        let restored = try await read(song, .music)
+        let restoredSync = try await read(song, .average)
+        XCTAssertEqual(restored, music)
+        XCTAssertEqual(restoredSync, sync)
+        try Data(contentsOf: url).write(to: library.url(song), options: .atomic)
+        let stale = await cache.signal(for: song, mix: .music, cancel: AnalysisCancelFlag()) { _ in }
+        XCTAssertNil(stale)
+        await library.open([song])
+        let reopened = try await read(song, .music)
+        XCTAssertEqual(reopened, music)
     }
 
     func testAnalysisCacheFollowsRelinkAndUndoAndHonoursLastBufferCancellation() async throws {
@@ -219,6 +270,8 @@ final class AudioAnalysisEngineTests: XCTestCase {
             XCTAssertFalse(model.audioAnalysis.isRunning)
             let pieces = model.project.audioTracks[0].clips
             XCTAssertGreaterThan(pieces.count, 1)
+            XCTAssertEqual(plan?.duration, (pieces.last?.end ?? .zero) - tone.start)
+            XCTAssertEqual(plan?.segments.map(\.sourceEnd), pieces.map(\.sourceRange.end))
             XCTAssertEqual(pieces.last?.end.seconds ?? 0, 6, accuracy: 0.45)
             XCTAssertEqual(model.project.problems(), [])
             model.undo()

@@ -102,4 +102,55 @@ final class CaptionTimelineBoundsTests: XCTestCase {
         XCTAssertTrue(raw[0].range.end > end)
         XCTAssertEqual(CaptionTimelineBounds.fit(raw, in: p), raw)
     }
+
+    func testTrimmedAndSplitOneFrameCaptionsMatchSubtitleTextWithoutChangingTheCut() throws {
+        let style = try XCTUnwrap(CaptionStyle.presets.first { $0.id == "clean" }).style
+        for rate in [FrameRate.fps24, .ntsc30, .fps60] {
+            let duration = rate.time(ofFrame: 30), start = duration - rate.frame
+            let word = TranscribedWord(text: "s*****", start: .zero, duration: duration, speaker: 2)
+            let line = TimedCaption(text: word.text, range: TimeRange(start: .zero, duration: duration), words: [word])
+            var original = Project(name: "Last frame", settings: ProjectSettings(frameRate: rate))
+            try CaptionTimelineBounds.add([line], style: style, to: &original)
+            let full = try XCTUnwrap(original.captionTracks.first?.clips.first)
+            XCTAssertEqual(CaptionTimelineBounds.drawingTitle(for: full, frame: rate.frame), full.title)
+            for split in [true, false] {
+                var edited = original
+                if split { _ = try edited.split(full.id, at: start) }
+                else { _ = try edited.trimStart(full.id, to: start) }
+                let reopened = try ProjectFile.decode(ProjectFile.encode(edited))
+                let clip = try XCTUnwrap(reopened.captionTracks.first?.clips.last)
+                let title = try XCTUnwrap(clip.title)
+                XCTAssertEqual(clip.duration, rate.frame)
+                XCTAssertEqual(title.layout(at: .zero, clipDuration: clip.duration, wordClockOffset: clip.sourceStart).opacity, 0)
+                let drawn = try XCTUnwrap(CaptionTimelineBounds.drawingTitle(for: clip, frame: rate.frame))
+                XCTAssertEqual(drawn.layout(at: .zero, clipDuration: clip.duration, wordClockOffset: clip.sourceStart).opacity, 1)
+                XCTAssertEqual(drawn.text, "s*****")
+                XCTAssertEqual(drawn.words, title.words)
+                XCTAssertEqual(CaptionExport.cues(in: reopened, trackID: nil, window: clip.range).map(\.text), [drawn.text])
+                XCTAssertEqual(reopened.clip(clip.id)?.title, title)
+            }
+        }
+    }
+
+    func testOneFrameWordSnapHonoursTheSourceClockAndNeverPullsTextAcrossACut() throws {
+        let frame = FrameRate.ntsc30.frame, offset = Time(seconds: 1)
+        let half = frame.scaled(by: 0.5)
+        var title = TitleContent(text: "Yes. Later.")
+        title.animation.inStyle = .wordSnap
+        title.words = [TitleWord(text: "Yes.", start: offset + half, duration: half, speaker: 1),
+                       TitleWord(text: "Later.", start: offset + frame, duration: frame, speaker: 2)]
+        var clip = Clip(mediaID: UUID(), start: Time(seconds: 3), duration: frame, sourceStart: offset, title: title)
+        let drawing = try XCTUnwrap(CaptionTimelineBounds.drawingTitle(for: clip, frame: frame))
+        XCTAssertEqual(drawing.animation, title.animation)
+        XCTAssertEqual(drawing.words.map(\.start), [offset, offset + frame])
+        XCTAssertEqual(drawing.words[0].duration, frame)
+        XCTAssertEqual(drawing.layout(at: .zero, clipDuration: frame, wordClockOffset: offset).words.map(\.opacity), [1, 0])
+        XCTAssertEqual(clip.title, title)
+        clip.graphic = GraphicContent(shapes: [GraphicShape(kind: .rectangle)])
+        XCTAssertEqual(CaptionTimelineBounds.drawingTitle(for: clip, frame: frame), title)
+        clip.graphic = nil
+        clip.title?.words = []
+        clip.title?.animation.inStyle = .fade
+        XCTAssertEqual(CaptionTimelineBounds.drawingTitle(for: clip, frame: frame), clip.title)
+    }
 }

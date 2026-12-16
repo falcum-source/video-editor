@@ -90,13 +90,16 @@ struct PanelArrangement: Codable, Equatable {
 
     /// Keep a full-width tab hit target. Overflow is reachable from the
     /// adjacent panel menu, without a scroll gesture competing with a drag.
-    func visibleTabs(_ dock: PanelDock, width: CGFloat) -> [EditorPane] {
+    func visibleTabs(_ dock: PanelDock, width: CGFloat, keeping last: EditorPane? = nil) -> [EditorPane] {
         let items = groups[dock] ?? []
         let capacity = max(1, Int(max(0, width - 44) / 44))
         guard items.count > capacity, let chosen = active(dock) else { return items }
-        let first = items.prefix(capacity)
-        if first.contains(chosen) { return Array(first) }
-        return Array(first.dropLast()) + [chosen]
+        // The last slot can reveal a tab from the overflow menu. Keep that
+        // target when tapping a neighbour, so the user can switch back.
+        let fixed = items.prefix(capacity - 1)
+        if !fixed.contains(chosen) { return Array(fixed) + [chosen] }
+        if let last, items.contains(last), !fixed.contains(last) { return Array(fixed) + [last] }
+        return Array(items.prefix(capacity))
     }
 
     /// Reserve the slot for the whole group, never only for its active tab.

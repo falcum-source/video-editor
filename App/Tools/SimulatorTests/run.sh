@@ -4,6 +4,12 @@ set -euo pipefail
 out="$GITHUB_WORKSPACE/build"
 mkdir -p "$out"
 args=(-project Editor.xcodeproj -scheme Editor -derivedDataPath "$RUNNER_TEMP/EditorDerived" CODE_SIGNING_ALLOWED=NO)
+# Use the same list to include and exclude these suites. Newly added
+# suites still run in the final, unfiltered phone pass.
+controls=(AutoCaptionTests BasicColorKeyframeTests CaptionTimingPanelTests ColourGradingTests
+          CropEffectTests EditorLayoutTests EffectStackTests ExportScreenTests ExportTextTests
+          GalleryTests GradeAdjustmentTests GradeCurveUITests InspectorTests KeyframeGraphTests
+          MotionBlurTests PictureLayoutTests SecondaryColourTests SecondaryStackTests TranscriptPanelTests)
 case "$1" in
   build)
     run=(build-for-testing -destination "id=$UDID")
@@ -31,10 +37,15 @@ case "$1" in
     run=(test-without-building -destination "id=$UDID" -resultBundlePath "$out/Engine.xcresult"
          -only-testing:EditorTests)
     ;;
+  controls)
+    run=(test-without-building -destination "id=$UDID" -resultBundlePath "$out/Controls.xcresult")
+    for suite in "${controls[@]}"; do run+=("-only-testing:EditorUITests/$suite"); done
+    ;;
   iphone)
     # Every remaining suite, even if a new target is added.
     run=(test-without-building -destination "id=$UDID" -resultBundlePath "$out/Editor.xcresult"
          -skip-testing:EditorTests)
+    for suite in "${controls[@]}"; do run+=("-skip-testing:EditorUITests/$suite"); done
     ;;
   *) exit 2 ;;
 esac

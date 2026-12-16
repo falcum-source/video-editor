@@ -60,12 +60,19 @@ extension EditorModel {
             try invalidateChangedAnalysis(from: source, to: copy, in: staging)
         }
         try transcripts.markNewlyOffline(from: snapshot, to: copy)
+        let reviews = store.recordingReviews(id)
+        var published = false
+        defer { if !published { try? files.removeItem(at: reviews.file) } }
+        try store.recordingReviews(snapshot.id).transfer(copy.media, from: store.mediaFolder(snapshot.id),
+            to: reviews, in: staging.appendingPathComponent(ProjectArchive.mediaFolder))
         guard check.unchanged else { throw ProjectStore.Failure.changed }
         try Task.checkCancellation()
         copy.name = ProjectStore.copyName(snapshot.name)
         try files.moveItem(at: staging, to: destination)
-        do { try store.save(copy) }
-        catch {
+        do {
+            try store.save(copy)
+            published = true
+        } catch {
             try? files.removeItem(at: destination)
             throw error
         }

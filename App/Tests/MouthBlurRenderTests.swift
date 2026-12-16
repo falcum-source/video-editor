@@ -109,6 +109,8 @@ final class MouthBlurRenderTests: XCTestCase {
         try await SampleMedia.makeVideo(at: file, width: 640, height: 360, seconds: 0.5, color: (20, 20, 20))
         let library = MediaLibrary(folder: store.mediaFolder(initial.id))
         let item = try await library.importFile(at: file)
+        try store.recordingReviews(initial.id).rememberNew(
+            [.init(item, .picture): try XCTUnwrap(library.entry(item.id)?.fileIdentity)], in: library.folder)
         let project = try edited(initial, item: item, url: library.url(item))
         try store.save(project)
         let disk = ProjectStore(root: store.root)

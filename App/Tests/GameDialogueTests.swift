@@ -146,6 +146,7 @@ final class GameDialogueTests: XCTestCase {
             XCTAssertEqual(clips.count, 2)
             let last = try XCTUnwrap(clips.last)
             XCTAssertEqual(last.duration, rate.frame)
+            XCTAssertEqual(CaptionTimelineBounds.drawingTitle(for: last, frame: rate.frame), last.title)
             let title = try XCTUnwrap(last.title)
             XCTAssertEqual(title.words.map(\.speaker), [0, 1])
             XCTAssertEqual(title.words.map { last.start + $0.start }, words.suffix(2).map(\.start))

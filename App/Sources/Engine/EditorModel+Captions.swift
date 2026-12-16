@@ -119,6 +119,10 @@ extension EditorModel {
                 }
             } catch is CancellationError {
                 return false
+            } catch TimelineTranscriber.Failure.timedOut {
+                // An unresponsive service will not improve with a wider mix.
+                failure = TimelineTranscriber.Failure.timedOut
+                break
             } catch let changed as CaptionAudioGuard.Changed {
                 if !progress.isCancelled, !Task.isCancelled, !isGone { message = changed.errorDescription }
                 return false

@@ -399,6 +399,8 @@ final class AudioStreamEngineTests: XCTestCase {
             try project.autoCensor(files, choices: [hit.id: .bleep], cleanup: cleanup, pitch: 880,
                                    level: 0.35, sourceStreams: mic)
             library.install(entry, for: item.id)
+            try model.store.recordingReviews(project.id).rememberNew(
+                [.init(item, .audio): try XCTUnwrap(entry.fileIdentity)], in: library.folder)
             try model.validateExportSources(project, range: picture.range, video: true, audio: true)
             let good = try XCTUnwrap(CompositionBuilder.build(project, library: library, filler: nil))
             XCTAssertEqual(good.composition.tracks(withMediaType: .audio).count, 2)
@@ -901,6 +903,8 @@ extension AudioStreamEngineTests {
         let applied = await model.autoCensor(choices, cleanup: cleanup, pitch: 800, level: 0.35, blur: false,
                                              custom: [custom.id: chime.id], removing: [], reviewed: model.project,
                                              reviewedFiles: files, sourceStreams: routes)
+        try store.recordingReviews(project.id).rememberNew(
+            [.init(item, .audio): try XCTUnwrap(model.library.entry(item.id)?.fileIdentity)], in: model.library.folder)
         XCTAssertTrue(applied, model.message ?? "Could not apply audio replacements")
         XCTAssertTrue(model.edit("Trim") { _ = try $0.trimStart(picture.id, to: Time(seconds: 0.1)) })
         return (store, model.project, picture, recording)
