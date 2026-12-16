@@ -1,0 +1,123 @@
+import AVFoundation
+import EditorCore
+import Foundation
+import Vision
+
+extension DialogueTracking {
+    enum Failure: LocalizedError {
+        case changed
+
+        var errorDescription: String? {
+            "The picture changed during speaker tracking. Reopen the project and try Auto captions again."
+        }
+    }
+
+    /// One local, upright thumbnail at a time. An exact request prevents a
+    /// nearby keyframe of the previous shot from becoming the new anchor.
+    private final class Reader: @unchecked Sendable {
+        let generator: AVAssetImageGenerator
+
+        init(_ asset: AVAsset) {
+            generator = AVAssetImageGenerator(asset: asset)
+            generator.appliesPreferredTrackTransform = true
+            generator.maximumSize = CGSize(width: 512, height: 512)
+            generator.requestedTimeToleranceBefore = .zero
+            generator.requestedTimeToleranceAfter = .zero
+        }
+
+        func detect(at time: Time) async throws -> PictureBox? {
+            let image = await withTaskCancellationHandler(operation: {
+                try? await generator.image(at: time.cm).image
+            }, onCancel: { generator.cancelAllCGImageGeneration() })
+            try Task.checkCancellation()
+            guard let image else { return nil }
+            return autoreleasepool {
+                let faces = VNDetectFaceRectanglesRequest()
+                let bodies = VNDetectHumanRectanglesRequest()
+                bodies.upperBodyOnly = true
+                let handler = VNImageRequestHandler(cgImage: image, options: [:])
+                guard (try? handler.perform([faces, bodies])) != nil else { return nil }
+                func box(_ item: VNDetectedObjectObservation) -> PictureBox {
+                    let rect = item.boundingBox
+                    return PictureBox(lowerLeftX: Double(rect.minX), y: Double(rect.minY),
+                                      width: Double(rect.width), height: Double(rect.height))
+                }
+                let heads = faces.results ?? []
+                let people = bodies.results ?? []
+                guard heads.allSatisfy({ $0.confidence >= 0.5 }),
+                      people.allSatisfy({ $0.confidence >= 0.5 }) else { return nil }
+                return DialogueTracking.subject(faces: heads.map { box($0) }, people: people.map { box($0) })
+            }
+        }
+    }
+
+    /// Call on the prepared caption track, before committing the edit.
+    /// Missing pictures keep the generated position. A changed recording or
+    /// cancellation invalidates the whole result, including earlier shots.
+    static func follow(project: Project, trackID: UUID, library: MediaLibrary,
+                       progress: @escaping @Sendable (Double) -> Void = { _ in }) async throws -> Result {
+        let clock = ContinuousClock()
+        let deadline = clock.now.advanced(by: .seconds(30))
+        let plan = try plan(project, trackID: trackID)
+        var sources: [UUID: MediaLibrary.Loaded] = [:]
+        for id in Set(plan.probes.compactMap { $0.target?.mediaID }) {
+            guard let item = project.mediaItem(id), let entry = library.entry(id),
+                  entry.video != nil, entry.fileIdentity != nil else { continue }
+            guard entry.asset.url.standardizedFileURL == library.url(item).standardizedFileURL else {
+                throw Failure.changed
+            }
+            sources[id] = entry
+        }
+        func validate() async throws {
+            for entry in sources.values {
+                try Task.checkCancellation()
+                let revision = await MediaFileIdentity.read(entry.asset.url)
+                try Task.checkCancellation()
+                guard revision == entry.fileIdentity else { throw Failure.changed }
+            }
+            for (id, entry) in sources {
+                guard let current = library.entry(id), current.asset === entry.asset,
+                      current.fileIdentity == entry.fileIdentity else { throw Failure.changed }
+            }
+        }
+        try await validate()
+        var samples = 0, limited = plan.limited
+        var heads = [PictureBox?](repeating: nil, count: plan.probes.count)
+        var reader: Reader?
+        var current: UUID?
+        var lastProgress = -1
+        progress(0)
+        for (i, probe) in plan.probes.enumerated() {
+            try Task.checkCancellation()
+            guard clock.now < deadline else { limited = true; break }
+            let percent = i * 100 / plan.probes.count
+            if percent > lastProgress {
+                if percent > 0 { progress(Double(percent) / 100) }
+                lastProgress = percent
+            }
+            guard let clip = probe.target, let time = probe.source, let entry = sources[clip.mediaID],
+                  time >= .zero, time < entry.length, let media = project.mediaItem(clip.mediaID),
+                  time < media.duration else { continue }
+            if current != clip.mediaID {
+                reader = Reader(entry.asset)
+                current = clip.mediaID
+            }
+            samples += 1
+            guard var head = try await reader?.detect(at: time) else { continue }
+            if let setting = clip.stabilization {
+                guard let solution = StabilizationLibrary.shared.solution(for: setting) else { continue }
+                head = solution.stabilized(head, at: clip.sourceTime(at: probe.time), zoom: setting.crop)
+            }
+            heads[i] = head
+        }
+        try Task.checkCancellation()
+        let output = try apply(plan, to: project, observations: heads) {
+            GameDialogue.estimatedWidth(of: $0, in: project.settings)
+        }
+        try await validate()
+        try Task.checkCancellation()
+        progress(1)
+        return Result(project: output.project, followed: output.followed, total: project.tracks[plan.track].clips.count,
+                      samples: samples, limited: limited)
+    }
+}
