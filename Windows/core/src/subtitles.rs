@@ -42,23 +42,28 @@ pub struct SubtitleCue {
     pub style: Option<Value>,
     /// Where the caption sits: the clip's `transform.y` (frame heights down from the centre).
     pub vertical_position: f64,
+    /// Who says it, when the words have a speaker and `SubtitleOptions::speaker_names` names them: WebVTT writes it
+    /// as a voice (`<v Name>`).
+    pub speaker: Option<String>,
 }
 
 impl SubtitleCue {
     pub fn new(text: &str, range: TimeRange) -> SubtitleCue {
-        SubtitleCue { text: text.into(), range, style: None, vertical_position: 0.38 }
+        SubtitleCue { text: text.into(), range, style: None, vertical_position: 0.38, speaker: None }
     }
 }
 
 /// Which captions, and how: the track (None: the top captions track), whether the look is kept, and the part of
 /// the timeline (cues are cut to it and timed from its start, as the exported video is).
-#[derive(Clone, Copy, Debug, PartialEq, Default)]
+#[derive(Clone, Debug, PartialEq, Default)]
 pub struct SubtitleOptions {
     pub track_id: Option<Id>,
     pub keep_styling: bool,
     pub range: ExportRange,
     /// Added to every cue after the range's start is taken off (e.g. a video that starts with a slate).
     pub offset: Time,
+    /// Speakers' names (by the index on the captions' words), for WebVTT voices; empty for none.
+    pub speaker_names: std::collections::BTreeMap<i64, String>,
 }
 
 /// A video track that holds captions: named "Captions" (also "Captions 2"…) with at least one title clip.
@@ -89,12 +94,13 @@ impl Project {
     /// offset). Title clips with no words are left out.
     pub fn subtitle_cues(&self, options: &SubtitleOptions) -> Vec<SubtitleCue> {
         let Some(window) = options.range.resolve(self) else { return vec![] };
-        self.subtitle_cues_in(options.track_id, options.keep_styling, window, options.offset - window.start)
+        self.subtitle_cues_in(options.track_id, options.keep_styling, window, options.offset - window.start, &options.speaker_names)
     }
 
     /// Cues in timeline time moved by `shift` (zero for a soft subtitle track, whose samples sit on the
     /// timeline's clock).
-    pub fn subtitle_cues_in(&self, track_id: Option<Id>, keep_styling: bool, window: TimeRange, shift: Time) -> Vec<SubtitleCue> {
+    pub fn subtitle_cues_in(&self, track_id: Option<Id>, keep_styling: bool, window: TimeRange, shift: Time,
+                           speaker_names: &std::collections::BTreeMap<i64, String>) -> Vec<SubtitleCue> {
         let track = match track_id {
             Some(id) => self.tracks.iter().find(|t| t.id == id),
             None => self.caption_tracks().first().copied(),
@@ -110,8 +116,13 @@ impl Project {
             let text = subtitle_writer::clean_lines(&words);
             if text.is_empty() { continue; }
             let y = if clip.transform.y.is_finite() { clip.transform.y } else { 0.0 };
+            let speaker = if speaker_names.is_empty() { None } else {
+                let words: Vec<crate::captions::TranscribedWord> = title.get("words").and_then(Value::as_array).into_iter().flatten()
+                    .map(|w| crate::captions::TranscribedWord::new("", Time::ZERO, Time::ZERO, 1.0).said_by(w.get("speaker").and_then(Value::as_i64))).collect();
+                crate::captions::main_speaker(&words).and_then(|s| speaker_names.get(&s).cloned())
+            };
             out.push(SubtitleCue { text, range: TimeRange::new(start + shift, end - start),
-                                   style: if keep_styling { Some(title.clone()) } else { None }, vertical_position: y });
+                                   style: if keep_styling { Some(title.clone()) } else { None }, vertical_position: y, speaker });
         }
         out.sort_by_key(|c| c.range.start);
         out
@@ -228,6 +239,9 @@ pub mod subtitle_writer {
                 out += &format!(" line:{line}% align:{align}");
             }
             out += "\n";
+            if let Some(name) = cue.speaker.as_deref().map(|n| n.replace('\n', " ")).filter(|n| !n.is_empty()) {
+                out += &format!("<v {}>", escape(&name));
+            }
             if let Some(style) = &cue.style {
                 let mut body = emphasised(&cue.text, style, escape);
                 if let Some(hex) = style_hex(style) {

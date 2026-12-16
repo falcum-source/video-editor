@@ -61,7 +61,9 @@ final class TimelineTests: XCTestCase {
         XCTAssertTrue(header.waitForHittable())
         header.tap()
         let close = app.trimCommand("Close gaps on V1")
-        XCTAssertTrue(close.waitForHittable())
+        guard close.waitForHittable() else {
+            return XCTFail("V1 has a leading gap after trim. Expected the enabled Close gaps command. \(app.debugDescription)")
+        }
         let menu = XCTAttachment(screenshot: app.screenshot())
         menu.name = "Close gaps on the video track"
         menu.lifetime = .keepAlways

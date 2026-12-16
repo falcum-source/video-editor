@@ -48,7 +48,6 @@ struct ClipAdjustment: View {
     let name: String
     let limits: ClosedRange<Double>
     let percent: Bool
-    let editing: (Bool) -> Void
 
     @FocusState private var focused: Bool
     @State private var draft = ""
@@ -75,9 +74,9 @@ struct ClipAdjustment: View {
             } else {
                 numberField(value, at: time).disabled(disabled)
             }
-            Slider(value: slider, in: limits, step: percent ? 0.01 : 1, onEditingChanged: editing)
-                .frame(minHeight: 44)
-                .accessibilityLabel(name)
+            InspectorSlider(model: model, label: name,
+                            reading: percent ? value.formatted(.percent) : value.formatted(),
+                            value: slider, limits: limits, step: percent ? 0.01 : 1)
                 .disabled(disabled)
             KeyframeControls(model: model, player: model.player, clip: clip, track: track, name: name)
         }

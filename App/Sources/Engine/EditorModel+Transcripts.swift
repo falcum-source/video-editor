@@ -48,7 +48,8 @@ extension EditorModel {
 
     @MainActor
     @discardableResult
-    func transcribe(_ request: TranscriptRequest) async -> Bool {
+    func transcribe(_ request: TranscriptRequest,
+                    review: ((TranscriptReplacement) -> Void)? = nil) async -> Bool {
         let ids = request.ids
         guard !ids.isEmpty else { return true }
         func current(_ id: UUID) -> Bool {
@@ -107,6 +108,16 @@ extension EditorModel {
                     message = "Speech may be missing near \(time). Kept the saved transcript for \(item.name)."
                     return false
                 }
+                if let missed = request.quietLoss(in: result) {
+                    if let review {
+                        review(TranscriptReplacement(request: request, result: result, streams: indices,
+                                                     missed: missed, run: progress.run))
+                    } else {
+                        let time = project.settings.frameRate.timecode(missed)
+                        message = "Speech may be missing near \(time). Kept the saved transcript for \(item.name)."
+                    }
+                    return false
+                }
                 try transcripts.save(result, streams: indices)
                 if let gap = outcome.firstPossibleGap {
                     message = "Check \(item.name) near \(project.settings.frameRate.timecode(gap)) for possible missed speech."
@@ -122,6 +133,23 @@ extension EditorModel {
             }
         }
         return made > 0
+    }
+
+    /// The user explicitly chose the new words after reviewing possible loss.
+    /// Check both the editor and the on-disk version again after the prompt.
+    @MainActor
+    func acceptTranscriptReplacement(_ replacement: TranscriptReplacement) {
+        guard replacement.claim(currentRun: transcriptProgress.run),
+              !transcriptProgress.isCancelled else { return }
+        let id = replacement.result.mediaID
+        guard !isGone, !transcriptProgress.isRunning, replacement.request.source == id,
+              replacement.request.matches(id, in: project, transcript: transcripts.transcript(id),
+                                          streams: transcripts.sourceStreams(id)) else {
+            message = "The recording or transcript changed. Nothing was replaced."
+            return
+        }
+        do { try transcripts.save(replacement.result, streams: replacement.streams) }
+        catch { message = error.localizedDescription }
     }
 
     /// Corrects a misheard word in a file's transcript (not an undo step; the words' timing stays).

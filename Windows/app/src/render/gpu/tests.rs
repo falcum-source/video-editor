@@ -291,6 +291,17 @@ fn colour_is_drawn_alike() {
         json!({"grade": {"creative": {"sharpen": 0.8}}}),
         json!({"grade": {"creative": {"sharpen": -0.7}}}),
         json!({"grade": {"vignette": {"amount": -0.8, "midpoint": 0.3, "roundness": 0.6, "feather": 0.5}}}),
+        // The hue and saturation curves, and the secondary's new parts (editor_core::color).
+        json!({"grade": {"curves": {"hueVsHue": pts(&[(0.0, 1.3), (0.4, 0.8), (0.8, 1.0)]), "hueVsLuma": pts(&[(0.1, 1.4), (0.6, 0.7)]),
+                                     "lumaVsSaturation": pts(&[(0.0, 0.4), (0.5, 1.5), (1.0, 0.9)]),
+                                     "saturationVsSaturation": pts(&[(0.0, 1.6), (1.0, 0.6)])}}}),
+        json!({"grade": {"secondary": {"hue": 20, "hueRange": 40, "hueSoftness": 20, "hueShift": 30, "saturation": 1.2,
+                                        "contrast": 0.5, "temperature": -0.6, "tint": 0.4}}}),
+        json!({"grade": {"secondary": {"hue": 20, "hueRange": 60, "hueSoftness": 20, "showMask": true, "maskPreview": "colorOnBlack"}}}),
+        json!({"grade": {"secondary": {"hue": 20, "hueRange": 60, "hueSoftness": 20, "showMask": true, "maskPreview": "whiteOnBlack"}}}),
+        json!({"grade": {"secondary": {"hue": 20, "hueRange": 50, "hueSoftness": 10, "saturation": 0.2, "blur": 0.8}}}),
+        json!({"grade": {"secondary": {"hue": 20, "hueRange": 50, "hueSoftness": 10, "brightness": 0.2, "blur": 1.0},
+                         "creative": {"sharpen": 0.4}}}),
         json!({"grade": {"vignette": {"amount": 0.6, "midpoint": 0.5, "roundness": -0.8, "feather": 0.2},
                          "tone": {"shadows": 0.3}, "creative": {"vibrance": -0.5, "sharpen": 0.4}}}),
     ];
@@ -527,6 +538,10 @@ fn one_nv12_texture_in() {
     let mut a = layer(&tmp, &plain, &luts, (w, h));
     a.source = LayerSource::Nv12Texture { texture: &texture, yuv: Yuv::default() };
     assert_eq!(gpu_frame(r, &[a], (w, h)).len(), (w * h * 4) as usize);
+    // The same texture as bytes (the preview's slow-motion neighbours): read without validation errors.
+    let mut rgba = vec![];
+    r.nv12_to_rgba(&texture, &mut rgba);
+    assert_eq!(rgba.len(), (w * h * 4) as usize);
 }
 
 #[test]
@@ -680,4 +695,46 @@ fn the_preview_shrinks_before_effects_and_looks_the_same() {
     let mean = exact.iter().zip(&quick).map(|(a, b)| (*a as i32 - *b as i32).abs() as f64).sum::<f64>() / exact.len() as f64;
     assert!(mean < 2.0 && worst < 40, "worst {worst}, {share:.3} of pixels differ, mean {mean:.2}");
     assert_ne!(exact, quick, "the shortcut was taken");
+    // A large blur in the preview is made on a smaller picture: close to the exact one.
+    let big = ClipLook::read(&clip_with(vec![effect("gaussianBlur", json!({"radius": 30}))], json!({}), vec![], "normal"));
+    let img = picture(96, 64, 5);
+    let mut l = layer(&img, &big, &luts, SIZE);
+    l.pixel_scale = 1.0;
+    let exact = gpu_frame(r, std::slice::from_ref(&l), SIZE);
+    r.shrink_before_effects = true;
+    let quick = gpu_frame(r, std::slice::from_ref(&l), SIZE);
+    r.shrink_before_effects = false;
+    let mean = exact.iter().zip(&quick).map(|(a, b)| (*a as i32 - *b as i32).abs() as f64).sum::<f64>() / exact.len() as f64;
+    let worst = exact.iter().zip(&quick).map(|(a, b)| a.abs_diff(*b)).max().unwrap_or(0);
+    assert!(mean < 2.5 && worst < 12, "a large blur, made small: mean {mean:.2}, worst {worst}");
+    assert_ne!(exact, quick, "the large blur's shortcut was taken");
+}
+
+/// NV12 laid out for a copy into a texture's planes (rows padded to 256 bytes, the colour plane at a 512-byte
+/// boundary) holds the same bytes as the NV12 read back for the encoder.
+#[test]
+fn padded_nv12_is_the_same_nv12() {
+    let Some(mut r) = renderer() else { return };
+    let r = r.lock();
+    let luts = LutLibrary::new(None);
+    let (w, h) = (98u32, 66u32);
+    let img = picture(w as usize, h as usize, 6);
+    let look = ClipLook::read(&clip_with(vec![], json!({"saturation": 1.3}), vec![], "normal"));
+    let frame = r.render_frame(&[layer(&img, &look, &luts, (w, h))], (w, h));
+    let mut tight = vec![];
+    r.read_nv12(&frame, &mut tight);
+    let pitch = w.div_ceil(256) * 256;
+    let chroma = (pitch * h).div_ceil(512) * 512;
+    let size = (chroma + pitch * (h / 2)).div_ceil(4) as u64 * 4;
+    let buffer = r.device().create_buffer(&wgpu::BufferDescriptor {
+        label: None, size, usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC, mapped_at_creation: false,
+    });
+    r.nv12_into(&frame, &buffer, pitch, chroma);
+    let padded = r.engine.read_buffer_now(&buffer, size);
+    let (w, h, pitch, chroma) = (w as usize, h as usize, pitch as usize, chroma as usize);
+    let mut unpacked = vec![];
+    for y in 0..h { unpacked.extend_from_slice(&padded[y * pitch..y * pitch + w]); }
+    for y in 0..h / 2 { unpacked.extend_from_slice(&padded[chroma + y * pitch..chroma + y * pitch + w]); }
+    assert_eq!(unpacked.len(), tight.len());
+    assert!(unpacked == tight, "the padded NV12 differs");
 }

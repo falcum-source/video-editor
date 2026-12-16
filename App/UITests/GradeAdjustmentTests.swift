@@ -10,32 +10,32 @@ final class GradeAdjustmentTests: XCTestCase {
         app.launchArguments = ["-demo"]
         app.launch()
         XCTAssertTrue(app.buttons["editor.play"].waitForHittable(timeout: 30))
-        let red = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Red,'")).firstMatch
+        restoreEditorLayout(app)
+        let red = app.buttons.matching(NSPredicate(
+            format: "identifier BEGINSWITH 'editor.clip.' AND label BEGINSWITH 'Red,'"
+        )).firstMatch
         XCTAssertTrue(red.waitForExistence(timeout: 5))
         if !red.isSelected { red.tap() }
         app.buttons["Effect Controls"].tap()
-        let grading = app.buttons["Colour grading"].firstMatch
-        XCTAssertTrue(grading.waitForExistence(timeout: 5))
-        grading.tap()
+        tap(app.buttons["Colour grading"].firstMatch, in: app)
         return app
     }
 
     @MainActor
-    private func tap(_ control: XCUIElement, in app: XCUIApplication) {
-        XCTAssertTrue(control.waitForExistence(timeout: 5))
-        let inspector = app.scrollViews["editor.clipInspector"].firstMatch
-        for _ in 0..<6 where !control.isHittable {
-            if control.frame.midY < inspector.frame.midY { inspector.swipeDown(velocity: .slow) }
-            else { inspector.swipeUp(velocity: .slow) }
-        }
-        XCTAssertTrue(control.waitForHittable())
+    private func tap(_ control: XCUIElement, in app: XCUIApplication,
+                     file: StaticString = #filePath, line: UInt = #line) {
+        scrollInspectorTo(control, in: app, file: file, line: line)
         control.tap()
     }
 
     @MainActor
     private func choose(_ name: String, in app: XCUIApplication) {
         tap(app.descendants(matching: .any)["grade.tool"].firstMatch, in: app)
-        app.buttons[name].tap()
+        let option = app.buttons[name].firstMatch
+        XCTAssertTrue(option.waitForExistence(timeout: 5))
+        option.tap()
+        let section = app.buttons["grade.section.\(name.lowercased())"]
+        XCTAssertTrue(section.waitForExistence(timeout: 5))
     }
 
     @MainActor
@@ -61,7 +61,7 @@ final class GradeAdjustmentTests: XCTestCase {
                 XCTAssertFalse(slider.isEnabled)
                 XCTAssertEqual(slider.value as? String, adjusted)
                 let top = slider.frame.minY
-                undoInspectorEdit(app)
+                undoInspectorEdit(app, expecting: "Bypass Tone")
                 XCTAssertEqual(toggle.value as? String, "On")
                 XCTAssertTrue(slider.isEnabled)
                 XCTAssertEqual(slider.value as? String, adjusted)
@@ -79,7 +79,7 @@ final class GradeAdjustmentTests: XCTestCase {
                 tap(reset, in: app)
                 XCTAssertFalse(reset.isEnabled)
                 XCTAssertEqual(slider.value as? String, before)
-                undoInspectorEdit(app)
+                undoInspectorEdit(app, expecting: "Reset vignette")
                 XCTAssertTrue(reset.isEnabled)
             }
         }
@@ -115,7 +115,7 @@ final class GradeAdjustmentTests: XCTestCase {
         tap(app.buttons["Reset vignette"], in: app)
         XCTAssertTrue(app.buttons["Add Vignette amount keyframe"].waitForExistence(timeout: 5))
         XCTAssertFalse(app.buttons["Reset vignette"].isEnabled)
-        undoInspectorEdit(app)
+        undoInspectorEdit(app, expecting: "Reset vignette")
         XCTAssertTrue(app.buttons["Remove Vignette amount keyframe"].waitForExistence(timeout: 5))
         choose("Creative", in: app)
         tap(app.buttons["Reset creative"], in: app)

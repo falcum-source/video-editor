@@ -101,11 +101,12 @@ let meetings = try turns.keys.sorted().map { id in
 
 print("Turn-based estimates only. No word timestamps. Samples outside ±1 are clipped.")
 print("clip ms gain solo measured labeled matched majority overlap overlapLabeled labeledClips clipped/samples")
-for (ms, gain) in [(320, 1), (200, 1), (500, 1), (320, 4)] {
+let probes: [(Int, Float)] = [(320, 1), (200, 1), (500, 1), (320, 4), (320, 0.25), (320, 0.0625)]
+for (ms, gain) in probes {
     var total = Score()
     for meeting in meetings {
         var score = Score()
-        score.evaluate(meeting, ms: ms, gain: Float(gain))
+        score.evaluate(meeting, ms: ms, gain: gain)
         print(meeting.id, ms, gain, score.summary)
         total.solo += score.solo
         total.measured += score.measured

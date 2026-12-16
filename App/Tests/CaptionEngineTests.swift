@@ -58,6 +58,53 @@ final class CaptionEngineTests: XCTestCase {
         XCTAssertNil(CaptionGenerationReview.language(for: "nl", available: []))
     }
 
+    @MainActor
+    func testQuietGapConfirmationRejectsAnInterveningCorrectionAndPreservesTheRoute() throws {
+        let store = ProjectStore(root: root.appendingPathComponent("Projects"))
+        var project = try store.create(name: "Voice")
+        let file = MediaItem(name: "Interview", kind: .audio, fileName: "interview.wav",
+                             duration: Time(seconds: 16), hasAudio: true)
+        project.media = [file]
+        try store.save(project)
+        let model = EditorModel(project: project, store: store)
+        defer { model.close() }
+        let hello = TranscriptWord(text: "Hello", start: .zero, duration: Time(seconds: 0.4))
+        let later = TranscriptWord(text: "Kay", start: Time(seconds: 10), duration: Time(seconds: 0.3))
+        let saved = Transcript(mediaID: file.id, locale: "en", words: [hello, later])
+        let result = Transcript(mediaID: file.id, locale: "en", words: [hello])
+        try model.transcripts.save(saved, streams: [0])
+        let locale = Locale(identifier: "en")
+        var review = TranscriptReplacement(request: model.transcriptRequest(source: file.id, locale: locale),
+                                           result: result, streams: [0], missed: later.start, run: model.transcriptProgress.run)
+        model.correctTranscriptWord(mediaID: file.id, index: 1, to: "Kai")
+        model.acceptTranscriptReplacement(review)
+        XCTAssertEqual(model.transcript(of: file.id)?.text, "Hello Kai")
+        XCTAssertNotNil(model.message)
+        model.message = nil
+        review = TranscriptReplacement(request: model.transcriptRequest(source: file.id, locale: locale),
+                                       result: result, streams: [0], missed: later.start, run: model.transcriptProgress.run)
+        model.acceptTranscriptReplacement(review)
+        XCTAssertNil(model.message)
+        XCTAssertEqual(model.transcript(of: file.id), result)
+        XCTAssertEqual(model.transcripts.sourceStreams(file.id), [0])
+    }
+
+    func testSavedBookendWordsDoNotHideMissingMiddle() throws {
+        var project = Project(name: "Interview")
+        let file = MediaItem(name: "Voice", kind: .audio, fileName: "voice.m4a", duration: Time(seconds: 56), hasAudio: true)
+        project.media = [file]
+        try project.insert(media: file.id, inTrack: project.audioTracks[0].id, at: .zero)
+        func warning(_ times: [Int]) -> String? {
+            let words = times.map { TranscriptWord(text: "Hi", start: Time(seconds: Double($0)), duration: Time(seconds: 0.5)) }
+            return CaptionGenerationReview.warning(in: project, transcripts: [
+                file.id: Transcript(mediaID: file.id, locale: "en", words: words)
+            ])
+        }
+        XCTAssertNotNil(warning([0, 1, 54, 55]))
+        XCTAssertNil(warning(Array(0...12) + Array(43...55)))
+        XCTAssertNil(warning(Array(stride(from: 0, through: 55, by: 3))))
+    }
+
     func testSparseTranscriptAndRepeatedLastLine() throws {
         var p = Project(name: "Gameplay")
         let item = MediaItem(name: "Recording", kind: .audio, fileName: "voice.m4a",

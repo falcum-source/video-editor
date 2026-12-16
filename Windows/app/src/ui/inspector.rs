@@ -125,6 +125,32 @@ fn clip_ui(ui: &mut egui::Ui, editor: &mut Editor, clip: &Clip, title: &mut Titl
                 move |p, v| looks::set_clip_value(p, ClipProperty::X, id, v / 100.0, playhead), anim(ClipProperty::X));
             param(ui, editor, "Position Y", at(ClipProperty::Y) * 100.0, -100.0..=100.0, 0.0, |v| format!("{v:.1}%"),
                 move |p, v| looks::set_clip_value(p, ClipProperty::Y, id, v / 100.0, playhead), anim(ClipProperty::Y));
+            // A motion path: the position follows a smooth curve through its keyframes, as the iPad's.
+            let keys = clip.clip_keyframes();
+            if keys.x.len() >= 2 {
+                let on = keys.motion_path.is_some();
+                let mut want = on;
+                if ui.checkbox(&mut want, "Smooth motion path").on_hover_text("The position follows a curve through its keyframes instead of straight lines").changed() {
+                    editor.edit("Motion path", |p| p.set_motion_path(want, id));
+                }
+                if on {
+                    // How the path goes through the keyframe at the playhead.
+                    let at_playhead = keys.x.iter().find(|k| clip.key_position(k) == Some(playhead));
+                    let current = at_playhead.and_then(|k| k.spatial).map(|s| s.interpolation).unwrap_or_default();
+                    ui.horizontal(|ui| {
+                        ui.label("Path point");
+                        let mut chosen = None;
+                        ui.add_enabled_ui(at_playhead.is_some(), |ui| {
+                            egui::ComboBox::from_id_salt("path point kind").selected_text(current.title()).show_ui(ui, |ui| {
+                                for kind in looks::SpatialInterpolation::ALL {
+                                    if ui.selectable_label(kind == current, kind.title()).clicked() { chosen = Some(kind); }
+                                }
+                            });
+                        });
+                        if let Some(kind) = chosen { editor.edit("Path point", |p| p.set_spatial_interpolation(kind, id, &[playhead])); }
+                    });
+                }
+            }
             param(ui, editor, "Rotation", at(ClipProperty::Rotation), -180.0..=180.0, 0.0, |v| format!("{v:.0}°"),
                 move |p, v| looks::set_clip_value(p, ClipProperty::Rotation, id, v, playhead), anim(ClipProperty::Rotation));
             ui.horizontal(|ui| {
@@ -189,6 +215,9 @@ fn clip_ui(ui: &mut egui::Ui, editor: &mut Editor, clip: &Clip, title: &mut Titl
             if track.kind == TrackKind::Video { retime_ui(ui, editor, clip, item.kind == MediaKind::Video, track.locked); }
         });
     }
+    if let Some(color) = editor_core::hdr::media_color(&item).filter(|c| c.is_hdr()) {
+        fold(ui, "HDR", true, |ui| hdr_ui(ui, editor, clip, color.title(), track.locked));
+    }
     if can_transition {
         fold(ui, "Transition", true, |ui| transition_ui(ui, editor, clip));
     }
@@ -247,6 +276,9 @@ pub(super) fn param(ui: &mut egui::Ui, editor: &mut Editor, name: &str, value: f
     anim: Option<(&Clip, Target)>) {
     let enabled = !anim.is_some_and(|(clip, target)| keyframes::locked_out(editor, clip, target));
     let mut v = value;
+    // In a narrow panel (or a large interface size) the keyframe controls go on a line of their own under the
+    // name, so they never run into the value.
+    let narrow = ui.available_width() < LABEL_WIDTH + KEYFRAME_ROOM;
     ui.horizontal(|ui| {
         ui.set_min_height(theme::ROW);
         // The names in a column of their own, so the keyframe controls line up from row to row.
@@ -255,7 +287,7 @@ pub(super) fn param(ui: &mut egui::Ui, editor: &mut Editor, name: &str, value: f
         job.wrap = egui::text::TextWrapping::truncate_at_width(LABEL_WIDTH - 4.0);
         let g = ui.painter().layout_job(job);
         ui.painter().galley(egui::pos2(cell.min.x, cell.center().y - g.size().y / 2.0), g, theme::TEXT_DIM);
-        if let Some((clip, target)) = anim {
+        if let Some((clip, target)) = anim.filter(|_| !narrow) {
             ui.scope(|ui| keyframes::controls(ui, editor, clip, target, name));
         }
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -284,6 +316,9 @@ pub(super) fn param(ui: &mut egui::Ui, editor: &mut Editor, name: &str, value: f
             });
         });
     });
+    if let Some((clip, target)) = anim.filter(|_| narrow) {
+        ui.horizontal(|ui| keyframes::controls(ui, editor, clip, target, name));
+    }
     let mut s = value;
     let r = widgets::slider(ui, enabled, &mut s, range);
     r.widget_info(|| egui::WidgetInfo::slider(enabled, s, name));
@@ -298,6 +333,8 @@ pub(super) fn param(ui: &mut egui::Ui, editor: &mut Editor, name: &str, value: f
 
 /// The width of the names' column in Effect Controls.
 const LABEL_WIDTH: f32 = 78.0;
+/// What a row needs right of the names for the keyframe controls, the value and its reset side by side.
+const KEYFRAME_ROOM: f32 = 250.0;
 
 // MARK: The effect stack
 
@@ -452,6 +489,28 @@ pub(super) fn switch(ui: &mut egui::Ui, on: bool, enabled: bool, label: &str) ->
     p.circle_filled(egui::pos2(x, track.center().y), size.y / 2.0 - 2.0, if on { egui::Color32::WHITE } else { theme::TEXT_DIM });
     r.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::Checkbox, enabled, on, label));
     r.on_hover_text(if on { "On: click to turn it off" } else { "Off: click to turn it on" })
+}
+
+/// An HDR clip: what it was recorded in, and how it is brought down to SDR (in an SDR project or export).
+fn hdr_ui(ui: &mut egui::Ui, editor: &mut Editor, clip: &Clip, recorded: &str, locked: bool) {
+    use editor_core::hdr::{clip_tone_mapping, HdrToneMapping};
+    let id = clip.id;
+    ui.label(RichText::new(format!("Recorded in {recorded}")).color(theme::TEXT_DIM));
+    ui.horizontal(|ui| {
+        ui.label(RichText::new("Tone mapping").color(theme::TEXT_DIM));
+        let current = clip_tone_mapping(clip).unwrap_or(HdrToneMapping::Automatic);
+        let mut method = current;
+        ui.add_enabled_ui(!locked, |ui| {
+            let combo = egui::ComboBox::from_id_salt(("tonemap", id)).selected_text(method.title()).width(160.0).show_ui(ui, |ui| {
+                for m in HdrToneMapping::ALL { ui.selectable_value(&mut method, m, m.title()); }
+            });
+            combo.response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::ComboBox, !locked, "How this HDR clip is brought down to SDR"));
+        });
+        if method != current { editor.edit("Tone mapping", |p| p.set_tone_mapping(Some(method), id)); }
+    });
+    if editor.project().settings.dynamic_range.is_hdr() {
+        ui.label(RichText::new("Used when exporting in SDR; the project itself is HDR.").size(theme::SMALL_SIZE).color(theme::TEXT_DIM));
+    }
 }
 
 /// ¼× to 4×, as buttons sharing the row's width equally.

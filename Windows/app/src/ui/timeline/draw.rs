@@ -22,6 +22,7 @@ pub struct Scene<'a> {
     pub waveforms: &'a Waveforms,
     /// "Show clip keyframes": the value the lines over the clips show.
     pub key_lines: Option<crate::editor::looks::ClipProperty>,
+    pub track_keys: Option<editor_core::mix::MixAutomation>,
     pub cut_preview: &'a [editor_core::TimeRange],
     pub look: super::look::TimelineLook,
 }
@@ -140,6 +141,9 @@ pub fn paint(painter: &Painter, ctx: &egui::Context, s: &Scene, thumbs: &mut Thu
             if selected == Some(clip.id) && !track.locked { fade_handles(&lanes, s, clip, rect); }
             if selected == Some(clip.id) { keyframe_marks(&lanes, s, clip, rect); }
             if let Some(chosen) = s.key_lines { super::key_lines::paint(&lanes, &s.view, clip, track.kind, chosen, rect, track.locked); }
+        }
+        if let (Some(param), TrackKind::Audio) = (s.track_keys, track.kind) {
+            super::track_keys::paint(&lanes, &s.view, project, track.id, param, lane, track.locked);
         }
     }
     // What Remove silences would cut: a red band down through the tracks.

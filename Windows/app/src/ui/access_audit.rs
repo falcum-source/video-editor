@@ -124,7 +124,7 @@ fn every_dialog_names_its_controls_closes_on_esc_and_has_a_default_button() {
         if before > 0 && after > 0 { problems.push(format!("{name}: Esc left it open")); }
         // The queue and Picture in picture windows only list choices; the project settings, silence and multicam
         // windows have nothing to apply until a setting is changed or clips are picked.
-        let no_default_needed = matches!(step - panels, 1 | 2 | 9 | 14 | 15);
+        let no_default_needed = matches!(step - panels, 1 | 2 | 9 | 14 | 15 | 16);
         if before > 0 && !no_default_needed {
             match &focus {
                 Some((role, label)) if (role == "Button" && !label.is_empty()) || role == "TextInput" => {}

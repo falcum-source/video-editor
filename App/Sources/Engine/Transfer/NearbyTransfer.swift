@@ -1,13 +1,18 @@
 import Foundation
 import Combine
 import Network
+import UIKit
 import EditorCore
 
 @MainActor
 final class NearbyTransfer: ObservableObject {
     @Published var status = "Connect both devices to the same Wi-Fi network."
     @Published var peers: [NWEndpoint] = []
-    @Published var question: String?
+    struct Prompt: Identifiable {
+        let id = UUID()
+        let text: String
+    }
+    @Published private(set) var question: Prompt?
     @Published var progress: Double?
     @Published var received: [URL] = []
     @Published var busy = false
@@ -21,6 +26,25 @@ final class NearbyTransfer: ObservableObject {
     private var promptTimeout: Task<Void, Never>?
     private var finalizing = false
     private let queue = DispatchQueue(label: "studio.nearby")
+
+    private let applicationState: @MainActor () -> UIApplication.State
+    private var backgroundObserver: AnyCancellable?
+
+    init(notifications: NotificationCenter = .default,
+         applicationState: @escaping @MainActor () -> UIApplication.State = { UIApplication.shared.applicationState }) {
+        self.applicationState = applicationState
+        // UIKit posts this on the main thread. Its app state reflects the most active
+        // scene, so hiding one iPad window or opening Control Center is not a stop.
+        backgroundObserver = notifications.publisher(for: UIApplication.didEnterBackgroundNotification)
+            .sink { [weak self] _ in
+                guard let self, self.busy, self.applicationState() == .background else { return }
+                if self.question != nil {
+                    self.stop("Confirmation expired in the background. Reconnect and compare a new code.")
+                } else {
+                    self.stop()
+                }
+            }
+    }
 
     func stop() {
         // Once done may be in flight, close the socket but keep the task alive to report
@@ -60,7 +84,7 @@ final class NearbyTransfer: ObservableObject {
     func ask(_ prompt: String, timeout: Duration = .seconds(240)) async throws {
         try Task.checkCancellation()
         try await withCheckedThrowingContinuation { reply in
-            question = prompt
+            question = Prompt(text: prompt)
             answer = reply
             // An orderly peer close may only be observable on the next read. Expire
             // before the peer's five-minute read deadline even if no state update arrives.
@@ -72,8 +96,9 @@ final class NearbyTransfer: ObservableObject {
         }
     }
 
-    func confirm() {
-        guard answer != nil else { return }
+    // A delayed tap on the code must never approve the incoming file list.
+    func confirm(_ id: UUID) {
+        guard question?.id == id, answer != nil, applicationState() != .background else { return }
         promptTimeout?.cancel()
         promptTimeout = nil
         question = nil
@@ -83,6 +108,7 @@ final class NearbyTransfer: ObservableObject {
     }
 
     func browse(_ urls: [URL]) {
+        guard !busy, applicationState() != .background else { return }
         guard !urls.isEmpty, urls.count <= TransferBatch.limit else { stop("Choose 1 to 64 files."); return }
         received = []
         files = urls
@@ -113,6 +139,7 @@ final class NearbyTransfer: ObservableObject {
     }
 
     func receive() {
+        guard !busy, applicationState() != .background else { return }
         received = []
         do {
             let server = try NWListener(using: .tcp)

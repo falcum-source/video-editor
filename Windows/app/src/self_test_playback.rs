@@ -45,6 +45,7 @@ pub fn run_checks(folder: &Path, report: &mut Report) {
         if !made { continue; }
         report.step("scrub", |r| { scrub_check(r, &path, false); Ok(()) });
         report.step("scrub, warmed", |r| { scrub_check(r, &path, true); Ok(()) });
+        report.step("scrub back and forth", |r| { scrub_around_check(r, &path); Ok(()) });
         // As the preview plays (decoded on the graphics chip, kept there), then with the pictures copied to memory,
         // then decoded on the processor (no hardware decoder).
         for how in [Decoding::Card, Decoding::Memory, Decoding::Processor] {
@@ -72,8 +73,10 @@ pub fn run_checks(folder: &Path, report: &mut Report) {
     if made {
         report.group("playback: effects (1080p, three effects and a look)");
         report.step("play with effects", |r| effects_play_check(r, &media, &path));
+        report.step("program frame times", |r| { program_frame_times_check(r); Ok(()) });
         report.group("export speed (1080p, three effects and a look)");
         report.step("export speed", |r| export_speed_check(r, folder, &media, &path));
+        report.step("export frame times", |r| { export_frame_times_check(r); Ok(()) });
     }
     report.group("proxies (60 s of 4K)");
     let long_4k = media.join("4k-60s-h264.mp4");
@@ -210,6 +213,36 @@ fn scrub_check(r: &mut Report, path: &Path, warm: bool) {
     r.check(&format!("scrub{}: exact frame", if warm { ", warmed" } else { "" }), e_med.is_finite(),
             format!("median {e_med:.0} ms, worst {e_max:.0} ms; opening the file took {open_ms:.0} ms; {} on the graphics chip, {} on the processor",
                     m.gpu_decoders, m.cpu_decoders));
+}
+
+/// Scrubbing back and forth near one place, as an editor finds a cut: a picture is shown, a moment later the
+/// frames a few either side are asked for. How long each takes to show its own picture, and how many pictures
+/// that decoded (the ones around a scrub are decoded while nothing else is asked, so none should be).
+fn scrub_around_check(r: &mut Report, path: &Path) {
+    let server = FrameServer::new();
+    let centre = FRAMES / 2;
+    if wait_for(Duration::from_secs(30), || server.frame(path, frame_time(centre), false, PREVIEW_WIDTH).filter(|f| f.time == frame_time(centre))).is_none() {
+        r.check("scrub back and forth", false, "the first picture never came");
+        return;
+    }
+    // A moment on the picture, as an editor looks at it (4K decodes slowly on GitHub's machine).
+    std::thread::sleep(Duration::from_millis(1500));
+    let before = media::stats();
+    let mut ms = vec![];
+    for d in [3i32, -2, 5, -6, 1, -1, 7, -8, 4, -3] {
+        let n = (centre as i32 + d) as u32;
+        let t = Instant::now();
+        if wait_for(Duration::from_secs(10), || server.frame(path, frame_time(n), false, PREVIEW_WIDTH).filter(|f| f.time == frame_time(n))).is_none() {
+            r.check("scrub back and forth", false, format!("frame {n} never came"));
+            return;
+        }
+        ms.push(t.elapsed().as_secs_f64() * 1000.0);
+        std::thread::sleep(Duration::from_millis(80));
+    }
+    let decoded = media::stats().frames_decoded.saturating_sub(before.frames_decoded);
+    let (median, worst) = spread(ms);
+    r.check("scrub back and forth", worst < 50.0,
+            format!("10 frames up to 8 either side: median {median:.0} ms, worst {worst:.0} ms to the exact picture; {decoded} pictures decoded meanwhile"));
 }
 
 /// Where the preview's pictures are decoded and kept, in a playback check.
@@ -444,6 +477,43 @@ fn video_memory_check(r: &mut Report, media_dir: &Path, path: &Path) -> Result<(
             format!("{seconds} s, 4K on four tracks: {detail}; the renderer's own pictures at most {:.0} MB; {late} of {frames} frames late; drawn on the {}",
                     mb(pool_peak), renderer.name));
     Ok(())
+}
+
+/// The export's own costs on this PC's card, encoder aside: drawing a frame and reading it back as NV12, at 1080p
+/// and 4K with no effects, three, and three with a Lumetri grade. Exports hand frames to the encoder on the card
+/// where they can (export/windows_card_out.rs), skipping the read-back: what is left is the drawing.
+fn export_frame_times_check(r: &mut Report) {
+    let Some(mut card) = crate::render::gpu::headless(false).ok() else {
+        r.skip("export frame times", "no graphics card here");
+        return;
+    };
+    for size in [(1920u32, 1080u32), (3840, 2160)] {
+        for (effects, grade) in [(0, false), (3, false), (3, true)] {
+            let (draw, read, all) = crate::export::measure_export(&mut card, size, effects, grade, 30);
+            r.check(&format!("export frame time {}×{}, {effects} effects{}", size.0, size.1, if grade { " and a grade" } else { "" }), true,
+                    format!("drawing {draw:.1} ms, reading back {read:.1} ms: {:.0} frames a second with the read-back, {:.0} without",
+                            1000.0 / all.max(0.001), 1000.0 / draw.max(0.001)));
+        }
+    }
+}
+
+/// The Program monitor's frame times on this PC's card (as the preview's renderer: pictures shrunk before their
+/// effects, large blurs made small), drawing newly decoded pictures at 1080p and 4K with none, one and three
+/// effects, and three with a Lumetri grade: mean, 95th percentile, and frames over 1/30 s.
+fn program_frame_times_check(r: &mut Report) {
+    let mut card = crate::render::gpu::headless(false).ok();
+    if let Some(g) = card.as_mut() { g.shrink_before_effects = true; }
+    let on = if card.is_some() { "graphics card" } else { "processor (no graphics card here)" };
+    for size in [(1920u32, 1080u32), (3840, 2160)] {
+        for (effects, grade) in [(0, false), (1, false), (3, false), (3, true)] {
+            let (mean, p95, late) = {
+                let (m, p, l, _) = crate::ui::program::measure_frame_times(card.as_mut(), size, effects, grade, 30);
+                (m, p, l)
+            };
+            r.check(&format!("program frame time {}×{}, {effects} effects{}", size.0, size.1, if grade { " and a grade" } else { "" }), true,
+                    format!("mean {mean:.1} ms, 95th percentile {p95:.1} ms, {:.0}% of frames over 33 ms, on the {on}", late * 100.0));
+        }
+    }
 }
 
 /// A 1080p, 30 fps project of `path` (from its start) with three effects (blur, vignette, film grain) and a look

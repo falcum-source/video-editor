@@ -67,6 +67,8 @@ fn untouched(clip: &Clip) -> Result<(), NotCopied> {
 /// burned-in timecode) or a different form of picture (10 bits, HDR, AV1, another frame rate).
 fn whole_export(project: &Project, settings: &ExportSettings, options: &EncodeOptions) -> Result<TimeRange, NotCopied> {
     if options.burn_timecode { return Err("the timecode is burned in".into()); }
+    // A bitrate asked for (a size target, a platform's limit) is for the new file: copying keeps the source's own.
+    if matches!(options.bitrate, super::options::VideoBitrate::Mbps(_)) { return Err("a bitrate was asked for".into()); }
     if options.ten_bit || options.colour != ColourTags::REC709 { return Err("the export is 10-bit or HDR".into()); }
     if settings.codec == Codec::Av1 { return Err("AV1 is always encoded".into()); }
     if matches!(options.sound, VideoSound::Off) { return Err("an export without sound is encoded the usual way".into()); }

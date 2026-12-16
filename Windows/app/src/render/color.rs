@@ -10,7 +10,7 @@
 //! - The grade works on display colours (Rec. 709 encoded, 0…1), as colourists' tools and `.cube` files expect:
 //!   ColorGradeRenderer converts to that space, grades, and converts back. The maths is ColorGrade.swift's.
 
-use super::look::{ColorAdjustment, ColorMatch, Curves, Grade, Secondary, Wheel};
+use super::look::{ColorAdjustment, ColorMatch, Curves, Grade, HueCurve, Secondary, Wheel};
 use super::lut::{CubeLut, LutLibrary};
 use editor_core::Time;
 use std::sync::{Arc, OnceLock};
@@ -298,7 +298,38 @@ pub fn ramp(x: f32, a: f32, b: f32) -> f32 {
     t * t * (3.0 - 2.0 * t)
 }
 
-struct CurveOps { luma: Option<Table>, channels: Option<[Table; 3]>, hue: Option<Vec<f32>> }
+struct CurveOps {
+    luma: Option<Table>,
+    channels: Option<[Table; 3]>,
+    /// Hue vs saturation, hue vs hue, hue vs luma: entry i is hue i / TABLE, wrapping.
+    hue: Option<Vec<f32>>,
+    hue_hue: Option<Vec<f32>>,
+    hue_luma: Option<Vec<f32>>,
+    luma_sat: Option<Table>,
+    sat_sat: Option<Table>,
+}
+
+/// A hue curve's table read at a hue in degrees (wrapping).
+#[inline]
+fn hue_at(t: &[f32], degrees: f32) -> f32 {
+    let h = degrees / 360.0 * TABLE as f32;
+    let i0 = (h as usize).min(TABLE - 1);
+    let f = h - i0 as f32;
+    let i1 = if i0 + 1 >= TABLE { 0 } else { i0 + 1 };
+    t[i0] + (t[i1] - t[i0]) * f
+}
+
+/// Turns a colour's hue round the grey axis (`editor_core::color::rotate_hue`).
+#[inline]
+pub fn rotate_hue(c: [f32; 3], cos: f32, sin: f32) -> [f32; 3] {
+    let k = 1.0 / 3.0f32;
+    let r3 = k.sqrt();
+    let m0 = [cos + (1.0 - cos) * k, k * (1.0 - cos) - r3 * sin, k * (1.0 - cos) + r3 * sin];
+    let m1 = [k * (1.0 - cos) + r3 * sin, cos + k * (1.0 - cos), k * (1.0 - cos) - r3 * sin];
+    let m2 = [k * (1.0 - cos) - r3 * sin, k * (1.0 - cos) + r3 * sin, cos + k * (1.0 - cos)];
+    let dot = |a: [f32; 3]| a[0] * c[0] + a[1] * c[1] + a[2] * c[2];
+    [dot(m0), dot(m1), dot(m2)]
+}
 
 impl CurveOps {
     fn new(c: &Curves) -> CurveOps {
@@ -311,8 +342,11 @@ impl CurveOps {
                 [t(&c.red.points), t(&c.green.points), t(&c.blue.points)]
             }),
             // Entry i is hue i / TABLE; the table wraps.
-            hue: (!c.hue_vs_saturation.is_identity())
-                .then(|| (0..TABLE).map(|i| hue_value(&c.hue_vs_saturation.points, i as f64 / TABLE as f64) as f32).collect()),
+            hue: hue_table(&c.hue_vs_saturation),
+            hue_hue: hue_table(&c.hue_vs_hue),
+            hue_luma: hue_table(&c.hue_vs_luma),
+            luma_sat: (!c.luma_vs_saturation.is_identity()).then(|| Table::tone(&c.luma_vs_saturation.points)),
+            sat_sat: (!c.saturation_vs_saturation.is_identity()).then(|| Table::tone(&c.saturation_vs_saturation.points)),
         }
     }
 
@@ -324,17 +358,32 @@ impl CurveOps {
             for v in &mut c { *v += d; }
         }
         if let Some([r, g, b]) = &self.channels { c = [r.at(c[0]), g.at(c[1]), b.at(c[2])]; }
-        if let Some(t) = &self.hue {
-            let h = hue_sat(c).0 / 360.0 * TABLE as f32;
-            let i0 = (h as usize).min(TABLE - 1);
-            let f = h - i0 as f32;
-            let i1 = if i0 + 1 >= TABLE { 0 } else { i0 + 1 };
-            let k = t[i0] + (t[i1] - t[i0]) * f;
+        // The hue and saturation curves all read the colour as it comes out of the RGB curves
+        // (`editor_core::color::ColorCurves::apply`): saturation, then hue, then brightness.
+        if self.hue.is_some() || self.hue_hue.is_some() || self.hue_luma.is_some() || self.luma_sat.is_some() || self.sat_sat.is_some() {
+            let (h, sat) = hue_sat(c);
             let y = luma(c);
-            for v in &mut c { *v = y + (*v - y) * k; }
+            let mut k = 1.0;
+            if let Some(t) = &self.hue { k *= hue_at(t, h); }
+            if let Some(t) = &self.luma_sat { k *= t.at(y); }
+            if let Some(t) = &self.sat_sat { k *= t.at(sat); }
+            if k != 1.0 { for v in &mut c { *v = y + (*v - y) * k; } }
+            if let Some(t) = &self.hue_hue {
+                let turn = ((hue_at(t, h) - 1.0) * 180.0).to_radians();
+                if turn != 0.0 { c = rotate_hue(c, turn.cos(), turn.sin()); }
+            }
+            if let Some(t) = &self.hue_luma {
+                let d = (hue_at(t, h) - 1.0) * 0.5 * sat.clamp(0.0, 1.0);
+                for v in &mut c { *v += d; }
+            }
         }
         c
     }
+}
+
+/// A hue curve's table, None when it changes nothing.
+fn hue_table(c: &HueCurve) -> Option<Vec<f32>> {
+    (!c.is_identity()).then(|| (0..TABLE).map(|i| hue_value(&c.points, i as f64 / TABLE as f64) as f32).collect())
 }
 
 /// The colour wheels: per channel x·(1 + gain), then + lift·(1 − x), then x^(2^−gamma), the sign kept below 0.
@@ -349,11 +398,15 @@ pub fn wheels(c: [f32; 3], lift: [f32; 3], gamma: [f32; 3], gain: [f32; 3]) -> [
 }
 
 /// HSL secondary, ready to draw (the kernel's `gradeSecondary`).
-struct SecondaryOps { s: Secondary, cos: f32, sin: f32 }
+pub struct SecondaryOps { s: Secondary, cos: f32, sin: f32 }
 
 impl SecondaryOps {
     #[inline]
-    fn apply(&self, c: [f32; 3]) -> [f32; 3] {
+    fn apply(&self, c: [f32; 3]) -> [f32; 3] { self.apply_with(c, self.mask(c)) }
+
+    /// How much a colour is picked, 0…1 (`HslSecondary::mask`).
+    #[inline]
+    pub fn mask(&self, c: [f32; 3]) -> f32 {
         let s = &self.s;
         let (h, sat) = hue_sat(c);
         let mut d = (h - s.hue as f32).abs() % 360.0;
@@ -365,24 +418,28 @@ impl SecondaryOps {
         let y = luma(c);
         let (ll, lh, ls) = (s.luma_low as f32, s.luma_high as f32, s.luma_softness as f32);
         let ml = ramp(y, ll - ls, ll) * (1.0 - ramp(y, lh, lh + ls));
-        let mut m = mh * ms * ml;
-        if s.invert { m = 1.0 - m; }
-        if s.show_mask { return c.map(|v| y + (v - y) * m); }
-        // Rodrigues' rotation about the grey axis.
-        let k = 1.0 / 3.0f32;
-        let r3 = k.sqrt();
-        let (ca, sa) = (self.cos, self.sin);
-        let m0 = [ca + (1.0 - ca) * k, k * (1.0 - ca) - r3 * sa, k * (1.0 - ca) + r3 * sa];
-        let m1 = [k * (1.0 - ca) + r3 * sa, ca + k * (1.0 - ca), k * (1.0 - ca) - r3 * sa];
-        let m2 = [k * (1.0 - ca) - r3 * sa, k * (1.0 - ca) + r3 * sa, ca + k * (1.0 - ca)];
-        let dot = |a: [f32; 3]| a[0] * c[0] + a[1] * c[1] + a[2] * c[2];
-        let t = [dot(m0), dot(m1), dot(m2)];
+        let m = mh * ms * ml;
+        if s.invert { 1.0 - m } else { m }
+    }
+
+    /// The secondary with its key `m` given (a blurred one: `Secondary::blur`), as `HslSecondary::apply`.
+    #[inline]
+    pub fn apply_with(&self, c: [f32; 3], m: f32) -> [f32; 3] {
+        let s = &self.s;
+        if s.show_mask {
+            let y = luma(c);
+            return match s.preview { 1 => c.map(|v| v * m), 2 => [m; 3], _ => c.map(|v| y + (v - y) * m) };
+        }
+        let t = rotate_hue(c, self.cos, self.sin);
         let y2 = luma(t);
         let (sat_k, bright) = (s.saturation as f32, s.brightness as f32);
-        std::array::from_fn(|i| {
-            let changed = y2 + (t[i] - y2) * sat_k + bright;
-            c[i] + (changed - c[i]) * m
-        })
+        let mut out: [f32; 3] = std::array::from_fn(|i| y2 + (t[i] - y2) * sat_k + bright);
+        if s.contrast != 0.0 { out = out.map(|v| (v - 0.5) * (1.0 + s.contrast as f32) + 0.5); }
+        if s.temperature != 0.0 || s.tint != 0.0 {
+            let (t, n) = (s.temperature as f32, s.tint as f32);
+            out = [out[0] + 0.1 * t + 0.05 * n, out[1] - 0.1 * n, out[2] - 0.1 * t + 0.05 * n];
+        }
+        std::array::from_fn(|i| c[i] + (out[i] - c[i]) * m)
     }
 }
 
@@ -444,10 +501,19 @@ impl GradeOps {
 
     /// Curves, wheels, secondary: the part after sharpen.
     #[inline]
-    pub fn after_sharpen(&self, mut c: [f32; 3]) -> [f32; 3] {
+    pub fn after_sharpen(&self, c: [f32; 3]) -> [f32; 3] {
+        let mut c = self.curves_and_wheels(c);
+        if let Some(s) = &self.secondary { c = s.apply(c); }
+        c
+    }
+
+    pub fn secondary(&self) -> Option<&SecondaryOps> { self.secondary.as_ref() }
+
+    /// Curves and wheels (before the secondary).
+    #[inline]
+    pub fn curves_and_wheels(&self, mut c: [f32; 3]) -> [f32; 3] {
         if let Some(curves) = &self.curves { c = curves.apply(c); }
         if let Some((l, g, e)) = &self.wheels { c = wheels(c, *l, *g, *e); }
-        if let Some(s) = &self.secondary { c = s.apply(c); }
         c
     }
 }
@@ -786,6 +852,54 @@ mod tests {
         let want = creative.apply(tone.apply(x.map(|v| v as f64)));
         let got = ops.apply(x);
         for k in 0..3 { assert!((got[k] as f64 - want[k]).abs() < 1e-5); }
+    }
+
+    /// The hue and saturation curves and the secondary's new parts agree with the core's reference maths
+    /// (`ColorCurves::apply`, `HslSecondary::apply`), which is checked against Swift's.
+    #[test]
+    fn new_curves_and_secondary_as_the_core_does_them() {
+        use editor_core::color as core;
+        let pts = |p: &[(f64, f64)]| p.iter().map(|&(x, y)| core::CurvePoint { x, y }).collect::<Vec<_>>();
+        let curves = core::ColorCurves {
+            red: core::ToneCurve { points: pts(&[(0.0, 0.05), (1.0, 0.95)]) },
+            hue_vs_saturation: core::HueCurve { points: pts(&[(0.0, 1.4), (0.5, 0.6)]) },
+            hue_vs_hue: core::HueCurve { points: pts(&[(0.0, 1.2), (0.3, 0.9), (0.7, 1.0)]) },
+            hue_vs_luma: core::HueCurve { points: pts(&[(0.1, 1.3), (0.6, 0.8)]) },
+            luma_vs_saturation: core::LevelCurve { points: pts(&[(0.0, 0.5), (0.5, 1.2), (1.0, 0.8)]) },
+            saturation_vs_saturation: core::LevelCurve { points: pts(&[(0.0, 1.5), (1.0, 0.7)]) },
+            ..Default::default()
+        };
+        let mut adj = core::ColorAdjustment::default();
+        adj.grade.curves = curves.clone();
+        let read = ColorAdjustment::read(&serde_json::to_value(&adj).unwrap());
+        let ops = CurveOps::new(&read.grade.curves);
+        let mut worst: f64 = 0.0;
+        for i in 0..300 {
+            let x = [(i % 7) as f64 / 6.0, (i % 11) as f64 / 10.0, (i % 13) as f64 / 12.0];
+            let want = curves.apply(x);
+            let got = ops.apply(x.map(|v| v as f32));
+            for k in 0..3 { worst = worst.max((got[k] as f64 - want[k]).abs()); }
+        }
+        // The curves are baked into 1024-entry tables here.
+        assert!(worst < 2e-3, "curves differ by {worst}");
+        for preview in [core::SecondaryPreview::ColorOnGray, core::SecondaryPreview::ColorOnBlack, core::SecondaryPreview::WhiteOnBlack] {
+            for show in [false, true] {
+                let sec = core::HslSecondary { hue: 200.0, hue_range: 40.0, hue_shift: 30.0, saturation: 1.3, brightness: 0.05,
+                    contrast: 0.4, temperature: -0.5, tint: 0.3, show_mask: show, mask_preview: preview, ..Default::default() };
+                let mut adj = core::ColorAdjustment::default();
+                adj.grade.secondary = Some(sec);
+                let read = ColorAdjustment::read(&serde_json::to_value(&adj).unwrap());
+                let s = read.grade.secondary.unwrap();
+                let turn = s.hue_shift.to_radians();
+                let ops = SecondaryOps { s, cos: turn.cos() as f32, sin: turn.sin() as f32 };
+                for i in 0..300 {
+                    let x = [(i % 7) as f64 / 6.0, (i % 11) as f64 / 10.0, (i % 13) as f64 / 12.0];
+                    let want = sec.apply(x);
+                    let got = ops.apply(x.map(|v| v as f32));
+                    for k in 0..3 { assert!((got[k] as f64 - want[k]).abs() < 1e-4, "{preview:?} {show}: {x:?} {got:?} against {want:?}"); }
+                }
+            }
+        }
     }
 
     #[test]

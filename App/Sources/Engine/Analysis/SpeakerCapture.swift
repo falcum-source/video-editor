@@ -21,7 +21,10 @@ struct SpeakerCapture {
                 a += x
                 b += y
             }
-            return product >= 0.90 * sqrt(a * b)
+            // At very low levels a second voice may be too quiet for a pitch.
+            // Require the shape of a delayed copy to agree more closely.
+            let agreement = reading?.requiresIndependentMic == true ? 0.98 : 0.90
+            return product >= agreement * sqrt(a * b)
         }
     }
 
@@ -72,8 +75,14 @@ struct SpeakerCapture {
                 }
             }
         }
-        let reading = complete ? SpeakerReading.measure(pcm) : nil
-        inputs.append(Input(stream: stream, peak: peak, power: energy / Double(pcm.count),
+        var reading = complete ? SpeakerReading.measure(pcm) : nil
+        let mean = energy / Double(pcm.count)
+        // Only retry below −50 dBFS and with at least 2 dB of rise above
+        // the word average. A steady hum can otherwise look perfectly voiced.
+        if complete, reading == nil, mean < 1e-5, peak > SpeechOverlap.quietMicMeanSquare, peak > 1.6 * mean {
+            reading = SpeakerReading.measure(pcm, quietMic: true)
+        }
+        inputs.append(Input(stream: stream, peak: peak, power: mean,
                             reading: reading, complete: complete, envelope: envelope))
     }
 
@@ -82,12 +91,14 @@ struct SpeakerCapture {
     func resolve(mediaID: UUID, microphoneCount: Int?) -> SpeakerReading? {
         guard !invalid, let best = inputs.max(by: { $0.peak < $1.peak }), var reading = best.reading else { return nil }
         let separate = inputs.count > 1 && inputs.count == microphoneCount && inputs.allSatisfy(\.complete)
+        guard separate || !reading.requiresIndependentMic else { return nil }
         for other in inputs where other.stream != best.stream {
             guard best.peak > 64 * other.peak, best.power > 64 * other.power else { return nil }
             // A quiet, unrelated voice need not produce a pitch. Ignore the noise floor
-            // below -36 dB relative to the lead, but keep the pitch veto at any level.
+            // below -36 dB relative to the lead. Only a normal-confidence pitch
+            // can veto an otherwise matching copy on another mic.
             if separate, other.power * 4000 > best.power, !best.matchesEnvelope(of: other) { return nil }
-            if let second = other.reading, abs(second.pitch - reading.pitch) > 1
+            if let second = other.reading, !second.requiresIndependentMic, abs(second.pitch - reading.pitch) > 1
                 || abs(second.brightness - reading.brightness) > 3 { return nil }
         }
         if separate {

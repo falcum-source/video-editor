@@ -92,8 +92,6 @@ struct ColourGrading: View {
         if clip.color.grade.active.secondary?.showMask == true {
             Button("Hide HSL mask") { grade.wrappedValue.secondary?.showMask = false }
                 .frame(minHeight: 44)
-            Text("The HSL mask is visible in exports until you hide it.")
-                .font(.caption).foregroundStyle(.orange)
         }
     }
 
@@ -207,11 +205,20 @@ struct ColourGrading: View {
             get: { grade.wrappedValue.secondary ?? HSLSecondary() },
             set: { grade.wrappedValue.secondary = $0 }
         )
+        if measurable { SecondaryEyedropper(model: model, clip: clip).id(clip.id) }
         Toggle("Show HSL mask", isOn: key.showMask).frame(minHeight: 44)
         if key.wrappedValue.showMask {
-            Text(sectionEnabled ? "Selected colours stay visible. Hide the mask before exporting."
+            Picker("Mask preview", selection: key.maskPreview) {
+                ForEach(SecondaryPreview.allCases, id: \.self) { preview in
+                    Text(preview.title).tag(preview)
+                }
+            }
+            .pickerStyle(.menu)
+            .accessibilityIdentifier("grade.maskPreview")
+            .frame(minHeight: 44)
+            Text(sectionEnabled ? "The mask is for preview only. Exports use the correction."
                                 : "The mask will return when you enable HSL secondary.")
-                .font(.caption).foregroundStyle(.orange)
+                .font(.caption).foregroundStyle(.secondary)
         }
         Toggle("Invert selection", isOn: key.invert).frame(minHeight: 44)
         GradeSlider(model: model, label: "Hue", value: key.hue, limits: 0...359, degrees: true)
@@ -220,7 +227,11 @@ struct ColourGrading: View {
         thresholds("Saturation", low: key.saturationLow, high: key.saturationHigh, softness: key.saturationSoftness)
         thresholds("Luma", low: key.lumaLow, high: key.lumaHigh, softness: key.lumaSoftness)
         Divider()
+        GradeSlider(model: model, label: "Mask blur", value: key.blur)
         Text("Adjust selected colours").font(.headline)
+        GradeSlider(model: model, label: "HSL temperature", value: key.temperature, limits: -1...1)
+        GradeSlider(model: model, label: "HSL tint", value: key.tint, limits: -1...1)
+        GradeSlider(model: model, label: "HSL contrast", value: key.contrast, limits: -1...1)
         GradeSlider(model: model, label: "Hue shift", value: key.hueShift, limits: -180...180, degrees: true)
         GradeSlider(model: model, label: "Saturation scale", value: key.saturation, limits: 0...2)
         GradeSlider(model: model, label: "Brightness", value: key.brightness, limits: -1...1)
@@ -250,30 +261,13 @@ struct GradeSlider: View {
     let value: Binding<Double>
     var limits: ClosedRange<Double> = 0...1
     var degrees = false
-    @State private var editing = false
 
     var body: some View {
         let reading = degrees ? "\(Int(value.wrappedValue.rounded()))°" : value.wrappedValue.formatted(.percent)
         VStack(spacing: 0) {
             LabeledContent(label, value: reading).font(.caption.monospacedDigit())
-            Slider(value: value, in: limits, step: degrees ? 1 : 0.01) { active in
-                if active && !model.isDragging {
-                    editing = true
-                    model.player.pause()
-                    model.beginDrag()
-                } else if !active { finish() }
-            }
-            .modifier(InspectorSliderRelease(finish: finish))
-            .frame(minHeight: 44)
-            .accessibilityLabel(label)
-            .accessibilityValue(reading)
+            InspectorSlider(model: model, label: label, reading: reading, value: value,
+                            limits: limits, step: degrees ? 1 : 0.01)
         }
-        .onDisappear { finish() }
-    }
-
-    private func finish() {
-        guard editing else { return }
-        editing = false
-        model.endDrag(label)
     }
 }

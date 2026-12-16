@@ -70,7 +70,7 @@ impl ProjectSettingsWindow {
         let (mut save, mut close) = (false, false);
         let modal = egui::Modal::new(egui::Id::new("editor-project-settings")).frame(widgets::dialog_frame(ctx)).show(ctx, |ui| {
             ui.set_width(420.0);
-            ui.label(RichText::new("Project settings").font(theme::bold(theme::HEADING_SIZE)).color(egui::Color32::WHITE));
+            super::widgets::dialog_title(ui, "Project settings", true);
             ui.label(RichText::new(&p.name).color(theme::TEXT_DIM));
             ui.add_space(8.0);
             egui::Grid::new("editor-project-settings-grid").num_columns(2).spacing([12.0, 6.0]).show(ui, |ui| {
@@ -100,6 +100,14 @@ impl ProjectSettingsWindow {
                     for r in ProjectDynamicRange::ALL { if ui.selectable_label(r == range, r.title()).clicked() { self.range = Some(r); } }
                 });
                 ui.end_row();
+                // As on the iPad: the HDR the first video was recorded in, one click away.
+                if let Some(suggested) = p.suggested_dynamic_range(p.settings.dynamic_range, p.settings.dynamic_range_chosen).filter(|s| *s != range) {
+                    ui.label("");
+                    if widgets::plain_button(ui, &format!("Match HDR footage · {}", suggested.title()), "Use the dynamic range the first video was recorded in", true).clicked() {
+                        self.range = Some(suggested);
+                    }
+                    ui.end_row();
+                }
                 ui.label("Sound");
                 ui.label(RichText::new("48 kHz, stereo (every project)").color(theme::TEXT_DIM));
                 ui.end_row();

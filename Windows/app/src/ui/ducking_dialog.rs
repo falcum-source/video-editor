@@ -7,7 +7,7 @@ use crate::editor::Editor;
 use crate::media::waveform::{Waveform, Waveforms};
 use editor_core::ducking::DuckingSettings;
 use editor_core::{Id, MediaKind, Time, TrackKind};
-use egui::{Align, Color32, Layout, RichText};
+use egui::{Align, Layout, RichText};
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -38,10 +38,10 @@ impl DuckingDialog {
         let mut close = false;
         let mut go = false;
         let modal = egui::Modal::new(egui::Id::new("ducking-dialog"))
-            .frame(egui::Frame::popup(&ctx.style()).fill(theme::PANEL).inner_margin(14).corner_radius(4))
+            .frame(super::widgets::dialog_frame(ctx))
             .show(ctx, |ui| {
                 ui.set_width(400.0);
-                ui.label(RichText::new("Auto duck").font(theme::bold(theme::HEADING_SIZE)).color(Color32::WHITE));
+                super::widgets::dialog_title(ui, "Auto duck", true);
                 ui.label(RichText::new("The music goes down while someone speaks, as volume keyframes on the music's clips.")
                     .size(theme::SMALL_SIZE).color(theme::TEXT_DIM));
                 ui.add_space(8.0);
@@ -161,7 +161,7 @@ impl NoiseLearner {
         if !self.job.is_running() { return; }
         egui::Window::new("Reduce noise").id(egui::Id::new("noise-learner")).collapsible(false).resizable(false)
             .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
-            .frame(egui::Frame::popup(&ctx.style()).fill(theme::PANEL).inner_margin(14).corner_radius(4))
+            .frame(super::widgets::dialog_frame(ctx))
             .show(ctx, |ui| {
                 ui.set_width(360.0);
                 ui.label(RichText::new("The quietest moments of the clip are taken as its background noise.").size(theme::SMALL_SIZE).color(theme::TEXT_DIM));

@@ -7,7 +7,7 @@ use super::analysis_jobs::JobSlot;
 use super::{icons, theme, widgets};
 use crate::analysis::reframe::{self, Shape};
 use crate::editor::Editor;
-use egui::{Color32, RichText};
+use egui::RichText;
 use std::path::PathBuf;
 
 pub struct ReframeCopy {
@@ -47,7 +47,7 @@ impl ReframeCopy {
         let running = self.job.is_running();
         let modal = egui::Modal::new(egui::Id::new("reframe-copy")).frame(widgets::dialog_frame(ctx)).show(ctx, |ui| {
             ui.set_width(460.0);
-            ui.label(RichText::new("Auto reframe sequence").font(theme::bold(theme::HEADING_SIZE)).color(Color32::WHITE));
+            super::widgets::dialog_title(ui, "Auto reframe sequence", true);
             ui.label(RichText::new("Makes a copy of this project in a tall or square frame, with each clip panned to keep what matters in it. The original stays as it is.")
                 .color(theme::TEXT_DIM).size(theme::SMALL_SIZE));
             ui.add_space(8.0);

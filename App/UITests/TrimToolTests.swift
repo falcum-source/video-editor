@@ -4,6 +4,7 @@ import XCTest
 final class TrimToolTests: XCTestCase {
     @MainActor
     func testRippleStartAndSlipWithUndo() {
+        continueAfterFailure = false
         let app = XCUIApplication()
         XCUIDevice.shared.orientation = .portrait
         app.launchArguments = ["-demo"]
@@ -19,12 +20,14 @@ final class TrimToolTests: XCTestCase {
         let menu = app.buttons["Trim tool"]
         menu.tap()
         let ripple = app.trimCommand("Ripple")
-        XCTAssertTrue(ripple.waitForExistence(timeout: 4))
+        XCTAssertTrue(ripple.waitForHittable())
         XCTAssertTrue(app.trimCommand("Roll").exists)
         XCTAssertTrue(app.trimCommand("Slip").exists)
         XCTAssertTrue(app.trimCommand("Slide").exists)
+        XCTAssertTrue(app.trimCommand("J/L cut").exists)
         capture("Trim tool menu", app)
         ripple.tap()
+        XCTAssertEqual(menu.value as? String, "Ripple")
         let start = app.descendants(matching: .any)["timeline.trimStart"]
         XCTAssertTrue(start.waitForExistence(timeout: 4))
         let original = red.frame
@@ -37,7 +40,10 @@ final class TrimToolTests: XCTestCase {
         capture("Ripple start", app)
 
         menu.tap()
-        app.trimCommand("Slip").tap()
+        let slip = app.trimCommand("Slip")
+        XCTAssertTrue(slip.waitForHittable())
+        slip.tap()
+        XCTAssertEqual(menu.value as? String, "Slip")
         let grip = app.descendants(matching: .any)["timeline.bodyTrim"]
         XCTAssertTrue(grip.waitForExistence(timeout: 4))
         let source = grip.value as? String
@@ -52,7 +58,10 @@ final class TrimToolTests: XCTestCase {
         XCTAssertEqual(red.frame, original)
         XCTAssertFalse(app.buttons["Undo"].isEnabled)
         menu.tap()
-        app.trimCommand("Select").tap()
+        let select = app.trimCommand("Select")
+        XCTAssertTrue(select.waitForHittable())
+        select.tap()
+        XCTAssertEqual(menu.value as? String, "Select")
         XCTAssertTrue(app.descendants(matching: .any)["timeline.fadeIn"].waitForExistence(timeout: 4))
     }
 
