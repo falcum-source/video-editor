@@ -150,6 +150,8 @@ private struct MarkerEditor: View {
                             .tag(option)
                         }
                     }
+                    .pickerStyle(.menu)
+                    .accessibilityIdentifier("marker.colour")
                     .frame(minHeight: 44)
                 }
                 Button("Delete marker", role: .destructive) {

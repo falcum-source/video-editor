@@ -102,6 +102,11 @@ extension EditorModel {
                 }
                 let result = Transcript(mediaID: id, locale: outcome.locale.identifier, heard: outcome.words)
                 guard !result.words.isEmpty else { throw TimelineTranscriber.Failure.silent }
+                if let missed = request.missedSavedWord(id, gaps: outcome.possibleGaps) {
+                    let time = project.settings.frameRate.timecode(missed)
+                    message = "Speech may be missing near \(time). Kept the saved transcript for \(item.name)."
+                    return false
+                }
                 try transcripts.save(result, streams: indices)
                 if let gap = outcome.firstPossibleGap {
                     message = "Check \(item.name) near \(project.settings.frameRate.timecode(gap)) for possible missed speech."

@@ -42,7 +42,11 @@ final class StreamCensorTests: XCTestCase {
         let (original, picture, _) = try fixture()
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         let model = EditorModel(project: original, store: ProjectStore(root: root))
-        defer { model.close(); try? FileManager.default.removeItem(at: root) }
+        defer {
+            model.close()
+            model.versionKeeper.flush()
+            try? FileManager.default.removeItem(at: root)
+        }
         var mono = try XCTUnwrap(original.mediaItem(picture.mediaID))
         mono.fileName = "mono.mov"
         mono.audioStreams = nil
@@ -68,7 +72,11 @@ final class StreamCensorTests: XCTestCase {
         let (original, picture, edit) = try fixture()
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         let model = EditorModel(project: original, store: ProjectStore(root: root))
-        defer { model.close(); try? FileManager.default.removeItem(at: root) }
+        defer {
+            model.close()
+            model.versionKeeper.flush()
+            try? FileManager.default.removeItem(at: root)
+        }
         verify(model.project, edit)
         XCTAssertTrue(model.setAudioStream(1, clipID: picture.id))
         verify(model.project, edit)
@@ -89,7 +97,11 @@ final class StreamCensorTests: XCTestCase {
         let (original, picture, edit) = try fixture()
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         let model = EditorModel(project: original, store: ProjectStore(root: root))
-        defer { model.close(); try? FileManager.default.removeItem(at: root) }
+        defer {
+            model.close()
+            model.versionKeeper.flush()
+            try? FileManager.default.removeItem(at: root)
+        }
         XCTAssertTrue(model.mergeAudioStreams(clipID: picture.id))
         XCTAssertTrue(model.setAudioStream(0, clipID: picture.id))
         let sound = try XCTUnwrap(model.project.audioTracks[0].clips.first)

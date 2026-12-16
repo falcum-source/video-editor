@@ -18,6 +18,8 @@ pub struct MenuState {
     /// Window → Workspaces: every workspace's name, and the one in use.
     pub workspaces: Vec<String>,
     pub workspace: usize,
+    /// The timeline's look, for the check marks in View > Timeline (None: no timeline to change).
+    pub look: Option<super::timeline::look::TimelineLook>,
 }
 
 /// What was chosen in the menus.
@@ -27,6 +29,8 @@ pub enum Chosen {
     Quality(PreviewQuality),
     /// A workspace, by its place in `MenuState::workspaces`.
     Workspace(usize),
+    /// A choice from View > Timeline.
+    Look(super::timeline::look::LookChange),
 }
 
 impl MenuState {
@@ -61,7 +65,7 @@ pub fn bar(ui: &mut egui::Ui, s: &MenuState) -> Option<Chosen> {
     let o = &mut out;
     egui::MenuBar::new().ui(ui, |ui| {
         ui.menu_button("File", |ui| items(ui, s, &[Some(NewProject), Some(NewSequence), Some(OpenProject), None, Some(Save), None, Some(Import),
-            Some(ImportProject), Some(ImportSubtitles), Some(RelinkMedia), Some(Export), Some(ExportQueue), Some(ExportFrame), Some(ExportGif), Some(ExportForEditors), Some(ExportChapters), Some(ExportSubtitles), None, Some(ArchiveProject), Some(Versions), None,
+            Some(ImportProject), Some(ImportSubtitles), Some(RelinkMedia), Some(Export), Some(ExportQueue), Some(ExportFrame), Some(ExportGif), Some(ExportForEditors), Some(ExportChapters), Some(ExportSubtitles), None, Some(ArchiveProject), Some(Versions), Some(Caches), None,
             Some(CloseProject), None, Some(Exit)], o));
         ui.menu_button("Edit", |ui| items(ui, s, &[Some(Undo), Some(Redo), None, Some(Cut), Some(Copy), Some(Paste), Some(PasteAttributes), Some(RemoveAttributes), None,
             Some(Delete), Some(RippleDelete), None, Some(SelectAll), Some(Deselect), None, Some(Preferences)], o));
@@ -73,7 +77,7 @@ pub fn bar(ui: &mut egui::Ui, s: &MenuState) -> Option<Chosen> {
             Some(PipLayout), Some(ReplaceClip)], o));
         ui.menu_button("Sequence", |ui| {
             items(ui, s, &[Some(AddVideoTrack), Some(AddAudioTrack), Some(AddMarker), None, Some(MarkIn), Some(MarkOut), Some(MarkClip),
-                Some(GoToIn), Some(GoToOut), Some(ClearIn), Some(ClearOut), Some(ClearInOut), Some(RemoveMarker), Some(SelectClipAtPlayhead), Some(Lift), Some(Extract), None, Some(MatchFrame), Some(RevealInBin), None, Some(TrimMode), None, Some(ReframeSequence), None, Some(RenderInToOut), Some(RenderAll), Some(DeleteRenderFiles), None, Some(NextEdit), Some(PreviousEdit), Some(NextMarker), Some(PreviousMarker), None], o);
+                Some(GoToIn), Some(GoToOut), Some(ClearIn), Some(ClearOut), Some(ClearInOut), Some(RemoveMarker), Some(SelectClipAtPlayhead), Some(Lift), Some(Extract), None, Some(VoiceOver), Some(MatchFrame), Some(RevealInBin), None, Some(TrimMode), None, Some(ReframeSequence), None, Some(RenderInToOut), Some(RenderAll), Some(DeleteRenderFiles), None, Some(NextEdit), Some(PreviousEdit), Some(NextMarker), Some(PreviousMarker), None], o);
             ui.menu_button("Playback", |ui| items(ui, s, &[Some(PlayPause), Some(Stop), Some(ShuttleBack), Some(ShuttleForward),
                 None, Some(FrameBack), Some(FrameForward), Some(FiveFramesBack), Some(FiveFramesForward), None, Some(GoToStart),
                 Some(GoToEnd)], o));
@@ -90,6 +94,20 @@ pub fn bar(ui: &mut egui::Ui, s: &MenuState) -> Option<Chosen> {
                     for q in PreviewQuality::ALL {
                         if widgets::menu_check(ui, q.title(), "", q == current) { *o = Some(Chosen::Quality(q)); }
                     }
+                });
+            }
+            if let Some(look) = s.look {
+                use super::timeline::look::*;
+                ui.menu_button("Timeline", |ui| {
+                    ui.set_min_width(180.0);
+                    ui.label(egui::RichText::new("Clip pictures").size(theme::SMALL_SIZE).color(theme::TEXT_DIM));
+                    for c in ClipPictures::ALL { if widgets::menu_check(ui, c.title(), "", look.pictures == c) { *o = Some(Chosen::Look(LookChange::Pictures(c))); } }
+                    ui.separator();
+                    ui.label(egui::RichText::new("Waveform").size(theme::SMALL_SIZE).color(theme::TEXT_DIM));
+                    for c in WaveStyle::ALL { if widgets::menu_check(ui, c.title(), "", look.wave == c) { *o = Some(Chosen::Look(LookChange::Wave(c))); } }
+                    ui.separator();
+                    ui.label(egui::RichText::new("Track height").size(theme::SMALL_SIZE).color(theme::TEXT_DIM));
+                    for c in TrackSize::ALL { if widgets::menu_check(ui, c.title(), "", look.size == c) { *o = Some(Chosen::Look(LookChange::Size(c))); } }
                 });
             }
             items(ui, s, &[None, Some(FullScreen)], o);
@@ -109,7 +127,7 @@ pub fn bar(ui: &mut egui::Ui, s: &MenuState) -> Option<Chosen> {
             // The panels, as Premiere lists them; ticked when they show in front.
             items(ui, s, &[Some(ToggleProjectPanel), Some(ToggleEffectsPanel), Some(ToggleMarkersPanel), Some(ToggleHistoryPanel), Some(ToggleSourcePanel), Some(ToggleProgramPanel), Some(ToggleTimelinePanel),
                 Some(ToggleControlsPanel), Some(ToggleColorPanel), Some(ToggleMixer), Some(ToggleScopesPanel), Some(ShowCaptions),
-                Some(ShowProxies), Some(ShowTranscript), Some(ShowTemplates), Some(ShowLibrary), None, Some(ToggleMulticamView), Some(MaximizePanel), None, Some(CommandPalette)], o);
+                Some(ShowProxies), Some(ShowTranscript), Some(ShowTemplates), Some(ShowLibrary), None, Some(ToggleMulticamView), Some(MaximizePanel), Some(ProgramOutput), None, Some(CommandPalette)], o);
         });
         ui.menu_button("Help", |ui| items(ui, s, &[Some(GettingStarted), Some(Shortcuts), Some(CheckUpdates), None, Some(About)], o));
     });

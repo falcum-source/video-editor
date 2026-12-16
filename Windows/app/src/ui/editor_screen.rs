@@ -66,6 +66,9 @@ pub struct EditorScreen {
     archive: super::archive_dialog::ArchiveDialog,
     versions: super::archive_dialog::VersionsWindow,
     reframe_copy: super::reframe_copy::ReframeCopy,
+    caches: super::caches_dialog::CachesDialog,
+    /// The Voice-over key was pressed: start or stop recording (done where the waveforms are at hand).
+    voice_toggle: bool,
     stills: super::stills_dialog::StillsDialog,
     exchange: super::exchange_dialog::ExchangeDialog,
     ducking: super::ducking_dialog::DuckingDialog,
@@ -123,6 +126,10 @@ pub struct EditorScreen {
     tab_shown: Option<editor_core::Id>,
     tab_playheads: HashMap<Option<editor_core::Id>, Time>,
     renaming_tab: Option<(editor_core::Id, String)>,
+    /// How the panels' own windows have been moved (to dock one dropped back over the main window).
+    window_motion: WindowMotion,
+    /// The program shown full screen on a display of its own (program_output.rs).
+    output: super::program_output::ProgramOutput,
     /// Find a command (Ctrl+Shift+P).
     palette: super::command_palette::CommandPalette,
     /// Edit → Preferences.
@@ -139,12 +146,12 @@ impl EditorScreen {
         let saved_workspaces = workspaces.to_json();
         EditorScreen {
             editor, timeline: Timeline::default(), preview: Preview::default(), bin: MediaBin::default(),
-            inspector: Inspector::default(), voice: Default::default(), color: Default::default(), name, picked: None, export: ExportDialog::default(), export_queue: Default::default(), archive: Default::default(), versions: Default::default(), reframe_copy: Default::default(), stills: Default::default(), exchange: Default::default(), ducking: Default::default(), noise: Default::default(), masker: Default::default(), markers_panel: Default::default(), templates: Default::default(), library: Default::default(), title_edit: Default::default(),
+            inspector: Inspector::default(), voice: Default::default(), color: Default::default(), name, picked: None, export: ExportDialog::default(), export_queue: Default::default(), archive: Default::default(), versions: Default::default(), reframe_copy: Default::default(), caches: Default::default(), voice_toggle: false, stills: Default::default(), exchange: Default::default(), ducking: Default::default(), noise: Default::default(), masker: Default::default(), markers_panel: Default::default(), templates: Default::default(), library: Default::default(), title_edit: Default::default(),
             layout, saved_layout: layout, workspaces, saved_workspaces, remember: true, maximized: None, panel_rects: HashMap::new(),
             new_workspace: None, speed: None, show_about: false,
             clipboard: Default::default(), shuttle: 0.0, go: None, analysis: Default::default(), source: Default::default(), clip_tools: Default::default(), relink: Default::default(),
             mixer: Default::default(), angles: Default::default(), multicam_view: false, multicam_dialog: Default::default(),
-            preferences: Default::default(), palette: Default::default(), seq_tabs: vec![None], tab_shown: None, tab_playheads: HashMap::new(), renaming_tab: None, backup_seen: None,
+            preferences: Default::default(), palette: Default::default(), window_motion: Default::default(), output: Default::default(), seq_tabs: vec![None], tab_shown: None, tab_playheads: HashMap::new(), renaming_tab: None, backup_seen: None,
             render_cache: Default::default(),
         }
     }
@@ -226,9 +233,21 @@ impl EditorScreen {
             // A panel floating in a window of its own over the Editing workspace.
             "floating" => self.workspaces.focus(Panel::Scopes),
             "maximised" => self.maximized = Some(Panel::Timeline),
+            "timeline-large" => self.timeline.look = super::TimelineLook { size: super::timeline::look::TrackSize::Large, pictures: super::timeline::look::ClipPictures::First,
+                wave: super::timeline::look::WaveStyle::Rectified },
+            "timeline-small" => self.timeline.look = super::TimelineLook { size: super::timeline::look::TrackSize::Small, pictures: super::timeline::look::ClipPictures::None, ..Default::default() },
             "project-list" => { self.maximized = Some(Panel::Project); self.bin.set_up_demo(true); }
             "project-icons" => { self.maximized = Some(Panel::Project); self.bin.set_up_demo(false); }
             "command-palette" => self.palette.set_up_demo("panel"),
+            // Safe margins and guides over the program, side by side with the selected clip before its look.
+            "monitor-view" => {
+                self.layout.safe_margins = true;
+                self.layout.guides = true;
+                self.preview.compare = super::monitor_view::Compare::SideBySide;
+            }
+            "monitor-zoom" => self.preview.zoom = Some(1.5),
+            // The program full screen on the (only) display.
+            "program-output" => self.output.toggle(),
             "sequences" => {
                 // A second sequence with a clip in it, on its own tab beside the main one, and open in the Source
                 // monitor to edit into the main sequence.
@@ -301,7 +320,7 @@ impl EditorScreen {
             }
         }
         // While the Export window (or another window that takes the keyboard) is open, the project stays as it is.
-        let busy = self.export.is_open() || self.archive.is_open() || self.versions.is_open() || self.reframe_copy.is_open() || self.stills.is_open() || self.exchange.is_open() || self.ducking.is_open() || self.noise.is_running() || self.masker.is_running() || self.speed.is_some() || self.multicam_dialog.open || self.preferences.is_open() || self.palette.is_open() || blocked;
+        let busy = self.export.is_open() || self.archive.is_open() || self.versions.is_open() || self.reframe_copy.is_open() || self.caches.is_open() || self.stills.is_open() || self.exchange.is_open() || self.ducking.is_open() || self.noise.is_running() || self.masker.is_running() || self.speed.is_some() || self.multicam_dialog.open || self.preferences.is_open() || self.palette.is_open() || blocked;
         self.dropped_files(ctx, busy);
         self.shuttle_step(ctx);
         // 1–9 cut between angles while the multicam view shows.
@@ -331,6 +350,7 @@ impl EditorScreen {
                 match chosen {
                     Some(Chosen::Action(a)) => self.run(a, ctx),
                     Some(Chosen::Quality(q)) => self.layout.preview_quality = q,
+                    Some(Chosen::Look(change)) => self.timeline.choose_look(change),
                     Some(Chosen::Workspace(i)) => { self.workspaces.switch(i); self.maximized = None; }
                     None => {}
                 }
@@ -341,6 +361,12 @@ impl EditorScreen {
             .frame(egui::Frame::new().fill(theme::BG).inner_margin(Margin::symmetric(10, 0)))
             .show(ctx, |ui| self.status(ui));
         self.workspace_area(ctx, frames, waveforms);
+        if std::mem::take(&mut self.voice_toggle) { self.voice.toggle(&mut self.editor, waveforms); }
+        // The program full screen on a display of its own, the same picture as the Program monitor's.
+        self.output.chooser(ctx);
+        let size = { let st = self.editor.project().settings; egui::vec2(st.width.max(1) as f32, st.height.max(1) as f32) };
+        let preview = &self.preview;
+        self.output.show(ctx, |painter, rect| preview.draw_output(painter, rect, size));
         for (mode, fit) in std::mem::take(&mut self.source.asks) { self.source_edit(mode, fit); }
         self.clip_tools.windows(ctx, &mut self.editor, &self.clipboard);
         let proxies = &self.analysis.proxies;
@@ -359,6 +385,19 @@ impl EditorScreen {
         self.exchange.ui(ctx, &mut self.editor);
         self.versions.ui(ctx, &mut self.editor);
         if let Some(folder) = self.reframe_copy.ui(ctx, &mut self.editor) { self.go = Some(Go::Open(folder)); }
+        let wanted = self.caches.ui(ctx, &self.editor);
+        if !wanted.is_empty() {
+            use super::caches_dialog::{CachesDialog, Kind};
+            for kind in wanted {
+                match kind {
+                    // These two are held by managers that keep their own lists: they delete their own files.
+                    Kind::Render => { self.render_cache.delete_all(); }
+                    Kind::Proxies => self.analysis.proxies.delete_all(),
+                    _ => { CachesDialog::delete_files(kind, &self.editor); }
+                }
+            }
+            self.caches.done(&self.editor);
+        }
         self.versions.tick(&self.editor);
         self.multicam_dialog.ui(ctx, &mut self.editor);
         match self.preferences.ui(ctx) {
@@ -434,6 +473,11 @@ impl EditorScreen {
                 .show_close_buttons(false).show_leaf_collapse_buttons(false).show_leaf_close_all_buttons(false)
                 .show_inside(ui, &mut viewer);
             *self.workspaces.live_mut() = dock;
+            // A tab dragged out and let go against the window's edge goes into a window of its own, there.
+            if !ui.input(|i| i.pointer.any_down()) {
+                let origin = ctx.input(|i| i.viewport().inner_rect.map(|r| r.min)).unwrap_or(egui::Pos2::ZERO);
+                if self.workspaces.float_out_at_edges(ctx, ui.max_rect(), origin) > 0 { ctx.request_repaint(); }
+            }
         });
         self.panel_windows(ctx, frames, waveforms, &mut viewer_out);
         if let Some(p) = viewer_out.pop_out { self.workspaces.pop_out(p); }
@@ -452,10 +496,27 @@ impl EditorScreen {
         let keys_blocked = self.export.is_open() || self.speed.is_some() || self.multicam_dialog.open || self.preferences.is_open() || self.palette.is_open();
         for panel in self.workspaces.windows().to_vec() {
             let id = egui::ViewportId::from_hash_of(("panel-window", panel));
-            let builder = egui::ViewportBuilder::default().with_title(format!("{} – Destinova Studio", panel.title()))
-                .with_inner_size([900.0, 560.0]).with_min_inner_size([320.0, 200.0]);
+            // Opens where it was last (or, the first time, near the main window's middle).
+            let last = self.workspaces.window_rect(panel);
+            let mut builder = egui::ViewportBuilder::default().with_title(format!("{} – Destinova Studio", panel.title()))
+                .with_inner_size(last.map_or(egui::vec2(900.0, 560.0), |r| r.size())).with_min_inner_size([320.0, 200.0]);
+            if let Some(r) = last { builder = builder.with_position(r.min); }
+            let main = ctx.input(|i| i.viewport().inner_rect);
+            let mut moved_to = None;
+            let mut dock_now = false;
             ctx.show_viewport_immediate(id, builder, |vctx, class| {
                 if vctx.input(|i| i.viewport().close_requested()) { out.dock_back.push(panel); }
+                // Where the window is now (kept in the workspace), and whether it was moved and left over the main
+                // window: dropped back, it docks again.
+                if class != egui::ViewportClass::Embedded {
+                    if let Some(r) = vctx.input(|i| i.viewport().outer_rect) {
+                        // Opened again at its outer corner, with its inner size (not growing by the title bar).
+                        let inner = vctx.input(|i| i.viewport().inner_rect).map_or(r.size(), |i| i.size());
+                        moved_to = Some(egui::Rect::from_min_size(r.min, inner));
+                        dock_now = self.window_motion.settled_over(panel, r, main);
+                        if !dock_now { vctx.request_repaint_after(std::time::Duration::from_millis(200)); }
+                    }
+                }
                 // The keys pressed while this window has the keyboard: the same commands as in the main window (not
                 // while typing in a field, nor while a dialog of the main window has the keys).
                 // Shown inside the main window (a system without more windows), its keys are the main window's.
@@ -471,6 +532,8 @@ impl EditorScreen {
                         viewer.ui(ui, &mut tab);
                     });
             });
+            if let Some(r) = moved_to { if self.workspaces.window_rect(panel) != Some(r) { self.workspaces.set_window_rect(panel, r); } }
+            if dock_now { out.dock_back.push(panel); self.window_motion.forget(panel); }
         }
     }
 
@@ -542,6 +605,8 @@ impl EditorScreen {
         let stats = &mut self.layout.playback_stats;
         let multicam = &mut self.multicam_view;
         let proxies = &mut self.analysis.proxies;
+        let preview = &mut self.preview;
+        let (safe, guides) = (&mut self.layout.safe_margins, &mut self.layout.guides);
         widgets::panel_header(ui, &[], 0, |ui| {
             let on = proxies.use_for_preview();
             let label = "Proxies: play the small copies of heavy videos where they are ready (export always uses the originals)";
@@ -550,15 +615,40 @@ impl EditorScreen {
             if widgets::tool_toggle(ui, icons::GRID, label, *multicam).clicked() { *multicam = !*multicam; }
             let on = *stats;
             if widgets::tool_toggle(ui, icons::GAUGE, "Playback statistics: frames a second and dropped frames", on).clicked() { *stats = !on; }
-            let combo = egui::ComboBox::from_id_salt("preview-quality").selected_text(format!("Quality: {}", quality.title())).width(108.0)
+            // The monitor's view: zoom, before/after, safe margins and guides.
+            let view = egui::Button::new(RichText::new(format!("{} View", icons::SEARCH)).size(theme::TEXT_SIZE)).frame_when_inactive(false)
+                .min_size(egui::vec2(0.0, theme::CONTROL));
+            let (r, _) = egui::containers::menu::MenuButton::from_button(view).ui(ui, |ui| {
+                ui.set_min_width(220.0);
+                ui.label(RichText::new("Zoom").color(theme::TEXT_DIM).size(theme::SMALL_SIZE));
+                if widgets::menu_check(ui, "Fit", "", preview.zoom.is_none()) { preview.zoom = None; ui.close(); }
+                for z in super::monitor_view::ZOOMS {
+                    let text = format!("{:.0}%", z * 100.0);
+                    if widgets::menu_check(ui, &text, "", preview.zoom == Some(z)) { preview.zoom = Some(z); ui.close(); }
+                }
+                ui.separator();
+                ui.label(RichText::new("Compare the selected clip").color(theme::TEXT_DIM).size(theme::SMALL_SIZE));
+                for c in super::monitor_view::Compare::ALL {
+                    if widgets::menu_check(ui, c.title(), "", preview.compare == c) { preview.compare = c; ui.close(); }
+                }
+                ui.separator();
+                if widgets::menu_check(ui, "Safe margins (title and action)", "", *safe) { *safe = !*safe; ui.close(); }
+                if widgets::menu_check(ui, "Guides (thirds)", "", *guides) { *guides = !*guides; ui.close(); }
+            });
+            r.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, "Monitor view: zoom, compare, safe margins, guides"));
+            r.on_hover_text("Zoom (middle-drag pans when zoomed in), before and after for the selected clip, safe margins and guides");
+            if let Some(z) = preview.zoom { ui.label(RichText::new(format!("{:.0}%", z * 100.0)).size(theme::SMALL_SIZE).color(theme::ACCENT)); }
+            let combo = egui::ComboBox::from_id_salt("preview-quality").selected_text(format!("Resolution: {}", quality.title())).width(124.0)
                 .show_ui(ui, |ui| {
                     for q in PreviewQuality::ALL { ui.selectable_value(quality, q, q.title()); }
                 });
-            combo.response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::ComboBox, true, "Preview quality"));
-            combo.response.on_hover_text("How sharp the preview is drawn: lower plays more smoothly on slow computers. Exports are always full quality.");
+            combo.response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::ComboBox, true, "Playback resolution"));
+            combo.response.on_hover_text("Playback resolution: Full, 1/2 or 1/4 of the project's size decode and draw fewer pixels, so heavy timelines play smoothly. Exports are always full quality.");
         });
         self.preview.quality = self.layout.preview_quality;
         self.preview.show_stats = self.layout.playback_stats;
+        self.preview.safe_margins = self.layout.safe_margins;
+        self.preview.guides = self.layout.guides;
         // The monitor reaches the panel's sides.
         let mut rect = ui.available_rect_before_wrap();
         rect.min.x -= pad as f32;
@@ -895,6 +985,7 @@ impl EditorScreen {
         for (a, p) in PANEL_ACTIONS { s.checked.insert(a, self.workspaces.in_front(p)); }
         s.checked.insert(Action::TogglePlaybackStats, self.layout.playback_stats);
         s.checked.insert(Action::ToggleMulticamView, self.multicam_view);
+        s.checked.insert(Action::ProgramOutput, self.output.is_showing());
         s.checked.insert(Action::ToggleSnap, crate::prefs::get().snap);
         s.checked.insert(Action::SnapToBeats, self.timeline.snap_beats);
         s.checked.insert(Action::MaximizePanel, self.maximized.is_some());
@@ -904,6 +995,7 @@ impl EditorScreen {
         if let Some(n) = self.editor.undo_name().filter(|n| !n.is_empty()) { s.labels.insert(Action::Undo, format!("Undo {n}")); }
         if let Some(n) = self.editor.redo_name().filter(|n| !n.is_empty()) { s.labels.insert(Action::Redo, format!("Redo {n}")); }
         s.quality = Some(self.layout.preview_quality);
+        s.look = Some(self.timeline.look);
         s
     }
 
@@ -939,6 +1031,8 @@ impl EditorScreen {
             OpenArchive => {}
             Versions => self.versions.open(),
             ReframeSequence => self.reframe_copy.open(),
+            Caches => self.caches.open(&self.editor),
+            VoiceOver => self.voice_toggle = true,
             MatchFrame => self.match_frame(),
             RevealInBin => self.reveal_in_bin(),
             TrimMode => { self.timeline.trim_mode = !self.timeline.trim_mode; if !self.timeline.trim_mode { self.timeline.trim_edit = None; } }
@@ -1084,6 +1178,7 @@ impl EditorScreen {
             AddAdjustmentLayer => { super::nesting::add_adjustment_layer(e); }
             CreateMulticam => self.multicam_dialog.open(&[]),
             ToggleMulticamView => self.multicam_view = !self.multicam_view,
+            ProgramOutput => self.output.toggle(),
             Preferences => self.preferences.open(),
             SnapToBeats => self.timeline.snap_beats = !self.timeline.snap_beats,
             ClearBeats => {
@@ -1456,7 +1551,7 @@ impl egui_dock::TabViewer for Viewer<'_> {
             self.out.maximize = Some(*tab);
             ui.close();
         }
-        if widgets::menu_item(ui, "Open in a separate window", "", true) {
+        if widgets::menu_item(ui, "Float in its own window", "", true) {
             self.out.pop_out = Some(*tab);
             ui.close();
         }
@@ -1560,4 +1655,51 @@ fn proxy_tag(ui: &egui::Ui, frame: egui::Rect, editor: &Editor, proxies: &std::c
     let at = egui::pos2(frame.min.x + 12.0, frame.max.y - galley.size().y - 10.0);
     painter.rect_filled(egui::Rect::from_min_size(at, galley.size()).expand2(egui::vec2(6.0, 3.0)), 3, theme::BG.gamma_multiply(0.85));
     painter.galley(at, galley, colour);
+}
+
+/// The panels' own windows' movements: a window moved by its title bar and left with its middle over the main
+/// window for half a second is "dropped back" there and docks again. A window that opens over the main window
+/// isn't: it has to have been moved first.
+#[derive(Default)]
+struct WindowMotion(HashMap<Panel, (egui::Rect, std::time::Instant, bool)>);
+
+impl WindowMotion {
+    const SETTLE: std::time::Duration = std::time::Duration::from_millis(500);
+
+    fn settled_over(&mut self, panel: Panel, now: egui::Rect, main: Option<egui::Rect>) -> bool {
+        let entry = self.0.entry(panel).or_insert((now, std::time::Instant::now(), false));
+        if entry.0 != now { *entry = (now, std::time::Instant::now(), true); return false; }
+        let over = main.is_some_and(|m| m.shrink(40.0).contains(now.center()));
+        entry.2 && over && entry.1.elapsed() >= Self::SETTLE
+    }
+
+    fn forget(&mut self, panel: Panel) { self.0.remove(&panel); }
+}
+
+#[cfg(test)]
+mod window_tests {
+    use super::*;
+
+    #[test]
+    fn a_window_dropped_back_over_the_main_window_docks_again() {
+        let main = Some(egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(1600.0, 900.0)));
+        let over = egui::Rect::from_min_size(egui::pos2(500.0, 300.0), egui::vec2(400.0, 300.0));
+        let away = over.translate(egui::vec2(2000.0, 0.0));
+        let mut m = WindowMotion::default();
+        // Opened over the main window and never moved: stays a window.
+        assert!(!m.settled_over(Panel::Mixer, over, main));
+        std::thread::sleep(WindowMotion::SETTLE + std::time::Duration::from_millis(50));
+        assert!(!m.settled_over(Panel::Mixer, over, main));
+        // Moved away, then back over it and left there: docks.
+        assert!(!m.settled_over(Panel::Mixer, away, main));
+        assert!(!m.settled_over(Panel::Mixer, over, main));
+        std::thread::sleep(WindowMotion::SETTLE + std::time::Duration::from_millis(50));
+        assert!(m.settled_over(Panel::Mixer, over, main));
+        // Left beside it: doesn't.
+        let mut m = WindowMotion::default();
+        m.settled_over(Panel::Scopes, over, main);
+        m.settled_over(Panel::Scopes, away, main);
+        std::thread::sleep(WindowMotion::SETTLE + std::time::Duration::from_millis(50));
+        assert!(!m.settled_over(Panel::Scopes, away, main));
+    }
 }

@@ -39,6 +39,49 @@ pub fn time_from_hns(hns: i64) -> Time {
     Time(f.clamp(i64::MIN as i128, i64::MAX as i128) as i64)
 }
 
+/// A video codec's name for people, from the first four bytes of Media Foundation's subtype (a FourCC such as "H264").
+/// Unknown ones show their four letters when those are plain, so a rare codec is still named; None otherwise.
+pub fn video_codec_name(fourcc: u32) -> Option<String> {
+    let code = fourcc.to_le_bytes();
+    let name = match &code {
+        b"H264" | b"h264" | b"avc1" | b"AVC1" | b"X264" | b"x264" => "H.264",
+        b"HEVC" | b"hevc" | b"hvc1" | b"HVC1" | b"hev1" | b"HEVS" => "HEVC",
+        b"AV01" | b"av01" => "AV1",
+        b"VP90" | b"vp09" => "VP9",
+        b"VP80" | b"vp08" => "VP8",
+        b"apch" | b"apcn" | b"apcs" | b"apco" | b"ap4h" | b"ap4x" => "ProRes",
+        b"MJPG" | b"mjpg" => "MJPEG",
+        b"MP4V" | b"mp4v" | b"MP4S" | b"M4S2" | b"XVID" | b"DIVX" | b"FMP4" => "MPEG-4",
+        b"MPG1" | b"mpg1" => "MPEG-1",
+        b"MPG2" | b"mpg2" | b"MP2V" => "MPEG-2",
+        b"WMV1" | b"WMV2" | b"WMV3" | b"WVC1" | b"WMVA" | b"WMVP" => "WMV",
+        b"dvsd" | b"dvhd" | b"dv25" | b"dv50" | b"DVSD" => "DV",
+        b"H263" | b"h263" | b"s263" => "H.263",
+        _ => {
+            return code.iter().all(|b| b.is_ascii_alphanumeric() || *b == b' ')
+                .then(|| String::from_utf8_lossy(&code).trim().to_string()).filter(|n| !n.is_empty());
+        }
+    };
+    Some(name.to_string())
+}
+
+/// A sound codec's name, from the first four bytes of Media Foundation's audio subtype (the wave format tag).
+pub fn audio_codec_name(tag: u32) -> Option<String> {
+    Some(match tag {
+        0x0001 | 0x0003 | 0xFFFE => "PCM",
+        0x0055 => "MP3",
+        0x1610 | 0x00FF => "AAC",
+        0x2000 | 0xE06D_802C => "AC-3",
+        0xA7FB_87AF => "E-AC-3",
+        0xF1AC => "FLAC",
+        0x704F => "Opus",
+        0x6C61 => "ALAC",
+        0x0160 | 0x0161 | 0x0162 | 0x0163 => "WMA",
+        _ => return None,
+    }.to_string())
+}
+
+
 /// Media Foundation stores pairs (width and height, frame-rate numerator and denominator) in one 64-bit number,
 /// the first in the high half.
 pub fn pack_pair(high: u32, low: u32) -> u64 { ((high as u64) << 32) | low as u64 }
@@ -1156,5 +1199,32 @@ mod tests {
         assert_eq!(&out[..4], &[0.25, 0.25, 0.0, 0.0]);
         assert_eq!(peaks(&[0.1, -0.7, 0.3, 0.2], 2), (0.3, 0.7));
         assert_eq!(peaks(&[0.4], 1), (0.4, 0.4));
+    }
+
+    #[test]
+    fn codec_names_for_people() {
+        let four = |b: &[u8; 4]| u32::from_le_bytes(*b);
+        assert_eq!(video_codec_name(four(b"H264")).as_deref(), Some("H.264"));
+        assert_eq!(video_codec_name(four(b"avc1")).as_deref(), Some("H.264"));
+        assert_eq!(video_codec_name(four(b"HEVC")).as_deref(), Some("HEVC"));
+        assert_eq!(video_codec_name(four(b"hvc1")).as_deref(), Some("HEVC"));
+        assert_eq!(video_codec_name(four(b"AV01")).as_deref(), Some("AV1"));
+        assert_eq!(video_codec_name(four(b"VP90")).as_deref(), Some("VP9"));
+        assert_eq!(video_codec_name(four(b"apch")).as_deref(), Some("ProRes"));
+        assert_eq!(video_codec_name(four(b"ap4h")).as_deref(), Some("ProRes"));
+        // A codec not in the list shows its letters; unprintable bytes name nothing.
+        assert_eq!(video_codec_name(four(b"FOO2")).as_deref(), Some("FOO2"));
+        assert_eq!(video_codec_name(0x0000_0001), None);
+        assert_eq!(video_codec_name(0), None);
+    }
+
+    #[test]
+    fn audio_codec_names_for_people() {
+        assert_eq!(audio_codec_name(0x1610).as_deref(), Some("AAC"));
+        assert_eq!(audio_codec_name(0x55).as_deref(), Some("MP3"));
+        assert_eq!(audio_codec_name(1).as_deref(), Some("PCM"));
+        assert_eq!(audio_codec_name(3).as_deref(), Some("PCM"));
+        assert_eq!(audio_codec_name(0xF1AC).as_deref(), Some("FLAC"));
+        assert_eq!(audio_codec_name(0x9999), None);
     }
 }
