@@ -74,9 +74,8 @@ impl Project {
             for c in 0..self.tracks[t].clips.len() {
                 let mut clip = self.tracks[t].clips[c].clone();
                 // A nested sequence's own time is on the project's frames too, so a compound clip starts in it on one.
-                if self.media_item(clip.media_id).is_some_and(|m| m.kind == MediaKind::Sequence) {
-                    clip.source_start = rate.snap(clip.source_start).max(Time::ZERO);
-                }
+                let is_sequence = self.media_item(clip.media_id).is_some_and(|m| m.kind == MediaKind::Sequence);
+                if is_sequence { clip.source_start = rate.snap(clip.source_start).max(Time::ZERO); }
                 let start = rate.snap(clip.start).max(cursor);
                 let mut length = (rate.snap(clip.end()) - start).max(frame);
                 if let Some(source) = self.source_length(&clip) {
@@ -91,6 +90,8 @@ impl Project {
                         length = frame;
                         clip.duration = frame;
                         clip.source_start = (source - clip.source_duration()).max(Time::ZERO);
+                        // In a nested sequence, on one of its frames (its end needn't be on one).
+                        if is_sequence { clip.source_start = rate.floor(clip.source_start); }
                     }
                 }
                 clip.start = start;

@@ -263,6 +263,8 @@ public final class EditorSession {
         var colors: [[Double]]?
         /// A frame's statistics for Auto (autoTone), in place of measuring `colors`.
         var colorStats: FrameColorStats?
+        /// Entries a side of an exported colour table (exportLUT).
+        var lutSize: Int?
         var aspect: Double?
         /// For `changeSettings`: the frame's new size (both or neither); the new rate is `frameRate`.
         var width: Int?
@@ -868,11 +870,23 @@ public final class EditorSession {
             // The curves and the HSL secondary on the same colour.
             let curved = grade.curves.apply(c)
             out.values! += [curved.x, curved.y, curved.z]
-            if let secondary = grade.secondary {
-                let keyed = secondary.apply(c)
-                out.values! += [secondary.mask(c), keyed.x, keyed.y, keyed.z]
+            if let first = grade.secondaries.first {
+                // The first one's key, then all of them in order.
+                var keyed = c
+                for s in grade.secondaries where !s.isIdentity { keyed = s.apply(keyed) }
+                out.values! += [first.mask(c), keyed.x, keyed.y, keyed.z]
             }
             changes = false
+        // A clip's colour as a table (ColorExport.swift): its numbers, for checks.
+        case "exportLUT":
+            let id = try need(r.clipID)
+            guard let clip = view.clip(id) else { throw EditError.noSuchClip }
+            let table = clip.color.lut?.builtInLook?.cube()
+            let source = r.time.map { clip.sourceTime(at: $0) }
+            let lut = clip.color.exportedLUT(size: r.lutSize ?? 3, lut: table, at: source)
+            out.values = lut.values.map(Double.init)
+            changes = false
+
         // Auto in the Basic correction (AutoTone.swift).
         case "autoTone":
             let stats = try r.colorStats ?? FrameColorStats.measure(sampled(try need(r.colors)))
