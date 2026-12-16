@@ -58,7 +58,7 @@ pub fn run_checks(folder: &Path, report: &mut Report) {
     let long = 12 * FPS;
     let made = report.step("write 1080-h264.mp4", |r| {
         // SAFETY: as for the 4K files above.
-        unsafe { write_bars(&path, &MFVideoFormat_H264, 1920, 1080, long) }.map_err(|e| format!("{e}"))?;
+        unsafe { write_bars(&path, &MFVideoFormat_H264, 1920, 1080, long, None) }.map_err(|e| format!("{e}"))?;
         r.check("write 1080-h264.mp4", true, format!("1920×1080, {} s", long / FPS));
         Ok(())
     }).is_some();
@@ -69,7 +69,16 @@ pub fn run_checks(folder: &Path, report: &mut Report) {
     }
     report.group("export: smart rendering");
     report.step("smart rendering", |r| smart_render_check(r, folder));
-    report.step("smart rendering, partly encoded", |r| smart_mixed_check(r, folder));
+    report.step("smart rendering, partly encoded", |r| {
+        smart_mixed_check(r, folder, &folder.join("media").join("pattern.mp4"), crate::export::Codec::H264, "smart mixed")
+    });
+    // The same with HEVC, where Windows has an HEVC encoder (from the Store's extension; GitHub's machine has none).
+    let hevc = folder.join("media").join("smart-hevc.mp4");
+    // SAFETY: Media Foundation calls on objects made there, on this thread.
+    match unsafe { write_bars(&hevc, &MFVideoFormat_HEVC, 640, 360, 4 * FPS, Some(2 * FPS)) } {
+        Ok(()) => { report.step("smart rendering, partly encoded, HEVC", |r| smart_mixed_check(r, folder, &hevc, crate::export::Codec::Hevc, "smart mixed HEVC")); }
+        Err(e) => report.skip("smart mixed HEVC", format!("no HEVC encoder here ({e})")),
+    }
     report.group("playback: clock");
     report.step("sound clock drift", |r| { drift_check(r); Ok(()) });
 }
@@ -87,10 +96,11 @@ fn bars_nv12(n: u32, w: u32, h: u32) -> Vec<u8> {
 }
 
 /// `FRAMES` frames of 4K at `FPS`, picture only, in `codec`.
-unsafe fn write_4k(path: &Path, codec: &GUID) -> windows::core::Result<()> { write_bars(path, codec, W, H, FRAMES) }
+unsafe fn write_4k(path: &Path, codec: &GUID) -> windows::core::Result<()> { write_bars(path, codec, W, H, FRAMES, None) }
 
 /// `frames` frames of moving bars, `w`×`h` at `FPS`, picture only, in `codec`.
-unsafe fn write_bars(path: &Path, codec: &GUID, w: u32, h: u32, frames: u32) -> windows::core::Result<()> {
+/// `key_every`: frames between key frames, when the encoder should be told.
+unsafe fn write_bars(path: &Path, codec: &GUID, w: u32, h: u32, frames: u32, key_every: Option<u32>) -> windows::core::Result<()> {
     let _ = std::fs::remove_file(path);
     let mut attributes = None;
     MFCreateAttributes(&mut attributes, 1)?;
@@ -109,6 +119,7 @@ unsafe fn write_bars(path: &Path, codec: &GUID, w: u32, h: u32, frames: u32) -> 
     };
     let out = video_type(codec)?;
     out.SetUINT32(&MF_MT_AVG_BITRATE, 40_000_000)?;
+    if let Some(n) = key_every { out.SetUINT32(&MF_MT_MAX_KEYFRAME_SPACING, n)?; }
     let stream = sink.AddStream(&out)?;
     let input = video_type(&MFVideoFormat_NV12)?;
     input.SetUINT32(&MF_MT_DEFAULT_STRIDE, w)?;
@@ -405,16 +416,16 @@ fn smart_render_check(r: &mut Report, folder: &Path) -> Result<(), String> {
 /// A clip cut a second before a key frame and running to the file's end, then a short clip with no key frame in
 /// it: the first second and the second clip are encoded, the rest copied, all in one stream. Every few frames the
 /// export is compared with the source: the copied pictures must be the source's own, the encoded ones close.
-fn smart_mixed_check(r: &mut Report, folder: &Path) -> Result<(), String> {
+fn smart_mixed_check(r: &mut Report, folder: &Path, source: &Path, codec: crate::export::Codec, tag: &str) -> Result<(), String> {
     use crate::export::{ExportJob, ExportSettings};
     use editor_core::{Clip, FrameRate, Project};
-    let source = folder.join("media").join("pattern.mp4");
+    let source = source.to_path_buf();
     let probe = media::probe(&source)?;
     let keys = key_frames(&source)?;
     let snap = |t: Time| FrameRate::FPS30.snap(t);
     // The second key frame (2 s in the test video): the cut a second before it.
     let Some(k) = keys.get(1).map(|k| snap(*k)).filter(|k| *k >= Time::seconds(1.5)) else {
-        r.skip("smart, partly encoded", format!("the test video has no key frame after 1.5 s ({keys:?})"));
+        r.skip(tag, format!("the test video has no key frame after 1.5 s ({keys:?})"));
         return Ok(());
     };
     let length = snap(probe.duration);
@@ -422,7 +433,7 @@ fn smart_mixed_check(r: &mut Report, folder: &Path) -> Result<(), String> {
     p.settings.width = probe.width;
     p.settings.height = probe.height;
     p.settings.frame_rate = FrameRate::FPS30;
-    let item = super::win::item("pattern", &source, &probe);
+    let item = super::win::item(&source.file_stem().unwrap_or_default().to_string_lossy(), &source, &probe);
     let id = item.id;
     p.media.push(item);
     let a_from = k - Time::seconds(1.0);
@@ -433,8 +444,8 @@ fn smart_mixed_check(r: &mut Report, folder: &Path) -> Result<(), String> {
     let mut b = Clip::new(id, a.end(), b_len);
     b.source_start = b_from;
     p.tracks[0].clips = vec![a.clone(), b.clone()];
-    let output = folder.join("smart-mixed.mp4");
-    let settings = ExportSettings::for_project(&p);
+    let output = folder.join(format!("{}.mp4", tag.replace(' ', "-")));
+    let settings = ExportSettings { codec, ..ExportSettings::for_project(&p) };
     let started = Instant::now();
     let job = ExportJob::start(p.clone(), folder.join("media"), output.clone(), settings);
     let result = loop {
@@ -443,22 +454,22 @@ fn smart_mixed_check(r: &mut Report, folder: &Path) -> Result<(), String> {
         std::thread::sleep(Duration::from_millis(20));
     };
     let took = started.elapsed().as_secs_f64();
-    r.check("smart mixed: export finished", result.is_ok(), format!("{result:?} in {took:.2} s"));
+    r.check(&format!("{tag}: export finished"), result.is_ok(), format!("{result:?} in {took:.2} s"));
     let how = job.encoder().unwrap_or_default();
-    r.check("smart mixed: copied where it could be, the rest encoded", how.starts_with("Copied from the source files where it could be"),
+    r.check(&format!("{tag}: copied where it could be, the rest encoded"), how.starts_with("Copied from the source files where it could be"),
             format!("{how}{}", crate::export::last_not_copied().map(|w| format!(" (not copied: {w})")).unwrap_or_default()));
     let total = (a.duration + b.duration).as_seconds();
     let out_probe = media::probe(&output)?;
-    r.check("smart mixed: the export's length", (out_probe.duration.as_seconds() - total).abs() < 0.1,
+    r.check(&format!("{tag}: the export's length"), (out_probe.duration.as_seconds() - total).abs() < 0.1,
             format!("{:.3} s (want {total:.3})", out_probe.duration.as_seconds()));
     // The same export encoded, for the time it takes.
     std::env::set_var("DESTINOVA_SMART_RENDER", "off");
-    let encoded = folder.join("smart-mixed-encoded.mp4");
+    let encoded = folder.join(format!("{}-encoded.mp4", tag.replace(' ', "-")));
     let started = Instant::now();
     let job = ExportJob::start(p.clone(), folder.join("media"), encoded, settings);
     while job.is_done().is_none() && started.elapsed() < Duration::from_secs(300) { std::thread::sleep(Duration::from_millis(20)); }
     std::env::remove_var("DESTINOVA_SMART_RENDER");
-    r.check("smart mixed: time", true, format!("partly copied in {took:.2} s, all encoded in {:.2} s", started.elapsed().as_secs_f64()));
+    r.check(&format!("{tag}: time"), true, format!("partly copied in {took:.2} s, all encoded in {:.2} s", started.elapsed().as_secs_f64()));
     // Copied: the export's first second (encoded) is a's first second; then a's copy from the key frame; then b.
     let server = FrameServer::new();
     let copied = (1.0, a.duration.as_seconds());
@@ -480,9 +491,9 @@ fn smart_mixed_check(r: &mut Report, folder: &Path) -> Result<(), String> {
             encodes = (encodes.0 + 1, encodes.1.max(mean));
         }
     }
-    r.check("smart mixed: the copied pictures are the source's own", copies.0 > 5 && copies.1 <= 2,
+    r.check(&format!("{tag}: the copied pictures are the source's own"), copies.0 > 5 && copies.1 <= 2,
             format!("{} pictures compared, largest difference {} (of 255)", copies.0, copies.1));
-    r.check("smart mixed: the encoded pictures are the source's, re-encoded", encodes.0 > 5 && encodes.1 <= 4.0,
+    r.check(&format!("{tag}: the encoded pictures are the source's, re-encoded"), encodes.0 > 5 && encodes.1 <= 4.0,
             format!("{} pictures compared, largest average difference {:.2} (of 255)", encodes.0, encodes.1));
     Ok(())
 }
