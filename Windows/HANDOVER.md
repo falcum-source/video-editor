@@ -38,10 +38,10 @@ piece done, merge origin/main into your branch so it merges cleanly; the lead on
 Done: 1 detection screens; 2, 9, 17 (win-screens); 3, 5, 12, 13, 16 (win-analysis-ui); 6 (win-core-analysis); 7, 20
 (win-docking); 14, 15 (win-parity); 18 (win-gpu-render); 22 (win-design); 24 (win-e2e).
 - win-parity: Clear caches command; Duplicate on Ctrl+Alt+D; a voice-over key; caption styles editor beyond presets.
-- win-screens: Project panel list view with columns (duration, size, frame rate, codec, used count), sorting, label colours, and hover-scrub on thumbnails.
+- win-screens: fill MediaDetails.video_codec in the Windows import probe; then timeline display options (thumbnails: none/head/filmstrip; waveform: rectified/log; track height presets S/M/L).
 - win-analysis-ui: 16 done; a titler with motion presets, then background rendering of in-to-out while idle.
 - win-docking: undock panels into their own OS windows (second monitor), and a full-screen Program output on a chosen monitor (Premiere's "Playback on second display").
-- win-core-analysis: Remove background waits for the owner's OK on models. Meanwhile: find Swift Core rules (Core/Sources/EditorCore) with no Rust port in Windows/core and port them with the comparison.
+- win-core-analysis: Swift Core ports (list in its report, MixRouting excluded); and connect Remove background's Segmenter to the approved cutout engine in Windows/cutout (SAM 2.1 + BEN2, DirectML).
 - win-design: a consistency pass over every window (no new features).
 - win-gpu-decode: smooth reverse and speed-ramp playback; smart rendering (copy untouched segments on export).
 - win-gpu-render: Remove background on the GPU (mask as an R8 texture), then a 10-bit preview path for HDR clips; Lumetri fields when win-looks-core lands them.
