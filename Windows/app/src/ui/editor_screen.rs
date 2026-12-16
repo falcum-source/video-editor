@@ -256,6 +256,7 @@ impl EditorScreen {
                 wave: super::timeline::look::WaveStyle::Rectified, ..Default::default() },
             "timeline-small" => self.timeline.look = super::TimelineLook { size: super::timeline::look::TrackSize::Small, pictures: super::timeline::look::ClipPictures::None, ..Default::default() },
             "captions" => self.maximized = Some(Panel::Captions),
+            "title-styles" => self.maximized = Some(Panel::EffectControls),
             "project-list" => {
                 self.maximized = Some(Panel::Project);
                 self.bin.set_up_demo(true);
@@ -512,7 +513,7 @@ impl EditorScreen {
                     .show(ui, |ui| {
                         ui.set_min_size(ui.available_size());
                         let (_, restore) = widgets::panel_header(ui, &[("", title.text())], 0, |ui| {
-                            widgets::icon_button(ui, icons::FIT, "Restore the workspace (`)", true).clicked()
+                            widgets::icon_button(ui, icons::FIT, &shortcuts::tip("Restore the workspace", Action::MaximizePanel), true).clicked()
                         });
                         if restore { viewer.out.restore = true; }
                         // Below the name strip: panels paint their toolbars from the top of the room they are given.
@@ -671,8 +672,8 @@ impl EditorScreen {
             let on = proxies.use_for_preview();
             let label = "Proxies: play the small copies of heavy videos where they are ready (export always uses the originals)";
             if widgets::tool_toggle(ui, icons::LAYERS, label, on).clicked() { proxies.set_use_for_preview(!on); }
-            let label = "Multi-camera view: every angle of the multicam clip under the playhead; click one or press 1–9 to cut to it";
-            if widgets::tool_toggle(ui, icons::GRID, label, *multicam).clicked() { *multicam = !*multicam; }
+            let label = shortcuts::tip("Multi-camera view: every angle of the multicam clip under the playhead; click one or press 1–9 to cut to it", Action::ToggleMulticamView);
+            if widgets::tool_toggle(ui, icons::GRID, &label, *multicam).clicked() { *multicam = !*multicam; }
             let on = *stats;
             if widgets::tool_toggle(ui, icons::GAUGE, "Playback statistics: frames a second and dropped frames", on).clicked() { *stats = !on; }
             // The monitor's view: zoom, before/after, safe margins and guides.

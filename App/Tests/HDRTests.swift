@@ -117,5 +117,19 @@ final class HDRTests: XCTestCase {
         })
         XCTAssertEqual(Double(graded[0]), 2, accuracy: 0.02)
         XCTAssertEqual(Double(graded[1]), 0.25, accuracy: 0.01)
+
+        var selection = HSLSecondary(hue: 120)
+        selection.showMask = true
+        selection.maskPreview = .whiteOnBlack
+        var adjustment = ColorAdjustment()
+        adjustment.grade.secondary = selection
+        let highlight = linear(3, 0, 0)
+        let mask = pixel(ColorGradeRenderer.apply(highlight, adjustment, sourceTime: .zero, keepHighlights: true))
+        XCTAssertEqual(mask[0], mask[1], accuracy: 0.01)
+        XCTAssertEqual(mask[0], mask[2], accuracy: 0.01)
+        XCTAssertLessThanOrEqual(mask[0], 1.01)
+        adjustment.grade.off = [.secondary]
+        let bypass = pixel(ColorGradeRenderer.apply(highlight, adjustment, sourceTime: .zero, keepHighlights: true))
+        XCTAssertEqual(bypass[0], 3, accuracy: 0.01)
     }
 }

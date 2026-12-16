@@ -7,37 +7,7 @@
 extern "C" {
 namespace coreimage {
 
-static float gradeLuma(float3 c) {
-    return dot(c, float3(0.2126, 0.7152, 0.0722));
-}
-
-// 0 at or below a, 1 at or above b, smooth between; a step at a when the two meet.
-static float gradeRamp(float x, float a, float b) {
-    if (b <= a) {
-        return x >= a ? 1.0 : 0.0;
-    }
-    float t = clamp((x - a) / (b - a), 0.0, 1.0);
-    return t * t * (3.0 - 2.0 * t);
-}
-
-// Hue in degrees 0..<360 and saturation (HSV).
-static float2 gradeHueSat(float3 c) {
-    float hi = max(c.r, max(c.g, c.b));
-    float lo = min(c.r, min(c.g, c.b));
-    float delta = hi - lo;
-    float hue = 0.0;
-    if (delta > 0.0) {
-        if (hi == c.r) {
-            hue = fmod((c.g - c.b) / delta + 6.0, 6.0);
-        } else if (hi == c.g) {
-            hue = (c.b - c.r) / delta + 2.0;
-        } else {
-            hue = (c.r - c.g) / delta + 4.0;
-        }
-        hue *= 60.0;
-    }
-    return float2(hue, hi > 0.0 ? delta / hi : 0.0);
-}
+#include "GradeMath.h"
 
 // LumetriTone.swift, before match and LUT. weights: highlights, shadows, whites, blacks.
 float4 gradeTone(sample_t s, float4 weights) {
@@ -99,76 +69,48 @@ float4 gradeWheels(sample_t s, float4 lift, float4 gamma, float4 gain) {
     return float4(c * s.a, s.a);
 }
 
-// Curves from two 256 × 1 tables: `tone` holds the red, green and blue curves; `extra` the luma curve (r) and hue
-// vs saturation (g, entry i for hue i / 256, wrapping). `on` says which parts are used: luma, channels, hue.
-float4 gradeCurves(sampler src, sampler tone, sampler extra, float3 on, destination dest) {
+// All colour curves read the same hue, luma and saturation after the luma and RGB corrections.
+// levels stores luma, luma vs saturation and saturation vs saturation. hue stores saturation,
+// rotation and brightness, repeating its first sample at the end for interpolation across red.
+float4 gradeCurves(sampler src, sampler tone, sampler levels, sampler hue, float4 channels, float3 on,
+                   destination dest) {
     float4 s = src.sample(src.coord());
-    if (s.a <= 0.0) {
-        return s;
-    }
+    if (s.a <= 0.0) return s;
     float3 c = s.rgb / s.a;
-    if (on.x > 0.5) {
+    if (channels.x > 0.5) {
         float y = gradeLuma(c);
-        float yc = clamp(y, 0.0, 1.0);
-        float curved = extra.sample(extra.transform(float2(yc * 255.0 + 0.5, 0.5))).r;
-        c += curved - y;
+        float x = clamp(y, 0.0, 1.0) * 255.0 + 0.5;
+        c += levels.sample(levels.transform(float2(x, 0.5))).r - y;
     }
-    if (on.y > 0.5) {
-        float3 k = clamp(c, float3(0.0), float3(1.0)) * 255.0 + 0.5;
-        c = float3(tone.sample(tone.transform(float2(k.r, 0.5))).r,
-                   tone.sample(tone.transform(float2(k.g, 0.5))).g,
-                   tone.sample(tone.transform(float2(k.b, 0.5))).b);
-    }
-    if (on.z > 0.5) {
-        float h = gradeHueSat(c).x / 360.0 * 256.0;
-        float i0 = floor(h);
-        float f = h - i0;
-        float i1 = i0 + 1.0 >= 256.0 ? 0.0 : i0 + 1.0;
-        float a = extra.sample(extra.transform(float2(i0 + 0.5, 0.5))).g;
-        float b = extra.sample(extra.transform(float2(i1 + 0.5, 0.5))).g;
+    float3 k = clamp(c, float3(0.0), float3(1.0)) * 255.0 + 0.5;
+    if (channels.y > 0.5) c.r = tone.sample(tone.transform(float2(k.r, 0.5))).r;
+    if (channels.z > 0.5) c.g = tone.sample(tone.transform(float2(k.g, 0.5))).g;
+    if (channels.w > 0.5) c.b = tone.sample(tone.transform(float2(k.b, 0.5))).b;
+    if (on.x > 0.5 || on.y > 0.5 || on.z > 0.5) {
+        float2 hs = gradeHueSat(c);
+        float sat = clamp(hs.y, 0.0, 1.0);
         float y = gradeLuma(c);
-        c = y + (c - y) * mix(a, b, f);
+        float3 adjustments = float3(1.0);
+        if (on.x > 0.5) {
+            float h = hs.x / 360.0 * 256.0 + 0.5;
+            adjustments = hue.sample(hue.transform(float2(h, 0.5))).rgb;
+        }
+        float scale = adjustments.r;
+        if (on.y > 0.5) {
+            float x = clamp(y, 0.0, 1.0) * 255.0 + 0.5;
+            scale *= levels.sample(levels.transform(float2(x, 0.5))).g;
+        }
+        if (on.z > 0.5) {
+            scale *= levels.sample(levels.transform(float2(sat * 255.0 + 0.5, 0.5))).b;
+        }
+        if (scale != 1.0) c = y + (c - y) * scale;
+        if (adjustments.g != 1.0) {
+            float angle = (adjustments.g - 1.0) * 3.141592653589793;
+            c = gradeTurn(c, float2(cos(angle), sin(angle)));
+        }
+        c += (adjustments.b - 1.0) * 0.5 * sat;
     }
     return float4(c * s.a, s.a);
-}
-
-// HSL secondary. hueSel: centre, range, softness (degrees); satSel and lumaSel: low, high, softness. turn: cos and
-// sin of the hue shift; adjust: saturation, brightness. flags: invert, show mask.
-float4 gradeSecondary(sample_t s, float3 hueSel, float3 satSel, float3 lumaSel, float2 turn, float2 adjust,
-                      float2 flags) {
-    if (s.a <= 0.0) {
-        return s;
-    }
-    float3 c = s.rgb / s.a;
-    float2 hs = gradeHueSat(c);
-    float d = fmod(abs(hs.x - hueSel.x), 360.0);
-    d = min(d, 360.0 - d);
-    float mh = 1.0 - gradeRamp(d, hueSel.y, hueSel.y + hueSel.z);
-    float ms = gradeRamp(hs.y, satSel.x - satSel.z, satSel.x) * (1.0 - gradeRamp(hs.y, satSel.y, satSel.y + satSel.z));
-    float y = gradeLuma(c);
-    float ml = gradeRamp(y, lumaSel.x - lumaSel.z, lumaSel.x) * (1.0 - gradeRamp(y, lumaSel.y, lumaSel.y + lumaSel.z));
-    float m = mh * ms * ml;
-    if (flags.x > 0.5) {
-        m = 1.0 - m;
-    }
-    float3 out;
-    if (flags.y > 0.5) {
-        out = y + (c - y) * m;
-    } else {
-        // Rodrigues' rotation about the grey axis.
-        float k = 1.0 / 3.0;
-        float r3 = sqrt(k);
-        float ca = turn.x;
-        float sa = turn.y;
-        float3 m0 = float3(ca + (1.0 - ca) * k, k * (1.0 - ca) - r3 * sa, k * (1.0 - ca) + r3 * sa);
-        float3 m1 = float3(k * (1.0 - ca) + r3 * sa, ca + k * (1.0 - ca), k * (1.0 - ca) - r3 * sa);
-        float3 m2 = float3(k * (1.0 - ca) - r3 * sa, k * (1.0 - ca) + r3 * sa, ca + k * (1.0 - ca));
-        float3 t = float3(dot(m0, c), dot(m1, c), dot(m2, c));
-        float y2 = gradeLuma(t);
-        t = y2 + (t - y2) * adjust.x + adjust.y;
-        out = mix(c, t, m);
-    }
-    return float4(out * s.a, s.a);
 }
 
 // `a` mixed towards `b` by t (the creative look's intensity).

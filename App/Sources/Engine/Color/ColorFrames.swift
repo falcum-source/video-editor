@@ -50,3 +50,22 @@ enum ColorFrames {
         return ScopeTap.shrink(colored, context: context, colorSpace: ColorGradeRenderer.gradeSpace)
     }
 }
+
+extension EditorModel {
+    /// Display and sample the same thumbnail, even when a mask preview is active.
+    @MainActor
+    func secondaryFrame(of clip: Clip, at time: Time) async -> (pixels: FramePixels, image: CGImage)? {
+        let input = SecondarySample.input(clip.color, at: clip.sourceTime(at: time))
+        guard let pixels = await ColorFrames.pixels(of: clip, in: project, library: library, at: time, color: input),
+              !Task.isCancelled, !isGone, selection == clip.id, project.clip(clip.id) == clip,
+              pixels.layout == .rgba,
+              let provider = CGDataProvider(data: Data(pixels.bytes) as CFData),
+              let image = CGImage(width: pixels.width, height: pixels.height, bitsPerComponent: 8,
+                                  bitsPerPixel: 32, bytesPerRow: pixels.bytesPerRow, space: ColorGradeRenderer.gradeSpace,
+                                  bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedLast.rawValue),
+                                  provider: provider, decode: nil, shouldInterpolate: true, intent: .defaultIntent) else {
+            return nil
+        }
+        return (pixels, image)
+    }
+}

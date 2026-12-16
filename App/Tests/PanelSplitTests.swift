@@ -4,7 +4,7 @@ import XCTest
 final class PanelSplitTests: XCTestCase {
     func testShortStandardWorkspaceKeepsTimelineAndDropGuidesAligned() throws {
         for first in [false, true] {
-            for height: CGFloat in [276, 355, 356, 460, 720] {
+            for height: CGFloat in [276, 355, 356, 370, 371, 372, 460, 720] {
                 let size = CGSize(width: 720, height: height)
                 for percent in [40, 50, 60] {
                     let ratio = CGFloat(percent) / 100
@@ -14,6 +14,7 @@ final class PanelSplitTests: XCTestCase {
                     XCTAssertGreaterThanOrEqual(program, 136)
                     XCTAssertEqual(program + sequence.height + 3, height, accuracy: 0.001)
                     if height >= 355 { XCTAssertGreaterThanOrEqual(sequence.height, 216) }
+                    if height >= 371 { XCTAssertGreaterThanOrEqual(sequence.height, 232) }
                     let frames = canvas.frames(PanelArrangement(), standardWidth: 208)
                     XCTAssertEqual(frames[.bottom], sequence)
                     let split = PanelSplit(direction: .rows, layout: canvas, panels: nil)
@@ -54,16 +55,16 @@ final class PanelSplitTests: XCTestCase {
             let dropped = try XCTUnwrap(map.landing(at: CGPoint(x: line.midX, y: line.midY)))
             XCTAssertEqual(dropped.result, plan.result)
             let grouped = dropped.result
-            // 136 for Program, 89 for Effects, 216 for Sequence and two 3-point gutters.
-            let normal = layout(447).frames(grouped)
-            let shorter = layout(446).frames(grouped)
+            // 136 for Program, 89 for Effects, 232 for Sequence and two 3-point gutters.
+            let normal = layout(463).frames(grouped)
+            let shorter = layout(462).frames(grouped)
             for dock in [PanelDock.centre, .middle, .bottom] {
                 let old = try XCTUnwrap(normal[dock])
                 let new = try XCTUnwrap(shorter[dock])
                 XCTAssertEqual(new.height, old.height, accuracy: 1)
                 XCTAssertEqual(new.minY, old.minY, accuracy: 1)
             }
-            for height: CGFloat in [240, 267, 300, 390, 446, 447, 620] {
+            for height: CGFloat in [240, 267, 300, 390, 446, 447, 462, 463, 620] {
                 let frames = layout(height).frames(grouped)
                 let rows = try [PanelDock.centre, .middle, .bottom].map { try XCTUnwrap(frames[$0]) }
                 XCTAssertEqual(rows.reduce(6) { $0 + $1.height }, height, accuracy: 0.001)

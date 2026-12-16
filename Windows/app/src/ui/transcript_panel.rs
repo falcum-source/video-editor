@@ -184,7 +184,7 @@ impl TranscriptPanel {
             ui.label(RichText::new(text).size(theme::SMALL_SIZE).color(theme::TEXT_DIM));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if widgets::plain_button(ui, "Lift", "Remove the selected words and leave a gap", sel.is_some()).clicked() { self.remove_selected(editor, false); }
-                if widgets::plain_button(ui, "Delete", "Remove the selected words and close the gap (Delete)", sel.is_some()).clicked() { self.remove_selected(editor, true); }
+                if widgets::plain_button(ui, "Delete", &super::shortcuts::tip("Remove the selected words and close the gap", super::shortcuts::Action::Delete), sel.is_some()).clicked() { self.remove_selected(editor, true); }
             });
         });
     }
