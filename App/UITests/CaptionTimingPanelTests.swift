@@ -32,5 +32,24 @@ final class CaptionTimingPanelTests: XCTestCase {
         add(shot)
         app.buttons["Back to caption styles"].tap()
         XCTAssertTrue(app.buttons["Apply to track"].exists)
+
+        // Translation can copy the titles but must never hide mixed video.
+        let translate = app.buttons["Translate captions"]
+        XCTAssertTrue(translate.waitForHittable())
+        XCTAssertGreaterThanOrEqual(translate.frame.height, 44)
+        translate.tap()
+        XCTAssertTrue(app.staticTexts["captions.translation.track"].appears(within: 5))
+        let choice = app.buttons["captions.translation.submit"]
+        let status = app.staticTexts["captions.translation.status"]
+        XCTAssertTrue(status.appears(within: 15))
+        if status.label.contains("Choose both languages") {
+            XCTAssertTrue(choice.exists)
+            XCTAssertFalse(choice.isEnabled)
+            XCTAssertTrue(app.buttons["From"].exists)
+            XCTAssertTrue(app.buttons["To"].exists)
+            XCTAssertFalse(app.switches["Hide original track"].exists)
+        }
+        app.buttons["Back to auto captions"].tap()
+        XCTAssertTrue(app.buttons["Apply to track"].appears(within: 5))
     }
 }

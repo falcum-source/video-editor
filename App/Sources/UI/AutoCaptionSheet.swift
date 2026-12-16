@@ -59,6 +59,7 @@ struct AutoCaptionSheet: View {
     @State private var detection: Task<Void, Never>?
     @State private var trackID: UUID?
     @State private var regroup = false
+    @State private var translation: (request: CaptionTranslationRequest, path: [UUID])?
     @State private var selected = "clean"
     @State private var custom: TitleContent?
     @State private var editingStyle = false
@@ -127,7 +128,11 @@ struct AutoCaptionSheet: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            if choosingLanguage && needsSpeech && !busy {
+            if let translation {
+                CaptionTranslationPanel(model: model, request: translation.request, path: translation.path,
+                                        trackName: trackName(translation.request.track.id),
+                                        back: { self.translation = nil }, done: { dismiss() })
+            } else if choosingLanguage && needsSpeech && !busy {
                 CaptionLanguagePicker(languages: languages, selected: language, privateOnly: privateSpeech,
                                       choose: { option in
                     guard option.onDevice || !privateSpeech else { return }
@@ -264,6 +269,31 @@ struct AutoCaptionSheet: View {
                         CaptionSpeakerPicker(model: model, clip: clip)
                     }
                     if trackID == nil { sourceOptions }
+                    if let id = trackID ?? model.targetCaptionTrack {
+                        Button {
+                            guard let request = CaptionTranslationRequest(project: model.project, trackID: id) else {
+                                error = "This track has no enabled caption text to translate."
+                                return
+                            }
+                            model.player.pause()
+                            translation = (request, model.timelinePath)
+                        } label: {
+                            HStack(spacing: 8) {
+                                Label("Translate captions", systemImage: "character.bubble")
+                                Spacer(minLength: 0)
+                                if trackID == nil {
+                                    Text(trackName(id)).lineLimit(1).foregroundStyle(.secondary)
+                                }
+                                Image(systemName: "chevron.right").font(.caption2)
+                            }
+                            .padding(.horizontal, 10)
+                            .frame(minHeight: controlHeight)
+                            .contentShape(Rectangle())
+                            .foregroundStyle(sky)
+                        }
+                        .accessibilityLabel("Translate captions")
+                        .accessibilityValue(trackName(id))
+                    }
                 }
                 .background(Color.white.opacity(0.055), in: .rect(cornerRadius: 10))
                 if !detecting { presets }
