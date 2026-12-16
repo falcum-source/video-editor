@@ -29,6 +29,9 @@ pub enum Layout {
 
 /// The widest frame the scopes look at: more columns than a scope panel has pixels gains nothing.
 pub const SCOPE_WIDTH: usize = 320;
+/// Rows of the waveforms and sides of the vectorscope the colour panel shows.
+pub const SCOPE_LEVELS: usize = 128;
+pub const SCOPE_VECTOR: usize = 128;
 
 impl FramePixels {
     pub fn rgba(width: usize, height: usize, bytes: Vec<u8>) -> FramePixels {

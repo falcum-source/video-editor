@@ -147,7 +147,6 @@ private struct AudioParameterControl: View {
     let clip: Clip
     let effect: AudioEffect
     let parameter: EffectParameter
-    @State private var editing = false
 
     var body: some View {
         let track = KeyframeTrack.audio(effect, parameter)
@@ -157,33 +156,21 @@ private struct AudioParameterControl: View {
                             animated: animated) { time in
                 let value = track.value(in: clip, at: time)
                 let label = value.formatted(.number.precision(.fractionLength(0...2))) + parameter.unit
-                LabeledContent(parameter.title, value: label)
-                Slider(value: Binding(get: { value }, set: { updated in
-                    model.edit("Adjust \(effect.title)") {
+                let action = "Adjust \(effect.title)"
+                let binding = Binding<Double>(get: { value }, set: { updated in
+                    model.edit(action) {
                         try $0.setAudioEffectParameter(parameter.key, of: effect.id, in: clip.id, to: updated,
                                                        at: animated ? model.player.time : nil)
                     }
-                }), in: parameter.range, onEditingChanged: edit)
-                .frame(minHeight: 44)
-                .accessibilityLabel(parameter.title)
-                .accessibilityValue(label)
-                .accessibilityIdentifier("audio.\(effect.kind.rawValue).\(parameter.key)")
-                .disabled(animated && !(clip.start...clip.end).contains(time))
+                })
+                LabeledContent(parameter.title, value: label)
+                InspectorSlider(model: model, label: parameter.title, reading: label, value: binding,
+                                limits: parameter.range, action: action,
+                                identifier: "audio.\(effect.kind.rawValue).\(parameter.key)")
+                    .disabled(animated && !(clip.start...clip.end).contains(time))
             }
             KeyframeControls(model: model, player: model.player, clip: clip, track: track, name: parameter.title)
         }
         .padding(.top, 6)
-        .onDisappear { edit(false) }
-    }
-
-    private func edit(_ active: Bool) {
-        guard editing != active else { return }
-        editing = active
-        if active {
-            model.player.pause()
-            model.beginDrag()
-        } else {
-            model.endDrag("Adjust \(effect.title)")
-        }
     }
 }
