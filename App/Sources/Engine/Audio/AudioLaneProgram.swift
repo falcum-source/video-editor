@@ -1,6 +1,23 @@
 import Foundation
 import EditorCore
 
+private extension AudioEffect {
+    /// A permanently dry spectral effect would still delay the sound by a
+    /// whole FFT window and drop the end. Keep the delay for automation so
+    /// changing strength through zero never moves the audio clock.
+    var needsProcessing: Bool {
+        guard enabled else { return false }
+        let key: String
+        switch kind {
+        case .enhanceVoice: key = "strength"
+        case .denoise: key = "amount"
+        default: return true
+        }
+        guard let setting = parameters[key] else { return true }
+        return setting.value != 0 || !setting.keyframes.isEmpty
+    }
+}
+
 /// What one audio lane of the composition plays, for its effects tap: where each clip with audio effects sounds on
 /// the lane and the effects it has, then the mixer stages the whole lane goes through (the track's effects, fader
 /// and pan, a send's level, submixes, the master: `Project.mixPaths`). Made with the composition and never changed,
@@ -8,9 +25,10 @@ import EditorCore
 struct AudioLaneProgram: Sendable {
     struct Piece: Sendable {
         /// Where the clip sounds on the lane: the clip plus what it plays past its edges during transitions.
-        let range: TimeRange
+        var range: TimeRange
+        let stream: Int
         /// The clip, for its timing (speed, ramp, reverse: `Clip.sourceTime(at:)`).
-        let clip: Clip
+        var clip: Clip
         /// The clip's switched-on audio effects, in order.
         let effects: [AudioEffect]
         /// Gain past what the mix's volume ramps can give (they stop at 1): the clip's loudest point over 1, times
@@ -21,6 +39,27 @@ struct AudioLaneProgram: Sendable {
         /// split or trim inside it cannot fade the original speech back in or
         /// restart the replacement from its first sample.
         var censors: [(range: TimeRange, word: TimeRange, edit: WordCensor, samples: [Float])] = []
+
+        /// Splitting renews effect IDs. A plain cut through one recording
+        /// must not restart the FFT or discard the previous window. Require
+        /// identical processing and a continuous source and sample clock.
+        func continues(with next: Piece) -> Bool {
+            let b = next.clip
+            guard range.end == next.range.start, range == clip.range, next.range == b.range,
+                  stream == next.stream, clip.mediaID == b.mediaID, clip.audioStreamIndex == b.audioStreamIndex,
+                  !clip.isRemapped, !b.isRemapped, clip.speed == 1, b.speed == 1, clip.sourceRange.end == b.sourceStart,
+                  clip.fadeOut == .zero, b.fadeIn == .zero, b.transitionIn == nil,
+                  clip.volume == b.volume, clip.keyframes.volume == b.keyframes.volume, boost == next.boost,
+                  censors.isEmpty, next.censors.isEmpty,
+                  effects.count == next.effects.count,
+                  effects.contains(where: { $0.kind == .enhanceVoice || $0.kind == .denoise }) else { return false }
+            for (a, effect) in zip(effects, next.effects) {
+                var other = effect
+                other.id = a.id
+                if a != other { return false }
+            }
+            return true
+        }
 
         /// The clip's source time at a timeline time (keyframes are in source time).
         func sourceTime(at time: Time) -> Time { clip.sourceTime(at: time) }
@@ -39,7 +78,7 @@ struct AudioLaneProgram: Sendable {
         var panAutomation: Animatable? = nil
 
         var doesSomething: Bool {
-            !effects.isEmpty || gain != 1 || pan != 0 || meterSlot != nil || gainAutomation != nil || panAutomation != nil
+            effects.contains(where: \.needsProcessing) || gain != 1 || pan != 0 || meterSlot != nil || gainAutomation != nil || panAutomation != nil
         }
     }
 
@@ -63,7 +102,7 @@ struct AudioLaneProgram: Sendable {
     /// sounds past its start and end for transitions.
     mutating func add(_ clip: Clip, before: Time = .zero, after: Time = .zero, boost: Double = 1, stream: Int = 0,
                       rise: TimeRange? = nil, fall: TimeRange? = nil) {
-        let effects = clip.audioEffects.filter(\.enabled)
+        let effects = clip.audioEffects.filter(\.needsProcessing)
         let boost = boost.isFinite ? Float(max(boost, 0)) : 1
         let range = TimeRange(start: clip.start - before, end: clip.end + after)
         guard !range.isEmpty else { return }
@@ -79,9 +118,18 @@ struct AudioLaneProgram: Sendable {
             return (span, word, edit, edit.decoded())
         }.sorted { $0.0.start < $1.0.start }
         guard !effects.isEmpty || boost != 1 || !censors.isEmpty else { return }
-        pieces.append(Piece(range: range, clip: clip, effects: effects, boost: boost,
-                            envelope: censors.isEmpty ? [] : clip.loudness(rise: rise, fall: fall), censors: censors))
-        pieces.sort { $0.range.start < $1.range.start }
+        let piece = Piece(range: range, stream: stream, clip: clip, effects: effects, boost: boost,
+                          envelope: censors.isEmpty ? [] : clip.loudness(rise: rise, fall: fall), censors: censors)
+        if let last = pieces.indices.last, pieces[last].continues(with: piece) {
+            pieces[last].range.duration += clip.duration
+            pieces[last].clip.duration += clip.duration
+            pieces[last].clip.fadeOut = clip.fadeOut
+            return
+        }
+        // The composition builder normally visits clips in playback order.
+        let outOfOrder = pieces.last.map { $0.range.start > range.start } ?? false
+        pieces.append(piece)
+        if outOfOrder { pieces.sort { $0.range.start < $1.range.start } }
     }
 }
 
@@ -102,7 +150,7 @@ final class AudioLaneRenderer {
         self.program = program
         self.format = format
         chains = program.pieces.map { piece in piece.effects.map { AudioEffectUnit($0, format: format) } }
-        stageChains = program.stages.map { stage in stage.effects.map { AudioEffectUnit($0, format: format) } }
+        stageChains = program.stages.map { stage in stage.effects.filter(\.needsProcessing).map { AudioEffectUnit($0, format: format) } }
         stagePans = program.stages.map { stage -> (left: Float, right: Float)? in
             guard stage.pan != 0 else { return nil }
             let g = Mixer.panGains(stage.pan)
