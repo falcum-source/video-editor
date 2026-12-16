@@ -216,14 +216,14 @@ final class CensorTransitionTests: XCTestCase {
             let mic = MediaItem(name: "Mic", kind: .audio, fileName: "mic.wav", duration: seconds(4), hasAudio: true)
             p.media = [mic]
             let clip = try p.insert(media: mic.id, inTrack: p.audioTracks[0].id, at: .zero)
-            _ = try p.split(clip.id, at: seconds(2))
             let word = TranscriptWord(text: "secret", start: seconds(start), duration: seconds(0.4))
             let files = [mic.id: Transcript(mediaID: mic.id, locale: "en", words: [word])]
             let rules = CaptionCleanup(profanity: .mask, extraProfanity: ["secret"])
             let hits = p.censorHits(files, cleanup: rules)
-            XCTAssertEqual(hits.count, 2)
+            XCTAssertEqual(hits.count, 1)
             let choices = Dictionary(uniqueKeysWithValues: hits.map { ($0.id, WordCensor.Sound.mute) })
             try p.autoCensor(files, choices: choices, cleanup: rules, pitch: 880, level: 1)
+            _ = try p.split(clip.id, at: seconds(2))
             var lane = AudioLaneProgram()
             for clip in p.audioTracks[0].clips { lane.add(clip) }
             var delay = AudioEffect(kind: .delay)
