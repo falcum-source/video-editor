@@ -176,6 +176,27 @@ final class AudioStreamEngineTests: XCTestCase {
         XCTAssertNil(entry.audio(stream: 2))
     }
 
+    func testTrimmedExchangeZipKeepsBothAudioTracksInLegacyRecording() async throws {
+        var (project, _, item) = try await importGame()
+        let clip = try project.insert(media: item.id, inTrack: project.videoTracks[0].id, at: .zero)
+        try project.trimStart(clip.id, to: Time(seconds: 0.5))
+        try project.trimEnd(clip.id, to: Time(seconds: 1.5))
+        project.media[0].audioStreams = nil
+        let result = try await OtherEditorExporter.export(project, mediaFolder: root.appendingPathComponent("Media"),
+                                                          format: .xmeml, media: .trimmed,
+                                                          handle: Time(seconds: 0.1), mediaBaseURL: nil) { _ in }
+        let zip = try ZipReader(url: result.url, codec: CompressionZipCodec())
+        let media = try XCTUnwrap(zip.entries.first { $0.path.contains("/Media/") })
+        let copy = root.appendingPathComponent("exchange.mov")
+        try zip.data(media).write(to: copy)
+        let exported = AVURLAsset(url: copy)
+        let duration = try await exported.load(.duration)
+        XCTAssertEqual(duration.seconds, 1.2, accuracy: 0.04, "Must be a cut, not the entire original")
+        let audio = try await exported.loadTracks(withMediaType: .audio)
+        XCTAssertEqual(audio.count, 2)
+        XCTAssertEqual(Set(audio.map(\.trackID)).count, 2)
+    }
+
     func testEachStreamPlaysOnItsOwnTrack() async throws {
         var (project, library, item) = try await importGame()
         let picture = try project.insert(media: item.id, inTrack: project.tracks[0].id, at: .zero)
