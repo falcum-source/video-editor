@@ -377,6 +377,15 @@ impl Preview {
         self.draw_texture(painter, area);
     }
 
+    /// The picture on screen now, fitted in `room` (the Program output on a second display): the same texture the
+    /// Program monitor shows, black when there is none yet.
+    pub fn draw_output(&self, painter: &egui::Painter, room: Rect, frame_size: egui::Vec2) {
+        let card = self.full.as_ref().filter(|_| self.texture_is_full).and_then(|d| d.card.as_ref()).map(|c| c.id);
+        let Some(id) = card.or(self.texture.as_ref().map(|t| t.id())) else { return };
+        let uv = Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0));
+        painter.image(id, super::program_output::fit(frame_size, room), uv, Color32::WHITE);
+    }
+
     /// The texture where it was last placed.
     fn draw_texture(&self, painter: &egui::Painter, area: Rect) {
         let Some((rect, alpha)) = self.placed else { return };
