@@ -208,7 +208,9 @@ final class ExportQueueRunner: ObservableObject {
     }
 
     /// The finished file of an export, if it is still there.
-    func fileURL(for item: ExportQueueItem) -> URL? {
+    func fileURL(for item: ExportQueueItem) -> URL? { publishedFile(for: item)?.url }
+
+    func publishedFile(for item: ExportQueueItem) -> PublishedFile? {
         guard case .finished(let name) = item.status, !name.isEmpty, !name.unicodeScalars.contains("/"),
               name != ".", name != "..", isDirectory(outputFolder) else { return nil }
         let url = outputFolder.appendingPathComponent(name, isDirectory: false)
@@ -216,7 +218,7 @@ final class ExportQueueRunner: ObservableObject {
         // in Files, but must never share or delete an unrelated replacement.
         guard queue.item(item.id)?.status == item.status, let saved = bindings[item.id]?.published,
               MediaFileIdentity.readOnWorker(url)?.renderToken == saved else { return nil }
-        return url
+        return PublishedFile(url: url, token: saved)
     }
 
     /// 0…1 over the exports queued together.

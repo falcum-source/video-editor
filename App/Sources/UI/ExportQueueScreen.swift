@@ -111,8 +111,8 @@ struct ExportQueueScreen: View {
                 Label(reason, systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
             case .cancelled: Label("Cancelled", systemImage: "stop.circle")
             case .finished(let name):
-                if let url = runner.fileURL(for: item) {
-                    ShareLink(item: url) {
+                if let file = runner.publishedFile(for: item) {
+                    VerifiedShareButton(files: [file]) {
                         Label(name, systemImage: "square.and.arrow.up").frame(minHeight: 44)
                     }
                 } else {

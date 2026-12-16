@@ -20,6 +20,7 @@ struct ArchiveExport {
     let url: URL
     let manifest: ArchiveManifest
     let notes: [String]
+    var publishedToken: String?
 }
 
 /// An archive opened as a new project.

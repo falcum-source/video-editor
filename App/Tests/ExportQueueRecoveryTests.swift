@@ -113,6 +113,7 @@ final class ExportQueueRecoveryTests: XCTestCase {
         try await f.settle(runner)
         let prior = try XCTUnwrap(runner.queue.item(first.id))
         let original = try XCTUnwrap(runner.fileURL(for: prior))
+        let visibleRow = try XCTUnwrap(runner.publishedFile(for: prior))
         try FileManager.default.moveItem(at: original, to: f.root.appendingPathComponent("Moved"))
         let reopened = f.runner(succeeding: true)
         let second = try reopened.add(project: f.project, settings: .init(), title: "Master")
@@ -122,6 +123,10 @@ final class ExportQueueRecoveryTests: XCTestCase {
         XCTAssertNil(reopened.fileURL(for: prior))
         try Data("new".utf8).write(to: original, options: .atomic)
         XCTAssertNil(reopened.fileURL(for: prior))
+        do {
+            _ = try await VerifiedShare.prepare([visibleRow])
+            XCTFail("An old share action must not expose another movie")
+        } catch VerifiedShare.Failure.changed {}
         reopened.remove(first.id, deleteFile: true)
         XCTAssertEqual(try Data(contentsOf: original), Data("new".utf8))
         XCTAssertEqual(try Data(contentsOf: next), Data("old".utf8))

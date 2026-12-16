@@ -758,11 +758,11 @@ final class EditorModel: ObservableObject {
     }
 
     /// Gives the player its timeline again, built anew: the files the preview reads changed (a proxy is ready,
-    /// proxies were turned on or off, an optimised copy took a file's place). While playing, it waits until
-    /// playing stops.
-    func reloadPreview() {
+    /// proxies were turned on or off, an optimised copy took a file's place). Optional upgrades can wait
+    /// for a pause. A changed or missing source needs correcting even while playing.
+    func reloadPreview(immediately: Bool = false) {
         shown = nil
-        backgroundChange = true
+        backgroundChange = !immediately
         defer { backgroundChange = false }
         projectChanged()
     }

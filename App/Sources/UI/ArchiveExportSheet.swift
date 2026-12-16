@@ -149,14 +149,24 @@ struct ArchiveExportSheet: View {
                  : "Save this temporary archive in Files before closing. Choose iCloud Drive there if available.")
                 .foregroundStyle(.secondary)
             disclosure(result.manifest.mediaMode)
-            Button { savingCopy = true } label: {
-                action("Save a copy", symbol: "folder")
-            }
-            .sheet(isPresented: $savingCopy) {
-                ArchiveCopyPicker(url: result.url, isPresented: $savingCopy)
-            }
-            ShareLink(item: result.url) {
-                action("Share archive", symbol: "square.and.arrow.up")
+            if savedToCloud {
+                let file = PublishedFile(url: result.url, token: result.publishedToken ?? "")
+                VerifiedShareButton(files: [file], saveCopy: true) {
+                    action("Save a copy", symbol: "folder")
+                }
+                VerifiedShareButton(files: [file]) {
+                    action("Share archive", symbol: "square.and.arrow.up")
+                }
+            } else {
+                Button { savingCopy = true } label: {
+                    action("Save a copy", symbol: "folder")
+                }
+                .sheet(isPresented: $savingCopy) {
+                    ArchiveCopyPicker(url: result.url, isPresented: $savingCopy)
+                }
+                ShareLink(item: result.url) {
+                    action("Share archive", symbol: "square.and.arrow.up")
+                }
             }
             if mode == .none {
                 Text("Media will need to be relinked.").foregroundStyle(.secondary)
@@ -220,7 +230,7 @@ struct ArchiveExportSheet: View {
     }
 }
 
-private struct ArchiveCopyPicker: UIViewControllerRepresentable {
+struct ArchiveCopyPicker: UIViewControllerRepresentable {
     let url: URL
     @Binding var isPresented: Bool
 

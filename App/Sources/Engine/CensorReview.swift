@@ -72,3 +72,39 @@ struct CensorReview: Sendable {
         gaps.sort { $0.start < $1.start }
     }
 }
+
+extension CensorReview {
+    /// Auto censor changes the timed text in place. Keep the default name
+    /// produced by insertTitle/setTitle in sync, including in the media bin.
+    /// Never replace a custom media name or an explicit clip label.
+    static func syncCaptionNames(from original: Project, to project: inout Project) {
+        func generated(_ text: String) -> String {
+            let first = text.split(whereSeparator: \.isNewline).first ?? ""
+            return first.isEmpty ? "Title" : String(first.prefix(40))
+        }
+
+        // This transaction only changes existing clips, never their order.
+        var names: [UUID: [String: String]] = [:]
+        for (before, after) in zip(original.tracks, project.tracks) where before.id == after.id {
+            for (a, b) in zip(before.clips, after.clips) {
+                guard a.id == b.id, a.mediaID == b.mediaID, let old = a.title, !old.words.isEmpty,
+                      let new = b.title, old.text != new.text else { continue }
+                let prior = generated(old.text), masked = generated(new.text)
+                guard prior != masked else { continue }
+                // Copies can share title media but mask different words.
+                // Neither partial label is then safe as their shared name.
+                if let other = names[a.mediaID]?[prior], other != masked {
+                    names[a.mediaID]?[prior] = "Title"
+                } else {
+                    names[a.mediaID, default: [:]][prior] = masked
+                }
+            }
+        }
+        guard !names.isEmpty else { return }
+        for i in project.media.indices where project.media[i].kind == .title {
+            if let masked = names[project.media[i].id]?[project.media[i].name] {
+                project.media[i].name = masked
+            }
+        }
+    }
+}
