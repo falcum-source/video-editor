@@ -86,15 +86,20 @@ struct ClipEditMenu: View {
             } label: {
                 let layout = wide ? AnyLayout(HStackLayout(spacing: 6)) : AnyLayout(VStackLayout(spacing: 3))
                 layout {
-                    Image(systemName: expanded ? "ellipsis" : "rectangle.stack")
-                        .font(.system(size: wide ? 14 : 16, weight: .medium))
-                    if showsTitles && !expanded {
-                        Text("Clips").font(wide ? .caption : .caption2)
+                    if compactActions && !expanded {
+                        Text("Clips").font(.caption.weight(.medium))
+                        Image(systemName: "chevron.down").font(.system(size: 9, weight: .semibold))
+                    } else {
+                        Image(systemName: expanded ? "ellipsis" : "rectangle.stack")
+                            .font(.system(size: wide ? 14 : 16, weight: .medium))
+                        if showsTitles && !expanded {
+                            Text("Clips").font(wide ? .caption : .caption2)
+                        }
                     }
                 }
                 .foregroundStyle(options == nil ? Color.primary : Studio.sky)
-                .padding(.horizontal, wide ? 10 : 2)
-                .frame(minWidth: 44, minHeight: 44)
+                .padding(.horizontal, compactActions ? 0 : (wide ? 10 : 2))
+                .frame(minWidth: compactActions && !expanded ? TimelineToolStrip.clips : 44, minHeight: 44)
                 .background(options == nil ? Color.clear : Studio.sky.opacity(0.14), in: .rect(cornerRadius: 5))
                 .contentShape(Rectangle())
             }

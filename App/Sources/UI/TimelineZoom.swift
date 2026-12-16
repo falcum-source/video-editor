@@ -16,6 +16,7 @@ final class TimelineZoom: ObservableObject {
             }
         }
     }
+    let trimSelection = TimelineToolSelection()
     weak var surface: TimelineSurface?
     var lastScale: CGFloat?
     private var pending: [Step] = []

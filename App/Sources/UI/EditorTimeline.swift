@@ -153,8 +153,13 @@ final class TimelineSurface: UIView, UIScrollViewDelegate {
 
     required init?(coder: NSCoder) { fatalError("Use init(frame:)") }
 
-    private func chooseTool(_ choice: TimelineTool, copy: Bool = false) {
-        guard gesture == nil, fading == nil else { return }
+    func chooseTool(_ choice: TimelineTool, copy: Bool = false) {
+        guard gesture == nil, fading == nil, model?.isDragging != true else { return }
+        if let zoom {
+            guard zoom.surface === self else { return }
+            let selection = copy ? nil : choice
+            if zoom.trimSelection.selected != selection { zoom.trimSelection.selected = selection }
+        }
         tool = choice
         copyOnDrag = copy
         var style = UIButton.Configuration.plain()
@@ -433,6 +438,10 @@ final class TimelineSurface: UIView, UIScrollViewDelegate {
         guard zoom !== controls else { return }
         zoom = controls
         controls.surface = self
+        let selected = controls.trimSelection.selected
+        if selected != tool || copyOnDrag {
+            chooseTool(selected ?? .select, copy: selected == nil)
+        }
         if let saved = controls.lastScale { scale.pointsPerSecond = saved }
     }
 
