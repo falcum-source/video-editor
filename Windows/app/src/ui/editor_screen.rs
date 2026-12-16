@@ -32,6 +32,9 @@ const MEDIA_EXTENSIONS: &[&str] = &[
     "flac", "aiff", "aif", "jpg", "jpeg", "png", "heic", "heif", "bmp", "gif", "tif", "tiff", "webp",
 ];
 
+/// K held with J or L: a quarter of normal speed.
+const SLOW: f64 = 0.25;
+
 /// The Window menu's command for each panel (Shift+1 and its neighbours).
 const PANEL_ACTIONS: [(Action, Panel); 16] = [
     (Action::ToggleHistoryPanel, Panel::History),
@@ -130,6 +133,8 @@ pub struct EditorScreen {
     window_motion: WindowMotion,
     /// The program shown full screen on a display of its own (program_output.rs).
     output: super::program_output::ProgramOutput,
+    /// When K and J (or L) began to be held together, for slow motion.
+    slow_since: Option<std::time::Instant>,
     /// Find a command (Ctrl+Shift+P).
     palette: super::command_palette::CommandPalette,
     /// Edit → Preferences.
@@ -151,7 +156,7 @@ impl EditorScreen {
             new_workspace: None, speed: None, show_about: false,
             clipboard: Default::default(), shuttle: 0.0, go: None, analysis: Default::default(), source: Default::default(), clip_tools: Default::default(), relink: Default::default(),
             mixer: Default::default(), angles: Default::default(), multicam_view: false, multicam_dialog: Default::default(),
-            preferences: Default::default(), palette: Default::default(), window_motion: Default::default(), output: Default::default(), seq_tabs: vec![None], tab_shown: None, tab_playheads: HashMap::new(), renaming_tab: None, backup_seen: None,
+            preferences: Default::default(), palette: Default::default(), slow_since: None, window_motion: Default::default(), output: Default::default(), seq_tabs: vec![None], tab_shown: None, tab_playheads: HashMap::new(), renaming_tab: None, backup_seen: None,
             render_cache: Default::default(),
         }
     }
@@ -749,6 +754,7 @@ impl EditorScreen {
         rect.min.x = full.min.x - theme::PANEL_PAD as f32;
         rect.max.x = full.max.x + theme::PANEL_PAD as f32;
         let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect));
+        self.timeline.follow = self.layout.follow;
         self.timeline.ui(&mut child, &mut self.editor, frames, waveforms);
         ui.advance_cursor_after_rect(rect);
     }
@@ -975,6 +981,8 @@ impl EditorScreen {
             OpenCompound => super::nesting::can_open_selection(&self.editor),
             CloseCompound => self.editor.open_sequence().is_some(),
             CreateMulticam => super::multicam::can_create_multicam(&self.editor),
+            NudgeClipBack | NudgeClipForward | NudgeClipBackFive | NudgeClipForwardFive => unlocked,
+            CloseGaps => !p.is_empty(),
             _ => true,
         }
     }
@@ -986,6 +994,12 @@ impl EditorScreen {
         s.checked.insert(Action::TogglePlaybackStats, self.layout.playback_stats);
         s.checked.insert(Action::ToggleMulticamView, self.multicam_view);
         s.checked.insert(Action::ProgramOutput, self.output.is_showing());
+        {
+            use super::timeline::geometry::Follow;
+            for (a, f) in [(Action::FollowPage, Follow::Page), (Action::FollowSmooth, Follow::Smooth), (Action::FollowNone, Follow::None)] {
+                s.checked.insert(a, self.layout.follow == f);
+            }
+        }
         s.checked.insert(Action::ToggleSnap, crate::prefs::get().snap);
         s.checked.insert(Action::SnapToBeats, self.timeline.snap_beats);
         s.checked.insert(Action::MaximizePanel, self.maximized.is_some());
@@ -1179,6 +1193,26 @@ impl EditorScreen {
             CreateMulticam => self.multicam_dialog.open(&[]),
             ToggleMulticamView => self.multicam_view = !self.multicam_view,
             ProgramOutput => self.output.toggle(),
+            NudgeClipBack | NudgeClipForward | NudgeClipBackFive | NudgeClipForwardFive => {
+                let frames = match a { NudgeClipBack => -1, NudgeClipForward => 1, NudgeClipBackFive => -5, _ => 5 };
+                let delta = Time(e.project().frame().0 * frames);
+                let ids = e.selected_ids();
+                e.edit("Nudge", |p: &mut Project| super::multi_select::move_group(p, &ids, delta));
+            }
+            CloseGaps => {
+                // The selected clip's track, else every track that isn't locked.
+                let p = e.project();
+                let tracks: Vec<editor_core::Id> = match e.selected_clip().and_then(|c| p.locate(c.id)) {
+                    Some((t, _)) => vec![p.tracks[t].id],
+                    None => p.tracks.iter().filter(|t| !t.locked).map(|t| t.id).collect(),
+                };
+                let mut closed = 0;
+                e.edit("Close gaps", |p: &mut Project| { for t in &tracks { closed += p.close_gaps(*t)?; } Ok(()) });
+                if closed == 0 { e.show_message("No gap could be closed (a linked clip in the way leaves its gap)."); }
+            }
+            FollowPage => self.layout.follow = super::timeline::geometry::Follow::Page,
+            FollowSmooth => self.layout.follow = super::timeline::geometry::Follow::Smooth,
+            FollowNone => self.layout.follow = super::timeline::geometry::Follow::None,
             Preferences => self.preferences.open(),
             SnapToBeats => self.timeline.snap_beats = !self.timeline.snap_beats,
             ClearBeats => {
@@ -1396,6 +1430,20 @@ impl EditorScreen {
 
     /// Moves the playhead while shuttling; a click anywhere or reaching an end stops it.
     fn shuttle_step(&mut self, ctx: &egui::Context) {
+        // K held with J or L held too: slow motion, backwards or forwards (Premiere's quarter speed), while held.
+        let (k, j, l) = ctx.input(|i| (i.key_down(egui::Key::K), i.key_down(egui::Key::J), i.key_down(egui::Key::L)));
+        let typing = ctx.wants_keyboard_input();
+        if k && (j != l) && !typing {
+            let since = *self.slow_since.get_or_insert_with(std::time::Instant::now);
+            if since.elapsed() >= std::time::Duration::from_millis(300) {
+                self.editor.pause();
+                self.shuttle = if l { SLOW } else { -SLOW };
+            }
+            ctx.request_repaint();
+        } else {
+            self.slow_since = None;
+            if self.shuttle.abs() == SLOW { self.shuttle = 0.0; }
+        }
         if self.shuttle == 0.0 { return; }
         if ctx.input(|i| i.pointer.any_pressed()) || self.editor.is_playing() { self.shuttle = 0.0; return; }
         let dt = ctx.input(|i| i.stable_dt).min(0.1) as f64;
