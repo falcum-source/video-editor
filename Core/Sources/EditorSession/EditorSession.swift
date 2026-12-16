@@ -195,6 +195,10 @@ public final class EditorSession {
         var breakHandles: Bool?
         var point: PointRequest?
         var spatial: SpatialInterpolation?
+        /// For `lumetri`: a colour (three numbers 0…1) and the frame's width over its height (with `point`, the place
+        /// in the frame from its centre).
+        var rgb: [Double]?
+        var aspect: Double?
         /// For `changeSettings`: the frame's new size (both or neither); the new rate is `frameRate`.
         var width: Int?
         var height: Int?
@@ -251,6 +255,8 @@ public final class EditorSession {
         var clipID: UUID?
         /// A nested sequence made (`createMulticam`).
         var sequenceID: UUID?
+        /// Numbers worked out (`lumetri`).
+        var values: [Double]?
         /// An effect or a mask added.
         var effectID: UUID?
         var maskID: UUID?
@@ -670,6 +676,19 @@ public final class EditorSession {
         case "setMotionPathRoving":
             let id = try need(r.clipID), on = try need(r.on)
             try perform("Roving") { try $0.setMotionPathRoving(on, of: id, at: r.times) }
+
+        // The Lumetri tone, creative section and vignette on one colour (LumetriTone.swift), for checks.
+        case "lumetri":
+            let grade = try need(r.grade), rgb = try need(r.rgb), point = try need(r.point)
+            guard rgb.count == 3 else { throw EditError.outOfRange }
+            let c = SIMD3(rgb[0], rgb[1], rgb[2])
+            let toned = grade.tone.apply(c), creative = grade.creative.apply(toned)
+            let aspect = r.aspect ?? 16.0 / 9
+            let strength = grade.vignette.strength(x: point.x, y: point.y, aspect: aspect)
+            let vignetted = grade.vignette.apply(creative, x: point.x, y: point.y, aspect: aspect)
+            out.values = [toned.x, toned.y, toned.z, creative.x, creative.y, creative.z, strength,
+                          vignetted.x, vignetted.y, vignetted.z]
+            changes = false
 
         // The mixer (Mixer.swift).
         case "setTrackVolume":

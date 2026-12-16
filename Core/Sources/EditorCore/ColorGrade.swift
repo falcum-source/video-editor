@@ -488,19 +488,28 @@ public struct ColorGrade: Hashable, Codable, Sendable {
     /// Highlights: scales the whole range, so white moves most and black stays.
     public var gain: ColorWheel
     public var secondary: HSLSecondary?
+    /// Lumetri's Basic tone: highlights, shadows, whites and blacks (LumetriTone.swift).
+    public var tone: ColorTone = .identity
+    /// Lumetri's Creative section: vibrance, faded film, sharpen and the shadow and highlight tints.
+    public var creative: CreativeLook = .identity
+    /// Lumetri's vignette, over the whole frame.
+    public var vignette: GradeVignette = .none
 
     public init(match: ColorMatch? = nil, curves: ColorCurves = .identity, lift: ColorWheel = .neutral,
-                gamma: ColorWheel = .neutral, gain: ColorWheel = .neutral, secondary: HSLSecondary? = nil) {
+                gamma: ColorWheel = .neutral, gain: ColorWheel = .neutral, secondary: HSLSecondary? = nil,
+                tone: ColorTone = .identity, creative: CreativeLook = .identity, vignette: GradeVignette = .none) {
+        self.tone = tone; self.creative = creative; self.vignette = vignette
         self.match = match; self.curves = curves; self.lift = lift; self.gamma = gamma; self.gain = gain
         self.secondary = secondary
     }
     public static let identity = ColorGrade()
     public var isIdentity: Bool {
         match == nil && curves.isIdentity && wheelsAreNeutral && (secondary?.isIdentity ?? true)
+            && tone.isIdentity && creative.isIdentity && vignette.isIdentity
     }
     public var wheelsAreNeutral: Bool { lift.isNeutral && gamma.isNeutral && gain.isNeutral }
 
-    private enum CodingKeys: String, CodingKey { case match, curves, lift, gamma, gain, secondary }
+    private enum CodingKeys: String, CodingKey { case match, curves, lift, gamma, gain, secondary, tone, creative, vignette }
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         match = try c.decodeIfPresent(ColorMatch.self, forKey: .match)
@@ -509,11 +518,29 @@ public struct ColorGrade: Hashable, Codable, Sendable {
         gamma = try c.decodeIfPresent(ColorWheel.self, forKey: .gamma) ?? .neutral
         gain = try c.decodeIfPresent(ColorWheel.self, forKey: .gain) ?? .neutral
         secondary = try c.decodeIfPresent(HSLSecondary.self, forKey: .secondary)
+        tone = try c.decodeIfPresent(ColorTone.self, forKey: .tone) ?? .identity
+        creative = try c.decodeIfPresent(CreativeLook.self, forKey: .creative) ?? .identity
+        vignette = try c.decodeIfPresent(GradeVignette.self, forKey: .vignette) ?? .none
+    }
+
+    // The Lumetri sections are written only when set, so a grade without them is written as before.
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encodeIfPresent(match, forKey: .match)
+        try c.encode(curves, forKey: .curves)
+        try c.encode(lift, forKey: .lift)
+        try c.encode(gamma, forKey: .gamma)
+        try c.encode(gain, forKey: .gain)
+        try c.encodeIfPresent(secondary, forKey: .secondary)
+        if tone != .identity { try c.encode(tone, forKey: .tone) }
+        if creative != .identity { try c.encode(creative, forKey: .creative) }
+        if vignette != .none { try c.encode(vignette, forKey: .vignette) }
     }
 
     func clamped() -> ColorGrade {
         ColorGrade(match: match?.clamped(), curves: curves.clamped(), lift: lift.clamped(), gamma: gamma.clamped(),
-                   gain: gain.clamped(), secondary: secondary?.clamped())
+                   gain: gain.clamped(), secondary: secondary?.clamped(), tone: tone.clamped(), creative: creative.clamped(),
+                   vignette: vignette.clamped())
     }
 
     /// The colour wheels, the reference for the engine's wheels kernel: per channel x·(1 + gain), then
@@ -608,15 +635,17 @@ public struct LUTReference: Hashable, Codable, Sendable {
 }
 
 extension ColorAdjustment {
-    /// Everything after the basic correction, as the engine does it, for a colour 0…1: match, the look (`lut`, the
-    /// parsed table of `self.lut`, mixed by `intensity`), curves, wheels, secondary.
+    /// Everything after the basic correction, as the engine does it, for a colour 0…1: the Lumetri tone, match, the
+    /// look (`lut`, the parsed table of `self.lut`, mixed by `intensity`), the creative section, curves, wheels,
+    /// secondary. Sharpen and the vignette work on the picture, not one colour: the renderer does them.
     public func applyGrade(_ c: SIMD3<Double>, lut table: CubeLUT? = nil, intensity: Double? = nil) -> SIMD3<Double> {
-        var out = c
+        var out = grade.tone.isIdentity ? c : grade.tone.apply(c)
         if let match = grade.match { out = match.apply(out) }
         if let table, let lut {
             let k = intensity ?? lut.intensity
             out += (table.apply(out) - out) * min(max(k, 0), 1)
         }
+        if !grade.creative.isIdentity { out = grade.creative.apply(out) }
         return grade.applyAfterLook(out)
     }
 }

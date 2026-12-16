@@ -137,6 +137,9 @@ struct Request {
     break_handles: Option<bool>,
     point: Option<crate::keyframe_graph::PathPoint>,
     spatial: Option<crate::keyframe_graph::SpatialInterpolation>,
+    // For `lumetri`: a colour and the frame's shape.
+    rgb: Option<Vec<f64>>,
+    aspect: Option<f64>,
     // Project settings (settings_change.rs).
     width: Option<i64>,
     height: Option<i64>,
@@ -658,6 +661,20 @@ impl Session {
                 let (c, on) = (need(r.clip_id)?, need(r.on)?);
                 let times = r.times.clone();
                 edit(perform(h, open, "Roving", |p| p.set_motion_path_roving(on, c, times.as_deref())))?;
+            }
+
+            // The Lumetri tone, creative section and vignette on one colour (color.rs), for checks.
+            "lumetri" => {
+                let (grade, rgb, point) = (need(r.grade)?, need(r.rgb)?, need(r.point)?);
+                if rgb.len() != 3 { return Err(EditError::OutOfRange.to_string()); }
+                let c = [rgb[0], rgb[1], rgb[2]];
+                let toned = grade.tone.apply(c);
+                let creative = grade.creative.apply(toned);
+                let aspect = r.aspect.unwrap_or(16.0 / 9.0);
+                let strength = grade.vignette.strength(point.x, point.y, aspect);
+                let v = grade.vignette.apply(creative, point.x, point.y, aspect);
+                out["values"] = json!([toned[0], toned[1], toned[2], creative[0], creative[1], creative[2], strength, v[0], v[1], v[2]]);
+                changes = false;
             }
 
             // The mixer (mixer.rs).

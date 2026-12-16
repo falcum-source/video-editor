@@ -152,6 +152,25 @@ fn grade(rng: &mut Rng) -> Value {
         g["secondary"] = s;
     }
     if rng.chance(25) { g["match"] = color_match(rng); }
+    if rng.chance(40) {
+        g["tone"] = json!({"highlights": around(rng, -1.0, 1.0), "shadows": around(rng, -1.0, 1.0),
+                           "whites": around(rng, -1.0, 1.0), "blacks": around(rng, -1.0, 1.0)});
+    }
+    if rng.chance(40) {
+        let mut c = json!({"vibrance": around(rng, -1.0, 1.0), "fadedFilm": around(rng, 0.0, 1.0), "sharpen": around(rng, -1.0, 1.0)});
+        if rng.chance(60) {
+            c["shadowTintHue"] = json!(around(rng, -100.0, 500.0));
+            c["shadowTintAmount"] = json!(around(rng, 0.0, 1.0));
+            c["highlightTintHue"] = json!(around(rng, -100.0, 500.0));
+            c["highlightTintAmount"] = json!(around(rng, 0.0, 1.0));
+            c["tintBalance"] = json!(around(rng, -1.0, 1.0));
+        }
+        g["creative"] = c;
+    }
+    if rng.chance(35) {
+        g["vignette"] = json!({"amount": around(rng, -1.0, 1.0), "midpoint": around(rng, 0.0, 1.0),
+                               "roundness": around(rng, -1.0, 1.0), "feather": around(rng, 0.0, 1.0)});
+    }
     g
 }
 
@@ -320,15 +339,17 @@ fn canonical(value: &Value, ids: &mut HashMap<String, usize>) -> Value {
 }
 
 /// Two canonical projects alike, numbers written at 12 digits (`canonical`) counted alike when they are within a few
-/// parts in 10¹² (two equal values can round to either side of a twelfth digit).
+/// parts in 10¹¹ (two equal values can round to either side of a twelfth digit).
 fn same(a: &Value, b: &Value) -> bool {
     let number = |v: &Value| -> Option<f64> { v.as_f64().or_else(|| v.as_str().and_then(|s| s.parse::<f64>().ok())) };
     match (a, b) {
         (Value::Object(x), Value::Object(y)) => x.len() == y.len() && x.iter().all(|(k, v)| y.get(k).is_some_and(|w| same(v, w))),
         (Value::Array(x), Value::Array(y)) => x.len() == y.len() && x.iter().zip(y).all(|(v, w)| same(v, w)),
         _ if a == b => true,
-        (Value::String(x), Value::String(y)) if x.contains('e') && y.contains('e') => match (number(a), number(b)) {
-            (Some(p), Some(q)) => (p - q).abs() <= 1e-11 * p.abs().max(q.abs()),
+        // Numbers are numbers or 12-digit text (`canonical`); either may meet either.
+        _ if [a, b].iter().all(|v| v.is_number() || v.as_str().is_some_and(|s| s.contains('e'))) => match (number(a), number(b)) {
+            // Relative, with a floor for rounding noise around zero (a slope of 1e-15 one side, 9e-16 the other).
+            (Some(p), Some(q)) => (p - q).abs() <= (1e-11 * p.abs().max(q.abs())).max(1e-12),
             _ => false,
         },
         _ => false,
@@ -382,7 +403,7 @@ fn random_request(rng: &mut Rng, dragging: bool) -> (Value, Vec<(&'static str, T
     let at = |rng: &mut Rng, request: &mut Value| {
         if rng.chance(85) { request["at"] = json!(rng.unit() * 1.1 - 0.05) } else { request["time"] = json!(rng.time(30)) }
     };
-    match rng.below(108) {
+    match rng.below(112) {
         // Media past the first four are adjustment layers and nested sequences.
         0 | 1 => {
             let media = match rng.below(8) {
@@ -663,6 +684,12 @@ fn random_request(rng: &mut Rng, dragging: bool) -> (Value, Vec<(&'static str, T
             if op != "setLUT" && (op != "setLUTIntensity" || rng.chance(70)) { at(rng, &mut request); }
             let target = if op != "setLUT" && rng.chance(80) { Target::WithLook(rng.below(6)) } else { clip };
             (request, vec![("clipID", target)])
+        }
+        // The Lumetri maths on one colour: both sides must give the same numbers.
+        94 | 95 => {
+            let grade = loop { let g = grade(rng); if g.get("tone").is_some() || g.get("creative").is_some() || g.get("vignette").is_some() { break g } };
+            (json!({"op": "lumetri", "grade": grade, "rgb": [rng.unit() * 1.2 - 0.1, rng.unit(), rng.unit()],
+                    "point": {"x": rng.unit() - 0.5, "y": rng.unit() - 0.5}, "aspect": rng.pick(&[16.0 / 9.0, 1.0, 9.0 / 16.0])}), vec![])
         }
         61 => if rng.chance(70) {
             (json!({"op": "setGrade", "grade": grade(rng)}), vec![("clipID", clip)])
@@ -1135,6 +1162,13 @@ fn random_edits_give_the_same_project_in_rust_and_swift() {
             let context = || format!("seed {seed}, step {step}:\n{}", log.join("\n"));
             let tally = stats.entry(rust_request["op"].as_str().unwrap_or("").to_string()).or_default();
             if rust_answer["ok"] == true { tally.0 += 1 } else { tally.1 += 1 }
+            if let (Some(a), Some(b)) = (rust_answer["values"].as_array(), swift_answer["values"].as_array()) {
+                let close = a.len() == b.len() && a.iter().zip(b).all(|(x, y)| {
+                    let (x, y) = (x.as_f64().unwrap(), y.as_f64().unwrap());
+                    (x - y).abs() <= 1e-9 * x.abs().max(y.abs()).max(1.0)
+                });
+                assert!(close, "the numbers differ: rust {a:?} swift {b:?}\n{}", context());
+            }
             assert_eq!(rust_answer["ok"], swift_answer["ok"], "one side refused: rust {rust_answer:.300} swift {swift_answer:.300}\n{}", context());
             if let Some(state) = swift_answer.get("state") {
                 swift_project = serde_json::from_value(state["project"].clone()).unwrap();
