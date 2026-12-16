@@ -312,3 +312,45 @@ extension ColorGradeTests {
         XCTAssertNil(library.cube(for: alias))
     }
 }
+
+extension ColorGradeTests {
+    func testDisabledSectionsLeaveThePictureAndIndependentLookAlone() throws {
+        let input = try patch(SIMD3(0.15, 0.55, 0.35), in: CGRect(x: 0, y: 0, width: 16, height: 8))
+        var grade = ColorGrade(gain: ColorWheel(luma: -1), secondary: HSLSecondary(hue: 140),
+                               tone: ColorTone(shadows: 1), creative: CreativeLook(fadedFilm: 1, sharpen: 1),
+                               vignette: GradeVignette(amount: -1), off: GradeSection.allCases)
+        grade.curves.red = ToneCurve(points: [CurvePoint(0, 1), CurvePoint(1, 1)])
+        grade.secondary?.brightness = 0.3
+        var color = ColorAdjustment(grade: grade)
+        for hdr in [false, true] {
+            XCTAssertTrue(ColorGradeRenderer.apply(input, color, sourceTime: .zero, keepHighlights: hdr) === input)
+        }
+        color.lut = .builtIn(.blackAndWhite)
+        let rendered = ColorGradeRenderer.apply(input, color, sourceTime: .zero)
+        let expected = ColorGradeRenderer.apply(input, ColorAdjustment(lut: color.lut), sourceTime: .zero)
+        let pixel = displayPixel(rendered, x: 0, y: 0)
+        XCTAssertEqual(pixel, displayPixel(expected, x: 0, y: 0))
+        XCTAssertGreaterThan(pixel.x, 0.25)
+        XCTAssertEqual(pixel.x, pixel.y, accuracy: 0.01)
+        XCTAssertEqual(color.grade.gain.luma, -1)
+    }
+
+    func testDetailFollowsGammaAndPrecedesVignette() throws {
+        let left = try patch(SIMD3(repeating: 0.3), in: CGRect(x: 0, y: 0, width: 16, height: 8))
+        let right = try patch(SIMD3(repeating: 0.7), in: CGRect(x: 8, y: 0, width: 8, height: 8))
+        let input = right.composited(over: left)
+        var color = ColorAdjustment(grade: ColorGrade(gamma: ColorWheel(luma: -1), creative: CreativeLook(sharpen: 1)))
+        // Squaring then sharpening gives 0.09 + (0.09 - 0.49)/8. The reverse gives 0.0625.
+        let detail = ColorGradeRenderer.apply(input, color, sourceTime: .zero)
+        XCTAssertEqual(displayPixel(detail, x: 7, y: 4).x, 0.04, accuracy: 0.008)
+        color.grade.off = [.creative]
+        let squared = ColorGradeRenderer.apply(input, color, sourceTime: .zero)
+        XCTAssertEqual(displayPixel(squared, x: 7, y: 4).x, 0.09, accuracy: 0.008)
+        color.grade.off = []
+        let vignette = GradeVignette(amount: 0.8, midpoint: 0, roundness: 1, feather: 0.5)
+        color.grade.vignette = vignette
+        let drawn = ColorGradeRenderer.apply(input, color, sourceTime: .zero)
+        let expected = vignette.apply(SIMD3(repeating: 0.04), x: -0.5 / 16, y: 0.5 / 8, aspect: 2)
+        XCTAssertEqual(Double(displayPixel(drawn, x: 7, y: 4).x), expected.x, accuracy: 0.009)
+    }
+}

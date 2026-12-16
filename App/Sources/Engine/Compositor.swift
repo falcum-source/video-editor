@@ -414,7 +414,9 @@ class Compositor: NSObject, AVVideoCompositing, @unchecked Sendable {
         guard instruction.layers.count == 1, let layer = instruction.layers.first,
               case .track = layer.source, layer.transition == nil else { return nil }
         let clip = layer.clip
-        guard !clip.effects.contains(where: \.enabled), clip.color.isIdentity, clip.masks.isEmpty, clip.stabilization == nil,
+        var color = clip.color
+        if !color.grade.off.isEmpty { color.grade = color.grade.active }
+        guard !clip.effects.contains(where: \.enabled), color.isIdentity, clip.masks.isEmpty, clip.stabilization == nil,
               clip.blendMode == .normal, layer.strength(at: time) >= 0.999 else { return nil }
         let t = clip.transform(at: time)
         guard t.x == 0, t.y == 0, t.scale == 1, t.rotation == 0 else { return nil }
@@ -518,8 +520,7 @@ class Compositor: NSObject, AVVideoCompositing, @unchecked Sendable {
             ])
         }
         let corrected = out.cropped(to: picture.extent)
-        guard keepHighlights, !c.isBasicOnly else { return ColorGradeRenderer.apply(corrected, c, sourceTime: sourceTime) }
-        return HDRRenderer.gradeKeepingHighlights(corrected) { ColorGradeRenderer.apply($0, c, sourceTime: sourceTime) }
+        return ColorGradeRenderer.apply(corrected, c, sourceTime: sourceTime, keepHighlights: keepHighlights)
     }
 
     /// Sizes a picture to the frame by the clip's fit mode, then applies the clip's own scale, turn and position.
