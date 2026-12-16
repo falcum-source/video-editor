@@ -68,6 +68,8 @@ final class CaptionEngineTests: XCTestCase {
         try store.save(project)
         let model = EditorModel(project: project, store: store)
         defer { model.close() }
+        let tracks = try ReviewedAudioFixture.install([1], for: file, in: model)
+        defer { withExtendedLifetime(tracks) {} }
         let hello = TranscriptWord(text: "Hello", start: .zero, duration: Time(seconds: 0.4))
         let later = TranscriptWord(text: "Kay", start: Time(seconds: 10), duration: Time(seconds: 0.3))
         let saved = Transcript(mediaID: file.id, locale: "en", words: [hello, later])
