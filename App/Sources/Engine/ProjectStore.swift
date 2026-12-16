@@ -231,7 +231,7 @@ final class ProjectStore: ObservableObject {
     /// A copy of a saved project with all its media, named "<name> copy", listed first. Save the project first if
     /// it is open (`AppSession.duplicateProject` does).
     @discardableResult
-    func duplicate(_ id: UUID) throws -> ProjectSummary {
+    func duplicate(_ id: UUID, restoring: Project? = nil) throws -> ProjectSummary {
         guard contains(id) else { throw Failure.noSuchProject }
         let files = FileManager.default
         let newID = UUID()
@@ -240,7 +240,8 @@ final class ProjectStore: ObservableObject {
         do {
             VersionKeeper.flush(projectFolder: folder(id))
             let recovery = VoiceOverRecovery(project: id, media: mediaFolder(id))
-            guard let snapshot = savedProject(id) else { throw Failure.noSuchProject }
+            guard let snapshot = savedProject(id), let revision = onDisk[id]?.identity else { throw Failure.noSuchProject }
+            let sources = try ProjectCopySources(folder: folder(id), project: snapshot, revision: revision, restoring: restoring)
             let excluded = try recovery.privateRecordings(in: snapshot)
             if excluded.isEmpty {
                 try files.copyItem(at: folder(id), to: making)
@@ -271,6 +272,7 @@ final class ProjectStore: ObservableObject {
             let summary = ProjectSummary(project: project, created: now, modified: now)
             try ProjectStore.write(SummaryFile.encode(summary),
                                    to: making.appendingPathComponent("summary.json", isDirectory: false))
+            guard sources.unchanged else { throw Failure.changed }
             try files.moveItem(at: making, to: folder(newID))
             cache(project)
             guard let listed = readSummary(newID) else { throw Failure.noSuchProject }
@@ -339,5 +341,38 @@ final class ProjectStore: ObservableObject {
     static var documents: URL {
         FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first
             ?? FileManager.default.temporaryDirectory
+    }
+}
+
+/// Files can replace the project while a large folder is being duplicated.
+/// Include media unique to a restored snapshot, even when it is offline now.
+struct ProjectCopySources {
+    private let files: [(URL, MediaFileIdentity?)]
+
+    init(folder: URL, project: Project, revision: MediaFileIdentity, restoring: Project? = nil) throws {
+        let media = folder.appendingPathComponent("Media", isDirectory: true)
+        let index = folder.appendingPathComponent(VersionIndex.folderName, isDirectory: true)
+            .appendingPathComponent(VersionIndex.indexFileName)
+        var urls: Set<URL> = [index]
+        for item in project.media + (restoring?.media ?? []) where item.hasFile && !item.fileName.isEmpty {
+            let name = item.fileName
+            guard name != ".", name != "..", !name.unicodeScalars.contains("/"), !name.unicodeScalars.contains("\0")
+            else { throw ProjectStore.Failure.changed }
+            urls.insert(media.appendingPathComponent(name, isDirectory: false))
+        }
+        var tracked: [(URL, MediaFileIdentity?)] = []
+        for url in urls {
+            let identity = MediaFileIdentity.readOnWorker(url)
+            guard identity != nil || !FileManager.default.fileExists(atPath: url.path) else {
+                throw ProjectStore.Failure.changed
+            }
+            tracked.append((url, identity))
+        }
+        tracked.append((folder.appendingPathComponent("project.json"), revision))
+        files = tracked
+    }
+
+    var unchanged: Bool {
+        files.allSatisfy { MediaFileIdentity.readOnWorker($0.0) == $0.1 }
     }
 }

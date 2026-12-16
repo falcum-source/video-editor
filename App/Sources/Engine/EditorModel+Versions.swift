@@ -38,7 +38,7 @@ extension EditorModel {
         if asCopy {
             // The version supplies the timeline. Copy only the saved project folder
             // and its media, without flushing or overwriting this window's pending edits.
-            let copy = try store.duplicate(rootProject.id)
+            let copy = try store.duplicate(rootProject.id, restoring: restored)
             var complete = false
             defer { if !complete { store.delete(copy.id) } }
             // duplicate decodes the copied project file. Its recordings may differ
