@@ -46,7 +46,7 @@ Done: 1 detection screens; 2, 9, 17 (win-screens); 3, 5, 12, 13, 16 (win-analysi
 - win-gpu-decode: smooth reverse and speed-ramp playback; smart rendering (copy untouched segments on export).
 - win-gpu-render: draw the Lumetri fields (tone, creative, vignette) on the GPU and CPU paths matching Swift; Remove background on the GPU; 10-bit HDR preview.
 - win-e2e: self-test checks for what landed since: auto reframe sequence, Library import, saved export presets and the export queue, moods/voice enhancer/limiter, HDR10 export tags, sequence tabs and multicam source, trim mode; then a check that a big project (500 clips) opens, scrolls and exports in a set time.
-- win-mixer-nesting-ui: play the core's mix routing (submixes, sends, strip effects with keyframes, pans) in preview and export, and mixer UI for submixes and sends.
+- win-mixer-nesting-ui: submix meters; then mixer automation (Read/Write/Touch/Latch: fader and pan moves while playing become keyframes); then the MusicRemix UI once win-core-analysis ports it.
 - win-core-edits: Swift Core ports: Reframe (TrackedPath, KeyframeReducer into core), Highlights, then pure rules (ExportSizeTarget, PlatformPresets, SafeZones, Loudness, SpeechPresence, Shuttle, CaptionListening, AdaptivePreview).
 - win-looks-core: keyframes for colour grade fields in both cores (KeyframedProperty for exposure, contrast, saturation, temperature, tint, tone, vignette), comparison, then keyframe diamonds in the Color panel.
 - win-curves: transform handles and mask editing on the Program monitor; the keyframe graph editor and motion path.
