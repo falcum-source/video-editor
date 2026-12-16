@@ -44,13 +44,20 @@ struct CaptionTranslationRequest: Sendable {
     init?(project: Project, trackID: UUID?) {
         guard let id = trackID ?? project.captionTracks.first?.id, let source = project.track(id) else { return nil }
         track = source
+        // One media item per caption. Repeated linear lookups block the
+        // inspector on long interviews before translation even starts.
+        let titles = Set(project.media.lazy.filter { $0.kind == .title }.map(\.id))
         lines = source.clips.compactMap { clip in
-            guard clip.isEnabled, project.mediaItem(clip.mediaID)?.kind == .title,
+            guard clip.isEnabled, titles.contains(clip.mediaID),
                   let text = clip.title?.text.split(whereSeparator: \.isNewline).joined(separator: " "),
                   !text.trimmingCharacters(in: .whitespaces).isEmpty else { return nil }
             return (clip.id, text)
         }
         guard !lines.isEmpty else { return nil }
+    }
+
+    var canHideSource: Bool {
+        CaptionGenerationReview.canHide(track) && lines.count == track.clips.lazy.filter(\.isEnabled).count
     }
 
     func complete(_ answers: [UUID: String]) -> Bool {
@@ -114,8 +121,9 @@ extension EditorModel {
     @MainActor
     @discardableResult
     func translateCaptions(trackID: UUID? = nil, to target: Locale.Language, using session: TranslationSession,
-                           style: CaptionStyle = CaptionStyle()) async -> UUID? {
-        guard !Task.isCancelled, !isGone else { return nil }
+                           style: CaptionStyle = CaptionStyle(), hideSource: Bool = false,
+                           stillCurrent: @MainActor () -> Bool = { true }) async -> UUID? {
+        guard !Task.isCancelled, !isGone, stillCurrent() else { return nil }
         guard let request = CaptionTranslationRequest(project: project, trackID: trackID) else {
             message = "There are no captions to translate."
             return nil
@@ -127,7 +135,7 @@ extension EditorModel {
         do {
             try await session.prepareTranslation()
             try Task.checkCancellation()
-            guard !isGone else { return nil }
+            guard !isGone, stillCurrent() else { return nil }
             guard project.track(request.track.id) == request.track else {
                 message = "The captions changed. Translate the updated track again."
                 return nil
@@ -140,25 +148,27 @@ extension EditorModel {
         } catch is CancellationError {
             return nil
         } catch {
-            guard !Task.isCancelled, !isGone else { return nil }
+            guard !Task.isCancelled, !isGone, stillCurrent() else { return nil }
             message = "Couldn't translate the captions: \(error.localizedDescription)"
             return nil
         }
-        return await finishCaptionTranslation(request, answers: translations, language: target.minimalIdentifier, style: style)
+        return await finishCaptionTranslation(request, answers: translations, language: target.minimalIdentifier,
+                                              style: style, hideSource: hideSource, stillCurrent: stillCurrent)
     }
     #endif
 
     @MainActor
     func finishCaptionTranslation(_ request: CaptionTranslationRequest, answers: [UUID: String],
-                                  language: String, style: CaptionStyle) async -> UUID? {
+                                  language: String, style: CaptionStyle, hideSource: Bool = false,
+                                  stillCurrent: @MainActor () -> Bool = { true }) async -> UUID? {
         // An edit during a drag would be folded into its undo step. A cancelled
         // sleep throws immediately, so exit instead of polling on the main actor.
         while isDragging {
-            guard !isGone else { return nil }
+            guard !isGone, stillCurrent() else { return nil }
             do { try await Task.sleep(nanoseconds: 100_000_000) } catch { return nil }
         }
-        guard !Task.isCancelled, !isGone else { return nil }
-        guard project.track(request.track.id) == request.track else {
+        guard !Task.isCancelled, !isGone, stillCurrent() else { return nil }
+        guard project.track(request.track.id) == request.track, !hideSource || request.canHideSource else {
             message = "The captions changed. Translate the updated track again."
             return nil
         }
@@ -170,7 +180,13 @@ extension EditorModel {
         let done = edit("Translate captions") { p in
             let id = try p.addTranslatedCaptions(from: request.track.id, translations: answers,
                                                   language: language, style: style)
+            guard p.track(id)?.clips.count == request.lines.count else { throw CaptionError.nothingToCaption }
             CaptionTimelineBounds.ensureVisible(trackID: id, in: &p)
+            if hideSource {
+                guard let index = p.tracks.firstIndex(where: { $0.id == request.track.id }),
+                      p.tracks[index] == request.track else { throw EditError.trackLocked }
+                p.tracks[index].hidden = true
+            }
             made = id
         }
         if !done { message = "Couldn't put the translated captions on the timeline." }
