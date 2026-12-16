@@ -149,7 +149,7 @@ final class TimelineClip: UIControl {
         setNeedsDisplay()
     }
 
-    func display(_ clip: Clip, item: MediaItem, track: Track, model: EditorModel, range: TimeRange) {
+    func display(_ clip: Clip, item: MediaItem, track: Track, model: EditorModel, range: TimeRange, hasSound: Bool) {
         invalidateMedia()
         let token = request
         cutTime = clip.start
@@ -160,7 +160,7 @@ final class TimelineClip: UIControl {
             title = words?.isEmpty == true ? "Graphic" : graphic.name
             if words?.isEmpty == true { words = item.name.isEmpty ? graphic.name : item.name }
         } else if words != nil { title = "Title" }
-        hasSound = !clip.freeze && (item.hasAudio || item.kind == .audio) && (audioOnly || model.project.playsOwnSound(clip))
+        self.hasSound = hasSound
         soundMuted = hasSound && (clip.muted || track.muted)
         if hasSound, item.audioStreamCount > 1, clip.audioStreamIndex < item.audioStreamCount {
             let stream = item.audioStream(clip.audioStreamIndex)?.label ?? "Track \(clip.audioStreamIndex + 1)"
