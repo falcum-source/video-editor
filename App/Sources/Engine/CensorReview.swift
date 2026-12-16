@@ -4,7 +4,7 @@ import Foundation
 /// Keep the decisions for the whole sequence while the user inspects a
 /// single clip. Only visible matches may be submitted to Auto censor.
 struct CensorReview: Sendable {
-    struct Gap: Sendable {
+    struct Gap: Sendable, Hashable {
         let clipID: UUID
         let track: String
         let start: Time
@@ -28,13 +28,29 @@ struct CensorReview: Sendable {
         return selected
     }
 
-    /// Compare real review results with the source intervals at cuts. Some
-    /// versions omit fragments shorter than half a word. Never invent a hit
-    /// the edit engine couldn't validate, or warn about another microphone.
-    mutating func checkCuts(in project: Project, files: [UUID: Transcript], rules: CaptionCleanup,
-                            sourceStreams: [UUID: [Int]]) {
+    /// Some versions omit short cut fragments or compare a whole speech
+    /// segment as one word. Flag only audible gaps on the
+    /// reviewed microphones. Never invent an edit the engine can't apply.
+    mutating func checkCoverage(in project: Project, files: [UUID: Transcript], rules: CaptionCleanup,
+                                sourceStreams: [UUID: [Int]]) {
         labels = [:]
         gaps = []
+        var seen: Set<Gap> = []
+        let allowed = Set(rules.allowedWords.map(TranscriptSearch.token))
+        let phrases = rules.extraProfanity.map(TranscriptSearch.tokens).filter {
+            $0.count > 1 && !allowed.contains($0.joined())
+        }
+        func missedPhrase(_ text: String) -> Bool {
+            let tokens = TranscriptSearch.tokens(text)
+            guard tokens.count > 1, !allowed.contains(tokens.joined()) else { return false }
+            if tokens.contains(where: rules.isProfane) { return true }
+            // Keep a user phrase contiguous and inside one timed segment.
+            for phrase in phrases where phrase.count <= tokens.count {
+                for i in 0...(tokens.count - phrase.count) where tokens[i...].starts(with: phrase) { return true }
+            }
+            return false
+        }
+
         let byClip = Dictionary(grouping: hits, by: \.clipID)
         let audible = Set(project.tracks.filter { !project.mixPaths(for: $0).isEmpty }.map(\.id))
         for (clip, trackID) in project.transcribedClips() {
@@ -45,18 +61,20 @@ struct CensorReview: Sendable {
             let matches = Dictionary(uniqueKeysWithValues: (byClip[clip.id] ?? []).map { ($0.index, $0.id) })
             for (index, word) in file.words.enumerated() {
                 if word.start >= source.end { break }
-                guard word.end > source.start, word.duration > .zero,
-                      word.start < source.start || word.end > source.end else { continue }
+                guard word.end > source.start, word.duration > .zero else { continue }
+                let clipped = word.start < source.start || word.end > source.end
+                guard clipped || word.text.contains(where: \.isWhitespace) else { continue }
                 let from = max(source.start, word.start), to = min(source.end, word.end)
                 guard from < to else { continue }
                 if let id = matches[index] {
+                    guard clipped else { continue }
                     let begins = clip.reversed ? word.end == to : word.start == from
                     let ends = clip.reversed ? word.start == from : word.end == to
                     let part = begins ? "Word start" : ends ? "Word end" : "Mid-word"
                     labels[id] = "\(track.name) · \(part)"
                     continue
                 }
-                guard audible.contains(trackID), rules.isProfane(word.text),
+                guard audible.contains(trackID), (clipped && rules.isProfane(word.text)) || missedPhrase(word.text),
                       streams.contains(where: { stream in
                           !(clip.censors ?? []).contains {
                               $0.stream == stream && $0.source.start <= from && $0.source.end >= to
@@ -66,7 +84,8 @@ struct CensorReview: Sendable {
                 let a = clip.timelineTime(atSource: from).clamped(clip.start, clip.end)
                 let b = clip.timelineTime(atSource: to).clamped(clip.start, clip.end)
                 guard a != b else { continue }
-                gaps.append(Gap(clipID: clip.id, track: track.name, start: min(a, b), end: max(a, b)))
+                let gap = Gap(clipID: clip.id, track: track.name, start: min(a, b), end: max(a, b))
+                if seen.insert(gap).inserted { gaps.append(gap) }
             }
         }
         gaps.sort { $0.start < $1.start }
