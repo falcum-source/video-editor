@@ -1,3 +1,4 @@
+import Combine
 import EditorCore
 import UIKit
 
@@ -10,6 +11,8 @@ final class TimelineClip: UIControl {
     private var images: [Int: UIImage] = [:]
     private var peaks: (low: [Float], high: [Float])?
     private var peakTask: Task<Void, Never>?
+    private var waitingForSound: AnyCancellable?
+    private var soundMuted = false
     private var title = ""
     private let slopes = CAShapeLayer()
     private let transitions = CAShapeLayer()
@@ -94,6 +97,7 @@ final class TimelineClip: UIControl {
     // A project refresh can change streams without changing the clip ID or its frame.
     private func invalidateMedia() {
         request = UUID()
+        waitingForSound = nil
         peakTask?.cancel()
         peakTask = nil
         peaks = nil
@@ -124,6 +128,7 @@ final class TimelineClip: UIControl {
             if words?.isEmpty == true { words = item.name.isEmpty ? graphic.name : item.name }
         } else if words != nil { title = "Title" }
         hasSound = !clip.freeze && (item.hasAudio || item.kind == .audio) && (audioOnly || model.project.playsOwnSound(clip))
+        soundMuted = hasSound && (clip.muted || track.muted)
         if hasSound, item.audioStreamCount > 1, clip.audioStreamIndex < item.audioStreamCount {
             let stream = item.audioStream(clip.audioStreamIndex)?.label ?? "Track \(clip.audioStreamIndex + 1)"
             title = (clip.playsAllAudioStreams ? "All audio tracks" : stream) + " · " + title
@@ -133,7 +138,8 @@ final class TimelineClip: UIControl {
         isAccessibilityElement = true
         compound = item.kind == .sequence
         linked = clip.linkID != nil
-        accessibilityValue = grouped ? (linked ? "Grouped, linked" : "Grouped") : (linked ? "Linked" : nil)
+        let state: String? = grouped ? (linked ? "Grouped, linked" : "Grouped") : (linked ? "Linked" : nil)
+        accessibilityValue = soundMuted ? (state.map { $0 + ", muted" } ?? "Muted") : state
         accessibilityHint = compound ? "Double tap the clip on the timeline or choose Open Nested Sequence in Clip actions." : nil
         isEnabled = !track.locked
         backgroundColor = audioOnly
@@ -177,7 +183,7 @@ final class TimelineClip: UIControl {
                 await self?.showPeaks(samples, token: token)
             }
         }
-        if let ready = model.waveforms.waveform(for: clip, of: item, completion: receive) { receive(ready) }
+        waitingForSound = model.waveforms.timelineWaveform(for: clip, of: item, receive: receive)
     }
 
     // A still has one cached picture. At high zoom several consecutive video tiles also
@@ -215,7 +221,7 @@ final class TimelineClip: UIControl {
         if let peaks, let context = UIGraphicsGetCurrentContext() {
             let half = waveHeight / 2
             let mid = bounds.height - half
-            context.setFillColor(UIColor(Studio.mint).cgColor)
+            context.setFillColor(UIColor(Studio.mint).withAlphaComponent(soundMuted ? 0.35 : 1).cgColor)
             for column in peaks.low.indices {
                 let top = mid - half * CGFloat(peaks.high[column])
                 let bottom = mid - half * CGFloat(peaks.low[column])

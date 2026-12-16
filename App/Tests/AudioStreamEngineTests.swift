@@ -1,4 +1,5 @@
 import AVFoundation
+import Combine
 import EditorCore
 import XCTest
 @testable import Editor
@@ -287,6 +288,7 @@ final class AudioStreamEngineTests: XCTestCase {
                        [entry.streams[1].trackID], "only the microphone")
     }
 
+    @MainActor
     func testWaveformPerStream() async throws {
         let (_, library, item) = try await importGame()
         let cache = WaveformCache(library: library, folder: root.appendingPathComponent("Waveforms"))
@@ -322,5 +324,37 @@ final class AudioStreamEngineTests: XCTestCase {
         var stale = item
         stale.fileName = "replacement.mov"
         XCTAssertNil(cache.waveform(for: stale, stream: 0) { result in XCTAssertNil(result) })
+
+        // A replacement with one audio track shares the media ID. Until Undo reopens
+        // the two-track source, the replacement must not select the first cached strip.
+        let original = try XCTUnwrap(library.entry(item.id))
+        let replacement = MediaLibrary.Loaded(asset: AVURLAsset(url: library.url(stale)), video: nil,
+                                              audio: original.audio, naturalSize: .zero,
+                                              preferredTransform: .identity, length: original.length)
+        library.install(replacement, for: item.id)
+        XCTAssertEqual(cache.waveform(for: all, of: item) { _ in XCTFail() }, both)
+
+        var received: [Waveform] = []
+        let wait = cache.timelineWaveform(for: all, of: item) { wave in
+            if let wave { received.append(wave) }
+        }
+        let recycled = cache.timelineWaveform(for: all, of: item) { _ in XCTFail("Recycled clip received peaks") }
+        recycled?.cancel()
+        XCTAssertNotNil(wait)
+        cache.sourceReopened(stale)
+        XCTAssertTrue(received.isEmpty)
+        library.install(original, for: item.id)
+        cache.sourceReopened(item)
+        cache.sourceReopened(item)
+        XCTAssertEqual(received, [try XCTUnwrap(both)])
+        wait?.cancel()
+
+        // Splitting after the merge restores exactly the selected microphone, even if muted.
+        var mic = all
+        mic.audioStream = 1
+        mic.muted = true
+        var strip: Waveform?
+        XCTAssertNil(cache.timelineWaveform(for: mic, of: item) { strip = $0 })
+        XCTAssertEqual(strip, second)
     }
 }
