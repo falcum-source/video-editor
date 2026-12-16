@@ -72,7 +72,21 @@ final class KeyframeGraphTests: XCTestCase {
         XCTAssertTrue(speed.isSelected)
         XCTAssertEqual(plot.label, "Speed graph")
         capture("Blur radius speed graph", in: app)
-        app.buttons["Close keyframe graph"].tap()
+        // Reflow the graph in place. The same key, mode and tools must
+        // remain available after rotating a medium-height sheet.
+        if UIDevice.current.userInterfaceIdiom == .phone { device.orientation = .landscapeLeft }
+        let close = app.buttons["Close keyframe graph"]
+        XCTAssertTrue(close.waitForHittable())
+        XCTAssertTrue(speed.isSelected)
+        XCTAssertEqual(plot.label, "Speed graph")
+        XCTAssertGreaterThanOrEqual(plot.frame.height, 100)
+        for item in [speed, close, zoom, easing] {
+            XCTAssertTrue(item.waitForHittable())
+            assertMinimumTouchTarget(item)
+            XCTAssertFalse(plot.frame.intersects(item.frame.insetBy(dx: 1, dy: 1)))
+        }
+        capture("Graph controls after reflow", in: app)
+        close.tap()
         XCTAssertTrue(speed.waitForNonExistence(timeout: 5))
     }
 
