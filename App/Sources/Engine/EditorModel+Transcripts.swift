@@ -110,7 +110,8 @@ extension EditorModel {
                 }
                 if let missed = request.quietLoss(in: result) {
                     if let review {
-                        review(TranscriptReplacement(request: request, result: result, streams: indices, missed: missed))
+                        review(TranscriptReplacement(request: request, result: result, streams: indices,
+                                                     missed: missed, run: progress.run))
                     } else {
                         let time = project.settings.frameRate.timecode(missed)
                         message = "Speech may be missing near \(time). Kept the saved transcript for \(item.name)."
@@ -138,6 +139,8 @@ extension EditorModel {
     /// Check both the editor and the on-disk version again after the prompt.
     @MainActor
     func acceptTranscriptReplacement(_ replacement: TranscriptReplacement) {
+        guard replacement.claim(currentRun: transcriptProgress.run),
+              !transcriptProgress.isCancelled else { return }
         let id = replacement.result.mediaID
         guard !isGone, !transcriptProgress.isRunning, replacement.request.source == id,
               replacement.request.matches(id, in: project, transcript: transcripts.transcript(id),

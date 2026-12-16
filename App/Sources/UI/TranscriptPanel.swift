@@ -129,7 +129,7 @@ struct TranscriptPanel: View {
         .alert("Some saved words may be missing", isPresented: Binding(
             get: { quietReplacement != nil }, set: { if !$0 { quietReplacement = nil } }
         ), presenting: quietReplacement) { replacement in
-            Button("Keep saved transcript", role: .cancel) {}
+            Button("Keep saved transcript", role: .cancel) { replacement.discard() }
             Button("Replace anyway", role: .destructive) {
                 model.acceptTranscriptReplacement(replacement)
                 showError()
@@ -179,7 +179,11 @@ struct TranscriptPanel: View {
             let code = Locale(identifier: language).language.languageCode?.identifier ?? "en"
             TranscriptCleanup(model: model, language: code)
         }
-        .onDisappear { model.player.pause() }
+        .onDisappear {
+            quietReplacement?.discard()
+            quietReplacement = nil
+            model.player.pause()
+        }
     }
 
     private var savedStreams: [Int] {

@@ -17,7 +17,7 @@ final class CaptionProgress: ObservableObject {
     /// Cancelled before its job had started (during the permission question).
     private(set) var isCancelled = false
     /// Which run a progress report belongs to: a late report from an earlier run is ignored.
-    private var run = 0
+    private(set) var run = 0
 
     /// Starts a run; false when one is already going on.
     func begin() -> Bool {
