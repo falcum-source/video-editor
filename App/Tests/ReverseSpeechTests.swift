@@ -71,7 +71,7 @@ final class ReverseSpeechTests: XCTestCase {
     }
 
     func testDelayCanCarryTheSavedWordIntoAFollowingRange() throws {
-        var (p, id) = try fixture(backwards: true)
+        let (p, id) = try fixture(backwards: true)
         let at = try XCTUnwrap(p.locate(id))
         let range = ExportRange.range(TimeRange(start: t(1.3), end: t(1.4)))
         XCTAssertNil(ReverseSpeech.first(in: p, range: range))
@@ -79,20 +79,33 @@ final class ReverseSpeechTests: XCTestCase {
         echo.parameters["time"] = Animatable(value: 200)
         echo.parameters["mix"] = Animatable(value: 1)
         echo.parameters["feedback"] = Animatable(value: 0)
-        p.tracks[at.track].clips[at.clip].audioEffects = [echo]
-        XCTAssertEqual(ReverseSpeech.first(in: p, range: range), t(0.75))
-        var lane = AudioLaneProgram()
-        lane.add(try XCTUnwrap(p.clip(id)), stream: 1)
-        let renderer = AudioLaneRenderer(lane, format: AudioFormat(sampleRate: 48_000, channels: 1, maxFrames: 512))
-        var samples = [Float](repeating: 0, count: 24_000)
-        samples.withUnsafeMutableBufferPointer { buffer in
-            for i in stride(from: 0, to: buffer.count, by: 257) {
-                renderer.render([buffer.baseAddress! + i], count: 1, frames: min(257, buffer.count - i),
-                                start: t(1 + Double(i) / 48_000), flicksPerSample: Double(Time.perSecond) / 48_000)
+        for onStrip in [false, true] {
+            var mix = p
+            let track = p.tracks[at.track].id
+            if onStrip {
+                let added = try mix.addMixEffect(.delay, to: .track(track))
+                for (key, value) in echo.parameters {
+                    try mix.setMixEffectParameter(key, of: added.id, in: .track(track), to: value.value, at: nil)
+                }
+            } else {
+                mix.tracks[at.track].clips[at.clip].audioEffects = [echo]
             }
+            XCTAssertEqual(ReverseSpeech.first(in: mix, range: range), t(0.75))
+            var lane = AudioLaneProgram()
+            lane.add(try XCTUnwrap(mix.clip(id)), stream: 1)
+            let paths = AudioPath.plan(mix.mixPaths(for: mix.tracks[at.track]), track: mix.tracks[at.track], metered: false)
+            lane.stages = try XCTUnwrap(paths.first).stages(meters: nil)
+            let renderer = AudioLaneRenderer(lane, format: AudioFormat(sampleRate: 48_000, channels: 1, maxFrames: 512))
+            var samples = [Float](repeating: 0, count: 24_000)
+            samples.withUnsafeMutableBufferPointer { buffer in
+                for i in stride(from: 0, to: buffer.count, by: 257) {
+                    renderer.render([buffer.baseAddress! + i], count: 1, frames: min(257, buffer.count - i),
+                                    start: t(1 + Double(i) / 48_000), flicksPerSample: Double(Time.perSecond) / 48_000)
+                }
+            }
+            XCTAssertGreaterThan(samples[14_400..<19_200].max() ?? 0, 0.45)
+            mix.tracks[at.track].clips[at.clip].muted = true
+            XCTAssertNil(ReverseSpeech.first(in: mix))
         }
-        XCTAssertGreaterThan(samples[14_400..<19_200].max() ?? 0, 0.45)
-        p.tracks[at.track].clips[at.clip].muted = true
-        XCTAssertNil(ReverseSpeech.first(in: p))
     }
 }

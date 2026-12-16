@@ -5,6 +5,7 @@ struct ExportQueueScreen: View {
     @ObservedObject var runner: ExportQueueRunner
     @State private var stopping: ExportQueueItem?
     @State private var clearing = false
+    @State private var reversedWords = Set<UUID>()
 
     var body: some View {
         List {
@@ -99,6 +100,13 @@ struct ExportQueueScreen: View {
                     }.accessibilityLabel("Options for " + item.projectName)
                 }
             }
+            if item.snapshot == nil, item.settings.audio != .none {
+                Label("No saved timeline to check. Listen for audible words before sharing.",
+                      systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
+            } else if reversedWords.contains(item.id) {
+                Label("Reverse can leave words audible. Check before sharing. Change Auto censor in the project and queue a new export to update it.",
+                      systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
+            }
             switch item.status {
             case .waiting: Label("Waiting", systemImage: "clock")
             case .running:
@@ -122,5 +130,13 @@ struct ExportQueueScreen: View {
         }
         .font(.footnote)
         .buttonStyle(.borderless)
+        .task(id: item.id) {
+            guard item.settings.audio != .none, let snapshot = item.snapshot else { return }
+            let range = item.settings.range
+            let risk = await Task.detached(priority: .utility) {
+                ReverseSpeech.first(in: snapshot, range: range) != nil
+            }.value
+            if risk && !Task.isCancelled { reversedWords.insert(item.id) }
+        }
     }
 }

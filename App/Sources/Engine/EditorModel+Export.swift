@@ -41,6 +41,7 @@ extension EditorModel {
             job.fail(Failure.alreadyExporting)
             return job
         }
+        let reviewed = rootProject
         job.start { [weak self] in
             guard let self else { throw CancellationError() }
             guard ExportCapabilities.supports(settings.codec) else { throw ExportError.codecNotSupported(settings.codec) }
@@ -49,6 +50,7 @@ extension EditorModel {
             await self.waitForReversedMedia()
             let project = self.rootProject.withoutGradePreviews()   // the whole project, also while a nested sequence is open
             let resolved = try settings.resolved(for: project)
+            try self.checkReverseSpeech(after: reviewed, range: resolved.range, audio: resolved.audio != .none)
             let textTracks = try ExportTextTracks.make(settings, project: project, export: resolved)
             // Without burned-in captions: their tracks hidden in what is drawn (ExportSettings.includeCaptions).
             let drawn = settings.includeCaptions ? project : project.hidingCaptions()
@@ -80,12 +82,14 @@ extension EditorModel {
             job.fail(Failure.alreadyExporting)
             return job
         }
+        let reviewed = rootProject
         job.start { [weak self] in
             guard let self else { throw CancellationError() }
             await self.openForExport()
             await self.waitForReversedMedia()
             let project = self.rootProject   // the whole project, also while a nested sequence is open
             let range = try settings.resolvedRange(for: project)
+            try self.checkReverseSpeech(after: reviewed, range: range, audio: true)
             let sources = try self.validateExportSources(project, range: range, video: false, audio: true)
             guard let built = CompositionBuilder.build(project, library: self.library, filler: self.filler,
                                                        exportAudio: sources) else {
@@ -98,6 +102,14 @@ extension EditorModel {
             return ExportJob.Prepared(request: request, estimatedBytes: settings.estimatedFileSize(duration: range.duration))
         }
         return job
+    }
+
+    /// Opening media or waiting on a reversed copy can outlive the export
+    /// prompt. Never reuse consent for a different mix.
+    private func checkReverseSpeech(after reviewed: Project, range: TimeRange, audio: Bool) throws {
+        guard !exportOnly, audio, reviewed != rootProject,
+              ReverseSpeech.first(in: rootProject, range: .range(range)) != nil else { return }
+        throw ExportError.failed("The timeline changed. Check the saved Reverse edits and try exporting again.")
     }
 
     /// A snapshot keeps the edit decisions, but its source files can go offline before the queue reaches it.
