@@ -39,6 +39,7 @@ pub mod look;
 pub mod lut;
 pub mod masks;
 pub mod place;
+pub mod shapes;
 pub mod title_motion;
 pub mod transitions;
 

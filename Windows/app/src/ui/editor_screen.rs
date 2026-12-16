@@ -205,6 +205,15 @@ impl EditorScreen {
         if scene.name == "export-queue" { self.export_queue.set_up_demo(self.editor.project()); }
         if scene.name == "library" { self.workspaces.focus(Panel::Library); }
         if scene.name == "templates" { self.workspaces.focus(Panel::Templates); }
+        if scene.name == "template-edit" {
+            // A lower third placed and selected: its Template card in Effect Controls.
+            use editor_core::templates::{GraphicTemplate, TemplateOptions};
+            let mut options = TemplateOptions::defaults(GraphicTemplate::LowerThird);
+            options.set_field("text", "Jane Doe");
+            options.set_field("detail", "Director of photography");
+            super::templates_panel::add(&mut self.editor, GraphicTemplate::LowerThird, &options, Time::seconds(1.0), false);
+            self.editor.seek(Time::seconds(3.0));
+        }
         if scene.name == "transcript" { self.workspaces.focus(Panel::Transcript); }
         if scene.name == "remix" { self.remix.set_up_demo(&mut self.editor); }
         if scene.name == "track-keys" {
