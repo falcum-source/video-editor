@@ -81,4 +81,89 @@ final class CaptionNameScopeTests: XCTestCase {
         try store.save(Transcript(mediaID: b.id, locale: "en", words: [word]))
         XCTAssertNil(store.captionSpeakerNames(in: project, track: track)[0])
     }
+
+    func testSplitKeepsNamesButUnplacedCopiesNeedTheirOwnEvidence() throws {
+        var project = Project(name: "Split")
+        let item = MediaItem(name: "Voice", kind: .audio, fileName: "voice.m4a", duration: Time(seconds: 6), hasAudio: true)
+        project.media = [item]
+        let source = try project.insert(media: item.id, inTrack: project.audioTracks[0].id, at: .zero)
+        let store = TranscriptStore(folder: folder, media: project.media)
+        let words = ["I", "saw", "that"].enumerated().map { i, text in
+            TranscriptWord(text: text, start: Time(seconds: 0.1 + Double(i) * 0.65),
+                           duration: Time(seconds: 0.41), speaker: 0)
+        }
+        try store.save(Transcript(mediaID: item.id, locale: "en", words: words, speakers: ["Anna"]))
+        let style = CaptionStyle().withSpeakerColors(count: 2)
+        let spoken = Project.captionWords(CaptionTranscript.words(project, files: store.all))
+        let lines = Project.timedCaptionLines(spoken, style: style, frameRate: project.settings.frameRate)
+        let track = try project.addCaptions(timed: lines, style: style)
+        let title = try XCTUnwrap(project.track(track)?.clips.first)
+        var history = History(project)
+        func name(_ range: ExportRange = .whole) -> String? {
+            store.exportSpeakerNames(in: history.project, track: track, range: range)[0]
+        }
+        for clip in [source, title] {
+            _ = try history.perform("Split") { try $0.split(clip.id, at: Time(seconds: 0.56)) }
+            XCTAssertEqual(name(), "Anna")
+            _ = history.undo()
+            XCTAssertEqual(name(), "Anna")
+            _ = history.redo()
+            XCTAssertEqual(name(), "Anna")
+            for part in try XCTUnwrap(history.project.track(track)).clips {
+                XCTAssertEqual(part.title?.color, title.title?.color)
+            }
+            _ = history.undo()
+        }
+        _ = try history.perform("Trim") { try $0.trimStart(title.id, to: Time(seconds: 0.65)) }
+        XCTAssertNil(name(), "A trim that moves all word onsets no longer matches the recording")
+        _ = history.undo()
+        let copy = try history.perform("Duplicate") { try $0.duplicate(title.id) }
+        XCTAssertNil(name())
+        XCTAssertEqual(name(.clip(title.id)), "Anna")
+        XCTAssertNil(name(.clip(copy.id)))
+        try history.perform("Disable") { try $0.setClipEnabled(copy.id, to: false) }
+        XCTAssertEqual(name(), "Anna")
+        _ = history.undo()
+        XCTAssertNil(name())
+    }
+
+    func testLateRenameAndNewMicrophoneCannotExportOldIdentity() throws {
+        var project = Project(name: "Shared")
+        let item = MediaItem(name: "Voice", kind: .audio, fileName: "voice.m4a", duration: Time(seconds: 2), hasAudio: true)
+        project.media = [item]
+        _ = try project.insert(media: item.id, inTrack: project.audioTracks[0].id, at: .zero)
+        let first = TranscriptStore(folder: folder, media: project.media)
+        let word = TranscriptWord(text: "Hi", start: .zero, duration: Time(seconds: 0.5), speaker: 0)
+        var file = Transcript(mediaID: item.id, locale: "en", words: [word], speakers: ["Private"])
+        try first.saveDetected([item.id: file], streams: [item.id: [1]], chosen: [item.id])
+        let words = Project.captionWords(CaptionTranscript.words(project, files: first.all))
+        let track = try project.addCaptions(timed: Project.timedCaptionLines(words, frameRate: project.settings.frameRate))
+        let second = TranscriptStore(folder: folder, media: project.media)
+        func name(_ store: TranscriptStore) -> String? {
+            store.exportSpeakerNames(in: project, track: track, range: .whole)[0]
+        }
+        XCTAssertEqual(name(second), "Private")
+        file.speakers = ["Guest"]
+        try first.save(file)
+        XCTAssertEqual(name(first), "Guest")
+        XCTAssertNil(name(second))
+        let third = TranscriptStore(folder: folder, media: project.media)
+        XCTAssertEqual(name(third), "Guest")
+        try first.save(file, streams: [0])
+        XCTAssertNil(name(third), "Changing only the microphone invalidates the earlier editor's preview")
+        XCTAssertEqual(name(first), "Guest")
+    }
+
+    func testDetachedNamesCheckNewFilesAtExport() throws {
+        var project = Project(name: "Detached")
+        let words = [TranscribedWord(text: "Hi", start: .zero, duration: Time(seconds: 1), speaker: 0)]
+        let track = try project.addCaptions(timed: Project.timedCaptionLines(words, frameRate: project.settings.frameRate))
+        let first = TranscriptStore(folder: folder)
+        try first.save(Transcript(mediaID: UUID(), locale: "en", words: [], speakers: ["Anna"]))
+        let second = TranscriptStore(folder: folder)
+        func name() -> String? { second.exportSpeakerNames(in: project, track: track, range: .whole)[0] }
+        XCTAssertEqual(name(), "Anna")
+        try first.save(Transcript(mediaID: UUID(), locale: "en", words: [], speakers: ["Guest"]))
+        XCTAssertNil(name())
+    }
 }

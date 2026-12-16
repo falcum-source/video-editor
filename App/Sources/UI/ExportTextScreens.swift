@@ -11,11 +11,22 @@ struct SubtitleExportScreen: View {
     @State private var speakerVoices = false
     @State private var file: SubtitleFile?
     @State private var failure: String?
+    private struct Preview: Equatable {
+        let project: Project
+        let track: UUID?
+        let range: ExportRange
+        let format: SubtitleFormat
+        let styled: Bool
+        let voices: Bool
+    }
+    @State private var rendered: (request: Preview, text: String, names: [Int: String])?
 
     var body: some View {
         let tracks = model.subtitleTracks
         let track = CaptionExport.selection(in: tracks, explicit: trackID)
         let canName = format == .webVTT && (track.map { model.hasSubtitleSpeakers(on: $0, range: range) } ?? false)
+        let request = Preview(project: model.rootProject, track: track?.id, range: range, format: format,
+                              styled: format != .plainText && styled, voices: canName && speakerVoices)
         Form {
             Section {
                 ExportTextRange(range: range)
@@ -58,10 +69,19 @@ struct SubtitleExportScreen: View {
                         .foregroundStyle(.secondary)
                 }
             }
-            if let track {
-                output(track: track.id, keepStyling: format != .plainText && styled,
-                       includeNames: canName && speakerVoices)
+            if let track, let rendered, rendered.request == request {
+                output(track: track.id, keepStyling: request.styled, includeNames: request.voices,
+                       text: rendered.text, names: rendered.names)
             }
+        }
+        // Checking names reads saved transcripts. Do it once when the request
+        // changes, then revalidate at the actual copy/share action.
+        .task(id: request) {
+            guard !Task.isCancelled else { return }
+            guard let id = request.track else { rendered = nil; return }
+            let preview = model.subtitlePreview(format: request.format, track: id, keepStyling: request.styled,
+                                                range: request.range, speakerVoices: request.voices)
+            rendered = (request, preview.text, preview.names)
         }
         .environment(\.defaultMinListRowHeight, 44)
         .onChange(of: track?.id) { _, _ in speakerVoices = false }
@@ -77,9 +97,8 @@ struct SubtitleExportScreen: View {
     }
 
     @ViewBuilder
-    private func output(track: UUID, keepStyling: Bool, includeNames: Bool) -> some View {
-        let text = model.subtitleText(format: format, track: track, keepStyling: keepStyling,
-                                      range: range, speakerVoices: includeNames)
+    private func output(track: UUID, keepStyling: Bool, includeNames: Bool,
+                        text: String, names: [Int: String]) -> some View {
         // WebVTT has a header even when there are no cues in the chosen range.
         if text.isEmpty || (format == .webVTT && !text.contains("-->")) {
             Text("No words on this track in the export range. Choose another track or change Include on the Export screen.")
@@ -90,14 +109,17 @@ struct SubtitleExportScreen: View {
                     do {
                         let url = try model.exportSubtitles(format: format, track: track,
                                                             keepStyling: keepStyling, range: range,
-                                                            speakerVoices: includeNames)
+                                                            speakerVoices: includeNames, reviewedNames: names)
                         file = SubtitleFile(url: url)
                     } catch { failure = error.localizedDescription }
                 } label: {
                     Label("Share or save .\(format.fileExtension)", systemImage: "square.and.arrow.up")
                         .frame(minHeight: 44)
                 }
-                ExportTextCopyButton(text: text, label: "Copy subtitles")
+                ExportTextCopyButton(text: text, label: "Copy subtitles", refresh: {
+                    model.subtitleText(format: format, track: track, keepStyling: keepStyling,
+                                       range: range, speakerVoices: includeNames, reviewedNames: names)
+                })
             }
             Section("Preview") {
                 Text(verbatim: String(text.prefix(1200)))
@@ -180,11 +202,12 @@ private struct ExportTextRange: View {
 private struct ExportTextCopyButton: View {
     let text: String
     let label: String
+    var refresh: (() -> String)? = nil
     @State private var copied = false
 
     var body: some View {
         Button {
-            UIPasteboard.general.string = text
+            UIPasteboard.general.string = refresh?() ?? text
             copied = true
         } label: {
             Label(copied ? "Copied" : label, systemImage: copied ? "checkmark" : "doc.on.doc")

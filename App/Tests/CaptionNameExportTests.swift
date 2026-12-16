@@ -46,4 +46,47 @@ final class CaptionNameExportTests: XCTestCase {
         XCTAssertEqual(export().components(separatedBy: "<v Guest>").count, 3)
         XCTAssertFalse(model.subtitleText(format: .webVTT, track: track).contains("<v "))
     }
+
+    @MainActor
+    func testCopyAndFileRecheckNamesAfterAnotherWindowChangesThePreview() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = ProjectStore(root: root)
+        var project = try store.create(name: "Late edit")
+        let words = [TranscribedWord(text: "Hi", start: .zero, duration: Time(seconds: 1), speaker: 0)]
+        let track = try project.addCaptions(timed: Project.timedCaptionLines(words, frameRate: project.settings.frameRate))
+        try store.save(project)
+        let model = EditorModel(project: project, store: store)
+        defer { model.close() }
+        var file = Transcript(mediaID: UUID(), locale: "en", words: [], speakers: ["Private"])
+        try model.transcripts.save(file)
+        func text() -> String { model.subtitleText(format: .webVTT, track: track, speakerVoices: true) }
+        func shared() throws -> String {
+            let url = try model.exportSubtitles(format: .webVTT, track: track, speakerVoices: true)
+            defer { CaptionExport.finishSharing(url) }
+            return try String(contentsOf: url, encoding: .utf8)
+        }
+        XCTAssertTrue(text().contains("<v Private>"))
+        let alias = try DialogueSpeakerNames(folder: store.folder(project.id), sequence: nil, track: track)
+        try alias.replacing(0, with: "Guest")
+        let preview = model.subtitlePreview(format: .webVTT, track: track, keepStyling: false,
+                                            range: .whole, speakerVoices: true)
+        XCTAssertTrue(preview.text.contains("<v Guest>"))
+        try DialogueSpeakerNames(folder: store.folder(project.id), sequence: nil, track: track).replacing(0, with: "")
+        let copy = model.subtitleText(format: .webVTT, track: track, speakerVoices: true, reviewedNames: preview.names)
+        XCTAssertTrue(copy.contains("<v Speaker 1>"))
+        let url = try model.exportSubtitles(format: .webVTT, track: track, speakerVoices: true, reviewedNames: preview.names)
+        defer { CaptionExport.finishSharing(url) }
+        XCTAssertEqual(try String(contentsOf: url, encoding: .utf8), copy)
+        let other = TranscriptStore(folder: model.transcripts.folder)
+        file.speakers = ["New"]
+        try other.save(file)
+        XCTAssertTrue(text().contains("<v Speaker 1>"))
+        XCTAssertEqual(try shared(), text())
+        try alias.replacing(0, with: "Guest")
+        XCTAssertTrue(text().contains("<v Guest>"))
+        XCTAssertEqual(try shared(), text())
+        try Data("broken".utf8).write(to: alias.file, options: .atomic)
+        XCTAssertTrue(try shared().contains("<v Speaker 1>"))
+    }
 }

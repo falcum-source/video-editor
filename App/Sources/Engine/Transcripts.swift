@@ -96,19 +96,47 @@ final class TranscriptStore: ObservableObject {
 
     // A cut, nested focus or Undo can change the owners without a transcript edit.
     // Keep one copy-on-write snapshot so the picker needn't remap every playback tick.
-    private var cachedTimelineNames: (project: Project, track: UUID?, names: [Int: String])?
+    private var cachedTimelineNames: (project: Project, track: UUID?, window: TimeRange?, names: [Int: String])?
 
-    func captionSpeakerNames(in project: Project, track: UUID? = nil) -> [Int: String] {
-        if let cached = cachedTimelineNames, cached.track == track, cached.project == project { return cached.names }
-        let names = timelineNames(in: project, track: track)
-        cachedTimelineNames = (project, track, names)
+    // Resolve again for each explicit preview, copy or file export. Other
+    // windows can replace a transcript without changing this editor's project.
+    // Never use this disk check in the playback or picker refresh path.
+    func exportSpeakerNames(in project: Project, track: UUID, range: ExportRange) -> [Int: String] {
+        guard let window = range.resolve(in: project) else { return [:] }
+        let names = captionSpeakerNames(in: project, track: track, window: window)
+        guard !names.isEmpty else { return [:] }
+        do {
+            var ids = Set(project.transcribedClips().map { $0.clip.mediaID })
+            if usesDetachedNames(in: project) {
+                // A second window can also add a conflicting standalone dictionary.
+                let files = try FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)
+                let saved = Set(files.filter { $0.pathExtension == "json" }.compactMap {
+                    UUID(uuidString: $0.deletingPathExtension().lastPathComponent)
+                })
+                guard saved == Set(all.keys) else { return [:] }
+                ids.formUnion(saved)
+            }
+            try checkCurrent(ids)
+            return names
+        } catch { return [:] }
+    }
+
+    func captionSpeakerNames(in project: Project, track: UUID? = nil, window: TimeRange? = nil) -> [Int: String] {
+        if let cached = cachedTimelineNames, cached.track == track, cached.window == window,
+           cached.project == project { return cached.names }
+        let names = timelineNames(in: project, track: track, window: window)
+        cachedTimelineNames = (project, track, window, names)
         return names
     }
 
-    private func timelineNames(in project: Project, track: UUID?) -> [Int: String] {
+    private func usesDetachedNames(in project: Project) -> Bool {
+        all.values.allSatisfy { $0.words.isEmpty } && project.media.allSatisfy { all[$0.id] == nil }
+    }
+
+    private func timelineNames(in project: Project, track: UUID?, window: TimeRange?) -> [Int: String] {
         // Standalone titles can have a name dictionary without any recording.
         if all.isEmpty { return [:] }
-        if all.values.allSatisfy({ $0.words.isEmpty }), project.media.allSatisfy({ all[$0.id] == nil }) {
+        if usesDetachedNames(in: project) {
             return captionSpeakerNames
         }
         let rate = project.settings.frameRate
@@ -132,11 +160,19 @@ final class TranscriptStore: ObservableObject {
         // Title words keep only an integer, including after their source has
         // been relinked or corrected. Require evidence for every occurrence
         // before naming that number. Allow frame snapping and spelling edits.
-        for clip in captions.clips where clip.graphic == nil {
+        for clip in captions.clips where clip.graphic == nil && clip.isEnabled {
+            if let window, clip.start >= window.end || clip.end <= window.start { continue }
             guard let title = clip.title else { continue }
+            // Split and trim retain the original title words on both sides.
+            // Hidden onsets must not masquerade as speech at the cut. Each
+            // number still needs independent evidence inside this copy.
+            var used = Set<Int>(), visible = Set<Int>()
             for word in title.words {
                 guard let id = word.speaker, names[id] != nil else { continue }
-                let time = clip.timelineTime(atSource: word.start).clamped(clip.start, clip.end)
+                used.insert(id)
+                let time = clip.timelineTime(atSource: word.start)
+                guard time >= clip.start && time < clip.end else { continue }
+                visible.insert(id)
                 let frame = rate.frameIndex(at: time)
                 if let exact = starts[frame] {
                     if exact != id { names[id] = nil }
@@ -145,6 +181,7 @@ final class TranscriptStore: ObservableObject {
                     if (before ?? after) != id || (after ?? before) != id { names[id] = nil }
                 }
             }
+            for id in used.subtracting(visible) { names[id] = nil }
         }
         return names
     }
