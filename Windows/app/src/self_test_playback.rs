@@ -63,6 +63,12 @@ pub fn run_checks(folder: &Path, report: &mut Report) {
             report.step(&format!("play at {speed}×"), |r| { play_check(r, &path, speed, long); Ok(()) });
         }
     }
+    // The owner's complaint: the preview lagging once a clip has effects. The preview's own drawing thread, as it
+    // plays a 1080p clip with three effects and a look.
+    if made {
+        report.group("playback: effects (1080p, three effects and a look)");
+        report.step("play with effects", |r| effects_play_check(r, &media, &path));
+    }
     report.group("export: smart rendering");
     report.step("smart rendering", |r| smart_render_check(r, folder));
     report.group("playback: clock");
@@ -211,6 +217,87 @@ fn play_check(r: &mut Report, path: &Path, speed: f64, frames_in_file: u32) {
     r.check(&format!("play at {speed}× (30 fps out)"), frames > 0,
             format!("{late} of {frames} frames late ({share:.1}%); {decoded} pictures decoded ({:.0} a second); {} jumps; {} on the graphics chip, {} on the processor",
                     decoded as f64 / start.elapsed().as_secs_f64(), m.seeks.saturating_sub(before.seeks), m.gpu_decoders, m.cpu_decoders));
+}
+
+/// Plays `path` (1080p, 30 fps) for 4 s in a 1080p project as the preview does when a clip has effects: each screen
+/// refresh builds the frame's layers from what is decoded, asks the preview's drawing thread for the frame (on the
+/// graphics card when there is one, else the processor) and has the next frames drawn ahead. A frame is late when
+/// its own drawing never showed while the clock was in it.
+fn effects_play_check(r: &mut Report, media_dir: &Path, path: &Path) -> Result<(), String> {
+    use crate::export::plan::Timeline;
+    use crate::ui::program::{build_layers, Canvas, Key, Program, Scene, Shown};
+    use editor_core::{FrameRate, PlaceMode, Project};
+    use std::sync::Arc;
+    let probe = media::probe(path)?;
+    let mut p = Project::new("Effects");
+    (p.settings.width, p.settings.height, p.settings.frame_rate) = (1920, 1080, FrameRate::new(FPS as i64, 1));
+    p.settings.size_chosen = true;
+    let item = super::win::item("bars", path, &probe);
+    let id = item.id;
+    p.media.push(item);
+    let track = p.tracks[0].id;
+    let clip = p.insert(id, track, Time::ZERO, PlaceMode::NearestFree, false).map_err(|e| format!("place: {e:?}"))?;
+    let key = |v: f64| serde_json::json!({"value": v, "keyframes": []});
+    p.adjust(clip.id, |c| {
+        c.effects = vec![
+            serde_json::json!({"id": editor_core::Id::new(), "kind": "gaussianBlur", "enabled": true, "parameters": {"radius": key(8.0)}}),
+            serde_json::json!({"id": editor_core::Id::new(), "kind": "vignette", "enabled": true, "parameters": {"intensity": key(0.8), "radius": key(1.0)}}),
+            serde_json::json!({"id": editor_core::Id::new(), "kind": "filmGrain", "enabled": true, "parameters": {"amount": key(0.4), "size": key(1.5)}}),
+        ];
+        c.color = serde_json::json!({"exposure": 0.3, "saturation": 1.2, "lut": {"id": "builtin.tealOrange", "name": "Teal", "intensity": 0.7}});
+    }).map_err(|e| format!("effects: {e:?}"))?;
+    let project = Arc::new(p);
+    let timeline = Arc::new(Timeline::new(&project));
+    let server = FrameServer::new();
+    let mut program = Program::new(Arc::new(|| {}));
+    // While playing the preview draws full frames at half its width (960 for a 1920 preview), from pictures decoded
+    // that size.
+    let canvas = Canvas { width: PREVIEW_WIDTH / 2, height: PREVIEW_WIDTH / 2 * 9 / 16, frame: project.frame() };
+    let at = |n: u64| Time(Time::PER_SECOND * n as i64 / FPS as i64);
+    let scene = |t: Time, layers| Scene { project: project.clone(), timeline: timeline.clone(), folder: media_dir.to_path_buf(),
+                                          layers, canvas, time: t, read_back: false };
+    // The first frame decoded and drawn before the clock starts, as when play is pressed on a frame on screen.
+    let first = wait_for(Duration::from_secs(30), || {
+        let layers = build_layers(&project, &timeline, at(0), media_dir, true, &mut |f: &Path, s: Time, _| server.frame(f, s, true, canvas.width));
+        let ready = layers.iter().all(|l| l.picture.as_ref().is_some_and(|f| f.time == at(0)));
+        let k = Key::new(at(0), 1, canvas, &layers);
+        match program.show(k, || scene(at(0), layers)) { Shown::Ready(_) if ready => Some(()), _ => None }
+    });
+    if first.is_none() { r.check("play with effects", false, "the first frame was never drawn"); return Ok(()); }
+    let start = Instant::now();
+    let (mut late, mut frames, mut current, mut got) = (0u32, 0u32, u64::MAX, false);
+    while start.elapsed().as_secs_f64() < 4.0 {
+        let out = (start.elapsed().as_secs_f64() * FPS as f64) as u64;
+        let t = at(out);
+        let layers = build_layers(&project, &timeline, t, media_dir, true, &mut |f: &Path, s: Time, _| server.frame(f, s, true, canvas.width));
+        let exact = layers.iter().all(|l| l.picture.as_ref().is_some_and(|f| f.time == l.clip.source_time(t)));
+        let k = Key::new(t, 1, canvas, &layers);
+        let on_time = exact && matches!(program.show(k, || scene(t, layers)), Shown::Ready(_));
+        // The next frames, from what reading ahead has decoded, as the preview draws them ahead.
+        for n in 1..=4 {
+            let ahead = at(out + n);
+            let layers = build_layers(&project, &timeline, ahead, media_dir, true, &mut |f: &Path, s: Time, _| server.cached(f, s, canvas.width));
+            if layers.iter().all(|l| l.picture.is_some()) {
+                let k = Key::new(ahead, 1, canvas, &layers);
+                program.prepare(k, || scene(ahead, layers));
+            }
+        }
+        if out != current {
+            if current != u64::MAX { frames += 1; if !got { late += 1; } }
+            current = out;
+            got = on_time;
+        } else {
+            got |= on_time;
+        }
+        std::thread::sleep(Duration::from_millis(4));
+    }
+    let share = if frames > 0 { late as f64 * 100.0 / frames as f64 } else { 100.0 };
+    let info = program.renderer().unwrap_or_default();
+    r.check("play with effects (30 fps out)", frames > 0,
+            format!("{late} of {frames} frames late ({share:.1}%); drawn on the {}{}, the last frame in {:.1} ms ({}×{})",
+                    info.name, info.why.map(|w| format!(" ({w})")).unwrap_or_default(), info.last.as_secs_f64() * 1000.0,
+                    canvas.width, canvas.height));
+    Ok(())
 }
 
 /// Playback follows the sound card's clock (the picture is the frame the sound is in), so picture and sound can't
