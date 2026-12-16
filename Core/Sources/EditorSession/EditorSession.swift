@@ -1053,6 +1053,14 @@ public final class EditorSession {
             guard let mic = VoiceMic(rawValue: try need(r.voiceMic)) else { throw EditError.outOfRange }
             try perform("Microphone") { try $0.setMixVoiceMic(mic, of: effect, in: strip) }
 
+        case "closeGaps":
+            let id = try need(r.trackID)
+            try perform("Close gaps") { try $0.closeGaps(on: id) }
+        case "newSequence":
+            out.sequenceID = try history.perform("New sequence") { try $0.newSequence(name: r.name ?? "") }
+        case "duplicateSequence":
+            let id = try need(r.sequenceID)
+            out.sequenceID = try history.perform("Duplicate sequence") { try $0.duplicateSequence(id) }
         case "highlights":
             let media = try need(r.mediaID), action = try need(r.highlightAction)
             var signals = try need(r.highlightSignals)

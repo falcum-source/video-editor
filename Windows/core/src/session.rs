@@ -1082,6 +1082,18 @@ impl Session {
                 let (strip, e, mic) = (mix_strip(&r)?, need(r.effect_id)?, need(r.voice_mic.clone())?);
                 edit(perform(h, open, "Microphone", |p| p.set_mix_voice_mic(&mic, e, strip)))?;
             }
+            "closeGaps" => {
+                let id = need(r.track_id)?;
+                edit(perform(h, open, "Close gaps", |p| p.close_gaps(id)))?;
+            }
+            "newSequence" => {
+                let name = r.name.clone().unwrap_or_default();
+                out["sequenceID"] = json!(edit(perform(h, None, "New sequence", |p| p.new_sequence(&name)))?);
+            }
+            "duplicateSequence" => {
+                let id = need(r.sequence_id)?;
+                out["sequenceID"] = json!(edit(perform(h, None, "Duplicate sequence", |p| p.duplicate_sequence(id)))?);
+            }
             "highlights" => {
                 use crate::highlights::*;
                 let (media, action) = (need(r.media_id)?, need(r.highlight_action.clone())?);
