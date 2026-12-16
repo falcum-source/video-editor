@@ -5,7 +5,7 @@ import XCTest
 final class GameDialogueUITests: XCTestCase {
     @MainActor
     private func capture(_ name: String, in app: XCUIApplication) {
-        let shot = XCTAttachment(screenshot: app.screenshot())
+        let shot = XCTAttachment(screenshot: app.editorScreenshot())
         shot.name = name
         shot.lifetime = .keepAlways
         add(shot)

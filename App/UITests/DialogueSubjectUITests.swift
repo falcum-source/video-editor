@@ -46,7 +46,7 @@ final class DialogueSubjectUITests: XCTestCase {
         let end = picture.coordinate(withNormalizedOffset: CGVector(dx: 0.32, dy: 0.61))
         start.press(forDuration: 0.08, thenDragTo: end)
         XCTAssertTrue(track.waitForHittable())
-        let shot = XCTAttachment(screenshot: app.screenshot())
+        let shot = XCTAttachment(screenshot: app.editorScreenshot())
         shot.name = "Follow Nova · manual subject selection"
         shot.lifetime = .keepAlways
         add(shot)
