@@ -12,6 +12,7 @@ pub mod audio_sync;
 pub mod beats;
 pub mod bins;
 pub mod caption_listening;
+pub mod captions;
 pub mod censor;
 pub mod chapters;
 pub mod clipboard;
