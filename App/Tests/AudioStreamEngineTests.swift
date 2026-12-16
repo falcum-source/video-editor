@@ -23,12 +23,12 @@ final class AudioStreamEngineTests: XCTestCase {
 
     /// A two-second QuickTime movie with a picture and two sound tracks: a 440 Hz "Game" track and a 1 kHz "Mic"
     /// track, written with AVAssetWriter (each track copied as it is from files of its own).
-    private func gameRecording() async throws -> URL {
+    private func gameRecording(micSeconds: Double = 2) async throws -> URL {
         let video = root.appendingPathComponent("picture.mov")
         let game = root.appendingPathComponent("game.m4a"), mic = root.appendingPathComponent("mic.m4a")
         try await SampleMedia.makeVideo(at: video, width: 160, height: 90, seconds: 2, color: SampleMedia.demoRed)
         try SampleMedia.makeTone(at: game, seconds: 2, frequency: 440)
-        try SampleMedia.makeTone(at: mic, seconds: 2, frequency: 1000)
+        try SampleMedia.makeTone(at: mic, seconds: micSeconds, frequency: 1000)
         let out = root.appendingPathComponent("match.mov")
         try? FileManager.default.removeItem(at: out)
         let writer = try AVAssetWriter(outputURL: out, fileType: .mov)
@@ -135,6 +135,10 @@ final class AudioStreamEngineTests: XCTestCase {
         let library = MediaLibrary(folder: store.mediaFolder(project.id))
         let source = try await gameRecording()
         var item = try await library.importFile(at: source)
+        let ids = try XCTUnwrap(item.audioStreams).map(\.trackID)
+        let old = ReversedMedia.urls(for: item, mediaFolder: library.folder).audio
+        try FileManager.default.createDirectory(at: old.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data("Unverified index-only CAF".utf8).write(to: old)
         item.audioStreams = nil
         project.media.append(item)
         let track = try XCTUnwrap(project.videoTracks.first)
@@ -152,6 +156,8 @@ final class AudioStreamEngineTests: XCTestCase {
             await editor.waitForReversedMedia()
             let copy = try XCTUnwrap(editor.library.reversed.entry(item.id))
             XCTAssertNotNil(copy.video)
+            XCTAssertEqual(copy.sourceTrackIDs, ids)
+            XCTAssertFalse(copy.assets.contains { $0.url == old })
             XCTAssertNotNil(copy.audio(stream: 0))
             XCTAssertNotNil(copy.audio(stream: 1))
         }
@@ -229,6 +235,59 @@ final class AudioStreamEngineTests: XCTestCase {
     }
 
     @MainActor
+    func testAlreadyCensoredRecordingCannotLeakThroughSwappedSiblingTrack() async throws {
+        let store = ProjectStore(root: root.appendingPathComponent("Projects"))
+        var original = try store.create(name: "Protected speech")
+        let model = EditorModel(project: original, store: store)
+        defer { model.close() }
+        let library = model.library
+        let recording = try await gameRecording()
+        let item = try await library.importFile(at: recording, name: "Match")
+        let tone = root.appendingPathComponent("Other.m4a")
+        try SampleMedia.makeTone(at: tone, seconds: 1)
+        let other = try await library.importFile(at: tone)
+        original.media.append(contentsOf: [item, other])
+        let entry = try XCTUnwrap(library.entry(item.id))
+        XCTAssertEqual(entry.audioTracks.count, 2)
+        var swapped = entry
+        swapped.audioTracks.reverse()
+        let word = TranscriptWord(text: "secret", start: Time(seconds: 1), duration: Time(seconds: 0.3))
+        let files = [item.id: Transcript(mediaID: item.id, locale: "en", words: [word])]
+        let cleanup = CaptionCleanup(profanity: .mask, extraProfanity: ["secret"])
+        let mic = [item.id: [1]]
+        for layout in [AudioStreamLayout.separate, .merged] {
+            var project = original
+            let picture = try project.insert(media: item.id, inTrack: project.videoTracks[0].id, at: .zero, streams: layout)
+            let later = try project.insert(media: other.id, inTrack: project.audioTracks[0].id, at: picture.range.end)
+            let hit = try XCTUnwrap(project.censorHits(files, cleanup: cleanup, sourceStreams: mic).first)
+            try project.autoCensor(files, choices: [hit.id: .bleep], cleanup: cleanup, pitch: 880,
+                                   level: 0.35, sourceStreams: mic)
+            library.install(entry, for: item.id)
+            try model.validateExportSources(project, range: picture.range, video: true, audio: true)
+            let good = try XCTUnwrap(CompositionBuilder.build(project, library: library, filler: nil))
+            XCTAssertEqual(good.composition.tracks(withMediaType: .audio).count, 2)
+
+            library.install(swapped, for: item.id)
+            let built = try XCTUnwrap(CompositionBuilder.build(project, library: library, filler: nil))
+            XCTAssertFalse(built.composition.tracks(withMediaType: .video).isEmpty)
+            let heard = built.composition.tracks(withMediaType: .audio).flatMap { $0.segments.filter { !$0.isEmpty } }
+            XCTAssertEqual(heard.map { $0.sourceURL?.lastPathComponent }, [other.fileName])
+            try model.validateExportSources(project, range: picture.range, video: true, audio: false)
+            try model.validateExportSources(project, range: later.range, video: false, audio: true)
+            // Test the sibling alone. A check restricted to the muted mic would miss the leak.
+            if layout == .separate {
+                let micTrack = try XCTUnwrap(project.audioTracks.first { $0.clips.first?.audioStreamIndex == 1 })
+                try project.setTrackMuted(micTrack.id, true)
+            }
+            for video in [false, true] {
+                XCTAssertThrowsError(try model.validateExportSources(project, range: word.range, video: video, audio: true)) {
+                    XCTAssertTrue($0.localizedDescription.contains("censored"), $0.localizedDescription)
+                }
+            }
+        }
+    }
+
+    @MainActor
     func testChoosingAnOccupiedStreamSwapsLanesAndUndoRestoresPlayback() async throws {
         var (project, library, item) = try await importGame()
         let picture = try project.insert(media: item.id, inTrack: project.videoTracks[0].id, at: .zero)
@@ -303,25 +362,56 @@ final class AudioStreamEngineTests: XCTestCase {
         XCTAssertGreaterThan(samples.high[8], 0.85)
     }
 
+    @MainActor
+    func testOptimisedCopyKeepsMicAfterTheLastPictureWithoutAddingFrames() async throws {
+        let source = try await gameRecording(micSeconds: 4)
+        let library = MediaLibrary(folder: root.appendingPathComponent("Media", isDirectory: true))
+        let item = try await library.importFile(at: source)
+        let original = try XCTUnwrap(library.entry(item.id))
+        let before = await MediaOptimizer.audioRanges(original.streams)
+        let ranges = try XCTUnwrap(before)
+        XCTAssertGreaterThan(try XCTUnwrap(ranges.last).end, Time(seconds: 3.9))
+        let manager = MediaManager(library: library, projectFolder: root)
+        let result = await manager.makeOptimized(item)
+        let made = try XCTUnwrap(result)
+        var optimized = item
+        optimized.fileName = made.fileName
+        optimized.audioStreams = made.streams
+        let copy = await library.prepare(optimized)
+        let after = await MediaOptimizer.audioRanges(copy.streams)
+        XCTAssertTrue(MediaOptimizer.matchesTiming(ranges, output: try XCTUnwrap(after)))
+        let video = try XCTUnwrap(copy.video)
+        let times = try XCTUnwrap(MediaOptimizer.frameTimes(asset: copy.asset, track: video, limit: nil))
+        let last = try XCTUnwrap(times.last)
+        XCTAssertGreaterThan(last, Time(seconds: 1.9))
+        XCTAssertLessThan(last, Time(seconds: 2.1))
+    }
+
+    @MainActor
     func testOptimisedCopyKeepsEverySoundTrack() async throws {
         let (_, library, item) = try await importGame()
         let entry = try XCTUnwrap(library.entry(item.id))
-        let video = try XCTUnwrap(entry.video)
-        let read = await ProxyMaker.traits(of: video)
-        let traits = try XCTUnwrap(read)
-        let (transform, range, formats) = try await video.load(.preferredTransform, .timeRange, .formatDescriptions)
-        var audio: [(track: AVAssetTrack, format: CMFormatDescription?)] = []
-        for track in entry.streams { audio.append((track, try await track.load(.formatDescriptions).first)) }
-        let out = root.appendingPathComponent("optimised.mov")
-        let asset = entry.asset
-        try await Task.detached {
-            try MediaOptimizer.makeConstantRate(asset: asset, video: video, videoFormat: formats.first, audio: audio,
-                                                traits: traits, transform: transform, range: range, rate: .fps30,
-                                                to: out, flag: JobFlag()) { _ in }
-        }.value
-        let copy = AVURLAsset(url: out)
-        let tracks = try await copy.loadTracks(withMediaType: .audio)
-        XCTAssertEqual(tracks.count, 2)
+        let manager = MediaManager(library: library, projectFolder: root)
+        var swapped = entry
+        swapped.audioTracks.reverse()
+        library.install(swapped, for: item.id)
+        let rejected = await manager.makeOptimized(item)
+        XCTAssertNil(rejected)
+        XCTAssertTrue(manager.optimizationTrackMismatch(item.id))
+
+        library.install(entry, for: item.id)
+        let result = await manager.makeOptimized(item)
+        let made = try XCTUnwrap(result)
+        XCTAssertFalse(manager.optimizationTrackMismatch(item.id))
+        var optimized = item
+        optimized.fileName = made.fileName
+        optimized.audioStreams = made.streams
+        let reopened = await library.prepare(optimized)
+        XCTAssertEqual(reopened.streams.count, 2)
+        XCTAssertTrue(reopened.matchesCensorTracks(of: optimized))
+        XCTAssertEqual(made.streams.map(\.name), item.audioStreams?.map(\.name))
+        let output = await MediaLibrary.audioStreams(of: reopened.streams)
+        XCTAssertEqual(output.compactMap(\.name), MediaOptimizer.trackNames(made.streams))
     }
 
     func testCaptionListeningBuildsTheVoiceOnly() async throws {

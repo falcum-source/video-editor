@@ -133,7 +133,7 @@ impl CardShare {
 
     /// The decoded sample's picture (the part `crop` shows, even-sized) as a texture on the app's device. None
     /// when the sample isn't on the graphics chip or can't be shared.
-    pub fn share(&self, sample: &IMFSample, crop: Crop) -> Option<CardFrame> {
+    pub fn share(&self, sample: &IMFSample, crop: Crop, yuv: crate::render::gpu::Yuv) -> Option<CardFrame> {
         let (w, h) = (crop.w & !1, crop.h & !1);
         if w == 0 || h == 0 { return None; }
         // SAFETY: COM calls on live objects; the source texture is held while it is copied.
@@ -165,7 +165,7 @@ impl CardShare {
                 if started.elapsed() > std::time::Duration::from_millis(500) { return None; }
                 std::thread::yield_now();
             }
-            Some(CardFrame { texture: target.1, keep: target.2 })
+            Some(CardFrame { texture: target.1, keep: target.2, yuv })
         }
     }
 
@@ -223,6 +223,27 @@ impl CardShare {
 }
 
 /// The graphics chip (LUID) a wgpu adapter on Direct3D 12 is.
+/// How the reader's video colours are stored: the decoder's output type, else the file's own; video range and the
+/// matrix for the picture's size when neither says.
+pub fn yuv_of(reader: &IMFSourceReader) -> crate::render::gpu::Yuv {
+    use windows::Win32::Media::MediaFoundation::*;
+    let video = MF_SOURCE_READER_FIRST_VIDEO_STREAM.0 as u32;
+    // SAFETY: plain reads of the reader's media types.
+    unsafe {
+        let types: Vec<IMFMediaType> = [reader.GetCurrentMediaType(video).ok(), reader.GetNativeMediaType(video, 0).ok()]
+            .into_iter().flatten().collect();
+        let range = types.iter().find_map(|t| t.GetUINT32(&MF_MT_VIDEO_NOMINAL_RANGE).ok()
+            .filter(|r| *r == MFNominalRange_0_255.0 as u32 || *r == MFNominalRange_16_235.0 as u32));
+        let matrix = types.iter().find_map(|t| t.GetUINT32(&MF_MT_YUV_MATRIX).ok()
+            .filter(|m| *m == MFVideoTransferMatrix_BT601.0 as u32 || *m == MFVideoTransferMatrix_BT709.0 as u32));
+        let height = types.iter().find_map(|t| t.GetUINT64(&MF_MT_FRAME_SIZE).ok()).map(|s| s as u32).unwrap_or(1080);
+        crate::render::gpu::Yuv {
+            full_range: range == Some(MFNominalRange_0_255.0 as u32),
+            bt601: match matrix { Some(m) => m == MFVideoTransferMatrix_BT601.0 as u32, None => height < 720 },
+        }
+    }
+}
+
 fn adapter_luid(adapter: &wgpu::Adapter) -> Option<windows::Win32::Foundation::LUID> {
     use windows::Win32::Graphics::Dxgi::IDXGIAdapter3;
     // SAFETY: the hal adapter lives while `hal` does; its DXGI adapter is read through the app's version of the

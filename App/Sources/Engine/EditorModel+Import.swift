@@ -96,7 +96,27 @@ extension EditorModel {
     /// retain a media ID across replacements and need explicit invalidation.
     @MainActor
     private func invalidateRelinkAnalysis(_ id: UUID, from source: String, to target: String) throws {
-        let folder = analysisFolder
+        try removeRecordingAnalysis(id, in: analysisFolder)
+        analysisAudio.forget(id)
+        thumbnails.removeAll()
+        try transcripts.archiveForRelink(id, from: source, restoring: target)
+    }
+
+    /// A restored version can point the same media ID at a different recording.
+    /// A copy has its own analysis folder and must leave the open editor alone.
+    @MainActor
+    func invalidateChangedAnalysis(from source: Project, to restored: Project, in projectFolder: URL) throws {
+        let old = Dictionary(source.media.map { ($0.id, $0.fileName) }, uniquingKeysWith: { first, _ in first })
+        let folder = projectFolder.appendingPathComponent(StabilizationLibrary.folderName, isDirectory: true)
+        for item in restored.media {
+            guard let previous = old[item.id], previous != item.fileName else { continue }
+            try removeRecordingAnalysis(item.id, in: folder)
+            if restored.id == rootProject.id { analysisAudio.forget(item.id) }
+        }
+    }
+
+    @MainActor
+    private func removeRecordingAnalysis(_ id: UUID, in folder: URL) throws {
         for name in [HighlightLibrary.fileName(id), SceneLibrary.fileName(id)] {
             do {
                 let file = folder.appendingPathComponent(name)
@@ -106,11 +126,8 @@ extension EditorModel {
                 try FileManager.default.removeItem(at: file)
             } catch let error as CocoaError where error.code == .fileNoSuchFile || error.code == .fileReadNoSuchFile { }
         }
-        HighlightLibrary.shared.forget(id)
-        SceneLibrary.shared.forget(id)
-        analysisAudio.forget(id)
-        thumbnails.removeAll()
-        try transcripts.archiveForRelink(id, from: source, restoring: target)
+        HighlightLibrary.shared.forget(id, in: folder)
+        SceneLibrary.shared.forget(id, in: folder)
     }
 
     /// The Core edit updates one timeline at a time. Review every use before committing any of them.

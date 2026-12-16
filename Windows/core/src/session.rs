@@ -21,6 +21,8 @@ use serde_json::{json, Value};
 struct Request {
     id: Option<i64>,
     op: String,
+    /// `exportExchange`: which file for another editor ("fcpxml", "xmeml" or "edl").
+    exchange_format: Option<String>,
     name: Option<String>,
     /// A sound mood's name, for setSoundMood; a microphone's, for setVoiceMic.
     mood: Option<String>,
@@ -340,6 +342,16 @@ impl Session {
             }
             "open" => { self.history = History::new(Project::decode(&need(r.file)?)?); self.open = None; }
             "save" => { out["file"] = json!(h.project().encode()); changes = false; }
+            // The project as a file for another editor (exchange/): its text and what it couldn't carry.
+            "exportExchange" => {
+                let name = need(r.exchange_format)?;
+                let format = crate::exchange::ExchangeFormat::ALL.into_iter().find(|f| f.raw() == name)
+                    .ok_or_else(|| format!("Unknown request: exchangeFormat {name}"))?;
+                let result = crate::exchange::export(h.project(), format, &Default::default());
+                out["file"] = json!(result.text());
+                out["warnings"] = json!(result.warnings);
+                changes = false;
+            }
             "addMedia" => {
                 let items = need(r.media)?;
                 let place = r.time;

@@ -8,6 +8,8 @@
 
 use super::builder::*;
 use super::xml_tree::XmlNode;
+use crate::easing::Easing;
+use crate::keyframes::Keyframe;
 use super::ImportError;
 use crate::model::*;
 use crate::time::{FrameRate, Time, TimeRange};
@@ -69,6 +71,31 @@ pub fn frame_rate(duration: Option<&str>) -> Option<FrameRate> {
     fn gcd(a: i64, b: i64) -> i64 { if b == 0 { a } else { gcd(b, a % b) } }
     let g = gcd(n, d);
     ImportTime::sensible(Some(FrameRate::new(d / g, n / g)))
+}
+
+/// The keyframes of an adjustment's `amount`, at the clip's source times, straight lines between them: empty when it
+/// has none, None when it changes over time in a way that can't be read (other parameters, or a keyframe that isn't
+/// a number). Fades are read with the transitions.
+fn animation(adj: &XmlNode, raw: &RawClip, local_start: Time, value: impl Fn(&str) -> Option<f64>) -> Option<Vec<Keyframe>> {
+    let mut out: Vec<Keyframe> = vec![];
+    for param in adj.children_named("param") {
+        if param.attr("name") != Some("amount") { return None; }
+        for child in param.children.iter().filter(|c| c.name != "fadeIn" && c.name != "fadeOut") {
+            if child.name != "keyframeAnimation" { return None; }
+            for k in child.children_named("keyframe") {
+                let time = rational(k.attr("time"))?;
+                let v = k.attr("value").and_then(&value).filter(|v| v.is_finite())?;
+                let offset = if time > local_start { time - local_start } else { Time::ZERO };
+                out.push(Keyframe::new(raw.source_start + offset.scaled(raw.speed), v, Easing::Linear));
+            }
+        }
+    }
+    out.sort_by_key(|k| k.time);
+    let mut unique: Vec<Keyframe> = vec![];
+    for k in out {
+        match unique.last_mut() { Some(last) if last.time == k.time => *last = k, _ => unique.push(k) }
+    }
+    Some(if unique.len() > 1 { unique } else { vec![] })
 }
 
 fn decibels(text: Option<&str>) -> Option<f64> {
@@ -322,7 +349,7 @@ impl<'a> Reader<'a> {
         raw.source_start = source - a.start;
         raw.speed = speed;
         raw.transition_in = transition;
-        self.adjustments(el, &mut raw, label);
+        self.adjustments(el, &mut raw, label, local_start);
         let as_video = a.video && enable != "audio";
         if as_video { raw.muted = raw.muted || enable == "video" || !a.audio; }
         self.add(raw, as_video, ctx)
@@ -357,9 +384,9 @@ impl<'a> Reader<'a> {
         raw.source_start = source - a.start;
         raw.speed = speed;
         raw.transition_in = transition;
-        self.adjustments(el, &mut raw, label);
+        self.adjustments(el, &mut raw, label, local_start);
         if el.name == "clip" {
-            for p in el.children.iter().filter(|p| p.name == "video" || p.name == "audio") { self.adjustments(p, &mut raw, label); }
+            for p in el.children.iter().filter(|p| p.name == "video" || p.name == "audio") { self.adjustments(p, &mut raw, label, local_start); }
         }
         let is_video = (el.name == "video" || (el.name == "clip" && el.child("video").is_some())) && a.video;
         if is_video { raw.muted = raw.muted || !a.audio || el.attr("srcEnable") == Some("video"); }
@@ -419,19 +446,27 @@ impl<'a> Reader<'a> {
     }
 
     /// Volume, opacity and position, where simple; anything else is named in a warning.
-    fn adjustments(&mut self, el: &XmlNode, raw: &mut RawClip, label: &str) {
+    /// Volume, opacity and position, where simple; anything else is named in a warning. `local_start` is the clip's
+    /// own time at its start, which keyframe times count from.
+    fn adjustments(&mut self, el: &XmlNode, raw: &mut RawClip, label: &str, local_start: Time) {
         for adj in &el.children {
             match adj.name.as_str() {
                 "adjust-volume" => {
                     if let Some(db) = decibels(adj.attr("amount")) { raw.volume *= 10f64.powf(db / 20.0); }
-                    if adj.child("param").is_some() { self.builder.warn(format!("Volume changes over time on {label} weren't brought in.")); }
+                    match animation(adj, raw, local_start, |v| decibels(Some(v)).map(|db| 10f64.powf(db / 20.0))) {
+                        Some(list) => raw.volume_keyframes = list,
+                        None => self.builder.warn(format!("Volume changes over time on {label} weren't brought in.")),
+                    }
                 }
                 "adjust-blend" => {
                     if let Some(a) = adj.attr("amount").and_then(parse_double) { raw.opacity = a; }
                     if adj.attr("mode").is_some() && adj.attr("mode") != Some("0") {
                         self.builder.warn(format!("The blend mode on {label} wasn't brought in."));
                     }
-                    if adj.child("param").is_some() { self.builder.warn(format!("Opacity changes over time on {label} weren't brought in.")); }
+                    match animation(adj, raw, local_start, parse_double) {
+                        Some(list) => raw.opacity_keyframes = list,
+                        None => self.builder.warn(format!("Opacity changes over time on {label} weren't brought in.")),
+                    }
                 }
                 "adjust-transform" => {
                     // FCPXML positions are in hundredths of the frame's height, y up; turns are anticlockwise.
@@ -511,7 +546,7 @@ impl<'a> Reader<'a> {
         let name = format!("the title \u{201C}{}\u{201D}", prefix(&content.text, 30));
         let mut raw = RawClip::new(None, Some(content), name.clone(), start, duration);
         raw.transition_in = transition;
-        self.adjustments(el, &mut raw, &name);
+        self.adjustments(el, &mut raw, &name, rational(el.attr("start")).unwrap_or(Time::ZERO));
         self.add(raw, true, ctx)
     }
 
