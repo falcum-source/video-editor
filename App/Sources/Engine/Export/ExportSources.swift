@@ -6,7 +6,7 @@ import Foundation
 enum ExportSources {
     static func visit(_ project: Project, range: TimeRange, video: Bool, audio: Bool,
                       _ body: (MediaItem, Clip, Bool, Bool) throws -> Void) rethrows {
-        let flat = project.flattenedForPlayback()
+        let flat = project.flattenedProtectingAudio(audio && !project.nested.isEmpty ? project.censoredMediaIDs : [])
         let sound = ClipSoundIndex(flat.tracks)
         let media = Dictionary(project.media.lazy.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         let partial = range.start > .zero || range.end < flat.duration

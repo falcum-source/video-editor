@@ -998,6 +998,12 @@ extension AudioStreamEngineTests {
         let game = try XCTUnwrap(isolated.audioTracks.first { $0.clips.first?.audioStreamIndex == 0 })
         try isolated.setTrackMuted(game.id, true)
         try await renderCensorComparison(isolated, model: model, name: "mic", micOnly: true)
+
+        // The visible pictures inside the nest must not play the untreated
+        // first stream when their linked audio is on a separate host.
+        let ids = isolated.videoTracks.flatMap(\.clips).map(\.id)
+        _ = try isolated.nest(clipIDs: ids)
+        try await renderCensorComparison(isolated, model: model, name: "nested-mic", micOnly: true)
     }
 
     @MainActor

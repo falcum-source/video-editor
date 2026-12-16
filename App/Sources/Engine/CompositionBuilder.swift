@@ -50,9 +50,9 @@ enum CompositionBuilder {
         var previousOf: [UUID: ShiftedLane] = [:]
         let frame = project.settings.frameRate.frame
         // Compound clips' content as tracks of their own (Nesting.swift): their media goes on lanes like any.
-        let flat = project.flattenedForPlayback()
-        let sound = ClipSoundIndex(flat.tracks)
         let protectedAudio = project.censoredMediaIDs
+        let flat = project.flattenedProtectingAudio(protectedAudio)
+        let sound = ClipSoundIndex(flat.tracks)
         // Every caption gets a media entry. Look up its index once instead
         // of scanning the whole bin per clip and again per render segment.
         let mediaIndices = Dictionary(project.media.indices.lazy.map { (project.media[$0].id, $0) },
