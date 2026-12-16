@@ -74,6 +74,7 @@ pub fn run_checks(folder: &Path, report: &mut Report) {
         report.group("playback: effects (1080p, three effects and a look)");
         report.step("play with effects", |r| effects_play_check(r, &media, &path));
         report.step("program frame times", |r| { program_frame_times_check(r); Ok(()) });
+        report.step("graded 4K clip", |r| { graded_4k_check(r); Ok(()) });
         report.group("export speed (1080p, three effects and a look)");
         report.step("export speed", |r| export_speed_check(r, folder, &media, &path));
         report.step("export frame times", |r| { export_frame_times_check(r); Ok(()) });
@@ -494,6 +495,22 @@ fn export_frame_times_check(r: &mut Report) {
                     format!("drawing {draw:.1} ms, reading back {read:.1} ms: {:.0} frames a second with the read-back, {:.0} without",
                             1000.0 / all.max(0.001), 1000.0 / draw.max(0.001)));
         }
+    }
+}
+
+/// A 4K clip with the whole Lumetri grade (tone, look, creative and sharpen, every curve, wheels, an HSL secondary
+/// with a blurred key, vignette) drawn as the program monitor draws it, at 4K (paused) and at the playing size:
+/// frame times, and the processor's part before the card draws (it should be nothing: the picture never passes
+/// through the processor).
+fn graded_4k_check(r: &mut Report) {
+    let mut card = crate::render::gpu::headless(false).ok();
+    if let Some(g) = card.as_mut() { g.shrink_before_effects = true; }
+    let on = if card.is_some() { "graphics card" } else { "processor (no graphics card here)" };
+    for (canvas, what) in [((3840u32, 2160u32), "paused, 4K"), ((1920, 1080), "playing, drawn at 1920")] {
+        let (mean, p95, late, prep) = crate::ui::program::measure_frame_times(card.as_mut(), canvas, 0, true, 30);
+        r.check(&format!("graded 4K clip, {what}"), true,
+                format!("mean {mean:.1} ms, 95th percentile {p95:.1} ms, {:.0}% of frames over 33 ms; the processor's part {prep:.1} ms; on the {on}",
+                        late * 100.0));
     }
 }
 
