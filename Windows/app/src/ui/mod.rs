@@ -50,7 +50,7 @@ mod titles;
 mod value_graph;
 mod voice_over;
 mod widgets;
-mod analysis_jobs; mod analysis_panels; mod captions; mod source_monitor; pub(crate) mod clip_tools; pub(crate) mod relink; mod track_headers; mod proxies; mod reframe; mod highlights; pub(crate) mod caches_dialog; pub(crate) mod essential_sound; mod censor_section; mod reframe_copy; mod reverse; mod stabilize; mod tracking;
+mod analysis_jobs; mod analysis_panels; mod captions; mod source_monitor; pub(crate) mod clip_tools; pub(crate) mod relink; mod track_headers; mod title_motion; mod proxies; mod reframe; mod highlights; pub(crate) mod caches_dialog; pub(crate) mod essential_sound; mod censor_section; mod reframe_copy; mod reverse; mod stabilize; mod tracking;
 
 use crate::editor::{Editor, Waker};
 use crate::media::{waveform::Waveforms, AudioPlayer, FrameServer};
@@ -331,12 +331,13 @@ impl eframe::App for StudioApp {
         self.drawn += 1;
     }
 
-    /// The presses of `--click` / `--right-click`, each a press and a release on its frame.
+    /// The presses of `--click` / `--right-click`, each a press and a release on its frame (`--hover` only moves).
     fn raw_input_hook(&mut self, _ctx: &egui::Context, raw: &mut egui::RawInput) {
         for c in self.clicks.iter().filter(|c| c.frame == self.drawn) {
             let pos = egui::pos2(c.x, c.y);
             let button = if c.right { egui::PointerButton::Secondary } else { egui::PointerButton::Primary };
             raw.events.push(egui::Event::PointerMoved(pos));
+            if !c.press { continue; }
             for pressed in [true, false] {
                 raw.events.push(egui::Event::PointerButton { pos, button, pressed, modifiers: Default::default() });
             }

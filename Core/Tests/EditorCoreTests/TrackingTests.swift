@@ -267,4 +267,37 @@ final class TrackingTests: XCTestCase {
         XCTAssertEqual(Project.reframeSmoothing(0), 0.15, accuracy: 1e-12)
         XCTAssertEqual(Project.reframeSmoothing(.nan), Project.reframeSmoothing(50))
     }
+
+    func testAutoReframeWithAZoomKeepsTheSubjectsSize() throws {
+        var (p, video, _, _, v1, _) = makeProject()
+        p.settings = ProjectSettings(width: 1080, height: 1920)
+        let clip = try p.append(media: video, toTrack: v1)
+        // Filled, the picture is the frame's height: a subject a quarter of it tall, growing to half.
+        let subject = TrackedPath((0..<300).map { TrackSample(time: frameTime($0), box: PictureBox(centerX: 0.1, centerY: 0, width: 0.1, height: 0.25 + 0.25 * Double($0) / 299)) })
+        try p.autoReframe(clip.id, subject: subject, smoothness: 0, zoom: 0.5)
+        let r = p.clip(clip.id)!
+        for t in [s(2), s(5), s(8)] {
+            let h = subject.box(at: t)!.height
+            XCTAssertEqual(r.transform(at: t).scale, 0.5 / h, accuracy: 0.02, "the subject fills half the frame's height")
+            // Still in the middle at that scale.
+            XCTAssertEqual(r.transform(at: t).x, -0.1 * 1920 * (1920.0 / 1080) / 1080 * r.transform(at: t).scale, accuracy: 0.03)
+        }
+        XCTAssertFalse(r.keyframes.scale.isEmpty)
+        XCTAssertLessThan(r.keyframes.scale.count, 30)
+        XCTAssertEqual(p.problems(), [])
+        // Never smaller than filling the frame, never more than 4×; out-of-range shares are brought in.
+        let big = TrackedPath((0..<30).map { TrackSample(time: frameTime($0), box: PictureBox(centerX: 0, centerY: 0, width: 0.5, height: 0.95)) })
+        try p.autoReframe(clip.id, subject: big, zoom: 0.5)
+        XCTAssertEqual(p.clip(clip.id)!.transform.scale, 1, accuracy: 1e-9)
+        XCTAssertTrue(p.clip(clip.id)!.keyframes.scale.isEmpty)
+        let tiny = TrackedPath((0..<30).map { TrackSample(time: frameTime($0), box: PictureBox(centerX: 0, centerY: 0, width: 0.01, height: 0.01)) })
+        try p.autoReframe(clip.id, subject: tiny, zoom: 7)
+        XCTAssertEqual(p.clip(clip.id)!.transform.scale, 4, accuracy: 1e-9)
+        // Without a zoom the scale is left alone.
+        try p.autoReframe(clip.id, subject: subject, smoothness: 0)
+        XCTAssertEqual(p.clip(clip.id)!.transform.scale, 4, accuracy: 1e-9)
+        // Nothing to follow: centred, at the plain fill.
+        try p.autoReframe(clip.id, subject: TrackedPath([]), zoom: 0.5)
+        XCTAssertEqual(p.clip(clip.id)!.transform.scale, 1)
+    }
 }

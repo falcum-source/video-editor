@@ -1157,7 +1157,7 @@ fn random_newer_request(rng: &mut Rng) -> (Value, Vec<(&'static str, Target)>) {
     let modes = ["nearestFree", "ripple", "overwrite"];
     let bits = |rng: &mut Rng| if rng.chance(10) { 0 } else { (rng.next() as u32) & (rng.next() as u32) };
     let tracks = |rng: &mut Rng| rng.below(3) as i64 - 1;
-    match rng.below(59) {
+    match rng.below(61) {
         // Close gaps, and sequences of their own (new, or a copy of one).
         51 => (json!({"op": "closeGaps"}), vec![("trackID", Target::Track(rng.below(8)))]),
         52 => {
@@ -1209,6 +1209,22 @@ fn random_newer_request(rng: &mut Rng) -> (Value, Vec<(&'static str, Target)>) {
             if rng.chance(50) { request["duration"] = json!(rng.time(2)); }
             if rng.chance(30) { request["name"] = json!(rng.pick(&["", "Montage", "  "])); }
             (request, vec![("mediaID", Target::Media(rng.below(6)))])
+        }
+        // Auto reframe with a zoom: a subject wandering and changing size, the share of the frame it should fill
+        // (out of range and not a number now and then).
+        59 | 60 => {
+            let s = Time::PER_SECOND;
+            let (mut x, mut y, mut h) = (rng.unit() - 0.5, rng.unit() - 0.5, 0.05 + rng.unit() * 0.6);
+            let subject: Vec<Value> = (0..rng.below(40)).map(|i| {
+                x += (rng.unit() - 0.5) * 0.1;
+                y += (rng.unit() - 0.5) * 0.05;
+                if rng.chance(60) { h = (h + (rng.unit() - 0.5) * 0.08).max(0.0); }
+                json!({"time": i as i64 * s / 10 + rng.below(2) as i64 * 1000, "box": {"centerX": x, "centerY": y, "width": h * 0.6, "height": h}})
+            }).collect();
+            let zoom = match rng.below(8) { 0 => json!(1.5), 1 => json!(0.05), 2 => Value::Null, _ => json!(0.2 + rng.unit() * 0.7) };
+            let mut request = json!({"op": "autoReframe", "subject": subject, "zoom": zoom});
+            if rng.chance(70) { request["smoothness"] = json!(rng.unit() * 140.0 - 20.0); }
+            (request, vec![("clipID", Target::Clip(rng.below(50)))])
         }
         // Auto reframe: a subject wandering (or standing still) through the clip's media time.
         46 | 47 => {

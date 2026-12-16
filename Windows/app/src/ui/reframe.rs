@@ -3,6 +3,10 @@
 //! Turning it on finds the centre of interest on the clip's first frame and follows it through the clip in the
 //! background, with progress and Cancel; the result is Position keyframes, one undo step, that can be edited like
 //! any others. Turning it off puts the clip back centred.
+//!
+//! A clip with a Remove background cutout can follow its cutout instead (no video read). How calm the pan is and
+//! an optional zoom (the subject fills a share of the frame's height: Scale keyframes) re-make it at once from what
+//! was found. A clip whose shape matches the frame gets buttons to change the frame to 9:16, 1:1 or 4:5.
 
 use super::analysis_jobs::{hint, Finished, JobSlot};
 use super::{icons, theme, widgets};
@@ -12,11 +16,24 @@ use crate::editor::Editor;
 use editor_core::{Id, MediaKind};
 use egui::RichText;
 
-#[derive(Default)]
 pub struct ReframePanel {
     job: JobSlot<TrackedPath>,
     job_clip: Option<Id>,
     problem: Option<(Id, String)>,
+    /// What was found for each clip, so a new smoothness or zoom re-makes the pan without looking again.
+    found: std::collections::HashMap<Id, TrackedPath>,
+    settings: reframe::Settings,
+    /// The share the zoom uses when it is turned on.
+    share: f64,
+    /// Follow the clip's cutout when it has one (else what draws the eye).
+    use_cutout: bool,
+}
+
+impl Default for ReframePanel {
+    fn default() -> Self {
+        ReframePanel { job: Default::default(), job_clip: None, problem: None, found: Default::default(),
+                       settings: Default::default(), share: 0.6, use_cutout: true }
+    }
 }
 
 impl ReframePanel {
@@ -25,7 +42,16 @@ impl ReframePanel {
     fn start(&mut self, editor: &mut Editor, clip: Id) {
         let Some(item) = editor.project().clip(clip).and_then(|c| editor.project().media_item(c.media_id)).cloned() else { return };
         editor.pause();
-        match reframe::reframe_job(editor.project(), clip, editor.media_path(&item)) {
+        let Some(c) = editor.project().clip(clip).cloned() else { return };
+        let follow_cutout = self.use_cutout && has_cutout(&c);
+        let job = if follow_cutout {
+            let folder = editor.folder.clone();
+            Ok(crate::analysis::job::Job::spawn("Auto reframe", move |_, _| {
+                reframe::subject_from_cutout(&folder, &c)
+                    .ok_or_else(|| crate::analysis::job::AnalysisError::Failed("The cutout has no subject to follow.".into()))
+            }))
+        } else { reframe::reframe_job(editor.project(), clip, editor.media_path(&item)) };
+        match job {
             Ok(job) => {
                 self.problem = None;
                 self.job_clip = Some(clip);
@@ -40,11 +66,20 @@ impl ReframePanel {
         let Some(end) = self.job.poll() else { return };
         let Some(clip) = self.job_clip.take() else { return };
         match end {
-            Finished::Done(path) => { editor.apply_change("Auto reframe", |p| reframe::apply(p, &path, clip)); }
+            Finished::Done(path) => {
+                let settings = self.settings;
+                editor.apply_change("Auto reframe", |p| reframe::apply_with(p, &path, clip, settings));
+                self.found.insert(clip, path);
+            }
             Finished::Cancelled => {}
             Finished::Failed(why) => self.problem = Some((clip, why)),
         }
     }
+}
+
+/// Whether the clip's Remove background names a cutout to follow.
+fn has_cutout(clip: &editor_core::Clip) -> bool {
+    crate::analysis::subject_masks::remove_background_effect(clip).and_then(crate::analysis::subject_masks::matte_of).is_some()
 }
 
 /// How much the shape of the picture and of the frame differ: 1 for the same shape.
@@ -79,13 +114,64 @@ pub fn ui(ui: &mut egui::Ui, editor: &mut Editor, state: &mut ReframePanel) {
         }
     }
     if same_shape && !reframe::is_on(&clip) {
-        hint(ui, "The frame is the same shape as this picture. Set the project's frame to 9:16 or 1:1 (File ▸ Project settings) to reframe.");
+        hint(ui, "The frame is the same shape as this picture. Change the frame to reframe it:");
+        ui.horizontal(|ui| {
+            for shape in reframe::Shape::ALL {
+                let b = ui.add_enabled(!locked, egui::Button::new(shape.short()).min_size(egui::vec2(56.0, theme::CONTROL)))
+                    .on_hover_text(format!("Make the project's frame {} ({}×{})", shape.title(), shape.size().0, shape.size().1));
+                if b.clicked() {
+                    editor.apply_change("Frame shape", |p| p.change_settings(Some(shape.size()), None).map_err(|e| e.to_string()));
+                }
+            }
+        });
+    }
+    // How it follows, how calm it is, and the zoom.
+    let mut remake = false;
+    ui.add_enabled_ui(!working && !locked, |ui| {
+        if has_cutout(&clip) {
+            ui.horizontal(|ui| {
+                ui.label(RichText::new("Follow").color(theme::TEXT_DIM));
+                if ui.radio_value(&mut state.use_cutout, true, "Its cutout").on_hover_text("The subject Remove background cut out, frame by frame").changed()
+                    | ui.radio_value(&mut state.use_cutout, false, "What draws the eye").on_hover_text("Found on the first frame, then followed").changed()
+                    && reframe::is_on(&clip) {
+                    state.found.remove(&id);
+                    state.start(editor, id);
+                }
+            });
+        }
+        let calm = ui.add(egui::Slider::new(&mut state.settings.smoothness, 0.0..=100.0).text("Calm").show_value(false))
+            .on_hover_text("Left follows every move; right pans slowly and steadily");
+        remake |= calm.drag_stopped() || (calm.changed() && !calm.dragged());
+        let mut zoom = state.settings.zoom.is_some();
+        ui.horizontal(|ui| {
+            if ui.checkbox(&mut zoom, "Zoom to the subject").on_hover_text("Scale the picture so the subject fills a share of the frame's height").changed() {
+                state.settings.zoom = zoom.then_some(state.share);
+                remake = true;
+            }
+            if zoom {
+                let mut percent = state.share * 100.0;
+                let r = ui.add(egui::Slider::new(&mut percent, 20.0..=90.0).suffix(" % tall").show_value(true));
+                state.share = percent / 100.0;
+                state.settings.zoom = Some(state.share);
+                remake |= r.drag_stopped() || (r.changed() && !r.dragged());
+            }
+        });
+    });
+    if remake && reframe::is_on(&clip) {
+        match state.found.get(&id).cloned() {
+            Some(path) => { let settings = state.settings; editor.apply_change("Auto reframe", |p| reframe::apply_with(p, &path, id, settings)); }
+            // Found before this session: look again.
+            None => state.start(editor, id),
+        }
     }
     if working { state.job.progress_ui(ui); }
     if let Some((for_clip, problem)) = &state.problem {
         if *for_clip == id { ui.label(RichText::new(format!("{} {problem}", icons::ALERT)).size(theme::SMALL_SIZE).color(theme::AMBER)); }
     }
-    if reframe::is_on(&clip) { hint(ui, "Its Position keyframes now follow the subject: change them as usual."); }
+    if reframe::is_on(&clip) {
+        hint(ui, if state.settings.zoom.is_some() { "Its Position and Scale keyframes now follow the subject: change them as usual." }
+                 else { "Its Position keyframes now follow the subject: change them as usual." });
+    }
 }
 
 #[cfg(test)]

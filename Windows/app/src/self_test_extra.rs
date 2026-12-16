@@ -1361,7 +1361,7 @@ fn library_check(r: &mut Report, folder: &Path, made: &Made) -> Result<(), Strin
 fn saved_presets_check(r: &mut Report, _folder: &Path) -> Result<(), String> {
     use crate::ui::export_presets::{add, list, remove, UserPreset};
     let make = |name: &str, mbps: Option<f64>| UserPreset { name: name.into(), size: "vertical".into(), quality: "high".into(), codec: "h264".into(),
-        container: "mp4".into(), rate: Some((30, 1)), mbps, keyframe_seconds: 2.0, ten_bit: false, hardware: false, captions: true, burn_timecode: false };
+        container: "mp4".into(), rate: Some((30, 1)), mbps, keyframe_seconds: 2.0, ten_bit: false, hardware: false, captions: true, burn_timecode: false, part: "all".into() };
     let name = "Self-test preset";
     remove(name);
     add(make(name, Some(12.0)));
