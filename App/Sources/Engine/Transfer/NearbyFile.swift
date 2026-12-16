@@ -59,11 +59,40 @@ extension NearbyLink {
         return batch
     }
 
+    /// Keep source URLs and identities untouched. Only the reviewed wire name
+    /// gets a suffix, stable across retries and never taking another item's name.
+    static func outgoingFiles(_ files: [TransferFileInfo]) throws -> [TransferFileInfo] {
+        var reserved = Set(files.map { $0.name.uppercased() })
+        var seen = Set<String>()
+        return try files.map { file in
+            if seen.insert(file.name.uppercased()).inserted { return file }
+            // Validate before shortening, even if a forbidden character would be trimmed.
+            var original = file
+            original.i = 0
+            _ = try checkedBatch(TransferOffer(transfer: UUID().uuidString.lowercased(), files: [original]),
+                                 supportsBatch: false)
+            let scalars = file.name.unicodeScalars
+            let dot = scalars.lastIndex(of: ".") ?? scalars.endIndex
+            let ext = String(scalars[dot...])
+            var stem = String(scalars[..<dot])
+            var renamed = file
+            var n = 2
+            repeat {
+                let suffix = " \(n)" + ext
+                while stem.utf8.count + suffix.utf8.count > 200 && !stem.isEmpty { stem.removeLast() }
+                guard !stem.isEmpty else { throw TransferPlan.Failure.invalid }
+                renamed.name = stem + suffix
+                n += 1
+            } while !reserved.insert(renamed.name.uppercased()).inserted
+            return renamed
+        }
+    }
+
     func upload(_ urls: [URL], progress: Update) async throws {
         guard supportsBatch || urls.count == 1 else { throw NearbyError.singleOnly }
         let sources = try urls.indices.map { try metadata(urls[$0], index: $0) }
         // Local identities never enter the wire manifest or change a retry ID.
-        let files = sources.map(\.file)
+        let files = try Self.outgoingFiles(sources.map(\.file))
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys]
         let key = digest(try encoder.encode(files))
@@ -183,10 +212,13 @@ extension NearbyLink {
         let id = offer.transfer
         try await send(.accept(.init(transfer: id, have: have)))
         var results = [TransferFileDigest]()
+        var verified = [MediaFileIdentity]()
         for (index, plan) in batch.plans.enumerated() {
             try Task.checkCancellation()
-            let hash = try await receiveFile(outputs[index], plan: plan, start: starts[index],
-                                             progress: progress, writeChunk: writeChunk)
+            let url = root.appendingPathComponent(plan.file.name)
+            let (hash, identity) = try await receiveFile(outputs[index], at: url, plan: plan, start: starts[index],
+                                                         progress: progress, writeChunk: writeChunk)
+            verified.append(identity)
             results.append(.init(i: index, sha256: hash))
         }
         guard try await message() == .done(.init(transfer: id, files: results)) else {
@@ -201,14 +233,10 @@ extension NearbyLink {
         // same regular files we hashed, at the promised sizes, with no extra entries.
         let contents = try manager.contentsOfDirectory(atPath: root.path)
         guard Set(contents) == Set(offer.files.map(\.name)) else { throw TransferPlan.Failure.integrity }
-        for (file, output) in zip(offer.files, outputs) {
-            let path = root.appendingPathComponent(file.name).path
-            var opened = stat(), staged = stat()
-            guard fstat(output.fileDescriptor, &opened) == 0, lstat(path, &staged) == 0,
-                  staged.st_mode & mode_t(S_IFMT) == mode_t(S_IFREG), opened.st_dev == staged.st_dev,
-                  opened.st_ino == staged.st_ino, staged.st_size == file.size else {
-                throw TransferPlan.Failure.integrity
-            }
+        for (file, identity) in zip(offer.files, verified) {
+            let url = root.appendingPathComponent(file.name)
+            try verifyStaged(url, identity: identity)
+            guard identity.byteCount == file.size else { throw TransferPlan.Failure.integrity }
         }
         try manager.moveItem(at: root, to: folder)
         // The entire verified batch is now visible in Files. A lost reply must not prompt a second copy.
@@ -221,8 +249,22 @@ extension NearbyLink {
         }
     }
 
-    private func receiveFile(_ output: FileHandle, plan: TransferPlan, start: Int, progress: Update,
-                             writeChunk: WriteChunk) async throws -> String {
+    /// A changed cache entry is no longer a verified prefix. Unlink only this
+    /// private name (never recursively or through a symlink), so the next attempt
+    /// requests its bytes again while retaining the rest of the batch.
+    private func verifyStaged(_ url: URL, identity: MediaFileIdentity) throws {
+        guard let staged = MediaFileIdentity.readOnWorker(url) else { throw TransferPlan.Failure.integrity }
+        guard staged == identity else {
+            _ = unlink(url.path)
+            throw TransferPlan.Failure.integrity
+        }
+    }
+
+    private func receiveFile(_ output: FileHandle, at url: URL, plan: TransferPlan, start: Int, progress: Update,
+                             writeChunk: WriteChunk) async throws -> (String, MediaFileIdentity) {
+        // Bind the hash to the file version, including across peer waits, progress
+        // updates, and later files in the batch. Only our own writes may change it.
+        guard var identity = MediaFileIdentity.readOnWorker(output) else { throw TransferPlan.Failure.integrity }
         var meter = NearbyProgress.Meter(size: plan.file.size, resumedChunks: start)
         if let initial = meter.sample(0) { await progress(plan.file, initial) }
         var hashes = SHA256()
@@ -243,6 +285,7 @@ extension NearbyLink {
                 guard try await message() == .chunkEnd(.init(f: plan.file.i, c: i, sha256: TransferEncoding.hex(hash)))
                 else { throw TransferPlan.Failure.integrity }
                 try Task.checkCancellation()
+                try verifyStaged(url, identity: identity)
                 // ENOSPC can follow a partial write. Keep only the verified prefix,
                 // never acknowledge a short write, and preserve the underlying error.
                 do {
@@ -254,6 +297,8 @@ extension NearbyLink {
                     try? output.truncate(atOffset: UInt64(chunk.offset))
                     throw error
                 }
+                guard let written = MediaFileIdentity.readOnWorker(output) else { throw TransferPlan.Failure.integrity }
+                identity = written
                 hashes.update(data: hash)
                 try await send(.ack(.init(f: plan.file.i, c: i)))
             }
@@ -262,7 +307,7 @@ extension NearbyLink {
         }
         try Task.checkCancellation()
         try output.synchronize()
-        return TransferEncoding.hex(Array(hashes.finalize()))
+        return (TransferEncoding.hex(Array(hashes.finalize())), identity)
     }
 }
 
