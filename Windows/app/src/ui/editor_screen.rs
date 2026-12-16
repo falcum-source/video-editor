@@ -245,6 +245,7 @@ impl EditorScreen {
             "project-list" => { self.maximized = Some(Panel::Project); self.bin.set_up_demo(true); }
             "project-icons" => { self.maximized = Some(Panel::Project); self.bin.set_up_demo(false); }
             "command-palette" => self.palette.set_up_demo("panel"),
+            "command-palette-edit" => self.palette.set_up_demo("edit"),
             // Safe margins and guides over the program, side by side with the selected clip before its look.
             "monitor-view" => {
                 self.layout.safe_margins = true;
@@ -425,7 +426,7 @@ impl EditorScreen {
             None => {}
         }
         let mut palette = std::mem::take(&mut self.palette);
-        let chosen = palette.ui(ctx, |a| self.can(a));
+        let chosen = palette.ui(ctx, |a| if self.can(a) { None } else { Some(super::command_palette::why_not(a)) });
         self.palette = palette;
         if let Some(a) = chosen { self.run(a, ctx); }
         self.speed_window(ctx);
@@ -1562,7 +1563,7 @@ impl EditorScreen {
         painter.rect_filled(rect, 0, egui::Color32::from_black_alpha(120));
         painter.rect_stroke(rect.shrink(4.0), 3, egui::Stroke::new(2.0_f32, theme::ACCENT), egui::StrokeKind::Inside);
         let text = match over_timeline {
-            Some(t) => format!("Drop to import and place at {}", self.editor.project().settings.frame_rate.timecode(t)),
+            Some(t) => format!("Drop to import and place at {}", crate::ui::widgets::time_text(self.editor.project().settings.frame_rate, t)),
             None => "Drop to import into the project".to_string(),
         };
         painter.text(rect.center(), egui::Align2::CENTER_CENTER, text, egui::FontId::proportional(18.0), egui::Color32::WHITE);

@@ -43,7 +43,7 @@ impl MarkerPopup {
                         let (colour, _) = marker_colour(marker.color);
                         ui.label(RichText::new(icons::BOOKMARK_PLUS).color(colour).size(theme::ICON_SIZE));
                         ui.label(RichText::new("Marker").font(theme::bold(theme::TEXT_SIZE + 0.5)));
-                        let time = editor.project().settings.frame_rate.timecode(marker.time);
+                        let time = crate::ui::widgets::time_text(editor.project().settings.frame_rate, marker.time);
                         ui.label(RichText::new(time).monospace().color(theme::TEXT_DIM).size(theme::SMALL_SIZE));
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             if widgets::icon_button(ui, icons::CLOSE, "Close (Esc)", true).clicked() { close = true; }
