@@ -66,6 +66,22 @@ final class AutoReframeEngineTests: XCTestCase {
     }
 
     @MainActor
+    func testCommandChecksTheSameSourceAndTrackAsTheInspector() throws {
+        let (model, id) = try fixture()
+        defer { model.release() }
+        let action = "clip.autoReframe"
+        XCTAssertTrue(model.canPerform(actionID: action))
+        let location = try XCTUnwrap(model.project.locate(id))
+        XCTAssertTrue(model.edit("Lock track") { $0.tracks[location.track].locked = true })
+        XCTAssertFalse(model.canPerform(actionID: action))
+        model.undo()
+        model.selection = id
+        XCTAssertTrue(model.canPerform(actionID: action))
+        XCTAssertTrue(model.edit("Offline") { $0.media[0].fileName = "" })
+        XCTAssertFalse(model.canPerform(actionID: action))
+    }
+
+    @MainActor
     func testLockNewKeyAndReplacementInvalidatePendingResult() throws {
         let (model, id) = try fixture()
         defer { model.release() }

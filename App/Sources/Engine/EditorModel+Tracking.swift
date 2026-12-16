@@ -187,7 +187,7 @@ extension EditorModel {
         let duration: Time
     }
 
-    @MainActor
+    /// Read-only eligibility snapshot shared with the command palette.
     func reframeTarget(_ id: UUID) -> ReframeTarget? {
         let view = project
         guard let location = view.locate(id) else { return nil }
