@@ -80,6 +80,7 @@ extension EditorModel {
     /// is next opened (where `proxyMode` wants them) or with `makeProxies`; waveforms when they are next drawn.
     func clearCaches() {
         mediaManager.deleteProxies()
+        waveforms.trim()
         try? FileManager.default.removeItem(at: EditorModel.waveformFolder(store.folder(rootProject.id)))
     }
 

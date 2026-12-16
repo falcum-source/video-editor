@@ -18,7 +18,9 @@ final class WaveformCache {
         let stream: Int
         var mix: [Int] = []
     }
-    private var ready: [Key: Waveform] = [:]
+    // Eight 2-hour streams at 48 kHz need about 53 MiB including array slack.
+    private var ready = WaveformMemory<Key>(limit: max(64 << 20, CacheBudget.device.analysisAudio))
+    @MainActor private var visible: [Key: PassthroughSubject<Waveform?, Never>] = [:]
     /// Streams without sound, or whose sound can't be read: not tried again.
     private var missing: Set<Key> = []
     private var waiting: [Key: [(Waveform?) -> Void]] = [:]
@@ -28,6 +30,10 @@ final class WaveformCache {
         self.library = library
         self.folder = folder
     }
+
+    /// Drop only the in-memory peaks. Visible slices keep their own columns and
+    /// in-flight readers still deliver once to the remaining subscribers.
+    func trim() { lock.withLock { ready.removeAll() } }
 
     /// The shape of a media file's sound. Returns it at once when it is already in memory; otherwise nil, and
     /// `completion` is called later on the main queue (nil: no sound, or it can't be read). `completion` is not
@@ -41,7 +47,7 @@ final class WaveformCache {
         }
         let key = Key(id: item.id, fileName: item.fileName, stream: stream)
         lock.lock()
-        if let waveform = ready[key] {
+        if let waveform = ready.get(key) {
             lock.unlock()
             return waveform
         }
@@ -115,21 +121,40 @@ final class WaveformCache {
     func timelineWaveform(for clip: Clip, of item: MediaItem,
                           receive: @escaping (Waveform?) -> Void) -> AnyCancellable? {
         guard item.hasFile, !item.fileName.isEmpty else { return nil }
-        func request(_ cache: WaveformCache, _ count: Int) {
-            if let ready = cache.waveform(for: item, streams: clip.audioStreams(of: count), completion: receive) {
-                receive(ready)
-            }
-        }
         if let entry = matchingEntry(item) {
-            request(self, entry.streams.count)
-            return nil
+            return listen(item, streams: clip.audioStreams(of: entry.streams.count), receive: receive)
         }
-        return reopened
+        var listening: AnyCancellable?
+        let opening = reopened
             .filter { $0.id == item.id && $0.fileName == item.fileName }
             .first()
             .sink { [weak self] _ in
-                if let self, let entry = self.matchingEntry(item) { request(self, entry.streams.count) }
+                guard let self, let entry = self.matchingEntry(item) else { return }
+                listening = self.listen(item, streams: clip.audioStreams(of: entry.streams.count), receive: receive)
             }
+        return AnyCancellable { opening.cancel(); listening?.cancel() }
+    }
+
+    /// Hundreds of mounted slices may come and go before one long recording
+    /// finishes decoding. Give the decoder one completion per stream or mix,
+    /// and let recycled views detach immediately without restarting the read.
+    @MainActor
+    private func listen(_ item: MediaItem, streams: [Int], receive: @escaping (Waveform?) -> Void) -> AnyCancellable? {
+        guard let first = streams.first else { receive(nil); return nil }
+        let key = Key(id: item.id, fileName: item.fileName, stream: first, mix: streams)
+        if let pending = visible[key] { return pending.sink(receiveValue: receive) }
+        if let ready = waveform(for: item, streams: streams, completion: { [weak self] wave in
+            guard let self, let pending = self.visible.removeValue(forKey: key) else { return }
+            pending.send(self.matchingEntry(item) == nil ? nil : wave)
+            pending.send(completion: .finished)
+        }) {
+            receive(ready)
+            return nil
+        }
+        // The cache always delivers a miss asynchronously on the main queue.
+        let pending = PassthroughSubject<Waveform?, Never>()
+        visible[key] = pending
+        return pending.sink(receiveValue: receive)
     }
 
     /// Several streams of a file drawn as one (`Waveform.combined`), kept once made.
@@ -144,7 +169,7 @@ final class WaveformCache {
         if streams.count == 1 { return waveform(for: item, stream: first, completion: completion) }
         let key = Key(id: item.id, fileName: item.fileName, stream: Clip.allAudioStreams, mix: streams)
         lock.lock()
-        if let made = ready[key] {
+        if let made = ready.get(key) {
             lock.unlock()
             return made
         }
@@ -180,7 +205,7 @@ final class WaveformCache {
 
     private func finish(_ key: Key, _ waveform: Waveform?, final: Bool) {
         lock.lock()
-        if let waveform { ready[key] = waveform } else if final { missing.insert(key) }
+        if let waveform { ready.keep(waveform, for: key) } else if final { missing.insert(key) }
         let callbacks = waiting.removeValue(forKey: key) ?? []
         lock.unlock()
         DispatchQueue.main.async { callbacks.forEach { $0(waveform) } }

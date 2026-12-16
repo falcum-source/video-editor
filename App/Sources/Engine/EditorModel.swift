@@ -213,6 +213,7 @@ final class EditorModel: ObservableObject {
         performance.onMemoryWarning = { [weak self] in
             guard let self else { return }
             self.thumbnails.trim()
+            self.waveforms.trim()
             self.analysisAudio.removeAll()
             if self.isOpen { self.renderCache.trimMemory() }
         }
