@@ -1,0 +1,96 @@
+import EditorCore
+import XCTest
+@testable import Editor
+
+final class GameDialogueSpeechTests: XCTestCase {
+    private let rate = 16_000.0
+
+    private func word(_ start: Double, _ duration: Double, _ score: Double) -> TranscribedWord {
+        TranscribedWord(text: "DÉJÀ VU...", start: Time(seconds: start), duration: Time(seconds: duration),
+                        confidence: score, speaker: 4)
+    }
+
+    private func voice(_ range: Range<Int>, gain: Double = 0.1, hz: Double = 425) -> [Float] {
+        (0..<Int(rate)).map { i in
+            range.contains(i) ? Float(gain * sin(2 * Double.pi * hz * Double(i) / rate)) : 0
+        }
+    }
+
+    func testSilenceCannotBeTaggedEvenWithAHighScore() {
+        let words = [word(0.1, 0.2, 1), word(0.56, 0.2, 0), word(0.88, 0.08, 1)]
+        let pcm = voice(8_000..<12_000)
+        XCTAssertEqual(GameDialogueSpeech.filter(words, samples: pcm, sampleRate: rate), [words[1]])
+        XCTAssertTrue(GameDialogueSpeech.filter(words, samples: [Float](repeating: 0, count: pcm.count),
+                                                sampleRate: rate).isEmpty)
+    }
+
+    func testAWordEntirelyInsideSilenceCannotBorrowThePreviousLine() {
+        let words = [word(0.1, 0.3, 0.7), word(0.4, 0.3, 1)]
+        XCTAssertEqual(GameDialogueSpeech.filter(words, samples: voice(1_600..<6_400), sampleRate: rate),
+                       [words[0]])
+    }
+
+    func testQuietRecoveryAndUnreportedConfidenceKeepWordsAndSpeaker() {
+        let words = [word(0.1, 0.2, 0), word(0.36, 0, 0), word(0.6, 0.12, 0.01)]
+        XCTAssertEqual(GameDialogueSpeech.filter(words, samples: voice(0..<16_000, gain: 0.0005),
+                                                 sampleRate: rate), words)
+    }
+
+    func testLowConfidenceOutsideSpeechBand() {
+        let words = [word(0.1, 0.2, 0.01), word(0.6, 0.2, 0)]
+        let pcm = voice(0..<16_000, hz: 7_900)
+        XCTAssertEqual(GameDialogueSpeech.filter(words, samples: pcm, sampleRate: rate), [words[1]])
+    }
+
+    func testOnsetMovesPastLeadingSilenceAndPreservesEndAndText() {
+        let words = [word(0.1, 0.4, 0.97)]
+        XCTAssertEqual(GameDialogueSpeech.filter(words, samples: voice(4_800..<8_000), sampleRate: rate),
+                       [word(0.3, 0.2, 0.97)])
+    }
+
+    func testMixedVoicesAreConsistentAcrossChunksAndLeaveManualIDsAlone() throws {
+        var voices = GameDialogueVoices()
+        var joined: [TranscribedWord] = []
+        for i in 0..<12 {
+            let offset = Time(seconds: Double(i))
+            let word = TranscribedWord(text: "Hey!", start: Time(seconds: 0.15), duration: Time(seconds: 0.5))
+            let pcm = voice(0..<16_000, hz: i.isMultiple(of: 2) ? 125 : 200)
+            try voices.observe([word], samples: pcm, sampleRate: rate, offset: offset)
+            var absolute = word
+            absolute.start += offset
+            joined.append(absolute)
+        }
+        joined.append(word(12, 0.3, 1))
+        let labeled = try voices.assigning(joined)
+        XCTAssertEqual(labeled.map(\.speaker), [0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 4])
+        XCTAssertEqual(labeled.map(\.start), joined.map(\.start))
+    }
+
+    func testRepeatedChunkDoesNotInventIndependentSpeakerEvidence() throws {
+        var voices = GameDialogueVoices()
+        let word = TranscribedWord(text: "Hi", start: .zero, duration: Time(seconds: 0.5))
+        let pcm = voice(0..<16_000, hz: 160)
+        for _ in 0..<8 {
+            try voices.observe([word], samples: pcm, sampleRate: rate, offset: .zero)
+        }
+        XCTAssertNil(try voices.assigning([word]).first?.speaker)
+    }
+
+    func testAutomaticUsesOnlyAudibleTracksEvenWhenTheMicIsSilent() throws {
+        let silent = [Float](repeating: 0, count: Int(rate))
+        let streams = [voice(15_680..<16_000), silent, silent, silent]
+        let selected = GameDialogueSpeech.selection(count: 4, preferred: [1, 2, 3]) { index in
+            GameDialogueSpeech.audible(streams[index], sampleRate: rate)
+        }
+        XCTAssertEqual(selected, [0])
+        var inspected: [Int] = []
+        let microphones = GameDialogueSpeech.selection(count: 4, preferred: [1, 2, 3]) { index in
+            inspected.append(index)
+            return index != 2
+        }
+        XCTAssertEqual(microphones, [1, 3])
+        XCTAssertEqual(inspected, [1, 2, 3])
+        XCTAssertEqual(GameDialogueSpeech.selection(count: 4, preferred: [1, 3]) { _ in false }, [1, 3])
+        XCTAssertThrowsError(try GameDialogueSpeech.selection(count: 4, preferred: [1]) { _ in throw CancellationError() })
+    }
+}

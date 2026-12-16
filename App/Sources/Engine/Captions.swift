@@ -272,14 +272,15 @@ enum TimelineTranscriber {
     /// tried once more with Apple's server, unless `onDeviceOnly` (then a language that needs the server is refused
     /// with `notOnDevice`).
     static func listen(_ built: BuiltTimeline, locale: Locale, onDeviceOnly: Bool = false,
-                       watchPrivacy: Bool = false, progress: @escaping (Double) -> Void) async throws -> Outcome {
+                       watchPrivacy: Bool = false, gameDialogue: Bool = false, detectMixedSpeakers: Bool = true,
+                       progress: @escaping (Double) -> Void) async throws -> Outcome {
         guard built.composition.tracks.contains(where: { $0.mediaType == .audio }) else { throw Failure.noSound }
         guard let found = makeRecognizer(for: locale) else { throw Failure.unsupportedLanguage }
         let recognizer = found.0, used = found.1
         let onDevice = recognizer.supportsOnDeviceRecognition
         // The shared setting may tighten while waiting for permission or processing earlier chunks.
         func requiresDevice() -> Bool {
-            onDeviceOnly || (watchPrivacy && CaptionSpeechPrivacy.localOnly())
+            gameDialogue || onDeviceOnly || (watchPrivacy && CaptionSpeechPrivacy.localOnly())
         }
         if requiresDevice(), !onDevice { throw Failure.notOnDevice }
         guard recognizer.isAvailable else {
@@ -300,6 +301,7 @@ enum TimelineTranscriber {
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: folder) }
 
+        var voices = GameDialogueVoices()
         var pieces: [(chunk: TranscriptionChunk, words: [TranscribedWord])] = []
         var heard: [SpeechPresence] = []
         var gaps: [TimeRange] = []
@@ -389,12 +391,20 @@ enum TimelineTranscriber {
                     pieces[i].words = SpeechPass.recovered(retries, retaining: first, duration: chunk.range.duration)
                 }
             }
+            if gameDialogue {
+                try Task.checkCancellation()
+                pieces[i].words = GameDialogueSpeech.filter(pieces[i].words, samples: samples, sampleRate: listenRate)
+                if detectMixedSpeakers {
+                    try voices.observe(pieces[i].words, samples: samples, sampleRate: listenRate, offset: chunk.range.start)
+                }
+            }
             try? FileManager.default.removeItem(at: url)
             done += share
             progress(done)
         }
         try Task.checkCancellation()
-        let words = SpeechPass.join(pieces)
+        var words = SpeechPass.join(pieces)
+        if gameDialogue && detectMixedSpeakers { words = try voices.assigning(words) }
         let unresolved = SpeechPass.unresolvedGaps(gaps, after: words)
         let quiet = SpeechPass.unresolvedGaps(quietGaps, after: words)
         return Outcome(words: words, presence: SpeechPresence.combined(heard), locale: used,

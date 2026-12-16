@@ -16,7 +16,7 @@ extension EditorModel {
     /// half a timeline labelled or replace any corrections made during the scan.
     @MainActor
     func detectTimelineSpeakers(locale: Locale, microphones: [UUID: Set<Int>] = [:],
-                                splitStereo: Set<UUID> = []) async -> Bool {
+                                splitStereo: Set<UUID> = [], gameDialogue: Bool = false) async -> Bool {
         let progress = transcriptProgress
         guard progress.begin() else { return false }
         defer { progress.end() }
@@ -67,7 +67,8 @@ extension EditorModel {
                 transcripts.sourceStreams(id).map { (id, $0) }
             })
             var sources: [UUID: (entry: MediaLibrary.Loaded, streams: [Int])] = [:]
-            for id in recorded {
+            let scanShare = gameDialogue && !missing.isEmpty ? 0.08 : 0.0
+            for (position, id) in recorded.enumerated() {
                 guard let item = snapshot.mediaItem(id), let entry = library.entry(id),
                       entry.asset.url.standardizedFileURL == library.url(item).standardizedFileURL else {
                     throw TimelineTranscriber.Failure.noSound
@@ -75,9 +76,23 @@ extension EditorModel {
                 guard let identity = entry.fileIdentity, revisions[id] == nil || revisions[id] == identity else {
                     throw SpeakerMicrophones.Failure.changed
                 }
-                let streams = try SpeakerMicrophones.resolve(item, trackIDs: entry.streams.map { Int($0.trackID) },
+                var streams = try SpeakerMicrophones.resolve(item, trackIDs: entry.streams.map { Int($0.trackID) },
                                                             selection: microphones[id], hasTranscript: original[id] != nil,
                                                             saved: saved[id])
+                if gameDialogue, original[id] == nil, microphones[id] == nil,
+                   !splitStereo.contains(id), item.audioStreamCount > 1 {
+                    let preferred = streams
+                    let scan = Task.detached(priority: .userInitiated) {
+                        try await GameDialogueSpeech.activeStreams(entry, item: item, preferred: preferred) {
+                            report(scanShare * (Double(position) + $0) / Double(recorded.count))
+                        }
+                    }
+                    progress.attach(scan)
+                    streams = try await withTaskCancellationHandler {
+                        try await scan.value
+                    } onCancel: { scan.cancel() }
+                    guard !progress.isCancelled, !Task.isCancelled, !isGone else { return false }
+                }
                 if splitStereo.contains(id) {
                     guard let choice = reviewed[id], choice.asset === entry.asset,
                           choice.route == saved[id], choice.transcribed == (original[id] != nil),
@@ -101,8 +116,8 @@ extension EditorModel {
                 let job = Task {
                     try await source.entry.requireCurrentSpeechSource()
                     return try await MediaTranscriber.listen(source.entry, locale: locale, streams: source.streams,
-                                                          onDeviceOnly: true) {
-                        report(0.6 * (Double(i) + $0) / Double(missing.count))
+                                                             onDeviceOnly: true, gameDialogue: gameDialogue) {
+                        report(scanShare + (0.6 - scanShare) * (Double(i) + $0) / Double(missing.count))
                     }
                 }
                 progress.attach(job)
@@ -234,8 +249,12 @@ extension EditorModel {
                                                              inputs: Set(original.keys).union(missing),
                                                              streams: sources.mapValues { $0.streams },
                                                              chosen: Set(microphones.keys), to: transcripts) {
-                message = notice
-                return false
+                // Anonymous words are still usable for the preset. Do not turn
+                // an empty timeline, failed scan or cancellation into success.
+                if !gameDialogue || ids.isEmpty {
+                    message = notice
+                    return false
+                }
             }
             transcripts.isolatedSpeakers = result.offers.filter { id, offers in
                 !offers.isEmpty && transcripts.sourceStreams(id) == sources[id]?.streams
