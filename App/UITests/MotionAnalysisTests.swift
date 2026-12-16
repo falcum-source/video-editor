@@ -17,7 +17,7 @@ final class MotionAnalysisTests: XCTestCase {
         app.buttons["Effect Controls"].tap()
         app.buttons["Motion settings"].tap()
         let analysis = app.buttons["motion.analysis"]
-        XCTAssertTrue(analysis.waitForExistence(timeout: 5))
+        scrollInspectorTo(analysis, in: app)
         analysis.tap()
         let tool = app.buttons["motion.tool"]
         XCTAssertTrue(tool.waitForExistence(timeout: 5))
@@ -32,6 +32,25 @@ final class MotionAnalysisTests: XCTestCase {
                 let slider = app.sliders["Smoothness"]
                 XCTAssertTrue(slider.waitForExistence(timeout: 4))
                 slider.adjust(toNormalizedSliderPosition: 0.75)
+            }
+            if name == "Auto reframe" {
+                let zoom = app.switches["reframe.zoom"].firstMatch
+                XCTAssertTrue(zoom.waitForHittable())
+                let height = app.sliders["Face height"].firstMatch
+                let warning = app.staticTexts["reframe.warning"].firstMatch
+                XCTAssertFalse(height.exists)
+                XCTAssertTrue(warning.waitForExistence(timeout: 4))
+                XCTAssertFalse(warning.label.contains("scale"))
+                zoom.tap()
+                XCTAssertTrue(height.waitForHittable())
+                XCTAssertTrue(warning.label.contains("scale keyframes"))
+                height.adjust(toNormalizedSliderPosition: 0.8)
+                XCTAssertTrue(app.buttons["Apply"].firstMatch.isEnabled)
+                zoom.tap()
+                XCTAssertTrue(height.waitForNonExistence(timeout: 4))
+                XCTAssertFalse(warning.label.contains("scale"))
+                zoom.tap()
+                XCTAssertTrue(height.waitForHittable())
             }
             let shot = XCTAttachment(screenshot: app.screenshot())
             shot.name = name
