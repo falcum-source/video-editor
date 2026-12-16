@@ -230,6 +230,8 @@ impl GpuRenderer {
     }
 
     pub fn device(&self) -> &wgpu::Device { &self.engine.device }
+    /// The renderer's queue (for work of the caller's own that must follow the renderer's on the card).
+    pub fn queue(&self) -> &wgpu::Queue { &self.engine.queue }
 
     /// Waits until the card has finished everything sent to it (for timing).
     pub fn wait(&mut self) {
