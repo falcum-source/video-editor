@@ -32,7 +32,12 @@ struct AudioLaneProgram: Sendable {
         /// The strip's slot in `meters` (track and submix strips during playback); nil: not metered here.
         var meterSlot: Int? = nil
 
-        var doesSomething: Bool { !effects.isEmpty || gain != 1 || pan != 0 || meterSlot != nil }
+        var gainAutomation: Animatable? = nil
+        var panAutomation: Animatable? = nil
+
+        var doesSomething: Bool {
+            !effects.isEmpty || gain != 1 || pan != 0 || meterSlot != nil || gainAutomation != nil || panAutomation != nil
+        }
     }
 
     /// In time order, never overlapping.
@@ -118,21 +123,42 @@ final class AudioLaneRenderer {
         let count = min(count, format.channels, AudioFormat.maxChannels)
         guard count > 0, frames > 0, flicksPerSample > 0 else { return }
         renderClips(channels, count: count, frames: frames, start: start, flicksPerSample: flicksPerSample)
-        renderStages(channels, count: count, frames: frames, start: start)
+        renderStages(channels, count: count, frames: frames, start: start, flicksPerSample: flicksPerSample)
     }
 
     /// The mixer stages, in order: effects (settings at the block's start: a block is a few milliseconds), gain,
     /// pan, then the strip's meter (as `MixPath.render`).
     private func renderStages(_ channels: UnsafePointer<UnsafeMutablePointer<Float>>, count: Int, frames: Int,
-                              start: Time) {
+                              start: Time, flicksPerSample: Double) {
         let stages = program.stages
         for s in stages.indices {
             for unit in stageChains[s] { unit.run(at: start, channels, count: count, frames: frames) }
-            let gain = stages[s].gain
-            if gain != 1 { for c in 0..<count { VectorOps.scale(channels[c], gain, frames) } }
-            if let pan = stagePans[s], count >= 2 {
-                VectorOps.scale(channels[0], pan.left, frames)
-                VectorOps.scale(channels[1], pan.right, frames)
+            let stage = stages[s]
+            if let automation = stage.gainAutomation {
+                var curve = MixCursor(automation)
+                // The tap clock also accounts for playback rate and seeks. Evaluate
+                // each sample so a fade never steps at audio buffer boundaries.
+                for i in 0..<frames {
+                    let flicks = start.flicks + Int64((Double(i) * flicksPerSample).rounded())
+                    let gain = Float(curve.value(at: flicks))
+                    for c in 0..<count { channels[c][i] *= gain }
+                }
+            } else if stage.gain != 1 {
+                for c in 0..<count { VectorOps.scale(channels[c], stage.gain, frames) }
+            }
+            if count >= 2 {
+                if let automation = stage.panAutomation {
+                    var curve = MixCursor(automation)
+                    for i in 0..<frames {
+                        let flicks = start.flicks + Int64((Double(i) * flicksPerSample).rounded())
+                        let pan = Mixer.panGains(curve.value(at: flicks))
+                        channels[0][i] *= Float(pan.left)
+                        channels[1][i] *= Float(pan.right)
+                    }
+                } else if let pan = stagePans[s] {
+                    VectorOps.scale(channels[0], pan.left, frames)
+                    VectorOps.scale(channels[1], pan.right, frames)
+                }
             }
             if let slot = stages[s].meterSlot, let meters = program.meters {
                 meters.add(slot: slot, channels: channels, count: count, frames: frames, momentaryPower: 0)
@@ -199,5 +225,58 @@ final class AudioLaneRenderer {
     /// How many samples from `a` until reaching `b`.
     private func samples(from a: Time, to b: Time, _ flicksPerSample: Double) -> Int {
         Int((Double((b - a).flicks) / flicksPerSample).rounded(.up))
+    }
+}
+
+/// One forward run through a mixer curve. Audio blocks can start anywhere after a
+/// seek. Locate the current span once, then reuse it until its next keyframe.
+private struct MixCursor {
+    private let curve: Animatable
+    private var end = Int64.min
+    private var origin: Int64 = 0
+    private var width = 0.0
+    private var base = 0.0
+    private var change = 0.0
+    private var custom = false
+
+    init(_ curve: Animatable) { self.curve = curve }
+
+    mutating func value(at flicks: Int64) -> Double {
+        if flicks >= end { locate(Time(flicks: flicks)) }
+        if custom { return curve.value(at: Time(flicks: flicks)) }
+        if width == 0 { return base }
+        return base + change * (Double(flicks - origin) / width)
+    }
+
+    private mutating func locate(_ time: Time) {
+        let keys = curve.keyframes
+        var low = 0, high = keys.count
+        while low < high {
+            let mid = (low + high) / 2
+            if keys[mid].time <= time { low = mid + 1 } else { high = mid }
+        }
+        custom = false
+        width = 0
+        guard low < keys.count else {
+            base = keys.last?.value ?? curve.value
+            end = .max
+            return
+        }
+        let b = keys[low]
+        end = b.time.flicks
+        guard low > 0 else {
+            base = b.value
+            return
+        }
+        let a = keys[low - 1]
+        // Recorded moves are linear. Leave other easing and graph handles to Core.
+        guard a.easing == .linear, a.temporal == nil || b.temporal == nil else {
+            custom = true
+            return
+        }
+        base = a.value
+        change = b.value - a.value
+        origin = a.time.flicks
+        width = Double((b.time - a.time).flicks)
     }
 }

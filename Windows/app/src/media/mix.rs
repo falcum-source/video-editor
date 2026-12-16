@@ -65,6 +65,7 @@ pub fn played_transitions(project: &Project, track: usize) -> Vec<(usize, usize,
     for i in 1..clips.len() {
         let Some(transition) = clips[i].transition_in else { continue };
         if clips[i - 1].end() != clips[i].start { continue; }
+        if !clips[i - 1].enabled || !clips[i].enabled { continue; }
         let free = clips[i].start - clips[i - 1].start.max(out.last().map(|p| p.2.end()).unwrap_or(Time::ZERO));
         let mut d = rate.floor(transition.duration.min(clips[i - 1].duration).min(clips[i].duration).min(Time(free.0 * 2 + 1)));
         while d > Time::ZERO && rate.floor(Time(d.0 / 2)) > free { d -= frame; }

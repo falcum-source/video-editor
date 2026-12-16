@@ -34,9 +34,30 @@ fn area_params(p: Params, at: usize, area: (usize, usize, usize, usize)) -> Para
 // MARK: Blurs (render/blur.rs)
 
 /// `blur::gaussian`; the input is kept.
+/// In the preview, blurs wider than this (pixels) are made on a halved picture (`gaussian`).
+const FAST_SIGMA: f32 = 3.0;
+
 pub fn gaussian(e: &mut Engine, t: Tex, sigma: f32) -> Tex {
     let size = e.size(t);
     if sigma.is_nan() || sigma < 0.3 { return e.run("copy", Some(t), None, size, Params::new()); }
+    if e.fast && sigma > FAST_SIGMA && size.0 >= 32 && size.1 >= 32 {
+        // The preview: a large blur's cost grows with its reach, so it is done on a picture halved until the reach
+        // is small, then stretched back (close to the exact one; the export keeps that).
+        let (mut cur, mut s) = (t, sigma);
+        while s > FAST_SIGMA {
+            let (w, h) = e.size(cur);
+            if w < 16 || h < 16 { break; }
+            let half = e.run("halve", Some(cur), None, ((w / 2).max(1), (h / 2).max(1)), Params::new());
+            if cur != t { e.release(cur); }
+            s /= w as f32 / e.size(half).0 as f32;
+            cur = half;
+        }
+        let blurred = gaussian(e, cur, s);
+        if cur != t { e.release(cur); }
+        let out = e.run("enlarge", Some(blurred), None, size, Params::new());
+        e.release(blurred);
+        return out;
+    }
     if sigma <= 6.0 {
         let r = (sigma * 3.0).ceil() as i32;
         let weights: Vec<f32> = (-r..=r).map(|i| (-(i * i) as f32 / (2.0 * sigma * sigma)).exp()).collect();
@@ -184,9 +205,15 @@ fn effect(e: &mut Engine, t: Tex, effect: &Effect, ps: f32, st: Time, subject: O
             let Some(matte) = subject.and_then(|m| m.at(st)) else { return t };
             let (mw, mh) = (matte.width, matte.height);
             if mw == 0 || mh == 0 || matte.values.len() < (mw * mh) as usize { return t; }
-            // The saved matte is 16-bit; eight bits are plenty for the stretch and the mix.
-            let mask: Vec<u8> = matte.values.iter().map(|&v| (v >> 8) as u8).collect();
-            let small = e.upload((mw, mh), wgpu::TextureFormat::R8Unorm, &mask[..(mw * mh) as usize], mw);
+            // The saved matte is 16-bit: sent as it is where the card takes 16-bit textures, else rounded to 8 bits.
+            let n = (mw * mh) as usize;
+            let small = if e.device.features().contains(wgpu::Features::TEXTURE_FORMAT_16BIT_NORM) {
+                let bytes: Vec<u8> = matte.values[..n].iter().flat_map(|v| v.to_le_bytes()).collect();
+                e.upload((mw, mh), wgpu::TextureFormat::R16Unorm, &bytes, mw * 2)
+            } else {
+                let mask: Vec<u8> = matte.values[..n].iter().map(|&v| ((v as u32 + 128) / 257) as u8).collect();
+                e.upload((mw, mh), wgpu::TextureFormat::R8Unorm, &mask, mw)
+            };
             let mut m = e.run("subject_stretch", None, Some(small), (wu, hu), Params::new());
             e.release(small);
             let feather = px("feather");
@@ -469,7 +496,7 @@ pub fn colour(e: &mut Engine, t: Tex, c: &ColorAdjustment, source_time: Time, lu
         }
         let cv = &g.curves;
         if !cv.is_identity() {
-            let mut tables = vec![0f32; TABLE * 5];
+            let mut tables = vec![0f32; TABLE * 9];
             if !cv.luma.is_identity() { tables[..TABLE].copy_from_slice(&tone_table(&cv.luma.points)); grade |= 64; }
             if !cv.channels_identity() {
                 let t = |pts: &[(f64, f64)]| if pts.is_empty() || pts == [(0.0, 0.0), (1.0, 1.0)] {
@@ -485,6 +512,19 @@ pub fn colour(e: &mut Engine, t: Tex, c: &ColorAdjustment, source_time: Time, lu
                     tables[4 * TABLE + i] = hue_value(&cv.hue_vs_saturation.points, i as f64 / TABLE as f64) as f32;
                 }
                 grade |= 256;
+            }
+            let hue_curve = |tables: &mut Vec<f32>, at: usize, c: &crate::render::look::HueCurve| {
+                for i in 0..TABLE { tables[at * TABLE + i] = hue_value(&c.points, i as f64 / TABLE as f64) as f32; }
+            };
+            if !cv.hue_vs_hue.is_identity() { hue_curve(&mut tables, 5, &cv.hue_vs_hue); grade |= 65536; }
+            if !cv.hue_vs_luma.is_identity() { hue_curve(&mut tables, 6, &cv.hue_vs_luma); grade |= 131072; }
+            if !cv.luma_vs_saturation.is_identity() {
+                tables[7 * TABLE..8 * TABLE].copy_from_slice(&tone_table(&cv.luma_vs_saturation.points));
+                grade |= 262144;
+            }
+            if !cv.saturation_vs_saturation.is_identity() {
+                tables[8 * TABLE..9 * TABLE].copy_from_slice(&tone_table(&cv.saturation_vs_saturation.points));
+                grade |= 524288;
             }
             let off = e.push_data(&tables);
             p = p.u(7, off);
@@ -505,14 +545,17 @@ pub fn colour(e: &mut Engine, t: Tex, c: &ColorAdjustment, source_time: Time, lu
                            s.luma_low, s.luma_high, s.luma_softness].iter().enumerate() {
                 p = p.f(32 + i, *v as f32);
             }
-            p = p.f(41, turn.cos() as f32).f(42, turn.sin() as f32).f(43, s.saturation as f32).f(44, s.brightness as f32);
+            p = p.f(41, turn.cos() as f32).f(42, turn.sin() as f32).f(43, s.saturation as f32).f(44, s.brightness as f32)
+                .u(19, s.preview).f(31, s.contrast as f32).f(45, s.temperature as f32).f(46, s.tint as f32);
         }
         // Keeping the light above white alone draws nothing.
         if grade & !32768 != 0 { flags |= 8 | grade; }
     }
     let sharpen = c.grade.creative.sharpen as f32;
     let sharpen = if sharpen.is_finite() && sharpen != 0.0 { sharpen.clamp(-1.0, 1.0) } else { 0.0 };
-    if sharpen != 0.0 {
+    let key_blur = c.grade.secondary.map_or(0.0, |s| s.blur_px(e.size(t).1 as usize));
+    let blur_key = key_blur >= 0.3 && flags & 1024 != 0;
+    if sharpen != 0.0 || blur_key {
         // Sharpen sits between the creative section and the curves, on display values (as `render::adjust_keeping`):
         // the colour pass in two halves around it.
         flags |= 8;
@@ -520,11 +563,26 @@ pub fn colour(e: &mut Engine, t: Tex, c: &ColorAdjustment, source_time: Time, lu
         let size = e.size(t);
         let first = e.acquire(size);
         e.pass_luts("colour", Some(t), None, first, p.u(0, flags).u(18, 1), l0, l1);
-        let detailed = e.run("grade_detail", Some(first), None, size, Params::new().f(0, sharpen));
-        e.release(first);
+        let detailed = if sharpen != 0.0 {
+            let d = e.run("grade_detail", Some(first), None, size, Params::new().f(0, sharpen));
+            e.release(first);
+            d
+        } else { first };
         let out = e.acquire(size);
-        e.pass_luts("colour", Some(detailed), Some(t), out, p.u(0, flags).u(18, 2), l0, l1);
-        e.release(detailed);
+        if blur_key {
+            // The secondary's key of the whole picture, blurred, then the secondary mixed by it.
+            let shown = e.run("colour", Some(detailed), None, size, p.u(0, flags).u(18, 3));
+            e.release(detailed);
+            let key = e.run("colour", Some(shown), None, size, p.u(0, flags).u(18, 4));
+            let soft = gaussian(e, key, key_blur);
+            e.release(key);
+            e.pass3("colour", shown, soft, Some(t), out, p.u(0, flags).u(18, 5));
+            e.release(shown);
+            e.release(soft);
+        } else {
+            e.pass_luts("colour", Some(detailed), Some(t), out, p.u(0, flags).u(18, 2), l0, l1);
+            e.release(detailed);
+        }
         e.release(t);
         return out;
     }

@@ -19,6 +19,10 @@ screens. The owner is not a programmer: explain things to them in plain words.
   the two. If a screen or engine job needs a new rule, write `NEEDS CORE: <name, arguments, what it does>` at the
   top of your pull request and build against a stub marked `// NEEDS CORE`.
 - `.github/` (the builds).
+- Dec 16: commit 62c4c86c changed `Core/` (switched-off clips in `playedTransitions`, `expandedTracks`,
+  `transcribedClips`) and 4cfbc2a changed `.github/workflows/checks.yml`. Both were fine, and Claude made the same
+  Core change in the Windows rules (c8d85d7), but next time ask with `NEEDS CORE` / at the top of the pull request
+  instead: a Core change without the Windows copy breaks the Windows check.
 
 ## How to work
 - Work on branches `chatgpt/<topic>`, push often (every 20–30 minutes), one pull request per job, to `main`.
@@ -33,22 +37,16 @@ The clip effect stack and mixer insert menu expose `AudioEffectKind.stereoWidth`
 uses the same mid/side processor for both. Mono, bypass, width and automation passed focused tests.
 Check playback and the rendered file on device.
 
-## New picture effect: crop
-`EffectKind.crop` (`Core/.../GamingEffects.swift`; settings `left`, `top`, `right`, `bottom` as fractions of the frame
-cut away, and `feather`, a fraction of the frame's height; all keyframable, offered after Letterbox) is in `Core/` and
-on Windows. A first Core Image version is in `GamingEffectRenderer.swift` (a white patch for the kept rectangle,
-blurred for the feather, `CISourceInCompositing` to cut the picture with it; what is cut turns see-through). Check
-that it draws in the preview and the export, that keyframed sides wipe smoothly, and that it shows in the effect
-browser and stack (it needs no screen of its own: the stack lists its five sliders).
+## Crop and clip appearance
+Crop uses four animatable sides and a feather control in the effects stack. The renderer keeps the
+cut area transparent. Check a keyframed wipe over a second layer on device. Timeline clips show names,
+labels and dimmed disabled states. Clip actions include Rename, Label and Enable. Shift+E toggles a
+single selection with its linked media. Disabled clips also stay out of speech preflight.
 
-## New clip fields: enabled, name, label
-`Clip.isEnabled` (saved as `enabled`, default true), `Clip.name` and `Clip.label` (`ClipLabel`: red, orange, yellow,
-green, teal, blue, purple, pink) are in `Core/` (`ClipAppearance.swift`) and on Windows. Edits on `Project`:
-`setClipEnabled(_:to:)` (the whole link group), `renameClip(_:to:)`, `setClipLabel(_:to:)`; one undo step each.
-What the engine already does: `RenderPlan.videoSegments` leaves a switched-off clip out of the picture and
-`flattenedForPlayback()` mutes it, so the preview and export follow it without App changes. What the interface should
-add: an Enable/Disable clip button (Shift+E on a keyboard) that shows switched-off clips dimmed, Rename in the clip's
-menu, a label picker, and the clip's own `name` (when set) instead of its media's name on the timeline.
+## Sync lock and split edits
+The track header toggles sync lock independently of track lock. The editor explains when an overlapping
+clip blocks a ripple edit. Use the J and L cut tool to trim picture or sound independently.
+Check touch targets, undo and VoiceOver on an iPad.
 
 ## iPad grading status
 Tone, creative adjustments, vignette and the six section switches are implemented in the inspector and
@@ -61,30 +59,17 @@ Basic presets and resets preserve grading animation and the LUT. Auto keys an an
 the measured frame. Section resets clear only that section’s keys. Trimmed archives shift source-time
 animation and censor intervals with the media. Run the encoded frame comparison and UI tests on a Mac.
 
-## Mixer automation: an engine job waiting for you
-The rules now keep **fader and pan automation** (written by the Windows mixer's Write, Touch and Latch modes, and
-to be written by the iPad's later). The iPad engine doesn't play it yet: until it does, an automated project
-sounds at the faders' fixed values on the iPad.
+## Mixer automation
+Preview and export route automated paths through the audio tap. Track and submix gain and pan and
+master gain follow timeline keys with ramps between values. The mixer supports Touch recording.
+Listen back after releasing the control. There is no live monitoring of a new pass during the drag.
+Thirteen focused DSP tests passed locally. Verify the encoded audio test on a Mac.
 
-Where the data is (all in `Core/Sources/EditorCore/MixRouting.swift`, timeline times, linear easing):
-- `TrackMix.volumeKeyframes` / `panKeyframes`, `Submix.volumeKeyframes` / `panKeyframes`, and
-  `MixRouting.masterVolumeKeyframes`. Volume values are linear gains (0…4, like the faders), pan −1…1.
-- `Project.mixPaths(for:)` already puts them on each `MixStage` as `gainKeyframes` and `panKeyframes`. When
-  those are not empty they replace the stage's `gain` / `pan` over time. Pre-fader sends carry none.
-- `MixPath.hasAutomation` says a path has any; `foldingGains()` never folds such a path.
-
-What `AudioLaneProgram` / `AudioEffectsTap` must do:
-1. `AudioPath` in `CompositionBuilder.swift`: a path with `hasAutomation` must go through the tap (like a path
-   with effects), not be folded into the clips' volume ramps.
-2. `AudioLaneProgram.Stage`: take the stage's `gainKeyframes` and `panKeyframes` as well as `gain` and `pan`.
-3. In the tap, per stage, after its effects: for each block, the gain and pan at the block's timeline time from
-   the keyframes (`Keyframe.value(_:at:fallback:)`, fallback the static value), ramped across the block so a
-   moving fader doesn't step (the Windows app takes the value per block of up to 256 frames the same way it does
-   for strip effects; a linear ramp between the block's start and end values is better). The meters read after
-   that, as now.
-4. A test in `App/Tests` that a lane with a volume keyframe ramp from 1 to 0 gets quieter across the stretch.
-
-The Windows app's lanes (`Windows/app/src/media/lanes.rs`) do the same and can be read as a reference.
+## Colour curves and secondary
+The inspector and renderer now include Hue vs Hue, Hue vs Luma, Luma vs Saturation and Saturation
+vs Saturation. The eyedropper samples a Rec. 709 thumbnail before secondary correction. The secondary
+supports mask modes, spatial blur, temperature, tint and contrast. Check preview and exported pixels
+on Apple hardware, including HDR highlights with a mask visible.
 
 ## When the owner says "stop" (or "Claude is back")
 1. Commit and push what you have, even if it's unfinished (say so in the commit message).

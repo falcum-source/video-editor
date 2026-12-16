@@ -2,58 +2,87 @@ import EditorCore
 import SwiftUI
 
 struct GradeCurve: View {
-    private enum Channel: String, CaseIterable {
-        case luma = "Luma", red = "Red", green = "Green", blue = "Blue", hue = "Hue vs saturation"
-
-        var tint: Color {
-            switch self {
-            case .luma, .hue: return .white
-            case .red: return .red
-            case .green: return .green
-            case .blue: return .blue
-            }
+    private var tint: Color {
+        switch channel {
+        case .red: .red
+        case .green: .green
+        case .blue: .blue
+        default: .white
         }
     }
 
     let model: EditorModel
     @Binding var curves: ColorCurves
-    @State private var channel = Channel.luma
+    @State private var channel = GradeCurveChannel.luma
     @State private var selection = 1
 
     private var points: [CurvePoint] {
-        let saved: [CurvePoint]
-        switch channel {
-        case .luma: saved = curves.luma.points
-        case .red: saved = curves.red.points
-        case .green: saved = curves.green.points
-        case .blue: saved = curves.blue.points
-        case .hue: saved = curves.hueVsSaturation.points
-        }
-        guard saved.isEmpty else { return saved }
-        if channel == .hue { return (0..<6).map { CurvePoint(Double($0) / 6, 1) } }
-        return [CurvePoint(0, 0), CurvePoint(0.5, 0.5), CurvePoint(1, 1)]
+        let saved = curves[keyPath: channel.path]
+        return saved.isEmpty ? channel.defaults : saved
     }
 
     private func apply(_ edited: [CurvePoint]) {
-        switch channel {
-        case .luma: curves.luma.points = edited
-        case .red: curves.red.points = edited
-        case .green: curves.green.points = edited
-        case .blue: curves.blue.points = edited
-        case .hue: curves.hueVsSaturation.points = edited
+        curves[keyPath: channel.path] = edited
+    }
+
+    private var tabs: some View {
+        HStack(spacing: 2) {
+            Menu {
+                ForEach(GradeCurveChannel.allCases, id: \.self) { item in
+                    Button {
+                        channel = item
+                    } label: {
+                        if item == channel { Label(item.rawValue, systemImage: "checkmark") }
+                        else { Text(item.rawValue) }
+                    }
+                    .accessibilityIdentifier("grade.curves.choose.\(item.rawValue)")
+                }
+            } label: {
+                Image(systemName: "list.bullet").frame(width: 44, height: 44)
+            }
+            .accessibilityLabel("Curve channels")
+            .accessibilityValue(channel.rawValue)
+            .accessibilityIdentifier("grade.curves.channel")
+            ScrollViewReader { proxy in
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 2) {
+                        ForEach(GradeCurveChannel.allCases, id: \.self) { item in
+                            let selected = channel == item
+                            Button { channel = item } label: {
+                                Text(item.rawValue.replacingOccurrences(of: "saturation", with: "sat")
+                                    .replacingOccurrences(of: "Saturation", with: "Sat"))
+                                    .font(.caption.weight(.medium))
+                                    .padding(.horizontal, 7)
+                                    .frame(minWidth: 44, minHeight: 28)
+                                    .foregroundStyle(selected ? Color.white : Studio.muted)
+                                    .background(selected ? Studio.header : Color.clear, in: .rect(cornerRadius: 4))
+                                    .overlay(alignment: .bottom) {
+                                        if selected { Rectangle().fill(Studio.sky).frame(height: 2) }
+                                    }
+                                    .frame(minHeight: 44)
+                                    .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel(item.rawValue)
+                            .accessibilityAddTraits(selected ? .isSelected : [])
+                            .id(item)
+                        }
+                    }
+                }
+                .onChange(of: channel) { _, target in
+                    selection = 1
+                    proxy.scrollTo(target, anchor: .center)
+                }
+            }
         }
+        .disabled(model.isDragging)
     }
 
     var body: some View {
         let current = points
         let index = min(selection, current.count - 1)
-        let ceiling = channel == .hue ? 2.0 : 1.0
-        Picker("Channel", selection: $channel) {
-            ForEach(Channel.allCases, id: \.self) { Text($0.rawValue).tag($0) }
-        }
-        .pickerStyle(.menu)
-        .frame(minHeight: 44)
-        .onChange(of: channel) { _, _ in selection = 1 }
+        let ceiling = channel.ceiling
+        tabs
         graph(current, index: index, ceiling: ceiling)
         Text("Drag a point or tap the graph to add one.").font(.caption).foregroundStyle(.secondary)
         HStack(spacing: 0) {
@@ -80,22 +109,23 @@ struct GradeCurve: View {
             .disabled(current.count <= 2)
             .accessibilityLabel("Remove curve point")
         }
-        GradeSlider(model: model, label: channel == .hue ? "Hue angle" : "Input", value: Binding(
-            get: { current[index].x * (channel == .hue ? 360 : 1) },
-            set: { move(index, x: $0 / (channel == .hue ? 360 : 1), y: current[index].y) }
-        ), limits: channel == .hue ? 0...360 : 0...1, degrees: channel == .hue)
-        GradeSlider(model: model, label: channel == .hue ? "Saturation scale" : "Output", value: Binding(
-            get: { current[index].y },
-            set: { move(index, x: current[index].x, y: $0) }
-        ), limits: 0...ceiling)
-        Button("Reset curve") { apply([]) }.frame(minHeight: 44)
+        GradeSlider(model: model, label: channel.input, value: Binding(
+            get: { current[index].x * (channel.wraps ? 360 : 1) },
+            set: { move(index, x: $0 / (channel.wraps ? 360 : 1), y: current[index].y) }
+        ), limits: channel.wraps ? 0...360 : 0...1, degrees: channel.wraps)
+        GradeSlider(model: model, label: channel.output, value: Binding(
+            get: { channel.display(current[index].y) },
+            set: { move(index, x: current[index].x, y: channel.stored($0)) }
+        ), limits: channel.range, degrees: channel == .hueShift)
+        Button("Reset curve") { apply([]); selection = 1 }.frame(minHeight: 44)
+            .disabled(curves[keyPath: channel.path].isEmpty)
     }
 
     private func graph(_ current: [CurvePoint], index: Int, ceiling: Double) -> some View {
         GeometryReader { area in
             let width = max(1, area.size.width - 18)
             let height = max(1, area.size.height - 18)
-            let hue = channel == .hue
+            let hue = channel.wraps
             Canvas { context, _ in
                 var grid = Path()
                 for step in 0...4 {
@@ -107,16 +137,15 @@ struct GradeCurve: View {
                     grid.addLine(to: CGPoint(x: width + 9, y: y))
                 }
                 context.stroke(grid, with: .color(.white.opacity(0.18)), lineWidth: 1)
-                let values = hue ? HueCurve(points: current).baked(count: 96)
-                                 : ToneCurve(points: current).baked(count: 97)
+                let values = channel.samples(current, segments: 96)
                 var path = Path()
                 for i in 0...96 {
-                    let v = CGFloat(values[i % values.count] / ceiling)
+                    let v = CGFloat(values[i] / ceiling)
                     let x: CGFloat = 9 + width * (CGFloat(i) / CGFloat(96))
                     let point = CGPoint(x: x, y: 9 + height * (1 - v))
                     if i == 0 { path.move(to: point) } else { path.addLine(to: point) }
                 }
-                context.stroke(path, with: .color(channel.tint), lineWidth: 2)
+                context.stroke(path, with: .color(tint), lineWidth: 2)
                 for (i, p) in current.enumerated() {
                     let dot = CGRect(x: 3 + CGFloat(p.x) * width, y: 3 + height * CGFloat(1 - p.y / ceiling),
                                      width: 12, height: 12)
@@ -129,6 +158,9 @@ struct GradeCurve: View {
                 if hue {
                     LinearGradient(colors: (0...6).map { Color(hue: Double($0) / 6, saturation: 1, brightness: 0.42) },
                                    startPoint: .leading, endPoint: .trailing)
+                } else if channel.level {
+                    LinearGradient(colors: channel == .lumaSat ? [.black, .white.opacity(0.32)] :
+                        [.gray.opacity(0.5), .blue.opacity(0.54)], startPoint: .leading, endPoint: .trailing)
                 } else { Color.black }
             }
             .contentShape(Rectangle())
@@ -169,7 +201,7 @@ struct GradeCurve: View {
         guard copy.indices.contains(index) else { return }
         // Keep the selected point between its neighbours, including across red on the hue curve.
         let low = index == 0 ? 0 : copy[index - 1].x + 0.0001
-        let high = index == copy.count - 1 ? (channel == .hue ? 0.9999 : 1) : copy[index + 1].x - 0.0001
+        let high = index == copy.count - 1 ? (channel.wraps ? 0.9999 : 1) : copy[index + 1].x - 0.0001
         copy[index] = CurvePoint(low <= high ? min(high, max(low, x)) : copy[index].x, y)
         apply(copy)
     }
@@ -186,7 +218,7 @@ struct GradeCurve: View {
             left = right
         }
         let x = (position == 0 ? 0 : copy[position - 1].x) + gap / 2
-        let y = channel == .hue ? HueCurve(points: copy).value(atHue: x) : ToneCurve(points: copy).value(at: x)
+        let y = channel.value(copy, at: x)
         selection = position
         copy.insert(CurvePoint(x, y), at: position)
         apply(copy)

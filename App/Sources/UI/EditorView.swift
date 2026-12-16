@@ -800,11 +800,19 @@ struct EditorView: View {
         ScrollView {
             LazyVGrid(columns: [GridItem(.adaptive(minimum: 112), spacing: 10)], spacing: 12) {
                 ForEach(model.project.media) { item in
-                    Button { model.place(item.id) } label: {
+                    Button {
+                        if item.isEmptySequence {
+                            model.player.pause()
+                            model.openSequence(item.id)
+                        } else {
+                            model.place(item.id)
+                        }
+                    } label: {
                         MediaTile(model: model, item: item)
                     }
                     .buttonStyle(.plain)
-                    .accessibilityLabel("Add \(item.name) at playhead")
+                    .accessibilityLabel(item.isEmptySequence ? "Open \(item.name)" : "Add \(item.name) at playhead")
+                    .disabled(item.isEmptySequence && !model.canManageSequences)
                     .accessibilityValue(item.animation?.isAnimated == true ? "Animated image" : "")
                     .disabled(!model.isOpen || model.isDragging)
                 }

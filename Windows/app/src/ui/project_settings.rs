@@ -70,7 +70,7 @@ impl ProjectSettingsWindow {
         let (mut save, mut close) = (false, false);
         let modal = egui::Modal::new(egui::Id::new("editor-project-settings")).frame(widgets::dialog_frame(ctx)).show(ctx, |ui| {
             ui.set_width(420.0);
-            ui.label(RichText::new("Project settings").font(theme::bold(theme::HEADING_SIZE)).color(egui::Color32::WHITE));
+            super::widgets::dialog_title(ui, "Project settings", true);
             ui.label(RichText::new(&p.name).color(theme::TEXT_DIM));
             ui.add_space(8.0);
             egui::Grid::new("editor-project-settings-grid").num_columns(2).spacing([12.0, 6.0]).show(ui, |ui| {

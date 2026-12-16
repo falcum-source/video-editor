@@ -90,6 +90,8 @@ enum Drag {
     /// With several clips selected, `group` holds them all and `from` is where the grabbed clip began.
     Move { clip: Id, grab: Time, length: Time, kind: TrackKind, home: Id, points: Vec<Time>, copy: Option<Clipboard>, group: Vec<Id>, from: Time },
     Trim { clip: Id, part: Part, ripple: bool, points: Vec<Time> },
+    /// Alt on an edge of a linked clip: that clip's edge alone (a J or L cut); the pair is unlinked.
+    SplitEdit { clip: Id, part: Part, points: Vec<Time> },
     /// The cut after `left` (Roll tool).
     Roll { left: Id, points: Vec<Time> },
     /// Slip or slide a clip by how far the pointer moved from `origin`.
@@ -491,7 +493,7 @@ impl Timeline {
             self.drag = Some(self.start_drag(editor, rows, areas, origin, alt, keys));
         }
         // A move or trim given up meanwhile (Escape, or Undo) stays given up until the button is let go.
-        let edits = matches!(self.drag, Some(Drag::Move { .. } | Drag::Trim { .. } | Drag::Fade { .. } | Drag::Key { .. } | Drag::Roll { .. } | Drag::Slip { .. } | Drag::Slide { .. }));
+        let edits = matches!(self.drag, Some(Drag::Move { .. } | Drag::Trim { .. } | Drag::SplitEdit { .. } | Drag::Fade { .. } | Drag::Key { .. } | Drag::Roll { .. } | Drag::Slip { .. } | Drag::Slide { .. }));
         if edits && !editor.is_dragging() {
             self.drag = Some(Drag::Nothing);
             self.snap_line = None;
@@ -507,6 +509,7 @@ impl Timeline {
             match self.drag.take() {
                 Some(Drag::Move { copy, .. }) => editor.end_drag(if copy.is_some() { "Copy" } else { "Move" }),
                 Some(Drag::Trim { ripple, .. }) => editor.end_drag(if ripple { "Ripple trim" } else { "Trim" }),
+                Some(Drag::SplitEdit { .. }) => editor.end_drag("Split edit"),
                 Some(Drag::Roll { .. }) => editor.end_drag("Roll"),
                 Some(Drag::Slip { .. }) => editor.end_drag("Slip"),
                 Some(Drag::Slide { .. }) => editor.end_drag("Slide"),
@@ -590,6 +593,7 @@ impl Timeline {
                         }
                     }
                     (Tool::Ripple, part) => Drag::Trim { clip: id, part, ripple: true, points },
+                    (Tool::Select, part) if alt && clip.link_id.is_some() => Drag::SplitEdit { clip: id, part, points },
                     (_, part) => Drag::Trim { clip: id, part, ripple: alt && part == Part::End, points },
                 };
                 self.trim_base = match &drag {
@@ -671,6 +675,17 @@ impl Timeline {
                     let edge = if *part == Part::Start { c.start } else { c.end() };
                     let what = match (*part == Part::Start, ripple) { (true, true) => "Ripple in", (false, true) => "Ripple out", (true, false) => "In", (false, false) => "Out" };
                     self.readout = Some(format!("{what}  {}", self.edge_readout(rate, edge)));
+                }
+            }
+            Drag::SplitEdit { clip, part, points } => {
+                let s = snapped(points);
+                self.snap_line = s;
+                let t = s.unwrap_or(at).max(Time::ZERO);
+                let (clip, at_start) = (*clip, *part == Part::Start);
+                let _ = editor.drag_update(|p| p.trim_edge_alone(clip, at_start, t).map(|_| ()));
+                if let Some(c) = editor.project().clip(clip) {
+                    let edge = if at_start { c.start } else { c.end() };
+                    self.readout = Some(format!("Split edit {}  {}", if at_start { "in" } else { "out" }, self.edge_readout(rate, edge)));
                 }
             }
             Drag::Roll { left, points } => {
@@ -767,7 +782,7 @@ impl Timeline {
         let dragging = self.drag.as_ref().filter(|_| response.dragged());
         let cursor = match dragging {
             Some(Drag::Move { .. }) => Some(CursorIcon::Grabbing),
-            Some(Drag::Trim { .. } | Drag::Roll { .. } | Drag::Slip { .. } | Drag::Slide { .. }) => Some(CursorIcon::ResizeHorizontal),
+            Some(Drag::Trim { .. } | Drag::SplitEdit { .. } | Drag::Roll { .. } | Drag::Slip { .. } | Drag::Slide { .. }) => Some(CursorIcon::ResizeHorizontal),
             Some(Drag::Resize { .. }) => Some(CursorIcon::ResizeVertical),
             Some(Drag::Fade { .. }) => Some(CursorIcon::Grabbing),
             Some(Drag::Key { .. }) => Some(CursorIcon::ResizeVertical),
@@ -989,6 +1004,7 @@ impl Timeline {
                     if widgets::menu_check(ui, "Hide track", "", track.hidden) { editor.change_track(id, |t| t.hidden = !t.hidden); }
                 } else if widgets::menu_check(ui, "Mute track", "", track.muted) { editor.change_track(id, |t| t.muted = !t.muted); }
                 if widgets::menu_check(ui, "Lock track", "", track.locked) { editor.change_track(id, |t| t.locked = !t.locked); }
+                if widgets::menu_check(ui, "Sync lock", "", track.sync_locked) { editor.change_track(id, |t| t.sync_locked = !t.sync_locked); }
                 ui.separator();
                 if widgets::menu_item(ui, "Move up", "", true) { editor.move_track(id, if video { 1 } else { -1 }); }
                 if widgets::menu_item(ui, "Move down", "", true) { editor.move_track(id, if video { -1 } else { 1 }); }
@@ -1048,24 +1064,31 @@ impl Timeline {
                     self.header_state.toggle_fold(&mut self.heights, track.id, geometry::MIN_ROW);
                 }
             }
-            // Targeting: Lift and Extract take from the tracks whose badge is lit.
+            // Source patching, as Premiere's left column: the source's V1 (or A1) sits on the track it goes to.
+            let patched = self.targets.patched(editor.project(), track.kind) == Some(track.id);
+            let source = if track.kind == TrackKind::Video { "V1" } else { "A1" };
+            let label = if patched { format!("The source's {source} goes on {}: Insert (,) and Overwrite (.) put it here. Click to turn it off", track.name) }
+                else { format!("Patch the source's {source} to {}: Insert and Overwrite put it here", track.name) };
+            if patch_chip(&mut child, source, &label, patched).clicked() { self.targets.toggle_patch(editor.project(), track.id); }
+            // Targeting: Lift, Extract, Paste, Match frame and the Up / Down cut jumps use the tracks whose badge is lit.
             let targeted = self.targets.is_targeted(track.id);
             let colour = super::track_headers::track_colour(&track, draw::badge_colour(track.kind, audio));
             let b = badge(&mut child, &track.name, if targeted { colour } else { colour.gamma_multiply(0.3) });
-            let tip = if targeted { format!("{}: targeted (Lift and Extract take from it). Click to leave it out", track.name) } else { format!("{}: not targeted. Click to target it", track.name) };
+            let tip = if targeted { format!("{}: targeted. Paste, Lift, Extract, Match frame and the Up / Down cut jumps use it. Click to leave it out", track.name) }
+                else { format!("{}: not targeted. Click to target it", track.name) };
             if b.on_hover_text(tip).clicked() { self.targets.toggle_target(track.id); }
-            // Source patching: the lit track is where the Source monitor's picture (or sound) goes.
-            let patched = self.targets.patched(editor.project(), track.kind) == Some(track.id);
-            let icon = if track.kind == TrackKind::Video { icons::FILM } else { icons::WAVEFORM };
-            let label = if patched { format!("The source goes on {}: click to turn it off", track.name) } else { format!("Put the source on {}", track.name) };
-            if header_button(&mut child, Glyph::Icon(icon), &label, patched, theme::ACCENT).clicked() { self.targets.toggle_patch(editor.project(), track.id); }
-            // Every toggle the same size and shape, in the same order on every track (right to left: lock, then
-            // hide or mute, solo, record), lit amber when on (record red).
+            // Every toggle the same size and shape, in the same order on every track (right to left: lock, sync
+            // lock, then hide or mute, solo, record), lit amber when on (record red).
             child.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.spacing_mut().item_spacing.x = 2.0;
                 let (icon, label) = if track.locked { (icons::LOCK, format!("Unlock {}: its clips can be changed again", track.name)) } else { (icons::UNLOCK, format!("Lock {}: its clips can't be changed", track.name)) };
                 if header_button(ui, Glyph::Icon(icon), &label, track.locked, theme::AMBER).clicked() {
                     editor.change_track(track.id, |t| t.locked = !t.locked);
+                }
+                let label = if track.sync_locked { format!("Sync lock on {}: ripple edits on other tracks move its clips too. Click to turn it off", track.name) }
+                    else { format!("Sync lock {}: ripple edits on other tracks move its clips too, so it stays in sync", track.name) };
+                if header_button(ui, Glyph::Icon(icons::SYNC), &label, track.sync_locked, theme::AMBER).clicked() {
+                    editor.change_track(track.id, |t| t.sync_locked = !t.sync_locked);
                 }
                 if track.kind == TrackKind::Video {
                     let (icon, label) = if track.hidden { (icons::EYE_OFF, format!("Show {}: it is hidden from the picture", track.name)) } else { (icons::EYE, format!("Hide {} from the picture", track.name)) };
@@ -1107,7 +1130,7 @@ impl Timeline {
         if let Some(&v1) = v.first() { editor.edit("Demo", |p| super::track_headers::set_label(p, v1, Some(1))); }
         if let Some(a1) = a {
             self.header_state.toggle_armed(a1);
-            editor.change_track(a1, |t| t.solo = true);
+            editor.change_track(a1, |t| { t.solo = true; t.sync_locked = true; });
         }
         // The first file's clips take its label colour; the second clip on V1 is graded, so it shows the fx badge.
         editor.edit("Demo", |p| {
@@ -1152,6 +1175,22 @@ fn add_track_beside(editor: &mut Editor, beside: Id, above: bool) {
 
 /// The tracks of one kind, for folding them all.
 fn same_kind(p: &Project, kind: TrackKind) -> Vec<Id> { p.tracks.iter().filter(|t| t.kind == kind).map(|t| t.id).collect() }
+
+/// The source patch of a track header: the source's track name ("V1", "A1") in a lit chip on the patched track, an
+/// empty slot on the others (the name shows faintly under the pointer).
+fn patch_chip(ui: &mut egui::Ui, source: &str, label: &str, on: bool) -> egui::Response {
+    let (rect, r) = ui.allocate_exact_size(egui::vec2(24.0, 18.0), Sense::click());
+    let p = ui.painter();
+    if on {
+        p.rect_filled(rect, theme::RADIUS, theme::ACCENT.gamma_multiply(0.85));
+        p.text(rect.center(), egui::Align2::CENTER_CENTER, source, theme::bold(10.5), egui::Color32::WHITE);
+    } else {
+        p.rect_stroke(rect, theme::RADIUS, egui::Stroke::new(1.0_f32, if r.hovered() { theme::TEXT_DIM } else { theme::LINE }), egui::StrokeKind::Inside);
+        if r.hovered() { p.text(rect.center(), egui::Align2::CENTER_CENTER, source, theme::bold(10.5), theme::TEXT_DIM); }
+    }
+    r.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::Checkbox, true, on, label));
+    r.on_hover_text(label)
+}
 
 /// What a header button shows.
 enum Glyph { Icon(&'static str), Letter(&'static str), Dot }

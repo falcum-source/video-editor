@@ -505,3 +505,73 @@ final class ColorKeyframeTests: XCTestCase {
         XCTAssertEqual(ColorParameter.allCases.count, 16)
     }
 }
+
+final class SecondaryColorTests: XCTestCase {
+    func testHueAndSaturationCurves() throws {
+        let red = SIMD3<Double>(0.8, 0.2, 0.2), grey = SIMD3<Double>(repeating: 0.4)
+        // Old curves are written as before.
+        let plain = try JSONSerialization.jsonObject(with: try JSONEncoder().encode(ColorCurves())) as! [String: Any]
+        XCTAssertEqual(Set(plain.keys), ["luma", "red", "green", "blue", "hueVsSaturation"])
+        // Hue vs hue at 2 everywhere turns every hue half way round; grey stays grey.
+        let turn = ColorCurves(hueVsHue: HueCurve(points: [CurvePoint(0, 2)]))
+        XCTAssertEqual(hsvOf(turn.apply(red)).h, 180, accuracy: 1)
+        for i in 0..<3 { XCTAssertEqual(turn.apply(grey)[i], 0.4, accuracy: 1e-12) }
+        // Hue vs luma darkens red, leaves grey.
+        let darker = ColorCurves(hueVsLuma: HueCurve(points: [CurvePoint(0, 0.5), CurvePoint(0.5, 1)]))
+        XCTAssertLessThan(luma(darker.apply(red)), luma(red))
+        XCTAssertEqual(darker.apply(grey), grey)
+        // Luma vs saturation at 0 for dark colours takes their colour away, not a bright one's.
+        let lumaSat = ColorCurves(lumaVsSaturation: LevelCurve(points: [CurvePoint(0, 0), CurvePoint(0.2, 0), CurvePoint(0.6, 1)]))
+        let dark = lumaSat.apply(SIMD3(0.3, 0.05, 0.05))
+        XCTAssertEqual(dark.x, dark.y, accuracy: 1e-9)
+        XCTAssertEqual(lumaSat.apply(SIMD3(1, 0.8, 0.8)), SIMD3(1, 0.8, 0.8))
+        // Saturation vs saturation: only the vivid colour is tamed.
+        let tame = ColorCurves(saturationVsSaturation: LevelCurve(points: [CurvePoint(0.5, 1), CurvePoint(1, 0.5)]))
+        XCTAssertLessThan(hsvOf(tame.apply(SIMD3(1, 0, 0))).s, 1)
+        XCTAssertEqual(tame.apply(SIMD3(0.5, 0.45, 0.4)), SIMD3(0.5, 0.45, 0.4))
+        XCTAssertFalse(turn.isIdentity)
+        let back = try JSONDecoder().decode(ColorCurves.self, from: JSONEncoder().encode(turn.clamped()))
+        XCTAssertEqual(back, turn.clamped())
+    }
+
+    func testSecondaryPreviewAndCorrection() throws {
+        var s = HSLSecondary(hue: 0, hueRange: 20, hueSoftness: 10)
+        let plain = try JSONSerialization.jsonObject(with: try JSONEncoder().encode(s)) as! [String: Any]
+        XCTAssertNil(plain["maskPreview"]); XCTAssertNil(plain["temperature"])
+        let red = SIMD3<Double>(0.8, 0.2, 0.2), blue = SIMD3<Double>(0.2, 0.2, 0.8)
+        s.temperature = 1
+        XCTAssertFalse(s.isIdentity)
+        XCTAssertGreaterThan(s.apply(red).x, red.x)
+        XCTAssertEqual(s.apply(blue), blue)   // outside the range
+        s.contrast = 1
+        XCTAssertGreaterThan(s.apply(red).x - s.apply(red).z, red.x - red.z)
+        s.showMask = true
+        s.maskPreview = .whiteOnBlack
+        XCTAssertEqual(s.apply(red), SIMD3(repeating: 1))
+        XCTAssertEqual(s.apply(blue), SIMD3(repeating: 0))
+        s.maskPreview = .colorOnBlack
+        XCTAssertEqual(s.apply(blue), SIMD3(repeating: 0))
+        XCTAssertEqual(s.apply(red), red)
+        // A preview style from a newer version shows as the plain one; out of range is kept in range.
+        let json = #"{"maskPreview":"future","temperature":4,"blur":-1}"#
+        let read = try JSONDecoder().decode(HSLSecondary.self, from: Data(json.utf8)).clamped()
+        XCTAssertEqual(read.maskPreview, .colorOnGray)
+        XCTAssertEqual(read.temperature, 1); XCTAssertEqual(read.blur, 0)
+    }
+
+    func testTheEyedropperPicksAroundTheSamples() throws {
+        let skin = [SIMD3<Double>(0.9, 0.6, 0.45), SIMD3(0.8, 0.5, 0.35), SIMD3(0.95, 0.7, 0.55)]
+        let base = HSLSecondary(hue: 200)
+        let s = try XCTUnwrap(base.picked(from: skin))
+        XCTAssertEqual(s.hue, 25, accuracy: 5)
+        for c in skin { XCTAssertGreaterThan(s.mask(c), 0.99) }
+        XCTAssertLessThan(s.mask(SIMD3(0.2, 0.4, 0.9)), 0.01)
+        // Across red: the centre is red, not cyan.
+        let reds = [SIMD3<Double>(0.9, 0.1, 0.2), SIMD3(0.9, 0.2, 0.1)]
+        let r = try XCTUnwrap(base.picked(from: reds))
+        XCTAssertLessThan(Swift.min(r.hue, 360 - r.hue), 2)
+        // Only greys: every hue; nothing: nothing.
+        XCTAssertEqual(base.picked(from: [SIMD3(repeating: 0.5)])?.hueRange, 180)
+        XCTAssertNil(base.picked(from: []))
+    }
+}

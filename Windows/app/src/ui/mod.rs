@@ -4,7 +4,9 @@
 mod archive_dialog;
 mod clipboard;
 mod ducking_dialog;
+mod remix;
 mod subject_masker;
+mod model_download;
 mod exchange_dialog;
 mod stills_dialog;
 mod command_palette;
@@ -46,7 +48,7 @@ mod titles;
 mod value_graph;
 mod voice_over;
 mod widgets;
-mod analysis_jobs; mod analysis_panels; mod captions; mod source_monitor; pub(crate) mod clip_tools; pub(crate) mod relink; mod track_headers; mod proxies; mod reframe; pub(crate) mod caches_dialog; pub(crate) mod essential_sound; mod censor_section; mod reframe_copy; mod reverse; mod stabilize; mod tracking;
+mod analysis_jobs; mod analysis_panels; mod captions; mod source_monitor; pub(crate) mod clip_tools; pub(crate) mod relink; mod track_headers; mod proxies; mod reframe; mod highlights; pub(crate) mod caches_dialog; pub(crate) mod essential_sound; mod censor_section; mod reframe_copy; mod reverse; mod stabilize; mod tracking;
 
 use crate::editor::{Editor, Waker};
 use crate::media::{waveform::Waveforms, AudioPlayer, FrameServer};

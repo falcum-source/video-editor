@@ -93,6 +93,7 @@ public final class EditorSession {
         var muted: Bool?
         var hidden: Bool?
         var locked: Bool?
+        var syncLocked: Bool?
         var by: Int?
         var color: MarkerColor?
         var transition: Transition?
@@ -170,6 +171,8 @@ public final class EditorSession {
         var audioStream: Int?
         /// `setClipEnabled`, `setClipLabel` (a `ClipLabel` name, none clears it); `renameClip` uses `name`.
         var clipEnabled: Bool?
+        /// `trimEdgeAlone`: the left edge (true) or the right.
+        var atStart: Bool?
         var clipLabel: String?
         /// The mixer's routing (MixRouting.swift): a submix, where something goes (nil: the master), a send, its
         /// level and pre-fader switch, and a strip ("master", "track" with `trackID`, "submix" with `submixID`).
@@ -250,6 +253,8 @@ public final class EditorSession {
         /// For `lumetri`: a colour (three numbers 0…1) and the frame's width over its height (with `point`, the place
         /// in the frame from its centre).
         var rgb: [Double]?
+        /// Colours sampled in the picture (pickSecondary), each red, green, blue.
+        var colors: [[Double]]?
         var aspect: Double?
         /// For `changeSettings`: the frame's new size (both or neither); the new rate is `frameRate`.
         var width: Int?
@@ -385,6 +390,8 @@ public final class EditorSession {
             }
         case "trimStart":
             try perform("Trim") { _ = try $0.trimStart(try need(r.clipID), to: try need(r.time)) }
+        case "trimEdgeAlone":
+            try perform("Split edit") { _ = try $0.trimEdgeAlone(try need(r.clipID), atStart: r.atStart ?? true, to: try need(r.time)) }
         case "trimEnd":
             try perform("Trim") { _ = try $0.trimEnd(try need(r.clipID), to: try need(r.time), ripple: r.ripple ?? false) }
         case "split":
@@ -434,6 +441,7 @@ public final class EditorSession {
                 if let muted = r.muted { project.tracks[index].muted = muted }
                 if let hidden = r.hidden { project.tracks[index].hidden = hidden }
                 if let locked = r.locked { project.tracks[index].locked = locked }
+                if let syncLocked = r.syncLocked { project.tracks[index].syncLocked = syncLocked }
                 if let name = r.name, !name.isEmpty { project.tracks[index].name = name }
             }
 
@@ -824,6 +832,22 @@ public final class EditorSession {
             let vignetted = grade.vignette.apply(creative, x: point.x, y: point.y, aspect: aspect)
             out.values = [toned.x, toned.y, toned.z, creative.x, creative.y, creative.z, strength,
                           vignetted.x, vignetted.y, vignetted.z]
+            // The curves and the HSL secondary on the same colour.
+            let curved = grade.curves.apply(c)
+            out.values! += [curved.x, curved.y, curved.z]
+            if let secondary = grade.secondary {
+                let keyed = secondary.apply(c)
+                out.values! += [secondary.mask(c), keyed.x, keyed.y, keyed.z]
+            }
+            changes = false
+        case "pickSecondary":
+            let samples = try need(r.colors).map { SIMD3($0.count > 0 ? $0[0] : 0, $0.count > 1 ? $0[1] : 0, $0.count > 2 ? $0[2] : 0) }
+            let base = (try? need(r.grade))?.secondary ?? HSLSecondary()
+            if let s = base.picked(from: samples) {
+                out.values = [s.hue, s.hueRange, s.saturationLow, s.saturationHigh, s.lumaLow, s.lumaHigh]
+            } else {
+                out.values = []
+            }
             changes = false
 
         // The mixer (Mixer.swift).
@@ -1416,6 +1440,7 @@ public final class EditorSession {
         case .noSuchEffect: return "That effect is no longer there."
         case .noSuchMask: return "That mask is no longer there."
         case .linkedClipInTheWay: return "A linked clip is in the way."
+        case .syncLockedClipInTheWay: return "A clip on a sync-locked track is in the way."
         case .notLinkable: return "Only clips at the same place and length, on different tracks, can be linked."
         case .noRoom: return "There's no room to go further that way."
         case .noEditPoint: return "A roll needs a clip that touches the next one."

@@ -22,7 +22,8 @@ impl RenameClip {
         let Some((id, text)) = self.open.as_mut() else { return };
         let id = *id;
         let mut done = None;
-        egui::Window::new("Rename clip").collapsible(false).resizable(false).anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO).show(ctx, |ui| {
+        let mut x_open = true;
+        egui::Window::new("Rename clip").open(&mut x_open).collapsible(false).resizable(false).anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO).show(ctx, |ui| {
             let field = ui.add(egui::TextEdit::singleline(text).desired_width(280.0));
             field.widget_info(|| egui::WidgetInfo::text_edit(true, text.clone(), "", "Clip name"));
             if !field.has_focus() && ui.memory(|m| m.focused().is_none()) { field.request_focus(); }
@@ -31,6 +32,8 @@ impl RenameClip {
                 if ui.button("Cancel").clicked() || ui.input(|i| i.key_pressed(egui::Key::Escape)) { done = Some(false); }
             });
         });
+        // The title bar's close button does what Cancel does.
+        if !x_open { done = Some(false); }
         match done {
             Some(true) => {
                 let name = text.clone();

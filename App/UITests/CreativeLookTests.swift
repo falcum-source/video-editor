@@ -6,6 +6,8 @@ final class CreativeLookTests: XCTestCase {
     func testChooseAnimateSwapAndRemoveLook() {
         continueAfterFailure = false
         let app = XCUIApplication()
+        let original = XCUIDevice.shared.orientation
+        defer { XCUIDevice.shared.orientation = original }
         XCUIDevice.shared.orientation = .portrait
         app.launchArguments = ["-demo"]
         app.launch()
@@ -19,7 +21,7 @@ final class CreativeLookTests: XCTestCase {
         if !red.isSelected { red.tap() }
 
         app.buttons["Effects"].tap()
-        let browse = app.buttons["Browse looks"].firstMatch
+        let browse = app.scrollViews["editor.effectBrowser"].buttons["Browse looks"].firstMatch
         XCTAssertTrue(browse.waitForExistence(timeout: 3))
         browse.tap()
         let film = app.buttons["Warm film"]
@@ -28,32 +30,48 @@ final class CreativeLookTests: XCTestCase {
         capture("Built-in and project looks", in: app)
         film.tap()
 
-        let slider = app.sliders["Look intensity"].firstMatch
+        // Applying the first look reveals Effect Controls. Both panels can have a Browse looks button.
+        let inspector = app.scrollViews["editor.clipInspector"].firstMatch
+        let currentLook = inspector.buttons["Browse looks"].firstMatch
+        assertLook("Warm film", on: currentLook)
+        let slider = inspector.sliders["Look intensity"].firstMatch
         XCTAssertTrue(slider.waitForExistence(timeout: 5))
         let initialValue = slider.value as? String
         dragInspectorSlider(slider, in: app, from: 1, to: 0.4)
         let reduced = slider.value as? String
         XCTAssertNotEqual(initialValue, reduced)
-        app.buttons["Add Look intensity keyframe"].firstMatch.tap()
-        let removeKey = app.buttons["Remove Look intensity keyframe"].firstMatch
+        inspector.buttons["Add Look intensity keyframe"].firstMatch.tap()
+        let removeKey = inspector.buttons["Remove Look intensity keyframe"].firstMatch
         XCTAssertTrue(removeKey.waitForExistence(timeout: 3))
-        app.buttons["Look intensity keyframe options"].firstMatch.tap()
+        inspector.buttons["Look intensity keyframe options"].firstMatch.tap()
         app.descendants(matching: .any)["Ease out"].firstMatch.tap()
         capture("Look intensity keyframe", in: app)
 
-        browse.tap()
+        currentLook.tap()
         let night = app.buttons["Cool night"]
-        XCTAssertTrue(night.waitForExistence(timeout: 3))
+        XCTAssertTrue(night.waitForHittable())
         night.tap()
+        // The old and new looks share the same intensity and diamond.
+        assertLook("Cool night", on: currentLook)
         XCTAssertTrue(removeKey.waitForExistence(timeout: 5))
         XCTAssertEqual(slider.value as? String, reduced)
-        app.buttons["Remove look"].firstMatch.tap()
+        inspector.buttons["Remove look"].firstMatch.tap()
+        assertLook("None", on: currentLook)
         XCTAssertTrue(slider.waitForNonExistence(timeout: 4))
         undoInspectorEdit(app)
+        assertLook("Cool night", on: currentLook)
         XCTAssertTrue(slider.waitForExistence(timeout: 4))
-        XCTAssertEqual(browse.value as? String, "Cool night")
         XCTAssertTrue(removeKey.waitForExistence(timeout: 3))
         XCTAssertEqual(slider.value as? String, reduced)
+    }
+
+    @MainActor
+    private func assertLook(_ name: String, on button: XCUIElement,
+                            file: StaticString = #filePath, line: UInt = #line) {
+        let selected = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == true AND value == %@", name),
+                                                 object: button)
+        XCTAssertEqual(XCTWaiter.wait(for: [selected], timeout: 5), .completed,
+                       "Expected \(name), found \(String(describing: button.value))", file: file, line: line)
     }
 
     @MainActor

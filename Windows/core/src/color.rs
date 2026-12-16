@@ -204,7 +204,21 @@ impl HueCurve {
     }
 }
 
-/// The curves section: a luma curve, one curve per channel and hue vs saturation.
+/// A curve of a multiplier over a level that doesn't wrap (luma vs saturation, saturation vs saturation): x 0…1,
+/// y the multiplier 0…2 (1 unchanged), flat beyond the first and last point. No points: unchanged.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct LevelCurve { pub points: Vec<CurvePoint> }
+
+impl LevelCurve {
+    pub fn is_identity(&self) -> bool { self.points.iter().all(|p| p.y == 1.0) }
+    pub fn value(&self, x: f64) -> f64 {
+        if self.is_identity() { return 1.0; }
+        MonotoneCubic::new(self.points.iter().map(|p| (p.x, p.y)).collect()).value(x)
+    }
+    pub fn clamped(&self) -> LevelCurve { LevelCurve { points: tidy(&self.points, 0.0, 2.0, false) } }
+}
+
+/// The curves section: a luma curve, one curve per channel, and Lumetri's hue and saturation curves.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct ColorCurves {
@@ -213,18 +227,115 @@ pub struct ColorCurves {
     pub green: ToneCurve,
     pub blue: ToneCurve,
     pub hue_vs_saturation: HueCurve,
+    /// Turns each hue by (y − 1) × 180°. Written only when set, as Swift does.
+    #[serde(skip_serializing_if = "HueCurve::is_default")]
+    pub hue_vs_hue: HueCurve,
+    /// Brightens or darkens each hue by (y − 1) × 0.5, in proportion to the colour's saturation.
+    #[serde(skip_serializing_if = "HueCurve::is_default")]
+    pub hue_vs_luma: HueCurve,
+    /// Multiplies saturation by the colour's luma.
+    #[serde(skip_serializing_if = "LevelCurve::is_default")]
+    pub luma_vs_saturation: LevelCurve,
+    /// Multiplies saturation by the colour's own saturation.
+    #[serde(skip_serializing_if = "LevelCurve::is_default")]
+    pub saturation_vs_saturation: LevelCurve,
 }
+
+impl HueCurve { fn is_default(&self) -> bool { self.points.is_empty() } }
+impl LevelCurve { fn is_default(&self) -> bool { self.points.is_empty() } }
 
 impl ColorCurves {
     pub fn is_identity(&self) -> bool {
         self.luma.is_identity() && self.red.is_identity() && self.green.is_identity() && self.blue.is_identity()
-            && self.hue_vs_saturation.is_identity()
+            && !self.has_color_curves()
+    }
+    /// Whether any hue or saturation curve is set.
+    fn has_color_curves(&self) -> bool {
+        !(self.hue_vs_saturation.is_identity() && self.hue_vs_hue.is_identity() && self.hue_vs_luma.is_identity()
+          && self.luma_vs_saturation.is_identity() && self.saturation_vs_saturation.is_identity())
     }
     pub fn clamped(&self) -> ColorCurves {
         ColorCurves { luma: self.luma.clamped(), red: self.red.clamped(), green: self.green.clamped(), blue: self.blue.clamped(),
-                      hue_vs_saturation: self.hue_vs_saturation.clamped() }
+                      hue_vs_saturation: self.hue_vs_saturation.clamped(), hue_vs_hue: self.hue_vs_hue.clamped(),
+                      hue_vs_luma: self.hue_vs_luma.clamped(), luma_vs_saturation: self.luma_vs_saturation.clamped(),
+                      saturation_vs_saturation: self.saturation_vs_saturation.clamped() }
+    }
+
+    /// The reference for the curves kernels (ColorCurves.apply): luma, the channels, then the hue and saturation
+    /// curves, which all read the colour as it comes out of the RGB curves (saturation, then hue, then brightness).
+    pub fn apply(&self, c: [f64; 3]) -> [f64; 3] {
+        let mut out = c;
+        if !self.luma.is_identity() {
+            let y = luma(out);
+            let d = self.luma.value(clamp(y, 0.0, 1.0)) - y;
+            out = out.map(|v| v + d);
+        }
+        if !self.red.is_identity() { out[0] = self.red.value(out[0]); }
+        if !self.green.is_identity() { out[1] = self.green.value(out[1]); }
+        if !self.blue.is_identity() { out[2] = self.blue.value(out[2]); }
+        if self.has_color_curves() {
+            let (hue, sat, _) = hsv_of(out);
+            let (y, h) = (luma(out), hue / 360.0);
+            let mut k = 1.0;
+            if !self.hue_vs_saturation.is_identity() { k *= self.hue_vs_saturation.value(h); }
+            if !self.luma_vs_saturation.is_identity() { k *= self.luma_vs_saturation.value(clamp(y, 0.0, 1.0)); }
+            if !self.saturation_vs_saturation.is_identity() { k *= self.saturation_vs_saturation.value(clamp(sat, 0.0, 1.0)); }
+            if k != 1.0 { out = out.map(|v| y + (v - y) * k); }
+            if !self.hue_vs_hue.is_identity() { out = rotate_hue(out, (self.hue_vs_hue.value(h) - 1.0) * 180.0); }
+            if !self.hue_vs_luma.is_identity() {
+                let d = (self.hue_vs_luma.value(h) - 1.0) * 0.5 * clamp(sat, 0.0, 1.0);
+                out = out.map(|v| v + d);
+            }
+        }
+        out
     }
 }
+
+/// Turns a colour's hue round the grey axis (Rodrigues' rotation about (1, 1, 1) / √3).
+pub fn rotate_hue(c: [f64; 3], degrees: f64) -> [f64; 3] {
+    if degrees == 0.0 { return c; }
+    let a = degrees * std::f64::consts::PI / 180.0;
+    let (cos_a, sin_a) = (a.cos(), a.sin());
+    let (k, s) = (1.0 / 3.0, (1.0f64 / 3.0).sqrt());
+    let m0 = [cos_a + (1.0 - cos_a) * k, k * (1.0 - cos_a) - s * sin_a, k * (1.0 - cos_a) + s * sin_a];
+    let m1 = [k * (1.0 - cos_a) + s * sin_a, cos_a + k * (1.0 - cos_a), k * (1.0 - cos_a) - s * sin_a];
+    let m2 = [k * (1.0 - cos_a) - s * sin_a, k * (1.0 - cos_a) + s * sin_a, cos_a + k * (1.0 - cos_a)];
+    let dot = |m: [f64; 3]| m[0] * c[0] + m[1] * c[1] + m[2] * c[2];
+    [dot(m0), dot(m1), dot(m2)]
+}
+
+/// How an HSL secondary's picked range is shown while its mask is on (Lumetri's key preview).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum SecondaryPreview {
+    /// The picked colours in colour, the rest grey.
+    #[default]
+    ColorOnGray,
+    /// The picked colours in colour, the rest black.
+    ColorOnBlack,
+    /// The key itself: white where picked, black elsewhere.
+    WhiteOnBlack,
+}
+
+impl SecondaryPreview {
+    pub const ALL: [SecondaryPreview; 3] = [SecondaryPreview::ColorOnGray, SecondaryPreview::ColorOnBlack, SecondaryPreview::WhiteOnBlack];
+    pub fn title(self) -> &'static str {
+        match self {
+            SecondaryPreview::ColorOnGray => "Colour / grey",
+            SecondaryPreview::ColorOnBlack => "Colour / black",
+            SecondaryPreview::WhiteOnBlack => "White / black",
+        }
+    }
+    fn is_default(&self) -> bool { *self == SecondaryPreview::ColorOnGray }
+}
+
+/// A preview style from a newer version is shown as the plain one.
+fn lenient_preview<'de, D: serde::Deserializer<'de>>(d: D) -> Result<SecondaryPreview, D::Error> {
+    let v: Value = Deserialize::deserialize(d)?;
+    Ok(serde_json::from_value(v).unwrap_or_default())
+}
+
+fn is_zero(v: &f64) -> bool { *v == 0.0 }
 
 /// A colour range picked by hue, saturation and luma, with soft edges, and a change made only inside it.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -249,18 +360,113 @@ pub struct HslSecondary {
     pub brightness: f64,
     /// Shows the picked range (in colour, the rest grey) instead of the change.
     pub show_mask: bool,
+    /// How the picked range is shown while `show_mask` is on. The newer settings are written only when set.
+    #[serde(skip_serializing_if = "SecondaryPreview::is_default", deserialize_with = "lenient_preview")]
+    pub mask_preview: SecondaryPreview,
+    /// Softens the key's edges in the picture, 0…1 (the renderer blurs the mask; 1 is about 2% of the frame's height).
+    #[serde(skip_serializing_if = "is_zero")]
+    pub blur: f64,
+    /// Warmer (1) or cooler (−1) inside the range.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub temperature: f64,
+    /// More magenta (1) or greener (−1) inside the range.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub tint: f64,
+    /// More (1) or less (−1) contrast inside the range, around middle grey.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub contrast: f64,
 }
 
 impl Default for HslSecondary {
     fn default() -> Self {
         HslSecondary { hue: 30.0, hue_range: 25.0, hue_softness: 20.0, saturation_low: 0.1, saturation_high: 1.0,
             saturation_softness: 0.1, luma_low: 0.0, luma_high: 1.0, luma_softness: 0.1, invert: false, hue_shift: 0.0,
-            saturation: 1.0, brightness: 0.0, show_mask: false }
+            saturation: 1.0, brightness: 0.0, show_mask: false, mask_preview: SecondaryPreview::ColorOnGray, blur: 0.0,
+            temperature: 0.0, tint: 0.0, contrast: 0.0 }
     }
 }
 
 impl HslSecondary {
-    pub fn is_identity(&self) -> bool { !self.show_mask && self.hue_shift == 0.0 && self.saturation == 1.0 && self.brightness == 0.0 }
+    /// Whether it changes the picture at all (the key's blur alone doesn't).
+    pub fn is_identity(&self) -> bool {
+        !self.show_mask && self.hue_shift == 0.0 && self.saturation == 1.0 && self.brightness == 0.0
+            && self.temperature == 0.0 && self.tint == 0.0 && self.contrast == 0.0
+    }
+
+    /// How much a colour is picked, 0…1 (inverted already).
+    pub fn mask(&self, c: [f64; 3]) -> f64 {
+        let (h, s, _) = hsv_of(c);
+        let mut d = (h - self.hue).abs() % 360.0;
+        d = d.min(360.0 - d);
+        let mh = 1.0 - ramp(d, self.hue_range, self.hue_range + self.hue_softness);
+        let ms = ramp(s, self.saturation_low - self.saturation_softness, self.saturation_low)
+            * (1.0 - ramp(s, self.saturation_high, self.saturation_high + self.saturation_softness));
+        let y = luma(c);
+        let ml = ramp(y, self.luma_low - self.luma_softness, self.luma_low) * (1.0 - ramp(y, self.luma_high, self.luma_high + self.luma_softness));
+        let m = mh * ms * ml;
+        if self.invert { 1.0 - m } else { m }
+    }
+
+    /// The reference for the secondary kernel (HSLSecondary.apply).
+    pub fn apply(&self, c: [f64; 3]) -> [f64; 3] {
+        let m = self.mask(c);
+        let y = luma(c);
+        if self.show_mask {
+            return match self.mask_preview {
+                SecondaryPreview::ColorOnGray => c.map(|v| y + (v - y) * m),
+                SecondaryPreview::ColorOnBlack => c.map(|v| v * m),
+                SecondaryPreview::WhiteOnBlack => [m; 3],
+            };
+        }
+        let mut out = rotate_hue(c, self.hue_shift);
+        let y2 = luma(out);
+        out = out.map(|v| y2 + (v - y2) * self.saturation + self.brightness);
+        if self.contrast != 0.0 { out = out.map(|v| (v - 0.5) * (1.0 + self.contrast) + 0.5); }
+        if self.temperature != 0.0 || self.tint != 0.0 {
+            let (t, n) = (self.temperature, self.tint);
+            out = [out[0] + 0.1 * t + 0.05 * n, out[1] - 0.1 * n, out[2] - 0.1 * t + 0.05 * n];
+        }
+        [0, 1, 2].map(|i| c[i] + (out[i] - c[i]) * m)
+    }
+
+    /// The range picked from colours sampled in the picture (the eyedropper): the hue centred on the samples'
+    /// (weighted by how saturated each is), wide enough for all of them, and the saturation and luma ranges around
+    /// them. Everything else is kept from `self`. None for no samples.
+    pub fn picked(&self, samples: &[[f64; 3]]) -> Option<HslSecondary> {
+        let samples: Vec<[f64; 3]> = samples.iter().filter(|c| c.iter().all(|v| v.is_finite()))
+            .map(|c| c.map(|v| clamp(v, 0.0, 1.0))).collect();
+        if samples.is_empty() { return None; }
+        let mut s = *self;
+        let hsv: Vec<(f64, f64, f64)> = samples.iter().map(|&c| hsv_of(c)).collect();
+        let (mut sx, mut sy) = (0.0, 0.0);
+        for &(h, sat, _) in hsv.iter().filter(|c| c.1 > 0.05) {
+            sx += sat * (h * std::f64::consts::PI / 180.0).cos();
+            sy += sat * (h * std::f64::consts::PI / 180.0).sin();
+        }
+        if (sx * sx + sy * sy).sqrt() > 1e-9 {
+            let mut centre = sy.atan2(sx) * 180.0 / std::f64::consts::PI;
+            if centre < 0.0 { centre += 360.0; }
+            let mut widest: f64 = 0.0;
+            for &(h, _, _) in hsv.iter().filter(|c| c.1 > 0.05) {
+                let mut d = (h - centre).abs() % 360.0;
+                d = d.min(360.0 - d);
+                widest = widest.max(d);
+            }
+            s.hue = centre;
+            s.hue_range = (widest + 5.0).min(180.0);
+        } else {
+            // Only greys: every hue.
+            s.hue_range = 180.0;
+        }
+        let fold = |vals: &mut dyn Iterator<Item = f64>| vals.fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), v| (lo.min(v), hi.max(v)));
+        let (s_lo, s_hi) = fold(&mut hsv.iter().map(|c| c.1));
+        let (y_lo, y_hi) = fold(&mut samples.iter().map(|&c| luma(c)));
+        s.saturation_low = (s_lo - 0.05).max(0.0);
+        s.saturation_high = (s_hi + 0.05).min(1.0);
+        s.luma_low = (y_lo - 0.05).max(0.0);
+        s.luma_high = (y_hi + 0.05).min(1.0);
+        Some(s.clamped())
+    }
     pub fn clamped(&self) -> HslSecondary {
         let mut s = *self;
         s.hue = if self.hue.is_finite() { self.hue - 360.0 * (self.hue / 360.0).floor() } else { 30.0 };
@@ -277,6 +483,10 @@ impl HslSecondary {
         s.hue_shift = c(self.hue_shift, -180.0, 180.0, 0.0);
         s.saturation = c(self.saturation, 0.0, 2.0, 1.0);
         s.brightness = c(self.brightness, -1.0, 1.0, 0.0);
+        s.blur = c(self.blur, 0.0, 1.0, 0.0);
+        s.temperature = c(self.temperature, -1.0, 1.0, 0.0);
+        s.tint = c(self.tint, -1.0, 1.0, 0.0);
+        s.contrast = c(self.contrast, -1.0, 1.0, 0.0);
         s
     }
 }
