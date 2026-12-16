@@ -354,6 +354,10 @@ final class AudioLaneRenderer {
                     || (index > 0 && edits[index - 1].range.end == range.start)
                 let protectEnd = range.end == pieces[p].range.end
                     || (index + 1 < edits.count && edits[index + 1].range.start == range.end)
+                // A fragment shorter than WordCensor's 3 ms fade can lie
+                // entirely in the opposite half of the word. Never feed
+                // that fade's original samples into the join or the effects.
+                let shortJoin = (protectStart || protectEnd) && range.duration <= Time(seconds: 0.003)
                 let duration = word.duration.seconds
                 // The tap receives post-fader samples. Give the replacement tone the same envelope.
                 let envelope = pieces[p].envelope
@@ -362,7 +366,7 @@ final class AudioLaneRenderer {
                     let elapsed = (t - word.start).seconds + Double(j) * step
                     let gains = edit.gains(elapsed: elapsed, duration: duration, samples: replacement)
                     let protectedEdge = elapsed <= duration / 2 ? protectStart : protectEnd
-                    let original: Float = protectedEdge ? 0 : gains.original
+                    let original: Float = shortJoin || protectedEdge ? 0 : gains.original
                     var tone = gains.tone
                     if tone != 0, !envelope.isEmpty {
                         let time = Double(j) * step
