@@ -52,3 +52,22 @@ struct CaptionMicrophoneChoices {
         return result
     }
 }
+
+/// A stereo opt-in belongs to a specific recording and physical track. Keep
+/// the channels out of the stream indices used by transcription and censoring.
+struct CaptionStereoInput: Identifiable, Hashable {
+    let id: UUID
+    let name: String
+    let fileName: String
+    let stream: MediaAudioStream
+
+    init?(_ item: MediaItem, hasTranscript: Bool, saved: [Int]?, selection: Set<Int>?, automatic: Set<Int>) {
+        let indices = hasTranscript ? (saved ?? Array(automatic)) : Array(selection ?? automatic)
+        guard indices.count == 1, let index = indices.first, let track = item.audioStream(index),
+              track.index == index, track.channels == 2, track.trackID != 0 else { return nil }
+        id = item.id
+        name = item.name
+        fileName = item.fileName
+        stream = track
+    }
+}

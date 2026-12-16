@@ -21,6 +21,7 @@ pub struct Inspector {
     /// The title being typed or recoloured, if any.
     title: TitleState,
     graphic: super::graphics_inspector::GraphicState,
+    template: super::template_inspector::TemplateEditing,
 }
 
 const SPEEDS: [(f64, &str); 6] = [(0.25, "¼×"), (0.5, "½×"), (1.0, "1×"), (1.5, "1.5×"), (2.0, "2×"), (4.0, "4×")];
@@ -57,7 +58,7 @@ impl Inspector {
                 ui.painter().rect_filled(r, 0, theme::SUNKEN);
                 ui.painter().vline(lane.min - 0.5, r.y_range(), egui::Stroke::new(1.0_f32, theme::LINE));
             }
-            clip_ui(ui, editor, &clip, &mut self.title, &mut self.graphic);
+            clip_ui(ui, editor, &clip, &mut self.title, &mut self.graphic, &mut self.template);
             cards(ui, editor);
         });
         // The playhead across the small timeline.
@@ -138,7 +139,8 @@ fn nothing_selected(ui: &mut egui::Ui, p: &Project) {
     });
 }
 
-fn clip_ui(ui: &mut egui::Ui, editor: &mut Editor, clip: &Clip, title: &mut TitleState, graphic: &mut super::graphics_inspector::GraphicState) {
+fn clip_ui(ui: &mut egui::Ui, editor: &mut Editor, clip: &Clip, title: &mut TitleState, graphic: &mut super::graphics_inspector::GraphicState,
+           template: &mut super::template_inspector::TemplateEditing) {
     let p = editor.project();
     let Some(item) = p.media_item(clip.media_id).cloned() else { return };
     let Some((t, _)) = p.locate(clip.id) else { return };

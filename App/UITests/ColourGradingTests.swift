@@ -89,6 +89,10 @@ final class ColourGradingTests: XCTestCase {
         capture("Colour scopes", app)
         scrollInspectorTo(scopes, in: app)
         scopes.tap()
+        let export = app.buttons["grade.exportCube"]
+        scrollInspectorTo(export, in: app)
+        XCTAssertTrue(export.waitForHittable())
+        capture("Export cube LUT", app)
         scrollInspectorTo(app.buttons["Reset grade"], in: app)
         app.buttons["Reset grade"].tap()
         XCTAssertFalse(app.buttons["Reset grade"].isEnabled)

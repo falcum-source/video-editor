@@ -19,6 +19,8 @@ pub struct TemplatesPanel {
     category: Option<TemplateCategory>,
     selected: Option<(GraphicTemplate, TemplateOptions)>,
     nest: bool,
+    /// The cards' pictures, drawn in the background.
+    cards: super::template_cards::TemplateCards,
 }
 
 fn colour(c: Rgba) -> Color32 {
@@ -34,7 +36,11 @@ fn rgba(c: Color32) -> Rgba {
 /// Puts a template on the timeline at `at` as one undo step and selects what it made.
 pub fn add(editor: &mut Editor, template: GraphicTemplate, options: &TemplateOptions, at: Time, nest: bool) {
     let mut placed: Vec<Id> = vec![];
-    let done = editor.edit("Add template", |p| p.add_template(template, Some(options), at, None, nest).map(|ids| placed = ids));
+    let done = editor.edit("Add template", |p| p.add_template(template, Some(options), at, None, nest).map(|ids| {
+        // Its parts remember the template, so Effect Controls can edit it as one (not inside a compound clip).
+        if !nest { super::template_inspector::tag(p, &ids, template, options); }
+        placed = ids;
+    }));
     if done { super::multi_select::select(editor, placed); }
 }
 
@@ -62,32 +68,29 @@ impl TemplatesPanel {
         }
         let mut add_now: Option<GraphicTemplate> = None;
         egui::ScrollArea::vertical().id_salt("templates-list").auto_shrink([false, false]).show(ui, |ui| {
-            ui.spacing_mut().item_spacing.y = 0.0;
-            for (n, t) in found.iter().enumerate() {
-                let options = match &self.selected { Some((s, o)) if s == t => o.clone(), _ => TemplateOptions::defaults(*t) };
-                let drag = TemplateDrag { template: *t, options, nest: self.nest };
-                let selected = self.selected.as_ref().is_some_and(|(s, _)| s == t);
-                let response = ui.dnd_drag_source(egui::Id::new(("template", t.raw())), drag, |ui| {
-                    let (rect, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), theme::ROW + 8.0), Sense::hover());
-                    let hovered = ui.rect_contains_pointer(rect);
-                    let p = ui.painter();
-                    if selected { p.rect_filled(rect, 0, theme::ACCENT_DIM); } else if hovered { p.rect_filled(rect, 0, theme::HOVER); }
-                    else if n % 2 == 1 { p.rect_filled(rect, 0, theme::STRIPE); }
-                    // A tile in the template's own colour, with its first letters.
-                    let tile = egui::Rect::from_min_size(egui::pos2(rect.min.x + 6.0, rect.center().y - 14.0), egui::vec2(46.0, 28.0));
-                    p.rect_filled(tile, crate::ui::theme::corner(3), colour(t.default_accent()).gamma_multiply(0.85));
-                    let letters: String = t.title().split_whitespace().filter_map(|w| w.chars().next()).take(2).collect::<String>().to_uppercase();
-                    p.text(tile.center(), egui::Align2::CENTER_CENTER, letters, egui::FontId::proportional(12.0), Color32::WHITE);
-                    p.text(egui::pos2(tile.max.x + 8.0, rect.center().y - 7.0), egui::Align2::LEFT_CENTER, t.title(), egui::FontId::proportional(theme::TEXT_SIZE), *theme::TEXT);
-                    let length = t.default_duration().map_or("to the end".to_string(), |d| format!("{:.0} s", d.as_seconds()));
-                    p.text(egui::pos2(tile.max.x + 8.0, rect.center().y + 8.0), egui::Align2::LEFT_CENTER, format!("{} · {length}", t.category().title()),
-                        egui::FontId::proportional(theme::SMALL_SIZE), *theme::TEXT_DIM);
-                }).response;
-                let r = ui.interact(response.rect, egui::Id::new(("template-click", t.raw())), Sense::click());
-                r.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, format!("Template {}, click to set it up, double-click to add", t.title())));
-                if r.clicked() { self.selected = Some((*t, TemplateOptions::defaults(*t))); }
-                if r.double_clicked() { add_now = Some(*t); }
-                r.on_hover_text("Click to give it words and a colour; double-click to put it at the playhead, or drag it onto the timeline");
+            // Cards about 150 points wide, as many to a row as fit.
+            let gap = 8.0;
+            let columns = ((ui.available_width() + gap) / (150.0 + gap)).floor().max(1.0) as usize;
+            let width = ((ui.available_width() - gap * (columns as f32 - 1.0)) / columns as f32).floor();
+            for row in found.chunks(columns) {
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = gap;
+                    for t in row {
+                        let options = match &self.selected { Some((s, o)) if s == t => o.clone(), _ => TemplateOptions::defaults(*t) };
+                        let drag = TemplateDrag { template: *t, options, nest: self.nest };
+                        let selected = self.selected.as_ref().is_some_and(|(s, _)| s == t);
+                        let cards = &mut self.cards;
+                        let response = ui.dnd_drag_source(egui::Id::new(("template", t.raw())), drag, |ui| {
+                            cards.card(ui, *t, selected, width);
+                        }).response;
+                        let r = ui.interact(response.rect, egui::Id::new(("template-click", t.raw())), Sense::click());
+                        r.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, format!("Template {}, click to set it up, double-click to add", t.title())));
+                        if r.clicked() { self.selected = Some((*t, TemplateOptions::defaults(*t))); }
+                        if r.double_clicked() { add_now = Some(*t); }
+                        r.on_hover_text("Click to give it words and colours; double-click to put it at the playhead, or drag it onto the timeline");
+                    }
+                });
+                ui.add_space(gap);
             }
         });
         if let Some(t) = add_now {
