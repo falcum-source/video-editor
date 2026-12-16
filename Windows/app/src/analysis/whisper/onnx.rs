@@ -145,7 +145,7 @@ impl WhisperRecognizer {
     pub fn new(files: &WhisperFiles, language: Option<&str>) -> AnalysisResult<WhisperRecognizer> {
         let text = |p: &std::path::Path| std::fs::read_to_string(p).map_err(|e| failed(format!("{} can't be read ({e})", p.display())));
         let tokens = Tokens::load(&text(&files.vocabulary)?, &text(&files.added)?).map_err(AnalysisError::Failed)?;
-        let language = language.and_then(|l| tokens.language(l));
+        let language = tokens.choice(language);
         Ok(WhisperRecognizer { model: OnnxWhisper::load(files)?, tokens, language })
     }
 }

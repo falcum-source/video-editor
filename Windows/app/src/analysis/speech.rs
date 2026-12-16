@@ -31,12 +31,12 @@ pub trait Recognizer: Send {
 
 /// This PC's recogniser. `NotAvailable` (with a sentence for the person) when Windows has no speech recogniser for
 /// its speech language, or off Windows.
-pub fn platform_recognizer() -> AnalysisResult<Box<dyn Recognizer>> {
+pub fn platform_recognizer(language: Option<&str>) -> AnalysisResult<Box<dyn Recognizer>> {
     #[cfg(windows)]
     {
         // Whisper when its files are there (the language heard from the sound); Windows' dictation if it can't start.
         if let Some(files) = super::whisper::find() {
-            if let Ok(r) = super::whisper::onnx::WhisperRecognizer::new(&files, None) { return Ok(Box::new(r)); }
+            if let Ok(r) = super::whisper::onnx::WhisperRecognizer::new(&files, language) { return Ok(Box::new(r)); }
         }
         super::windows::sapi::SapiRecognizer::new().map(|r| Box::new(r) as Box<dyn Recognizer>)
     }
@@ -53,7 +53,7 @@ pub fn speech_available() -> AnalysisResult<()> {
     #[cfg(windows)]
     { super::windows::sapi::SapiRecognizer::new().map(|_| ()) }
     #[cfg(not(windows))]
-    { platform_recognizer().map(|_| ()) }
+    { platform_recognizer(None).map(|_| ()) }
 }
 
 /// Which recogniser automatic captions use now, in words for the screen.
@@ -146,7 +146,7 @@ pub fn transcribe_timeline(project: &Project, file_of: &dyn Fn(&MediaItem) -> Pa
 /// ("Add captions"). Fails with `NotAvailable` (no recogniser) or `Failed("No speech was found on the timeline.")`.
 pub fn captions_job(project: Project, file_of: impl Fn(&MediaItem) -> PathBuf + Send + 'static, style: CaptionStyle) -> Job<Vec<TimedCaption>> {
     Job::spawn("Captions", move |cancel, progress| {
-        let mut recognizer = platform_recognizer()?;
+        let mut recognizer = platform_recognizer(crate::prefs::get().caption_language.as_deref())?;
         let words = transcribe_timeline(&project, &file_of, recognizer.as_mut(), cancel, progress)?;
         let lines = captions::timed_caption_lines(&words, &style, project.settings.frame_rate);
         if lines.is_empty() { return Err(AnalysisError::Failed("No speech was found on the timeline.".into())); }
