@@ -30,13 +30,8 @@ final class CropEffectTests: XCTestCase {
             let slider = app.sliders["effect.parameter.crop.\(key)"]
             XCTAssertTrue(slider.waitForExistence(timeout: 5))
             XCTAssertEqual(slider.value as? String, 0.0.formatted(.percent))
-            let diamond = app.buttons["Add \(title) keyframe"]
-            XCTAssertTrue(diamond.waitForExistence(timeout: 5))
-            for _ in 0..<6 where !diamond.isHittable {
-                if diamond.frame.midY < inspector.frame.midY { inspector.swipeDown(velocity: .slow) }
-                else { inspector.swipeUp(velocity: .slow) }
-            }
-            XCTAssertTrue(diamond.waitForHittable())
+            let diamond = inspector.buttons["Add \(title) keyframe"]
+            scrollInspectorTo(diamond, in: app)
             diamond.tap()
             XCTAssertTrue(app.buttons["Remove \(title) keyframe"].waitForExistence(timeout: 5))
             XCTAssertTrue(app.buttons["\(title) keyframe options"].exists)
@@ -47,9 +42,9 @@ final class CropEffectTests: XCTestCase {
         shot.name = "Crop edge feather keyframe"
         shot.lifetime = .keepAlways
         add(shot)
-        undoInspectorEdit(app)
+        undoInspectorEdit(app, expecting: "Adjust effect")
         XCTAssertEqual(feather.value as? String, 0.0.formatted(.percent))
-        undoInspectorEdit(app)
+        undoInspectorEdit(app, expecting: "Add keyframe")
         XCTAssertTrue(app.buttons["Add Edge feather keyframe"].waitForExistence(timeout: 5))
         XCTAssertTrue(app.buttons["Remove Bottom keyframe"].exists)
     }

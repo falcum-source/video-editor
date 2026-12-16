@@ -30,7 +30,7 @@ pub struct AnalysisPanels {
 }
 
 /// The actions these panels carry out.
-pub const ACTIONS: [Action; 12] = [Action::DetectBeats, Action::SplitAtScenes, Action::RemoveSilences, Action::FindHighlights, Action::AutoCaptions, Action::Stabilize, Action::TrackObject, Action::ReverseClip,
+pub const ACTIONS: [Action; 13] = [Action::DetectBeats, Action::SplitAtScenes, Action::RemoveSilences, Action::SourceShots, Action::FindHighlights, Action::AutoCaptions, Action::Stabilize, Action::TrackObject, Action::ReverseClip,
     Action::ImportSubtitles, Action::ExportSubtitles, Action::ShowCaptions, Action::ShowProxies];
 
 impl AnalysisPanels {
@@ -118,7 +118,7 @@ impl AnalysisPanels {
             Action::AutoCaptions => !p.is_empty() && !self.captions.is_busy(),
             Action::Stabilize | Action::TrackObject => unlocked && kind == Some(MediaKind::Video),
             Action::ReverseClip => unlocked && matches!(kind, Some(MediaKind::Video | MediaKind::Audio)) && !self.reverse.is_busy(),
-            Action::DetectBeats | Action::SplitAtScenes | Action::RemoveSilences | Action::FindHighlights => self.detect.can(a, editor),
+            Action::DetectBeats | Action::SplitAtScenes | Action::RemoveSilences | Action::SourceShots | Action::FindHighlights => self.detect.can(a, editor),
             Action::ExportSubtitles => !crate::analysis::captions::caption_tracks(p).is_empty(),
             _ => true,
         }
@@ -138,7 +138,7 @@ impl AnalysisPanels {
             Action::Stabilize => self.tab = None,
             Action::TrackObject => { self.tab = None; self.tracking.start_drawing(); }
             Action::ReverseClip => { self.reverse.toggle_selected(editor); return false; }
-            Action::DetectBeats | Action::SplitAtScenes | Action::RemoveSilences | Action::FindHighlights => { self.detect.open(a, editor); return false; }
+            Action::DetectBeats | Action::SplitAtScenes | Action::RemoveSilences | Action::SourceShots | Action::FindHighlights => { self.detect.open(a, editor); return false; }
             _ => return false,
         }
         true
