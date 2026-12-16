@@ -38,6 +38,8 @@ final class LUTLibrary: @unchecked Sendable {
     /// Where an imported look's file was found, by id.
     private var places: [UUID: URL] = [:]
     private let cubes = NSCache<NSString, ColorCube>()
+    // A cube may be parsed off the drawing queue while its file is being removed.
+    private var removalGeneration: UInt = 0
     /// Where projects are kept, searched for a look whose project folder wasn't registered (a project opened by
     /// other means): the app's Documents/Projects, as `ProjectStore.shared` has it (not asked of the store itself,
     /// which belongs to the main thread). Settable for tests.
@@ -147,30 +149,43 @@ final class LUTLibrary: @unchecked Sendable {
 
     /// Removes an imported look from a project.
     func remove(_ id: UUID, from folder: URL) throws {
-        try? FileManager.default.removeItem(at: LUTLibrary.file(id, in: folder))
+        let file = LUTLibrary.file(id, in: folder)
+        if FileManager.default.fileExists(atPath: file.path) { try FileManager.default.removeItem(at: file) }
+        // Invalidate even if the index rewrite fails. Its directory scan drops missing files.
+        lock.withLock {
+            places[id] = nil
+            removalGeneration &+= 1
+            cubes.removeObject(forKey: id.uuidString as NSString)
+        }
         try writeIndex(list(in: folder).filter { $0.id != id }, in: folder)
-        lock.withLock { places[id] = nil }
-        cubes.removeObject(forKey: id.uuidString as NSString)
     }
 
     // MARK: Drawing
 
     /// The cube for a look; nil when an imported file is missing or no longer reads.
     func cube(for reference: LUTReference) -> ColorCube? {
-        let key = reference.id as NSString
+        // Table identity is independent of UUID spelling, intensity, and the grade around it.
+        let imported = reference.importedID
+        let key = (imported?.uuidString ?? reference.id) as NSString
         if let cube = cubes.object(forKey: key) { return cube }
+        let generation = lock.withLock { removalGeneration }
         let lut: CubeLUT
         if let look = reference.builtInLook {
             lut = look.cube()
-        } else if let id = reference.importedID, let file = place(of: id),
+        } else if let id = imported, let file = place(of: id),
                   let data = try? Data(contentsOf: file), let read = try? CubeLUT.parse(String(decoding: data, as: UTF8.self)) {
             lut = read
         } else {
             return nil
         }
         let cube = ColorCube(lut)
-        cubes.setObject(cube, forKey: key, cost: Self.cost(lut))
-        return cube
+        return lock.withLock {
+            if let ready = cubes.object(forKey: key) { return ready }
+            if generation == removalGeneration {
+                cubes.setObject(cube, forKey: key, cost: Self.cost(lut))
+            }
+            return cube
+        }
     }
 
     /// The parsed table of a look (for analysis in the core), not cached.
