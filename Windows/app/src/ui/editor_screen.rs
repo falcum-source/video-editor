@@ -253,6 +253,7 @@ impl EditorScreen {
             if let Some(id) = first_video { super::multi_select::select_only(&mut self.editor, id); }
             match dialog {
                 "preferences" => self.preferences.open(),
+                d if d.starts_with("prefs-") => self.preferences.open_on(&d["prefs-".len()..]),
                 "project-settings" => self.project_settings.open(self.editor.project()),
                 "archive" => self.archive.open(),
                 "versions" => self.versions.open(),
@@ -530,6 +531,7 @@ impl EditorScreen {
                 let message = self.render_cache.delete_all();
                 self.editor.show_message(message);
             }
+            Some(super::preferences::Outcome::Shortcuts) => self.go = Some(Go::ShowShortcuts),
             None => {}
         }
         let mut palette = std::mem::take(&mut self.palette);
