@@ -17,6 +17,11 @@ extension EditorModel {
     @MainActor
     func startVoiceOver() async -> Bool {
         guard !voiceOver.isRecording, voiceOverRequest == nil, !isGone, !Task.isCancelled else { return false }
+        // A first-time permission prompt can outlast the entire clip.
+        // Hold the frame the user was looking at before asking.
+        speakerAudition.stop()
+        player.pause()
+        let start = project.settings.frameRate.snap(player.time)
         let sequence = project.focusedSequence
         let request = UUID()
         voiceOverRequest = request
@@ -28,19 +33,23 @@ extension EditorModel {
             message = "Destinova Studio can't use the microphone. Turn it on in Settings, Privacy & Security, Microphone."
             return false
         }
-        speakerAudition.stop()
-        player.pause()
-        let start = project.settings.frameRate.snap(player.time)
+        guard project.settings.frameRate.snap(player.time) == start else {
+            message = "The playhead moved. Start recording again at the new position."
+            return false
+        }
         let url = library.folder.appendingPathComponent(UUID().uuidString + ".m4a")
         do {
-            try voiceOver.start(to: url, at: start)
+            try voiceOver.start(to: url, at: start, sequence: sequence)
+        } catch VoiceOverRecorder.Failure.microphoneBusy {
+            message = "Finish recording in the other window first."
+            return false
         } catch {
             message = EditorModel.isOutOfSpace(error) ? "Couldn't record: the storage is full."
                 : "Couldn't start recording from the microphone."
             return false
         }
         // At the end there is nothing to play; the voice-over is still recorded from there.
-        if player.time < player.duration { player.play() }
+        if start < player.duration { player.play() }
         return true
     }
 
@@ -49,6 +58,7 @@ extension EditorModel {
     func stopVoiceOver() {
         guard voiceOver.isRecording else { return }
         let start = voiceOver.startTime
+        let destination = VoiceOverPlacement(start: start, sequence: voiceOver.sequence)
         player.pause()
         guard let url = voiceOver.stop() else { return }
         player.seek(to: start)
@@ -59,7 +69,7 @@ extension EditorModel {
                 self.pendingVoiceOvers -= 1
                 time.finish()
             }
-            await self.placeVoiceOver(url, at: start)
+            await self.placeVoiceOver(url, at: destination)
         }
     }
 
@@ -77,57 +87,52 @@ extension EditorModel {
     // MARK: Placing the recording
 
     @MainActor
-    private func placeVoiceOver(_ url: URL, at start: Time) async {
-        let files = FileManager.default
-        let asset = AVURLAsset(url: url, options: [AVURLAssetPreferPreciseDurationAndTimingKey: true])
-        guard let length = try? await asset.load(.duration), length.isNumeric,
-              Time(length) >= EditorModel.shortestVoiceOver else {
-            try? files.removeItem(at: url)
+    func placeVoiceOver(_ url: URL, at destination: VoiceOverPlacement) async {
+        guard let id = UUID(uuidString: url.deletingPathExtension().lastPathComponent),
+              url.deletingLastPathComponent().standardizedFileURL.path == library.folder.standardizedFileURL.path,
+              url.pathExtension == "m4a", !rootProject.media.contains(where: { $0.id == id }) else { return }
+        // An interruption can race the recorder closing its file. Retry a
+        // failed probe once, without treating a read failure as a short take.
+        var opened = await MediaLibrary.open(url)
+        if opened == nil, !isGone {
+            do { try await Task.sleep(nanoseconds: 200_000_000) } catch { return }
+            opened = await MediaLibrary.open(url)
+        }
+        guard let loaded = opened, loaded.video == nil, loaded.streams.count == 1 else {
+            if !isGone { message = "Couldn’t read the microphone recording. No clip was added." }
             return
         }
-        guard let id = UUID(uuidString: url.deletingPathExtension().lastPathComponent) else { return }
-        let item = MediaItem(id: id, name: nextVoiceOverName(), kind: .audio, fileName: url.lastPathComponent,
-                             duration: Time(length), hasAudio: true)
-        await library.open([item])
-        // A drag takes every change into its own undo step: this waits for its end.
-        while isDragging { try? await Task.sleep(nanoseconds: 100_000_000) }
-        guard !isGone else {
-            try? files.removeItem(at: url)
+        guard loaded.length >= EditorModel.shortestVoiceOver else {
+            try? FileManager.default.removeItem(at: url)
             return
         }
-        let placed = edit("Record voice-over") { project in
-            project.media.append(item)
-            let rate = project.settings.frameRate
-            let length = max(rate.frame, rate.floor(item.duration))
-            let range = TimeRange(start: start, duration: length)
-            var track = project.audioTracks.first { track in
-                !track.locked && !track.clips.contains { $0.range.overlaps(range) }
-            }?.id
-            if track == nil { track = project.addTrack(.audio) }
-            guard let track else { throw EditError.trackLocked }
-            // The track is free there, so nothing is cut: it lands exactly where it was recorded.
-            _ = try project.insert(media: item.id, inTrack: track, at: start, mode: .overwrite)
+        let streams = await MediaLibrary.audioStreams(of: loaded.streams)
+        // Do not fold this edit into a drag or resolve its name before
+        // another pending take has had a chance to join the project.
+        while isDragging, !isGone {
+            do { try await Task.sleep(nanoseconds: 100_000_000) } catch { return }
+        }
+        guard !isGone, !Task.isCancelled, !rootProject.media.contains(where: { $0.id == id }) else { return }
+        var item = MediaItem(id: id, name: VoiceOverPlacement.nextName(in: rootProject), kind: .audio,
+                             fileName: url.lastPathComponent, duration: loaded.length, hasAudio: true)
+        item.audioStreams = streams
+        library.install(loaded, for: id)
+        var result = VoiceOverPlacement.Result.placed
+        let placed = editProject("Record voice-over") { root in
+            result = try destination.insert(item, into: &root)
         }
         if placed {
-            // The scene may already be in the background. Do not wait for
-            // another edit or the debounce timer to persist a finished take.
-            saveNow()
-            // Made now, so the timeline can draw it straight away.
+            // A stopped take may already be in the background.
+            guard saveNow() else { return }
             waveforms.waveform(for: item) { _ in }
+            switch result {
+            case .placed: break
+            case .binOnly: message = "The sequence was removed. Your voice-over is in the project bin."
+            case .silentMix: message = "Voice-over saved. Check Solo and the mixer to hear it."
+            }
         } else {
             message = "Couldn't put the voice-over on the timeline."
-            try? files.removeItem(at: url)
         }
-    }
-
-    /// "Voice-over 1", "Voice-over 2"…: one more than the highest so far.
-    private func nextVoiceOverName() -> String {
-        let prefix = "Voice-over "
-        let highest = project.media.compactMap { item -> Int? in
-            guard item.name.hasPrefix(prefix) else { return nil }
-            return Int(item.name.dropFirst(prefix.count))
-        }.max() ?? 0
-        return prefix + String(highest + 1)
     }
 }
 
