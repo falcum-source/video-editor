@@ -42,6 +42,7 @@ pub fn platform_recognizer(language: Option<&str>) -> AnalysisResult<Box<dyn Rec
     }
     #[cfg(not(windows))]
     {
+        let _ = language;
         Err(AnalysisError::NotAvailable("Automatic captions need Windows' speech recogniser.".into()))
     }
 }
