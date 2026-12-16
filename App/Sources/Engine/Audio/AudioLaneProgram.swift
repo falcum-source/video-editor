@@ -74,27 +74,44 @@ struct AudioLaneProgram: Sendable {
             return low
         }
 
-        private func sameRecording(as next: Piece) -> Bool {
+        private func sameRecording(as next: Piece, allowGainChange: Bool = false) -> Bool {
             let b = next.clip
             guard range.end == next.range.start, range == clip.range, next.range == b.range,
                   stream == next.stream, clip.mediaID == b.mediaID, clip.audioStreamIndex == b.audioStreamIndex,
+                  clip.isEnabled, b.isEnabled, !clip.muted, !b.muted,
                   !clip.isRemapped, !b.isRemapped, clip.speed == 1, b.speed == 1, clip.sourceRange.end == b.sourceStart,
                   clip.fadeOut == .zero, b.fadeIn == .zero, b.transitionIn == nil,
-                  clip.volume == b.volume, clip.keyframes.volume == b.keyframes.volume, boost == next.boost,
                   censors.isEmpty, next.censors.isEmpty else { return false }
-            return true
+            if clip.volume == b.volume, clip.keyframes.volume == b.keyframes.volume, boost == next.boost { return true }
+            // Both the volume ramp and any gain above unity precede the repair.
+            // Keep each piece's gain, but don't lose a window of speech at the edit.
+            return allowGainChange && clip.volume > 0 && b.volume > 0 && boost > 0 && next.boost > 0
+                && clip.keyframes.volume.isEmpty && b.keyframes.volume.isEmpty
         }
 
-        // A strength edit still needs two settings, but dropping the shared
-        // analysis window would cut off the last consonant on the left.
-        func continuousRepairs(into next: Piece) -> Int {
-            guard let first = effects.first, first.kind == .enhanceVoice || first.kind == .denoise,
-                  sameRecording(as: next) else { return 0 }
+        // Keep the repair window or mood glide through a control edit, along
+        // with any unchanged filters around it. Each piece still configures
+        // its own settings. A new recording, profile or preset starts fresh.
+        func continuousPrefix(into next: Piece) -> Int {
+            guard !effects.isEmpty, !next.effects.isEmpty,
+                  sameRecording(as: next, allowGainChange: true) else { return 0 }
             var count = 0
-            for (a, b) in zip(effects, next.effects) {
-                guard a.kind == .enhanceVoice || a.kind == .denoise, a.kind == b.kind,
-                      a.voiceMic == b.voiceMic, a.noiseProfile == b.noiseProfile else { break }
-                count += 1
+            for i in 0..<min(effects.count, next.effects.count) {
+                let a = effects[i], b = next.effects[i]
+                guard a.kind == b.kind else { break }
+                switch a.kind {
+                case .enhanceVoice, .denoise:
+                    guard a.voiceMic == b.voiceMic, a.noiseProfile == b.noiseProfile else { return 0 }
+                case .mood:
+                    guard a.mood == b.mood else { return count }
+                default:
+                    var other = b
+                    other.id = a.id
+                    guard a == other else { return count }
+                    // Only retain a chain if it reaches a repair or mood.
+                    if count == 0 { continue }
+                }
+                count = i + 1
             }
             return count
         }
@@ -222,7 +239,7 @@ final class AudioLaneRenderer {
     let program: AudioLaneProgram
     let format: AudioFormat
     private let chains: [[AudioEffectUnit]]
-    private let continuousRepairs: [Int]
+    private let continuousPrefixes: [Int]
     private var activePiece: Int?
     /// Each mixer stage's effects.
     private let stageChains: [[AudioEffectUnit]]
@@ -231,6 +248,7 @@ final class AudioLaneRenderer {
     private let stagePans: [(left: Float, right: Float)?]
     /// Pointers into the caller's channels, moved along for each stretch.
     private let stretch: UnsafeMutablePointer<UnsafeMutablePointer<Float>>
+    private let keyed: UnsafeMutablePointer<UnsafeMutablePointer<Float>>
 
     init(_ program: AudioLaneProgram, format: AudioFormat) {
         self.program = program
@@ -239,14 +257,14 @@ final class AudioLaneRenderer {
         // along with every mixer insert that can play across a cut.
         var pool = AudioEffectUnit.ClipPool(format)
         var prepared: [[AudioEffectUnit]] = []
-        var repairs: [Int] = []
+        var prefixes: [Int] = []
         for (i, piece) in program.pieces.enumerated() {
-            let count = i > 0 ? program.pieces[i - 1].continuousRepairs(into: piece) : 0
+            let count = i > 0 ? program.pieces[i - 1].continuousPrefix(into: piece) : 0
             let previous = prepared.last ?? []
             prepared.append(pool.chain(piece.effects, continuing: previous.prefix(count)))
-            repairs.append(count)
+            prefixes.append(count)
         }
-        continuousRepairs = repairs
+        continuousPrefixes = prefixes
         chains = prepared
         stageChains = program.stages.map { stage in stage.effects.filter(\.needsProcessing).map { AudioEffectUnit($0, format: format) } }
         stagePans = program.stages.map { stage -> (left: Float, right: Float)? in
@@ -255,9 +273,10 @@ final class AudioLaneRenderer {
             return (Float(g.left), Float(g.right))
         }
         stretch = .allocate(capacity: AudioFormat.maxChannels)
+        keyed = .allocate(capacity: AudioFormat.maxChannels)
     }
 
-    deinit { stretch.deallocate() }
+    deinit { stretch.deallocate(); keyed.deallocate() }
 
     /// Forgets all sound held in the effects (echoes, reverb tails, compressor levels): after a seek.
     func reset() {
@@ -279,15 +298,47 @@ final class AudioLaneRenderer {
         renderStages(channels, count: count, frames: frames, start: start, flicksPerSample: flicksPerSample)
     }
 
-    /// The mixer stages, in order: effects (settings at the block's start: a block is a few milliseconds), gain,
-    /// pan, then the strip's meter (as `MixPath.render`).
+    /// A short move can begin and end in the same tap buffer. Split just
+    /// that effect at the first sample across each key, without resetting
+    /// its filters or changing the buffer boundaries of neighbouring effects.
+    private func renderEffect(_ unit: AudioEffectUnit, _ channels: UnsafePointer<UnsafeMutablePointer<Float>>,
+                              count: Int, frames: Int, first: Time, clock: (Int) -> Time) {
+        guard unit.hasAutomation, frames > 1 else {
+            unit.run(at: first, channels, count: count, frames: frames)
+            return
+        }
+        let last = clock(frames - 1)
+        var offset = 0, time = first
+        while offset < frames {
+            var stop = frames
+            if let key = unit.nextKey(from: time, through: last) {
+                // Use the same rounded clock as the tap, including speed ramps.
+                var low = offset + 1, high = frames - 1
+                while low < high {
+                    let mid = (low + high) / 2
+                    if time < last ? clock(mid) < key : clock(mid) >= key { low = mid + 1 } else { high = mid }
+                }
+                stop = low
+            }
+            for c in 0..<count { keyed[c] = channels[c] + offset }
+            unit.run(at: time, keyed, count: count, frames: stop - offset)
+            offset = stop
+            if offset < frames { time = clock(offset) }
+        }
+    }
+
+    /// The mixer stages, in order: effects, gain, pan, then the strip's meter (as `MixPath.render`).
     private func renderStages(_ channels: UnsafePointer<UnsafeMutablePointer<Float>>, count: Int, frames: Int,
                               start: Time, flicksPerSample: Double) {
         let stages = program.stages
         let current = program.meters?.monitor.read(previous: previousTouch)
         defer { previousTouch = current }
         for s in stages.indices {
-            for unit in stageChains[s] { unit.run(at: start, channels, count: count, frames: frames) }
+            for unit in stageChains[s] {
+                renderEffect(unit, channels, count: count, frames: frames, first: start) { sample in
+                    start + Time(flicks: Int64((Double(sample) * flicksPerSample).rounded()))
+                }
+            }
             let stage = stages[s]
             if let strip = stage.liveStrip, current?.strip == strip || previousTouch?.strip == strip {
                 renderTouch(stage, from: previousTouch?.strip == strip ? previousTouch : nil,
@@ -470,13 +521,18 @@ final class AudioLaneRenderer {
             if boost != 1 { for c in 0..<count { VectorOps.scale(stretch[c], boost, n) } }
             if activePiece != p {
                 // After a seek there is no previous piece. Always reset then.
-                let kept = activePiece == p - 1 ? continuousRepairs[p] : 0
+                let kept = activePiece == p - 1 ? continuousPrefixes[p] : 0
                 for index in kept..<chains[p].count { chains[p][index].reset() }
                 activePiece = p
             }
             if !chains[p].isEmpty {
                 let sourceTime = pieces[p].sourceTime(at: t)
-                for unit in chains[p] { unit.run(at: sourceTime, stretch, count: count, frames: n) }
+                for unit in chains[p] {
+                    renderEffect(unit, stretch, count: count, frames: n, first: sourceTime) { sample in
+                        let time = start + Time(flicks: Int64((Double(i + sample) * flicksPerSample).rounded()))
+                        return pieces[p].sourceTime(at: time)
+                    }
+                }
             }
             i += n
         }

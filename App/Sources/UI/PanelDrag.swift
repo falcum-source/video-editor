@@ -3,15 +3,27 @@ import SwiftUI
 
 // Only the overlay observes pointer updates. The player, timeline and saved layout
 // stay untouched until a valid drop.
+private final class PanelCursor: ObservableObject {
+    @Published var point: CGPoint = .zero
+}
+
 private final class PanelPointer: ObservableObject {
     struct Drag {
         let id: UUID
         let pane: EditorPane
         let map: PanelLayout.DropMap
-        var point: CGPoint
+        var highlight: PanelLayout.Highlight?
     }
 
+    let cursor = PanelCursor()
     @Published var drag: Drag?
+
+    func move(_ id: UUID, to point: CGPoint) {
+        guard let active = drag, active.id == id, cursor.point != point else { return }
+        cursor.point = point
+        let next = active.map.highlight(at: point)
+        if active.highlight != next { drag?.highlight = next }
+    }
 }
 
 private struct PanelDragContext {
@@ -23,7 +35,8 @@ private struct PanelDragContext {
 
     func begin(_ pane: EditorPane, at point: CGPoint, id: UUID) {
         let map = layout.dropMap(pane, in: initial, standardWidth: standardWidth)
-        pointer.drag = PanelPointer.Drag(id: id, pane: pane, map: map, point: point)
+        pointer.cursor.point = point
+        pointer.drag = PanelPointer.Drag(id: id, pane: pane, map: map, highlight: map.highlight(at: point))
     }
 }
 
@@ -84,7 +97,7 @@ struct PanelTabDrag: ViewModifier {
                         let pointer = context.pointer
                         if let tracking {
                             // A second grip or a cancelled drag cannot take over a new preview.
-                            if pointer.drag?.id == tracking { pointer.drag?.point = value.location }
+                            pointer.move(tracking, to: value.location)
                         } else {
                             let id = UUID()
                             tracking = id
@@ -128,8 +141,8 @@ private struct PanelGuide: View {
         if let drag = pointer.drag {
             let layout = context.layout
             let target = layout.floatTarget
-            let floating = target.contains(drag.point)
-            let landing = drag.map.landing(at: drag.point)
+            let floating = target.contains(pointer.cursor.point)
+            let landing = drag.highlight
             let tint = floating ? Color.mint : Color(red: 0.49, green: 0.75, blue: 1)
             ZStack(alignment: .topLeading) {
                 ForEach(drag.map.insertions, id: \.label) { plan in
@@ -159,23 +172,39 @@ private struct PanelGuide: View {
                     .overlay { Rectangle().strokeBorder(Color.mint) }
                     .foregroundStyle(floating ? Color.black : Color.white)
                     .position(x: target.midX, y: target.midY)
-                VStack(spacing: 3) {
-                    Text(drag.pane.rawValue)
-                    Text(landing?.label ?? "Move to a panel or Float")
-                        .font(.caption).foregroundStyle(tint)
-                        .multilineTextAlignment(.center).lineLimit(2).minimumScaleFactor(0.8)
-                }
-                .frame(width: 200, height: 54)
-                .background(WorkspaceStrip.surface)
-                .overlay { Rectangle().strokeBorder(tint) }
-                .shadow(color: .black.opacity(0.4), radius: 5, y: 3)
-                .offset(y: drag.point.y < 90 ? 62 : -62)
-                .animation(reduceMotion ? nil : .snappy(duration: 0.16), value: drag.point.y < 90)
-                .position(x: min(max(drag.point.x, 106), layout.size.width - 106), y: drag.point.y)
+                MovingBadge(cursor: pointer.cursor, width: layout.size.width, badge:
+                    VStack(spacing: 3) {
+                        Text(drag.pane.rawValue)
+                        Text(landing?.label ?? "Move to a panel or Float")
+                            .font(.caption).foregroundStyle(tint)
+                            .multilineTextAlignment(.center).lineLimit(2).minimumScaleFactor(0.8)
+                    }
+                    .frame(width: 200, height: 54)
+                    .background(WorkspaceStrip.surface)
+                    .overlay { Rectangle().strokeBorder(tint) }
+                    .shadow(color: .black.opacity(0.4), radius: 5, y: 3)
+                )
             }
             .font(.footnote.weight(.semibold))
             .foregroundStyle(.white)
             .frame(width: layout.size.width, height: layout.size.height)
         }
+    }
+}
+
+// The badge alone follows a finger within one destination. Changing docks
+// still animates the guide and updates the caption in the same transaction.
+private struct MovingBadge<Badge: View>: View {
+    @ObservedObject var cursor: PanelCursor
+    let width: CGFloat
+    let badge: Badge
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        let point = cursor.point
+        badge
+            .offset(y: point.y < 90 ? 62 : -62)
+            .animation(reduceMotion ? nil : .snappy(duration: 0.16), value: point.y < 90)
+            .position(x: min(max(point.x, 106), width - 106), y: point.y)
     }
 }

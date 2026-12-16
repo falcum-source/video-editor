@@ -27,24 +27,28 @@ extension EditorModel {
     func projectThumbnail(_ id: UUID, size: CGSize) async -> UIImage? {
         let scale = max(1, UITraitCollection.current.displayScale)
         let longest = Int((max(size.width, size.height) * scale).rounded(.up))
-        guard let summary = store.summary(id) else { return nil }
-        let url = summary.thumbnailURL ?? store.thumbnailURL(id)
-        let saved = await Task.detached(priority: .utility) {
-            EditorModel.downsampledImage(at: url, maxPixels: max(1, longest))
+        guard let summary = store.summary(id), let source = store.coverSource(id) else { return nil }
+        let saved = await Task.detached(priority: .utility) { () -> CGImage? in
+            guard let bytes = source.verifiedJPEG() else { return nil }
+            let image = EditorModel.downsampledImage(bytes, maxPixels: max(1, longest))
+            return source.current ? image : nil
         }.value
-        guard !Task.isCancelled, store.summary(id) == summary else { return nil }
-        if let saved, let made = summary.thumbnailDate {
-            // An interrupted save can leave the previous JPEG on disk.
-            if made < summary.modified, store.savedProject(id)?.requiresMaskedCover != false { return nil }
-            return UIImage(cgImage: saved)
-        }
-        // A missing rendered cover must not turn into an unmasked source still.
+        guard !Task.isCancelled, store.summary(id) == summary,
+              store.coverSource(id)?.revision == source.revision else { return nil }
+        if id == rootProject.id, rootProject.requiresMaskedCover, rootProject != source.project { return nil }
+        if let saved { return UIImage(cgImage: saved) }
+        guard !source.project.requiresMaskedCover, await MediaFileIdentity.read(source.file) == source.revision else { return nil }
+        let image: UIImage?
         if id == project.id {
             guard !rootProject.requiresMaskedCover else { return nil }
-            let image = await openProjectPicture()
-            return rootProject.requiresMaskedCover ? nil : image
+            image = await openProjectPicture()
+            guard !rootProject.requiresMaskedCover else { return nil }
+        } else {
+            image = await closedProjectPicture(source.project)
         }
-        return await closedProjectPicture(id)
+        guard !Task.isCancelled, await MediaFileIdentity.read(source.file) == source.revision,
+              store.coverSource(id)?.revision == source.revision else { return nil }
+        return image
     }
 
     /// The open project: the first clip of the first shown video track that has a picture, from the timeline's
@@ -64,8 +68,8 @@ extension EditorModel {
     /// A project that isn't open (no picture made yet, e.g. one saved by an older version): the earliest video or
     /// picture clip's frame, read from that project's own media folder.
     @MainActor
-    private func closedProjectPicture(_ id: UUID) async -> UIImage? {
-        guard let other = store.savedProject(id), !other.requiresMaskedCover else { return nil }
+    private func closedProjectPicture(_ other: Project) async -> UIImage? {
+        let id = other.id
         let clips = other.videoTracks.filter { !$0.hidden }.flatMap(\.clips).sorted { $0.start < $1.start }
         guard let clip = clips.first(where: {
             guard let item = other.mediaItem($0.mediaID) else { return false }
@@ -79,14 +83,12 @@ extension EditorModel {
         }
         // Kept until here: the cache only calls back while it is alive. Then its file reader is let go.
         cache.removeAll()
-        guard store.savedProject(id) == other else { return nil }
         return picture.map { UIImage(cgImage: $0) }
     }
 
-    /// The image at `url` shrunk to at most `maxPixels` on its longer side, turned upright; nil without a file.
-    private static func downsampledImage(at url: URL, maxPixels: Int) -> CGImage? {
-        guard FileManager.default.fileExists(atPath: url.path),
-              let source = CGImageSourceCreateWithURL(url as CFURL, [kCGImageSourceShouldCache: false] as CFDictionary)
+    /// The verified image shrunk to at most `maxPixels` on its longer side, turned upright; nil without a file.
+    private static func downsampledImage(_ bytes: Data, maxPixels: Int) -> CGImage? {
+        guard let source = CGImageSourceCreateWithData(bytes as CFData, [kCGImageSourceShouldCache: false] as CFDictionary)
         else { return nil }
         let options: [CFString: Any] = [
             kCGImageSourceCreateThumbnailFromImageAlways: true,

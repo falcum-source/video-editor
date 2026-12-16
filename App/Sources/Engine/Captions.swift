@@ -19,16 +19,22 @@ final class CaptionProgress: ObservableObject {
     /// retry leaves the earlier review available. An edit or sequence switch
     /// makes these positions stale, including on Undo.
     @Published private(set) var reviewGaps: [TimeRange] = []
+    @Published private(set) var reviewDrafts: [CaptionDraft] = []
+    var reviewCount: Int { reviewGaps.count + reviewDrafts.count }
     private var invalidateReview: AnyCancellable?
 
-    func rememberGaps(_ ranges: [TimeRange], in model: EditorModel) {
+    func rememberGaps(_ ranges: [TimeRange], drafts: [CaptionDraft] = [], in model: EditorModel) {
         invalidateReview = nil
         reviewGaps = SpeechPass.reviewGaps(ranges, duration: model.project.duration)
-        guard !reviewGaps.isEmpty else { return }
+        reviewDrafts = drafts
+        guard reviewCount > 0 else { return }
         invalidateReview = model.editorTimelineChanges
             .merge(with: model.$timelinePath.dropFirst().map { _ in () })
             .prefix(1)
-            .sink { [weak self] _ in self?.reviewGaps = [] }
+            .sink { [weak self] _ in
+                self?.reviewGaps = []
+                self?.reviewDrafts = []
+            }
     }
 
     /// Cancels the job going on.
@@ -184,11 +190,13 @@ enum TimelineTranscriber {
         /// The recogniser's last real failure (not "no speech"), if any piece failed.
         var failure: Error?
         var possibleGaps: [TimeRange] = []
+        var provisional: [TimeRange] = []
+        var firstProvisional: Time? { provisional.first?.start }
         // A quiet retry is weaker evidence. Report an unresolved gap but leave
         // the choice to replace saved words to the quiet-gap review.
         var quietGaps: [TimeRange] = []
         var firstQuietGap: Time? { quietGaps.first?.start }
-        var firstPossibleGap: Time? { [possibleGaps.first?.start, firstQuietGap].compactMap { $0 }.min() }
+        var firstPossibleGap: Time? { [possibleGaps.first?.start, firstQuietGap, firstProvisional].compactMap { $0 }.min() }
     }
 
     /// Every language the recogniser supports, by name, the user's own first. Makes a recogniser for each to ask
@@ -322,6 +330,7 @@ enum TimelineTranscriber {
 
         var voices = GameDialogueVoices()
         var pieces: [(chunk: TranscriptionChunk, words: [TranscribedWord])] = []
+        var provisional: [(chunk: TranscriptionChunk, words: [TranscribedWord])] = []
         var heard: [SpeechPresence] = []
         var gaps: [TimeRange] = []
         var quietGaps: [TimeRange] = []
@@ -349,6 +358,16 @@ enum TimelineTranscriber {
                 if !onDevice { try await verifyUpload() }
                 do {
                     pieces.append((chunk: chunk, words: try await recognize(url, with: recognizer, onDevice: onDevice)))
+                } catch let blank as RunningRecognition.BlankFinal {
+                    // A recognizer can withdraw all text on its final callback.
+                    // Retry the missing speech locally first. Never upload it
+                    // because of a blank result or let a draft override a final.
+                    try Task.checkCancellation()
+                    let draft = gameDialogue
+                        ? GameDialogueSpeech.filter(blank.words, samples: samples, sampleRate: listenRate)
+                        : blank.words
+                    if !draft.isEmpty { provisional.append((chunk, draft)) }
+                    pieces.append((chunk, []))
                 } catch Failure.timedOut {
                     // A missing callback is not a reason to upload the recording.
                     try Task.checkCancellation()
@@ -390,6 +409,18 @@ enum TimelineTranscriber {
                     // A short final chunk cannot be shortened again. Still protect
                     // any existing transcript when speech here was not recognised.
                     gaps += SpeechPass.possibleGaps(samples, sampleRate: listenRate, window: chunk.range)
+                    #if compiler(>=6.2)
+                    // No shorter dictation request is possible. An installed
+                    // second engine can listen once to the same local WAV.
+                    if #available(iOS 26.0, *), !retryTimedOut, emptyRetries < 6 {
+                        pieces[i].words = try await localRecovery.shortFinal(
+                            chunk.range.duration, last: i == chunks.count - 1,
+                            onDevice: onDevice, presence: presence
+                        ) {
+                            try await InstalledSpeech.recognize(url, locale: used, duration: chunk.range.duration)
+                        }
+                    }
+                    #endif
                 }
                 var retries: [(chunk: TranscriptionChunk, words: [TranscribedWord])] = []
                 for (index, attempt) in attempts.enumerated() {
@@ -455,12 +486,18 @@ enum TimelineTranscriber {
             progress(done)
         }
         try Task.checkCancellation()
-        var words = SpeechPass.join(pieces)
-        if gameDialogue && detectMixedSpeakers { words = try voices.assigning(words) }
-        let unresolved = SpeechPass.unresolvedGaps(gaps, after: words)
-        let quiet = SpeechPass.unresolvedGaps(quietGaps, after: words)
-        return Outcome(words: words, presence: SpeechPresence.combined(heard), locale: used,
-                       onDevice: onDevice, failure: nil, possibleGaps: unresolved, quietGaps: quiet)
+        var confirmed = SpeechPass.join(pieces)
+        // A provisional phrase can fill a quiet space for review. It cannot
+        // supply a voice sample or change an identified speaker's colours.
+        if gameDialogue && detectMixedSpeakers { confirmed = try voices.assigning(confirmed) }
+        try Task.checkCancellation()
+        let result = SpeechPass.reviewed(confirmed: confirmed, provisional: provisional, duration: built.duration)
+        let unresolved = SpeechPass.unresolvedGaps(gaps, after: confirmed)
+        let quiet = SpeechPass.unresolvedGaps(quietGaps, after: confirmed)
+        try Task.checkCancellation()
+        return Outcome(words: result.words, presence: SpeechPresence.combined(heard), locale: used,
+                       onDevice: onDevice, failure: nil, possibleGaps: unresolved,
+                       provisional: result.review, quietGaps: quiet)
     }
 
     // MARK: Steps
@@ -630,10 +667,26 @@ final class RunningRecognition {
         self.timeout = timeout
     }
 
+    struct BlankFinal: Error {
+        let words: [TranscribedWord]
+    }
+
     func receive(_ words: [TranscribedWord], final: Bool) {
         lock.lock()
         guard waiting != nil else { lock.unlock(); return }
-        pass.receive(words)
+        if final, words.isEmpty, !pass.words.isEmpty {
+            let draft = pass.words
+            lock.unlock()
+            finish(.failure(BlankFinal(words: draft)))
+            return
+        }
+        // Untimed provisional tokens can appear after an utterance
+        // reset. A spurious start of zero erases every prior phrase.
+        if !final, words.contains(where: { $0.start == .zero && $0.duration == .zero }) {
+            pass.receive(words.filter { $0.start != .zero || $0.duration != .zero })
+        } else {
+            pass.receive(words)
+        }
         let answer = pass.words
         lock.unlock()
         if final { finish(.success(answer)) }

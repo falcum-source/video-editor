@@ -1,3 +1,4 @@
+import Combine
 import EditorCore
 import UIKit
 
@@ -70,6 +71,7 @@ final class TrimReadout: UIView {
         private let picture = UIImageView()
         private let timecode = UILabel()
         private var requests = SlipFrameRequests()
+        private var pending: AnyCancellable?
         private var generation = UUID()
         private var mediaID: UUID?
         private var loadID: UUID?
@@ -95,6 +97,7 @@ final class TrimReadout: UIView {
 
         func reset() {
             generation = UUID()
+            pending = nil
             mediaID = nil
             picture.image = nil
             requests = SlipFrameRequests()
@@ -119,7 +122,8 @@ final class TrimReadout: UIView {
 
         private func fetch(_ time: Time, item: MediaItem, model: EditorModel) {
             let token = generation
-            model.timelineThumbnail(for: item, at: time, exact: true) { [weak self, weak model] image in
+            guard let frame = model.thumbnails.frame(for: item, at: time, exact: true) else { reset(); return }
+            pending = model.visibleThumbnail(frame, interactive: true) { [weak self, weak model] image in
                 guard let self, let model, self.generation == token else { return }
                 guard self.loadID == model.library.entry(item.id)?.loadID else { self.reset(); return }
                 // Keep pictures advancing even when a finger outruns the

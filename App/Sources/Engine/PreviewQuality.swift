@@ -86,8 +86,8 @@ struct PlaybackStats: Equatable, Sendable {
     /// frame, which is what is seen as a stutter). Frames are prepared a few ahead, so one can take somewhat longer
     /// than a frame's time and still be on time; `droppedFrames` says whether frames were skipped.
     var slowestRenderMilliseconds: Double = 0
-    /// The rate the player wants frames at (the project's frame rate times the shuttle speed's size; 0 when
-    /// unknown), to hold `framesPerSecond` against. Set by `PlayerEngine`.
+    /// Expected compositor draws per second. A reused picture needs just
+    /// one draw. Otherwise PlayerEngine supplies the project rate × speed.
     var targetFramesPerSecond: Double = 0
 }
 
@@ -112,6 +112,9 @@ final class RenderStats: @unchecked Sendable {
     private var missing: UInt64 = 0
     private var playingSince: TimeInterval?
     private var countingDrops = false
+    private var repeatedFrame: Time?
+    private var fullRate = false
+    private var firstGap = true
 
     init(now: TimeInterval = ProcessInfo.processInfo.systemUptime) {
         windowStart = now
@@ -125,6 +128,9 @@ final class RenderStats: @unchecked Sendable {
         self.countingDrops = on && countingDrops
         missing = 0
         last = nil
+        repeatedFrame = nil
+        fullRate = false
+        firstGap = true
         if on {
             windowStart = now
             windowFrames = 0
@@ -135,7 +141,7 @@ final class RenderStats: @unchecked Sendable {
 
     /// Ignore scrubbing, reverse and shuttle skips. Keep a bounded history of
     /// gaps so a late or duplicate request can't move the frontier backwards.
-    func asked(_ time: Time, frame: Time, began: TimeInterval = .infinity) {
+    func asked(_ time: Time, frame: Time, sourceFrame: Time? = nil, began: TimeInterval = .infinity) {
         lock.lock(); defer { lock.unlock() }
         guard countingDrops, let playingSince, began >= playingSince, frame > .zero else { return }
         guard let last else { self.last = time; return }
@@ -146,7 +152,31 @@ final class RenderStats: @unchecked Sendable {
             missing = 0
             return
         }
-        let steps = Int((Double(delta.flicks) / Double(frame.flicks)).rounded())
+        // Untweened instructions let AVFoundation reuse a picture. Count
+        // holes in the source cadence only while actual requests agree.
+        // Some devices still redraw every project tick. One intervening
+        // request restores that budget for the rest of this run.
+        var steps = Int((Double(delta.flicks) / Double(frame.flicks)).rounded())
+        if !fullRate, let sourceFrame, sourceFrame > frame {
+            let stride = Int(sourceFrame.flicks / frame.flicks)
+            if steps != 0 {
+                if steps % stride == 0 {
+                    repeatedFrame = sourceFrame
+                    steps /= stride
+                } else if firstGap && steps > 0 && steps < stride {
+                    // A seek can start partway through the first held frame.
+                    steps = 1
+                } else {
+                    fullRate = true
+                    repeatedFrame = nil
+                    missing = 0
+                }
+                firstGap = false
+            }
+        } else if repeatedFrame != nil {
+            repeatedFrame = nil
+            missing = 0
+        }
         if steps > 0 {
             self.last = time
             missing <<= steps
@@ -188,6 +218,7 @@ final class RenderStats: @unchecked Sendable {
         missing = 0 // Published drop totals must remain monotonic.
         let span = now - windowStart - excludingWait
         var out = PlaybackStats(droppedFrames: dropped, framesDrawn: drawn, slowestRenderMilliseconds: windowSlowest * 1000)
+        if let repeatedFrame { out.targetFramesPerSecond = Double(Time.perSecond) / Double(repeatedFrame.flicks) }
         if span > 0 { out.framesPerSecond = Double(windowFrames) / span }
         if windowFrames > 0 { out.averageRenderMilliseconds = windowSeconds / Double(windowFrames) * 1000 }
         windowStart = now

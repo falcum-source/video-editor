@@ -174,12 +174,25 @@ struct PanelLayout: Equatable {
         var divider: CGRect?
     }
 
+    /// Only these values change the guide around a dock. Keep the pointer
+    /// position and the whole proposed workspace out of per-move comparisons.
+    struct Highlight: Equatable {
+        let label: String
+        let frame: CGRect
+        let divider: CGRect?
+    }
+
     // A drag only changes the pointer position. Resolve all candidate layouts once,
     // with the same priority order for the preview and the final drop.
     struct DropMap {
         let bounds: CGRect
         let insertions: [Landing]
         fileprivate var regions: [(area: CGRect, drop: Landing?)] = []
+
+        func highlight(at point: CGPoint) -> Highlight? {
+            guard let plan = landing(at: point) else { return nil }
+            return Highlight(label: plan.label, frame: plan.frame, divider: plan.divider)
+        }
 
         func landing(at point: CGPoint) -> Landing? {
             guard bounds.contains(point) else { return nil }

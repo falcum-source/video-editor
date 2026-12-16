@@ -36,6 +36,7 @@ struct FrameLayer {
     /// Identity of the picture used by Remove Background. Zero disables mask reuse.
     var maskInputs: SubjectMaskInputs? = nil
     var maskSource: Int { maskInputs?.source ?? 0 }
+    var redactions: RedactionWindows? = nil
 
     /// Animated placements happen after effects, so they can reuse the
     /// original photo's first segmentation. A stabiliser changes its input.
@@ -105,7 +106,12 @@ final class FrameInstruction: NSObject, AVVideoCompositionInstructionProtocol, @
     /// Drawn for export (or a thumbnail), not the preview: slow effects use their best quality.
     let finalQuality: Bool
 
-    init(timeRange: CMTimeRange, layers: [FrameLayer], frame: Time, filler: CMPersistentTrackID, finalQuality: Bool = false) {
+    /// A plain, continuous recording may repeat one decoded picture over
+    /// several project ticks. Never used for time mapping or drawing.
+    let sourceFrame: Time?
+
+    init(timeRange: CMTimeRange, layers: [FrameLayer], frame: Time, filler: CMPersistentTrackID,
+         finalQuality: Bool = false, sourceFrame: Time? = nil) {
         self.timeRange = timeRange
         self.layers = layers
         let tweens = layers.contains(where: \.containsTweening)
@@ -116,6 +122,7 @@ final class FrameInstruction: NSObject, AVVideoCompositionInstructionProtocol, @
         } else {
             plain = nil
         }
+        self.sourceFrame = plain != nil && !finalQuality ? sourceFrame : nil
         self.frame = frame
         self.finalQuality = finalQuality
         // Nested layers' tracks too.
@@ -281,7 +288,7 @@ class Compositor: NSObject, AVVideoCompositing, @unchecked Sendable {
             let time = Time(request.compositionTime)
             let pipeline = self.pipeline
             let context = Compositor.context(for: instruction, pipeline: pipeline)
-            self.stats.asked(time, frame: instruction.frame, began: began)
+            self.stats.asked(time, frame: instruction.frame, sourceFrame: instruction.sourceFrame, began: began)
             if Compositor.passesFramesThrough, pipeline == .sdr, let source = Compositor.passthroughFrame(instruction, request: request, at: time) {
                 // Through the finisher, so frames are handed back in the order they were asked for.
                 self.requests.finisher.async {
@@ -432,6 +439,7 @@ class Compositor: NSObject, AVVideoCompositing, @unchecked Sendable {
             guard var picture = found else { continue }
             // Effects and their keyframes run on the media's own time.
             let sourceTime = clip.sourceTime(at: time)
+            let masks = layer.redactions?.candidates(in: clip.masks, at: sourceTime) ?? clip.masks
             // Steadied first, so effects, masks and tracking all see the stabilised picture.
             picture = AnalysisRenderer.stabilize(picture, clip.stabilization, sourceTime: sourceTime)
             if clip.effects.contains(where: \.enabled) {
@@ -448,24 +456,24 @@ class Compositor: NSObject, AVVideoCompositing, @unchecked Sendable {
                                                        request: request, at: time, outputFrame: outputFrame,
                                                        quality: quality, fitting: picture.extent, context: ciContext)
                 }
-                if case .track = layer.source, clip.movesTrackedRedaction {
+                if case .track = layer.source, !masks.isEmpty, clip.movesTrackedRedaction {
                     // Protect the measured source before Mirror or another
                     // effect can move it. Keep the normal post-effect pass
                     // too: older projects may target the reflected copy.
-                    picture = AnalysisRenderer.redact(picture, masks: clip.masks.filter(\.hasTrackedRedaction),
+                    picture = AnalysisRenderer.redact(picture, masks: masks.filter(\.hasTrackedRedaction),
                                                       pixelScale: context.pixelScale, sourceTime: sourceTime)
                 }
                 picture = EffectRenderer.apply(clip.effects, to: picture, context)
             }
             picture = Compositor.adjust(picture, clip.color, sourceTime: sourceTime, keepHighlights: pipeline.isHDR)
             // Masks are in the clip's own picture, so they are cut before it is placed and move with it.
-            if clip.masks.contains(where: { $0.mode != .cut }) {
-                picture = AnalysisRenderer.redact(picture, masks: clip.masks,
+            if masks.contains(where: { $0.mode != .cut }) {
+                picture = AnalysisRenderer.redact(picture, masks: masks,
                                                   pixelScale: Compositor.pixelScale(picture.extent, in: size, clip.transform.fit,
                                                                                     original: layer.original),
                                                   sourceTime: sourceTime)
             }
-            let cutting = Mask.cutting(clip.masks)
+            let cutting = Mask.cutting(masks)
             if !cutting.isEmpty {
                 picture = MaskRenderer.apply(cutting, to: picture,
                                              pixelScale: Compositor.pixelScale(picture.extent, in: size, clip.transform.fit,

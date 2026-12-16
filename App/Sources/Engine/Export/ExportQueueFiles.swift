@@ -68,11 +68,26 @@ struct ExportQueueArchive: Encodable {
     var queue: ExportQueue
     var files: [UUID: ExportQueueFiles]
 
+    /// A cancelled writer may still own a large partial when its row is
+    /// removed. Keep only the local work slot, never a path supplied by Files.
+    struct Work: Codable {
+        let id: UUID
+        let type: ExportFileType
+
+        init(_ item: ExportQueueItem) {
+            id = item.id
+            type = item.settings.effectiveFileType
+        }
+
+        var name: String { id.uuidString + "." + type.fileExtension }
+    }
+    var removedWork: Work? = nil
+
     func encode(to encoder: Encoder) throws {
         var copy = queue
         copy.format = ExportQueue.currentFormat
         try copy.encode(to: encoder)
-        try Metadata(iosFiles: files).encode(to: encoder)
+        try Metadata(iosFiles: files, iosRemovedWork: removedWork).encode(to: encoder)
     }
 
     func data() throws -> Data {
@@ -85,10 +100,11 @@ struct ExportQueueArchive: Encodable {
     static func decode(_ data: Data) throws -> Self {
         let queue = try ExportQueue.decode(data)
         let metadata = try JSONDecoder().decode(Metadata.self, from: data)
-        return Self(queue: queue, files: metadata.iosFiles ?? [:])
+        return Self(queue: queue, files: metadata.iosFiles ?? [:], removedWork: metadata.iosRemovedWork)
     }
 
     private struct Metadata: Codable {
         var iosFiles: [UUID: ExportQueueFiles]?
+        var iosRemovedWork: Work?
     }
 }

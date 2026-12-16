@@ -122,6 +122,13 @@ final class ProjectStore: ObservableObject {
     /// Whether the project is in the list (it is on this device and can be opened).
     func contains(_ id: UUID) -> Bool { summaries.contains { $0.id == id } }
 
+    /// Cache only. Home must never synchronously load an entire timeline to verify its JPEG.
+    func coverSource(_ id: UUID) -> ProjectCoverSource? {
+        guard let known = onDisk[id] else { return nil }
+        return ProjectCoverSource(project: known.project, revision: known.identity, file: file(id),
+                                  jpeg: thumbnailURL(id), reviews: recordingReviews(id))
+    }
+
     /// Reads a whole project to open it.
     func open(_ id: UUID) throws -> Project {
         guard contains(id) else { throw Failure.noSuchProject }
@@ -308,7 +315,9 @@ final class ProjectStore: ObservableObject {
         thumbnailer.cancel(id)
         try? FileManager.default.removeItem(at: folder(id))
         guard !FileManager.default.fileExists(atPath: file(id).path) else { return false }
+        if let source = coverSource(id) { try? FileManager.default.removeItem(at: source.receipt) }
         try? FileManager.default.removeItem(at: recordingReviews(id).file)
+        try? FileManager.default.removeItem(at: SpeakerReviewReceipt.directory(folder(id)))
         summaries.removeAll { $0.id == id }
         projects.removeAll { $0.id == id }
         onDisk[id] = nil

@@ -38,6 +38,7 @@ enum CompositionBuilder {
         /// file again per render segment if a relink races this build.
         var laneOf: [UUID: (CMPersistentTrackID, CGImagePropertyOrientation)] = [:]
         var continuousVideo: UUID?
+        var sourceFrame: Time?
         var maskSources: [UUID: SubjectMaskInputs] = [:]
         var sourceLoads: [UUID] = []
         var requiredLanes = Set<CMPersistentTrackID>()
@@ -117,6 +118,11 @@ enum CompositionBuilder {
                                segment.timeMapping.target.start == .zero,
                                segment.timeMapping.target.duration == duration.cm {
                                 continuousVideo = clip.id
+                                if !finalQuality, segment.timeMapping.source.duration == duration.cm {
+                                    // Use the selected decoder's timing, never the project's
+                                    // metadata fallback or an original's metadata for a proxy.
+                                    sourceFrame = media.hold.uniqueFrame(for: frame)
+                                }
                             }
                         }
                         let pictureID: UUID
@@ -255,6 +261,7 @@ enum CompositionBuilder {
         }
 
         var stillTickets: [UUID: StillTicket] = [:]
+        var redactions: [UUID: RedactionWindows] = [:]
         func frameLayer(_ layer: RenderSegment.Layer) -> FrameLayer? {
             let clip = layer.clip
             guard let item = mediaItem(clip.mediaID) else { return nil }
@@ -288,14 +295,19 @@ enum CompositionBuilder {
             // against the project's, for `FitMode.original`.
             let original = item.kind == .title || item.kind == .adjustment || item.kind == .sequence ? 1
                 : CGFloat(item.width) / CGFloat(max(1, project.settings.width))
+            if clip.masks.count >= RedactionWindows.minimum, redactions[clip.id] == nil {
+                redactions[clip.id] = RedactionWindows(clip.masks)
+            }
             return FrameLayer(source: source, clip: clip, transition: layer.transition, original: original,
-                              blend: blendOf[clip.id], previous: previousOf[clip.id], maskInputs: maskSources[clip.id])
+                              blend: blendOf[clip.id], previous: previousOf[clip.id], maskInputs: maskSources[clip.id],
+                              redactions: redactions[clip.id])
         }
 
         var instructions: [FrameInstruction] = segments.map { segment in
             let layers: [FrameLayer] = segment.layers.compactMap(frameLayer)
+            let singleSource = segments.count == 1 && layers.count == 1 && layers.first?.clip.id == continuousVideo
             return FrameInstruction(timeRange: segment.range.cm, layers: layers, frame: project.settings.frameRate.frame,
-                                    filler: fillerID, finalQuality: finalQuality)
+                                    filler: fillerID, finalQuality: finalQuality, sourceFrame: singleSource ? sourceFrame : nil)
         }
 
         // The preview plays stretches rendered ahead of time as one plain picture (RenderCache/RenderSubstitution.swift).

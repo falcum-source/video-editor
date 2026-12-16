@@ -5,6 +5,7 @@ import EditorCore
 /// memory it needs, all made before playback. `run` neither allocates nor locks.
 final class AudioEffectUnit {
     let kind: AudioEffectKind
+    let hasAutomation: Bool
     private let processor: AudioProcessor
     /// In the order of `kind.parameters`.
     private let settings: [Animatable]
@@ -35,11 +36,14 @@ final class AudioEffectUnit {
 
         init(_ format: AudioFormat) { self.format = format }
 
-        mutating func chain(_ effects: [AudioEffect], continuing repairs: ArraySlice<AudioEffectUnit>) -> [AudioEffectUnit] {
+        mutating func chain(_ effects: [AudioEffect], continuing prefix: ArraySlice<AudioEffectUnit>) -> [AudioEffectUnit] {
             var seen: [Slot: Int] = [:]
             return effects.enumerated().map { position, effect in
-                if position < repairs.count {
-                    return AudioEffectUnit(effect, format: format, sharing: repairs[repairs.startIndex + position].processor)
+                if position < prefix.count {
+                    // This slot is already playing. Another copy of the same
+                    // mood later in the stack needs its own delay line.
+                    if let slot = Slot(effect) { seen[slot, default: 0] += 1 }
+                    return AudioEffectUnit(effect, format: format, sharing: prefix[prefix.startIndex + position].processor)
                 }
                 guard let slot = Slot(effect) else { return AudioEffectUnit(effect, format: format) }
                 let index = seen[slot, default: 0]
@@ -62,6 +66,7 @@ final class AudioEffectUnit {
         kind = effect.kind
         let parameters = effect.kind.parameters
         settings = parameters.map { effect.parameters[$0.key] ?? Animatable(value: $0.defaultValue) }
+        hasAutomation = settings.contains { $0.keyframes.count > 1 }
         ranges = parameters.map(\.range)
         defaults = parameters.map(\.defaultValue)
         values = SampleBuffer(parameters.count)
@@ -92,6 +97,27 @@ final class AudioEffectUnit {
     }
 
     func reset() { processor.reset() }
+
+    /// A hold changes at its key on forward playback, and just below the
+    /// same key in reverse. Look in the settings' existing sorted arrays.
+    func nextKey(from start: Time, through end: Time) -> Time? {
+        guard start != end else { return nil }
+        var nearest: Time?
+        for setting in settings where setting.keyframes.count > 1 {
+            let keys = setting.keyframes
+            var low = 0, high = keys.count
+            while low < high {
+                let mid = (low + high) / 2
+                if keys[mid].time <= start { low = mid + 1 } else { high = mid }
+            }
+            if start < end {
+                if low < keys.count, keys[low].time <= (nearest ?? end) { nearest = keys[low].time }
+            } else if low > 0, keys[low - 1].time > (nearest ?? end) {
+                nearest = keys[low - 1].time
+            }
+        }
+        return nearest
+    }
 
     /// Processes `frames` samples of each channel in place, with the settings at a source time of the clip (the
     /// start of this stretch: settings change once per stretch, a few milliseconds).

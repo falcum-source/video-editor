@@ -1,4 +1,5 @@
 import Combine
+import Darwin
 import EditorCore
 import Foundation
 import UIKit
@@ -37,7 +38,7 @@ final class ExportQueueRunner: ObservableObject {
     private var unreadableQueue = false
     private var preparingReviews = false
     private var runningID: UUID?
-    private var runningURL: URL?
+    private var runningWork: ExportQueueArchive.Work?
     private var runningModel: EditorModel?
     private var watching: Set<AnyCancellable> = []
     /// Kept for the runner's life (the app's one lives as long as the app; the blocks hold it weakly).
@@ -99,8 +100,9 @@ final class ExportQueueRunner: ObservableObject {
             // Older versions could persist the previous successful filename while retrying. Never
             // remove a published file on recovery. Only our private, ID-based work files are disposable.
             let hasStaging = isDirectory(renderingFolder)
+            if let work = archive.removedWork, saved.item(work.id) == nil { discard(work) }
             for item in saved.items {
-                let stage = stagingURL(for: item)
+                let stage = renderingFolder.appendingPathComponent(ExportQueueArchive.Work(item).name)
                 let privateFile = hasStaging ? MediaFileIdentity.readOnWorker(stage) : nil
                 if let intent = bindings[item.id]?.publishing {
                     bindings[item.id]?.publishing = nil
@@ -109,7 +111,7 @@ final class ExportQueueRunner: ObservableObject {
                     }
                     if privateFile?.renderToken != intent.token { continue }
                 }
-                if privateFile != nil { try? FileManager.default.removeItem(at: stage) }
+                if privateFile != nil { _ = unlink(stage.path) }
             }
             saved.recoverAfterLaunch()
             // Upgrade older pending snapshots now, even when paused. They have
@@ -187,14 +189,11 @@ final class ExportQueueRunner: ObservableObject {
         if runningID == id {
             cancel(id)
         }
-        if deleteFile, let file = fileURL(for: item) { try? FileManager.default.removeItem(at: file) }
-        // A running one is taken out once it has stopped (`finishRun`).
-        if !queue.remove(id) { pendingRemovals.insert(id) }
+        if deleteFile, let file = fileURL(for: item) { _ = unlink(file.path) }
+        queue.remove(id)
         if !queue.hasPending { destinationWarning = nil }
         save()
     }
-
-    private var pendingRemovals: Set<UUID> = []
 
     /// Takes every finished, failed and cancelled export out of the list (their files stay).
     func removeDone() {
@@ -309,8 +308,9 @@ final class ExportQueueRunner: ObservableObject {
 
     private func run(_ item: ExportQueueItem) {
         let waiting = queue
+        let work = ExportQueueArchive.Work(item)
         queue.start(item.id)
-        queue.setOutputName(item.id, stagingURL(for: item).lastPathComponent)
+        queue.setOutputName(item.id, work.name)
         guard save() else {
             queue = waiting
             background.end(success: false)
@@ -352,9 +352,12 @@ final class ExportQueueRunner: ObservableObject {
         } catch {
             return finishRun(item.id, failure: ExportError.message(for: error))
         }
-        let url = stagingURL(for: item)
+        let url = renderingFolder.appendingPathComponent(work.name, isDirectory: false)
+        guard isDirectory(renderingFolder), (try? Self.vacant(url)) == true else {
+            return finishRun(item.id, failure: "The temporary export location is in use. Try again after reopening Studio.")
+        }
         let model = EditorModel(project: project, store: store, exportOnly: true)
-        runningURL = url
+        runningWork = work
         runningModel = model
         let job = launch(model, item.settings, url)
         job.rendersInBackground = background.allowsGPU
@@ -386,44 +389,63 @@ final class ExportQueueRunner: ObservableObject {
     private func finished(_ id: UUID, file: URL) {
         // The user can cancel, remove, or immediately retry between writer completion and this callback.
         guard let item = queue.item(id), item.status == .running, !stoppedBySystem else {
-            try? FileManager.default.removeItem(at: file)
             return finishRun(id, failure: nil)
         }
         if let problem = bindings[id]?.problem(in: store.mediaFolder(item.projectID)) {
             return finishRun(id, failure: problem)
         }
-        let bytes = (try? file.resourceValues(forKeys: [.fileSizeKey]).fileSize).map(Int64.init) ?? 0
+        guard let work = runningWork, work.id == id,
+              file == renderingFolder.appendingPathComponent(work.name, isDirectory: false),
+              let identity = MediaFileIdentity.readOnWorker(file), identity.byteCount > 0, bindings[id] != nil else {
+            return finishRun(id, failure: "Couldn’t verify the finished export.")
+        }
+        let bytes = identity.byteCount
         // A size target the encoder overshot: a second pass with a corrected budget, the first file dropped.
         if item.settings.sizeTarget != nil, queue.needsSecondPass(id, actualBytes: bytes) {
-            try? FileManager.default.removeItem(at: file)
             endRun()
             return
         }
         do {
-            guard bytes > 0 else { throw ExportError.failed("The export produced no data.") }
-            let destination = try freshOutputURL(for: item)
-            guard let identity = MediaFileIdentity.readOnWorker(file), identity.byteCount == bytes,
-                  bindings[id] != nil else { throw ExportError.failed("Couldn’t verify the finished export.") }
-            bindings[id]?.publishing = .init(name: destination.lastPathComponent, token: identity.renderToken)
-            guard save() else {
-                bindings[id]?.publishing = nil
-                return pauseForStorage(id, warning: "Couldn’t record the export. Check storage, then resume the queue.")
-            }
-            defer { bindings[id]?.publishing = nil }
-            // Keep the descriptor through the rename: a replacement in Files
+            // Keep the descriptor through the rename. A replacement in Files
             // must never become the movie identified by this queue item.
             let handle = try FileHandle(forReadingFrom: file)
             defer { try? handle.close() }
-            guard MediaFileIdentity.readOnWorker(handle) == identity,
-                  MediaFileIdentity.readOnWorker(file) == identity, isDirectory(outputFolder) else {
-                throw ExportError.failed("The export or its destination changed while saving.")
+            try prepareDirectory(outputFolder)
+            var next = 1
+            var races = 0
+            while true {
+                let destination = try freshOutputURL(for: item, next: &next)
+                let name = destination.lastPathComponent
+                bindings[id]?.publishing = .init(name: name, token: identity.renderToken)
+                guard save() else {
+                    bindings[id]?.publishing = nil
+                    return pauseForStorage(id, warning: "Couldn’t record the export. Check storage, then resume the queue.")
+                }
+                defer { bindings[id]?.publishing = nil }
+                guard MediaFileIdentity.readOnWorker(handle) == identity,
+                      MediaFileIdentity.readOnWorker(file) == identity, isDirectory(outputFolder) else {
+                    throw ExportError.failed("The export or its destination changed while saving.")
+                }
+                // Another window or Files can claim this name after the queue
+                // save. Never replace its entry or expose a cross-volume copy.
+                guard try Self.publish(file, to: destination) else {
+                    races += 1
+                    guard races < 8 else {
+                        throw ExportError.failed("Files is changing the Exports folder. Try again after it finishes.")
+                    }
+                    continue
+                }
+                runningWork = nil
+                guard let published = MediaFileIdentity.readOnWorker(handle),
+                      MediaFileIdentity.readOnWorker(destination) == published else {
+                    throw ExportError.failed("The saved movie moved or changed. Check Files › Exports before queuing again.")
+                }
+                bindings[id]?.published = published.renderToken
+                queue.setOutputName(id, name)
+                queue.finish(id, fileName: name)
+                break
             }
-            try FileManager.default.moveItem(at: file, to: destination)
-            bindings[id]?.published = MediaFileIdentity.readOnWorker(handle)?.renderToken
-            queue.setOutputName(id, destination.lastPathComponent)
-            queue.finish(id, fileName: destination.lastPathComponent)
         } catch {
-            try? FileManager.default.removeItem(at: file)
             return failed(id, error: error)
         }
         ExportNotifications.post(title: "Export finished", body: "\(item.projectName): \(item.title) is ready in Files › Destinova Studio › Exports.",
@@ -471,9 +493,8 @@ final class ExportQueueRunner: ObservableObject {
     }
 
     private func endRun() {
-        if let url = runningURL { try? FileManager.default.removeItem(at: url) }
-        runningURL = nil
-        if let id = runningID, pendingRemovals.remove(id) != nil { queue.remove(id) }
+        if let runningWork { discard(runningWork) }
+        runningWork = nil
         watching = []
         job = nil
         runningModel?.release()
@@ -505,7 +526,9 @@ final class ExportQueueRunner: ObservableObject {
             try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
             let ids = Set(queue.items.map(\.id))
             bindings = bindings.filter { ids.contains($0.key) }
-            try ExportQueueArchive(queue: queue, files: bindings).data().write(to: queueFile, options: .atomic)
+            let removed = runningWork.flatMap { ids.contains($0.id) ? nil : $0 }
+            let archive = ExportQueueArchive(queue: queue, files: bindings, removedWork: removed)
+            try archive.data().write(to: queueFile, options: .atomic)
             store.exportSources.saved(queue, rendering: runningModel?.rootProject)
             if persistenceWarning != nil {
                 persistenceWarning = nil
@@ -536,29 +559,44 @@ final class ExportQueueRunner: ObservableObject {
         }
     }
 
+    private func discard(_ work: ExportQueueArchive.Work) {
+        let file = renderingFolder.appendingPathComponent(work.name, isDirectory: false)
+        guard isDirectory(renderingFolder), MediaFileIdentity.readOnWorker(file) != nil else { return }
+        _ = unlink(file.path)
+    }
+
+    /// Unlike fileExists, lstat sees a name taken by a dangling link.
+    private static func vacant(_ file: URL) throws -> Bool {
+        var info = stat()
+        if lstat(file.path, &info) == 0 { return false }
+        let code = errno
+        if code == ENOENT { return true }
+        throw NSError(domain: NSPOSIXErrorDomain, code: Int(code))
+    }
+
+    /// False if another file won the race. The caller still owns the render.
+    static func publish(_ file: URL, to destination: URL) throws -> Bool {
+        if renamex_np(file.path, destination.path, UInt32(RENAME_EXCL)) == 0 { return true }
+        let code = errno
+        if code == EEXIST { return false }
+        throw NSError(domain: NSPOSIXErrorDomain, code: Int(code))
+    }
+
     /// "<project> - <title>.mp4" in the Exports folder, numbered when taken.
-    private func freshOutputURL(for item: ExportQueueItem) throws -> URL {
-        let files = FileManager.default
-        try prepareDirectory(outputFolder)
+    private func freshOutputURL(for item: ExportQueueItem, next: inout Int) throws -> URL {
         let ext = item.settings.effectiveFileType.fileExtension
         let stem = EditorModel.fileName(for: "\(item.projectName) - \(item.title)")
-        var url = outputFolder.appendingPathComponent(stem).appendingPathExtension(ext)
-        var n = 2
         let reserved = Set(queue.items.compactMap { entry -> String? in
             guard case .finished(let name) = entry.status else { return nil }
             return name.lowercased()
         })
-        while reserved.contains(url.lastPathComponent.lowercased()) || files.fileExists(atPath: url.path) {
-            url = outputFolder.appendingPathComponent("\(stem) \(n)").appendingPathExtension(ext)
-            n += 1
+        while true {
+            let name = (next == 1 ? stem : "\(stem) \(next)") + "." + ext
+            next += 1
+            if reserved.contains(name.lowercased()) { continue }
+            let url = outputFolder.appendingPathComponent(name, isDirectory: false)
+            if try Self.vacant(url) { return url }
         }
-        return url
-    }
-
-    /// Keep a partial render out of Files until the writer has closed it, including size correction.
-    private func stagingURL(for item: ExportQueueItem) -> URL {
-        renderingFolder.appendingPathComponent(item.id.uuidString)
-            .appendingPathExtension(item.settings.effectiveFileType.fileExtension)
     }
 
     private static var applicationSupport: URL {

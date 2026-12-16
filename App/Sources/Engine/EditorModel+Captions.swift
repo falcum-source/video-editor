@@ -60,6 +60,7 @@ extension EditorModel {
         var words: [TranscribedWord] = []
         var gaps: [TimeRange] = []
         var failure: Error?
+        var provisional: [TimeRange] = []
         for (n, listening) in tries.enumerated() {
             guard !progress.isCancelled, !Task.isCancelled, !isGone else { return false }
             guard timelinePath == reviewedPath, CaptionInputs.match(project, timeline) else {
@@ -110,6 +111,7 @@ extension EditorModel {
                     style.cleanup.language = outcome.locale.identifier
                 }
                 words = outcome.words
+                provisional = outcome.provisional
                 gaps = SpeechPass.listeningGaps(outcome.possibleGaps + outcome.quietGaps, earlier: gaps, words: words)
                 // A silent full mix can follow speech detected on a voice-only pass.
                 if words.isEmpty, !gaps.isEmpty, outcome.failure == nil {
@@ -156,15 +158,27 @@ extension EditorModel {
             retainRetryGaps(gaps, for: timeline, path: reviewedPath)
             return false
         }
+        if let first = provisional.first, !previous.isEmpty {
+            guard await sources.isCurrent(), !progress.isCancelled, !Task.isCancelled, !isGone else { return false }
+            message = "The recognizer did not confirm words near \(rate.timecode(first.start)). Kept your current captions."
+            retainRetryGaps(gaps + provisional, for: timeline, path: reviewedPath)
+            return false
+        }
         let request = CaptionGeneration(project: project, path: timelinePath, style: style, previous: previous, files: nil)
         let added = await prepareCaptions(request, heard: words, sources: sources)
         guard added else {
             guard !progress.isCancelled, !Task.isCancelled, !isGone, await sources.isCurrent() else { return false }
-            retainRetryGaps(gaps, for: timeline, path: reviewedPath)
+            retainRetryGaps(gaps + provisional, for: timeline, path: reviewedPath)
             return false
         }
-        progress.rememberGaps(gaps, in: self)
-        if !reviewInSheet, let firstGap = progress.reviewGaps.first?.start {
+        let oldTracks = Set(timeline.tracks.map(\.id))
+        let newTrack = project.tracks.first { !oldTracks.contains($0.id) }
+        let drafts = newTrack.map { CaptionDraft.lines(in: $0, windows: provisional) } ?? []
+        if drafts.isEmpty { gaps += provisional }
+        progress.rememberGaps(gaps, drafts: drafts, in: self)
+        if !reviewInSheet, let first = drafts.first {
+            message = "Captions added with unconfirmed words near \(rate.timecode(first.start)). Open Auto captions → Review captions before editing."
+        } else if !reviewInSheet, let firstGap = progress.reviewGaps.first?.start {
             message = "Captions added. Check \(rate.timecode(firstGap)) for possible missed speech. Try another audio track if words are missing."
         }
         return true
@@ -204,9 +218,10 @@ extension EditorModel {
         guard !gaps.isEmpty, progress.isRunning, !progress.isCancelled, !Task.isCancelled,
               !isGone, !isDragging, path == timelinePath, CaptionInputs.match(project, timeline),
               let first = SpeechPass.reviewGaps(gaps, duration: timeline.duration).first else { return }
-        progress.rememberGaps(progress.reviewGaps + gaps, in: self)
+        progress.rememberGaps(progress.reviewGaps + gaps, drafts: progress.reviewDrafts, in: self)
         let time = timeline.settings.frameRate.timecode(first.start)
-        message = (message ?? "No captions added.") + " Check \(time) in Auto captions → Review possible gaps."
+        let action = progress.reviewDrafts.isEmpty ? "Review possible gaps" : "Review captions"
+        message = (message ?? "No captions added.") + " Check \(time) in Auto captions → \(action)."
     }
 
     /// Ready-made caption looks for a style picker (`CaptionPreset`: `id`, `name`, `style`). Pass a preset's

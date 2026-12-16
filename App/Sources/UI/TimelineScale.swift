@@ -131,8 +131,22 @@ struct TimelineCutWindow {
     let fadeIn: CGRect?
     let fadeOut: CGRect?
     let enabled: Bool
-    private var lower = -CGFloat.infinity
-    private var upper = CGFloat.infinity
+    private struct Axis {
+        var lower = -CGFloat.infinity
+        var upper = CGFloat.infinity
+
+        mutating func include(edge: CGFloat, offset: CGFloat) {
+            if edge <= offset { lower = max(lower, edge) }
+            if edge >= offset { upper = min(upper, edge) }
+        }
+
+        func covers(_ next: CGFloat, from offset: CGFloat) -> Bool {
+            next == offset || (next > lower && next < upper)
+        }
+    }
+
+    private var horizontal = Axis()
+    private var vertical = Axis()
 
     init(bounds: CGRect, fadeIn: CGRect?, fadeOut: CGRect?, enabled: Bool) {
         self.bounds = bounds
@@ -143,15 +157,19 @@ struct TimelineCutWindow {
 
     mutating func include(_ rect: CGRect) {
         // Treat exact edge contacts as boundaries regardless of CGRect intersection semantics.
-        for edge in [rect.minX - bounds.width, rect.maxX] {
-            if edge <= bounds.minX { lower = max(lower, edge) }
-            if edge >= bounds.minX { upper = min(upper, edge) }
-        }
+        horizontal.include(edge: rect.minX - bounds.width, offset: bounds.minX)
+        horizontal.include(edge: rect.maxX, offset: bounds.minX)
+        vertical.include(edge: rect.minY - bounds.height, offset: bounds.minY)
+        vertical.include(edge: rect.maxY, offset: bounds.minY)
     }
 
     func covers(_ next: CGRect, fadeIn: CGRect?, fadeOut: CGRect?, enabled: Bool) -> Bool {
-        self.enabled == enabled && bounds.size == next.size && bounds.minY == next.minY &&
-            self.fadeIn == fadeIn && self.fadeOut == fadeOut &&
-            (next.minX == bounds.minX || (next.minX > lower && next.minX < upper))
+        guard self.enabled == enabled else { return false }
+        // Newly mounted cuts start hidden, so a pinch only needs to hide
+        // the old targets once. A visible fade can displace a button.
+        guard enabled else { return true }
+        return bounds.size == next.size && self.fadeIn == fadeIn && self.fadeOut == fadeOut &&
+            (bounds.minY == next.minY || (fadeIn == nil && fadeOut == nil)) &&
+            vertical.covers(next.minY, from: bounds.minY) && horizontal.covers(next.minX, from: bounds.minX)
     }
 }

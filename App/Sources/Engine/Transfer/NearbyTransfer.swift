@@ -20,6 +20,8 @@ final class NearbyTransfer: ObservableObject {
     @Published private(set) var receipt: NearbyLink.Receipt?
     var received: [URL] { receipt?.files ?? [] }
     @Published var busy = false
+    @Published private(set) var needsNetworkAccess = false
+    private var fileRequest: UUID?
     private var browser: NWBrowser?
     private var listener: NWListener?
     private var link: NWConnection?
@@ -42,7 +44,13 @@ final class NearbyTransfer: ObservableObject {
         // scene, so hiding one iPad window or opening Control Center is not a stop.
         backgroundObserver = notifications.publisher(for: UIApplication.didEnterBackgroundNotification)
             .sink { [weak self] _ in
-                guard let self, self.busy, self.applicationState() == .background else { return }
+                guard let self, self.applicationState() == .background else { return }
+                self.fileRequest = nil
+                guard self.busy else { return }
+                if self.needsNetworkAccess {
+                    self.stop("After enabling Local Network, choose Send files or Receive again.")
+                    return
+                }
                 if self.question != nil {
                     self.stop("Confirmation expired in the background. Reconnect and compare a new code.")
                 } else {
@@ -55,6 +63,7 @@ final class NearbyTransfer: ObservableObject {
     // After done, publish the outcome to this window even if its sheet is closed.
     // Keep the connection alive for complete unless Cancel or background stops it.
     func sheetDismissed() {
+        fileRequest = nil
         if let question { decline(question.id) }
         else if !finalizing { stop() }
     }
@@ -75,6 +84,8 @@ final class NearbyTransfer: ObservableObject {
 
     private func stop(_ message: String, drain: Bool = false) {
         finalizing = false
+        needsNetworkAccess = false
+        fileRequest = nil
         promptTimeout?.cancel()
         promptTimeout = nil
         answer?.resume(throwing: CancellationError())
@@ -131,9 +142,53 @@ final class NearbyTransfer: ObservableObject {
         status = "Waiting for the other device…"
     }
 
+    // The system picker can finish after the owning window leaves Nearby.
+    // Accept a selection once, in the session that requested it.
+    func beginChoosingFiles() -> UUID? {
+        guard !busy, applicationState() != .background else { return nil }
+        let id = UUID()
+        fileRequest = id
+        return id
+    }
+
+    func selectedFiles(_ result: Result<[URL], Error>, for request: UUID) {
+        guard fileRequest == request else { return }
+        fileRequest = nil
+        guard !busy, applicationState() != .background else { return }
+        switch result {
+        case .success(let urls): browse(urls)
+        case .failure(let error):
+            guard !(error is CancellationError), (error as? CocoaError)?.code != .userCancelled else { return }
+            stop("Couldn’t open the selection. Check that the files are available in Files, then try again.")
+        }
+    }
+
+    func discoveryProblem(_ error: NWError, waiting: Bool) {
+        // PolicyDenied and NoAuth from DNS-SD. Waiting can also mean the
+        // first-use system prompt is open, so let discovery recover on ready.
+        let restricted: Bool
+        switch error {
+        case .dns(-65570), .dns(-65555), .posix(.EACCES), .posix(.EPERM): restricted = true
+        default: restricted = false
+        }
+        let message = restricted
+            ? "Allow Local Network access for Destinova Studio in Settings, then try again."
+            : (waiting ? "Waiting for a connection. Check that both devices are on the same Wi-Fi network."
+                       : "Couldn’t connect. Check Wi-Fi on both devices, then try again.")
+        if waiting { status = message } else { stop(message) }
+        needsNetworkAccess = restricted
+    }
+
+    func discoveryReady(_ message: String) {
+        needsNetworkAccess = false
+        status = message
+    }
+
     func browse(_ urls: [URL]) {
         guard !busy, applicationState() != .background else { return }
         guard !urls.isEmpty, urls.count <= TransferBatch.limit else { stop("Choose 1 to 64 files."); return }
+        fileRequest = nil
+        needsNetworkAccess = false
         receipt = nil
         count = urls.count
         let title = count == 1 ? urls[0].lastPathComponent : "\(count) files"
@@ -168,9 +223,9 @@ final class NearbyTransfer: ObservableObject {
             Task { @MainActor in
                 guard let self, let search, self.browser === search else { return }
                 switch state {
-                case .failed: self.stop("Check Local Network access in Settings and try again.")
-                case .waiting: self.status = "Waiting for local network access. Allow Destinova Studio in Settings."
-                case .ready: self.status = "Choose a receiver for \(title). Tap Receive on the other device."
+                case .failed(let error): self.discoveryProblem(error, waiting: false)
+                case .waiting(let error): self.discoveryProblem(error, waiting: true)
+                case .ready: self.discoveryReady("Choose a receiver for \(title). Tap Receive on the other device.")
                 default: break
                 }
             }
@@ -180,6 +235,8 @@ final class NearbyTransfer: ObservableObject {
 
     func receive() {
         guard !busy, applicationState() != .background else { return }
+        fileRequest = nil
+        needsNetworkAccess = false
         receipt = nil
         do {
             let server = try NWListener(using: NearbyTCP.parameters())
@@ -190,7 +247,7 @@ final class NearbyTransfer: ObservableObject {
             status = "On the sending device choose \(name)."
             server.newConnectionHandler = { [weak self, weak server] connection in
                 Task { @MainActor in
-                    guard let self, let server, self.listener === server else { connection.cancel(); return }
+                    guard let self, let server, self.listener === server, !self.needsNetworkAccess else { connection.cancel(); return }
                     self.start(connection)
                 }
             }
@@ -198,9 +255,9 @@ final class NearbyTransfer: ObservableObject {
                 Task { @MainActor in
                     guard let self, let server, self.listener === server else { return }
                     switch state {
-                    case .failed: self.stop("Check Local Network access in Settings and try again.")
-                    case .waiting: self.status = "Waiting for local network access. Allow Destinova Studio in Settings."
-                    case .ready: self.status = "On the sending device choose \(name)."
+                    case .failed(let error): self.discoveryProblem(error, waiting: false)
+                    case .waiting(let error): self.discoveryProblem(error, waiting: true)
+                    case .ready: self.discoveryReady("On the sending device choose \(name).")
                     default: break
                     }
                 }
@@ -210,7 +267,7 @@ final class NearbyTransfer: ObservableObject {
     }
 
     func select(_ endpoint: NWEndpoint) {
-        guard peers.contains(endpoint), files != nil else { return }
+        guard !needsNetworkAccess, peers.contains(endpoint), files != nil else { return }
         start(NWConnection(to: endpoint, using: NearbyTCP.parameters()))
     }
 

@@ -91,15 +91,25 @@ private struct SelectedPicture<Content: View>: View {
 
 // Scrubbing updates only this leaf. Finding the selected clip and media stays off the clock.
 private struct PictureClock<Content: View>: View {
-    @ObservedObject var clock: PlayheadClock
+    let clock: PlayheadClock
     let clip: Clip
     let item: MediaItem
     let rate: FrameRate
     let overlay: (Clip, MediaItem, Time) -> Content
 
+    @State private var displayed: Time?
+
     var body: some View {
-        let time = rate.snap(clock.time)
-        if clip.range.contains(time) { overlay(clip, item, time) }
+        let range = clip.range
+        let frames = clock.$time.map { [rate] tick -> Time? in
+            let time = rate.snap(tick)
+            return range.contains(time) ? time : nil
+        }.removeDuplicates()
+        let time = displayed ?? rate.snap(clock.time)
+        return ZStack {
+            if range.contains(time) { overlay(clip, item, time) }
+        }
+        .onReceive(frames) { if displayed != $0 { displayed = $0 } }
     }
 }
 
@@ -110,14 +120,11 @@ private struct MotionSurface: UIViewRepresentable {
     let time: Time
 
     func makeUIView(context: Context) -> MotionView {
-        MotionView(model: model, clipID: clip.id, media: media)
+        MotionView(model: model, clipID: clip.id)
     }
 
     func updateUIView(_ view: MotionView, context: Context) {
-        view.time = time
-        view.updatePath(clip)
-        view.accessibilityValue = clip.transform(at: time).scale.formatted(.percent.precision(.fractionLength(0)))
-        view.setNeedsDisplay()
+        view.update(clip, media: media, time: time, settings: model.project.settings)
     }
 
     static func dismantleUIView(_ view: MotionView, coordinator: ()) {
@@ -126,42 +133,11 @@ private struct MotionSurface: UIViewRepresentable {
     }
 }
 
-// Use the same aspect fit and frame-relative position as the preview, including for portrait media.
-struct MotionFrame {
-    let center: CGPoint
-    let corners: [CGPoint]
-
-    init(size: CGSize, media: MediaItem, projectWidth: Int, transform t: ClipTransform) {
-        let center = CGPoint(x: size.width * (0.5 + CGFloat(t.x)), y: size.height * (0.5 + CGFloat(t.y)))
-        self.center = center
-        var fitted = size
-        if media.kind != .title && media.width > 0 && media.height > 0 && t.fit != .stretch {
-            let w = CGFloat(media.width), h = CGFloat(media.height)
-            let ratio: CGFloat
-            switch t.fit {
-            case .fill: ratio = max(size.width / w, size.height / h)
-            case .original: ratio = size.width / CGFloat(max(projectWidth, 1))
-            default: ratio = min(size.width / w, size.height / h)
-            }
-            fitted = CGSize(width: w * ratio, height: h * ratio)
-        }
-        let x = fitted.width * CGFloat(t.scale) / 2, y = fitted.height * CGFloat(t.scale) / 2
-        let angle = CGFloat(t.rotation) * .pi / 180
-        let cosine = cos(angle), sine = sin(angle)
-        func corner(_ u: CGFloat, _ v: CGFloat) -> CGPoint {
-            let px = center.x + u * cosine - v * sine
-            let py = center.y + u * sine + v * cosine
-            return CGPoint(x: px, y: py)
-        }
-        corners = [corner(-x, -y), corner(x, -y), corner(x, y), corner(-x, y)]
-    }
-}
-
 private final class MotionView: UIView {
     let model: EditorModel
     let clipID: UUID
-    let media: MediaItem
-    var time = Time.zero
+    private var display: MotionDisplay?
+    private var time = Time.zero
     private var fingers: [UITouch] = []
     private var previous: [CGPoint] = []
     private var resizing = false
@@ -173,30 +149,69 @@ private final class MotionView: UIView {
         let point: CGPoint
     }
     private var target: PathTarget?
+    // The path stays fixed while the outline follows the selected frame.
+    // Only allocate a transparent backing store for clips that have a path.
+    private final class PathArtwork: UIView {
+        weak var owner: MotionView?
+        override func draw(_ rect: CGRect) { owner?.pathTargets(draw: true) }
+    }
+
+    private var artwork: PathArtwork?
     private var pathClip: Clip?
+    private var pathRate: FrameRate?
     private var dots: [PathPoint] = []
     private var sampling: Task<Void, Never>?
 
     func stopSampling() { sampling?.cancel() }
 
+    func update(_ clip: Clip, media: MediaItem, time: Time, settings: ProjectSettings) {
+        // Even when the outline is stationary, a new gesture must key the
+        // current frame. The readout and drawing share one transform.
+        self.time = time
+        updatePath(clip, rate: settings.frameRate)
+        let next = MotionDisplay(clip: clip, time: time, media: media, projectWidth: settings.width)
+        guard display != next else { return }
+        if display?.transform.scale != next.transform.scale {
+            accessibilityValue = next.transform.scale.formatted(.percent.precision(.fractionLength(0)))
+        }
+        display = next
+        setNeedsDisplay()
+    }
+
     // Scrubbing changes the current frame but leaves the path unchanged. Only sample again after
     // an edit, and keep expensive position evaluation off the UI thread on long recordings.
-    func updatePath(_ clip: Clip) {
+    private func updatePath(_ clip: Clip, rate: FrameRate) {
         let next = clip.keyframes.motionPath != nil ? clip : nil
-        guard next != pathClip else { return }
+        guard next != pathClip || rate != pathRate else { return }
+        pathRate = rate
         pathClip = next
         sampling?.cancel()
         dots = []
         guard let next, next.keyframes.followsMotionPath,
-              let first = next.keyframes.x.first, let last = next.keyframes.x.last else { return }
-        let rate = model.project.settings.frameRate
+              let first = next.keyframes.x.first, let last = next.keyframes.x.last else {
+            artwork?.removeFromSuperview()
+            artwork = nil
+            return
+        }
+        if artwork == nil {
+            let layerView = PathArtwork(frame: bounds)
+            layerView.owner = self
+            layerView.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+            layerView.contentMode = .redraw
+            layerView.isOpaque = false
+            layerView.isUserInteractionEnabled = false
+            layerView.accessibilityElementsHidden = true
+            addSubview(layerView)
+            artwork = layerView
+        }
+        artwork?.setNeedsDisplay()
         sampling = Task { [weak self] in
             try? await Task.sleep(for: .milliseconds(90))
             guard !Task.isCancelled else { return }
             let points = await Self.sample(next, rate, first.time, last.time)
             guard !Task.isCancelled else { return }
             self?.dots = points
-            self?.setNeedsDisplay()
+            self?.artwork?.setNeedsDisplay()
         }
     }
 
@@ -221,7 +236,7 @@ private final class MotionView: UIView {
     // Match the exact cubic control points used for playback. Frame dots may still be loading.
     @discardableResult
     private func pathTargets(draw: Bool) -> [PathTarget] {
-        guard let clip = pathClip, clip.keyframes.followsMotionPath else { return [] }
+        guard artwork != nil, let clip = pathClip else { return [] }
         let keys = clip.keyframes
         var hits: [PathTarget] = []
         let curve = UIBezierPath(), lines = UIBezierPath()
@@ -293,10 +308,9 @@ private final class MotionView: UIView {
         }
     }
 
-    init(model: EditorModel, clipID: UUID, media: MediaItem) {
+    init(model: EditorModel, clipID: UUID) {
         self.model = model
         self.clipID = clipID
-        self.media = media
         super.init(frame: .zero)
         isMultipleTouchEnabled = true
         isOpaque = false
@@ -311,9 +325,9 @@ private final class MotionView: UIView {
     required init?(coder: NSCoder) { return nil }
 
     private var picture: MotionFrame? {
-        guard model.selection == clipID, let clip = model.selectedClip else { return nil }
-        return MotionFrame(size: bounds.size, media: media, projectWidth: model.project.settings.width,
-                           transform: clip.transform(at: time))
+        guard model.selection == clipID, let display else { return nil }
+        return MotionFrame(size: bounds.size, media: display.media, projectWidth: display.projectWidth,
+                           transform: display.transform)
     }
 
     override func draw(_ rect: CGRect) {
@@ -332,14 +346,13 @@ private final class MotionView: UIView {
             handle.fill()
             handle.stroke()
         }
-        pathTargets(draw: true)
     }
 
     override func accessibilityIncrement() { scale(by: 0.05) }
     override func accessibilityDecrement() { scale(by: -0.05) }
 
     private func scale(by delta: Double) {
-        guard !model.isDragging, let clip = model.selectedClip else { return }
+        guard !model.isDragging, let clip = model.selectedClip, clip.id == clipID else { return }
         ClipValues.apply([.scale: clip.transform(at: time).scale + delta], to: clipID, at: time,
                          name: "Scale", model: model)
     }
@@ -360,7 +373,7 @@ private final class MotionView: UIView {
     }
 
     override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent?) {
-        guard let frame = picture, let clip = model.selectedClip, !previous.isEmpty,
+        guard let display, let clip = model.selectedClip, clip.id == clipID, !previous.isEmpty,
               bounds.width > 0, bounds.height > 0, editing == model.isDragging else { return }
         let points = fingers.map { $0.location(in: self) }
         if let target, let p = points.first {
@@ -372,6 +385,10 @@ private final class MotionView: UIView {
         let t = clip.transform(at: time)
         var values: [ClipProperty: Double] = [:]
         if points.count == 2 || resizing {
+            // Touch events can outpace SwiftUI. Use the latest committed
+            // transform for incremental edits, never the previous paint.
+            let frame = MotionFrame(size: bounds.size, media: display.media, projectWidth: display.projectWidth,
+                                    transform: t)
             let old = previous.count == 2 ? previous[1] : frame.center
             let new = points.count == 2 ? points[1] : frame.center
             let x = previous[0].x - old.x, y = previous[0].y - old.y

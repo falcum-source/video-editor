@@ -19,7 +19,7 @@ struct ProjectItemDrag: ViewModifier {
                 .onDrag {
                     guard enabled, ProjectItemTransfer.ready(model),
                           model.project.mediaItem(source.id) == source else { return NSItemProvider() }
-                    return ProjectItemTransfer.provider(model: model, item: itemID, source: source, session: zoom.mediaSession)
+                    return ProjectItemTransfer.provider(model: model, item: itemID, source: source, zoom: zoom)
                 }
         }
     }
@@ -42,7 +42,7 @@ enum ProjectItemTransfer {
 
     static func accepts(_ track: Track?, kind: TrackKind) -> Bool {
         guard let track else { return true } // Ruler or empty space uses automatic track choice.
-        return !track.locked && track.kind == kind
+        return !track.locked && !track.hidden && track.kind == kind
     }
 
     struct Source {
@@ -63,21 +63,30 @@ enum ProjectItemTransfer {
             !model.isRecordingVoiceOver && !model.exporter.isExporting
     }
 
-    @MainActor static func provider(model: EditorModel, item: UUID, source: MediaItem, session: UUID) -> NSItemProvider {
-        let request = Source(project: model.rootProject, path: model.timelinePath, item: item, media: source.id)
+    /// Only the provider owns this drag. A random handle identifies this
+    /// one gesture without putting any project or media IDs on the provider.
+    final class Drag {
+        let token = UUID()
+        weak var owner: EditorModel?
+        let source: Source
+        let plan: TimelineMediaDrop
+
+        init(owner: EditorModel, source: Source, plan: TimelineMediaDrop) {
+            self.owner = owner
+            self.source = source
+            self.plan = plan
+        }
+    }
+
+    @MainActor static func provider(model: EditorModel, item: UUID, source: MediaItem, zoom: TimelineZoom) -> NSItemProvider {
         let provider = NSItemProvider()
-        let type = type(session: session, kind: source.kind == .audio ? .audio : .video)
-        provider.registerDataRepresentation(forTypeIdentifier: type, visibility: .ownProcess) { [weak model] complete in
-            Task { @MainActor in
-                // Resolve the handle only while the original project (including a
-                // subclip's range) and the active sequence still match the drag.
-                guard let model, ready(model),
-                      let resolved = request.resolve(in: model.rootProject, path: model.timelinePath) else {
-                    complete(nil, CocoaError(.userCancelled))
-                    return
-                }
-                complete(Data(resolved.uuidString.utf8), nil)
-            }
+        guard let plan = TimelineMediaDrop(project: model.project, item: item, media: source) else { return provider }
+        let request = Source(project: model.rootProject, path: model.timelinePath, item: item, media: source.id)
+        let drag = Drag(owner: model, source: request, plan: plan)
+        zoom.projectDrag = drag
+        let type = type(session: drag.token, kind: plan.kind)
+        provider.registerDataRepresentation(forTypeIdentifier: type, visibility: .ownProcess) { complete in
+            complete(Data(drag.token.uuidString.utf8), nil)
             return nil
         }
         return provider

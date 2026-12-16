@@ -76,6 +76,35 @@ final class SpeakerReadWindowTests: XCTestCase {
         XCTAssertTrue(decoded.contains(integersIn: 0..<12))
     }
 
+    func testSingleOutputSampleLossAndExtraAllocatedSlot() throws {
+        let length = Time(seconds: 1.1)
+        var pcm = [Float](repeating: -1, count: 52_801)
+        let n = try XCTUnwrap(SpeakerReadWindow.exactFrames(duration: length, capacity: pcm.count))
+        XCTAssertEqual(n, 52_800)
+        XCTAssertNil(SpeakerReadWindow.exactFrames(duration: length, capacity: n - 1))
+        XCTAssertNil(SpeakerReadWindow.exactFrames(duration: length + Time(flicks: 1), capacity: n + 1))
+        var decoded = IndexSet(integersIn: 0..<(n - 1))
+        SpeakerReadWindow.recoverTail(Array(repeating: 0.25, count: 4_000), rate: 16_000,
+                                      into: &pcm, decoded: &decoded, frames: n)
+        XCTAssertEqual(decoded, IndexSet(integersIn: 0..<n))
+        XCTAssertEqual(Array(pcm.suffix(3)), [-1, 0.25, -1])
+    }
+
+    func testPacketRoundingNeverBridgesAWholeMissingSample() {
+        for hz in [16_000, 44_100, 48_000] {
+            let tick = Time.perSecond / Int64(hz)
+            let expected = Time(flicks: 1_024 * tick)
+            for jitter in [-1, 0, 1] {
+                let offset = expected + Time(flicks: Int64(jitter))
+                XCTAssertTrue(SpeakerReadWindow.packetStarts(at: offset, frame: 1_024, rate: hz))
+            }
+            for shift in [-tick, -tick / 2, tick / 2, tick] {
+                let offset = expected + Time(flicks: shift)
+                XCTAssertFalse(SpeakerReadWindow.packetStarts(at: offset, frame: 1_024, rate: hz))
+            }
+        }
+    }
+
     func testConversionTailNeedsRealCoverageAtBothMicRates() {
         for rate in [16_000, 44_100] {
             var native = [Float](repeating: 0, count: rate / 4)

@@ -374,7 +374,9 @@ extension EditorModel {
     /// missing packet, a shifted clock or a shortened track is still a veto.
     static func recoverSpeakerTail(asset: AVAsset, track: AVAssetTrack, range: TimeRange,
                                    pcm: inout [Float], decoded: inout IndexSet) throws {
-        guard Time(seconds: Double(pcm.count) / 48_000) == range.duration,
+        try Task.checkCancellation()
+        guard let frames = SpeakerReadWindow.exactFrames(duration: range.duration, capacity: pcm.count),
+              SpeakerReadWindow.missingTail(frames: frames, decoded: decoded) != nil,
               let reader = try? AVAssetReader(asset: asset) else { return }
         let start = max(range.start, range.end - Time(seconds: 0.25))
         reader.timeRange = TimeRange(start: start, end: range.end).cm
@@ -398,14 +400,15 @@ extension EditorModel {
                   audio.mChannelsPerFrame == 1, audio.mBytesPerFrame == 4,
                   let hz = Int(exactly: audio.mSampleRate), (8_000...48_000).contains(hz),
                   rate == 0 || rate == hz,
-                  Time(stamp) == start + Time(seconds: Double(native.count) / Double(hz)),
+                  SpeakerReadWindow.packetStarts(at: Time(stamp) - start, frame: native.count, rate: hz),
                   SampleBufferPCM.floats(buffer, into: &block), block.count == CMSampleBufferGetNumSamples(buffer),
                   block.count <= hz / 4 - native.count else { return }
             rate = hz
             native.append(contentsOf: block)
         }
+        try Task.checkCancellation()
         guard reader.status == .completed else { return }
-        SpeakerReadWindow.recoverTail(native, rate: rate, into: &pcm, decoded: &decoded)
+        SpeakerReadWindow.recoverTail(native, rate: rate, into: &pcm, decoded: &decoded, frames: frames)
     }
 
     /// Decode bounded groups of adjacent words. Keep source times, including an audio track's start offset.
@@ -480,8 +483,10 @@ extension EditorModel {
                 }
             }
             for (index, capture) in captures where !gaps.contains(index) {
+                try Task.checkCancellation()
                 result[index] = capture.resolve(mediaID: item.id, microphoneCount: separate ? streams.count : nil)
             }
+            try Task.checkCancellation()
             report(Double(number + 1) / Double(windows.count))
         }
         return result

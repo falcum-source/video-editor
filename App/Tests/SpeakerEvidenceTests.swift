@@ -35,6 +35,27 @@ final class SpeakerEvidenceTests: XCTestCase {
         XCTAssertEqual(SpeakerReading.labels(words.map { ($0.0, nil) }, reserved: []), [0, 0, 0, 0, 0])
     }
 
+    func testSecondCorrectionDoesNotReopenABriefReplyToTheOtherMic() {
+        let id = UUID()
+        for (host, guest) in [(0, 3), (3, 0)] {
+            let a = SpeakerReading(pitch: 3, brightness: -10, level: -20, microphone: .init(mediaID: id, stream: host))
+            let b = SpeakerReading(pitch: 10, brightness: -10, level: -20, microphone: .init(mediaID: id, stream: guest))
+            var reply = a
+            reply.microphone = b.microphone
+            let words: [(SpeakerReading, Int?)] = [(a, 7), (a, nil), (a, nil), (b, 8), (reply, nil)]
+            XCTAssertEqual(SpeakerReading.labels(words, reserved: []), [7, 7, 7, 8, nil])
+            // The same rule applies when the long turn follows the interruption.
+            XCTAssertEqual(SpeakerReading.labels(Array(words.reversed()), reserved: []), [nil, 8, 7, 7, 7])
+            // The editor can explicitly confirm a mic change. Both names survive.
+            var switched = words
+            switched[4].1 = 7
+            XCTAssertEqual(SpeakerReading.labels(switched, reserved: []), [7, 7, 7, 8, 7])
+            // A sustained turn from the second mic still uses the confirmed ID.
+            XCTAssertEqual(SpeakerReading.labels(words + [(b, nil)], reserved: []),
+                           [7, 7, 7, 8, 8, 8])
+        }
+    }
+
     func testQuietInputCannotReenableCrossMicrophoneGuess() {
         let file = UUID()
         let host = SpeakerReading(pitch: 3, brightness: -10, level: -20, microphone: .init(mediaID: file, stream: 0))

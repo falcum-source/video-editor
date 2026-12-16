@@ -126,6 +126,52 @@ final class RecordingRefreshTests: XCTestCase {
     }
 
     @MainActor
+    func testStillTileSurvivesRelinkDuringThermalPauseWithoutPublishingOldPicture() async throws {
+        let library = MediaLibrary(folder: root.appendingPathComponent("Media"))
+        let thermal = BackgroundWork()
+        let cache = ThumbnailCache(library: library, background: thermal)
+        let original = root.appendingPathComponent("landscape.png")
+        try SampleMedia.makeImage(at: original, width: 256, height: 128, color: SampleMedia.demoRed)
+        let item = try await library.importFile(at: original)
+        await library.open([item])
+        let first = try XCTUnwrap(cache.frame(for: item, at: .zero))
+        let warm = expectation(description: "Initial still")
+        XCTAssertNil(cache.image(for: item, at: .zero) { image in
+            XCTAssertGreaterThan(image?.width ?? 0, image?.height ?? 0)
+            warm.fulfill()
+        })
+        await fulfillment(of: [warm], timeout: 10)
+        XCTAssertNotNil(cache.image(for: item, at: Time(seconds: 1)) { _ in XCTFail("Expected warm hit") })
+        cache.trim()
+        thermal.setPaused(true)
+        defer { thermal.setPaused(false); cache.removeAll() }
+        let stale = expectation(description: "Old cover released")
+        XCTAssertNil(cache.image(for: item, at: .zero) { image in
+            XCTAssertNil(image)
+            stale.fulfill()
+        })
+        let oldTile = cache.observe(first) { _ in XCTFail("Offscreen tile") }
+        oldTile?.cancel()
+        let replacement = root.appendingPathComponent("portrait.png")
+        try SampleMedia.makeImage(at: replacement, width: 128, height: 256, color: SampleMedia.demoBlue)
+        try Data(contentsOf: replacement).write(to: library.url(item), options: .atomic)
+        await library.open([item])
+        let second = try XCTUnwrap(cache.frame(for: item, at: .zero))
+        XCTAssertNotEqual(first, second)
+        let visible = expectation(description: "Visible replacement")
+        let tile = cache.observe(second) { image in
+            XCTAssertTrue(Thread.isMainThread)
+            XCTAssertGreaterThan(image?.height ?? 0, image?.width ?? 0)
+            visible.fulfill()
+        }
+        thermal.setPaused(false)
+        await fulfillment(of: [stale, visible], timeout: 10)
+        tile?.cancel()
+        let ready = cache.image(for: item, at: .zero) { _ in XCTFail("Expected updated still") }
+        XCTAssertGreaterThan(ready?.height ?? 0, ready?.width ?? 0)
+    }
+
+    @MainActor
     func testThumbnailChangesAfterUndoAndSameFilenameReplacement() async throws {
         let library = MediaLibrary(folder: root.appendingPathComponent("Media"))
         let cache = ThumbnailCache(library: library)

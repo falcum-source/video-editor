@@ -150,6 +150,11 @@ extension EditorModel {
                     message = "The recording or transcript changed. Nothing was replaced for this file."
                     return false
                 }
+                if let draft = outcome.firstProvisional, request.replacesWords {
+                    let time = project.settings.frameRate.timecode(draft)
+                    message = "Speech near \(time) was provisional. Kept the saved transcript for \(item.name)."
+                    return false
+                }
                 let result = Transcript(mediaID: id, locale: outcome.locale.identifier, heard: outcome.words)
                 guard !result.words.isEmpty else { throw TimelineTranscriber.Failure.silent }
                 if let missed = request.missedSavedWord(id, gaps: outcome.possibleGaps) {
@@ -168,7 +173,9 @@ extension EditorModel {
                     return false
                 }
                 try transcripts.save(result, streams: indices)
-                if let gap = outcome.firstPossibleGap {
+                if let draft = outcome.firstProvisional {
+                    message = "The recognizer did not confirm every word in \(item.name). Check the wording near \(project.settings.frameRate.timecode(draft)) in Transcript before making captions."
+                } else if let gap = outcome.firstPossibleGap {
                     message = "Check \(item.name) near \(project.settings.frameRate.timecode(gap)) for possible missed speech."
                 }
                 made += 1

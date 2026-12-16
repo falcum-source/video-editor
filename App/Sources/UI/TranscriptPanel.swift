@@ -663,12 +663,15 @@ struct TranscriptPanel: View {
                         guard canEdit(run, in: doc) else { return }
                         model.speakerAudition.stop()
                         guard let token = store.confirmSpeaker(candidate.speaker, in: candidate.mediaID,
-                                                               words: candidate.indices) else { return }
+                                                               words: candidate.indices) else {
+                            error = "Couldn’t save this confirmation. Reopen the project and check the transcript."
+                            return
+                        }
                         lastConfirmation = (token, run)
                         updateConfirmation(in: doc, from: run, undo: false)
                     }
                     .accessibilityLabel("Confirm \(label)")
-                    .accessibilityHint(candidate.scope.summary + " Uses these words as examples for later scans this session.")
+                    .accessibilityHint(candidate.scope.summary + " Uses these words as examples for later scans of this recording on this device.")
                 } else {
                     Text("Last confirmation").foregroundStyle(.secondary)
                     Spacer()
@@ -677,8 +680,11 @@ struct TranscriptPanel: View {
                     Button {
                         guard canEdit(run, in: doc) else { return }
                         model.speakerAudition.stop()
+                        guard store.undoConfirmation(lastConfirmation.token) else {
+                            error = "Couldn’t undo this confirmation. Reopen the project and check the transcript."
+                            return
+                        }
                         self.lastConfirmation = nil
-                        guard store.undoConfirmation(lastConfirmation.token) else { return }
                         updateConfirmation(in: doc, from: lastConfirmation.run, undo: true)
                     } label: {
                         Label("Undo", systemImage: "arrow.uturn.backward")

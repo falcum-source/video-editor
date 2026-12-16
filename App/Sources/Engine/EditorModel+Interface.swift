@@ -77,4 +77,13 @@ extension EditorModel {
             if Thread.isMainThread { completion(image) } else { DispatchQueue.main.async { completion(image) } }
         }
     }
+
+    /// Only visible tiles subscribe. A project cover uses timelineThumbnail
+    /// above because its awaiting continuation must always be resumed.
+    func visibleThumbnail(_ frame: ThumbnailCache.Frame, interactive: Bool = false,
+                          receive: @escaping (UIImage?) -> Void) -> AnyCancellable? {
+        thumbnails.observe(frame, interactive: interactive) { picture in
+            receive(picture.map { UIImage(cgImage: $0) })
+        }
+    }
 }

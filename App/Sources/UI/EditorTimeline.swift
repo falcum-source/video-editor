@@ -53,7 +53,7 @@ final class TimelineSurface: UIView, UIScrollViewDelegate {
     }()
     private var dropKind: TrackKind?
     private var dropCount = 0
-    private var droppingProjectItem = false
+    private var mediaHover: (point: CGPoint, token: UUID, landing: TimelineMediaDrop.Landing?)?
     private let ruler = TimelineRuler()
     private let renderStrip = TimelineRenderStrip()
     private let addMarker = UIButton(type: .system)
@@ -68,7 +68,13 @@ final class TimelineSurface: UIView, UIScrollViewDelegate {
     private var clipWindow: TimelineClipWindow?
     private var selection: UUID?
     private var handleClip: Clip?
-    var extendingSelection = false
+    var extendingSelection = false {
+        didSet {
+            guard oldValue != extendingSelection else { return }
+            if !extendingSelection { dismissMarquee() }
+            positionHandles()
+        }
+    }
     private var explicitSelection = Set<UUID>()
     private var activeGroups = Set<UUID>()
     private var marqueeStart: CGPoint?
@@ -255,6 +261,7 @@ final class TimelineSurface: UIView, UIScrollViewDelegate {
             }
         }
         if refreshed {
+            clearMediaHover()
             clearEffectHover()
             dismissMarquee()
             project = model.project
@@ -495,7 +502,8 @@ final class TimelineSurface: UIView, UIScrollViewDelegate {
             visible[id]?.isHidden = hidden
         }
         clipWindow = nil
-        cutWindow = nil
+        // Hidden cuts stay hidden through a pinch, even when the mounted set changes.
+        if cutWindow?.enabled != false { cutWindow = nil }
         for id in ids {
             guard let view = visible.removeValue(forKey: id) else { continue }
             cuts.removeValue(forKey: id)?.removeFromSuperview()
@@ -516,6 +524,7 @@ final class TimelineSurface: UIView, UIScrollViewDelegate {
         defer {
             positionHandles()
             if let point = effectHover?.point { updateEffectHover(at: point) }
+            if let point = mediaHover?.point { updateMediaHover(at: point) }
         }
         let window = TimelineClipWindow(bounds: scroll.bounds, rowHeight: rowHeight,
                                         rowCount: rows.count, pointsPerSecond: scale.pointsPerSecond,
@@ -568,6 +577,7 @@ final class TimelineSurface: UIView, UIScrollViewDelegate {
 
     private func cutButton(_ clip: Clip, name: String, audio: Bool) -> UIButton {
         let button = UIButton(type: .system)
+        button.isHidden = true
         let id = clip.id
         let current = clip.transitionIn
         button.setImage(UIImage(systemName: current == nil ? "plus.circle.fill" : "arrow.left.arrow.right.circle.fill"), for: .normal)
@@ -590,11 +600,16 @@ final class TimelineSurface: UIView, UIScrollViewDelegate {
     private func positionCuts() {
         guard !cuts.isEmpty else { return }
         let bounds = scroll.bounds
-        let enabled = tool == .select && zoomStart == nil
+        let enabled = tool == .select && !extendingSelection && zoomStart == nil
         let incoming = fadeIn.isHidden ? nil : scroll.convert(fadeIn.frame, from: self)
         let outgoing = fadeOut.isHidden ? nil : scroll.convert(fadeOut.frame, from: self)
         if cutWindow?.covers(bounds, fadeIn: incoming, fadeOut: outgoing, enabled: enabled) == true { return }
         var window = TimelineCutWindow(bounds: bounds, fadeIn: incoming, fadeOut: outgoing, enabled: enabled)
+        guard enabled else {
+            for button in cuts.values where !button.isHidden { button.isHidden = true }
+            cutWindow = window
+            return
+        }
         for (id, button) in cuts {
             guard let view = visible[id] else { continue }
             // A long clip's cached view may start many screens after its actual cut.
@@ -603,9 +618,9 @@ final class TimelineSurface: UIView, UIScrollViewDelegate {
             if let incoming, rect.intersects(incoming) { rect.origin.x = incoming.minX - 44 }
             if let outgoing, rect.intersects(outgoing) { rect.origin.x = outgoing.maxX }
             if button.frame != rect { button.frame = rect }
-            let hidden = !enabled || !bounds.intersects(rect)
+            let hidden = !bounds.intersects(rect)
             if button.isHidden != hidden { button.isHidden = hidden }
-            if enabled { window.include(rect) }
+            window.include(rect)
         }
         cutWindow = window
     }
@@ -652,7 +667,10 @@ final class TimelineSurface: UIView, UIScrollViewDelegate {
         guard gesture == nil, fading == nil, !scrubbing, zoomStart == nil,
               let clip = handleClip, clip.id == model?.selection,
               let view = visible[clip.id], view.isEnabled else { return }
-        guard !copyOnDrag else { return }
+        // A transition or 44 pt grip can cover an entire short clip. While
+        // extending a selection leave both sides of the cut available for
+        // a tap or hold. Explicit trim tools keep their own controls.
+        guard !copyOnDrag, !extendingSelection || tool != .select else { return }
         if tool.usesBody {
             let frame = scroll.convert(view.frame, to: self).intersection(scroll.frame)
             guard !frame.isNull, frame.height >= 44, scroll.frame.width >= 44 else { return }
@@ -1110,10 +1128,12 @@ final class TimelineSurface: UIView, UIScrollViewDelegate {
     // tick (or on a final touch callback) to retire the edit on an interruption.
     @objc private func sceneDeactivating(_ note: Notification) {
         guard let scene = note.object as? UIWindowScene, scene === window?.windowScene else { return }
+        if zoom?.surface === self { zoom?.projectDrag = nil }
         cancelTimelineTouches()
     }
 
     private func cancelTimelineTouches() {
+        clearMediaHover()
         clearEffectHover()
         finishFade(cancel: true)
         finishEdit(cancel: true)
@@ -1301,10 +1321,43 @@ extension TimelineSurface: UIDropInteractionDelegate {
         session.items.contains { $0.itemProvider.registeredTypeIdentifiers.contains(where: ProjectItemTransfer.isProjectType) }
     }
 
-    private func projectKind(_ session: UIDropSession) -> TrackKind? {
-        guard let zoom, zoom.surface === self, session.localDragSession != nil, session.items.count == 1,
-              let provider = session.items.first?.itemProvider else { return nil }
-        return ProjectItemTransfer.kind(types: provider.registeredTypeIdentifiers, session: zoom.mediaSession)
+    private func projectDrag(_ session: UIDropSession) -> ProjectItemTransfer.Drag? {
+        guard let model, let zoom, zoom.surface === self, let drag = zoom.projectDrag, drag.owner === model,
+              session.localDragSession != nil, session.items.count == 1,
+              let provider = session.items.first?.itemProvider,
+              ProjectItemTransfer.kind(types: provider.registeredTypeIdentifiers, session: drag.token) == drag.plan.kind
+        else { return nil }
+        return drag
+    }
+
+    private func clearMediaHover() {
+        guard mediaHover != nil else { return }
+        mediaHover = nil
+        dropCount = 0
+        dropGuide.removeFromSuperview()
+    }
+
+    private func landing(_ drag: ProjectItemTransfer.Drag, at point: CGPoint) -> TimelineMediaDrop.Landing? {
+        guard let model, drag.owner === model, zoom?.surface === self, ProjectItemTransfer.ready(model), zoomStart == nil,
+              drag.source.path == model.timelinePath, let target = destination(point) else { return nil }
+        return drag.plan.landing(at: target.time, track: target.row.map { rows[$0].id })
+    }
+
+    private func updateMediaHover(at point: CGPoint) {
+        mediaHover?.point = point
+        guard let drag = zoom?.projectDrag, drag.token == mediaHover?.token,
+              let landing = landing(drag, at: point), let row = rows.firstIndex(where: { $0.id == landing.track }) else {
+            mediaHover?.landing = nil
+            dropGuide.removeFromSuperview()
+            return
+        }
+        mediaHover?.landing = landing
+        let target = TimelineDropTarget(landing: landing, duration: drag.plan.duration, row: row,
+                                        viewport: scroll.frame, offset: scroll.contentOffset,
+                                        rowHeight: rowHeight, scale: scale)
+        if dropGuide.superview == nil { addSubview(dropGuide) }
+        dropGuide.frame = bounds
+        dropGuide.show(target, viewport: scroll.frame, rate: drag.plan.rate, automatic: false, track: rows[row].name)
     }
 
     private func hasEffect(_ session: UIDropSession) -> Bool {
@@ -1367,13 +1420,13 @@ extension TimelineSurface: UIDropInteractionDelegate {
 
     func dropInteraction(_ interaction: UIDropInteraction, canHandle session: UIDropSession) -> Bool {
         if hasEffect(session) { return effectType(session) != nil }
-        if hasProjectItems(session) { return projectKind(session) != nil }
+        if hasProjectItems(session) { return projectDrag(session) != nil }
         return localPhotos(session) || session.hasItemsConforming(toTypeIdentifiers: EditorModel.pasteableTypeIdentifiers)
     }
 
-    private func destination(_ session: UIDropSession) -> TimelineDropTarget? {
+    private func destination(_ point: CGPoint) -> TimelineDropTarget? {
         guard let model, model.isOpen, !model.isImporting, !model.isDragging, zoomStart == nil else { return nil }
-        return TimelineDropTarget(point: session.location(in: self), viewport: scroll.frame,
+        return TimelineDropTarget(point: point, viewport: scroll.frame,
                                   offset: scroll.contentOffset, rowHeight: rowHeight, rows: rows.count, scale: scale)
     }
 
@@ -1398,19 +1451,25 @@ extension TimelineSurface: UIDropInteractionDelegate {
 
     func dropInteraction(_ interaction: UIDropInteraction, sessionDidEnter session: UIDropSession) {
         clearEffectHover()
+        clearMediaHover()
         dropCount = 0
     }
 
     func dropInteraction(_ interaction: UIDropInteraction, sessionDidUpdate session: UIDropSession) -> UIDropProposal {
         if dropCount != session.items.count {
             clearEffectHover()
+            clearMediaHover()
             dropGuide.removeFromSuperview()
             if hasEffect(session) {
                 guard effectType(session) != nil else { return UIDropProposal(operation: .cancel) }
                 effectHover = (session.location(in: self), model?.selection, nil)
+            } else if hasProjectItems(session) {
+                guard let model, let drag = projectDrag(session),
+                      drag.source.resolve(in: model.rootProject, path: model.timelinePath) != nil,
+                      project == model.project else { return UIDropProposal(operation: .cancel) }
+                mediaHover = (session.location(in: self), drag.token, nil)
             } else {
-                droppingProjectItem = hasProjectItems(session)
-                dropKind = droppingProjectItem ? projectKind(session) : preferredKind(session)
+                dropKind = preferredKind(session)
             }
             dropCount = session.items.count
         }
@@ -1418,18 +1477,15 @@ extension TimelineSurface: UIDropInteractionDelegate {
             updateEffectHover(at: session.location(in: self))
             return UIDropProposal(operation: effectHover?.target == nil ? .cancel : .copy)
         }
-        guard let target = destination(session) else {
+        if mediaHover != nil {
+            updateMediaHover(at: session.location(in: self))
+            return UIDropProposal(operation: mediaHover?.landing == nil ? .cancel : .copy)
+        }
+        guard let target = destination(session.location(in: self)) else {
             dropGuide.removeFromSuperview()
             return UIDropProposal(operation: .cancel)
         }
         let track = target.row.map { rows[$0] }
-        if droppingProjectItem {
-            guard let model, ProjectItemTransfer.ready(model), let kind = dropKind,
-                  ProjectItemTransfer.accepts(track, kind: kind) else {
-                dropGuide.removeFromSuperview()
-                return UIDropProposal(operation: .cancel)
-            }
-        }
         let automatic = track?.locked != false || track?.kind != dropKind
         if dropGuide.superview == nil { addSubview(dropGuide) }
         dropGuide.frame = bounds
@@ -1439,11 +1495,13 @@ extension TimelineSurface: UIDropInteractionDelegate {
 
     func dropInteraction(_ interaction: UIDropInteraction, sessionDidExit session: UIDropSession) {
         clearEffectHover()
+        clearMediaHover()
         dropGuide.removeFromSuperview()
     }
 
     func dropInteraction(_ interaction: UIDropInteraction, sessionDidEnd session: UIDropSession) {
         clearEffectHover()
+        clearMediaHover()
         dropGuide.removeFromSuperview()
     }
 
@@ -1453,33 +1511,29 @@ extension TimelineSurface: UIDropInteractionDelegate {
             dropEffect(session)
             return
         }
-        guard let model, let target = destination(session) else { return }
-        // The user can scroll or reorder tracks while Photos loads the selection.
-        let track = target.row.map { rows[$0].id }
         if hasProjectItems(session) {
-            guard let kind = projectKind(session), let zoom, let provider = session.items.first?.itemProvider,
-                  ProjectItemTransfer.ready(model),
-                  ProjectItemTransfer.accepts(target.row.map({ rows[$0] }), kind: kind) else { return }
-            let type = ProjectItemTransfer.type(session: zoom.mediaSession, kind: kind)
-            let project = model.rootProject
-            let path = model.timelinePath
-            provider.loadDataRepresentation(forTypeIdentifier: type) { [weak self, weak model] data, _ in
-                Task { @MainActor in
-                    guard let self, let model, self.model === model, self.zoom === zoom, zoom.surface === self,
-                          self.window != nil, ProjectItemTransfer.ready(model), path == model.timelinePath,
-                          project == model.rootProject, let data,
-                          let item = UUID(uuidString: String(decoding: data, as: UTF8.self)) else { return }
-                    model.player.pause()
-                    model.placeItem(item, at: target.time, track: track)
-                }
-            }
+            defer { clearMediaHover() }
+            // Resolve the window-local handle synchronously. No late provider
+            // callback can reinsert an item after Undo or a sequence change.
+            guard let model, let drag = projectDrag(session), drag.token == mediaHover?.token,
+                  window?.windowScene?.activationState == .foregroundActive, project == model.project,
+                  let last = mediaHover?.landing, let drop = landing(drag, at: session.location(in: self)),
+                  last.track == drop.track, let item = drag.source.resolve(in: model.rootProject, path: model.timelinePath)
+            else { return }
+            zoom?.projectDrag = nil
+            model.player.pause()
+            model.placeItem(item, at: drop.start, track: drop.track)
             return
         }
+        guard let model, let target = destination(session.location(in: self)) else { return }
+        let track = target.row.map { rows[$0].id }
+        let path = model.timelinePath
         guard localPhotos(session) else {
             let providers = session.items.map(\.itemProvider)
             guard !providers.isEmpty else { return }
             model.player.pause()
             Task { @MainActor in
+                guard !model.retired, model.timelinePath == path else { return }
                 await model.importDropped(providers, at: target.time, track: track)
             }
             return
@@ -1487,7 +1541,8 @@ extension TimelineSurface: UIDropInteractionDelegate {
         guard let provider = session.items.first?.itemProvider else { return }
         provider.loadDataRepresentation(forTypeIdentifier: GalleryTransfer.type) { [weak self, weak model] data, _ in
             Task { @MainActor in
-                guard let model, self?.model === model, model.isOpen, !model.isImporting else { return }
+                guard let model, self?.model === model, model.timelinePath == path,
+                      ProjectItemTransfer.ready(model) else { return }
                 guard let data, let ids = try? JSONDecoder().decode([String].self, from: data), !ids.isEmpty else {
                     model.message = "Couldn’t read this selection. Try dragging it again."
                     return
@@ -1524,13 +1579,15 @@ private final class TimelineDropGuide: UIView {
 
     required init?(coder: NSCoder) { fatalError("Use init(frame:)") }
 
-    func show(_ target: TimelineDropTarget, viewport: CGRect, rate: FrameRate, automatic: Bool) {
+    func show(_ target: TimelineDropTarget, viewport: CGRect, rate: FrameRate, automatic: Bool, track: String? = nil) {
         band.frame = automatic ? .zero : target.band
         let x = min(max(target.x, viewport.minX + 1), viewport.maxX - 1)
         line.frame = CGRect(x: x - 1, y: 0, width: 2, height: bounds.height)
-        let width = min(viewport.width, automatic ? 146 : 104)
+        let width = min(viewport.width, track != nil ? 166 : automatic ? 146 : 104)
         let origin = max(viewport.minX, min(x - width / 2, viewport.maxX - width))
         stamp.frame = CGRect(x: origin, y: 7, width: width, height: 28)
-        stamp.text = (automatic ? "Auto · " : "") + rate.timecode(target.time)
+        let direction = target.x < viewport.minX ? "← " : target.x >= viewport.maxX ? "→ " : ""
+        let label = track.map { String($0.prefix(10)) + " · " } ?? (automatic ? "Auto · " : "")
+        stamp.text = direction + label + rate.timecode(target.time)
     }
 }

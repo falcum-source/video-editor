@@ -4,12 +4,17 @@ import SwiftUI
 struct ProjectCover: View {
     let model: EditorModel
     let project: ProjectSummary
+    @Environment(\.scenePhase) private var phase
     @State private var picture: UIImage?
+    private struct Request: Equatable {
+        let project: ProjectSummary
+        let active: Bool
+    }
 
     var body: some View {
         Color.black.opacity(0.55)
             .overlay {
-                if let picture {
+                if phase == .active, let picture {
                     Image(uiImage: picture).resizable().scaledToFill()
                 } else {
                     Image(systemName: project.clipCount == 0 ? "film" : "rectangle.stack")
@@ -18,8 +23,9 @@ struct ProjectCover: View {
             }
             .clipped()
             .accessibilityHidden(true)
-            .task(id: project) {
-                if project.thumbnailURL == nil { picture = nil }
+            .task(id: Request(project: project, active: phase == .active)) {
+                picture = nil
+                guard phase == .active else { return }
                 let image = await model.projectThumbnail(project.id, size: CGSize(width: 300, height: 110))
                 guard !Task.isCancelled else { return }
                 picture = image

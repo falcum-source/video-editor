@@ -41,6 +41,16 @@ final class MaskedProjectCoverTests: XCTestCase {
         XCTAssertTrue(editor.saveNow())
         XCTAssertFalse(FileManager.default.fileExists(atPath: url.path))
 
+        editor.undo()
+        XCTAssertTrue(editor.saveNow())
+        XCTAssertFalse(editor.rootProject.requiresMaskedCover)
+        await store.thumbnailer.make(editor)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: url.path))
+        editor.redo()
+        XCTAssertTrue(editor.saveNow())
+        XCTAssertTrue(editor.rootProject.requiresMaskedCover)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: url.path))
+
         // Even if an older JPEG remains, a failed compositor render should
         // discard it and both Home code paths must avoid the raw PNG.
         try previous.write(to: url)
@@ -67,5 +77,23 @@ final class MaskedProjectCoverTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: url.path))
         let nested = await home.projectThumbnail(project.id, size: size)
         XCTAssertNil(nested)
+
+        // A just-imported backup can have a *newer* JPEG than its JSON.
+        try previous.write(to: url)
+        store.reload()
+        let restored = await home.projectThumbnail(project.id, size: size)
+        XCTAssertNil(restored)
+        let duplicate = try store.duplicate(project.id)
+        let copy = await home.projectThumbnail(duplicate.id, size: size)
+        XCTAssertNil(copy)
+        try store.rename(duplicate.id, to: "Renamed")
+        let renamed = await home.projectThumbnail(duplicate.id, size: size)
+        XCTAssertNil(renamed)
+
+        let archived = try await ProjectArchiver.export(editor.rootProject, from: store.folder(project.id),
+                                                         to: root.appendingPathComponent("Delivery.destinova"),
+                                                         options: ArchiveOptions(media: .none))
+        let reader = try ZipReader(url: archived.url, codec: CompressionZipCodec())
+        XCTAssertFalse(reader.entries.contains { $0.path == ProjectArchive.thumbnailPath })
     }
 }

@@ -2,7 +2,7 @@ import EditorCore
 
 /// Interior tiles share a sample and allow a nearby keyframe. Near a cut
 /// even the generator's tolerance must stay inside the material being used.
-struct ThumbnailSample: Equatable {
+struct ThumbnailSample: Hashable {
     static let step = Time(flicks: Time.perSecond / 2)
     let time: Time
     let exact: Bool

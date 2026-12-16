@@ -1,5 +1,6 @@
 import EditorCore
 import Foundation
+import Network
 import XCTest
 import UIKit
 @testable import Editor
@@ -942,5 +943,82 @@ final class NearbyTransferTests: XCTestCase {
         XCTAssertFalse(transfer.busy)
         XCTAssertNil(transfer.question)
         XCTAssertFalse(transfer.status.contains("cut.destinova"))
+    }
+
+    @MainActor
+    func testDiscoveryRecoversFromPermissionPromptAndDistinguishesOfflineNetwork() throws {
+        let transfer = NearbyTransfer(applicationState: { .active })
+        transfer.busy = true
+        transfer.discoveryProblem(.dns(-65570), waiting: true)
+        XCTAssertTrue(transfer.busy)
+        XCTAssertTrue(transfer.needsNetworkAccess)
+        transfer.discoveryReady("Choose receiver")
+        XCTAssertFalse(transfer.needsNetworkAccess)
+        XCTAssertEqual(transfer.status, "Choose receiver")
+        transfer.discoveryProblem(.posix(.ENETDOWN), waiting: true)
+        XCTAssertFalse(transfer.needsNetworkAccess)
+        XCTAssertTrue(transfer.status.contains("Wi-Fi"))
+        transfer.discoveryProblem(.dns(-65570), waiting: false)
+        XCTAssertTrue(transfer.needsNetworkAccess)
+        XCTAssertFalse(transfer.busy)
+        XCTAssertNotNil(transfer.beginChoosingFiles())
+    }
+
+    @MainActor
+    func testOpeningSettingsStopsDiscoveryAndRequiresAnExplicitRetry() throws {
+        let center = NotificationCenter()
+        var state = UIApplication.State.active
+        let transfer = NearbyTransfer(notifications: center, applicationState: { state })
+        transfer.busy = true
+        transfer.discoveryProblem(.dns(-65570), waiting: true)
+        state = .background
+        center.post(name: UIApplication.didEnterBackgroundNotification, object: nil)
+        state = .active
+        XCTAssertFalse(transfer.busy)
+        XCTAssertFalse(transfer.needsNetworkAccess)
+        XCTAssertTrue(transfer.status.contains("Send files or Receive"))
+        XCTAssertNotNil(transfer.beginChoosingFiles())
+    }
+
+    @MainActor
+    func testPickerResultsExpireWhenDismissedReplacedOrBackgrounded() throws {
+        let center = NotificationCenter()
+        var state = UIApplication.State.active
+        let transfer = NearbyTransfer(notifications: center, applicationState: { state })
+        let title = transfer.status
+        let file = URL(fileURLWithPath: "/private/selected.mov")
+        let closed = try XCTUnwrap(transfer.beginChoosingFiles())
+        transfer.sheetDismissed()
+        transfer.selectedFiles(.success([file]), for: closed)
+        XCTAssertFalse(transfer.busy)
+        let first = try XCTUnwrap(transfer.beginChoosingFiles())
+        let next = try XCTUnwrap(transfer.beginChoosingFiles())
+        transfer.selectedFiles(.success([file]), for: first)
+        XCTAssertFalse(transfer.busy)
+        state = .background
+        center.post(name: UIApplication.didEnterBackgroundNotification, object: nil)
+        state = .active
+        transfer.selectedFiles(.success([file]), for: next)
+        XCTAssertFalse(transfer.busy)
+        XCTAssertEqual(transfer.status, title)
+    }
+
+    @MainActor
+    func testFailedSelectionIsConsumedOnceAndNeverShowsProviderDetails() throws {
+        let center = NotificationCenter()
+        let transfer = NearbyTransfer(notifications: center, applicationState: { .inactive })
+        let request = try XCTUnwrap(transfer.beginChoosingFiles())
+        center.post(name: UIApplication.didEnterBackgroundNotification, object: nil)
+        let problem = NSError(domain: "provider", code: 42,
+                              userInfo: [NSLocalizedDescriptionKey: "Cannot open secret.mov"])
+        transfer.selectedFiles(.failure(problem), for: request)
+        XCTAssertTrue(transfer.status.contains("Files"))
+        XCTAssertFalse(transfer.status.contains("secret"))
+        let message = transfer.status
+        transfer.selectedFiles(.success([]), for: request)
+        XCTAssertEqual(transfer.status, message)
+        let again = try XCTUnwrap(transfer.beginChoosingFiles())
+        transfer.selectedFiles(.failure(CocoaError(.userCancelled)), for: again)
+        XCTAssertEqual(transfer.status, message)
     }
 }
