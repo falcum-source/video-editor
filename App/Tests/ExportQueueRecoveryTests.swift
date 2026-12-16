@@ -502,6 +502,93 @@ final class ExportQueueRecoveryTests: XCTestCase {
         XCTAssertEqual(f.launched.count, 1)
     }
 
+    func testCancelledWriterRemovedBeforeShutdownKeepsOnlyItsCleanupSlot() async throws {
+        for clearHistory in [true, false] {
+            let f = try Fixture()
+            defer { f.cleanUp() }
+            let runner = f.runner()
+            let item = try runner.add(project: f.project, settings: .init(), title: "Master")
+            let manager = FileManager.default
+            let folder = runner.folder.appendingPathComponent("Rendering")
+            let stage = folder.appendingPathComponent(item.id.uuidString)
+                .appendingPathExtension(item.settings.effectiveFileType.fileExtension)
+            let unrelated = folder.appendingPathComponent(UUID().uuidString + ".mov")
+            let saved = runner.outputFolder.appendingPathComponent(stage.lastPathComponent)
+            try Data("unfinished".utf8).write(to: stage)
+            try Data("unrelated".utf8).write(to: unrelated)
+            try Data("movie".utf8).write(to: saved)
+            // Do not yield the main actor to the writer's completion callback.
+            runner.cancel(item.id)
+            if clearHistory { runner.removeDone() } else { runner.remove(item.id) }
+            let file = runner.folder.appendingPathComponent("queue.json")
+            let interrupted = try ExportQueueArchive.decode(Data(contentsOf: file))
+            XCTAssertTrue(interrupted.queue.items.isEmpty)
+            XCTAssertTrue(interrupted.files.isEmpty)
+            XCTAssertEqual(interrupted.removedWork?.name, stage.lastPathComponent)
+            let reopened = f.runner()
+            reopened.startIfNeeded()
+            XCTAssertNil(try ExportQueueArchive.decode(Data(contentsOf: file)).removedWork)
+            XCTAssertTrue(reopened.queue.items.isEmpty)
+            XCTAssertFalse(manager.fileExists(atPath: stage.path))
+            XCTAssertEqual(try Data(contentsOf: unrelated), Data("unrelated".utf8))
+            XCTAssertEqual(try Data(contentsOf: saved), Data("movie".utf8))
+            try await f.settle(runner)
+        }
+    }
+
+    func testOccupiedStageDirectoryNeverLaunchesOrDeletesItsContents() async throws {
+        let f = try Fixture()
+        defer { f.cleanUp() }
+        let runner = f.runner(succeeding: true)
+        runner.pause()
+        let item = try runner.add(project: f.project, settings: .init(), title: "Master")
+        let directory = runner.folder.appendingPathComponent("Rendering").appendingPathComponent(item.id.uuidString)
+            .appendingPathExtension(item.settings.effectiveFileType.fileExtension)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let file = directory.appendingPathComponent("Keep.mov")
+        try Data([7]).write(to: file)
+        runner.resume()
+        try await f.settle(runner)
+        XCTAssertTrue(f.launched.isEmpty)
+        guard case .failed = runner.queue.item(item.id)?.status else { return XCTFail("Occupied staging slot") }
+        XCTAssertEqual(try Data(contentsOf: file), Data([7]))
+    }
+
+    func testCompetingFilesEntryAfterNameCheckKeepsBothMovies() async throws {
+        let f = try Fixture()
+        defer { f.cleanUp() }
+        let stage = f.root.appendingPathComponent("render.mov")
+        let destination = f.root.appendingPathComponent("Master.mov")
+        try Data("new".utf8).write(to: stage)
+        try Data("other".utf8).write(to: destination)
+        XCTAssertFalse(try ExportQueueRunner.publish(stage, to: destination))
+        XCTAssertEqual(try Data(contentsOf: destination), Data("other".utf8))
+        let numbered = f.root.appendingPathComponent("Master 2.mov")
+        XCTAssertTrue(try ExportQueueRunner.publish(stage, to: numbered))
+        XCTAssertEqual(try Data(contentsOf: numbered), Data("new".utf8))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: stage.path))
+    }
+
+    func testDanglingOutputLinkIsReservedWithoutFailingTheRender() async throws {
+        let f = try Fixture()
+        defer { f.cleanUp() }
+        let runner = f.runner(succeeding: true)
+        let item = try runner.add(project: f.project, settings: .init(), title: "Master")
+        let ext = item.settings.effectiveFileType.fileExtension
+        let link = runner.outputFolder.appendingPathComponent("Interview - Master." + ext)
+        let missing = f.root.appendingPathComponent("Missing")
+        let manager = FileManager.default
+        try manager.createSymbolicLink(at: link, withDestinationURL: missing)
+        try await f.settle(runner)
+        let result = try XCTUnwrap(runner.queue.item(item.id))
+        let url = try XCTUnwrap(runner.fileURL(for: result))
+        XCTAssertEqual(url.lastPathComponent, "Interview - Master 2." + ext)
+        XCTAssertEqual(try Data(contentsOf: url), Data("old".utf8))
+        XCTAssertEqual(try manager.destinationOfSymbolicLink(atPath: link.path), missing.path)
+        XCTAssertFalse(manager.fileExists(atPath: missing.path))
+        XCTAssertEqual(f.launched.count, 1)
+    }
+
     func testStorageErrorsAreDistinctFromRendererInterruptions() async {
         let disk = NSError(domain: AVFoundationErrorDomain, code: AVError.Code.diskFull.rawValue)
         let nested = NSError(domain: "Writer", code: 1, userInfo: [NSUnderlyingErrorKey: POSIXError(.ENOSPC)])
