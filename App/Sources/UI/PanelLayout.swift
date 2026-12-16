@@ -20,7 +20,7 @@ struct PanelLayout: Equatable {
 
     static func contentHeight(_ pane: EditorPane) -> CGFloat {
         switch pane {
-        case .sequence: return 216 // Header, tools, ruler and 72 points of tracks.
+        case .sequence: return 232 // Header, tools, ruler and two 44-point rows for fades and trims.
         case .program: return 136 // Header, transport and room for the picture.
         default: return 44
         }

@@ -11,30 +11,14 @@ struct EditorTransport: View {
 
     var body: some View {
         let points = model.project.markers
-        let buttons = TransportButtons(model: model, playing: playing, markers: markers)
         GeometryReader { area in
-            if PanelLayout.scrollsTransport(width: area.size.width) || typeSize.isAccessibilitySize {
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 0) {
-                        buttons
-                        clockAndRange
-                    }
-                    .frame(minHeight: area.size.height)
-                }
-                .accessibilityIdentifier("editor.transportScroll")
-            } else {
-                HStack(spacing: 0) {
-                    clockAndRange
-                    Spacer(minLength: 0)
-                    ViewThatFits(in: .horizontal) {
-                        buttons
-                        ScrollView(.horizontal, showsIndicators: false) { buttons }
-                            .accessibilityIdentifier("editor.transportScroll")
-                    }
-                }
-                .padding(.horizontal, 8)
-                .frame(height: area.size.height)
+            let layout = TransportLayout(width: area.size.width, markers: !points.isEmpty,
+                                         multicam: model.project.nested.contains { $0.multicam != nil })
+            TransportButtons(model: model, playing: playing, markers: markers, layout: layout,
+                             compact: PanelLayout.scrollsTransport(width: area.size.width) || typeSize.isAccessibilitySize) {
+                clockAndRange
             }
+            .frame(height: area.size.height)
         }
         .buttonStyle(.plain)
         .onReceive(player.$isPlaying.removeDuplicates()) { value in
@@ -108,43 +92,95 @@ private struct MarkerBounds: Equatable {
 }
 
 // Observe edits for undo, redo and project status, without subscribing to each playhead tick.
-private struct TransportButtons: View {
+private struct TransportButtons<Clock: View>: View {
     @ObservedObject var model: EditorModel
     let playing: Bool
     let markers: MarkerBounds
     private var player: PlayerEngine { model.player }
 
+    let layout: TransportLayout
+    let compact: Bool
+    @ViewBuilder let clock: () -> Clock
+
     var body: some View {
-        HStack(spacing: 0) {
-            Group {
-                control("Go to start", "backward.end.fill") {
-                    player.pause()
-                    model.editorSeek(.zero)
+        Group {
+            if compact {
+                scrolling
+            } else {
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 0) {
+                        clock()
+                        Spacer(minLength: 0)
+                        start
+                        if layout.markers { jump(forward: false) }
+                        play
+                        if layout.markers { jump(forward: true) }
+                        Spacer(minLength: 0)
+                        if layout.multicam { MulticamSwitch(model: model) }
+                        undo
+                        redo
+                    }
+                    .padding(.horizontal, 8)
+                    scrolling
                 }
-                if !model.project.markers.isEmpty { jump(forward: false) }
-                control(playing ? "Pause" : "Play", playing ? "pause.fill" : "play.fill") {
-                    if model.editorIsPlaying { player.pause() } else { model.editorPlay() }
-                }
-                .foregroundStyle(Studio.sky)
-                .background(Studio.sky.opacity(0.10), in: Circle().inset(by: 3))
-                .accessibilityIdentifier("editor.play")
-                if !model.project.markers.isEmpty { jump(forward: true) }
             }
-            .disabled(!model.isOpen || model.project.isEmpty)
-            Spacer(minLength: 0)
-            if model.project.nested.contains(where: { $0.multicam != nil }) {
-                MulticamSwitch(model: model)
-            }
-            control("Undo", "arrow.uturn.backward", action: model.undo)
-                .accessibilityIdentifier("editor.undo")
-                .accessibilityValue(model.undoName ?? "")
-                .disabled(!model.canUndo)
-            control("Redo", "arrow.uturn.forward", action: model.redo)
-                .accessibilityIdentifier("editor.redo")
-                .accessibilityValue(model.redoName ?? "")
-                .disabled(!model.canRedo)
         }
         .disabled(model.isDragging)
+    }
+
+    private var scrolling: some View {
+        HStack(spacing: 0) {
+            if layout.pinPairs { start }
+            play
+            ScrollView(.horizontal) {
+                HStack(spacing: 0) {
+                    if !layout.pinPairs { start }
+                    if layout.markers {
+                        jump(forward: false)
+                        jump(forward: true)
+                    }
+                    if layout.multicam { MulticamSwitch(model: model) }
+                    clock()
+                    if !layout.pinPairs { redo }
+                }
+                .frame(minHeight: 44)
+            }
+            .accessibilityIdentifier("editor.transportScroll")
+            undo
+            if layout.pinPairs { redo }
+        }
+    }
+
+    private var start: some View {
+        control("Go to start", "backward.end.fill") {
+            player.pause()
+            model.editorSeek(.zero)
+        }
+        .disabled(!model.isOpen || model.project.isEmpty)
+    }
+
+    private var play: some View {
+        control(playing ? "Pause" : "Play", playing ? "pause.fill" : "play.fill") {
+            if model.editorIsPlaying { player.pause() } else { model.editorPlay() }
+        }
+        .foregroundStyle(Studio.sky)
+        .background(Studio.sky.opacity(0.10), in: Circle().inset(by: 3))
+        .accessibilityIdentifier("editor.play")
+        .disabled(!model.isOpen || model.project.isEmpty)
+    }
+
+    private var undo: some View {
+        control("Undo", "arrow.uturn.backward", action: model.undo)
+            .accessibilityIdentifier("editor.undo")
+            .accessibilityValue(model.undoName ?? "")
+            .disabled(!model.canUndo)
+    }
+
+    private var redo: some View {
+        control("Redo", "arrow.uturn.forward", action: model.redo)
+            .accessibilityIdentifier("editor.redo")
+            .accessibilityValue(model.redoName ?? "")
+            .disabled(!model.canRedo)
     }
 
     private func jump(forward: Bool) -> some View {
@@ -153,7 +189,7 @@ private struct TransportButtons: View {
             player.pause()
             model.goToMarker(forward: forward)
         }
-        .disabled(marker == nil)
+        .disabled(!model.isOpen || model.project.isEmpty || marker == nil)
         .foregroundStyle(Studio.gold)
     }
 

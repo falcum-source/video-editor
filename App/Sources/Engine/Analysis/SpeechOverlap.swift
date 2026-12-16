@@ -3,6 +3,11 @@ import Foundation
 /// A veto for already voiced, single-microphone words. Look for two simultaneous low pitches
 /// that move independently of the harmonics of a single voice. Never assign a speaker here.
 enum SpeechOverlap {
+    // Keep the quiet microphone pitch search and overlap veto at the same
+    // −60 dBFS RMS floor. The Hann window retains 3/8 of the power.
+    static let quietMicMeanSquare = 1e-6
+    private static let quietMicPower = quietMicMeanSquare * Double(n) * 3 / 8
+
     // At 6 kHz a Hann window spans 85 ms, separating peaks about 30 Hz apart.
     private static let n = 512
     private static let hz = 6000.0 / Double(n)
@@ -24,7 +29,7 @@ enum SpeechOverlap {
         }
     }
 
-    static func likely(_ pcm: ArraySlice<Float>) -> Bool {
+    static func likely(_ pcm: ArraySlice<Float>, quietMic: Bool = false) -> Bool {
         guard pcm.count >= 5760 else { return false }
         var real = [Double](repeating: 0, count: n)
         var imaginary = real
@@ -45,7 +50,7 @@ enum SpeechOverlap {
                 real[order[i]] = sample
                 imaginary[i] = 0
             }
-            guard power.isFinite, power > max(0.002, maximum * maximum * 1.8) else { previous = []; continue }
+            guard power.isFinite, power > max(quietMic ? quietMicPower : 0.002, maximum * maximum * 1.8) else { previous = []; continue }
             spectrum(&real, &imaginary)
             let current = pairs(real)
             if current.contains(where: { pair in previous.contains(where: pair.matches) }) { return true }

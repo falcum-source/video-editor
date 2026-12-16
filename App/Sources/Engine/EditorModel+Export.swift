@@ -41,7 +41,7 @@ extension EditorModel {
             // The media must be open, or the file would come out black and silent.
             await self.open()
             await self.waitForReversedMedia()
-            let project = self.rootProject   // the whole project, also while a nested sequence is open
+            let project = self.rootProject.withoutGradePreviews()   // the whole project, also while a nested sequence is open
             let resolved = try settings.resolved(for: project)
             // Without burned-in captions: their tracks hidden in what is drawn (ExportSettings.includeCaptions).
             let drawn = settings.includeCaptions ? project : project.hidingCaptions()

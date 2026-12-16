@@ -60,6 +60,32 @@ final class TranscriptRequestTests: XCTestCase {
         XCTAssertNil(fresh.missedSavedWord(file.id, gaps: [pause, missed]))
     }
 
+    func testQuietGapCanDropSavedSpeechWithoutTriggeringTheAudioDetector() throws {
+        let project = try timeline()
+        func word(_ text: String, _ time: Double) -> TranscriptWord {
+            TranscriptWord(text: text, start: Time(seconds: time), duration: Time(seconds: 0.3))
+        }
+        let opening = word("Welcome", 0.1), closing = word("Thanks", 5.6)
+        let saved = Transcript(mediaID: file.id, locale: "en", words: [opening, word("Eva", 2.4), closing])
+        let request = TranscriptRequest(source: file.id, locale: locale, localOnly: true,
+                                        project: project, files: [file.id: saved], streams: { _ in nil })
+        func loss(_ words: [TranscriptWord]) -> Time? {
+            request.quietLoss(in: Transcript(mediaID: file.id, locale: "en", words: words))
+        }
+        XCTAssertNil(request.missedSavedWord(file.id, gaps: []))
+        XCTAssertEqual(loss([opening, closing]), Time(seconds: 2.4))
+        XCTAssertEqual(loss([closing]), opening.start)
+        XCTAssertEqual(loss([opening]), Time(seconds: 2.4))
+        XCTAssertNil(loss([opening, word("Ava", 2.6), closing]))
+        let pause = Transcript(mediaID: file.id, locale: "en", words: [opening, closing])
+        let unchanged = TranscriptRequest(source: file.id, locale: locale, localOnly: true,
+                                          project: project, files: [file.id: pause], streams: { _ in nil })
+        let jitter = Transcript(mediaID: file.id, locale: "en", words: [word("Welcome", 0), word("Thanks", 5.8)])
+        XCTAssertNil(unchanged.quietLoss(in: jitter))
+        XCTAssertNil(TranscriptRequest(source: file.id, locale: locale, localOnly: true,
+                                       project: project, files: [:], streams: { _ in nil }).quietLoss(in: pause))
+    }
+
     func testRelinkOrTimelineChangesAfterPermissionStopTheRequest() throws {
         var project = try timeline()
         let request = TranscriptRequest(source: nil, locale: locale, localOnly: false,
