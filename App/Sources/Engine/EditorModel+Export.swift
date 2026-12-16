@@ -121,6 +121,16 @@ extension EditorModel {
                     }
                     checked.insert(item.id)
                 }
+                // Missing reversed copies intentionally step through held pictures and
+                // omit audio in the preview. Never use that fallback for finished media.
+                if clip.reversed, !clip.freeze {
+                    let copy = library.reversed.entry(item.id)
+                    let selected = clip.audioStreams(of: streams)
+                    guard !needsPicture || copy?.video != nil,
+                          !needsSound || (!selected.isEmpty && selected.allSatisfy({ copy?.audio(stream: $0) != nil })) else {
+                        throw ExportError.failed("Couldn’t prepare “\(item.name)” for reverse playback. Try exporting again.")
+                    }
+                }
                 guard !needsPicture || item.kind == .image || source?.video != nil,
                       !needsSound || hasSound else {
                     throw ExportError.failed("Couldn’t read “\(item.name)”. Restore the original media or relink and export again.")

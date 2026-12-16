@@ -65,9 +65,19 @@ extension EditorModel {
     /// Starts making the reversed copies the project's reversed clips need and opens those already made. Cheap when
     /// there is nothing to do; called after every change and when the project opens. From the main thread.
     func prepareReversedMedia() {
-        let needed = Set(project.tracks.flatMap(\.clips).filter { $0.reversed && !$0.freeze }.map(\.mediaID))
+        // The open sequence may hide other timelines from the inspector. Exports always
+        // include their content. Scan once without building a flattened playback plan on every edit.
+        let root = rootProject
+        var needed = Set<UUID>()
+        func collect(_ tracks: [Track]) {
+            for track in tracks {
+                for clip in track.clips where clip.reversed && !clip.freeze { needed.insert(clip.mediaID) }
+            }
+        }
+        collect(root.tracks)
+        for sequence in root.nested { collect(sequence.tracks) }
         for id in needed where library.reversed.entry(id) == nil && reverseProgress.jobs[id] == nil {
-            guard let item = project.mediaItem(id), !item.fileName.isEmpty, item.kind == .video || item.kind == .audio else { continue }
+            guard let item = root.mediaItem(id), !item.fileName.isEmpty, item.kind == .video || item.kind == .audio else { continue }
             let source = library.url(item)
             let urls = ReversedMedia.urls(for: item, mediaFolder: library.folder)
             let progress = reverseProgress
