@@ -289,7 +289,8 @@ impl Preview {
     fn max_width(&self, project_width: i64, shown: f32) -> u32 {
         let width = self.quality.max_width(project_width, shown);
         if self.quality != PreviewQuality::Automatic { return width; }
-        ((width as f64 * self.adaptive.policy.scale()).round() as u32).max(64)
+        // On the decoders' steps: the full frame's canvas then keeps its size while the window is resized.
+        crate::media::width_step(((width as f64 * self.adaptive.policy.scale()).round() as u32).max(64)).min(project_width.clamp(64, 8192) as u32)
     }
 
 

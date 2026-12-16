@@ -107,8 +107,9 @@ impl ProgramOutput {
             close = vctx.input(|i| i.viewport().close_requested() || i.key_pressed(egui::Key::Escape));
             egui::CentralPanel::default().frame(egui::Frame::new().fill(Color32::BLACK)).show(vctx, |ui| {
                 let screen = ui.max_rect();
+                // Drawn with the main window's frames (an immediate viewport): as often as it is, at the monitor's own
+                // rate while playing, not at a fixed 60 a second.
                 picture(ui.painter(), screen);
-                vctx.request_repaint_after(std::time::Duration::from_millis(16));
             });
         });
         if close { self.showing = None; }

@@ -193,7 +193,10 @@ fn graphics_setup() -> WgpuConfiguration {
         d.required_features |= adapter.features() & (wgpu::Features::TEXTURE_FORMAT_NV12 | wgpu::Features::TEXTURE_FORMAT_16BIT_NORM);
         d
     });
-    WgpuConfiguration { wgpu_setup: WgpuSetup::CreateNew(create), ..Default::default() }
+    // At most one frame queued for the screen: what is drawn answers the mouse and keys a frame sooner, which shows
+    // on a high-refresh monitor. Vsync stays on (the window draws at the monitor's own rate, 144 or 240 Hz alike):
+    // a mode without it would have the window draw as fast as it can while playing.
+    WgpuConfiguration { wgpu_setup: WgpuSetup::CreateNew(create), desired_maximum_frame_latency: Some(1), ..Default::default() }
 }
 
 /// Higher is better: a real graphics card before a software one, then Direct3D 12 before Vulkan before OpenGL.

@@ -953,6 +953,25 @@ fn stacked_play(r: &mut Report, tag: &str, media_dir: &Path, path: &Path, (w, h,
     Ok(())
 }
 
+/// The editor window's processor time per frame (the 500-clip demo, 1920×1080, the mouse moving over it and the
+/// playhead moving on): laying out and painting it, and egui's tessellation; at 165 Hz a frame has 6 ms.
+pub fn ui_frame_check(report: &mut Report) {
+    report.group("the window: a frame's processor time");
+    report.step("window frame time", |r| {
+        let (update, tessellate, triangles) = crate::ui::frame_profile::editor_frame_times(150);
+        let summary = crate::ui::frame_profile::times_summary;
+        let whole: Vec<Duration> = update.iter().zip(&tessellate).map(|(a, b)| *a + *b).collect();
+        let mut ms: Vec<f64> = whole.iter().skip(10).map(|d| d.as_secs_f64() * 1000.0).collect();
+        ms.sort_by(f64::total_cmp);
+        let median = ms.get(ms.len() / 2).copied().unwrap_or(f64::NAN);
+        r.check("window frame time (500 clips)", median.is_finite(),
+                format!("{}; {}; {} ({triangles} triangles); 165 Hz leaves 6 ms a frame: {}",
+                        summary("laying out", &update), summary("tessellating", &tessellate), summary("both", &whole),
+                        if median <= 6.0 { "within it" } else { "OVER it" }));
+        Ok(())
+    });
+}
+
 /// `project` repeated back to back until it lasts `seconds`.
 fn repeated(project: &editor_core::Project, seconds: f64) -> editor_core::Project {
     let mut p = project.clone();
