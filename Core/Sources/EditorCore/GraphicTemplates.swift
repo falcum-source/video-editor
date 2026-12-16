@@ -77,14 +77,12 @@ public enum GraphicTemplate: String, Codable, CaseIterable, Sendable {
     public var defaultDuration: Time? {
         switch self {
         case .progressBar, .facecamFrame, .webcamNeon, .webcamCorners, .webcamNamePlate, .countUpTimer: return nil
-        case .countdown: return Time(seconds: 10)
+        case .countdown, .startingSoon, .endScreen: return nil
         case .countdown321, .punchTitle, .roundBanner, .introTitleBold, .emojiReaction: return Time(seconds: 3)
         case .subscribeButton, .killFeed, .killFeedStack, .followReminder, .highlightTag, .chatBubble,
              .followerAlert, .arrowCallout, .circleCallout, .sectionDivider, .victoryBanner:
             return Time(seconds: 4)
-        case .startingSoon: return Time(seconds: 60)
-        case .endScreen: return Time(seconds: 15)
-        case .scoreboard, .liveBadge: return Time(seconds: 8)
+        case .scoreboard, .liveBadge: return Time(seconds: 6)
         case .quoteCard: return Time(seconds: 6)
         case .lowerThird, .lowerThirdNeon, .lowerThirdSplit, .lowerThirdMinimal, .lowerThirdBadge, .likeSubscribeBar,
              .socialHandle, .clipOfTheWeek, .playerCard, .introTitle, .chapterHeader:
@@ -239,25 +237,32 @@ public enum GraphicTemplate: String, Codable, CaseIterable, Sendable {
         }
     }
 
-    /// The accent colour it has unless given one.
+    /// Distinct palettes make the collections recognizable, while both swatches stay editable.
     public var defaultAccent: RGBA {
         switch self {
-        case .killFeed, .killFeedStack, .clipOfTheWeek, .victoryBanner, .punchTitle: return RGBA(1, 0.8, 0.1)
-        case .lowerThirdNeon, .webcamNeon, .followReminder, .countUpTimer: return RGBA(0.2, 0.9, 1)
-        case .followerAlert, .socialHandle, .chatBubble: return RGBA(0.6, 0.35, 1)
-        case .playerCard, .scoreboard: return RGBA(0.25, 0.6, 1)
-        default: return RGBA(0.95, 0.2, 0.25)
+        case .lowerThird, .chapterHeader, .endScreen: return RGBA(0.48, 0.81, 1)
+        case .lowerThirdNeon, .webcamNeon, .countUpTimer, .startingSoon: return RGBA(0.22, 0.98, 0.9)
+        case .lowerThirdMinimal, .introTitle, .sectionDivider, .quoteCard: return RGBA(1, 0.78, 0.48)
+        case .lowerThirdBadge, .webcamNamePlate, .killFeed, .killFeedStack, .clipOfTheWeek,
+             .victoryBanner, .punchTitle, .highlightTag: return RGBA(1, 0.8, 0.18)
+        case .playerCard, .scoreboard, .roundBanner, .progressBar: return RGBA(0.23, 0.63, 1)
+        case .followReminder, .socialHandle, .chatBubble, .followerAlert: return RGBA(0.72, 0.56, 1)
+        case .introTitleBold, .countdown321, .webcamCorners, .arrowCallout, .circleCallout:
+            return RGBA(0.79, 1, 0.28)
+        case .countdown, .facecamFrame: return RGBA(1, 0.38, 0.16)
+        case .subscribeButton, .liveBadge: return .white
+        default: return RGBA(1, 0.24, 0.33)
         }
     }
 
-    /// The second colour it has unless given one (the other team, a second block, a button).
     public var defaultSecondary: RGBA {
         switch self {
-        case .subscribeButton, .liveBadge: return RGBA(0.85, 0.05, 0.05)
-        case .scoreboard: return RGBA(0.95, 0.25, 0.25)
-        case .lowerThirdNeon, .webcamNeon: return RGBA(1, 0.2, 0.8)
-        case .victoryBanner, .punchTitle: return RGBA(0.95, 0.2, 0.25)
-        default: return RGBA(0.06, 0.06, 0.08, 0.85)
+        case .subscribeButton, .liveBadge: return RGBA(0.85, 0.05, 0.1)
+        case .scoreboard, .killFeed, .killFeedStack: return RGBA(1, 0.32, 0.4)
+        case .lowerThirdNeon, .webcamNeon, .startingSoon: return RGBA(0.76, 0.35, 1)
+        case .victoryBanner, .punchTitle, .emojiReaction: return RGBA(1, 0.27, 0.15)
+        case .introTitle, .sectionDivider, .lowerThirdMinimal: return RGBA(1, 0.95, 0.86)
+        default: return RGBA(0.045, 0.067, 0.11, 0.94)
         }
     }
 }
@@ -341,6 +346,15 @@ public struct TemplateOptions: Hashable, Codable, Sendable {
     public var secondary: RGBA?
     /// Words for the template's other fields (`GraphicTemplate.fields`), by id. A field not here shows its default.
     public var fields: [String: String]
+    /// Decorative backplates only. Frames, clocks, lines and accent artwork stay visible.
+    public var showBackground = true
+    /// All the parts scale together about the design's anchor. Offsets are fractions of the frame.
+    public var scale = 1.0
+    public var offsetX = 0.0
+    public var offsetY = 0.0
+    /// Multipliers for entrances and exits. A clock always runs in real time.
+    public var inSpeed = 1.0
+    public var outSpeed = 1.0
 
     public init(text: String = "", detail: String = "", accent: RGBA = RGBA(0.95, 0.2, 0.25),
                 fontName: String = "AvenirNext-Heavy", secondary: RGBA? = nil, fields: [String: String] = [:]) {
@@ -348,7 +362,10 @@ public struct TemplateOptions: Hashable, Codable, Sendable {
         self.secondary = secondary; self.fields = fields
     }
 
-    private enum CodingKeys: String, CodingKey { case text, detail, accent, fontName, secondary, fields }
+    private enum CodingKeys: String, CodingKey {
+        case text, detail, accent, fontName, secondary, fields
+        case showBackground, scale, offsetX, offsetY, inSpeed, outSpeed
+    }
 
     // Options saved before the second colour and the other fields open as they were.
     public init(from decoder: Decoder) throws {
@@ -360,6 +377,12 @@ public struct TemplateOptions: Hashable, Codable, Sendable {
         fontName = try c.decodeIfPresent(String.self, forKey: .fontName) ?? d.fontName
         secondary = try c.decodeIfPresent(RGBA.self, forKey: .secondary)
         fields = try c.decodeIfPresent([String: String].self, forKey: .fields) ?? [:]
+        showBackground = try c.decodeIfPresent(Bool.self, forKey: .showBackground) ?? true
+        scale = try c.decodeIfPresent(Double.self, forKey: .scale) ?? 1
+        offsetX = try c.decodeIfPresent(Double.self, forKey: .offsetX) ?? 0
+        offsetY = try c.decodeIfPresent(Double.self, forKey: .offsetY) ?? 0
+        inSpeed = try c.decodeIfPresent(Double.self, forKey: .inSpeed) ?? 1
+        outSpeed = try c.decodeIfPresent(Double.self, forKey: .outSpeed) ?? 1
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -370,6 +393,12 @@ public struct TemplateOptions: Hashable, Codable, Sendable {
         try c.encode(fontName, forKey: .fontName)
         try c.encodeIfPresent(secondary, forKey: .secondary)
         if !fields.isEmpty { try c.encode(fields, forKey: .fields) }
+        if !showBackground { try c.encode(false, forKey: .showBackground) }
+        if scale != 1 { try c.encode(scale, forKey: .scale) }
+        if offsetX != 0 { try c.encode(offsetX, forKey: .offsetX) }
+        if offsetY != 0 { try c.encode(offsetY, forKey: .offsetY) }
+        if inSpeed != 1 { try c.encode(inSpeed, forKey: .inSpeed) }
+        if outSpeed != 1 { try c.encode(outSpeed, forKey: .outSpeed) }
     }
 
     /// The words of a field: "text" and "detail" as set, any other from `fields`.

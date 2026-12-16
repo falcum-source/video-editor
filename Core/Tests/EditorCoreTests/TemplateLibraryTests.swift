@@ -283,6 +283,218 @@ final class TemplateLibraryTests: XCTestCase {
         XCTAssertEqual(p.clip(ids[1])!.title!.animation.inDuration.seconds, 0.7, accuracy: 1e-6)
     }
 
+    // MARK: Motion graphics controls
+
+    func testStyleOptionsRoundTripAndOmitNeutralValues() throws {
+        var o = TemplateOptions.defaults(for: .scoreboard)
+        let keys = ["showBackground", "scale", "offsetX", "offsetY", "inSpeed", "outSpeed"]
+        let original = try JSONEncoder().encode(o)
+        let object = try XCTUnwrap(JSONSerialization.jsonObject(with: original) as? [String: Any])
+        for key in keys { XCTAssertNil(object[key], key) }
+        let decoded = try JSONDecoder().decode(TemplateOptions.self, from: original)
+        XCTAssertTrue(decoded.showBackground)
+        XCTAssertEqual([decoded.scale, decoded.offsetX, decoded.offsetY, decoded.inSpeed, decoded.outSpeed],
+                       [1, 0, 0, 1, 1])
+        o.showBackground = false
+        o.scale = 0.76
+        o.offsetX = 0.25
+        o.offsetY = -0.15
+        o.inSpeed = 1.5
+        o.outSpeed = 0.5
+        o.fontName = "Georgia"
+        XCTAssertEqual(try JSONDecoder().decode(TemplateOptions.self, from: JSONEncoder().encode(o)), o)
+        var p = project(.portrait)
+        let placed = try p.addTemplate(.scoreboard, options: o, at: s(1))
+        let titles = placed.compactMap { p.clip($0)?.title }
+        XCTAssertFalse(titles.isEmpty)
+        XCTAssertTrue(titles.allSatisfy { $0.fontName == o.fontName })
+        XCTAssertTrue(placed.allSatisfy { p.clip($0)?.transform.scale == o.scale })
+        XCTAssertEqual(p.problems(), [])
+        XCTAssertEqual(try JSONDecoder().decode(Project.self, from: JSONEncoder().encode(p)), p)
+    }
+
+    func testEveryLayerUsesTheSameAnchorAndOffset() throws {
+        for t in GraphicTemplate.allCases {
+            for aspect in TemplateAspect.allCases {
+                let plain = TemplateOptions.defaults(for: t)
+                let old = t.parts(plain, aspect: aspect.ratio)
+                var o = plain
+                o.scale = 0.5
+                let scaled = t.parts(o, aspect: aspect.ratio)
+                o.offsetX = -0.12
+                o.offsetY = 0.22
+                let moved = t.parts(o, aspect: aspect.ratio)
+                let first = try XCTUnwrap(old.first)
+                let after = try XCTUnwrap(scaled.first)
+                let x = after.transform.x - first.transform.x * 0.5
+                let y = after.transform.y - first.transform.y * 0.5
+                XCTAssertEqual(old.count, scaled.count)
+                XCTAssertEqual(scaled.count, moved.count)
+                for ((a, b), c) in zip(zip(old, scaled), moved) {
+                    XCTAssertEqual(a.transform.scale * 0.5, b.transform.scale, accuracy: 1e-10, t.rawValue)
+                    XCTAssertEqual(a.transform.x * 0.5 + x, b.transform.x, accuracy: 1e-10, t.rawValue)
+                    XCTAssertEqual(a.transform.y * 0.5 + y, b.transform.y, accuracy: 1e-10, t.rawValue)
+                    XCTAssertEqual(b.transform.x + o.offsetX, c.transform.x, accuracy: 1e-10, t.rawValue)
+                    XCTAssertEqual(b.transform.y + o.offsetY, c.transform.y, accuracy: 1e-10, t.rawValue)
+                    XCTAssertEqual(a.title, c.title)
+                }
+                if t == .lowerThird {
+                    let canvas = TemplateCanvas(aspect: aspect.ratio)
+                    XCTAssertEqual(x * 2, canvas.fx(canvas.safeLeft), accuracy: 1e-10)
+                    XCTAssertEqual(y * 2, canvas.fy(canvas.safeBottom), accuracy: 1e-10)
+                }
+            }
+        }
+        var invalid = TemplateOptions.defaults(for: .introTitle)
+        invalid.scale = .infinity
+        invalid.offsetX = .nan
+        invalid.offsetY = -.infinity
+        invalid.inSpeed = .nan
+        invalid.outSpeed = .infinity
+        let actual = GraphicTemplate.introTitle.parts(invalid)
+        let expected = GraphicTemplate.introTitle.parts(.defaults(for: .introTitle))
+        XCTAssertEqual(actual.map(\.transform), expected.map(\.transform))
+        XCTAssertEqual(actual.map(\.title), expected.map(\.title))
+    }
+
+    func testPlateSwitchPreservesFieldsAndCounters() throws {
+        for t in GraphicTemplate.allCases {
+            var o = marked(t) { "Name\($0)" }
+            let full = t.parts(o)
+            o.showBackground = false
+            let bare = t.parts(o)
+            XCTAssertFalse(bare.isEmpty, t.rawValue)
+            XCTAssertEqual(full.compactMap(\.field), bare.compactMap(\.field), t.rawValue)
+            XCTAssertEqual(full.compactMap { $0.graphic?.counter }, bare.compactMap { $0.graphic?.counter }, t.rawValue)
+            XCTAssertTrue(bare.allSatisfy { !$0.title.text.isEmpty || $0.graphic != nil }, t.rawValue)
+            let shapes = bare.compactMap(\.graphic).flatMap(\.shapes)
+            if [.lowerThird, .chatBubble, .liveBadge, .quoteCard, .startingSoon, .endScreen].contains(t) {
+                XCTAssertLessThan(shapes.count, full.compactMap(\.graphic).flatMap(\.shapes).count, t.rawValue)
+            }
+            if t == .progressBar { XCTAssertTrue(shapes.contains { $0.revealFollowsClip }) }
+            if t == .countdown { XCTAssertNil(try XCTUnwrap(shapes.first).fill) }
+            var p = project(.square)
+            _ = try p.addTemplate(t, options: o, at: .zero, nest: true)
+            XCTAssertEqual(p.problems(), [], t.rawValue)
+        }
+    }
+
+    func testIndependentSpeedsAndRealTimeClocks() throws {
+        for category in TemplateCategory.allCases {
+            XCTAssertGreaterThanOrEqual(GraphicTemplate.all(in: category).count, 3)
+        }
+        for t in GraphicTemplate.allCases {
+            let d = t.referenceDuration
+            if (t.category == .timers && t != .countdown321) || t.category == .frames {
+                XCTAssertNil(t.defaultDuration, t.rawValue)
+            } else {
+                XCTAssertTrue((3...6).contains(try XCTUnwrap(t.defaultDuration).seconds), t.rawValue)
+            }
+            var o = TemplateOptions.defaults(for: t)
+            let normal = t.parts(o)
+            o.inSpeed = 2
+            o.outSpeed = 0.5
+            let adjusted = t.parts(o)
+            let a = normal.compactMap { $0.graphic?.counter }
+            let b = adjusted.compactMap { $0.graphic?.counter }
+            XCTAssertEqual(a, b)
+            for (p, q) in zip(normal, adjusted) where p.title.animation.isAnimated {
+                XCTAssertEqual(p.title.animation.inDuration.seconds / 2, q.title.animation.inDuration.seconds,
+                               accuracy: 1e-6, t.rawValue)
+                XCTAssertEqual(p.title.animation.outDuration.seconds * 2, q.title.animation.outDuration.seconds,
+                               accuracy: 1e-6, t.rawValue)
+            }
+            if t != .countdown321 && t != .liveBadge {
+                let first = try XCTUnwrap(keyTimes(normal).filter { $0 > 0 }.min(), t.rawValue)
+                let fast = try XCTUnwrap(keyTimes(adjusted).filter { $0 > 0 }.min(), t.rawValue)
+                XCTAssertEqual(fast, first / 2, accuracy: 1e-6, t.rawValue)
+            }
+            let long = t.parts(o, duration: s(3600))
+            XCTAssertLessThan(keyTimes(long).count, 1400, t.rawValue)
+            for clock in b {
+                let reading = clock.text(atClipTime: s(1), clipDuration: d)
+                XCTAssertNotEqual(reading, clock.text(atClipTime: s(2), clipDuration: d))
+            }
+        }
+    }
+
+    func testReadableBoundsAcrossSocialAndVideoFormats() {
+        let options: [Double] = [9.0 / 16, 0.762, 0.8, 1, 4.0 / 3, 16.0 / 9, 2.39]
+        for ratio in options {
+            let canvas = TemplateCanvas(aspect: ratio)
+            for t in GraphicTemplate.allCases {
+                let wide = marked(t) { i in i == 0 ? "WWM 画面共有 🚀" : "Very Long Display Value" }
+                for o in [TemplateOptions.defaults(for: t), wide] {
+                    let p = t.parts(o, aspect: ratio)
+                    for part in p where !part.title.text.isEmpty {
+                        let description = "\(t) \(ratio) \(part.title.text)"
+                        let size = part.title.size * part.transform.scale / canvas.sh
+                        let w = TemplateCanvas.textWidth(part.title.text, size: size)
+                        let x = part.transform.x / canvas.sw
+                        let y = part.transform.y / canvas.sh
+                        XCTAssertGreaterThanOrEqual(x - w / 2, canvas.safeLeft - 0.003, description)
+                        XCTAssertLessThanOrEqual(x + w / 2, canvas.safeRight + 0.003, description)
+                        XCTAssertGreaterThanOrEqual(y - size / 2, canvas.safeTop - 0.003, description)
+                        XCTAssertLessThanOrEqual(y + size / 2, canvas.safeBottom + 0.003, description)
+                    }
+                }
+            }
+        }
+        XCTAssertGreaterThan(TemplateCanvas.textWidth("漢字", size: 1), 2)
+        XCTAssertLessThan(TemplateCanvas.textWidth("👩‍💻", size: 1), 1.2)
+        XCTAssertGreaterThan(TemplateCanvas.textWidth("WW", size: 1), TemplateCanvas.textWidth("ll", size: 1))
+        let text = "One line\n\nAnother line"
+        let p = GraphicTemplate.quoteCard.parts(TemplateOptions(text: text))
+        XCTAssertEqual(p.first { $0.field == "text" }?.title.text, text)
+    }
+
+    func testOneFrameInsertsAreVisibleAndLongTimersStayInTime() throws {
+        for t in GraphicTemplate.allCases {
+            var p = project(.portrait)
+            let oneFrame = p.settings.frameRate.frame
+            let ids = try p.addTemplate(t, at: .zero, duration: oneFrame)
+            for id in ids {
+                let clip = try XCTUnwrap(p.clip(id))
+                XCTAssertEqual(clip.duration, oneFrame)
+                XCTAssertEqual(clip.title?.animation, TitleAnimation.none, t.rawValue)
+                for shape in clip.graphic?.shapes ?? [] {
+                    XCTAssertTrue(shape.parameters.values.allSatisfy { $0.keyframes.isEmpty }, t.rawValue)
+                    XCTAssertGreaterThan(shape.value(.opacity), 0)
+                    XCTAssertGreaterThan(shape.value(.width), 0)
+                }
+            }
+        }
+        let timer = GraphicTemplate.startingSoon.parts(.defaults(for: .startingSoon), duration: s(5000))
+        let clock = try XCTUnwrap(timer.compactMap { $0.graphic?.counter }.first)
+        XCTAssertEqual(clock.text(atClipTime: s(4997.01), clipDuration: s(5000)), "0:03")
+        XCTAssertEqual(clock.text(atClipTime: s(5000), clipDuration: s(5000)), "0:00")
+    }
+
+    func testBothEditableColoursAffectTheArtwork() {
+        func palette(_ parts: [TemplatePart]) -> [RGBA] {
+            var colors: [RGBA] = []
+            for part in parts {
+                if !part.title.text.isEmpty || part.graphic?.counter != nil { colors.append(part.title.color) }
+                for shape in part.graphic?.shapes ?? [] {
+                    if let fill = shape.fill { colors.append(fill) }
+                    if let stroke = shape.stroke { colors.append(stroke) }
+                    if let gradient = shape.gradient { colors.append(contentsOf: gradient.colors) }
+                }
+            }
+            return colors
+        }
+        for t in GraphicTemplate.allCases {
+            let d = TemplateOptions.defaults(for: t)
+            let normal = palette(t.parts(d))
+            var changed = d
+            changed.accent = RGBA(0.55, 0.88, 0.38)
+            XCTAssertNotEqual(normal, palette(t.parts(changed)), "Accent in \(t)")
+            changed = d
+            changed.secondary = RGBA(0.33, 0.14, 0.56)
+            XCTAssertNotEqual(normal, palette(t.parts(changed)), "Second colour in \(t)")
+        }
+    }
+
     // MARK: Effect presets
 
     func testEffectPresetPack() throws {
