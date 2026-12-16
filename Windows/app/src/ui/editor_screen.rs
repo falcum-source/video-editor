@@ -868,6 +868,7 @@ impl EditorScreen {
                 ui.label(RichText::new(work).size(theme::SMALL_SIZE));
                 ui.ctx().request_repaint_after(std::time::Duration::from_millis(250));
             }
+            if let Some(range) = super::hdr_prompt::suggestion(ui, &self.editor) { super::hdr_prompt::answer(&mut self.editor, range); }
             let right = |ui: &mut egui::Ui, this: &Self| {
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     let s = &this.editor.project().settings;

@@ -4,6 +4,7 @@
 mod archive_dialog;
 mod clipboard;
 mod ducking_dialog;
+mod hdr_prompt;
 mod remix;
 mod subject_masker;
 mod model_download;

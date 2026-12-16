@@ -150,7 +150,7 @@ Only gaps (rows where Windows is partial or missing) are listed; 128 features ar
 ### colour
 | iPad feature | Windows state | Where | Size | Impact |
 |---|---|---|---|---|
-| setDynamicRange / declineHDRSuggestion / mediaColor / setToneMapping | missing UI; core has hdr.rs (detect, media_color, ProjectDynamicRange); export dialog has a Colour row; no project dynamic-range setting, no tone-mapping choice, no HDR suggestion | core/src/hdr.rs, ui/export_dialog.rs ("Colour") | M | 3 |
+| setDynamicRange / declineHDRSuggestion / mediaColor / setToneMapping | done: Project settings' dynamic range with "Match HDR footage", the status bar's "This video is HDR" (Make project HDR / Keep SDR), the inspector's HDR section (recorded colour, tone mapping); both cores compared (setDynamicRange, setToneMapping, hdrState) | ui/hdr_prompt.rs, ui/inspector.rs, ui/project_settings.rs | – | – |
 | color.auto | partial: auto in colour panel | `ui/color/mod.rs`, `scopes/analysis.rs` | S as action | 2 |
 | color.resetGrade / clip.resetColor | partial: reset buttons in colour panel, no actions | `ui/color/*` | S | 2 |
 
