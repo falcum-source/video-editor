@@ -18,7 +18,7 @@ struct SharedEffectPanel: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
-            Text(controls ? "Shared effects · \\(group.clips.count) clips" : "Add to \\(group.clips.count) video clips")
+            Text(controls ? "Shared effects · \(group.clips.count) clips" : "Add to \(group.clips.count) video clips")
                 .font(.caption.weight(.semibold))
                 .foregroundStyle(Studio.sky)
                 .padding(.horizontal, 6)
@@ -62,10 +62,10 @@ struct SharedEffectPanel: View {
         .onChange(of: expanded) { _, id in
             if let id { reader.scrollTo(Anchor(id: id)) }
         }
-        .confirmationDialog("Remove this effect from all \\(group.clips.count) clips?", isPresented: Binding(
+        .confirmationDialog("Remove this effect from all \(group.clips.count) clips?", isPresented: Binding(
             get: { removing != nil }, set: { if !$0 { removing = nil } }
         ), titleVisibility: .visible, presenting: removing) { row in
-            Button("Remove \\(row.effects[0].kind.title)", role: .destructive) {
+            Button("Remove \(row.effects[0].kind.title)", role: .destructive) {
                 guard !model.isDragging else { return }
                 model.editShared(row, .remove, action: "Remove effects")
             }
@@ -111,7 +111,7 @@ struct SharedEffectPanel: View {
         } label: {
             HStack(spacing: 4) {
                 Image(systemName: open ? "chevron.down" : "chevron.right").font(.caption2)
-                Text("\\(row.index + 1). \\(row.effects[0].kind.title)")
+                Text("\(row.index + 1). \(row.effects[0].kind.title)")
                     .font(.caption.weight(.semibold))
                     .fixedSize(horizontal: false, vertical: true)
                     .multilineTextAlignment(.leading)
@@ -133,7 +133,7 @@ struct SharedEffectPanel: View {
                 .overlay { if !effect.enabled && !row.mixedEnabled { Image(systemName: "line.diagonal") } }
                 .frame(width: 44, height: 44).contentShape(Rectangle())
         }
-        .accessibilityLabel("\\(effect.kind.title) on \\(group.clips.count) clips")
+        .accessibilityLabel("\(effect.kind.title) on \(group.clips.count) clips")
         .accessibilityValue(row.mixedEnabled ? "Mixed" : (effect.enabled ? "Enabled" : "Bypassed"))
     }
 
@@ -141,7 +141,7 @@ struct SharedEffectPanel: View {
         Button(role: .destructive) { removing = row } label: {
             Image(systemName: "xmark").frame(width: 44, height: 44).contentShape(Rectangle())
         }
-        .accessibilityLabel("Remove \\(row.effects[0].kind.title) from \\(group.clips.count) clips")
-        .accessibilityIdentifier("effect.shared.remove.\\(row.effects[0].kind.rawValue)")
+        .accessibilityLabel("Remove \(row.effects[0].kind.title) from \(group.clips.count) clips")
+        .accessibilityIdentifier("effect.shared.remove.\(row.effects[0].kind.rawValue)")
     }
 }
