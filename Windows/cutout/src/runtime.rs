@@ -67,7 +67,11 @@ impl Runtime {
     pub fn device(&self) -> Option<Device> { *self.device.lock().unwrap_or_else(|e| e.into_inner()) }
 
     /// A model file as a session; a missing file is "not installed", in words for the user.
-    pub fn open(&self, path: &Path, what: &str) -> Result<Session, BackendError> {
+    pub fn open(&self, path: &Path, what: &str) -> Result<Session, BackendError> { self.open_with(path, what, false) }
+
+    /// `open`, with only the basic graph optimisations on the processor when `basic` (some half-float graphs,
+    /// such as Whisper's, can't take the processor's fusing of layer norms).
+    pub fn open_with(&self, path: &Path, what: &str, basic: bool) -> Result<Session, BackendError> {
         if !path.is_file() {
             return Err(BackendError::Unavailable(format!("the cutout model {what} isn't installed")));
         }
@@ -91,7 +95,10 @@ impl Runtime {
                 }
             }
         }
-        let session = Session::builder(&self.environment).and_then(|mut b| b.commit_from_file(path)).map_err(failed)?;
+        let level = if basic { ort::session::builder::GraphOptimizationLevel::Level1 } else { ort::session::builder::GraphOptimizationLevel::Level3 };
+        let session = Session::builder(&self.environment)
+            .and_then(|b| b.with_optimization_level(level).map_err(Into::into))
+            .and_then(|mut b| b.commit_from_file(path)).map_err(failed)?;
         *self.device.lock().unwrap_or_else(|e| e.into_inner()) = Some(Device::Processor);
         Ok(session)
     }

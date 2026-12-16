@@ -9,6 +9,8 @@ pub const START: u32 = 50258;
 pub const FIRST_LANGUAGE: u32 = 50259;
 pub const TRANSLATE: u32 = 50359;
 pub const TRANSCRIBE: u32 = 50360;
+/// How sure the model is that nothing is said, read at the start token.
+pub const NO_SPEECH: u32 = 50363;
 pub const NO_TIMESTAMPS: u32 = 50364;
 /// `<|0.00|>`; each next one 0.02 s later, up to `<|30.00|>`.
 pub const FIRST_TIME: u32 = 50365;
