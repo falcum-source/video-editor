@@ -72,31 +72,24 @@ impl CachesDialog {
         let modal = egui::Modal::new(egui::Id::new("caches-dialog")).frame(widgets::dialog_frame(ctx)).show(ctx, |ui| {
             ui.set_width(520.0);
             super::widgets::dialog_title(ui, "Caches", true);
-            ui.label(RichText::new("Files kept to make the app faster. Deleting them frees the space and never touches your footage or projects.")
-                .color(theme::TEXT_DIM).size(theme::SMALL_SIZE));
-            ui.add_space(8.0);
+            widgets::dialog_intro(ui, "Files kept to make the app faster. Deleting them frees the space and never touches your footage or projects.");
+            widgets::dialog_heading(ui, "Kept files");
             for &(kind, bytes) in &self.sizes {
-                ui.horizontal(|ui| {
-                    ui.vertical(|ui| {
-                        ui.label(RichText::new(kind.title()).color(Color32::WHITE));
-                        ui.label(RichText::new(kind.why()).color(theme::TEXT_DIM).size(theme::SMALL_SIZE));
-                    });
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if widgets::plain_button(ui, "Delete", "Delete these files", bytes > 0).clicked() { delete.push(kind); }
-                        ui.label(RichText::new(super::export_dialog::bytes_text(bytes as f64)).font(theme::timecode(theme::TEXT_SIZE)));
-                    });
+                widgets::dialog_row(ui, kind.title(), |ui| {
+                    ui.label(RichText::new(super::export_dialog::bytes_text(bytes as f64)).font(theme::timecode(theme::TEXT_SIZE)));
+                    if widgets::plain_button(ui, "Delete", &format!("Delete the {}", kind.title()), bytes > 0).clicked() { delete.push(kind); }
                 });
-                ui.add_space(4.0);
+                widgets::dialog_hint(ui, kind.why());
             }
-            ui.separator();
-            ui.horizontal(|ui| {
-                ui.label(RichText::new(format!("Together: {}", super::export_dialog::bytes_text(total as f64))).color(theme::TEXT));
+            widgets::dialog_heading(ui, "Together");
+            widgets::dialog_row(ui, "Space used", |ui| {
+                ui.label(RichText::new(super::export_dialog::bytes_text(total as f64)).font(theme::timecode(theme::TEXT_SIZE)));
                 if let Some(said) = &self.said { ui.label(RichText::new(said).color(theme::TEXT_DIM).size(theme::SMALL_SIZE)); }
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if widgets::accent_button(ui, "Close", "Close", true).clicked() { close = true; }
-                    if widgets::plain_button(ui, "Delete all", "Delete every kind of cache", total > 0).clicked() { delete = Kind::ALL.to_vec(); }
-                });
             });
+            let buttons = widgets::dialog_buttons(ui, |ui| {
+                if widgets::plain_button(ui, "Delete all", "Delete every kind of cache", total > 0).clicked() { delete = Kind::ALL.to_vec(); }
+            }, "Close", None);
+            if buttons.cancel { close = true; }
         });
         if modal.should_close() { close = true; }
         if close { self.open = false; }

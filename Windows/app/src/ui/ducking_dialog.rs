@@ -40,42 +40,32 @@ impl DuckingDialog {
         let modal = egui::Modal::new(egui::Id::new("ducking-dialog"))
             .frame(super::widgets::dialog_frame(ctx))
             .show(ctx, |ui| {
-                ui.set_width(400.0);
+                ui.set_width(480.0);
                 super::widgets::dialog_title(ui, "Auto duck", true);
-                ui.label(RichText::new("The music goes down while someone speaks, as volume keyframes on the music's clips.")
-                    .size(theme::SMALL_SIZE).color(theme::TEXT_DIM));
-                ui.add_space(8.0);
-                egui::Grid::new("ducking-grid").num_columns(2).spacing([12.0, 6.0]).show(ui, |ui| {
-                    for (label, slot) in [("Speech on", &mut self.dialogue), ("Music on", &mut self.music)] {
-                        ui.label(label);
+                widgets::dialog_intro(ui, "The music goes down while someone speaks, as volume keyframes on the music's clips.");
+                widgets::dialog_heading(ui, "Tracks");
+                for (label, slot) in [("Speech on", &mut self.dialogue), ("Music on", &mut self.music)] {
+                    widgets::dialog_row(ui, label, |ui| {
                         egui::ComboBox::from_id_salt(label).selected_text(name(*slot)).width(200.0).show_ui(ui, |ui| {
                             for (id, n) in &tracks { ui.selectable_value(slot, Some(*id), n); }
                         });
-                        ui.end_row();
-                    }
-                    ui.label("Lower by");
-                    ui.add(egui::Slider::new(&mut settings.amount, 3.0..=30.0).suffix(" dB"));
-                    ui.end_row();
-                    ui.label("Speech above");
-                    ui.add(egui::Slider::new(&mut settings.threshold, -60.0..=-10.0).suffix(" dB"))
-                        .on_hover_text("How loud the dialogue must be to count as speech");
-                    ui.end_row();
-                    let seconds = |ui: &mut egui::Ui, label: &str, t: &mut Time, max: f64| {
-                        ui.label(label);
+                    });
+                }
+                widgets::dialog_heading(ui, "Levels");
+                widgets::dialog_row(ui, "Lower by", |ui| { ui.add(egui::Slider::new(&mut settings.amount, 3.0..=30.0).suffix(" dB")); });
+                widgets::dialog_row(ui, "Speech above", |ui| { ui.add(egui::Slider::new(&mut settings.threshold, -60.0..=-10.0).suffix(" dB")); });
+                widgets::dialog_hint(ui, "How loud the dialogue must be to count as speech.");
+                widgets::dialog_heading(ui, "Timing");
+                for (label, t, max) in [("Fade down", &mut settings.attack, 2.0), ("Fade up", &mut settings.release, 3.0), ("Hold", &mut settings.hold, 2.0)] {
+                    widgets::dialog_row(ui, label, |ui| {
                         let mut v = t.as_seconds();
                         if ui.add(egui::Slider::new(&mut v, 0.0..=max).suffix(" s")).changed() { *t = Time::seconds(v); }
-                        ui.end_row();
-                    };
-                    seconds(ui, "Fade down", &mut settings.attack, 2.0);
-                    seconds(ui, "Fade up", &mut settings.release, 3.0);
-                    seconds(ui, "Hold", &mut settings.hold, 2.0);
-                });
-                ui.add_space(10.0);
+                    });
+                }
                 let ready = self.dialogue.is_some() && self.music.is_some() && self.dialogue != self.music;
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if widgets::accent_button(ui, "Duck", "Lower the music under the speech", ready).clicked() { go = true; }
-                    if widgets::plain_button(ui, "Close", "Close without changing anything", true).clicked() { close = true; }
-                });
+                let buttons = widgets::dialog_buttons(ui, |_| {}, "Cancel", Some(("Duck", ready)));
+                if buttons.primary { go = true; }
+                if buttons.cancel { close = true; }
             });
         if go {
             let (Some(dialogue), Some(music)) = (self.dialogue, self.music) else { return };
@@ -163,9 +153,9 @@ impl NoiseLearner {
             .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
             .frame(super::widgets::dialog_frame(ctx))
             .show(ctx, |ui| {
-                ui.set_width(360.0);
-                ui.label(RichText::new("The quietest moments of the clip are taken as its background noise.").size(theme::SMALL_SIZE).color(theme::TEXT_DIM));
-                ui.add_space(6.0);
+                ui.set_width(440.0);
+                widgets::dialog_title(ui, "Reduce noise", false);
+                widgets::dialog_intro(ui, "The quietest moments of the clip are taken as its background noise.");
                 self.job.progress_ui(ui);
             });
     }

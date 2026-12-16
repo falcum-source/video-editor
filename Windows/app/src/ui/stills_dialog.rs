@@ -62,10 +62,9 @@ impl StillsDialog {
         let modal = egui::Modal::new(egui::Id::new("stills-dialog"))
             .frame(super::widgets::dialog_frame(ctx))
             .show(ctx, |ui| {
-                ui.set_width(400.0);
+                ui.set_width(480.0);
                 let title = if kind == Kind::Frame { "Export frame" } else { "Export GIF" };
                 super::widgets::dialog_title(ui, title, true);
-                ui.add_space(6.0);
                 ui.add_enabled_ui(!busy, |ui| match kind {
                     Kind::Frame => self.frame_options(ui, &project),
                     Kind::Gif => self.gif_options(ui, &project),
@@ -74,86 +73,68 @@ impl StillsDialog {
                     ui.add_space(6.0);
                     ui.add(egui::ProgressBar::new(f64::from_bits(r.progress.load(Ordering::Relaxed)) as f32).show_percentage());
                 }
-                ui.add_space(10.0);
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if let Some(r) = &self.running {
-                        if widgets::plain_button(ui, "Cancel", "Stop exporting", true).clicked() { r.cancel.store(true, Ordering::Relaxed); }
-                        return;
-                    }
-                    if widgets::accent_button(ui, "Export…", "Choose where to save, then export", !busy && !project.is_empty()).clicked() {
-                        self.ask_where(ctx, kind, &project.name);
-                    }
-                    if widgets::plain_button(ui, "Close", "Close without exporting", !busy).clicked() { close = true; }
-                });
+                let running = self.running.is_some();
+                let buttons = widgets::dialog_buttons(ui, |_| {}, if running { "Cancel" } else { "Close" },
+                    if running { None } else { Some(("Export…", !busy && !project.is_empty())) });
+                if buttons.primary { self.ask_where(ctx, kind, &project.name); }
+                if buttons.cancel {
+                    if let Some(r) = &self.running { r.cancel.store(true, Ordering::Relaxed); } else if !busy { close = true; }
+                }
             });
         if let Some(path) = dest { self.start(ctx, editor, kind, path); }
         if close || (modal.should_close() && !busy) { self.kind = None; }
     }
 
     fn frame_options(&mut self, ui: &mut egui::Ui, project: &editor_core::Project) {
-        egui::Grid::new("still-grid").num_columns(2).spacing([12.0, 6.0]).show(ui, |ui| {
-            ui.label("Format");
-            ui.horizontal(|ui| {
-                for f in [StillImageFormat::Png, StillImageFormat::Jpeg] { ui.radio_value(&mut self.still.format, f, f.title()); }
-            });
-            ui.end_row();
-            if self.still.format == StillImageFormat::Jpeg {
-                ui.label("Quality");
-                ui.add(egui::Slider::new(&mut self.still.quality, 0.3..=1.0).show_value(false));
-                ui.end_row();
-            }
-            ui.label("Size");
-            ui.horizontal(|ui| {
-                let mut custom = self.still_width.is_some();
-                ui.radio_value(&mut custom, false, format!("Project ({} × {})", project.settings.width, project.settings.height));
-                ui.radio_value(&mut custom, true, "Width");
-                if custom != self.still_width.is_some() { self.still_width = custom.then_some(1280); }
-                if let Some(w) = &mut self.still_width { ui.add(egui::DragValue::new(w).range(16..=8192).suffix(" px")); }
-            });
-            ui.end_row();
+        widgets::dialog_heading(ui, "Picture");
+        widgets::dialog_row(ui, "Format", |ui| {
+            for f in [StillImageFormat::Png, StillImageFormat::Jpeg] { ui.radio_value(&mut self.still.format, f, f.title()); }
         });
-        ui.label(RichText::new("The frame at the playhead, as the export draws it.").size(theme::SMALL_SIZE).color(theme::TEXT_DIM));
+        if self.still.format == StillImageFormat::Jpeg {
+            widgets::dialog_row(ui, "Quality", |ui| { ui.add(egui::Slider::new(&mut self.still.quality, 0.3..=1.0).show_value(false)); });
+        }
+        widgets::dialog_row(ui, "Size", |ui| {
+            let mut custom = self.still_width.is_some();
+            ui.radio_value(&mut custom, false, format!("Project ({} × {})", project.settings.width, project.settings.height));
+            ui.radio_value(&mut custom, true, "Width");
+            if custom != self.still_width.is_some() { self.still_width = custom.then_some(1280); }
+            if let Some(w) = &mut self.still_width { widgets::scrub(ui, egui::DragValue::new(w).range(16..=8192).suffix(" px")); }
+        });
+        widgets::dialog_hint(ui, "The frame at the playhead, as the export draws it.");
     }
 
     fn gif_options(&mut self, ui: &mut egui::Ui, project: &editor_core::Project) {
         let g = &mut self.gif;
-        egui::Grid::new("gif-grid").num_columns(2).spacing([12.0, 6.0]).show(ui, |ui| {
-            ui.label("Width");
-            ui.add(egui::DragValue::new(&mut g.width).range(AnimatedExportSettings::WIDTH_RANGE.0..=AnimatedExportSettings::WIDTH_RANGE.1).suffix(" px"));
-            ui.end_row();
-            ui.label("Frames a second");
-            ui.add(egui::DragValue::new(&mut g.fps).range(AnimatedExportSettings::FPS_RANGE.0..=AnimatedExportSettings::FPS_RANGE.1));
-            ui.end_row();
-            ui.label("Colours");
-            ui.horizontal(|ui| { for q in AnimatedColorQuality::ALL { ui.radio_value(&mut g.color_quality, q, q.title()); } });
-            ui.end_row();
-            ui.label("");
-            ui.checkbox(&mut g.dithering, "Smooth gradients (dither)").on_hover_text("Fewer bands in skies and shadows; a larger file");
-            ui.end_row();
-            ui.label("Plays");
-            ui.horizontal(|ui| {
-                let mut forever = g.loop_count == 0;
-                ui.radio_value(&mut forever, true, "For ever");
-                ui.radio_value(&mut forever, false, "Times");
-                if forever { g.loop_count = 0; } else {
-                    if g.loop_count == 0 { g.loop_count = 1; }
-                    ui.add(egui::DragValue::new(&mut g.loop_count).range(1..=100));
-                }
-            });
-            ui.end_row();
-            ui.label("Part");
-            ui.horizontal(|ui| {
-                ui.radio_value(&mut self.marked_only, false, "All of it");
-                ui.add_enabled(project.marked_range().is_some(), egui::RadioButton::new(self.marked_only, "In to out"))
-                    .clicked().then(|| self.marked_only = true);
-            });
-            ui.end_row();
+        widgets::dialog_heading(ui, "Picture");
+        widgets::dialog_row(ui, "Width", |ui| {
+            widgets::scrub(ui, egui::DragValue::new(&mut g.width).range(AnimatedExportSettings::WIDTH_RANGE.0..=AnimatedExportSettings::WIDTH_RANGE.1).suffix(" px"));
+        });
+        widgets::dialog_row(ui, "Frames a second", |ui| {
+            widgets::scrub(ui, egui::DragValue::new(&mut g.fps).range(AnimatedExportSettings::FPS_RANGE.0..=AnimatedExportSettings::FPS_RANGE.1));
+        });
+        widgets::dialog_row(ui, "Colours", |ui| { for q in AnimatedColorQuality::ALL { ui.radio_value(&mut g.color_quality, q, q.title()); } });
+        widgets::dialog_row(ui, "Dither", |ui| { ui.checkbox(&mut g.dithering, "Smooth gradients"); });
+        widgets::dialog_hint(ui, "Fewer bands in skies and shadows; a larger file.");
+        widgets::dialog_heading(ui, "Playing");
+        widgets::dialog_row(ui, "Plays", |ui| {
+            let mut forever = g.loop_count == 0;
+            ui.radio_value(&mut forever, true, "For ever");
+            ui.radio_value(&mut forever, false, "Times");
+            if forever { g.loop_count = 0; } else {
+                if g.loop_count == 0 { g.loop_count = 1; }
+                widgets::scrub(ui, egui::DragValue::new(&mut g.loop_count).range(1..=100));
+            }
+        });
+        widgets::dialog_row(ui, "Part", |ui| {
+            ui.radio_value(&mut self.marked_only, false, "All of it");
+            ui.add_enabled(project.marked_range().is_some(), egui::RadioButton::new(self.marked_only, "In to out"))
+                .clicked().then(|| self.marked_only = true);
         });
         g.range = match project.marked_range() { Some(r) if self.marked_only => ExportRange::Range(r), _ => ExportRange::Whole };
         let (w, h) = g.size(&project.settings);
         let frames = g.frames(project).len();
         let mb = g.estimated_file_size(project) as f64 / 1e6;
-        ui.label(RichText::new(format!("{w} × {h}, {frames} frames, about {mb:.1} MB")).size(theme::SMALL_SIZE).color(theme::TEXT_DIM));
+        widgets::dialog_hint(ui, &format!("{w} × {h}, {frames} frames, about {mb:.1} MB"));
     }
 
     fn ask_where(&mut self, ctx: &egui::Context, kind: Kind, name: &str) {

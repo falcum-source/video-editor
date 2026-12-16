@@ -441,3 +441,75 @@ pub fn rate_text(rate: editor_core::FrameRate) -> String {
     let fps = rate.per_second();
     if (fps - fps.round()).abs() < 0.001 { format!("{fps:.0} fps") } else { format!("{fps:.2} fps") }
 }
+
+/// The width of the setting names at the left of a dialog (and of Preferences), so every dialog's controls line up.
+pub const NAME_WIDTH: f32 = 150.0;
+
+/// A named group of settings in a dialog: small spaced capitals and a hairline across.
+pub fn dialog_heading(ui: &mut Ui, title: &str) {
+    ui.add_space(10.0);
+    ui.horizontal(|ui| {
+        ui.label(spaced(&title.to_uppercase(), theme::bold(10.5), *theme::TEXT_DIM, 1.0));
+        let (line, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 10.0), Sense::hover());
+        ui.painter().hline(line.x_range(), line.center().y, egui::Stroke::new(1.0_f32, theme::LINE));
+    });
+    ui.add_space(2.0);
+}
+
+/// One setting: its name in the fixed column, then its controls.
+pub fn dialog_row(ui: &mut Ui, name: &str, add: impl FnOnce(&mut Ui)) {
+    ui.horizontal(|ui| {
+        ui.set_min_height(theme::ROW + 2.0);
+        row_name(ui, name, NAME_WIDTH);
+        add(ui);
+    });
+}
+
+/// A setting whose controls take more than one line: the name stays on the first line.
+pub fn dialog_tall_row(ui: &mut Ui, name: &str, add: impl FnOnce(&mut Ui)) {
+    ui.horizontal_top(|ui| {
+        row_name(ui, name, NAME_WIDTH);
+        ui.vertical(|ui| {
+            ui.add_space(4.0);
+            add(ui);
+        });
+    });
+    ui.add_space(4.0);
+}
+
+/// Small grey words under the setting they explain, lined up with the controls.
+pub fn dialog_hint(ui: &mut Ui, text: &str) {
+    ui.add_space(2.0);
+    ui.horizontal_top(|ui| {
+        ui.add_space(NAME_WIDTH + ui.spacing().item_spacing.x);
+        ui.add(egui::Label::new(egui::RichText::new(text).size(theme::SMALL_SIZE).color(theme::TEXT_DIM)).wrap());
+    });
+}
+
+/// Grey words across the whole dialog (what it does, before the settings).
+pub fn dialog_intro(ui: &mut Ui, text: &str) {
+    ui.add(egui::Label::new(egui::RichText::new(text).size(theme::SMALL_SIZE).color(theme::TEXT_DIM)).wrap());
+    ui.add_space(2.0);
+}
+
+/// What the buttons at the foot of a dialog were pressed for.
+#[derive(Clone, Copy, Default)]
+pub struct DialogButtons { pub cancel: bool, pub primary: bool }
+
+/// The foot of a dialog, the same everywhere: a line, then (at the left) anything extra, and at the right the
+/// primary button last with Cancel (or Close) before it. Esc does what Cancel does; the caller reads it.
+pub fn dialog_buttons(ui: &mut Ui, left: impl FnOnce(&mut Ui), cancel: &str, primary: Option<(&str, bool)>) -> DialogButtons {
+    let mut out = DialogButtons::default();
+    ui.add_space(6.0);
+    ui.separator();
+    ui.horizontal(|ui| {
+        left(ui);
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            if let Some((text, enabled)) = primary {
+                if accent_button(ui, text, text, enabled).clicked() { out.primary = true; }
+            }
+            if plain_button(ui, cancel, cancel, true).clicked() { out.cancel = true; }
+        });
+    });
+    out
+}
