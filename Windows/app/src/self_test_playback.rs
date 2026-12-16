@@ -902,6 +902,7 @@ fn stacked_play(r: &mut Report, tag: &str, media_dir: &Path, path: &Path, (w, h,
     let (mut waiting_decode, mut waiting_draw) = (0u32, 0u32);
     let mut draw_ms: Vec<f64> = vec![];
     let mut own_ms: Vec<f64> = vec![];
+    let mut wrong = 0u32;
     while start.elapsed().as_secs_f64() < 3.9 {
         let began = Instant::now();
         let out = (start.elapsed().as_secs_f64() * fps as f64) as u64;
@@ -909,7 +910,12 @@ fn stacked_play(r: &mut Report, tag: &str, media_dir: &Path, path: &Path, (w, h,
         let layers = build_layers(&project, &timeline, t, media_dir, true, &mut |f: &Path, s: Time, _| server.frame(f, s, true, canvas.width));
         let pictures = exact(&layers, t);
         let k = Key::new(t, 1, canvas, &layers);
-        let on_time = pictures && matches!(program.show(k, || scene(t, layers)), Shown::Ready(_));
+        let expected = crate::ui::program::made_from(&layers);
+        let on_time = pictures && match program.show(k, || scene(t, layers)) {
+            // A frame drawn from other pictures than this moment's: another moment shown for a refresh.
+            Shown::Ready(d) => { if d.made_from != expected { wrong += 1; } true }
+            Shown::Drawing => false,
+        };
         // The next frames, from what reading ahead has decoded, as the preview draws them ahead.
         for a in 1..=4 {
             let ahead = at(out + a);
@@ -943,6 +949,8 @@ fn stacked_play(r: &mut Report, tag: &str, media_dir: &Path, path: &Path, (w, h,
     let (draw_median, draw_worst) = spread(draw_ms);
     let (own_median, own_worst) = spread(own_ms);
     let info = program.renderer().unwrap_or_default();
+    r.check(&format!("{tag}: every frame shown is its own moment's"), wrong == 0,
+            format!("{wrong} refreshes showed a frame drawn from other pictures than the moment's"));
     r.check(&format!("{tag}: dropped frames"), frames > 0,
             format!("{name}, {n_layers} layers, {fps} fps out: {dropped} of {frames} frames dropped ({:.1}%): {waiting_decode} waiting for decoding, {waiting_draw} for drawing",
                     dropped as f64 * 100.0 / frames.max(1) as f64));
@@ -1018,6 +1026,7 @@ fn long_play(r: &mut Report, project: &editor_core::Project, media_dir: &Path, s
     let (mut memory_peak, mut memory_minute_two, mut memory_end) = (memory_start, None, memory_start);
     let (mut late, mut frames, mut current, mut got) = (0u32, 0u32, i64::MIN, false);
     let (mut run, mut longest_run) = (0u32, 0u32);
+    let mut wrong = 0u32;
     let mut by_minute: Vec<(u32, u32)> = vec![];
     let mut clock = first;
     while start.elapsed().as_secs_f64() < seconds {
@@ -1028,7 +1037,11 @@ fn long_play(r: &mut Report, project: &editor_core::Project, media_dir: &Path, s
         let layers = build_layers(&project, &timeline, t, media_dir, true, &mut |f: &Path, s: Time, _| server.frame(f, s, true, canvas.width));
         let ready = exact(&layers, t);
         let k = Key::new(t, 1, canvas, &layers);
-        let on_time = ready && matches!(program.show(k, || scene(t, layers)), Shown::Ready(_));
+        let expected = crate::ui::program::made_from(&layers);
+        let on_time = ready && match program.show(k, || scene(t, layers)) {
+            Shown::Ready(d) => { if d.made_from != expected { wrong += 1; } true }
+            Shown::Drawing => false,
+        };
         // The next frames, from what reading ahead has decoded, as the preview draws them ahead.
         for a in 1..=3 {
             let ahead = Time((n + a) * frame.0);
@@ -1074,6 +1087,8 @@ fn long_play(r: &mut Report, project: &editor_core::Project, media_dir: &Path, s
                     minutes.join(" "), server.budget() as f64 / (1 << 20) as f64));
     // The picture is always the frame the sound is in (never ahead of it); a late picture leaves the one before up.
     let frame_ms = frame.as_seconds() * 1000.0;
+    r.check("long play: every frame shown is its own moment's", wrong == 0,
+            format!("{wrong} refreshes showed a frame drawn from other pictures than the moment's"));
     r.check("long play: the picture against the sound", frames > 0,
             format!("the picture is the sound's own frame; at worst it stayed {longest_run} frame(s) behind ({:.0} ms)", longest_run as f64 * frame_ms));
     let sound = (clock - first).as_seconds();
