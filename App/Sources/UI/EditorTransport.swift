@@ -7,6 +7,7 @@ struct EditorTransport: View {
     let player: PlayerEngine
     @Environment(\.dynamicTypeSize) private var typeSize
     @State private var playing = false
+    @State private var locator: TimelineLocator.Request?
     @State private var markers = MarkerBounds([], at: .zero)
 
     var body: some View {
@@ -29,6 +30,14 @@ struct EditorTransport: View {
             }
         }
         .buttonStyle(.plain)
+        .popover(item: $locator) { request in
+            TimelineLocator(model: model, request: request)
+                .frame(idealWidth: 348, idealHeight: 270)
+                .presentationCompactAdaptation(.sheet)
+                .presentationDetents(typeSize.isAccessibilitySize ? [.large] : [.height(270), .large])
+                .presentationBackground(Studio.panel)
+                .preferredColorScheme(.dark)
+        }
         .onReceive(player.$isPlaying.removeDuplicates()) { value in
             if playing != value { playing = value }
         }
@@ -43,7 +52,7 @@ struct EditorTransport: View {
                             : AnyLayout(VStackLayout(alignment: .leading, spacing: 2))
         return HStack(spacing: 0) {
             layout {
-                TransportTimecode(rate: rate, clock: player.clock, inline: inline)
+                TransportTimecode(rate: rate, clock: player.clock, inline: inline, locate: locate)
                 if inline {
                     Text("/")
                         .font(.system(size: 12, weight: .medium))
@@ -80,9 +89,25 @@ struct EditorTransport: View {
                     .accessibilityHidden(true)
                 }
             }
+            .frame(minHeight: 44)
+            .overlay {
+                // Keep the static clock readable separately from the duration.
+                Color.clear.contentShape(Rectangle())
+                    .onTapGesture(perform: locate)
+                    .accessibilityHidden(true)
+            }
+            .help("Go to Time")
             TransportRangeButton(model: model)
                 .disabled(!model.isOpen || model.isDragging || model.project.isEmpty || model.isRecordingVoiceOver)
         }
+    }
+
+    private func locate() {
+        guard model.keyboardReady, !model.project.isEmpty else { return }
+        model.player.pause()
+        let address = TimelineAddress(rate: model.project.settings.frameRate, duration: model.project.duration,
+                                      origin: player.time)
+        locator = TimelineLocator.Request(target: model.commandTarget, address: address)
     }
 }
 
@@ -92,6 +117,7 @@ private struct TransportTimecode: View {
     let rate: FrameRate
     let clock: PlayheadClock
     let inline: Bool
+    let locate: () -> Void
     @State private var displayedFrame: Int64?
 
     var body: some View {
@@ -107,6 +133,8 @@ private struct TransportTimecode: View {
             .accessibilityLabel("Playhead time")
             .accessibilityValue(label)
             .accessibilityIdentifier("editor.timecode")
+            .accessibilityHint("Double tap to go to a time or frame.")
+            .accessibilityAction { locate() }
             .onReceive(clock.$time.map { rate.frameIndex(at: $0) }.removeDuplicates()) { index in
                 if displayedFrame != index { displayedFrame = index }
             }

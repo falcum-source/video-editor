@@ -83,6 +83,61 @@ final class TransportRangeTests: XCTestCase {
     }
 
     @MainActor
+    func testLocateFromClockKeepsDraftUntilGoAndSupportsOffsets() {
+        continueAfterFailure = false
+        let device = XCUIDevice.shared
+        let before = device.orientation
+        device.orientation = UIDevice.current.userInterfaceIdiom == .pad ? .landscapeLeft : .portrait
+        defer { device.orientation = before }
+
+        let app = XCUIApplication()
+        app.launchArguments = ["-demo"]
+        app.launch()
+        XCTAssertTrue(app.buttons["editor.play"].waitForHittable(timeout: 30))
+        let clock = app.staticTexts["editor.timecode"]
+        let field = app.textFields["locator.input"]
+        let go = app.buttons["locator.go"]
+        func open() {
+            XCTAssertTrue(clock.waitForHittable())
+            clock.tap()
+            XCTAssertTrue(field.waitForHittable())
+        }
+        func expect(_ value: String) {
+            let match = NSPredicate(format: "value == %@", value)
+            XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: match, object: clock)],
+                                          timeout: 5), .completed)
+        }
+        app.buttons["Go to start"].tap()
+        open()
+        field.tap()
+        field.typeText("99")
+        XCTAssertFalse(go.isEnabled)
+        app.buttons["locator.cancel"].tap()
+        expect("00:00:00:00")
+
+        open()
+        field.tap()
+        field.typeText("102")
+        let more = app.buttons["Add one frame"]
+        XCTAssertTrue(more.waitForHittable())
+        more.tap()
+        XCTAssertEqual(field.value as? String, "00:00:01:03")
+        XCTAssertTrue(go.waitForHittable())
+        let shot = XCTAttachment(screenshot: app.editorScreenshot())
+        shot.name = "Go to Time at an exact frame"
+        shot.lifetime = .keepAlways
+        add(shot)
+        go.tap()
+        expect("00:00:01:03")
+
+        open()
+        app.buttons["Frames"].tap()
+        field.tap()
+        field.typeText("-2\n")
+        expect("00:00:01:01")
+    }
+
+    @MainActor
     func testFrameInclusiveOutAndNavigation() {
         continueAfterFailure = false
         let device = XCUIDevice.shared

@@ -310,6 +310,7 @@ private struct CommandInput: View {
     let submit: (ActionArgument) -> Void
 
     @State private var input = ""
+    @State private var paused: Time?
     @State private var media: UUID?
     @FocusState private var typing: Bool
 
@@ -357,10 +358,10 @@ private struct CommandInput: View {
 
     private var numberField: some View {
         let time = action.parameter?.kind == .time
-        let label = time ? "Time in seconds" : "Speed multiplier"
+        let label = time ? "Seconds, timecode or frames" : "Speed multiplier"
         return VStack(alignment: .leading, spacing: 6) {
             TextField(label, text: $input)
-                .keyboardType(.decimalPad)
+                .keyboardType(time ? .numbersAndPunctuation : .decimalPad)
                 .focused($typing)
                 .onSubmit(submitInput)
                 .padding(.horizontal, 10)
@@ -368,11 +369,26 @@ private struct CommandInput: View {
                 .background(PaletteColour.card, in: RoundedRectangle(cornerRadius: 5))
                 .accessibilityLabel(label)
                 .accessibilityIdentifier("commands.argument")
-                .onAppear { typing = true }
+                .onAppear {
+                    if time && paused == nil {
+                        model.player.pause()
+                        paused = model.player.time
+                    }
+                    typing = true
+                }
             if time {
                 let rate = model.project.settings.frameRate
-                Text("Timeline end · \(rate.timecode(model.project.duration))")
-                    .monospacedDigit()
+                if input.isEmpty {
+                    Text("Seconds · HH:MM:SS:FF · 42f · +5f or -5f")
+                } else {
+                    switch destination {
+                    case .success(let time):
+                        Text("Go to \(rate.timecode(time))").monospacedDigit()
+                    case .failure(let issue):
+                        Text(issue.rawValue).foregroundStyle(Studio.gold)
+                    }
+                }
+                Text("Timeline end · \(rate.timecode(model.project.duration))").monospacedDigit()
             } else if let min = action.parameter?.minimum, let max = action.parameter?.maximum {
                 Text("\(min.formatted())× to \(max.formatted())× · 1× is normal speed")
             }
@@ -380,20 +396,23 @@ private struct CommandInput: View {
         .font(.subheadline)
     }
 
+    private var destination: Result<Time, TimelineAddress.Issue> {
+        TimelineAddress(rate: model.project.settings.frameRate, duration: model.project.duration,
+                        origin: paused ?? model.player.time).read(input, unit: .seconds)
+    }
+
     private var argument: ActionArgument? {
         let value: ActionArgument
         if action.parameter?.kind == .media {
             guard let media else { return nil }
             value = .id(media)
+        } else if action.parameter?.kind == .time {
+            guard let time = try? destination.get() else { return nil }
+            value = .time(time)
         } else {
             let text = input.trimmingCharacters(in: .whitespacesAndNewlines).replacingOccurrences(of: ",", with: ".")
             guard let number = Double(text), number.isFinite else { return nil }
-            if action.parameter?.kind == .time {
-                guard number >= 0, number <= model.project.duration.seconds else { return nil }
-                value = .time(model.project.settings.frameRate.snap(Time(seconds: number)))
-            } else {
-                value = .number(number)
-            }
+            value = .number(number)
         }
         return action.isEnabled(model, argument: value) ? value : nil
     }
