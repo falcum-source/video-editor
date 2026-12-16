@@ -219,6 +219,9 @@ fn key_name(key: Key) -> &'static str {
     KEY_NAMES.iter().find(|(k, _)| *k == key).map(|(_, n)| *n).unwrap_or_else(|| key.name())
 }
 
+/// A key's name as the drawing and the lists show it ("Left", "=", "Z").
+pub fn key_label(key: Key) -> &'static str { key_name(key) }
+
 /// Keys the person may give a command: not Esc, Tab or Enter on their own, which close windows and move between
 /// controls.
 pub fn assignable(keys: Keys) -> bool { !(matches!(keys.key, Key::Escape | Key::Tab | Key::Enter) && keys.mods == NONE) }
@@ -383,9 +386,54 @@ pub fn final_cut() -> Vec<Binding> {
     out
 }
 
+/// DaVinci Resolve's keys (Edit page, Windows) for the commands this editor has, where they differ from Premiere's;
+/// the rest stay Premiere's. For hands that know Resolve.
+const DAVINCI_KEYS: &[Binding] = &[
+    k(Action::Undo, CTRL, Key::Z),
+    k(Action::Redo, CTRL_SHIFT, Key::Z),
+    k(Action::Split, CTRL, Key::Backslash),
+    k(Action::ToolSelect, NONE, Key::A),
+    k(Action::ToolRazor, NONE, Key::B),
+    k(Action::ToolRipple, NONE, Key::T),
+    k(Action::Delete, NONE, Key::Backspace),
+    k(Action::RippleDelete, SHIFT, Key::Delete),
+    k(Action::MarkIn, NONE, Key::I),
+    k(Action::MarkOut, NONE, Key::O),
+    k(Action::GoToIn, SHIFT, Key::I),
+    k(Action::GoToOut, SHIFT, Key::O),
+    k(Action::ClearInOut, ALT, Key::X),
+    k(Action::AddMarker, NONE, Key::M),
+    k(Action::NextMarker, SHIFT, Key::ArrowDown),
+    k(Action::PreviousMarker, SHIFT, Key::ArrowUp),
+    k(Action::NextEdit, NONE, Key::ArrowDown),
+    k(Action::PreviousEdit, NONE, Key::ArrowUp),
+    k(Action::InsertSource, NONE, Key::F9),
+    k(Action::OverwriteSource, NONE, Key::F10),
+    k(Action::MatchFrame, NONE, Key::F),
+    k(Action::ZoomIn, CTRL, Key::Equals),
+    k(Action::ZoomOut, CTRL, Key::Minus),
+    k(Action::ZoomFit, SHIFT, Key::Z),
+    k(Action::ToggleSnap, NONE, Key::N),
+    k(Action::Speed, CTRL, Key::R),
+    k(Action::AddTransition, CTRL, Key::T),
+    k(Action::Unlink, CTRL_ALT, Key::L),
+    k(Action::FullScreen, CTRL, Key::F),
+];
+
+/// DaVinci Resolve's keys where it has them, Premiere's for the rest (as `final_cut`).
+pub fn davinci_resolve() -> Vec<Binding> {
+    let mut out: Vec<Binding> = PREMIERE.iter().copied()
+        .filter(|b| !DAVINCI_KEYS.iter().any(|f| f.action == b.action || f.keys == b.keys)).collect();
+    out.extend_from_slice(DAVINCI_KEYS);
+    out
+}
+
 /// The ready-made key sets the Keyboard Shortcuts window offers.
-pub fn key_sets() -> [(&'static str, Vec<Binding>); 2] {
-    [("Premiere Pro", PREMIERE.to_vec()), ("Final Cut Pro", final_cut())]
+/// The first is what the app starts with (it began from Premiere Pro's keys, so the two are the same until you
+/// change one of them).
+pub fn key_sets() -> [(&'static str, Vec<Binding>); 4] {
+    [("Destinova default", PREMIERE.to_vec()), ("Premiere Pro", PREMIERE.to_vec()), ("Final Cut Pro", final_cut()),
+     ("DaVinci Resolve", davinci_resolve())]
 }
 
 // MARK: The keys in use
@@ -605,6 +653,25 @@ mod tests {
         assert_eq!(action_of(&set, Keys { mods: SHIFT, key: Key::Num6 }), Some(Action::ToggleMixer));
         // Round trip through the file.
         assert_eq!(from_json(&to_json(&set)).unwrap().len(), set.len());
+    }
+
+    #[test]
+    fn every_key_set_gives_no_key_two_commands_and_has_the_commands_it_names() {
+        for (name, set) in key_sets() {
+            for (i, a) in set.iter().enumerate() {
+                for b in &set[i + 1..] { assert!(a.keys != b.keys, "{name}: {} is both {:?} and {:?}", a.keys.text(), a.action, b.action); }
+                assert!(assignable(a.keys), "{name}");
+                assert!(Action::ALL.contains(&a.action));
+            }
+            assert_eq!(from_json(&to_json(&set)).unwrap().len(), set.len(), "{name}");
+        }
+        let resolve = davinci_resolve();
+        assert_eq!(action_of(&resolve, Keys { mods: NONE, key: Key::B }), Some(Action::ToolRazor));
+        assert_eq!(action_of(&resolve, Keys { mods: SHIFT, key: Key::Delete }), Some(Action::RippleDelete));
+        assert_eq!(action_of(&resolve, Keys { mods: NONE, key: Key::F9 }), Some(Action::InsertSource));
+        // A command Resolve has no key for here keeps Premiere's.
+        assert_eq!(action_of(&resolve, Keys { mods: SHIFT, key: Key::Num6 }), Some(Action::ToggleMixer));
+        assert_eq!(key_sets().len(), 4);
     }
 
     #[test]
