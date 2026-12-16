@@ -146,17 +146,17 @@ private struct PanelGuide: View {
                             .frame(width: line.width, height: line.height)
                             .position(x: line.midX, y: line.midY)
                     }
-                    RoundedRectangle(cornerRadius: 6)
+                    Rectangle()
                         .fill(tint.opacity(0.16))
-                        .overlay { RoundedRectangle(cornerRadius: 6).strokeBorder(tint, lineWidth: 2) }
+                        .overlay { Rectangle().strokeBorder(tint, lineWidth: 2) }
                         .frame(width: rect.width, height: rect.height)
                         .position(x: rect.midX, y: rect.midY)
                         .animation(reduceMotion ? nil : .snappy(duration: 0.16), value: rect)
                 }
                 Label("Float", systemImage: "rectangle.on.rectangle")
                     .frame(width: target.width, height: target.height)
-                    .background(floating ? Color.mint : Color(red: 0.12, green: 0.14, blue: 0.18), in: .rect(cornerRadius: 8))
-                    .overlay { RoundedRectangle(cornerRadius: 8).strokeBorder(Color.mint) }
+                    .background(floating ? Color.mint : Color(red: 0.12, green: 0.14, blue: 0.18))
+                    .overlay { Rectangle().strokeBorder(Color.mint) }
                     .foregroundStyle(floating ? Color.black : Color.white)
                     .position(x: target.midX, y: target.midY)
                 VStack(spacing: 3) {
@@ -166,8 +166,8 @@ private struct PanelGuide: View {
                         .multilineTextAlignment(.center).lineLimit(2).minimumScaleFactor(0.8)
                 }
                 .frame(width: 200, height: 54)
-                .background(Color(red: 0.106, green: 0.118, blue: 0.149), in: .rect(cornerRadius: 7))
-                .overlay { RoundedRectangle(cornerRadius: 7).strokeBorder(tint) }
+                .background(WorkspaceStrip.surface)
+                .overlay { Rectangle().strokeBorder(tint) }
                 .shadow(color: .black.opacity(0.4), radius: 5, y: 3)
                 .offset(y: drag.point.y < 90 ? 62 : -62)
                 .animation(reduceMotion ? nil : .snappy(duration: 0.16), value: drag.point.y < 90)

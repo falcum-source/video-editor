@@ -61,7 +61,7 @@ private struct FloatingSurface<Content: View, Controls: View>: View {
 
     @State private var startedIn: CGSize?
     @GestureState private var motion: FloatingPreview? = nil
-    private let slate = Color(red: 0.106, green: 0.118, blue: 0.149)
+    private let slate = WorkspaceStrip.surface
     private let sky = Color(red: 0.49, green: 0.75, blue: 1)
 
     var body: some View {
@@ -74,24 +74,23 @@ private struct FloatingSurface<Content: View, Controls: View>: View {
                 controls
             }
             .foregroundStyle(front ? sky : Color.secondary)
-            .background(Color.white.opacity(front ? 0.06 : 0.02))
-            Divider()
+            .background { WorkspaceStrip() }
             content
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .safeAreaInset(edge: .bottom, alignment: .trailing, spacing: 0) { resizeHandle }
         }
         .frame(width: frame.width, height: frame.height)
         .background(slate)
-        .clipShape(.rect(cornerRadius: 6))
+        .clipped()
         .overlay {
-            RoundedRectangle(cornerRadius: 6)
-                .strokeBorder(front ? sky.opacity(0.7) : Color.white.opacity(0.18))
+            Rectangle()
+                .strokeBorder(front ? Color.white.opacity(0.24) : WorkspaceStrip.edge)
                 .allowsHitTesting(false)
         }
         // Shadow the fixed silhouette, so moving a live video never requires
         // deriving a new shadow mask from the contents of the window.
         .background {
-            RoundedRectangle(cornerRadius: 6)
+            Rectangle()
                 .fill(slate)
                 .shadow(color: .black.opacity(0.55), radius: front ? 12 : 6, y: 5)
                 .allowsHitTesting(false)
@@ -100,14 +99,14 @@ private struct FloatingSurface<Content: View, Controls: View>: View {
         .simultaneousGesture(TapGesture().onEnded { bringForward() })
         .overlay(alignment: .topLeading) {
             if active?.resizing == true {
-                RoundedRectangle(cornerRadius: 6)
+                Rectangle()
                     .fill(sky.opacity(0.10))
-                    .overlay { RoundedRectangle(cornerRadius: 6).strokeBorder(sky, lineWidth: 2) }
+                    .overlay { Rectangle().strokeBorder(sky, lineWidth: 2) }
                     .overlay(alignment: .bottomTrailing) {
                         Text("\(Int(preview.width)) × \(Int(preview.height))")
                             .font(.caption.bold().monospacedDigit())
                             .padding(8)
-                            .background(slate, in: .rect(cornerRadius: 5))
+                            .background(slate)
                             .padding(6)
                     }
                     .frame(width: preview.width, height: preview.height)
@@ -123,10 +122,7 @@ private struct FloatingSurface<Content: View, Controls: View>: View {
     }
 
     private var title: some View {
-        Label { Text(pane.rawValue) } icon: { WorkspaceGrip() }
-            .font(.footnote.bold())
-            .lineLimit(1)
-            .padding(.leading, 10)
+        WorkspaceTab(title: pane.rawValue, selected: true)
             .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
             .contentShape(Rectangle())
             .gesture(drag(resizing: false))

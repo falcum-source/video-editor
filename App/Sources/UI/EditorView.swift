@@ -106,6 +106,7 @@ struct EditorView: View {
                                         } else {
                                             if !sideBySide {
                                                 panelHeader("Program", note: resolution, panel: .monitor)
+                                                    .background { WorkspaceStrip() }
                                             }
                                             preview
                                         }
@@ -277,6 +278,7 @@ struct EditorView: View {
                     panelHeader("Program", note: resolution, panel: .monitor, arranged: true)
                         .modifier(PanelToolbar(scroll: true))
                         .padding(.trailing, arrangement.usesOriginalHeader(.program) ? 44 : 0)
+                        .background { WorkspaceStrip() }
                     preview
                     EditorTransport(model: model, player: model.player).frame(height: 48)
                 }
@@ -422,7 +424,7 @@ struct EditorView: View {
                 }
                 .accessibilityLabel("Combine effects tabs")
             }
-            .background(Studio.canvas)
+            .background { WorkspaceStrip() }
             effectsPanel(controls: true, paired: true)
         }
         .background(Studio.panel)
@@ -452,7 +454,7 @@ struct EditorView: View {
         let items: [Tab] = separate ? [first, .effects] : [first, .effects, .controls]
         return GeometryReader { area in
             let movable = first == .project
-            let narrow = area.size.width < (movable ? 274 : 228) && !separate
+            let narrow = area.size.width < 228 && !separate
             HStack(spacing: 0) {
                 ForEach(items, id: \.self) { item in
                     let paired = separate || (first == .timeline && splitEffects)
@@ -464,7 +466,7 @@ struct EditorView: View {
                         let symbol = item == .effects ? "sparkles" : (item == .controls ? "slider.horizontal.3" : "rectangle.stack")
                         let iconOnly = (narrow && (item != .effects || area.size.width < 160))
                             || (typeSize.isAccessibilitySize && area.size.width < 420)
-                        WorkspaceTab(title: item.rawValue, selected: active, movable: movable,
+                        WorkspaceTab(title: item.rawValue, selected: active,
                                      compactSymbol: iconOnly ? symbol : nil)
                     }
                     .buttonStyle(.plain)
@@ -476,7 +478,7 @@ struct EditorView: View {
             }
         }
         .frame(height: 44)
-        .background(Studio.canvas)
+        .background { WorkspaceStrip() }
     }
 
     @ViewBuilder
@@ -534,6 +536,7 @@ struct EditorView: View {
             .disabled(model.isDragging)
             .modifier(PanelToolbar(scroll: docked && savedPanels.custom != nil))
             .padding(.trailing, docked && savedPanels.custom != nil && arrangement.usesOriginalHeader(.sequence) ? 44 : 0)
+            .background { WorkspaceStrip() }
             if !docked && (tab == .effects || tab == .controls) {
                 if splitEffects {
                     mobileEffects
@@ -548,7 +551,7 @@ struct EditorView: View {
                     .overlay(alignment: .leading) { multiSelectButton }
                     // A gesture reapplies its original tracks, overwriting any second-finger edit.
                     .disabled(model.isDragging)
-                    .background(Color(uiColor: .tertiarySystemBackground))
+                    .background(WorkspaceStrip.surface)
                 EditorTimeline(model: model, duckingTrack: $duckingTrack) { cut = TransitionCut(id: $0) }
             }
         }
