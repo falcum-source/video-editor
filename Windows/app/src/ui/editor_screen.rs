@@ -302,6 +302,7 @@ impl EditorScreen {
         self.shuttle_step(ctx);
         // 1–9 cut between angles while the multicam view shows.
         if self.multicam_view && !busy { super::multicam::multicam_keys(ctx, &mut self.editor); }
+        if !busy { let p = self.editor.project().clone(); self.source.angle_keys(ctx, &p); }
         let used = shortcuts::pressed(&shortcuts::current(), &ctx.input(|i| i.events.clone()), ctx.wants_keyboard_input() || busy);
         shortcuts::consume(ctx, &used);
         if self.editor.is_dragging() && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) { self.editor.cancel_drag(); }
@@ -752,6 +753,45 @@ impl EditorScreen {
         true
     }
 
+    /// The clip Match frame and Reveal work on: the selected one if it is under the playhead (or any selected one for
+    /// Reveal), else the topmost picture clip there.
+    fn clip_for_match(&self, anywhere: bool) -> Option<editor_core::Clip> {
+        let p = self.editor.project();
+        let at = self.editor.playhead();
+        if let Some(c) = self.editor.selected_clip().filter(|c| anywhere || c.range().contains(at)) { return Some(c.clone()); }
+        p.tracks.iter().rev().filter(|t| t.kind == TrackKind::Video).find_map(|t| t.clip_at(at)).cloned()
+    }
+
+    /// Match frame (F): the clip under the playhead's file in the Source monitor, on the frame the timeline shows.
+    /// A multicam clip opens its sequence with the angle it shows.
+    fn match_frame(&mut self) {
+        let Some(clip) = self.clip_for_match(false) else {
+            self.editor.show_message("Put the playhead on a clip (or select one) to match its frame.");
+            return;
+        };
+        let p = self.editor.project();
+        let Some(item) = p.media_item(clip.media_id) else { return };
+        let multicam = p.nested_sequence(clip.media_id).is_some_and(|s| s.multicam.is_some());
+        if !(matches!(item.kind, editor_core::MediaKind::Video | editor_core::MediaKind::Image | editor_core::MediaKind::Audio) || multicam) {
+            self.editor.show_message("Match frame works on footage and multicam clips.");
+            return;
+        }
+        let at = clip.source_time(self.editor.playhead().clamped(clip.start, clip.end()));
+        self.source.open_at(&self.editor, clip.media_id, at);
+        if multicam { self.source.angle = clip.multicam_angle.unwrap_or(0).max(0) as usize; }
+        self.workspaces.focus(Panel::Source);
+    }
+
+    /// Reveal in Project panel: the selected clip's media is shown and selected in the list.
+    fn reveal_in_bin(&mut self) {
+        let Some(clip) = self.clip_for_match(true) else {
+            self.editor.show_message("Select a clip to find it in the Project panel.");
+            return;
+        };
+        self.bin.reveal(self.editor.project(), clip.media_id);
+        self.workspaces.focus(Panel::Project);
+    }
+
     /// Insert or Overwrite from the Source monitor onto the patched tracks; the playhead goes to the end of what was
     /// placed, as in Premiere.
     fn source_edit(&mut self, mode: editor_core::SourceEditMode, fit_to_fill: bool) {
@@ -760,8 +800,16 @@ impl EditorScreen {
         let playhead = self.editor.playhead();
         let mut placed = None;
         let name = if fit_to_fill { "Fit to fill" } else { mode.title() };
-        self.editor.edit(name, |p| super::source_monitor::source_edit(p, media, mode, playhead, &targets, fit_to_fill)
-            .map(|c| placed = c.first().map(|c| (c.id, c.end()))));
+        let angle = self.source.angle as i64;
+        self.editor.edit(name, |p| {
+            let clips = super::source_monitor::source_edit(p, media, mode, playhead, &targets, fit_to_fill)?;
+            // A multicam source goes on showing the angle picked in the grid.
+            if p.nested_sequence(media).is_some_and(|s| s.multicam.is_some()) {
+                for c in &clips { p.adjust(c.id, |c| c.multicam_angle = Some(angle))?; }
+            }
+            placed = clips.first().map(|c| (c.id, c.end()));
+            Ok(())
+        });
         if let Some((id, end)) = placed {
             super::multi_select::select_only(&mut self.editor, id);
             self.editor.seek(end);
@@ -800,6 +848,8 @@ impl EditorScreen {
             InsertSource | OverwriteSource => self.source.media().is_some_and(|m| p.source_range_of(m).is_some() || p.media_item(m).is_some_and(|i| !i.has_length())),
             Lift | Extract => p.marked_range().is_some(),
             NudgeBackFive | NudgeForwardFive => self.timeline.trim_edit.is_some(),
+            MatchFrame => !p.is_empty(),
+            RevealInBin => clip.is_some(),
             PipLayout => self.editor.selected_ids().iter().any(|id| p.locate(*id).is_some_and(|(t, _)| p.tracks[t].kind == TrackKind::Video && !p.tracks[t].locked)),
             Group => self.editor.selected_ids().len() > 1 && unlocked,
             Ungroup => self.editor.selected_ids().iter().any(|id| p.is_grouped(*id)),
@@ -866,6 +916,8 @@ impl EditorScreen {
             OpenArchive => {}
             Versions => self.versions.open(),
             ReframeSequence => self.reframe_copy.open(),
+            MatchFrame => self.match_frame(),
+            RevealInBin => self.reveal_in_bin(),
             TrimMode => { self.timeline.trim_mode = !self.timeline.trim_mode; if !self.timeline.trim_mode { self.timeline.trim_edit = None; } }
             // In trim mode with an edit picked, the comma and full stop nudge it instead of inserting or overwriting.
             InsertSource | OverwriteSource if self.timeline.trim_mode && self.timeline.trim_edit.is_some() => {

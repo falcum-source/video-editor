@@ -79,6 +79,14 @@ fn change<T>(editor: &mut Editor, name: &str, f: impl FnOnce(&mut Project) -> Bi
 enum Row { Up, Bin(editor_core::bins::Bin), Smart(editor_core::bins::SmartBin), Item(PanelItem) }
 
 impl MediaBin {
+    /// Shows an item of the project in the list: its bin opened, the search cleared, the item selected.
+    pub fn reveal(&mut self, p: &Project, id: Id) {
+        self.filter.clear();
+        self.smart = None;
+        self.bin = p.bin_of(id);
+        self.selected = Some(id);
+    }
+
     /// True when the Import button was pressed.
     pub fn ui(&mut self, ui: &mut egui::Ui, editor: &mut Editor, frames: &FrameServer) -> bool {
         let mut import = false;
@@ -555,6 +563,19 @@ mod tests {
         view.bin = None;
         view.filter = some.name.to_lowercase();
         assert!(view.rows(&p, true).iter().any(|r| matches!(r, Row::Item(i) if i.id == some.id)));
+    }
+
+    #[test]
+    fn revealing_opens_the_items_bin_clears_the_search_and_selects_it() {
+        let mut p = project();
+        let bin = p.add_bin("Interviews", None).unwrap();
+        let some = p.panel_items().into_iter().find(|i| i.kind == MediaKind::Video).unwrap();
+        p.move_to_bin(&[some.id], Some(bin)).unwrap();
+        let mut view = MediaBin::default();
+        view.filter = "something else".into();
+        view.reveal(&p, some.id);
+        assert_eq!((view.bin, view.selected, view.filter.as_str()), (Some(bin), Some(some.id), ""));
+        assert!(view.rows(&p, false).iter().any(|r| matches!(r, Row::Item(i) if i.id == some.id)));
     }
 
     #[test]
