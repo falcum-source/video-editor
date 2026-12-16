@@ -33,6 +33,8 @@ struct FrameLayer {
     /// For a clip whose motion blur measures the movement in its picture: the track that plays it one media frame
     /// behind, so the movement is measured between two frames of the same request (CompositionBuilder).
     var previous: ShiftedLane? = nil
+    /// Identity of the picture used by Remove Background. Zero disables mask reuse.
+    var maskSource: Int = 0
 
     /// AVFoundation may reuse the last render for repeated input buffers unless we
     /// ask it to draw again. Even a single still photo can change between frames.
@@ -406,12 +408,7 @@ class Compositor: NSObject, AVVideoCompositing, @unchecked Sendable {
                                                                                        original: layer.original),
                                                      sourceTime: sourceTime)
                 context.finalQuality = instruction.finalQuality
-                // An adjustment layer's or compound clip's picture is what is drawn under or inside it, which other
-                // clips change: nothing is kept for those.
-                switch layer.source {
-                case .track, .still: context.cacheKey = Compositor.pictureKey(clip)
-                default: break
-                }
+                context.cacheKey = layer.maskSource
                 if case .track(let id, let orientation) = layer.source, let previous = layer.previous,
                    let quality = EffectRenderer.flowQuality(clip.effects, at: sourceTime) {
                     context.motion = self.motion.field(clip: clip, track: id, previous: previous, orientation: orientation,
@@ -495,12 +492,20 @@ class Compositor: NSObject, AVVideoCompositing, @unchecked Sendable {
         return layer
     }
 
-    /// Tells a clip's picture apart for kept work (Remove background's masks): the clip, its media and how it was
-    /// steadied, which all change what its effects are drawn on.
-    static func pictureKey(_ clip: Clip) -> Int {
+    /// A relink can keep both UUIDs. Bind Vision masks to the file loaded for this lane,
+    /// including its revision when the same path is reopened. No file probes while drawing.
+    static func pictureKey(_ clip: Clip, url: URL, revision: MediaFileIdentity? = nil,
+                           reverseReady: Bool = false, pipeline: ColorPipeline) -> Int {
         var hasher = Hasher()
         hasher.combine(clip.id)
         hasher.combine(clip.mediaID)
+        hasher.combine(url)
+        hasher.combine(revision)
+        hasher.combine(clip.reversed)
+        hasher.combine(reverseReady)
+        hasher.combine(clip.slowMotionQuality)
+        hasher.combine(clip.toneMapping)
+        hasher.combine(pipeline)
         hasher.combine(clip.stabilization)
         return hasher.finalize()
     }

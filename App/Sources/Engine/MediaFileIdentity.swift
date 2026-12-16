@@ -6,7 +6,7 @@ import Glibc
 #endif
 
 /// In-memory only. Track numbers and URLs can both survive a replacement in Files.
-struct MediaFileIdentity: Equatable, Sendable {
+struct MediaFileIdentity: Hashable, Sendable {
     private let device: dev_t
     private let inode: ino_t
     private let size: off_t
