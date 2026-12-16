@@ -360,7 +360,11 @@ enum CaptionGenerationReview {
             let words = passage.words(file)
             guard let first = words.first, let last = words.last else { missing = true; continue }
             found = true
-            if passage.duration >= Time(seconds: 20), last.end - first.start < passage.duration.scaled(by: 0.25) {
+            guard passage.duration >= Time(seconds: 20) else { continue }
+            let span = TimeRange(start: first.start, end: last.end)
+            let gaps = TranscriptCoverage.gaps(in: span, words: words.lazy.map(\.range))
+            let covered = gaps.reduce(span.duration) { $0 - $1.duration }
+            if covered < passage.duration.scaled(by: 0.25) {
                 return "Saved words cover only a short part of a recording. The rest may be silent or missing."
             }
         }

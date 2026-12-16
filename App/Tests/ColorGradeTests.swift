@@ -2,6 +2,7 @@ import AVFoundation
 import CoreGraphics
 import CoreImage
 import EditorCore
+import ImageIO
 import XCTest
 @testable import Editor
 
@@ -45,6 +46,10 @@ final class ColorGradeTests: XCTestCase {
         generator.requestedTimeToleranceBefore = .zero
         generator.requestedTimeToleranceAfter = .zero
         let image = try generator.copyCGImage(at: CMTime(seconds: 1, preferredTimescale: 600), actualTime: nil)
+        return try centerColor(image)
+    }
+
+    private func centerColor(_ image: CGImage) throws -> (r: Int, g: Int, b: Int) {
         let patch = try XCTUnwrap(image.cropping(to: CGRect(x: image.width / 2 - 4, y: image.height / 2 - 4, width: 8, height: 8)))
         var bytes = [UInt8](repeating: 0, count: 4)
         bytes.withUnsafeMutableBytes { raw in
@@ -57,6 +62,24 @@ final class ColorGradeTests: XCTestCase {
     }
 
     // MARK: Tests
+
+    @MainActor
+    func testStillExportsTheGradedPictureWhileTheMaskIsVisible() async throws {
+        var (project, store, clip) = try await pictureProject()
+        var key = HSLSecondary(hue: 180)
+        key.showMask = true
+        key.maskPreview = .whiteOnBlack
+        key.brightness = 0.2
+        try project.setGrade(ColorGrade(secondary: key), of: clip)
+        let model = EditorModel(project: project, store: store)
+        defer { model.close() }
+        let url = try await model.exportStill(at: Time(seconds: 1), settings: StillExportSettings(format: .png))
+        let source = try XCTUnwrap(CGImageSourceCreateWithURL(url as CFURL, nil))
+        let color = try centerColor(XCTUnwrap(CGImageSourceCreateImageAtIndex(source, 0, nil)))
+        XCTAssertGreaterThan(color.g - color.r, 80, "Expected teal instead of a monochrome mask")
+        XCTAssertGreaterThan(color.g, 195, "The secondary brightness correction should still apply")
+        XCTAssertEqual(model.project.clip(clip)?.color.grade.secondary?.showMask, true)
+    }
 
     func testBuiltInBlackAndWhiteMakesGrey() async throws {
         var (project, store, clip) = try await pictureProject()

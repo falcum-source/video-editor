@@ -17,7 +17,7 @@ final class TrackSyncLockTests: XCTestCase {
         XCTAssertTrue(sync.waitForHittable())
         assertMinimumTouchTarget(header)
         assertMinimumTouchTarget(sync)
-        XCTAssertFalse(header.frame.intersects(sync.frame))
+        XCTAssertTrue(header.frame.intersection(sync.frame).isEmpty)
         XCTAssertEqual(sync.value as? String, "Off")
         sync.tap()
         XCTAssertEqual(sync.value as? String, "On")
