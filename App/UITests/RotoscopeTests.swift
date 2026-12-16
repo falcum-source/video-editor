@@ -33,7 +33,14 @@ final class RotoscopeTests: XCTestCase {
         shot.lifetime = .keepAlways
         add(shot)
 
-        app.buttons["Undo"].tap()
+        let feather = app.sliders["Cutout edge feather"]
+        XCTAssertTrue(feather.waitForExistence(timeout: 5))
+        let before = feather.value as? String
+        XCTAssertNotNil(before)
+        dragInspectorSlider(feather, in: app, from: 0.06, to: 0.4)
+        undoInspectorEdit(app, expecting: "Feather cutout")
+        XCTAssertEqual(feather.value as? String, before)
+        undoInspectorEdit(app, expecting: "Isolate subject")
         XCTAssertTrue(addPeople.waitForExistence(timeout: 5))
         XCTAssertTrue(subject.waitForNonExistence(timeout: 5))
     }

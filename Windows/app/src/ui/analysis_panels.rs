@@ -30,7 +30,7 @@ pub struct AnalysisPanels {
 }
 
 /// The actions these panels carry out.
-pub const ACTIONS: [Action; 13] = [Action::DetectBeats, Action::SplitAtScenes, Action::RemoveSilences, Action::SourceShots, Action::FindHighlights, Action::AutoCaptions, Action::Stabilize, Action::TrackObject, Action::ReverseClip,
+pub const ACTIONS: [Action; 14] = [Action::DetectBeats, Action::SplitAtScenes, Action::RemoveSilences, Action::SourceShots, Action::Facecam, Action::FindHighlights, Action::AutoCaptions, Action::Stabilize, Action::TrackObject, Action::ReverseClip,
     Action::ImportSubtitles, Action::ExportSubtitles, Action::ShowCaptions, Action::ShowProxies];
 
 impl AnalysisPanels {
@@ -39,6 +39,7 @@ impl AnalysisPanels {
         self.proxies.sync(ctx, editor);
         self.transcript.tick(editor);
         self.captions.poll(editor);
+        self.captions.export_window(ctx, editor);
         self.stabilize.poll(editor);
         self.tracking.poll();
         self.reframe.poll(editor);
@@ -118,8 +119,8 @@ impl AnalysisPanels {
             Action::AutoCaptions => !p.is_empty() && !self.captions.is_busy(),
             Action::Stabilize | Action::TrackObject => unlocked && kind == Some(MediaKind::Video),
             Action::ReverseClip => unlocked && matches!(kind, Some(MediaKind::Video | MediaKind::Audio)) && !self.reverse.is_busy(),
-            Action::DetectBeats | Action::SplitAtScenes | Action::RemoveSilences | Action::SourceShots | Action::FindHighlights => self.detect.can(a, editor),
-            Action::ExportSubtitles => !crate::analysis::captions::caption_tracks(p).is_empty(),
+            Action::DetectBeats | Action::SplitAtScenes | Action::RemoveSilences | Action::SourceShots | Action::Facecam | Action::FindHighlights => self.detect.can(a, editor),
+            Action::ExportSubtitles => !p.subtitle_source_tracks().is_empty(),
             _ => true,
         }
     }
@@ -132,13 +133,13 @@ impl AnalysisPanels {
                 self.captions.start_auto_captions(editor);
             }
             Action::ImportSubtitles => { self.tab = Some(Tab::Captions); self.captions.ask_import(ctx); }
-            Action::ExportSubtitles => { self.tab = Some(Tab::Captions); self.captions.ask_export(ctx, editor, true); }
+            Action::ExportSubtitles => { self.captions.open_subtitle_export(editor); return false; }
             Action::ShowCaptions => self.tab = Some(Tab::Captions),
             Action::ShowProxies => self.tab = Some(Tab::Proxies),
             Action::Stabilize => self.tab = None,
             Action::TrackObject => { self.tab = None; self.tracking.start_drawing(); }
             Action::ReverseClip => { self.reverse.toggle_selected(editor); return false; }
-            Action::DetectBeats | Action::SplitAtScenes | Action::RemoveSilences | Action::SourceShots | Action::FindHighlights => { self.detect.open(a, editor); return false; }
+            Action::DetectBeats | Action::SplitAtScenes | Action::RemoveSilences | Action::SourceShots | Action::Facecam | Action::FindHighlights => { self.detect.open(a, editor); return false; }
             _ => return false,
         }
         true

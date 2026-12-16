@@ -10,6 +10,7 @@ use super::sound_file::SoundFile;
 use crate::media::audio_fx::{EffectChain, LoudnessMeter};
 use crate::media::maths::{self, Gain, MeterAccumulator, Ring, TrackPeaks, Voice, VoiceEffects, VoiceFeed, VoiceKey};
 use crate::media::lanes::{LaneMixer, RoutingPlan};
+use crate::media::scrub_sound::ScrubFeed;
 use crate::media::{AudioLevels, SoundClip, SoundMix};
 use editor_core::Time;
 use parking_lot::{Condvar, Mutex};
@@ -51,6 +52,8 @@ struct Control {
     clips: Vec<SoundClip>,
     routing: Option<Arc<RoutingPlan>>,
     version: u64,
+    /// Scrubbing or shuttling: the sound comes from here, not from the clips, and the clock isn't moved.
+    scrub: Option<Arc<ScrubFeed>>,
 }
 
 struct Mix {
@@ -135,7 +138,7 @@ pub struct AudioPlayer {
 impl AudioPlayer {
     pub fn new() -> AudioPlayer {
         let shared = Arc::new(Shared {
-            ctl: Mutex::new(Control { gen: 0, playing: false, from: Time::ZERO, clips: Vec::new(), routing: None, version: 0 }),
+            ctl: Mutex::new(Control { gen: 0, playing: false, from: Time::ZERO, clips: Vec::new(), routing: None, version: 0, scrub: None }),
             wake: Condvar::new(),
             mix: Mutex::new(Arc::new(Mix { gen: 0, voices: Vec::new(), lanes: None })),
             clock: Mutex::new(ClockState { clock: Clock::Stopped, shown: None }),
@@ -185,6 +188,7 @@ impl AudioPlayer {
         ctl.clips = mix.clips;
         ctl.routing = mix.routing;
         ctl.version += 1;
+        ctl.scrub = None;
         let gen = ctl.gen;
         drop(ctl);
         let mut c = self.shared.clock.lock();
@@ -205,8 +209,26 @@ impl AudioPlayer {
         self.shared.wake.notify_all();
     }
 
+    /// Plays the sound of scrubbing or shuttling from `feed` until `play` or `stop`; the clock stays stopped (the
+    /// picture follows the playhead, not this sound).
+    pub fn scrub(&mut self, feed: Arc<ScrubFeed>) {
+        let threads = self.start_threads();
+        let mut ctl = self.shared.ctl.lock();
+        if ctl.playing && ctl.scrub.as_ref().is_some_and(|f| Arc::ptr_eq(f, &feed)) { return; }
+        ctl.gen += 1;
+        ctl.playing = threads;
+        ctl.clips = Vec::new();
+        ctl.routing = None;
+        ctl.version += 1;
+        ctl.scrub = Some(feed);
+        drop(ctl);
+        *self.shared.clock.lock() = ClockState { clock: Clock::Stopped, shown: None };
+        self.shared.wake.notify_all();
+    }
+
     pub fn stop(&mut self) {
         let mut ctl = self.shared.ctl.lock();
+        ctl.scrub = None;
         if ctl.playing {
             ctl.playing = false;
             ctl.gen += 1;
@@ -444,11 +466,11 @@ fn out_thread(shared: &Shared) {
     let mut failed_at: Option<Instant> = None;
     loop {
         // Wait for something to play.
-        let (gen, from) = {
+        let (gen, from, scrub) = {
             let mut ctl = shared.ctl.lock();
             loop {
                 if shared.quit.load(Ordering::Acquire) { return; }
-                if ctl.playing { break (ctl.gen, ctl.from); }
+                if ctl.playing { break (ctl.gen, ctl.from, ctl.scrub.clone()); }
                 shared.wake.wait_for(&mut ctl, Duration::from_secs(1));
             }
         };
@@ -460,7 +482,7 @@ fn out_thread(shared: &Shared) {
             *shared.format.lock() = device.as_ref().map(|d| (d.rate, d.channels));
         }
         let lost_at = match device.as_ref() {
-            Some(d) => match play_session(shared, d, gen, from) {
+            Some(d) => match play_session(shared, d, gen, from, scrub.as_deref()) {
                 Ok(()) => continue,
                 Err(_) => {
                     // The sound card went away (unplugged, switched): carry on with the system clock.
@@ -472,7 +494,7 @@ fn out_thread(shared: &Shared) {
             },
             None => from,
         };
-        shared.set_clock(gen, Clock::System { gen, base: lost_at, at: Instant::now() });
+        if scrub.is_none() { shared.set_clock(gen, Clock::System { gen, base: lost_at, at: Instant::now() }); }
         // Without sound, wait for the next play or stop.
         let mut ctl = shared.ctl.lock();
         while ctl.gen == gen && !shared.quit.load(Ordering::Acquire) {
@@ -482,12 +504,12 @@ fn out_thread(shared: &Shared) {
 }
 
 /// Plays one session (from a play to the next play or stop). Err when the sound card stops working.
-fn play_session(shared: &Shared, dev: &Device, gen: u64, from: Time) -> Result<()> {
+fn play_session(shared: &Shared, dev: &Device, gen: u64, from: Time, scrub: Option<&ScrubFeed>) -> Result<()> {
     let ch = dev.channels;
     // Give the feeder a moment to decode the first sound, so playback doesn't start with a gap. The clock waits
     // at `from` meanwhile, and so does the picture.
     let asked = Instant::now();
-    while shared.ready_gen.load(Ordering::Acquire) != gen && asked.elapsed() < READY_WAIT {
+    while scrub.is_none() && shared.ready_gen.load(Ordering::Acquire) != gen && asked.elapsed() < READY_WAIT {
         if shared.ctl.lock().gen != gen || shared.quit.load(Ordering::Acquire) { return Ok(()); }
         std::thread::sleep(Duration::from_millis(2));
     }
@@ -531,9 +553,13 @@ fn play_session(shared: &Shared, dev: &Device, gen: u64, from: Time) -> Result<(
             buf.clear();
             buf.resize(free * ch, 0.0);
             let mut track_peaks = TrackPeaks::new();
-            let mut lanes = mix.lanes.as_ref().map(|l| l.lock());
-            maths::mix_block(&mix.voices, from, dev.rate, ch, cursor, &mut buf, &mut scratch, &mut track_peaks, lanes.as_deref_mut());
-            drop(lanes);
+            if let Some(feed) = scrub {
+                feed.fill(&mut buf, ch, dev.rate);
+            } else {
+                let mut lanes = mix.lanes.as_ref().map(|l| l.lock());
+                maths::mix_block(&mix.voices, from, dev.rate, ch, cursor, &mut buf, &mut scratch, &mut track_peaks, lanes.as_deref_mut());
+                drop(lanes);
+            }
             maths::apply_ramp(&mut buf, ch, &mut level, target, step);
             loudness.process(&buf);
             if let Some(mut m) = shared.meters.try_lock() { m.add(&buf, ch, loudness.momentary_power(), &track_peaks); }
@@ -554,7 +580,7 @@ fn play_session(shared: &Shared, dev: &Device, gen: u64, from: Time) -> Result<(
             unsafe { dev.client.Start()? };
             started = true;
         }
-        if target > 0.0 {
+        if target > 0.0 && scrub.is_none() {
             let heard = maths::time_of_frame(Time::ZERO, dev.heard_frames(cursor), dev.rate);
             shared.set_clock(gen, Clock::Device { gen, from, heard, at: Instant::now() });
         }
@@ -691,7 +717,7 @@ fn feed_thread(shared: &Shared) {
         let format = *shared.format.lock();
         let (gen, playing, from, version, clips, routing) = {
             let mut ctl = shared.ctl.lock();
-            if !ctl.playing || format.is_none() {
+            if !ctl.playing || format.is_none() || ctl.scrub.is_some() {
                 if !plans.is_empty() {
                     plans.clear();
                     lanes = None;
@@ -699,7 +725,7 @@ fn feed_thread(shared: &Shared) {
                 }
                 my_gen = 0;
                 // Wait for a play (or, while playing without a sound card yet, check again soon).
-                let wait = if ctl.playing { Duration::from_millis(10) } else { Duration::from_secs(1) };
+                let wait = if ctl.playing && ctl.scrub.is_none() { Duration::from_millis(10) } else { Duration::from_secs(1) };
                 shared.wake.wait_for(&mut ctl, wait);
                 continue;
             }

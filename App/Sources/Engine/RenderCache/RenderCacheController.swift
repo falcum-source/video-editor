@@ -232,15 +232,23 @@ final class RenderCacheController: ObservableObject {
     /// pauses or stops rendering. Twice a second, and on each of those changes.
     func tick() {
         guard let model, model.isOpen else { return }
-        let dragging = model.isDragging
-        if !dragging { follow(model.project) }
-        guard let followed else { return }
-        if barNeedsRefresh, !dragging, !model.player.isPlaying { refreshBar() }
-
         let exporting = model.exporter.isExporting
-        let busy = dragging || exporting || inBackground || model.player.isPlaying
+        let busy = model.isDragging || exporting || inBackground || model.player.isPlaying
+        // Planning hashes every visible layer on a cold timeline. A timer tick or a
+        // quality change during replay must not do that work on the player's thread.
+        if !busy { follow(model.project) }
+        guard let followed else { return }
+        if barNeedsRefresh, !busy { refreshBar() }
+
         let now = ProcessInfo.processInfo.systemUptime
-        if activity.takeUpdate(at: now, busy: busy) { model.rebuildPlayer() }
+        if activity.takeUpdate(at: now, busy: busy) {
+            // A file may have opened for a previous edit, or a quick quality change
+            // may already have been reversed. Keep the warm item in either case.
+            let wanted = followedUnits.lazy.filter { self.files[$0.hash] != nil }
+            if !wanted.elementsEqual(placements, by: { $0.hash == $1.hash && $0.range == $1.range }) {
+                model.rebuildPlayer()
+            }
+        }
 
         if let job, exporting || (!requested.contains(job.unit.hash) && (auto == .off || !requested.isEmpty)) {
             // A paused automatic unit must not block a different explicitly requested range.
@@ -296,10 +304,17 @@ final class RenderCacheController: ObservableObject {
     private func follow(_ project: Project) {
         let settings = self.settings(for: project)
         if let followed, followed.settings == settings, followed.project == project { return }
+        let qualityChanged = followed?.settings != settings
         followed = (project, settings)
-        activity.interacted(at: ProcessInfo.processInfo.systemUptime)
+        let now = ProcessInfo.processInfo.systemUptime
+        activity.interacted(at: now)
         let units = self.units(project, settings: settings)
         let hashes = Set(units.map(\.hash))
+        // Changing resolution can remove a placement or reuse an already open file.
+        // Neither case produces a file-open callback to refresh the preview.
+        if qualityChanged && (!placements.isEmpty || hashes.contains(where: { files[$0] != nil })) {
+            activity.filesChanged(at: now)
+        }
         if let job, !hashes.contains(job.unit.hash) { cancelJob() }
         requested.formIntersection(hashes)
         // Bound simultaneous AVAsset metadata reads when reopening a large cached timeline.

@@ -131,6 +131,10 @@ struct PanelArrangement: Codable, Equatable {
     }
 
     func frame(for pane: EditorPane, in area: CGSize, move: CGSize = .zero, resize: CGSize = .zero) -> CGRect {
+        floatingPlacement(for: pane, in: area).target(move: move, resize: resize)
+    }
+
+    func floatingPlacement(for pane: EditorPane, in area: CGSize) -> FloatingPlacement {
         let saved = frames?[pane] ?? (pane == .controls ? floatingFrame : nil)
         let wide = pane == .program || pane == .sequence
         let minWidth = min(area.width, wide ? 360 : 260)
@@ -144,9 +148,65 @@ struct PanelArrangement: Codable, Equatable {
         // Clamp the saved rectangle before applying deltas, so a smaller window responds immediately.
         let x = min(area.width - width, max(0, (saved?.minX ?? startX)))
         let y = min(area.height - height, max(0, (saved?.minY ?? startY)))
-        return CGRect(x: min(area.width - width, max(0, x + move.width)),
-                      y: min(area.height - height, max(0, y + move.height)),
-                      width: min(area.width - x, max(minWidth, width + resize.width)),
-                      height: min(area.height - y, max(minHeight, height + resize.height)))
+        return FloatingPlacement(frame: CGRect(x: x, y: y, width: width, height: height),
+                                 minimum: CGSize(width: minWidth, height: minHeight), area: area)
+    }
+}
+
+/// The starting rectangle and its limits stay fixed during a drag. No lookup of
+/// the saved window or recalculation of the default placement on each pointer event.
+struct FloatingPlacement {
+    let frame: CGRect
+    let minimum: CGSize
+    let area: CGSize
+
+    func target(move: CGSize, resize: CGSize) -> CGRect {
+        let x = frame.origin.x, y = frame.origin.y
+        return CGRect(x: min(area.width - frame.width, max(0, x + move.width)),
+                      y: min(area.height - frame.height, max(0, y + move.height)),
+                      width: min(area.width - x, max(minimum.width, frame.width + resize.width)),
+                      height: min(area.height - y, max(minimum.height, frame.height + resize.height)))
+    }
+
+    func preview(resizing: Bool, delta: CGSize) -> FloatingPreview {
+        let target = target(move: resizing ? .zero : delta, resize: resizing ? delta : .zero)
+        return FloatingPreview(frame: target, resizing: resizing)
+    }
+}
+
+struct FloatingPreview: Equatable {
+    let frame: CGRect
+    let resizing: Bool
+}
+
+/// Decode once per saved layout, including failed reads. Empty data means the user
+/// chose the standard panels and can still opt into a separate Controls column.
+final class SavedPanelReader {
+    struct Snapshot {
+        let custom: PanelArrangement?
+        let corrupt: Bool
+
+        func landscapeSplit(requested: Bool) -> Bool { requested && !corrupt }
+    }
+
+    private var previous = Data()
+    private var snapshot = Snapshot(custom: nil, corrupt: false)
+
+    func read(_ data: Data) -> Snapshot {
+        guard data != previous else { return snapshot }
+        previous = data
+        let panels = data.isEmpty ? nil : try? JSONDecoder().decode(PanelArrangement.self, from: data)
+        let valid = panels.flatMap { $0.containsEachPanelOnce ? $0 : nil }
+        snapshot = Snapshot(custom: valid, corrupt: !data.isEmpty && valid == nil)
+        return snapshot
+    }
+}
+
+private extension PanelArrangement {
+    var containsEachPanelOnce: Bool {
+        // Before stackingOrder, only Effect Controls could be absent from the docks.
+        if stackingOrder == nil && windows.contains(where: { $0 != .controls }) { return false }
+        let panes = groups.values.flatMap { $0 } + windows
+        return panes.count == EditorPane.allCases.count && Set(panes) == Set(EditorPane.allCases)
     }
 }

@@ -20,13 +20,13 @@ pub enum Action {
     // Clip
     Split, SplitAll, RippleTrimPrevious, RippleTrimNext, Speed, DetachAudio, Unlink, Duplicate, AddTransition,
     AddAudioTransition, AddTitle, Nest, Unnest, OpenCompound, AddAdjustmentLayer, CreateMulticam,
-    DetectBeats, SplitAtScenes, RemoveSilences, SourceShots, FindHighlights, AutoDuck, ReduceNoise, RemixMusic, PrepareRemoveBackground, GetCutoutModels,
+    DetectBeats, SplitAtScenes, RemoveSilences, SourceShots, Facecam, FindHighlights, AutoDuck, ReduceNoise, RemixMusic, PrepareRemoveBackground, GetCutoutModels,
     // Sequence
     AddVideoTrack, AddAudioTrack, AddMarker, AddChapterMarker, AddRangeMarker, NextEdit, PreviousEdit, NextMarker, PreviousMarker,
     MarkIn, MarkOut, MarkClip, ClearInOut, GoToIn, GoToOut, ClearIn, ClearOut, RemoveMarker, SelectClipAtPlayhead, ToggleClipEnabled, RenameClip, ClearAllMarkers, MarkSelection, NextGap, PreviousGap, ExtendEdit, ReframeSequence, VoiceOver, MatchFrame, ReverseMatchFrame, RevealInBin, TrimMode, NudgeBackFive, NudgeForwardFive, NudgeClipBack, NudgeClipForward, NudgeClipBackFive, NudgeClipForwardFive, CloseGaps, FollowPage, FollowSmooth, FollowNone, Lift, Extract, ZoomIn, ZoomOut, ZoomFit, CloseCompound, RenderInToOut, RenderSelection, RenderAll, DeleteRenderFiles, ToggleSnap, SnapToBeats, RemixTrim, ClearBeats,
     // Playback
     PlayPause, ShuttleBack, Stop, ShuttleForward, FrameBack, FrameForward, FiveFramesBack, FiveFramesForward,
-    GoToStart, GoToEnd,
+    GoToStart, GoToEnd, AudioScrubbing,
     // Timeline tools
     ToolSelect, ToolRazor, ToolRipple, ToolRoll, ToolSlip, ToolSlide,
     // View
@@ -47,18 +47,18 @@ pub enum Action {
 
 impl Action {
     /// Every action, in menu order.
-    pub const ALL: [Action; 178] = {
+    pub const ALL: [Action; 180] = {
         use Action::*;
         [NewProject, NewSequence, OpenProject, Save, Import, ImportProject, Export, CloseProject, Exit,
          ArchiveProject, Versions, OpenArchive, ExportQueue, ProjectSettings, PlayAround, SoundReview, Caches, ExportFrame, ExportGif, ExportForEditors, ExportChapters,
          Undo, Redo, Cut, Copy, Paste, PasteInsert, Delete, RippleDelete, SelectAll, Deselect, Preferences,
          Split, SplitAll, RippleTrimPrevious, RippleTrimNext, Speed, DetachAudio, Unlink, Duplicate, AddTransition,
          AddAudioTransition, AddTitle, Nest, Unnest, OpenCompound, AddAdjustmentLayer, CreateMulticam,
-         DetectBeats, SplitAtScenes, RemoveSilences, SourceShots, FindHighlights, AutoDuck, ReduceNoise, RemixMusic, PrepareRemoveBackground, GetCutoutModels,
+         DetectBeats, SplitAtScenes, RemoveSilences, SourceShots, Facecam, FindHighlights, AutoDuck, ReduceNoise, RemixMusic, PrepareRemoveBackground, GetCutoutModels,
          AddVideoTrack, AddAudioTrack, AddMarker, AddChapterMarker, AddRangeMarker, NextEdit, PreviousEdit, NextMarker, PreviousMarker,
          MarkIn, MarkOut, MarkClip, ClearInOut, GoToIn, GoToOut, ClearIn, ClearOut, RemoveMarker, SelectClipAtPlayhead, ToggleClipEnabled, RenameClip, ClearAllMarkers, MarkSelection, NextGap, PreviousGap, ExtendEdit, ReframeSequence, VoiceOver, MatchFrame, ReverseMatchFrame, RevealInBin, TrimMode, NudgeBackFive, NudgeForwardFive, NudgeClipBack, NudgeClipForward, NudgeClipBackFive, NudgeClipForwardFive, CloseGaps, FollowPage, FollowSmooth, FollowNone, Lift, Extract, ZoomIn, ZoomOut, ZoomFit, CloseCompound, RenderInToOut, RenderSelection, RenderAll, DeleteRenderFiles, ToggleSnap, SnapToBeats, RemixTrim, ClearBeats,
          PlayPause, ShuttleBack, Stop, ShuttleForward, FrameBack, FrameForward, FiveFramesBack, FiveFramesForward,
-         GoToStart, GoToEnd,
+         GoToStart, GoToEnd, AudioScrubbing,
          ToolSelect, ToolRazor, ToolRipple, ToolRoll, ToolSlip, ToolSlide,
          ToggleProjectPanel, ToggleControlsPanel, TogglePlaybackStats, ResetLayout, FullScreen,
          ToggleMixer, ToggleMulticamView, ProgramOutput, ToggleEffectsPanel, ToggleProgramPanel, ToggleTimelinePanel, ToggleColorPanel,
@@ -87,7 +87,7 @@ impl Action {
             AddAudioTransition => "Apply audio transition", AddTitle => "Add title", Nest => "Nest",
             Unnest => "Unnest", OpenCompound => "Open compound clip", AddAdjustmentLayer => "Add adjustment layer",
             CreateMulticam => "Create multicam…", DetectBeats => "Detect beats…", SplitAtScenes => "Split at scene cuts…",
-            RemoveSilences => "Remove silences…", SourceShots => "Source shots…", FindHighlights => "Find highlights…", AutoDuck => "Auto duck…", ReduceNoise => "Reduce noise…", RemixMusic => "Remix music…", PrepareRemoveBackground => "Prepare Remove background", GetCutoutModels => "Get the cutout models…", CloseCompound => "Back to the outer timeline", Preferences => "Preferences…", ToggleSnap => "Snap", SnapToBeats => "Snap to beats", RemixTrim => "Remix when trimming music", ClearBeats => "Clear beats",
+            RemoveSilences => "Remove silences…", SourceShots => "Source shots…", Facecam => "Facecam…", FindHighlights => "Find highlights…", AutoDuck => "Auto duck…", ReduceNoise => "Reduce noise…", RemixMusic => "Remix music…", PrepareRemoveBackground => "Prepare Remove background", GetCutoutModels => "Get the cutout models…", CloseCompound => "Back to the outer timeline", Preferences => "Preferences…", ToggleSnap => "Snap", AudioScrubbing => "Audio scrubbing", SnapToBeats => "Snap to beats", RemixTrim => "Remix when trimming music", ClearBeats => "Clear beats",
             ToggleMixer => "Audio Track Mixer", ToggleMulticamView => "Multi-camera view", ProgramOutput => "Show program on second display…",
             ToggleEffectsPanel => "Effects", ToggleProgramPanel => "Program monitor", ToggleTimelinePanel => "Timeline",
             ToggleColorPanel => "Color", ToggleScopesPanel => "Scopes", ToggleMarkersPanel => "Markers", ToggleSourcePanel => "Source monitor", ToggleHistoryPanel => "History", CommandPalette => "Find a command…", MaximizePanel => "Maximise panel under the mouse",
@@ -127,13 +127,13 @@ impl Action {
             Undo | Redo | Cut | Copy | Paste | PasteInsert | Delete | RippleDelete | SelectAll | Deselect | Preferences => "Edit",
             Split | SplitAll | RippleTrimPrevious | RippleTrimNext | Speed | DetachAudio | Unlink | Duplicate
             | AddTransition | AddAudioTransition | AddTitle | Nest | Unnest | OpenCompound | AddAdjustmentLayer
-            | CreateMulticam | DetectBeats | SplitAtScenes | RemoveSilences | SoundReview | SourceShots | FindHighlights | AutoDuck | ReduceNoise | RemixMusic | PrepareRemoveBackground | GetCutoutModels => "Clip",
+            | CreateMulticam | DetectBeats | SplitAtScenes | RemoveSilences | SoundReview | SourceShots | Facecam | FindHighlights | AutoDuck | ReduceNoise | RemixMusic | PrepareRemoveBackground | GetCutoutModels => "Clip",
             AddVideoTrack | AddAudioTrack | AddMarker | AddChapterMarker | AddRangeMarker | NextEdit | PreviousEdit | NextMarker | PreviousMarker | MarkIn
             | MarkOut | MarkClip | Lift | Extract | ClearInOut | GoToIn | GoToOut | ClearIn | ClearOut | RemoveMarker | SelectClipAtPlayhead | ToggleClipEnabled | RenameClip | ClearAllMarkers | MarkSelection | NextGap | PreviousGap | ExtendEdit | ZoomIn | ZoomOut | ZoomFit | CloseCompound | RenderInToOut | RenderSelection | RenderAll
             | DeleteRenderFiles | ToggleSnap | SnapToBeats | RemixTrim | ClearBeats | ReframeSequence | VoiceOver | MatchFrame | ReverseMatchFrame | RevealInBin | TrimMode | NudgeBackFive | NudgeForwardFive | NudgeClipBack | NudgeClipForward | NudgeClipBackFive | NudgeClipForwardFive | CloseGaps
             | FollowPage | FollowSmooth | FollowNone => "Sequence",
             PlayAround | PlayPause | ShuttleBack | Stop | ShuttleForward | FrameBack | FrameForward | FiveFramesBack | FiveFramesForward
-            | GoToStart | GoToEnd => "Playback",
+            | GoToStart | GoToEnd | AudioScrubbing => "Playback",
             ToolSelect | ToolRazor | ToolRipple | ToolRoll | ToolSlip | ToolSlide => "Tools",
             TogglePlaybackStats | FullScreen => "View",
             ToggleProjectPanel | ToggleControlsPanel | ResetLayout | ToggleMixer | ToggleMulticamView | ProgramOutput | ToggleEffectsPanel
@@ -218,6 +218,9 @@ const KEY_NAMES: &[(Key, &str)] = &[
 fn key_name(key: Key) -> &'static str {
     KEY_NAMES.iter().find(|(k, _)| *k == key).map(|(_, n)| *n).unwrap_or_else(|| key.name())
 }
+
+/// A key's name as the drawing and the lists show it ("Left", "=", "Z").
+pub fn key_label(key: Key) -> &'static str { key_name(key) }
 
 /// Keys the person may give a command: not Esc, Tab or Enter on their own, which close windows and move between
 /// controls.
@@ -383,9 +386,54 @@ pub fn final_cut() -> Vec<Binding> {
     out
 }
 
+/// DaVinci Resolve's keys (Edit page, Windows) for the commands this editor has, where they differ from Premiere's;
+/// the rest stay Premiere's. For hands that know Resolve.
+const DAVINCI_KEYS: &[Binding] = &[
+    k(Action::Undo, CTRL, Key::Z),
+    k(Action::Redo, CTRL_SHIFT, Key::Z),
+    k(Action::Split, CTRL, Key::Backslash),
+    k(Action::ToolSelect, NONE, Key::A),
+    k(Action::ToolRazor, NONE, Key::B),
+    k(Action::ToolRipple, NONE, Key::T),
+    k(Action::Delete, NONE, Key::Backspace),
+    k(Action::RippleDelete, SHIFT, Key::Delete),
+    k(Action::MarkIn, NONE, Key::I),
+    k(Action::MarkOut, NONE, Key::O),
+    k(Action::GoToIn, SHIFT, Key::I),
+    k(Action::GoToOut, SHIFT, Key::O),
+    k(Action::ClearInOut, ALT, Key::X),
+    k(Action::AddMarker, NONE, Key::M),
+    k(Action::NextMarker, SHIFT, Key::ArrowDown),
+    k(Action::PreviousMarker, SHIFT, Key::ArrowUp),
+    k(Action::NextEdit, NONE, Key::ArrowDown),
+    k(Action::PreviousEdit, NONE, Key::ArrowUp),
+    k(Action::InsertSource, NONE, Key::F9),
+    k(Action::OverwriteSource, NONE, Key::F10),
+    k(Action::MatchFrame, NONE, Key::F),
+    k(Action::ZoomIn, CTRL, Key::Equals),
+    k(Action::ZoomOut, CTRL, Key::Minus),
+    k(Action::ZoomFit, SHIFT, Key::Z),
+    k(Action::ToggleSnap, NONE, Key::N),
+    k(Action::Speed, CTRL, Key::R),
+    k(Action::AddTransition, CTRL, Key::T),
+    k(Action::Unlink, CTRL_ALT, Key::L),
+    k(Action::FullScreen, CTRL, Key::F),
+];
+
+/// DaVinci Resolve's keys where it has them, Premiere's for the rest (as `final_cut`).
+pub fn davinci_resolve() -> Vec<Binding> {
+    let mut out: Vec<Binding> = PREMIERE.iter().copied()
+        .filter(|b| !DAVINCI_KEYS.iter().any(|f| f.action == b.action || f.keys == b.keys)).collect();
+    out.extend_from_slice(DAVINCI_KEYS);
+    out
+}
+
 /// The ready-made key sets the Keyboard Shortcuts window offers.
-pub fn key_sets() -> [(&'static str, Vec<Binding>); 2] {
-    [("Premiere Pro", PREMIERE.to_vec()), ("Final Cut Pro", final_cut())]
+/// The first is what the app starts with (it began from Premiere Pro's keys, so the two are the same until you
+/// change one of them).
+pub fn key_sets() -> [(&'static str, Vec<Binding>); 4] {
+    [("Destinova default", PREMIERE.to_vec()), ("Premiere Pro", PREMIERE.to_vec()), ("Final Cut Pro", final_cut()),
+     ("DaVinci Resolve", davinci_resolve())]
 }
 
 // MARK: The keys in use
@@ -605,6 +653,25 @@ mod tests {
         assert_eq!(action_of(&set, Keys { mods: SHIFT, key: Key::Num6 }), Some(Action::ToggleMixer));
         // Round trip through the file.
         assert_eq!(from_json(&to_json(&set)).unwrap().len(), set.len());
+    }
+
+    #[test]
+    fn every_key_set_gives_no_key_two_commands_and_has_the_commands_it_names() {
+        for (name, set) in key_sets() {
+            for (i, a) in set.iter().enumerate() {
+                for b in &set[i + 1..] { assert!(a.keys != b.keys, "{name}: {} is both {:?} and {:?}", a.keys.text(), a.action, b.action); }
+                assert!(assignable(a.keys), "{name}");
+                assert!(Action::ALL.contains(&a.action));
+            }
+            assert_eq!(from_json(&to_json(&set)).unwrap().len(), set.len(), "{name}");
+        }
+        let resolve = davinci_resolve();
+        assert_eq!(action_of(&resolve, Keys { mods: NONE, key: Key::B }), Some(Action::ToolRazor));
+        assert_eq!(action_of(&resolve, Keys { mods: SHIFT, key: Key::Delete }), Some(Action::RippleDelete));
+        assert_eq!(action_of(&resolve, Keys { mods: NONE, key: Key::F9 }), Some(Action::InsertSource));
+        // A command Resolve has no key for here keeps Premiere's.
+        assert_eq!(action_of(&resolve, Keys { mods: SHIFT, key: Key::Num6 }), Some(Action::ToggleMixer));
+        assert_eq!(key_sets().len(), 4);
     }
 
     #[test]
