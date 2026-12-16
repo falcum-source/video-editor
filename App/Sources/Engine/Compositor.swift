@@ -437,6 +437,13 @@ class Compositor: NSObject, AVVideoCompositing, @unchecked Sendable {
                                                        request: request, at: time, outputFrame: outputFrame,
                                                        quality: quality, fitting: picture.extent, context: ciContext)
                 }
+                if case .track = layer.source, clip.movesTrackedRedaction {
+                    // Protect the measured source before Mirror or another
+                    // effect can move it. Keep the normal post-effect pass
+                    // too: older projects may target the reflected copy.
+                    picture = AnalysisRenderer.redact(picture, masks: clip.masks.filter(\.hasTrackedRedaction),
+                                                      pixelScale: context.pixelScale, sourceTime: sourceTime)
+                }
                 picture = EffectRenderer.apply(clip.effects, to: picture, context)
             }
             picture = Compositor.adjust(picture, clip.color, sourceTime: sourceTime, keepHighlights: pipeline.isHDR)
@@ -526,6 +533,14 @@ class Compositor: NSObject, AVVideoCompositing, @unchecked Sendable {
         hasher.combine(clip.reversed)
         hasher.combine(reverseReady)
         hasher.combine(clip.slowMotionQuality)
+        // Interpolation and pre-effect redaction can change the subject
+        // detector's input. Hash the tracks once, while building the lane.
+        let redactsSource = clip.movesTrackedRedaction
+        if redactsSource || clip.slowMotionQuality != .frameSampling {
+            hasher.combine(redactsSource)
+            if redactsSource { hasher.combine(clip.transform.fit) }
+            for mask in clip.masks where mask.hasTrackedRedaction { hasher.combine(mask) }
+        }
         hasher.combine(clip.toneMapping)
         hasher.combine(pipeline)
         hasher.combine(clip.stabilization)

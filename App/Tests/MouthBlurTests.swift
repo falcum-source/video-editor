@@ -74,6 +74,78 @@ final class MouthBlurTests: XCTestCase {
         }
     }
 
+    func testMirroredPortraitAfterTreatmentProtectsBothCopies() throws {
+        var (project, word) = try fixture(speed: 1, aligned: true)
+        let target = try XCTUnwrap(MouthBlur(project: project, word: word))
+        let path = TrackedPath((0..<12).map { i in
+            let time = target.source.start + FrameRate.fps30.time(ofFrame: Int64(i))
+            let face = PictureBox(centerX: -0.30 + Double(i) * 0.005, centerY: 0.1, width: 0.08, height: 0.04)
+            return TrackSample(time: time, box: face)
+        })
+        try target.apply(path, to: &project)
+        let at = try XCTUnwrap(project.locate(target.clipID))
+        var video = project.tracks[at.track].clips[at.clip]
+        XCTAssertFalse(video.movesTrackedRedaction)
+        video.effects = [Effect(kind: .crop)]
+        XCTAssertFalse(video.movesTrackedRedaction)
+        video.effects.append(Effect(kind: .mirror))
+        XCTAssertTrue(video.movesTrackedRedaction)
+        let mask = try XCTUnwrap(video.masks.first)
+        for sample in path.samples {
+            func covered(_ x: Double) -> Bool {
+                mask.coverage(x: 1080 * (0.5 + x), y: 1920 * 0.6, pictureWidth: 1080,
+                              pictureHeight: 1920, at: sample.time) == 1
+            }
+            XCTAssertFalse(covered(-sample.box.centerX), "Post-effect mask misses the reflection")
+            XCTAssertTrue(video.movesTrackedRedaction && covered(sample.box.centerX))
+        }
+        video.effects[1].enabled = false
+        XCTAssertFalse(video.movesTrackedRedaction)
+        video.effects[1] = Effect(kind: .kaleidoscope)
+        video.masks[0].mode = .cut
+        XCTAssertFalse(video.movesTrackedRedaction)
+    }
+
+    func testOnlyActiveTrackedFramesSuppressBlendingAcrossMovingLips() throws {
+        for reverse in [false, true] {
+            var (project, word) = try fixture(speed: 0.5, reversed: reverse, aligned: true)
+            let target = try XCTUnwrap(MouthBlur(project: project, word: word))
+            let rate = FrameRate.fps30
+            let path = try TrackedPath((0..<6).map { i in
+                TrackSample(time: target.source.start + rate.time(ofFrame: i), box: try mouth(frame: i))
+            })
+            try target.apply(path, to: &project)
+            var video = try XCTUnwrap(project.clip(target.clipID))
+            for quality in [SlowMotionQuality.opticalFlow, .frameBlending] {
+                video.slowMotionQuality = quality
+                var protected = 0
+                for i in 42...60 {
+                    let time = rate.time(ofFrame: Int64(i))
+                    let mix = video.slowMotionMix(at: time, mediaFrame: rate.frame, mediaLength: Time(seconds: 12))
+                    guard let mix, mix > 0.01 else { continue }
+                    XCTAssertEqual(video.allowsInterpolation(at: time), !word.range.contains(time))
+                    if !video.allowsInterpolation(at: time) { protected += 1 }
+                }
+                XCTAssertEqual(protected, 6)
+            }
+            video.masks[0].mode = .cut
+            XCTAssertTrue(video.allowsInterpolation(at: word.start))
+        }
+    }
+
+    func testLongHeldPrerollSampleCoversStartOfVariableRateWord() throws {
+        let (project, word) = try fixture()
+        let target = try XCTUnwrap(MouthBlur(project: project, word: word))
+        var observations = MouthBlur.Observations(target)
+        let late = target.source.start + Time(seconds: 0.04)
+        let held = TimeRange(start: target.readRange.start - Time(seconds: 0.15), end: late)
+        XCTAssertTrue(observations.record(frame: held, mouths: [try mouth(frame: 0)]))
+        XCTAssertTrue(observations.record(frame: TimeRange(start: late, end: target.source.end),
+                                          mouths: [try mouth(frame: 1)]))
+        let path = try XCTUnwrap(observations.path)
+        XCTAssertEqual(path.samples.map(\.time), [target.source.start, late])
+    }
+
     func testIncompleteOrAmbiguousObservationsCannotProduceAMask() throws {
         let (project, word) = try fixture()
         let target = try XCTUnwrap(MouthBlur(project: project, word: word))

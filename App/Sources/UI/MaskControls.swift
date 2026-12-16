@@ -62,6 +62,15 @@ struct MaskControls: View {
                 Text("Review every frame before sharing. Tracked masks can miss faces or move off target.")
                     .font(.caption).foregroundStyle(Studio.gold)
             }
+            if clip.movesTrackedRedaction, model.project.mediaItem(clip.mediaID)?.kind == .video {
+                Text("Tracked areas are obscured before and after moving effects. Check both positions.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            if !clip.freeze, clip.slowMotionQuality != .frameSampling, clip.speedBounds.lowerBound < 1,
+               clip.masks.contains(where: \.hasTrackedRedaction) {
+                Text("Slow motion uses frame sampling while tracked blur or pixelation is active.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
             ForEach(clip.masks) { mask in
                 card(mask)
             }
