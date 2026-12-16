@@ -278,7 +278,9 @@ enum ProjectArchiver {
                                   trims: [UUID: MediaTrim]) throws -> [SideFile] {
         let files = FileManager.default
         let kept = Set(archived.media.map(\.id))
-        let validHighlights = Set(kept.subtracting(trims.keys).map(HighlightLibrary.fileName))
+        let unchanged = kept.subtracting(trims.keys)
+        let validHighlights = Set(unchanged.map(HighlightLibrary.fileName))
+        let validScenes = Set(unchanged.map(SceneLibrary.fileName))
         var out: [SideFile] = []
         let root = folder.standardizedFileURL.resolvingSymlinksInPath().path
         let keys: [URLResourceKey] = [.isRegularFileKey, .isDirectoryKey]
@@ -331,6 +333,11 @@ enum ProjectArchiver {
                       url.lastPathComponent.hasPrefix("highlights-") {
                 // Per-second signals belong to the old file. Recompute after import.
                 guard validHighlights.contains(url.lastPathComponent) else { continue }
+            } else if folderName == StabilizationLibrary.folderName, url.pathExtension == "json",
+                      url.lastPathComponent.hasPrefix("scenes-") {
+                // A signal for the original file can appear to cover a cut file
+                // while all its samples still refer to the old start time.
+                guard validScenes.contains(url.lastPathComponent) else { continue }
             } else if folderName == StabilizationLibrary.folderName, url.pathExtension == "motion",
                       let data = try? Data(contentsOf: url), let analysis = try? MotionAnalysis.decode(data) {
                 guard kept.contains(analysis.mediaID) else { continue }
