@@ -150,7 +150,7 @@ Only gaps (rows where Windows is partial or missing) are listed; 128 features ar
 ### colour
 | iPad feature | Windows state | Where | Size | Impact |
 |---|---|---|---|---|
-| setDynamicRange / declineHDRSuggestion / mediaColor / setToneMapping | missing UI; core has hdr.rs (detect, media_color, ProjectDynamicRange); export dialog has a Colour row; no project dynamic-range setting, no tone-mapping choice, no HDR suggestion | core/src/hdr.rs, ui/export_dialog.rs ("Colour") | M | 3 |
+| setDynamicRange / declineHDRSuggestion / mediaColor / setToneMapping | done: Project settings' dynamic range with "Match HDR footage", the status bar's "This video is HDR" (Make project HDR / Keep SDR), the inspector's HDR section (recorded colour, tone mapping); both cores compared (setDynamicRange, setToneMapping, hdrState) | ui/hdr_prompt.rs, ui/inspector.rs, ui/project_settings.rs | – | – |
 | color.auto | partial: auto in colour panel | `ui/color/mod.rs`, `scopes/analysis.rs` | S as action | 2 |
 | color.resetGrade / clip.resetColor | partial: reset buttons in colour panel, no actions | `ui/color/*` | S | 2 |
 
@@ -291,8 +291,8 @@ is closed (see the appendix above). What is still missing on Windows:
 | 5 | Find highlights in long recordings | `EditorModel+Highlights` | core has the scoring (`highlights.rs`); no analysis job or screen | L |
 | 6 | HDR: per-clip tone mapping, project dynamic range suggestion | `EditorModel+HDR` | core `hdr.rs`; only the project setting is shown | M |
 | 7 | Caption translation | `CaptionTranslation.swift` | core has the data; no translation engine | L |
-| 8 | Speaker labels: picker, review, per-speaker caption styles | `CaptionSpeakerPicker`, `TranscriptSpeakerReview` | done: per-line picker (win-screens), per-speaker colour and height and previous / next line buttons (Captions → Speakers); naming speakers and audition playback are not built | S |
-| 9 | Shot review: audition a whole recording beyond the clip's trims | `ShotReview.swift` | missing | S-M |
+| 8 | Speaker labels: picker, review, per-speaker caption styles | `CaptionSpeakerPicker`, `TranscriptSpeakerReview` | done: per-line picker (win-screens), per-speaker colour and height and previous / next line buttons (Captions → Speakers); names (kept in the transcripts as the iPad does, written into WebVTT as voices) and play-first-line done | - |
+| 9 | Shot review: audition a whole recording beyond the clip's trims | `ShotReview.swift` | done: Clip → Source shots… (scan, choose, subclips in a new bin) | - |
 | 10 | Title and graphic style presets (save, apply) | `TitleStyleSheet`, `GraphicStyleSheet` | missing; only "My styles" for captions | M |
 | 11 | Face-aware facecam layouts | `EditorModel+Layouts` (faces) | layouts without face finding | L |
 | 12 | Preview quality indicator (automatic quality and why) | `PerformanceMonitor.swift` | missing; manual quality only | S |

@@ -16,17 +16,26 @@ final class VoiceOverTests: XCTestCase {
             XCTFail("No playable demo project")
             return
         }
+        restoreEditorLayout(app)
         if !mic.isHittable { app.scrollViews["editor.tools"].swipeLeft() }
         XCTAssertTrue(mic.waitForHittable())
         mic.tap()
         let record = app.buttons["Record"]
-        XCTAssertTrue(record.waitForExistence(timeout: 4))
+        XCTAssertTrue(record.waitForHittable())
         for orientation in [UIDeviceOrientation.portrait, .landscapeLeft] {
             XCUIDevice.shared.orientation = orientation
-            let home = app.buttons["Back to projects"]
-            XCTAssertTrue(home.isEnabled && home.isHittable)
-            XCTAssertTrue(record.isHittable)
-            XCTAssertTrue(app.buttons["Cancel"].isHittable)
+            let landscape = orientation == .landscapeLeft
+            let rotated = NSPredicate { object, _ in
+                guard let window = object as? XCUIElement else { return false }
+                let size = window.frame.size
+                return size.width > 0 && size.height > 0 && (size.width > size.height) == landscape
+            }
+            let settled = XCTNSPredicateExpectation(predicate: rotated, object: app.windows.firstMatch)
+            XCTAssertEqual(XCTWaiter.wait(for: [settled], timeout: 5), .completed)
+            let name = landscape ? "landscape" : "portrait"
+            XCTAssertTrue(app.buttons["Back to projects"].waitForHittable(), "Home in \(name)")
+            XCTAssertTrue(record.waitForHittable(), "Record in \(name)")
+            XCTAssertTrue(app.buttons["Cancel"].waitForHittable(), "Cancel in \(name)")
             XCTAssertTrue(app.progressIndicators["Microphone level"].exists)
             let shot = XCTAttachment(screenshot: app.screenshot())
             shot.name = orientation == .portrait ? "Voice-over portrait" : "Voice-over landscape"

@@ -14,6 +14,7 @@ final class MotionBlurTests: XCTestCase {
             XCTFail("No playable demo project")
             return
         }
+        restoreEditorLayout(app)
         let red = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Red,'")).firstMatch
         XCTAssertTrue(red.waitForExistence(timeout: 5))
         if !red.isSelected { red.tap() }
@@ -38,7 +39,7 @@ final class MotionBlurTests: XCTestCase {
         shot.name = "Motion blur controls"
         shot.lifetime = .keepAlways
         add(shot)
-        undoInspectorEdit(app)
+        undoInspectorEdit(app, expecting: "Adjust effect")
         XCTAssertTrue(app.staticTexts["Optical flow at quarter resolution"].waitForExistence(timeout: 4))
         XCTAssertEqual(quality.value as? String, "2")
     }

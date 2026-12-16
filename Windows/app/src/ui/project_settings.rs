@@ -100,6 +100,14 @@ impl ProjectSettingsWindow {
                     for r in ProjectDynamicRange::ALL { if ui.selectable_label(r == range, r.title()).clicked() { self.range = Some(r); } }
                 });
                 ui.end_row();
+                // As on the iPad: the HDR the first video was recorded in, one click away.
+                if let Some(suggested) = p.suggested_dynamic_range(p.settings.dynamic_range, p.settings.dynamic_range_chosen).filter(|s| *s != range) {
+                    ui.label("");
+                    if widgets::plain_button(ui, &format!("Match HDR footage · {}", suggested.title()), "Use the dynamic range the first video was recorded in", true).clicked() {
+                        self.range = Some(suggested);
+                    }
+                    ui.end_row();
+                }
                 ui.label("Sound");
                 ui.label(RichText::new("48 kHz, stereo (every project)").color(theme::TEXT_DIM));
                 ui.end_row();

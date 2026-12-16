@@ -12,6 +12,7 @@ final class BasicColorKeyframeTests: XCTestCase {
         app.launchArguments = ["-demo"]
         app.launch()
         XCTAssertTrue(app.buttons["editor.play"].waitForHittable(timeout: 30))
+        restoreEditorLayout(app)
         let red = app.buttons.matching(NSPredicate(
             format: "identifier BEGINSWITH 'editor.clip.' AND label BEGINSWITH 'Red,'"
         )).firstMatch
@@ -24,6 +25,7 @@ final class BasicColorKeyframeTests: XCTestCase {
         let slider = app.sliders["Exposure"].firstMatch
         XCTAssertTrue(add.waitForExistence(timeout: 5))
         assertMinimumTouchTarget(add)
+        scrollInspectorTo(add, in: app)
         add.tap()
         XCTAssertTrue(remove.waitForExistence(timeout: 5))
         XCTAssertTrue(app.buttons["Exposure keyframe options"].exists)
@@ -38,6 +40,7 @@ final class BasicColorKeyframeTests: XCTestCase {
         undoInspectorEdit(app, expecting: "Adjust Exposure")
         XCTAssertTrue(remove.exists)
         XCTAssertEqual(slider.value as? String, initial)
+        scrollInspectorTo(remove, in: app)
         remove.tap()
         XCTAssertTrue(add.waitForExistence(timeout: 5))
         XCTAssertFalse(app.buttons["Exposure keyframe options"].exists)

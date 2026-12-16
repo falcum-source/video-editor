@@ -256,3 +256,19 @@ fn ranges_and_sizes_save_as_swift_does() {
     assert_eq!(ExportResolution::Uhd4K.size(1080, 1920), (2160, 3840));
 }
 
+
+#[test]
+fn web_vtt_names_the_speaker_of_a_caption() {
+    let (mut p, id) = captioned();
+    let t = p.tracks.iter().position(|x| x.id == id).unwrap();
+    // The first caption's words are said by speaker 1, the second's by nobody known.
+    p.tracks[t].clips[0].title.as_mut().unwrap()["words"] = json!([
+        {"text": "Hello", "start": 0, "duration": 1, "speaker": 1}, {"text": "there.", "start": 1, "duration": 1, "speaker": 1}]);
+    let names = std::collections::BTreeMap::from([(1, "Ann <A>\nSmith".to_string())]);
+    let text = p.subtitle_text(SubtitleFormat::WebVtt, &SubtitleOptions { speaker_names: names.clone(), ..options() });
+    assert!(text.contains("\n<v Ann &lt;A&gt; Smith>Hello there.\n"), "{text}");
+    assert_eq!(text.matches("<v ").count(), 1);
+    // No names: as before. SRT never carries a voice.
+    assert!(!p.subtitle_text(SubtitleFormat::WebVtt, &options()).contains("<v "));
+    assert!(!p.subtitle_text(SubtitleFormat::Srt, &SubtitleOptions { speaker_names: names, ..options() }).contains("<v "));
+}

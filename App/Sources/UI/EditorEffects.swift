@@ -13,7 +13,6 @@ struct EditorEffects: View {
         Binding(get: { tool.wrappedValue == .colour }, set: { tool.wrappedValue = $0 ? .colour : nil })
     }
     @State private var cut: TransitionCut?
-    @State private var activeAdjustment: String?
     @State private var editTitle = false
 
     var body: some View {
@@ -40,7 +39,6 @@ struct EditorEffects: View {
                     effectPanels(clip, on: track)
                     if controls, clip.title != nil, !track.locked {
                         Button {
-                            finishAdjustment()
                             model.player.pause()
                             editTitle = true
                         } label: {
@@ -119,9 +117,6 @@ struct EditorEffects: View {
             CutPicker(model: model, clipID: cut.id)
         }
         .onChange(of: model.selection) { _, _ in localTool = nil }
-        .onChange(of: tool.wrappedValue) { _, _ in finishAdjustment() }
-        .onDisappear { finishAdjustment() }
-        .onChange(of: controls) { _, _ in finishAdjustment() }
         .sheet(isPresented: $editTitle) {
             if let clip = model.selectedClip, let title = clip.title {
                 TitleInspector(model: model, clipID: clip.id, content: title)
@@ -281,18 +276,9 @@ struct EditorEffects: View {
         )
         return VStack(spacing: 0) {
             LabeledContent(name, value: rate.timecode(duration))
-            Slider(value: value, in: 0...Double(max(1, frames)), step: 1) { editing in
-                if editing {
-                    activeAdjustment = "Fade"
-                    model.beginDrag()
-                } else {
-                    finishAdjustment()
-                }
-            }
-            .disabled(frames == 0)
-            .frame(minHeight: 44)
-            .accessibilityLabel(name)
-            .accessibilityValue(rate.timecode(duration))
+            InspectorSlider(model: model, label: name, reading: rate.timecode(duration), value: value,
+                            limits: 0...Double(max(1, frames)), step: 1, action: "Fade")
+                .disabled(frames == 0)
         }
     }
 
@@ -312,12 +298,6 @@ struct EditorEffects: View {
             Text(name).frame(maxWidth: .infinity, minHeight: 44)
         }
         .buttonStyle(StudioButton())
-    }
-
-    private func finishAdjustment() {
-        guard let name = activeAdjustment else { return }
-        activeAdjustment = nil
-        model.endDrag(name)
     }
 
     private func colourPreset(_ name: String, _ basic: ColorAdjustment) -> some View {
@@ -345,15 +325,7 @@ struct EditorEffects: View {
         if let selection = model.selectedClip,
            let clip = property == .volume ? model.soundClip(of: selection.id) : selection {
             ClipAdjustment(model: model, player: model.player, clip: clip, property: property,
-                           name: name, limits: limits, percent: percent) { editing in
-                if editing {
-                    model.player.pause()
-                    activeAdjustment = name
-                    model.beginDrag()
-                } else {
-                    finishAdjustment()
-                }
-            }
+                           name: name, limits: limits, percent: percent)
         }
     }
 
