@@ -127,3 +127,59 @@ pub fn editor_frame_times(frames: usize) -> (Vec<Duration>, Vec<Duration>, usize
     (update, tessellate, triangles)
 }
 
+
+/// What `editor_drag_times` drags.
+#[derive(Clone, Copy, Debug)]
+#[allow(dead_code)]
+pub enum Drag {
+    /// The divider above the Timeline, up and down.
+    Divider,
+    /// A panel's tab (the Project panel's, else the first of a few on screen), across the window (as when docking it
+    /// elsewhere).
+    PanelTab,
+}
+
+/// As `editor_frame_times`, while dragging with the mouse button held: each frame the mouse moves a few points.
+/// None when the thing to drag isn't on screen.
+#[allow(dead_code)]
+pub fn editor_drag_times(frames: usize, drag: Drag) -> Option<(Vec<Duration>, Vec<Duration>)> {
+    use super::dock::Panel;
+    use super::editor_screen::EditorScreen;
+    use crate::editor::Editor;
+    use crate::media::FrameServer;
+    let project = crate::store::sized_demo_project(1);
+    let editor = Editor::new(std::env::temp_dir().join("destinova-drag-times"), project, crate::media::AudioPlayer::new(), std::sync::Arc::new(|| {}));
+    let mut screen = EditorScreen::new(editor);
+    let (server, waveforms) = (FrameServer::new(), crate::media::waveform::Waveforms::new());
+    let ctx = egui::Context::default();
+    super::theme::apply(&ctx);
+    let size = egui::vec2(1920.0, 1080.0);
+    let mut frame = |events: Vec<egui::Event>, screen: &mut EditorScreen| {
+        let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)), events, ..Default::default() };
+        let started = Instant::now();
+        let out = ctx.run(input, |ctx| { let _ = screen.ui(ctx, &server, &waveforms, false); });
+        let laid_out = started.elapsed();
+        let _ = ctx.tessellate(out.shapes, out.pixels_per_point);
+        (laid_out, started.elapsed() - laid_out)
+    };
+    for _ in 0..3 { frame(vec![], &mut screen); }
+    let start = match drag {
+        Drag::Divider => { let r = screen.panel_rect_for_measuring(Panel::Timeline)?; egui::pos2(r.center().x, r.min.y - 30.0) }
+        Drag::PanelTab => {
+            let r = [Panel::Project, Panel::Effects, Panel::EffectControls, Panel::Program].iter().find_map(|p| screen.panel_rect_for_measuring(*p))?;
+            egui::pos2(r.min.x + 30.0, r.min.y - 14.0)
+        }
+    };
+    let press = |pos, pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
+    frame(vec![egui::Event::PointerMoved(start), press(start, true)], &mut screen);
+    let (mut update, mut tessellate) = (vec![], vec![]);
+    for n in 1..=frames {
+        let d = (n as f32 * 3.0) % 200.0;
+        let at = match drag { Drag::Divider => start + egui::vec2(0.0, -d), Drag::PanelTab => start + egui::vec2(d * 3.0, d) };
+        let (u, t) = frame(vec![egui::Event::PointerMoved(at)], &mut screen);
+        update.push(u);
+        tessellate.push(t);
+    }
+    frame(vec![press(start, false)], &mut screen);
+    Some((update, tessellate))
+}
