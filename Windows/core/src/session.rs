@@ -76,6 +76,17 @@ struct Request {
     /// For `setAudioStream` (None: the first, -1: all) and `place` (how several sound tracks go down).
     stream: Option<i64>,
     streams: Option<crate::audio_streams::AudioStreamLayout>,
+    /// The keyframe graph: which keyframed number, interpolations by name, a handle's side, where it goes, its
+    /// influence, whether handles break, and a point of the frame.
+    keyframed: Option<String>,
+    interpolation: Option<String>,
+    spatial: Option<String>,
+    side: Option<crate::keyframe_graph::KeyframeHandleSide>,
+    handle_time: Option<Time>,
+    influence: Option<f64>,
+    break_handles: Option<bool>,
+    point_x: Option<f64>,
+    point_y: Option<f64>,
     follows_video: Option<bool>,
     volume: Option<f64>,
     pan: Option<f64>,
@@ -288,6 +299,10 @@ impl Session {
             "duplicate" => { let c = need(r.clip_id)?; out["clipID"] = json!(edit(perform(h, open, "Duplicate", |p| p.duplicate(c)))?.id); }
             "detachAudio" => { let c = need(r.clip_id)?; out["clipID"] = json!(edit(perform(h, open, "Detach audio", |p| p.detach_audio(c)))?.id); }
             "unlink" => { let c = need(r.clip_id)?; edit(perform(h, open, "Unlink", |p| p.unlink(c)))?; }
+            "moveKeyframes" | "setKeyframeInterpolation" | "dragKeyframeHandle" | "setKeyframeHandle" | "copyPasteKeyframes"
+            | "setMotionPath" | "setSpatialInterpolation" | "setMotionPathTangent" | "moveMotionPathPoint" | "setMotionPathRoving" => {
+                keyframe_graph_request(h, open, &r)?;
+            }
             "setAudioStream" => { let c = need(r.clip_id)?; edit(perform(h, open, "Audio track", |p| p.set_audio_stream(c, r.stream)))?; }
             "mergeAudioStreams" => {
                 let c = need(r.clip_id)?;
@@ -906,4 +921,76 @@ impl Session {
         }
         Ok(out)
     }
+}
+
+/// The keyframe graph's requests (keyframe_graph_edits.rs).
+fn keyframe_graph_request(h: &mut History, open: Option<Id>, r: &Request) -> Result<(), String> {
+    use crate::keyframe_graph::{KeyframeInterpolation, PathPoint, SpatialInterpolation};
+    use crate::keyframe_graph_edits::KeyframedProperty;
+    let property = || -> Result<KeyframedProperty, String> {
+        Ok(match r.keyframed.as_deref() {
+            None => KeyframedProperty::Clip(need(r.property)?),
+            Some("effect") => KeyframedProperty::Effect(need(r.effect_id)?, need(r.key.clone())?),
+            Some("audioEffect") => KeyframedProperty::AudioEffect(need(r.effect_id)?, need(r.key.clone())?),
+            Some("mask") => KeyframedProperty::Mask(need(r.mask_id)?, need(r.parameter)?),
+            Some("shape") => KeyframedProperty::Shape(need(r.shape_id)?, need(r.shape_parameter)?),
+            Some("lut") => KeyframedProperty::LutIntensity,
+            Some(other) => return Err(format!("Unknown request: keyframed {other}")),
+        })
+    };
+    let point = || -> Result<PathPoint, String> { Ok(PathPoint { x: need(r.point_x)?, y: need(r.point_y)? }) };
+    let id = need(r.clip_id)?;
+    let breaking = r.break_handles.unwrap_or(false);
+    match r.op.as_str() {
+        "moveKeyframes" => {
+            let (p, times) = (property()?, need(r.times.clone())?);
+            perform_any(h, open, "Move keyframes", |q| q.move_keyframes(&p, id, &times, r.offset.unwrap_or(Time::ZERO), r.value.unwrap_or(0.0)).map(|_| ()))?;
+        }
+        "setKeyframeInterpolation" => {
+            let (p, times, name) = (property()?, need(r.times.clone())?, need(r.interpolation.clone())?);
+            let kind: KeyframeInterpolation = serde_json::from_value(json!(name))
+                .map_err(|_| format!("Unknown request: interpolation {name}"))?;
+            perform_any(h, open, "Keyframe interpolation", |q| q.set_keyframe_interpolation(kind, &p, id, &times))?;
+        }
+        "dragKeyframeHandle" => {
+            let (p, time, side, to, value) = (property()?, need(r.time)?, need(r.side)?, need(r.handle_time)?, need(r.value)?);
+            perform_any(h, open, "Keyframe handle", |q| q.drag_keyframe_handle(&p, id, time, side, to, value, breaking))?;
+        }
+        "setKeyframeHandle" => {
+            let (p, time, side, speed, influence) = (property()?, need(r.time)?, need(r.side)?, need(r.speed)?, need(r.influence)?);
+            perform_any(h, open, "Keyframe handle", |q| q.set_keyframe_handle(&p, id, time, side, speed, influence, breaking))?;
+        }
+        "copyPasteKeyframes" => {
+            let (p, times, time) = (property()?, need(r.times.clone())?, need(r.time)?);
+            let board = view(h, open).copy_keyframes(&p, id, &times).map_err(|e| e.to_string())?;
+            perform_any(h, open, "Paste keyframes", |q| q.paste_keyframes(&board, &p, id, time).map(|_| ()))?;
+        }
+        "setMotionPath" => {
+            let on = need(r.on)?;
+            perform_any(h, open, "Motion path", |q| q.set_motion_path(on, id))?;
+        }
+        "setSpatialInterpolation" => {
+            let (times, name) = (need(r.times.clone())?, need(r.spatial.clone())?);
+            let kind = match name.as_str() {
+                "linear" => SpatialInterpolation::Linear, "bezier" => SpatialInterpolation::Bezier,
+                "continuousBezier" => SpatialInterpolation::ContinuousBezier, "autoBezier" => SpatialInterpolation::AutoBezier,
+                _ => return Err(format!("Unknown request: spatial {name}")),
+            };
+            perform_any(h, open, "Spatial interpolation", |q| q.set_spatial_interpolation(kind, id, &times))?;
+        }
+        "setMotionPathTangent" => {
+            let (time, side, to) = (need(r.time)?, need(r.side)?, point()?);
+            perform_any(h, open, "Motion path", |q| q.set_motion_path_tangent(id, time, side, to, breaking))?;
+        }
+        "moveMotionPathPoint" => {
+            let (time, to) = (need(r.time)?, point()?);
+            perform_any(h, open, "Motion path", |q| q.move_motion_path_point(id, time, to))?;
+        }
+        _ => {
+            let on = need(r.on)?;
+            let times = r.times.clone();
+            perform_any(h, open, "Roving", |q| q.set_motion_path_roving(on, id, times.as_deref()))?;
+        }
+    }
+    Ok(())
 }

@@ -166,6 +166,18 @@ public final class EditorSession {
         /// For `setAudioStream` (nil: the first, -1: all of them) and `place` (how several sound tracks go down).
         var stream: Int?
         var streams: AudioStreamLayout?
+        /// The keyframe graph (KeyframeGraphEdits.swift): which keyframed number ("effect", "audioEffect", "mask",
+        /// "shape", "lut"; none: the clip's own `property`), an interpolation or spatial interpolation by name, a
+        /// handle's side, where it is dragged to, its influence, whether handles break, and a point of the frame.
+        var keyframed: String?
+        var interpolation: String?
+        var spatial: String?
+        var side: KeyframeHandleSide?
+        var handleTime: Time?
+        var influence: Double?
+        var breakHandles: Bool?
+        var pointX: Double?
+        var pointY: Double?
         /// For `pasteAttributes` and `removeAttributes` (`ClipAttributes`' bits).
         var attributes: ClipAttributes?
         /// For `addTemplate`.
@@ -551,6 +563,54 @@ public final class EditorSession {
         case "clearKeyframes":
             let id = try need(r.clipID), property = try clipProperty(r.property)
             try perform("Clear keyframes") { try $0.clearKeyframes(property, of: id) }
+        case "moveKeyframes":
+            let id = try need(r.clipID), property = try keyframedProperty(r)
+            let times = try need(r.times), offset = r.offset ?? .zero
+            try perform("Move keyframes") { _ = try $0.moveKeyframes(property, of: id, at: times, by: offset, valueBy: r.value ?? 0) }
+        case "setKeyframeInterpolation":
+            let id = try need(r.clipID), property = try keyframedProperty(r), times = try need(r.times)
+            let name = try need(r.interpolation)
+            guard let kind = KeyframeInterpolation(rawValue: name) else { throw Unknown.op("interpolation \(name)") }
+            try perform("Keyframe interpolation") { try $0.setKeyframeInterpolation(kind, property, of: id, at: times) }
+        case "dragKeyframeHandle":
+            let id = try need(r.clipID), property = try keyframedProperty(r), time = try need(r.time)
+            let side = try need(r.side), to = try need(r.handleTime), value = try need(r.value)
+            try perform("Keyframe handle") {
+                try $0.setKeyframeHandle(property, of: id, at: time, side: side, toTime: to, value: value,
+                                         breakHandles: r.breakHandles ?? false)
+            }
+        case "setKeyframeHandle":
+            let id = try need(r.clipID), property = try keyframedProperty(r), time = try need(r.time)
+            let side = try need(r.side), speed = try need(r.speed), influence = try need(r.influence)
+            try perform("Keyframe handle") {
+                try $0.setKeyframeHandle(property, of: id, at: time, side: side, speed: speed, influence: influence,
+                                         breakHandles: r.breakHandles ?? false)
+            }
+        case "copyPasteKeyframes":
+            // Copied from `times` and pasted with the first at `time`, into the same keyframed number.
+            let id = try need(r.clipID), property = try keyframedProperty(r), times = try need(r.times), time = try need(r.time)
+            let board = try view.copyKeyframes(property, of: id, at: times)
+            try perform("Paste keyframes") { _ = try $0.pasteKeyframes(board, into: property, of: id, at: time) }
+        case "setMotionPath":
+            let id = try need(r.clipID), on = try need(r.on)
+            try perform("Motion path") { try $0.setMotionPath(on, of: id) }
+        case "setSpatialInterpolation":
+            let id = try need(r.clipID), times = try need(r.times), name = try need(r.spatial)
+            guard let kind = SpatialInterpolation(rawValue: name) else { throw Unknown.op("spatial \(name)") }
+            try perform("Spatial interpolation") { try $0.setSpatialInterpolation(kind, of: id, at: times) }
+        case "setMotionPathTangent":
+            let id = try need(r.clipID), time = try need(r.time), side = try need(r.side)
+            let point = PathPoint(x: try need(r.pointX), y: try need(r.pointY))
+            try perform("Motion path") {
+                try $0.setMotionPathTangent(of: id, at: time, side: side, to: point, breakTangents: r.breakHandles ?? false)
+            }
+        case "moveMotionPathPoint":
+            let id = try need(r.clipID), time = try need(r.time)
+            let point = PathPoint(x: try need(r.pointX), y: try need(r.pointY))
+            try perform("Motion path") { try $0.moveMotionPathPoint(of: id, at: time, to: point) }
+        case "setMotionPathRoving":
+            let id = try need(r.clipID), on = try need(r.on)
+            try perform("Roving") { try $0.setMotionPathRoving(on, of: id, at: r.times) }
 
         // Blend modes and masks (Masks.swift).
         case "setBlendMode":
@@ -935,6 +995,19 @@ public final class EditorSession {
         let name = try need(name)
         guard let property = ClipProperty(rawValue: name) else { throw Unknown.op("property \(name)") }
         return property
+    }
+
+    /// The keyframed number a keyframe graph request is about.
+    private func keyframedProperty(_ r: Request) throws -> KeyframedProperty {
+        switch r.keyframed {
+        case nil: return .clip(try clipProperty(r.property))
+        case "effect": return .effect(try need(r.effectID), parameter: try need(r.key))
+        case "audioEffect": return .audioEffect(try need(r.effectID), parameter: try need(r.key))
+        case "mask": return .mask(try need(r.maskID), try maskParameter(r.parameter))
+        case "shape": return .shape(try need(r.shapeID), try need(r.shapeParameter))
+        case "lut": return .lutIntensity
+        case let other?: throw Unknown.op("keyframed \(other)")
+        }
     }
 
     private func maskParameter(_ name: String?) throws -> MaskParameter {

@@ -572,7 +572,11 @@ impl PathGeometry {
         (dx * dx + dy * dy).sqrt()
     }
 
+    /// The length run so far at each step. A stretch whose ends and tangents are all at one place has none (the
+    /// curve's rounding would give it a length of about 1e-15, which the timing along the path divides by).
     fn lengths(&self, i: usize) -> Vec<f64> {
+        let (p0, p1, p2, p3) = self.controls(i);
+        if p0 == p1 && p0 == p2 && p0 == p3 { return vec![0.0; Self::STEPS + 1]; }
         let mut out = Vec::with_capacity(Self::STEPS + 1);
         out.push(0.0);
         let mut last = self.point(i, 0.0);
@@ -600,7 +604,9 @@ impl PathGeometry {
         self.point(i, (low as f64 + f) / Self::STEPS as f64)
     }
 
-    fn auto_tangents(&self, i: usize) -> (PathPoint, PathPoint) {
+    pub(crate) fn tangent(&self, i: usize) -> (PathPoint, PathPoint) { self.tangents[i] }
+
+    pub(crate) fn auto_tangents(&self, i: usize) -> (PathPoint, PathPoint) {
         if i == 0 || i + 1 >= self.points.len() { return (PathPoint::ZERO, PathPoint::ZERO); }
         let dir = self.points[i + 1].sub(self.points[i - 1]);
         let (a, b) = (self.distance(self.points[i - 1], self.points[i]), self.distance(self.points[i], self.points[i + 1]));

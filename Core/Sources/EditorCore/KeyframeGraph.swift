@@ -551,8 +551,12 @@ struct PathGeometry {
         return (dx * dx + dy * dy).squareRoot()
     }
 
-    /// The length run so far at each of `steps` + 1 even steps of the stretch's parameter.
+    /// The length run so far at each of `steps` + 1 even steps of the stretch's parameter. A stretch whose ends and
+    /// tangents are all at one place has none (summed, the curve's rounding would give it a length of about 1e-15,
+    /// which the timing along the path then divides by).
     func lengths(_ i: Int) -> [Double] {
+        let (p0, p1, p2, p3) = controls(i)
+        if p0 == p1, p0 == p2, p0 == p3 { return [Double](repeating: 0, count: Self.steps + 1) }
         var out = [0.0]
         out.reserveCapacity(Self.steps + 1)
         var last = point(i, 0)

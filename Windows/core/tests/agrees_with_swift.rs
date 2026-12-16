@@ -207,6 +207,8 @@ enum Target {
     Graphic(usize), ShapeOf(usize),
     /// Title clips only; clips with a creative look only.
     Title(usize), WithLook(usize),
+    /// Clips with position keyframes; clips whose position follows a motion path.
+    Animated(usize), OnPath(usize),
     /// Clips at the same place and length on different tracks (what `link` takes), the i-th such set.
     Aligned(usize),
     /// An effect on a clip (its clip and one of its kind's settings come along: `concrete` sets all three), or a
@@ -265,6 +267,14 @@ fn resolve(project: &Project, target: Target) -> Value {
         Target::Title(i) => {
             let titles: Vec<&&Clip> = clips.iter().filter(|c| c.title.is_some()).collect();
             titles.get(i % titles.len().max(1)).map(|c| c.id)
+        }
+        Target::Animated(i) | Target::OnPath(i) => {
+            let path = matches!(target, Target::OnPath(_));
+            let picked: Vec<&&Clip> = clips.iter().filter(|c| {
+                let k = c.clip_keyframes();
+                if path { k.motion_path.is_some() } else { !k.x.is_empty() || !k.y.is_empty() }
+            }).collect();
+            picked.get(i % picked.len().max(1)).map(|c| c.id)
         }
         Target::WithLook(i) => {
             let looks: Vec<&&Clip> = clips.iter().filter(|c| c.color_adjustment().lut.is_some()).collect();
@@ -674,6 +684,7 @@ fn random_request(rng: &mut Rng, dragging: bool) -> (Value, Vec<(&'static str, T
         },
         64..=93 => random_newer_request(rng),
         // Files with several sound tracks.
+        94 if rng.chance(50) => random_graph_request(rng),
         94 => match rng.below(3) {
             0 => {
                 let mut r = json!({"op": "setAudioStream"});
@@ -683,6 +694,8 @@ fn random_request(rng: &mut Rng, dragging: bool) -> (Value, Vec<(&'static str, T
             1 => (json!({"op": "mergeAudioStreams"}), vec![("clipID", clip)]),
             _ => (json!({"op": "separateAudioStreams"}), vec![("clipID", clip)]),
         },
+        // The keyframe graph: Bézier handles, moving, copying, motion paths.
+        95 => random_graph_request(rng),
         // Audio effects.
         96 => {
             let kinds: Vec<&str> = editor_core::audio_effects::AUDIO_EFFECTS.iter().map(|k| k.raw).chain(["unsupported"]).collect();
@@ -728,6 +741,117 @@ fn random_request(rng: &mut Rng, dragging: bool) -> (Value, Vec<(&'static str, T
             if rng.chance(20) { request["title"] = title_content(rng); }
             (request, vec![("clip", clip)])
         }
+    }
+}
+
+/// A keyframe graph request: on a clip setting (position often, for motion paths), an effect, mask or audio effect
+/// setting, or a look's intensity; keyframes picked by number (`keyIndices`, turned into their times on each side).
+fn random_graph_request(rng: &mut Rng) -> (Value, Vec<(&'static str, Target)>) {
+    let clip = Target::Clip(rng.below(50));
+    let props = ["x", "y", "x", "y", "opacity", "scale", "rotation", "volume"];
+    let mut targets = vec![];
+    let mut r = json!({});
+    match rng.below(10) {
+        0 => { r["keyframed"] = json!("effect"); targets.push(("effect", Target::Effect(rng.below(20), rng.below(8)))); }
+        1 => { r["keyframed"] = json!("mask"); r["parameter"] = json!(rng.pick(&["centerX", "width", "feather", "opacity"])); targets.push(("mask", Target::Mask(rng.below(20)))); }
+        2 => { r["keyframed"] = json!("audioEffect"); targets.push(("audioEffect", Target::AudioEffect(rng.below(20), rng.below(8)))); }
+        3 if rng.chance(30) => { r["keyframed"] = json!("lut"); targets.push(("clipID", Target::WithLook(rng.below(8)))); }
+        _ => {
+            let prop = rng.pick(&props);
+            r["property"] = json!(prop);
+            let animated = if rng.chance(50) { Target::OnPath(rng.below(8)) } else { Target::Animated(rng.below(8)) };
+            targets.push(("clipID", if (prop == "x" || prop == "y") && rng.chance(75) { animated } else { clip }));
+        }
+    }
+    let path_clip = if rng.chance(75) { Target::OnPath(rng.below(8)) } else { clip };
+    let picks: Vec<i64> = (0..1 + rng.below(3)).map(|_| rng.below(6) as i64).collect();
+    let side = if rng.chance(50) { "incoming" } else { "outgoing" };
+    match rng.below(12) {
+        0 | 1 => {
+            r["op"] = json!("moveKeyframes");
+            r["keyIndices"] = json!(picks);
+            r["offset"] = json!(rng.time(2) - rng.time(2));
+            if rng.chance(50) { r["value"] = json!(rng.unit() - 0.5); }
+        }
+        2 | 3 => {
+            r["op"] = json!("setKeyframeInterpolation");
+            r["keyIndices"] = json!(picks);
+            let kinds = ["linear", "bezier", "autoBezier", "continuousBezier", "hold", "easeIn", "easeOut", "easyEase"];
+            r["interpolation"] = json!(if rng.chance(3) { "wobbly" } else { rng.pick(&kinds) });
+        }
+        4 => {
+            r["op"] = json!("dragKeyframeHandle");
+            r["keyIndex"] = json!(picks[0]);
+            r["side"] = json!(side);
+            r["handleShift"] = json!(rng.time(1) - rng.time(1) / 2);
+            r["value"] = json!(rng.unit() * 2.0 - 0.5);
+            r["breakHandles"] = json!(rng.chance(30));
+        }
+        5 => {
+            r["op"] = json!("setKeyframeHandle");
+            r["keyIndex"] = json!(picks[0]);
+            r["side"] = json!(side);
+            r["speed"] = json!(rng.unit() * 4.0 - 2.0);
+            r["influence"] = json!(rng.unit() * 1.2 - 0.1);
+            r["breakHandles"] = json!(rng.chance(30));
+        }
+        6 => {
+            r["op"] = json!("copyPasteKeyframes");
+            r["keyIndices"] = json!(picks);
+            r["at"] = json!(rng.unit());
+        }
+        7 | 8 => {
+            r = json!({"op": "setMotionPath", "on": rng.chance(80)});
+            targets = vec![("clipID", if rng.chance(70) { Target::Animated(rng.below(8)) } else { clip })];
+        }
+        9 => {
+            r = json!({"op": "setSpatialInterpolation", "property": "x", "keyIndices": picks,
+                       "spatial": rng.pick(&["linear", "bezier", "continuousBezier", "autoBezier"])});
+            targets = vec![("clipID", path_clip)];
+        }
+        10 => {
+            let op = rng.pick(&["setMotionPathTangent", "moveMotionPathPoint"]);
+            r = json!({"op": op, "property": "x", "keyIndex": picks[0], "side": side, "breakHandles": rng.chance(30),
+                       "pointX": rng.unit() - 0.5, "pointY": rng.unit() - 0.5});
+            targets = vec![("clipID", path_clip)];
+        }
+        _ => {
+            r = json!({"op": "setMotionPathRoving", "on": rng.chance(70), "property": "x"});
+            if rng.chance(60) { r["keyIndices"] = json!(picks); }
+            targets = vec![("clipID", path_clip)];
+        }
+    }
+    (r, targets)
+}
+
+/// Keyframes picked by number in a graph request, as their timeline times on this side's project.
+fn key_times(request: &mut Value, project: &Project) {
+    use editor_core::keyframe_graph_edits::KeyframedProperty;
+    let has = |k: &str| request.get(k).is_some();
+    if !has("keyIndices") && !has("keyIndex") { return; }
+    let id = |k: &str| request.get(k).and_then(|v| serde_json::from_value::<Id>(v.clone()).ok());
+    let property = match request.get("keyframed").and_then(Value::as_str) {
+        Some("effect") => id("effectID").map(|e| KeyframedProperty::Effect(e, request["key"].as_str().unwrap_or("").into())),
+        Some("audioEffect") => id("effectID").map(|e| KeyframedProperty::AudioEffect(e, request["key"].as_str().unwrap_or("").into())),
+        Some("mask") => id("maskID").zip(serde_json::from_value(request["parameter"].clone()).ok()).map(|(m, p)| KeyframedProperty::Mask(m, p)),
+        Some("lut") => Some(KeyframedProperty::LutIntensity),
+        _ => serde_json::from_value(request["property"].clone()).ok().map(KeyframedProperty::Clip),
+    };
+    let times = id("clipID").zip(property).and_then(|(c, p)| project.keyframe_times_of(&p, c).ok()).unwrap_or_default();
+    let pick = |i: i64| times.get(i as usize % times.len().max(1)).copied().unwrap_or(Time(0));
+    if let Some(list) = request.as_object_mut().and_then(|r| r.remove("keyIndices")) {
+        request["times"] = json!(list.as_array().unwrap().iter().map(|i| pick(i.as_i64().unwrap())).collect::<Vec<_>>());
+    }
+    if let Some(i) = request.as_object_mut().and_then(|r| r.remove("keyIndex")) {
+        let t = pick(i.as_i64().unwrap());
+        request["time"] = json!(t);
+        if let Some(shift) = request.as_object_mut().and_then(|r| r.remove("handleShift")) {
+            request["handleTime"] = json!(t.0 + shift.as_i64().unwrap());
+        }
+    }
+    if request["op"] == "setMotionPathRoving" || request["op"] == "setSpatialInterpolation"
+        || request["op"] == "setMotionPathTangent" || request["op"] == "moveMotionPathPoint" {
+        request.as_object_mut().unwrap().remove("property");
     }
 }
 
@@ -1038,6 +1162,7 @@ fn concrete(template: &Value, targets: &[(&str, Target)], project: &Project) -> 
             request[key] = resolve(project, target);
         }
     }
+    key_times(&mut request, project);
     // A share of the clip's length: the time on the timeline it falls at.
     if let Some(share) = request.as_object_mut().and_then(|r| r.remove("at")) {
         let clip = request.get("clipID").and_then(|v| serde_json::from_value::<Id>(v.clone()).ok()).and_then(|id| project.clip(id));
@@ -1082,6 +1207,12 @@ fn random_edits_give_the_same_project_in_rust_and_swift() {
                 2 if rng.chance(60) => (json!({"op": "insertTitle", "time": rng.time(20), "title": title_content(&mut rng)}),
                                         vec![("trackID", Target::VideoTrack(0))]),
                 3 if rng.chance(60) => (json!({"op": "addEffect", "effectKind": "glow"}), vec![("clipID", Target::Clip(0))]),
+                // A clip moving through three places, often on a motion path: what the keyframe graph edits work on.
+                7..=12 if rng.chance(55) => {
+                    let (prop, share) = (if step % 2 == 1 { "x" } else { "y" }, [0.1, 0.1, 0.5, 0.5, 0.9, 0.9][(step - 7) as usize]);
+                    (json!({"op": "setKeyframe", "property": prop, "value": rng.unit() - 0.5, "at": share}), vec![("clipID", Target::Clip(1))])
+                }
+                13 if rng.chance(70) => (json!({"op": "setMotionPath", "on": true}), vec![("clipID", Target::Clip(1))]),
                 4..=6 if rng.chance(60) => {
                     let kind = rng.pick(&["equalizer", "compressor", "reverb", "deEss", "mood", "enhanceVoice"]);
                     (json!({"op": "addAudioEffect", "effectKind": kind}), vec![("clipID", Target::Clip(rng.below(8)))])
