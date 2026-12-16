@@ -495,7 +495,7 @@ final class MediaManager: ObservableObject {
     /// Makes the constant-rate copy of a video in the project's media folder. Returns its file name, or nil
     /// (cancelled, or it failed).
     @MainActor
-    func makeOptimized(_ item: MediaItem) async -> (fileName: String, rate: FrameRate, streams: [MediaAudioStream])? {
+    func makeOptimized(_ item: MediaItem) async -> OptimizedMedia? {
         trackMismatches.remove(item.id)
         guard optimizing[item.id] == nil, let entry = library.entry(item.id), let video = entry.video else { return nil }
         let saved = item.audioStreams ?? []
@@ -505,6 +505,8 @@ final class MediaManager: ObservableObject {
             trackMismatches.insert(item.id)
             return nil
         }
+        guard let source = entry.fileIdentity, !Task.isCancelled,
+              MediaFileIdentity.readOnWorker(entry.asset.url) == source else { return nil }
         let flag = JobFlag()
         optimizeFlags[item.id] = flag
         optimizing[item.id] = 0
@@ -525,10 +527,18 @@ final class MediaManager: ObservableObject {
             traits = read
         } else { return nil }
         guard !flag.isCancelled, !Task.isCancelled,
-              let sourceRanges = await MediaOptimizer.audioRanges(entry.streams) else { return nil }
+              let sourceRanges = await MediaOptimizer.audioRanges(entry.streams),
+              let picture = try? await video.load(.timeRange),
+              picture.start.isNumeric, picture.end.isNumeric, picture.duration > .zero else { return nil }
         let audioEnd = sourceRanges.map(\.end).max() ?? .zero
         let name = UUID().uuidString + ".mov"
-        let url = library.folder.appendingPathComponent(name)
+        // A crash or disk-full writer must not leave half a movie in the
+        // project. Verify the private copy before an exclusive same-volume move.
+        let files = FileManager.default
+        guard let scratch = try? files.url(for: .itemReplacementDirectory, in: .userDomainMask,
+                                           appropriateFor: library.folder, create: true) else { return nil }
+        defer { try? files.removeItem(at: scratch) }
+        let url = scratch.appendingPathComponent(name)
         let id = item.id
         let progress = MediaReadProgress.reporter { [weak self] p in
             guard let self, !flag.isCancelled, self.optimizeFlags[id] === flag else { return }
@@ -544,17 +554,19 @@ final class MediaManager: ObservableObject {
                 flag.cancel()
             }
         } catch {
-            if !flag.isCancelled { proxyLog.error("Optimising failed: \(String(describing: error), privacy: .public)") }
-            try? FileManager.default.removeItem(at: url)
+            if !flag.isCancelled { proxyLog.error("Optimising failed: \(String(describing: error), privacy: .private)") }
             return nil
         }
-        guard !flag.isCancelled, !Task.isCancelled else {
-            try? FileManager.default.removeItem(at: url)
-            return nil
-        }
-        // Read the completed file in the same order the editor will use. A writer
-        // may assign different IDs, even when it copied every sample unchanged.
-        let copy = AVURLAsset(url: url)
+        guard !flag.isCancelled, !Task.isCancelled,
+              let written = MediaFileIdentity.readOnWorker(url), written.byteCount > 0 else { return nil }
+        // An audio tail can outlast the picture. Check the picture itself, not
+        // just the movie duration or audio streams (a silent video has none).
+        let copy = AVURLAsset(url: url, options: [AVURLAssetPreferPreciseDurationAndTimingKey: true])
+        guard let track = try? await copy.loadTracks(withMediaType: .video).first,
+              let span = try? await track.load(.timeRange), span.start.isNumeric, span.end.isNumeric,
+              span.duration > .zero, abs((span.start - picture.start).seconds) <= rate.frame.seconds,
+              (picture.end - span.end).seconds <= rate.frame.seconds else { return nil }
+        // The writer may assign different IDs even when copying every sample.
         let tracks = try? await copy.loadTracks(withMediaType: .audio)
         let output = await MediaLibrary.audioStreams(of: tracks ?? [])
         let outputRanges = await MediaOptimizer.audioRanges(tracks ?? [])
@@ -564,21 +576,32 @@ final class MediaManager: ObservableObject {
               current.streams.map({ Int($0.trackID) }) == ids,
               let streams = MediaOptimizer.verifiedStreams(saved, output: output) else {
             trackMismatches.insert(id)
-            try? FileManager.default.removeItem(at: url)
             return nil
         }
-        guard !flag.isCancelled, !Task.isCancelled else {
-            try? FileManager.default.removeItem(at: url)
+        guard !flag.isCancelled, !Task.isCancelled,
+              MediaFileIdentity.readOnWorker(entry.asset.url) == source,
+              MediaFileIdentity.readOnWorker(url) == written,
+              let installed = try? await MediaImportStorage.install(url, at: library.folder.appendingPathComponent(name),
+                                                                   moving: true) else { return nil }
+        let result = OptimizedMedia(original: item.fileName, sourceRevision: source, fileName: name,
+                                    revision: installed, rate: rate, streams: streams)
+        guard !flag.isCancelled, !Task.isCancelled, result.unchanged(in: library.folder),
+              library.entry(id)?.asset === entry.asset else {
+            result.discard(in: library.folder)
             return nil
         }
-        return (name, rate, streams)
+        return result
     }
 
     /// The optimised copy took the item's place. Both files wait: whichever the project uses when it closes stays
     /// (an undo may bring the old one back), the other is removed.
-    func replaced(_ oldFileName: String, by newFileName: String, of id: UUID) {
+    func replaced(_ copy: OptimizedMedia, of id: UUID) {
         variableFrameRate[id] = nil
-        markForRemoval([(oldFileName, id), (newFileName, id)], optimization: true)
+        guard cleanup != nil else { return }
+        var pending = Self.readPending(projectFolder)
+        pending[copy.original] = PendingRemoval(id: id, revision: copy.sourceRevision.renderToken, optimization: true)
+        pending[copy.fileName] = PendingRemoval(id: id, revision: copy.revision.renderToken, optimization: true)
+        Self.writePending(pending, projectFolder)
     }
 
     // MARK: Removed files
@@ -600,12 +623,12 @@ final class MediaManager: ObservableObject {
         return file.renderToken
     }
 
-    func markForRemoval(_ files: [(fileName: String, mediaID: UUID)], optimization: Bool = false) {
+    func markForRemoval(_ files: [(fileName: String, mediaID: UUID)]) {
         guard cleanup != nil else { return }
         var pending = MediaManager.readPending(projectFolder)
         for (name, id) in files {
             guard let revision = revision(name) else { continue }
-            pending[name] = PendingRemoval(id: id, revision: revision, optimization: optimization)
+            pending[name] = PendingRemoval(id: id, revision: revision, optimization: false)
         }
         MediaManager.writePending(pending, projectFolder)
     }

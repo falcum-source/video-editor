@@ -25,12 +25,41 @@ final class QueuedMediaTests: XCTestCase {
         return project
     }
 
+    private func verified(in folder: URL) throws -> OptimizedMedia {
+        let source = try XCTUnwrap(MediaFileIdentity.readOnWorker(folder.appendingPathComponent("previous.mov")))
+        let copy = try XCTUnwrap(MediaFileIdentity.readOnWorker(folder.appendingPathComponent("current.mov")))
+        return OptimizedMedia(original: "previous.mov", sourceRevision: source, fileName: "current.mov",
+                              revision: copy, rate: .fps30, streams: [])
+    }
+
+    func testDeclinedOptimizationDiscardsOnlyItsOwnFile() async throws {
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = ProjectStore(root: root.appendingPathComponent("Projects"))
+        let project = try recording(store)
+        let folder = store.mediaFolder(project.id)
+        let made = try verified(in: folder)
+        XCTAssertTrue(made.unchanged(in: folder))
+        let source = folder.appendingPathComponent(made.original)
+        let copy = folder.appendingPathComponent(made.fileName)
+        try Data("relinked".utf8).write(to: source, options: .atomic)
+        XCTAssertFalse(made.unchanged(in: folder))
+        let second = try verified(in: folder)
+        try Data("new recording".utf8).write(to: copy, options: .atomic)
+        XCTAssertFalse(second.unchanged(in: folder))
+        second.discard(in: folder)
+        XCTAssertEqual(try Data(contentsOf: copy), Data("new recording".utf8))
+        let third = try verified(in: folder)
+        third.discard(in: folder)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: copy.path))
+        XCTAssertEqual(try Data(contentsOf: source), Data("relinked".utf8))
+    }
+
     private func replace(_ project: Project, in store: ProjectStore) throws -> Project {
         var next = project
         next.media[0].fileName = "current.mov"
         try store.save(next)
         let editor = EditorModel(project: next, store: store)
-        editor.mediaManager.replaced("previous.mov", by: "current.mov", of: next.media[0].id)
+        editor.mediaManager.replaced(try verified(in: store.mediaFolder(next.id)), of: next.media[0].id)
         editor.release()
         return next
     }
@@ -72,7 +101,7 @@ final class QueuedMediaTests: XCTestCase {
         let store = ProjectStore(root: root.appendingPathComponent("Projects"))
         let project = try recording(store)
         let live = EditorModel(project: project, store: store)
-        live.mediaManager.replaced("previous.mov", by: "current.mov", of: project.media[0].id)
+        live.mediaManager.replaced(try verified(in: store.mediaFolder(project.id)), of: project.media[0].id)
         let pending = store.folder(project.id).appendingPathComponent("removed-media.json")
         let before = try Data(contentsOf: pending)
         var reader: EditorModel? = EditorModel(project: project, store: store, exportOnly: true)
@@ -126,7 +155,7 @@ final class QueuedMediaTests: XCTestCase {
                 project.media[0].fileName = active
                 try store.save(project)
                 let editor = EditorModel(project: project, store: store)
-                editor.mediaManager.replaced("previous.mov", by: "current.mov", of: project.media[0].id)
+                editor.mediaManager.replaced(try verified(in: store.mediaFolder(project.id)), of: project.media[0].id)
                 let selected = folder.appendingPathComponent(active)
                 let other = folder.appendingPathComponent(unused)
                 let replacement = Data("new footage".utf8)
