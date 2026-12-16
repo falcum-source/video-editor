@@ -375,7 +375,7 @@ impl MulticamDialog {
                         }
                         let icon = if *kind == MediaKind::Audio { icons::MUSIC } else { icons::FILM };
                         ui.label(RichText::new(icon).color(theme::TEXT_DIM));
-                        ui.label(RichText::new(rate.timecode(*duration)).monospace().small().color(theme::TEXT_DIM));
+                        ui.label(RichText::new(crate::ui::widgets::time_text(rate, *duration)).monospace().small().color(theme::TEXT_DIM));
                         if matches!(self.sync, SyncChoice::Timecode | SyncChoice::SyncPoints) && on {
                             let text = self.times.entry(*id).or_insert_with(|| "00:00:00:00".into());
                             let ok = parse_timecode(text, rate).is_some();

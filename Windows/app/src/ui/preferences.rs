@@ -17,16 +17,17 @@ enum Page {
     General,
     Appearance,
     Playback,
+    Audio,
     Media,
     Timeline,
     Updates,
 }
 
 impl Page {
-    const ALL: [Page; 6] = [Page::General, Page::Appearance, Page::Playback, Page::Media, Page::Timeline, Page::Updates];
+    const ALL: [Page; 7] = [Page::General, Page::Appearance, Page::Playback, Page::Audio, Page::Media, Page::Timeline, Page::Updates];
     fn title(self) -> &'static str {
         match self {
-            Page::General => "General", Page::Appearance => "Appearance", Page::Playback => "Playback", Page::Media => "Media", Page::Timeline => "Timeline",
+            Page::General => "General", Page::Appearance => "Appearance", Page::Playback => "Playback", Page::Audio => "Audio", Page::Media => "Media", Page::Timeline => "Timeline",
             Page::Updates => "Updates",
         }
     }
@@ -52,6 +53,8 @@ pub struct PreferencesWindow {
     /// The folder being chosen is the Library's (else the render cache's).
     picking_library: bool,
     problem: Option<String>,
+    /// The PC's speakers, read when the Audio page is first shown.
+    outputs: Option<Vec<crate::media::recording::Microphone>>,
 }
 
 impl PreferencesWindow {
@@ -67,6 +70,12 @@ impl PreferencesWindow {
     pub fn open_on_appearance(&mut self) {
         self.open();
         self.page = Page::Appearance;
+    }
+
+    /// Opens on the Audio page (the build's screenshot of it).
+    pub fn open_on_audio(&mut self) {
+        self.open();
+        self.page = Page::Audio;
     }
 
     pub fn ui(&mut self, ctx: &egui::Context) -> Option<Outcome> {
@@ -102,6 +111,7 @@ impl PreferencesWindow {
                         Page::General => self.general(ui),
                         Page::Appearance => self.appearance(ui),
                         Page::Playback => self.playback(ui),
+                        Page::Audio => self.audio(ui),
                         Page::Media => if self.media(ui, ctx) { outcome = Some(Outcome::CleanCache); },
                         Page::Timeline => self.timeline(ui),
                         Page::Updates => self.updates(ui),
@@ -122,8 +132,10 @@ impl PreferencesWindow {
             });
         });
         if ok || ctx.input(|i| i.key_pressed(egui::Key::Enter)) && !ctx.wants_keyboard_input() {
+            let speakers_changed = self.draft.audio_output != prefs::get().audio_output;
             match prefs::set(self.draft.clone()) {
                 Ok(()) => {
+                    if speakers_changed { crate::media::output_device_changed(); }
                     outcome = Some(Outcome::Applied { prefs: prefs::get(), proxy_mode: self.proxy_mode });
                     open = false;
                 }
@@ -156,6 +168,14 @@ impl PreferencesWindow {
             });
         });
         hint(ui, "The copies are in the project's folder, in Auto-Save. After a crash the start page offers the newest.");
+        ui.add_space(10.0);
+        ui.horizontal(|ui| {
+            ui.label("Show times as");
+            egui::ComboBox::from_id_salt("prefs time display").selected_text(d.time_display.title()).width(200.0).show_ui(ui, |ui| {
+                for t in prefs::TimeDisplay::ALL { ui.selectable_value(&mut d.time_display, t, t.title()); }
+            });
+        });
+        hint(ui, "The clocks, lengths and readouts. Frames count from 0 at the start, whatever the frame rate.");
     }
 
     fn appearance(&mut self, ui: &mut egui::Ui) {
@@ -193,10 +213,40 @@ impl PreferencesWindow {
                 for r in Renderer::ALL { ui.selectable_value(&mut d.renderer, r, r.title()); }
             });
             ui.end_row();
+            ui.label("Pre-roll");
+            let (low, high) = Prefs::ROLL_SECONDS;
+            ui.add(egui::DragValue::new(&mut d.pre_roll_seconds).range(low..=high).speed(0.05).suffix(" s").max_decimals(2));
+            ui.end_row();
+            ui.label("Post-roll");
+            ui.add(egui::DragValue::new(&mut d.post_roll_seconds).range(low..=high).speed(0.05).suffix(" s").max_decimals(2));
+            ui.end_row();
         });
+        hint(ui, "Sequence > Playback > Play around playhead plays from the pre-roll before the playhead to the post-roll after it, then stops with the playhead back where it was.");
         hint(ui, "Preview quality is where a new layout starts; the Program monitor's own menu changes it for now.");
         hint(ui, "Processor: for a graphics card whose drivers draw the picture wrongly. A new renderer is used from the \
                   next time Destinova Studio starts.");
+    }
+
+    fn audio(&mut self, ui: &mut egui::Ui) {
+        let outputs = self.outputs.get_or_insert_with(crate::media::recording::output_devices).clone();
+        let d = &mut self.draft;
+        egui::Grid::new("prefs audio").num_columns(2).spacing([12.0, 8.0]).show(ui, |ui| {
+            ui.label("Output");
+            let shown = match &d.audio_output {
+                None => "Windows' default".to_string(),
+                Some(id) => outputs.iter().find(|o| &o.id == id).map(|o| o.name.clone()).unwrap_or_else(|| "Not connected".into()),
+            };
+            egui::ComboBox::from_id_salt("prefs output").selected_text(shown).width(300.0).show_ui(ui, |ui| {
+                ui.selectable_value(&mut d.audio_output, None, "Windows' default");
+                for o in &outputs { ui.selectable_value(&mut d.audio_output, Some(o.id.clone()), &o.name); }
+            });
+            ui.end_row();
+            ui.label("Sample rate");
+            ui.label(RichText::new("The device's own (Windows Sound settings); exports are 48 kHz").color(theme::TEXT_DIM));
+            ui.end_row();
+        });
+        hint(ui, "The sound plays on these speakers or headphones from the next time playback starts. When they are unplugged, Windows' default takes over.");
+        hint(ui, "The sample rate of playback is the one the device is set to in Windows (Settings > System > Sound > the device > Properties); Destinova Studio follows it.");
     }
 
     /// Gives true when "Clean cache" was pressed.

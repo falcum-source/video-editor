@@ -154,9 +154,13 @@ impl LutRef {
     }
 }
 
-/// Lumetri-style grading after the basic correction: match, look, curves, wheels, secondary.
+/// Lumetri-style grading after the basic correction: tone, match, look, creative, curves, wheels, secondary, then
+/// sharpen and the vignette on the picture. Switched-off sections are already reset (`ColorGrade::active`).
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Grade {
+    pub tone: core_color::ColorTone,
+    pub creative: core_color::CreativeLook,
+    pub vignette: core_color::GradeVignette,
     pub color_match: Option<ColorMatch>,
     pub curves: Curves,
     pub lift: Wheel,
@@ -170,6 +174,7 @@ impl Grade {
     pub fn is_identity(&self) -> bool {
         self.color_match.is_none() && self.curves.is_identity() && self.wheels_neutral()
             && self.secondary.is_none_or(|s| s.is_identity())
+            && self.tone.is_identity() && self.creative.is_identity() && self.vignette.is_identity()
     }
 }
 
@@ -216,11 +221,13 @@ impl ColorAdjustment {
     }
 
     fn from_core(c: &core_color::ColorAdjustment) -> ColorAdjustment {
-        let g = &c.grade;
+        // What is drawn: switched-off sections reset.
+        let g = &c.grade.active();
         ColorAdjustment {
             exposure: c.exposure, contrast: c.contrast, saturation: c.saturation, temperature: c.temperature, tint: c.tint,
             lut: c.lut.as_ref().map(|l| LutRef { id: l.id.clone(), intensity: l.intensity, intensity_keys: l.intensity_keyframes.clone() }),
             grade: Grade {
+                tone: g.tone, creative: g.creative, vignette: g.vignette,
                 color_match: g.color_match.as_ref().map(ColorMatch::from_core),
                 curves: Curves::from_core(&g.curves),
                 lift: Wheel::from_core(&g.lift), gamma: Wheel::from_core(&g.gamma), gain: Wheel::from_core(&g.gain),

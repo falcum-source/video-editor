@@ -34,6 +34,8 @@ pub enum AudioEffectKind {
     Limiter,
     /// A sound mood ("Behind a wall", "Underwater"…, moods.rs) and Enhance voice (voice.rs).
     Mood, EnhanceVoice,
+    /// Stereo width: the side (left minus right) times `width`, the mid kept (mid/side).
+    StereoWidth,
 }
 
 /// One setting of an effect: its key as saved, its range and its default.
@@ -47,11 +49,11 @@ const Q_FLAT: f64 = 0.7071;
 const fn p(key: &'static str, min: f64, max: f64, default: f64) -> Parameter { Parameter { key, min, max, default } }
 
 impl AudioEffectKind {
-    pub const ALL: [AudioEffectKind; 15] = [
+    pub const ALL: [AudioEffectKind; 16] = [
         AudioEffectKind::Equalizer, AudioEffectKind::HighPass, AudioEffectKind::LowPass, AudioEffectKind::Compressor,
         AudioEffectKind::NoiseGate, AudioEffectKind::Reverb, AudioEffectKind::Delay, AudioEffectKind::Pitch,
         AudioEffectKind::VoiceEnhance, AudioEffectKind::Denoise, AudioEffectKind::DeEss, AudioEffectKind::DeHum,
-        AudioEffectKind::Limiter, AudioEffectKind::Mood, AudioEffectKind::EnhanceVoice,
+        AudioEffectKind::Limiter, AudioEffectKind::Mood, AudioEffectKind::EnhanceVoice, AudioEffectKind::StereoWidth,
     ];
 
     /// The name it is saved under.
@@ -72,6 +74,7 @@ impl AudioEffectKind {
             AudioEffectKind::Limiter => "limiter",
             AudioEffectKind::Mood => "mood",
             AudioEffectKind::EnhanceVoice => "enhanceVoice",
+            AudioEffectKind::StereoWidth => "stereoWidth",
         }
     }
 
@@ -109,6 +112,8 @@ impl AudioEffectKind {
             AudioEffectKind::Mood => { const P: &[Parameter] = &[p("amount", 0.0, 1.0, 1.0), p("tone", -1.0, 1.0, 0.0),
                                        p("space", 0.0, 2.0, 1.0), p("character", 0.0, 2.0, 1.0)]; P }
             AudioEffectKind::EnhanceVoice => { const P: &[Parameter] = &[p("strength", 0.0, 1.0, voice::DEFAULT_STRENGTH)]; P }
+            // 0 mono, 1 as it is, 2 twice as wide.
+            AudioEffectKind::StereoWidth => { const P: &[Parameter] = &[p("width", 0.0, 2.0, 1.0)]; P }
         }
     }
 }
@@ -189,6 +194,7 @@ enum Processor {
     Limiter(PeakLimiter),
     Mood(Box<moods::SoundMoodProcessor>),
     EnhanceVoice(Box<voice::VoiceEnhancer>),
+    StereoWidth(f64),
 }
 
 impl Processor {
@@ -217,6 +223,7 @@ impl Processor {
             AudioEffectKind::DeHum => Processor::DeHum(DeHummer::new(rate, ch)),
             AudioEffectKind::Limiter => Processor::Limiter(PeakLimiter::new(rate)),
             AudioEffectKind::Mood => Processor::Mood(Box::new(moods::SoundMoodProcessor::new(effect.mood, rate, ch))),
+            AudioEffectKind::StereoWidth => Processor::StereoWidth(1.0),
             AudioEffectKind::EnhanceVoice => {
                 let mut e = voice::VoiceEnhancer::new(effect.voice_mic, rate, ch);
                 e.set_profile(effect.noise_profile.as_ref());
@@ -272,6 +279,7 @@ impl Processor {
             Processor::Limiter(l) => l.set(v[1], v[2], v[0]),
             Processor::Mood(m) => m.set(v[0], v[1], v[2], v[3]),
             Processor::EnhanceVoice(e) => e.set_strength(v[0]),
+            Processor::StereoWidth(w) => *w = v[0],
         }
     }
 
@@ -302,6 +310,7 @@ impl Processor {
             Processor::Limiter(l) => l.process(x, ch),
             Processor::Mood(m) => m.process(x, ch),
             Processor::EnhanceVoice(e) => e.process(x, ch),
+            Processor::StereoWidth(w) => widen(x, ch, *w as f32),
         }
     }
 
@@ -323,7 +332,20 @@ impl Processor {
             Processor::Limiter(l) => l.reset(),
             Processor::Mood(m) => m.reset(),
             Processor::EnhanceVoice(e) => e.reset(),
+            Processor::StereoWidth(_) => {}
         }
+    }
+}
+
+/// Mid/side width on interleaved samples: mid = (left + right) / 2 stays, side = (left − right) / 2 is multiplied by
+/// `width`. One channel is left alone, and further channels of a surround sound too.
+pub fn widen(x: &mut [f32], ch: usize, width: f32) {
+    if ch < 2 || width == 1.0 { return; }
+    for frame in x.chunks_exact_mut(ch) {
+        let mid = (frame[0] + frame[1]) * 0.5;
+        let side = (frame[0] - frame[1]) * 0.5 * width;
+        frame[0] = mid + side;
+        frame[1] = mid - side;
     }
 }
 
@@ -400,14 +422,17 @@ impl EffectChain {
     /// Takes new settings for the same effects (an edit while playing), keeping what the effects hold (an echo
     /// going on). False, changing nothing, when the effects themselves differ: make a new chain then.
     pub fn retune(&mut self, effects: &[AudioEffect]) -> bool {
+        if !self.fits(effects) { return false; }
         let on: Vec<&AudioEffect> = effects.iter().filter(|e| e.enabled).collect();
-        if on.len() != self.units.len()
-            || on.iter().zip(&self.units).any(|(e, (u, _))| e.kind != u.kind || e.noise_profile != u.noise_profile)
-        {
-            return false;
-        }
         for (e, (u, _)) in on.into_iter().zip(self.units.iter_mut()) { *u = e.clone(); }
         true
+    }
+
+    /// Whether `retune` would take these effects: the same kinds in the same order.
+    pub fn fits(&self, effects: &[AudioEffect]) -> bool {
+        let mut on = effects.iter().filter(|e| e.enabled);
+        self.units.iter().all(|(u, _)| on.next().is_some_and(|e| e.kind == u.kind && e.noise_profile == u.noise_profile))
+            && on.next().is_none()
     }
 
     /// Forgets all sound held in the effects (echoes, reverb tails, compressor levels).
@@ -440,11 +465,43 @@ impl EffectChain {
             self.run(stretch, clip.source_time(t));
         }
     }
+
+    /// As `run_clip`, for effects whose keyframes are timeline times (a mixer strip's).
+    pub fn run_timeline(&mut self, x: &mut [f32], start: Time, flicks_per_frame: f64) {
+        if self.units.is_empty() { return; }
+        let ch = self.channels;
+        for (k, stretch) in x.chunks_mut(STRETCH * ch).enumerate() {
+            self.run(stretch, start + Time(((k * STRETCH) as f64 * flicks_per_frame).round() as i64));
+        }
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn stereo_width_squeezes_to_mono_leaves_as_is_and_spreads() {
+        let original = [0.8f32, 0.2, -0.4, 0.4];
+        // 1: nothing changes.
+        let mut x = original;
+        widen(&mut x, 2, 1.0);
+        assert_eq!(x, original);
+        // 0: both sides the mid.
+        let mut x = original;
+        widen(&mut x, 2, 0.0);
+        assert!((x[0] - 0.5).abs() < 1e-6 && (x[1] - 0.5).abs() < 1e-6 && x[2].abs() < 1e-6 && x[3].abs() < 1e-6, "{x:?}");
+        // 2: the difference doubles, the sum stays.
+        let mut x = original;
+        widen(&mut x, 2, 2.0);
+        assert!(((x[0] - x[1]) - 1.2).abs() < 1e-6 && ((x[0] + x[1]) - 1.0).abs() < 1e-6, "{x:?}");
+        // A mono sound is left alone.
+        let mut mono = [0.3f32, 0.6];
+        widen(&mut mono, 1, 0.0);
+        assert_eq!(mono, [0.3, 0.6]);
+        assert_eq!(AudioEffectKind::from_name("stereoWidth"), Some(AudioEffectKind::StereoWidth));
+        assert_eq!(AudioEffectKind::StereoWidth.parameters()[0].default, 1.0);
+    }
 
     #[test]
     fn the_limiter_keeps_peaks_under_its_ceiling_and_lets_go() {

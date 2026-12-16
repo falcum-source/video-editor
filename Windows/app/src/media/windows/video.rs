@@ -38,6 +38,8 @@ struct Output {
     width: u32,
     height: u32,
     stride: i32,
+    /// The row length the type states, when it does (a P010 picture's rows are read with it).
+    stride_said: Option<i32>,
     crop: Crop,
     opaque: bool,
     /// Red first in memory (ABGR32); otherwise blue first.
@@ -62,20 +64,29 @@ pub struct VideoDecoder {
     pub hardware: bool,
     /// Pictures stay on the graphics card, handed over as NV12 textures (card.rs).
     card: Option<Arc<CardShare>>,
+    /// An HDR file read as P010, 10 bits, for the preview: `picture` gives `Frame::deep` too.
+    p010: bool,
 }
 
 impl VideoDecoder {
     /// Opens `path` to decode pictures no wider than `max_width` once upright. With `gpu`, decoding and scaling run
     /// on the graphics chip.
-    pub fn open(path: &Path, max_width: u32, gpu: bool) -> Result<VideoDecoder> { Self::open_with(path, max_width, gpu, None) }
+    pub fn open(path: &Path, max_width: u32, gpu: bool) -> Result<VideoDecoder> { Self::open_with(path, max_width, gpu, None, false) }
 
-    /// Opens `path` decoding on the graphics chip into NV12 that stays there (`picture` gives `Frame::card`).
-    /// Fails for pictures that would still need turning, and where the chip can't hand out NV12.
-    pub fn open_for_card(path: &Path, max_width: u32, share: Arc<CardShare>) -> Result<VideoDecoder> {
-        Self::open_with(path, max_width, true, Some(share))
+    /// `open` for the preview: an HDR file (PQ or HLG) is read in 10 bits, so its steps don't band once its light
+    /// is read (`Frame::deep`); other files as `open` does.
+    pub fn open_preview(path: &Path, max_width: u32, gpu: bool) -> Result<VideoDecoder> {
+        Self::open_with(path, max_width, gpu, None, true)
     }
 
-    fn open_with(path: &Path, max_width: u32, gpu: bool, card: Option<Arc<CardShare>>) -> Result<VideoDecoder> {
+    /// Opens `path` decoding on the graphics chip into NV12 that stays there (`picture` gives `Frame::card`).
+    /// Fails for pictures that would still need turning, where the chip can't hand out NV12, and for HDR files
+    /// (NV12 has 8 bits; `open_preview` reads those in 10).
+    pub fn open_for_card(path: &Path, max_width: u32, share: Arc<CardShare>) -> Result<VideoDecoder> {
+        Self::open_with(path, max_width, true, Some(share), false)
+    }
+
+    fn open_with(path: &Path, max_width: u32, gpu: bool, card: Option<Arc<CardShare>>, deep: bool) -> Result<VideoDecoder> {
         let manager = if gpu { com::gpu_manager() } else { None };
         if gpu && manager.is_none() { return Err(E_FAIL.into()); }
         let reader = com::open_reader(path, true, manager.as_ref())?;
@@ -95,7 +106,16 @@ impl VideoDecoder {
                 .map(|r| r.frame())
                 .unwrap_or(Time(Time::PER_SECOND / 30));
             let want = maths::decode_size(nw, nh, native_rotation, max_width);
-            if card.is_some() { configure_nv12(&reader, want)?; } else { configure(&reader, want)?; }
+            let hdr = native.GetUINT32(&MF_MT_TRANSFER_FUNCTION).is_ok_and(|t| {
+                let t = MFVideoTransferFunction(t as i32);
+                t == MFVideoTransFunc_2084 || t == MFVideoTransFunc_HLG
+            });
+            if card.is_some() && hdr { return Err(E_FAIL.into()); }
+            // If the reader can't give P010, as 8-bit like the rest.
+            let p010 = deep && hdr && configure_p010(&reader).is_ok();
+            if !p010 {
+                if card.is_some() { configure_nv12(&reader, want)?; } else { configure(&reader, want)?; }
+            }
             let out = output(&reader, (nw, nh), native_rotation, max_width)?;
             if card.is_some() && out.rotation != 0 { return Err(E_FAIL.into()); }
             Ok(VideoDecoder {
@@ -109,13 +129,15 @@ impl VideoDecoder {
                 at_end: false,
                 hardware: manager.is_some(),
                 card,
+                p010,
             })
         }
     }
 
     /// Bytes of one picture as handed out (for memory limits).
     pub fn frame_bytes(&self) -> usize {
-        let per = if self.card.is_some() { 3 } else { 8 };
+        // NV12 on the card; 8-bit RGBA; or that and its 16-bit copy.
+        let per = if self.card.is_some() { 3 } else if self.p010 { 24 } else { 8 };
         self.out.target.0 as usize * self.out.target.1 as usize * per / 2
     }
 
@@ -168,8 +190,9 @@ impl VideoDecoder {
         let o = &self.out;
         if let Some(share) = &self.card {
             let card = share.share(&d.sample, o.crop).ok_or_else(|| windows::core::Error::from(E_FAIL))?;
-            return Ok(Frame { width: o.crop.w & !1, height: o.crop.h & !1, rgba: vec![], card: Some(card), time: d.time });
+            return Ok(Frame { width: o.crop.w & !1, height: o.crop.h & !1, rgba: vec![], card: Some(card), deep: None, time: d.time });
         }
+        if self.p010 { return self.picture_p010(d); }
         // SAFETY: the buffer stays locked while `bytes` is used, and the slice is limited to the locked memory.
         let rgba = unsafe {
             let buffer = if d.sample.GetBufferCount()? == 1 {
@@ -186,8 +209,37 @@ impl VideoDecoder {
             (w, h) = o.target;
         }
         if o.rotation != 0 { (rgba, w, h) = maths::rotate_rgba(rgba, w, h, o.rotation); }
-        Ok(Frame { width: w, height: h, rgba, card: None, time: d.time })
+        Ok(Frame { width: w, height: h, rgba, card: None, deep: None, time: d.time })
     }
+
+    /// `picture` for a P010 sample: 16 bits a channel kept (`Frame::deep`), with the 8-bit copy, shrunk and turned
+    /// as the 8-bit pictures are.
+    fn picture_p010(&self, d: &Decoded) -> Result<Frame> {
+        use crate::export::p010;
+        let o = &self.out;
+        let crop = (o.crop.x as usize, o.crop.y as usize, o.crop.w as usize, o.crop.h as usize);
+        let px = crate::export::read_p010(&d.sample, o.width as usize, o.height as usize, o.stride_said, crop)
+            .ok_or_else(|| windows::core::Error::from(E_FAIL))?;
+        let (mut px, mut w, mut h) = (px, crop.2, crop.3);
+        let target = (o.target.0 as usize, o.target.1 as usize);
+        if (w, h) != target && target.0 > 0 && target.1 > 0 {
+            px = p010::shrink(&px, w, h, target.0, target.1);
+            (w, h) = target;
+        }
+        let (px, w, h) = p010::reorient(px, w, h, crate::export::quarter_turns(o.rotation / 90));
+        let rgba = p010::to_rgba8(&px);
+        let deep = Arc::new(px.into_iter().flatten().collect::<Vec<u16>>());
+        Ok(Frame { width: w as u32, height: h as u32, rgba, card: None, deep: Some(deep), time: d.time })
+    }
+}
+
+/// Asks the reader for P010 (10 bits) at the file's size, for HDR files in the preview. The decoder gives it
+/// as it is: no resizing on the way (`picture_p010` shrinks).
+unsafe fn configure_p010(reader: &IMFSourceReader) -> Result<()> {
+    let t = MFCreateMediaType()?;
+    t.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Video)?;
+    t.SetGUID(&MF_MT_SUBTYPE, &MFVideoFormat_P010)?;
+    reader.SetCurrentMediaType(VIDEO, None, &t)
 }
 
 /// Asks the reader for BGRA at size `want`; falls back to the full size (shrunk on the processor later) and to
@@ -269,6 +321,7 @@ unsafe fn output(reader: &IMFSourceReader, native: (u32, u32), native_rotation: 
         width,
         height,
         stride,
+        stride_said: cur.GetUINT32(&MF_MT_DEFAULT_STRIDE).ok().map(|s| s as i32),
         crop,
         opaque: subtype != MFVideoFormat_ARGB32,
         rgba: subtype == MF_VIDEO_FORMAT_ABGR32,

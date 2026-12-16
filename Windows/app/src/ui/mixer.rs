@@ -4,6 +4,10 @@
 //! "Analyse loudness", which measures the whole mix in the background (EBU R128), and "Normalise", which measures
 //! it and brings it to a target with the master fader, as the iPad's `normalizeLoudness(target:scope: .mix)` does.
 //!
+//! Past the faders (MixRouting, as the iPad): submix strips after the tracks, an effects button on every strip
+//! (track, submix and master inserts, edited in a window of their own), and on a track strip where it goes (the
+//! master or a submix) and its sends to submixes.
+//!
 //! Every fader or knob drag is one undo step (`Editor::begin_drag` … `end_drag`); a click on mute or solo is one.
 //! The rules are editor_core's mixer.rs. The mixer works on the main timeline's tracks.
 
@@ -13,6 +17,7 @@ use crate::editor::Editor;
 use crate::media::audio_fx::{LoudnessReport, LoudnessTarget};
 use crate::media::{self, AudioLevels};
 use crossbeam_channel::Receiver;
+use editor_core::mix::MixStrip;
 use editor_core::{mixer as rules, EditError, Id, Project, TrackKind};
 use egui::{Align2, Color32, CornerRadius, FontId, Pos2, Rect, Response, RichText, Sense, Stroke, Ui, Vec2};
 use std::collections::HashMap;
@@ -138,7 +143,7 @@ impl Measuring {
 /// A fader or knob being dragged: which (a track, or None for the master), and its value when the drag began.
 #[derive(Clone, Copy, PartialEq)]
 struct Drag {
-    track: Option<Id>,
+    track: MixStrip,
     knob: bool,
     start: f32,
     moved: f32,
@@ -159,13 +164,15 @@ pub struct Mixer {
     target: LoudnessTarget,
     /// For the build's screenshot: made-up levels in place of the player's.
     demo: bool,
+    /// The strip whose effects window is open.
+    effects_open: Option<MixStrip>,
 }
 
 impl Default for Mixer {
     fn default() -> Mixer {
         Mixer {
             meters: HashMap::new(), master: MeterState::new(), last_feed: Instant::now(), drag: None, measuring: None,
-            report: None, waiting_gain: None, target: LoudnessTarget::Streaming, demo: false,
+            report: None, waiting_gain: None, target: LoudnessTarget::Streaming, demo: false, effects_open: None,
         }
     }
 }
@@ -182,21 +189,32 @@ impl Mixer {
         if editor.is_playing() || self.measuring.is_some() || !self.all_quiet() { ui.ctx().request_repaint(); }
 
         let bar_height = 52.0;
-        let strips_height = (ui.available_height() - bar_height - 8.0).max(190.0);
+        let strips_height = (ui.available_height() - bar_height - 8.0).max(250.0);
         egui::ScrollArea::horizontal().id_salt("mixer strips").auto_shrink([false, true]).show(ui, |ui| {
             ui.horizontal_top(|ui| {
                 ui.spacing_mut().item_spacing.x = 3.0;
                 let tracks: Vec<Id> = editor.project().tracks.iter().filter(|t| t.kind == TrackKind::Audio).map(|t| t.id).collect();
-                for id in tracks { self.strip(ui, editor, Some(id), strips_height); }
+                for id in tracks { self.strip(ui, editor, MixStrip::Track(id), strips_height); }
                 if editor.project().tracks.iter().all(|t| t.kind != TrackKind::Audio) {
                     ui.allocate_ui(Vec2::new(120.0, strips_height), |ui| {
                         ui.label(RichText::new("No audio tracks").color(theme::TEXT_DIM));
                     });
                 }
-                ui.add_space(6.0);
-                self.strip(ui, editor, None, strips_height);
+                let submixes: Vec<Id> = editor.project().mix().submixes.iter().map(|s| s.id).collect();
+                if !submixes.is_empty() { ui.add_space(6.0); }
+                for id in submixes { self.strip(ui, editor, MixStrip::Submix(id), strips_height); }
+                // A new submix, between the submixes and the master.
+                let (rect, _) = ui.allocate_exact_size(Vec2::new(26.0, strips_height), Sense::hover());
+                let r = ui.put(Rect::from_center_size(Pos2::new(rect.center().x, rect.top() + 14.0), Vec2::splat(24.0)),
+                    egui::Button::new(icons::PLUS).frame(false));
+                r.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, "Add submix"));
+                if r.on_hover_text("Add a submix (a bus): send tracks to it to treat them together").clicked() {
+                    editor.edit("Add submix", |p| { p.add_submix(None); Ok(()) });
+                }
+                self.strip(ui, editor, MixStrip::Master, strips_height);
             });
         });
+        self.effects_window(ui, editor);
         ui.add_space(2.0);
         self.loudness_bar(ui, editor);
     }
@@ -215,6 +233,13 @@ impl Mixer {
             p.set_track_pan(audio[0], -0.3)?;
             p.set_track_volume(voice, rules::gain(2.0))?;
             if let Some(&third) = audio.get(2) { p.set_track_muted(third, true)?; }
+            // Routing: a reverb bus the voice-over is sent to, and a limiter on the master.
+            let bus = p.add_submix(Some("Reverb bus")).id;
+            p.add_mix_effect("reverb", MixStrip::Submix(bus))?;
+            p.set_submix_volume(bus, rules::gain(-6.0))?;
+            p.add_send(voice, bus, rules::gain(-3.0), false)?;
+            p.add_mix_effect("compressor", MixStrip::Track(voice))?;
+            p.add_mix_effect("limiter", MixStrip::Master)?;
             p.set_master_volume(rules::gain(-1.0))
         });
         let mut report = LoudnessReport::SILENT;
@@ -242,57 +267,97 @@ impl Mixer {
             let peaks = levels.tracks.get(i).copied().unwrap_or(floor);
             self.meters.entry(track.id).or_insert_with(MeterState::new).feed(peaks, floor, dt);
         }
-        self.meters.retain(|id, _| project.track(*id).is_some());
+        for (k, submix) in project.mix().submixes.iter().enumerate() {
+            let peaks = levels.submixes.get(k).copied().unwrap_or(floor);
+            self.meters.entry(submix.id).or_insert_with(MeterState::new).feed(peaks, floor, dt);
+        }
+        self.meters.retain(|id, _| project.track(*id).is_some() || project.submix(*id).is_some());
     }
 
     // MARK: A strip
 
-    /// One channel strip: a track's, or the master's when `track` is None.
-    fn strip(&mut self, ui: &mut Ui, editor: &mut Editor, track: Option<Id>, height: f32) {
+    /// One channel strip: a track's, a submix's or the master's.
+    fn strip(&mut self, ui: &mut Ui, editor: &mut Editor, strip: MixStrip, height: f32) {
         let (rect, _) = ui.allocate_exact_size(Vec2::new(STRIP_WIDTH, height), Sense::hover());
-        let master = track.is_none();
-        ui.painter().rect(rect, CornerRadius::same(theme::RADIUS), if master { theme::BG } else { theme::RAISED },
-            Stroke::new(1.0_f32, theme::LINE), egui::StrokeKind::Inside);
+        let master = strip == MixStrip::Master;
+        let submix = matches!(strip, MixStrip::Submix(_));
+        let fill = if master { theme::BG } else if submix { theme::PANEL } else { theme::RAISED };
+        ui.painter().rect(rect, CornerRadius::same(theme::RADIUS), fill, Stroke::new(1.0_f32, theme::LINE), egui::StrokeKind::Inside);
         let p = editor.project();
-        let (name, volume, pan, muted, solo, audible) = match track.and_then(|id| p.track(id)) {
-            Some(t) => (t.name.clone(), t.volume, t.pan, t.muted, t.solo, p.is_audible(t)),
-            None if master => ("Master".to_string(), p.master_volume, 0.0, false, false, true),
-            None => return,
+        let (name, volume, pan, muted, solo, audible) = match strip {
+            MixStrip::Track(id) => match p.track(id) {
+                Some(t) => (t.name.clone(), t.volume, t.pan, t.muted, t.solo, p.is_audible(t)),
+                None => return,
+            },
+            MixStrip::Submix(id) => match p.submix(id) {
+                Some(s) => (s.name.clone(), s.volume, s.pan, s.muted, s.solo, !s.muted),
+                None => return,
+            },
+            MixStrip::Master => ("Master".to_string(), p.master_volume, 0.0, false, false, true),
         };
+        let effects = p.mix_effects(strip).len();
         let inner = rect.shrink2(Vec2::new(5.0, 5.0));
         let mut y = inner.top();
 
         // The pan knob (the master has none: a heading in its place keeps the faders level).
         let knob_rect = Rect::from_min_size(Pos2::new(inner.left(), y), Vec2::new(inner.width(), 40.0));
-        if let Some(id) = track { self.pan_knob(ui, editor, id, pan, knob_rect); } else {
+        if master {
             ui.painter().text(knob_rect.center(), Align2::CENTER_CENTER, "MASTER", theme::bold(theme::SMALL_SIZE), theme::ACCENT);
+        } else {
+            self.pan_knob(ui, editor, strip, pan, knob_rect);
         }
         y += 44.0;
 
         // Mute and solo.
         let buttons = Rect::from_min_size(Pos2::new(inner.left(), y), Vec2::new(inner.width(), 18.0));
-        if let Some(id) = track {
+        if !master {
             let half = (buttons.width() - 4.0) / 2.0;
             let m = Rect::from_min_size(buttons.min, Vec2::new(half, buttons.height()));
             let s = Rect::from_min_size(Pos2::new(m.right() + 4.0, buttons.top()), Vec2::new(half, buttons.height()));
             if letter_button(ui, m, "M", muted, theme::AMBER, &format!("Mute {name}")).clicked() {
-                editor.edit(if muted { "Unmute track" } else { "Mute track" }, |p| p.set_track_muted(id, !muted));
+                let what = if muted { "Unmute" } else { "Mute" };
+                match strip {
+                    MixStrip::Track(id) => { editor.edit(&format!("{what} track"), |p| p.set_track_muted(id, !muted)); }
+                    MixStrip::Submix(id) => { editor.edit(&format!("{what} submix"), |p| p.set_submix_muted(id, !muted)); }
+                    MixStrip::Master => {}
+                }
             }
-            let r = letter_button(ui, s, "S", solo, ACCENT_SOLO, &format!("Solo {name} (Ctrl-click: solo only this track)"));
+            let r = letter_button(ui, s, "S", solo, ACCENT_SOLO, &format!("Solo {name} (Ctrl-click: solo only this one)"));
             if r.clicked() {
                 let exclusive = ui.input(|i| i.modifiers.command);
-                editor.edit(if solo { "Unsolo track" } else { "Solo track" }, |p| p.set_track_solo(id, !solo || exclusive, exclusive));
+                let what = if solo { "Unsolo" } else { "Solo" };
+                match strip {
+                    MixStrip::Track(id) => { editor.edit(&format!("{what} track"), |p| p.set_track_solo(id, !solo || exclusive, exclusive)); }
+                    MixStrip::Submix(id) => { editor.edit(&format!("{what} submix"), |p| p.set_submix_solo(id, !solo || exclusive, exclusive)); }
+                    MixStrip::Master => {}
+                }
             }
         }
         y += 24.0;
+
+        // Past the fader: effects, where it goes, sends.
+        let row = |y: f32| Rect::from_min_size(Pos2::new(inner.left(), y), Vec2::new(inner.width(), 18.0));
+        self.effects_button(ui, strip, &name, effects, row(y));
+        y += 22.0;
+        if !master {
+            self.output_menu(ui, editor, strip, row(y));
+            y += 22.0;
+        }
+        if let MixStrip::Track(id) = strip {
+            self.sends_menu(ui, editor, id, &name, row(y));
+            y += 22.0;
+        }
 
         // The fader and the meter, down to the value and the name.
         let bottom = inner.bottom() - 34.0;
         let area = Rect::from_min_max(Pos2::new(inner.left(), y + 6.0), Pos2::new(inner.right(), bottom - 6.0));
         let fader_rect = Rect::from_min_max(area.min, Pos2::new(area.left() + 34.0, area.bottom()));
         let meter_rect = Rect::from_min_max(Pos2::new(area.right() - 20.0, area.top()), area.max);
-        self.fader(ui, editor, track, volume, fader_rect, &name);
-        let state = match track { Some(id) => self.meters.entry(id).or_insert_with(MeterState::new), None => &mut self.master };
+        self.fader(ui, editor, strip, volume, fader_rect, &name);
+        let state = match strip {
+            MixStrip::Track(id) | MixStrip::Submix(id) => self.meters.entry(id).or_insert_with(MeterState::new),
+            MixStrip::Master => &mut self.master,
+        };
         if meter(ui, state, meter_rect, master, !audible) { state.clipped = false; }
 
         // The fader's value and the name.
@@ -302,28 +367,174 @@ impl Mixer {
             FontId::monospace(theme::SMALL_SIZE), if audible { theme::ACCENT } else { theme::TEXT_DIM });
         let name_pos = Pos2::new(inner.center().x, inner.bottom() - 7.0);
         let shown = if name.chars().count() > 11 { format!("{}…", name.chars().take(10).collect::<String>()) } else { name.clone() };
+        let name_r = ui.interact(Rect::from_center_size(name_pos, Vec2::new(inner.width(), 14.0)), ui.id().with(("strip name", strip)), Sense::click());
+        if let MixStrip::Submix(id) = strip {
+            // A submix is renamed and removed from its name.
+            name_r.on_hover_text(format!("{name} (right-click to rename or remove)")).context_menu(|ui| {
+                let key = ui.id().with(("rename submix", id));
+                let mut text = ui.data(|d| d.get_temp::<String>(key)).unwrap_or_else(|| name.clone());
+                let edit = ui.text_edit_singleline(&mut text);
+                ui.data_mut(|d| d.insert_temp(key, text.clone()));
+                if edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) && text.trim() != name && !text.trim().is_empty() {
+                    editor.edit("Rename submix", |p| p.rename_submix(id, text.trim()));
+                    ui.data_mut(|d| d.remove::<String>(key));
+                    ui.close();
+                }
+                if ui.button("Remove submix").clicked() {
+                    editor.edit("Remove submix", |p| p.remove_submix(id));
+                    ui.close();
+                }
+            });
+        }
         ui.painter().text(name_pos, Align2::CENTER_CENTER, shown, FontId::proportional(theme::SMALL_SIZE),
-            if master { theme::ACCENT } else { theme::TEXT });
+            if master || submix { theme::ACCENT } else { theme::TEXT });
+    }
+
+    /// "FX" and how many effects the strip has; opens its effects window.
+    fn effects_button(&mut self, ui: &mut Ui, strip: MixStrip, name: &str, count: usize, rect: Rect) {
+        let open = self.effects_open == Some(strip);
+        let label = if count == 0 { "FX".to_string() } else { format!("FX {count}") };
+        let r = ui.interact(rect, ui.id().with(("fx", strip)), Sense::click());
+        r.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::Button, true, open, format!("{name} effects")));
+        let fill = if open { theme::ACCENT_FILL } else if r.hovered() { theme::HOVER } else { theme::PANEL };
+        ui.painter().rect(rect, CornerRadius::same(2), fill, Stroke::new(1.0_f32, theme::LINE), egui::StrokeKind::Inside);
+        ui.painter().text(rect.center(), Align2::CENTER_CENTER, label, theme::bold(theme::SMALL_SIZE),
+            if open { theme::BG } else if count > 0 { theme::ACCENT } else { theme::TEXT_DIM });
+        if r.on_hover_text(format!("Effects on everything through {name}: EQ, compressor, limiter, reverb…")).clicked() {
+            self.effects_open = if open { None } else { Some(strip) };
+        }
+    }
+
+    /// The open strip's effects, in a window beside the mixer.
+    fn effects_window(&mut self, ui: &mut Ui, editor: &mut Editor) {
+        let Some(strip) = self.effects_open else { return };
+        let p = editor.project();
+        let name = match strip {
+            MixStrip::Track(id) => p.track(id).map(|t| t.name.clone()),
+            MixStrip::Submix(id) => p.submix(id).map(|s| s.name.clone()),
+            MixStrip::Master => Some("Master".to_string()),
+        };
+        let Some(name) = name else { self.effects_open = None; return };
+        let mut open = true;
+        egui::Window::new(format!("{name}: effects"))
+            .id(egui::Id::new("mixer effects"))
+            .open(&mut open)
+            .default_width(300.0)
+            .resizable(true)
+            .show(ui.ctx(), |ui| {
+                ui.label(RichText::new(match strip {
+                    MixStrip::Master => "After every track and submix, before the master fader.",
+                    MixStrip::Submix(_) => "On everything going into this submix, before its fader.",
+                    MixStrip::Track(_) => "After the clips' own effects, before the track's fader.",
+                }).color(theme::TEXT_DIM).size(theme::SMALL_SIZE));
+                ui.add_space(4.0);
+                egui::ScrollArea::vertical().max_height(420.0).show(ui, |ui| super::audio_effects::strip_ui(ui, editor, strip));
+            });
+        if !open { self.effects_open = None; }
+    }
+
+    /// Where a track or submix goes: the master or a submix (never one that would make a loop: the core refuses).
+    fn output_menu(&mut self, ui: &mut Ui, editor: &mut Editor, strip: MixStrip, rect: Rect) {
+        let p = editor.project();
+        let current = match strip {
+            MixStrip::Track(id) => p.track_mix(id).output,
+            MixStrip::Submix(id) => p.submix(id).and_then(|s| s.output),
+            MixStrip::Master => return,
+        };
+        let choices: Vec<(Id, String)> = p.mix().submixes.iter()
+            .filter(|s| strip != MixStrip::Submix(s.id))
+            .map(|s| (s.id, s.name.clone())).collect();
+        let shown = current.and_then(|id| choices.iter().find(|c| c.0 == id)).map_or("Master".to_string(), |c| c.1.clone());
+        let mut chosen = current;
+        ui.scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| {
+            ui.spacing_mut().interact_size.y = rect.height();
+            egui::ComboBox::from_id_salt(("output", strip))
+                .selected_text(RichText::new(shown).size(theme::SMALL_SIZE))
+                .width(rect.width() - 10.0)
+                .show_ui(ui, |ui| {
+                    ui.selectable_value(&mut chosen, None, "Master");
+                    for (id, name) in &choices { ui.selectable_value(&mut chosen, Some(*id), name); }
+                })
+                .response
+                .on_hover_text("Where this goes: the master, or a submix");
+        });
+        if chosen != current {
+            match strip {
+                MixStrip::Track(id) => { editor.edit("Track output", |p| p.set_track_output(id, chosen)); }
+                MixStrip::Submix(id) => { editor.edit("Submix output", |p| p.set_submix_output(id, chosen)); }
+                MixStrip::Master => {}
+            }
+        }
+    }
+
+    /// A track's sends: one per submix, each with its level and whether it is taken before the fader.
+    fn sends_menu(&mut self, ui: &mut Ui, editor: &mut Editor, track: Id, name: &str, rect: Rect) {
+        let p = editor.project();
+        let sends = p.track_mix(track).sends;
+        let submixes: Vec<(Id, String)> = p.mix().submixes.iter().map(|s| (s.id, s.name.clone())).collect();
+        let label = if sends.is_empty() { "Sends".to_string() } else { format!("Sends {}", sends.len()) };
+        let button = egui::Button::new(RichText::new(label).size(theme::SMALL_SIZE).color(if sends.is_empty() { theme::TEXT_DIM } else { theme::ACCENT }))
+            .min_size(rect.size());
+        ui.scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| {
+            let (r, _) = egui::containers::menu::MenuButton::from_button(button).ui(ui, |ui| {
+                ui.set_min_width(230.0);
+                if submixes.is_empty() {
+                    ui.label(RichText::new("Add a submix first (+ beside the master).").color(theme::TEXT_DIM));
+                }
+                for (submix, submix_name) in &submixes {
+                    let send = sends.iter().find(|s| s.submix == *submix);
+                    ui.horizontal(|ui| {
+                        let mut on = send.is_some();
+                        if ui.checkbox(&mut on, submix_name).changed() {
+                            match send {
+                                None => { editor.edit("Add send", |p| p.add_send(track, *submix, 1.0, false).map(|_| ())); }
+                                Some(s) => { editor.edit("Remove send", |p| p.remove_send(s.id, track)); }
+                            }
+                        }
+                        if let Some(s) = send {
+                            let mut db = rules::decibels(s.level).max(-60.0);
+                            let r = ui.add(egui::DragValue::new(&mut db).range(-60.0..=12.0).speed(0.2).suffix(" dB"))
+                                .on_hover_text("How much of the track goes to the submix");
+                            if r.drag_started() { editor.begin_drag(); }
+                            if r.changed() {
+                                let level = if db <= -60.0 { 0.0 } else { rules::gain(db) };
+                                if r.dragged() { let _ = editor.drag_update(|p| p.set_send_level(s.id, track, level)); }
+                                else { editor.edit("Send level", |p| p.set_send_level(s.id, track, level)); }
+                            }
+                            if r.drag_stopped() { editor.end_drag("Send level"); }
+                            let mut pre = s.pre_fader;
+                            if ui.checkbox(&mut pre, "Pre").on_hover_text("Taken before the track's fader and pan").changed() {
+                                editor.edit("Send before fader", |p| p.set_send_pre_fader(s.id, track, pre));
+                            }
+                        }
+                    });
+                }
+            });
+            r.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, format!("{name} sends")));
+        });
     }
 
     /// The pan knob: drag up or right to turn it right, double-click to centre it.
-    fn pan_knob(&mut self, ui: &mut Ui, editor: &mut Editor, id: Id, pan: f64, rect: Rect) {
-        let r = ui.interact(rect, ui.id().with(("pan", id)), Sense::click_and_drag());
+    fn pan_knob(&mut self, ui: &mut Ui, editor: &mut Editor, strip: MixStrip, pan: f64, rect: Rect) {
+        let set = move |p: &mut Project, v: f64| -> Result<(), EditError> {
+            match strip { MixStrip::Track(id) => p.set_track_pan(id, v), MixStrip::Submix(id) => p.set_submix_pan(id, v), MixStrip::Master => Ok(()) }
+        };
+        let r = ui.interact(rect, ui.id().with(("pan", strip)), Sense::click_and_drag());
         let r = r.on_hover_text(format!("Pan {} (drag; double-click to centre)", pan_text(pan)));
         r.widget_info(|| egui::WidgetInfo::slider(true, pan * 100.0, "Pan"));
         if r.double_clicked() {
-            editor.edit("Pan", |p| p.set_track_pan(id, 0.0));
+            editor.edit("Pan", |p| set(p, 0.0));
         } else if r.drag_started() {
             editor.begin_drag();
-            self.drag = Some(Drag { track: Some(id), knob: true, start: pan as f32, moved: 0.0 });
+            self.drag = Some(Drag { track: strip, knob: true, start: pan as f32, moved: 0.0 });
         }
         if r.dragged() {
-            if let Some(d) = self.drag.as_mut().filter(|d| d.track == Some(id) && d.knob) {
+            if let Some(d) = self.drag.as_mut().filter(|d| d.track == strip && d.knob) {
                 let delta = r.drag_delta();
                 let fine = if ui.input(|i| i.modifiers.shift) { 0.2 } else { 1.0 };
                 d.moved += (delta.x - delta.y) * fine;
                 let value = (d.start + 2.0 * d.moved / KNOB_TRAVEL).clamp(-1.0, 1.0);
-                let _ = editor.drag_update(|p| p.set_track_pan(id, f64::from(value)));
+                let _ = editor.drag_update(|p| set(p, f64::from(value)));
             }
         }
         if r.drag_stopped() && self.drag.is_some_and(|d| d.knob) {
@@ -350,14 +561,18 @@ impl Mixer {
     }
 
     /// A fader: drag the cap (Shift for fine moves), double-click for 0 dB.
-    fn fader(&mut self, ui: &mut Ui, editor: &mut Editor, track: Option<Id>, volume: f64, rect: Rect, name: &str) {
+    fn fader(&mut self, ui: &mut Ui, editor: &mut Editor, track: MixStrip, volume: f64, rect: Rect, name: &str) {
         let r = ui.interact(rect, ui.id().with(("fader", track)), Sense::click_and_drag());
         let r = r.on_hover_text(format!("{name}: {} dB (drag; double-click for 0 dB)", db_text(volume)));
         r.widget_info(|| egui::WidgetInfo::slider(true, rules::decibels(volume).max(-90.0), format!("{name} volume")));
         let set = move |p: &mut Project, v: f64| -> Result<(), EditError> {
-            match track { Some(id) => p.set_track_volume(id, v), None => p.set_master_volume(v) }
+            match track {
+                MixStrip::Track(id) => p.set_track_volume(id, v),
+                MixStrip::Submix(id) => p.set_submix_volume(id, v),
+                MixStrip::Master => p.set_master_volume(v),
+            }
         };
-        let name_of_edit = if track.is_some() { "Track volume" } else { "Master volume" };
+        let name_of_edit = match track { MixStrip::Track(_) => "Track volume", MixStrip::Submix(_) => "Submix volume", MixStrip::Master => "Master volume" };
         let travel = (rect.height() - 16.0).max(1.0);
         if r.double_clicked() {
             editor.edit(name_of_edit, |p| set(p, 1.0));
@@ -527,6 +742,7 @@ fn demo_levels(project: &Project) -> AudioLevels {
         n += 1;
         match n { 1 => [-7.5, -9.0], 2 => [-12.0, -12.0], _ => [AudioLevels::FLOOR; 2] }
     }).collect();
+    levels.submixes = project.mix().submixes.iter().map(|_| [-21.0, -19.5]).collect();
     levels
 }
 

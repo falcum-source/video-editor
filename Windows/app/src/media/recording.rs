@@ -274,6 +274,9 @@ pub fn chosen_microphone() -> Option<String> { CHOSEN.lock().ok().and_then(|c| c
 /// The PC's microphones that are plugged in and on (none elsewhere than Windows).
 pub fn microphones() -> Vec<Microphone> { super::imp::microphones() }
 
+/// The PC's speakers and headphones that are plugged in and on (named like microphones: an id and a name).
+pub fn output_devices() -> Vec<Microphone> { super::imp::output_devices() }
+
 /// Opens the microphone and starts handing its sound to the sink; returns once it is recording (or couldn't).
 pub type StartCapture = dyn Fn(Arc<CaptureSink>) -> Result<CaptureThread, RecordError> + Send + Sync;
 

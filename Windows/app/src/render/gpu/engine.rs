@@ -54,7 +54,8 @@ struct Slot {
 }
 
 enum Op {
-    Pass { entry: &'static str, a: Option<Tex>, b: Option<Tex>, dst: Tex, params: u32, l0: Option<Lut3>, l1: Option<Lut3> },
+    Pass { entry: &'static str, a: Option<Tex>, b: Option<Tex>, c: Option<Tex>, dst: Tex, params: u32, l0: Option<Lut3>,
+           l1: Option<Lut3> },
     Copy { src: Tex, dst: Tex },
 }
 
@@ -86,11 +87,11 @@ pub struct Engine {
 }
 
 /// Every pass, for `warm_up` and the background compile.
-const ENTRIES: [&str; 47] = [
-    "in_rgba8", "in_nv12", "copy", "scale", "gauss", "box_blur", "comb_line", "comb_zoom", "spin", "grow", "bloom", "sharpen",
+const ENTRIES: [&str; 52] = [
+    "in_rgba8", "in_rgba16", "in_nv12", "copy", "scale", "gauss", "box_blur", "comb_line", "comb_zoom", "spin", "grow", "bloom", "sharpen",
     "vignette", "chroma_key", "grain", "pixelate", "warp", "rgb_split", "glitch", "rgb_apart", "vhs", "flash", "whiten",
     "mirror", "kaleidoscope", "lens", "posterize", "invert", "letterbox", "pad", "colourise", "outline_under",
-    "outline_over", "hdr_in", "colour", "mask_cut", "mask_redact", "halve", "place", "light_leak", "luma_fade", "finish",
+    "outline_over", "hdr_in", "colour", "mask_cut", "mask_redact", "subject_stretch", "subject_mix", "grade_vignette", "grade_detail", "halve", "place", "light_leak", "luma_fade", "finish",
     "blend", "fill", "encode", "nv12", "p010",
 ];
 
@@ -127,6 +128,7 @@ impl Engine {
                                      min_binding_size: None }),
                 entry(5, tex(wgpu::TextureViewDimension::D3)),
                 entry(6, tex(wgpu::TextureViewDimension::D3)),
+                entry(7, tex(wgpu::TextureViewDimension::D2)),
             ],
         });
         let out_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -323,7 +325,13 @@ impl Engine {
     pub fn pass_luts(&mut self, entry: &'static str, a: Option<Tex>, b: Option<Tex>, dst: Tex, params: Params,
                      l0: Option<Lut3>, l1: Option<Lut3>) {
         self.params.push(params);
-        self.ops.push(Op::Pass { entry, a, b, dst, params: self.params.len() as u32 - 1, l0, l1 });
+        self.ops.push(Op::Pass { entry, a, b, c: None, dst, params: self.params.len() as u32 - 1, l0, l1 });
+    }
+
+    /// A pass reading three pictures.
+    pub fn pass3(&mut self, entry: &'static str, a: Tex, b: Tex, c: Option<Tex>, dst: Tex, params: Params) {
+        self.params.push(params);
+        self.ops.push(Op::Pass { entry, a: Some(a), b: Some(b), c, dst, params: self.params.len() as u32 - 1, l0: None, l1: None });
     }
 
     /// A pass making a new picture of `size` from `a`, `b`.
@@ -382,7 +390,7 @@ impl Engine {
                     encoder.copy_texture_to_texture(self.texture(src).as_image_copy(), self.texture(dst).as_image_copy(),
                                                     wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 });
                 }
-                Op::Pass { entry, a, b, dst, params, l0, l1 } => {
+                Op::Pass { entry, a, b, c, dst, params, l0, l1 } => {
                     self.pipeline(entry);
                     let view = |t: Option<Tex>| t.map_or(&self.dummy2d, |t| self.view(t));
                     let lut = |l: Option<Lut3>| l.map_or(&self.dummy3d, |l| &self.luts[l.0 as usize].1);
@@ -399,6 +407,7 @@ impl Engine {
                             wgpu::BindGroupEntry { binding: 4, resource: data_buf.as_entire_binding() },
                             wgpu::BindGroupEntry { binding: 5, resource: wgpu::BindingResource::TextureView(lut(l0)) },
                             wgpu::BindGroupEntry { binding: 6, resource: wgpu::BindingResource::TextureView(lut(l1)) },
+                            wgpu::BindGroupEntry { binding: 7, resource: wgpu::BindingResource::TextureView(view(c)) },
                         ],
                     });
                     let (w, h) = self.size(dst);
@@ -446,7 +455,7 @@ impl Engine {
     /// Bytes of working pictures held (in use or kept for reuse), and how many.
     pub fn pool_bytes(&self) -> (u64, usize) {
         let per = |f: wgpu::TextureFormat| match f {
-            wgpu::TextureFormat::Rgba16Float => 8, wgpu::TextureFormat::Rgba32Float => 16, wgpu::TextureFormat::R8Unorm => 1,
+            wgpu::TextureFormat::Rgba16Float | wgpu::TextureFormat::Rgba16Unorm => 8, wgpu::TextureFormat::Rgba32Float => 16, wgpu::TextureFormat::R8Unorm => 1,
             wgpu::TextureFormat::Rg8Unorm => 2, _ => 4,
         };
         let live: Vec<&Slot> = self.slots.iter().flatten().filter(|s| !s.borrowed).collect();

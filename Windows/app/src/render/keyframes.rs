@@ -70,6 +70,8 @@ pub struct ClipKeys {
     pub x: Vec<Keyframe>,
     pub y: Vec<Keyframe>,
     pub rotation: Vec<Keyframe>,
+    /// The position follows a motion path through the X and Y keyframes (keyframe_graph.rs).
+    pub motion_path: Option<editor_core::keyframe_graph::MotionPathSettings>,
 }
 
 impl ClipKeys {
@@ -81,6 +83,7 @@ impl ClipKeys {
             x: read_keys(k.get("x")),
             y: read_keys(k.get("y")),
             rotation: read_keys(k.get("rotation")),
+            motion_path: k.get("motionPath").and_then(|v| serde_json::from_value(v.clone()).ok()),
         }
     }
 
@@ -105,9 +108,14 @@ impl ClipKeys {
 
     /// The clip's place in the frame at a timeline time.
     pub fn transform(&self, clip: &Clip, t: Time) -> ClipTransform {
+        // Along a motion path, as the core's `Clip::value_of` works it out.
+        let on_path = self.motion_path.and_then(|m| {
+            let keys = editor_core::keyframes::ClipKeyframes { x: self.x.clone(), y: self.y.clone(), motion_path: Some(m), ..Default::default() };
+            keys.motion_path_position(clip.source_time(t))
+        });
         ClipTransform {
-            x: Self::value(&self.x, clip, t, ClipProperty::X),
-            y: Self::value(&self.y, clip, t, ClipProperty::Y),
+            x: on_path.map_or_else(|| Self::value(&self.x, clip, t, ClipProperty::X), |p| ClipProperty::X.clamp(p.x)),
+            y: on_path.map_or_else(|| Self::value(&self.y, clip, t, ClipProperty::Y), |p| ClipProperty::Y.clamp(p.y)),
             scale: Self::value(&self.scale, clip, t, ClipProperty::Scale),
             rotation: Self::value(&self.rotation, clip, t, ClipProperty::Rotation),
             fit: clip.transform.fit,

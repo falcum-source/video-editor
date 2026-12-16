@@ -158,7 +158,7 @@ pub fn to_picture(f: &Frame) -> Picture {
         let m = |c: u8| if a == 255 { c } else { ((c as u32 * a + 127) / 255) as u8 };
         *d = [m(s[2]), m(s[1]), m(s[0]), s[3]];
     }
-    Picture { width: f.width, height: f.height, bgra, deep: None }
+    Picture { width: f.width, height: f.height, bgra, deep: f.deep.as_ref().map(|d| d.to_vec()) }
 }
 
 /// The nearest picture there is of a file to a media time.
@@ -257,7 +257,7 @@ fn draw_cpu(scene: &Scene, luts: &Arc<LutLibrary>, titles: &mut Titles) -> Frame
     titles.kept = kept;
     let mut rgba = vec![0u8; c.width as usize * c.height as usize * 4];
     img.write_rgba(&mut rgba);
-    Frame { width: c.width, height: c.height, rgba, card: None, time: scene.time }
+    Frame { width: c.width, height: c.height, rgba, card: None, deep: None, time: scene.time }
 }
 
 /// eframe's graphics device, for drawing frames on the card the window shows them from (set when the window starts).
@@ -411,7 +411,7 @@ fn render(scene: &Scene, luts: &Arc<LutLibrary>, titles: &mut Titles, gpu: &mut 
         let mut rgba = vec![];
         g.read_rgba(tex, &mut rgba);
         (rgba.len() == c.width as usize * c.height as usize * 4)
-            .then(|| Arc::new(Frame { width: c.width, height: c.height, rgba, time: scene.time, card: None }))
+            .then(|| Arc::new(Frame { width: c.width, height: c.height, rgba, time: scene.time, card: None, deep: None }))
     };
     match gpu {
         Gpu::Shared(g, state) => {
@@ -653,7 +653,7 @@ mod tests {
     }
 
     fn solid(rgba: [u8; 4]) -> Arc<Frame> {
-        Arc::new(Frame { width: 16, height: 8, rgba: rgba.repeat(16 * 8), card: None, time: Time::ZERO })
+        Arc::new(Frame { width: 16, height: 8, rgba: rgba.repeat(16 * 8), card: None, deep: None, time: Time::ZERO })
     }
 
     /// Red for a.mp4, blue for b.mp4, green for c.mp4.
@@ -785,7 +785,7 @@ mod tests {
         clip.color = serde_json::json!({"exposure": 0.5, "saturation": 1.3, "contrast": 1.1});
         // A decoded 1920×1080 picture with some detail.
         let rgba: Vec<u8> = (0..1920 * 1080).flat_map(|i| { let v = (i % 251) as u8; [v, 255 - v, (i / 1920 % 255) as u8, 255] }).collect();
-        let frame = Arc::new(Frame { width: 1920, height: 1080, rgba, card: None, time: Time::ZERO });
+        let frame = Arc::new(Frame { width: 1920, height: 1080, rgba, card: None, deep: None, time: Time::ZERO });
         let f = frame.clone();
         let mut fetch = move |_: &Path, _: Time, _: MediaKind| Some(f.clone());
         let l = build_layers(&p, &Timeline::new(&p), s(0.5), Path::new("media"), true, &mut fetch);
@@ -833,7 +833,7 @@ mod tests {
         }
         // While playing now: pictures decoded at the half size the frame is drawn at.
         let half: Vec<u8> = (0..960 * 540).flat_map(|i| { let v = (i % 251) as u8; [v, 255 - v, (i / 960 % 255) as u8, 255] }).collect();
-        let half = Arc::new(Frame { width: 960, height: 540, rgba: half, card: None, time: Time::ZERO });
+        let half = Arc::new(Frame { width: 960, height: 540, rgba: half, card: None, deep: None, time: Time::ZERO });
         let mut fetch_half = move |_: &Path, _: Time, _: MediaKind| Some(half.clone());
         let lh = build_layers(&p, &Timeline::new(&p), s(0.5), Path::new("media"), true, &mut fetch_half);
         let scene = Scene { project: Arc::new(p.clone()), timeline: Arc::new(Timeline::new(&p)), folder: "media".into(),
@@ -892,7 +892,7 @@ mod tests {
             usage: wgpu::TextureUsages::TEXTURE_BINDING, view_formats: &[],
         });
         let card = crate::media::CardFrame { texture, keep: Arc::new(()) };
-        let on_card = Arc::new(Frame { width: 16, height: 8, rgba: vec![], card: Some(card), time: Time::ZERO });
+        let on_card = Arc::new(Frame { width: 16, height: 8, rgba: vec![], card: Some(card), deep: None, time: Time::ZERO });
         let p = project();
         let f = on_card.clone();
         let mut fetch_card = move |_: &Path, _: Time, _: MediaKind| Some(f.clone());
@@ -945,7 +945,7 @@ mod tests {
 
     #[test]
     fn premultiplied_bgra() {
-        let f = Frame { width: 2, height: 1, rgba: vec![255, 128, 0, 255, 200, 100, 50, 128], card: None, time: Time::ZERO };
+        let f = Frame { width: 2, height: 1, rgba: vec![255, 128, 0, 255, 200, 100, 50, 128], card: None, deep: None, time: Time::ZERO };
         assert_eq!(to_picture(&f).bgra, vec![0, 128, 255, 255, 25, 50, 100, 128]);
     }
 

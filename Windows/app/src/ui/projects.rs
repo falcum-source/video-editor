@@ -48,7 +48,6 @@ struct SettingsDraft {
     rate: FrameRate,
     original_rate: FrameRate,
     /// Clips or markers would have to move to the new frame rate's frames.
-    has_timing: bool,
     range: editor_core::hdr::ProjectDynamicRange,
     original_range: editor_core::hdr::ProjectDynamicRange,
 }
@@ -91,12 +90,12 @@ const CARD_GAP: f32 = 16.0;
 const CARD_TEXT: f32 = 66.0;
 
 /// Frame rates offered in Project settings.
-const RATES: [(FrameRate, &str); 8] = [
+pub(super) const RATES: [(FrameRate, &str); 8] = [
     (FrameRate::NTSC24, "23.976 fps"), (FrameRate::FPS24, "24 fps"), (FrameRate::FPS25, "25 fps"), (FrameRate::NTSC30, "29.97 fps"),
     (FrameRate::FPS30, "30 fps"), (FrameRate::FPS50, "50 fps"), (FrameRate::NTSC60, "59.94 fps"), (FrameRate::FPS60, "60 fps"),
 ];
 /// Canvas sizes offered in Project settings.
-const SIZES: [(i64, i64, &str); 6] = [
+pub(super) const SIZES: [(i64, i64, &str); 6] = [
     (1920, 1080, "1080p HD"), (3840, 2160, "4K UHD"), (1280, 720, "720p"), (1080, 1920, "Vertical 1080×1920"),
     (1080, 1080, "Square 1080"), (1080, 1350, "Portrait 4:5"),
 ];
@@ -467,7 +466,7 @@ impl ProjectsScreen {
         match &p.problem {
             Some(problem) => line(y1, format!("{}  {problem}", icons::ALERT), theme::DANGER, egui::FontId::proportional(theme::SMALL_SIZE)),
             None => {
-                let length = match (e.length, e.rate) { (Some(l), Some(r)) => r.timecode(l), _ => "—".into() };
+                let length = match (e.length, e.rate) { (Some(l), Some(r)) => crate::ui::widgets::time_text(r, l), _ => "—".into() };
                 let format = match (e.size, e.rate) { (Some((w, h)), Some(r)) => format!("{w}×{h} · {}", widgets::rate_text(r)), _ => "—".into() };
                 let mut job = egui::text::LayoutJob::default();
                 job.append(&length, 0.0, egui::text::TextFormat { font_id: theme::timecode(theme::SMALL_SIZE), color: theme::ACCENT, ..Default::default() });
@@ -525,10 +524,9 @@ impl ProjectsScreen {
 
     fn open_settings(&mut self, e: &Entry) {
         let Ok(project) = store::open(&e.summary.folder) else { return };
-        let has_timing = project.tracks.iter().any(|t| !t.clips.is_empty()) || !project.markers.is_empty();
         self.settings = Some(SettingsDraft {
             folder: e.summary.folder.clone(), name: project.name.clone(), width: project.settings.width, height: project.settings.height,
-            rate: project.settings.frame_rate, original_rate: project.settings.frame_rate, has_timing,
+            rate: project.settings.frame_rate, original_rate: project.settings.frame_rate,
             range: project.settings.dynamic_range, original_range: project.settings.dynamic_range,
         });
     }
@@ -560,15 +558,12 @@ impl ProjectsScreen {
                 });
                 ui.end_row();
                 ui.label("Frame rate");
-                // TODO: changing the frame rate of a project with clips needs the core's `change_settings` (the
-                // port of Core/Sources/EditorCore/ProjectSettingsChange.swift), which moves every clip and marker
-                // onto the new frames. Until it is in Windows/core, only an empty project's rate can change here.
-                ui.add_enabled_ui(!d.has_timing, |ui| {
+                ui.add_enabled_ui(true, |ui| {
                     let name = RATES.iter().find(|(r, _)| *r == d.rate).map(|r| r.1.to_string()).unwrap_or_else(|| widgets::rate_text(d.rate));
                     egui::ComboBox::from_id_salt("project-rate").selected_text(name).width(200.0).show_ui(ui, |ui| {
                         for (r, name) in RATES { ui.selectable_value(&mut d.rate, r, name); }
                     });
-                }).response.on_disabled_hover_text("Changing the frame rate of a project with clips is coming soon on Windows");
+                }).response.on_hover_text("Clips and markers move to the nearest frame of the new rate");
                 ui.end_row();
                 ui.label("Dynamic range");
                 egui::ComboBox::from_id_salt("project-range").selected_text(d.range.title()).width(200.0).show_ui(ui, |ui| {
@@ -586,13 +581,7 @@ impl ProjectsScreen {
         });
         if save {
             let result = store::open(&d.folder).and_then(|mut p| {
-                if (p.settings.width, p.settings.height) != (d.width, d.height) {
-                    p.settings.width = d.width;
-                    p.settings.height = d.height;
-                    // Picked by hand: the first video put in the project no longer replaces it.
-                    p.settings.size_chosen = true;
-                }
-                if d.rate != d.original_rate && !d.has_timing { p.settings.frame_rate = d.rate; }
+                p.change_settings(Some((d.width, d.height)), Some(d.rate)).map_err(|e| e.to_string())?;
                 if d.range != d.original_range { p.set_dynamic_range(d.range); }
                 store::save(&d.folder, &p)
             });

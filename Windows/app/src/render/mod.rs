@@ -73,7 +73,9 @@ pub fn process(img: &mut Image, look: &ClipLook, source_time: Time, pixel_scale:
     // An HDR clip drawn for HDR keeps its light above white through the grade (hdr_math::grade_keeping_highlights).
     let keep_highlights = look.hdr.is_some_and(|h| h.mapping.is_none());
     // Animated colour numbers are taken at this frame (color_keyframes.rs).
-    adjust_keeping(img, &look.color.at(source_time), source_time, luts, keep_highlights);
+    let color = look.color.at(source_time);
+    adjust_keeping(img, &color, source_time, luts, keep_highlights);
+    grade_on_picture(img, &color.grade, keep_highlights);
     if look.masks.iter().any(|m| m.mode != look::MaskMode::Cut) {
         masks::redact(img, &look.masks, pixel_scale, source_time);
     }
@@ -91,6 +93,35 @@ pub fn adjust_keeping(img: &mut Image, c: &look::ColorAdjustment, source_time: T
     if c.is_identity() { return; }
     let basic = Basic::new(c);
     let grade = GradeOps::new(c, source_time, luts);
+    let sharpen = c.grade.creative.sharpen as f32;
+    if sharpen.is_finite() && sharpen != 0.0 {
+        // Sharpen works on the picture between the creative section and the curves, on display values, as the
+        // iPad's ColorGradeRenderer does: the grade in two halves around it.
+        let above: Option<Vec<[f32; 3]>> = keep_highlights.then(|| img.px.iter().map(|p| {
+            if p[3] <= 0.0 { return [0.0; 3]; }
+            let mut rgb = [p[0] / p[3], p[1] / p[3], p[2] / p[3]];
+            if let Some(b) = &basic { rgb = b.apply(rgb); }
+            rgb.map(|v| (v - 1.0).max(0.0))
+        }).collect());
+        img.map_colour(|mut rgb| {
+            if let Some(b) = &basic { rgb = b.apply(rgb); }
+            if keep_highlights { rgb = rgb.map(|v| v.min(1.0)); }
+            let shown = rgb.map(to_display_fast);
+            grade.as_ref().map_or(shown, |g| g.before_sharpen(shown))
+        });
+        grade_detail(img, sharpen.clamp(-1.0, 1.0));
+        let w = img.width;
+        img.map(|x, y, p| {
+            let a = p[3];
+            if a <= 0.0 { return p; }
+            let shown = [p[0] / a, p[1] / a, p[2] / a];
+            let shown = grade.as_ref().map_or(shown, |g| g.after_sharpen(shown));
+            let up = above.as_ref().map_or([0.0; 3], |v| v[y * w + x]);
+            let rgb: [f32; 3] = std::array::from_fn(|i| to_linear_fast(shown[i]) + up[i]);
+            [rgb[0] * a, rgb[1] * a, rgb[2] * a, a]
+        });
+        return;
+    }
     if basic.is_none() && grade.is_none() { return; }
     img.map_colour(|mut rgb| {
         if let Some(b) = &basic { rgb = b.apply(rgb); }
@@ -102,6 +133,44 @@ pub fn adjust_keeping(img: &mut Image, c: &look::ColorAdjustment, source_time: T
             for k in 0..3 { rgb[k] += above[k]; }
         }
         rgb
+    });
+}
+
+/// The creative section's sharpen (the iPad's `gradeDetail`) on premultiplied display values: each pixel plus
+/// `amount` of how it differs from the mean of itself (four times) and its four neighbours, that mean taken at the
+/// pixel's own coverage so a cut-out's edge gets no dark halo. Edges repeat; below 0 it softens.
+pub fn grade_detail(img: &mut Image, amount: f32) {
+    let (w, h) = (img.width, img.height);
+    if w == 0 || h == 0 { return; }
+    let src = img.clone();
+    img.map(|x, y, s| {
+        if s[3] <= 0.0 { return s; }
+        let at = |x: usize, y: usize| src.px[y * w + x];
+        let (l, r, u, d) = (at(x.saturating_sub(1), y), at((x + 1).min(w - 1), y), at(x, y.saturating_sub(1)), at(x, (y + 1).min(h - 1)));
+        let sum: [f32; 4] = std::array::from_fn(|k| 4.0 * s[k] + l[k] + r[k] + u[k] + d[k]);
+        let k = s[3] / sum[3];
+        [s[0] + amount * (s[0] - sum[0] * k), s[1] + amount * (s[1] - sum[1] * k), s[2] + amount * (s[2] - sum[2] * k), s[3]]
+    });
+}
+
+/// The grade's last step, which works on the picture rather than one colour: the vignette, on display values, over
+/// the clip's picture (the iPad's `gradeVignette`). Sharpen is drawn inside the grade (`adjust_keeping`).
+pub fn grade_on_picture(img: &mut Image, g: &look::Grade, keep_highlights: bool) {
+    let v = g.vignette;
+    if v.is_identity() || img.is_empty() { return; }
+    let (w, h) = (img.width as f64, img.height as f64);
+    img.map(|x, y, p| {
+        let a = p[3];
+        if a <= 0.0 { return p; }
+        let k = (v.strength((x as f64 + 0.5) / w - 0.5, (y as f64 + 0.5) / h - 0.5, w / h) * v.amount) as f32;
+        if k == 0.0 { return p; }
+        let rgb = [p[0] / a, p[1] / a, p[2] / a];
+        let above = if keep_highlights { rgb.map(|c| (c - 1.0).max(0.0)) } else { [0.0; 3] };
+        let base = if keep_highlights { rgb.map(|c| c.min(1.0)) } else { rgb };
+        let shown = base.map(to_display_fast);
+        let out = if k < 0.0 { shown.map(|c| c * (1.0 + k)) } else { shown.map(|c| c + (1.0 - c) * k) };
+        let lin: [f32; 3] = std::array::from_fn(|i| to_linear_fast(out[i]) + above[i]);
+        [lin[0] * a, lin[1] * a, lin[2] * a, a]
     });
 }
 
@@ -134,6 +203,52 @@ pub fn process_rgba_hdr(rgba: &mut [u8], width: u32, height: u32, clip: &Clip, h
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The grade's vignette over the clip's picture, as the core's `GradeVignette::apply` on display values; switched
+    /// off, it is not drawn; sharpen below 0 softens.
+    #[test]
+    fn the_grade_vignette_and_sharpen_on_the_picture() {
+        use editor_core::color::{GradeSection, GradeVignette};
+        let v = GradeVignette { amount: -0.7, midpoint: 0.3, roundness: 0.5, feather: 0.6 };
+        let mut g = look::Grade { vignette: v, ..Default::default() };
+        let grey = color::to_linear(0.6);
+        let mut img = Image::generate(64, 36, |_, _| [grey, grey, grey, 1.0]);
+        grade_on_picture(&mut img, &g, false);
+        for (x, y) in [(0, 0), (32, 18), (60, 5), (10, 30)] {
+            let want = v.apply([0.6; 3], (x as f64 + 0.5) / 64.0 - 0.5, (y as f64 + 0.5) / 36.0 - 0.5, 64.0 / 36.0)[0];
+            let got = color::to_display(img.at(x, y)[0]);
+            assert!((got as f64 - want).abs() < 2e-3, "({x}, {y}): {got} against {want}");
+        }
+        assert!(color::to_display(img.at(0, 0)[0]) < 0.3 && (color::to_display(img.at(32, 18)[0]) - 0.6).abs() < 1e-3);
+        // Switched off in the saved grade: what is read has no vignette.
+        let saved = editor_core::color::ColorAdjustment {
+            grade: editor_core::color::ColorGrade { vignette: v, off: vec![GradeSection::Vignette], ..Default::default() },
+            ..Default::default()
+        };
+        let read = look::ColorAdjustment::read(&serde_json::to_value(&saved).unwrap());
+        assert!(read.grade.vignette.is_identity() && read.is_identity());
+        // Sharpen below 0 softens an edge; above 0 it overshoots.
+        g.vignette = GradeVignette::default();
+        let luts = LutLibrary::new(None);
+        let edge = |s: f64| {
+            let mut img = Image::generate(16, 4, |x, _| if x < 8 { [0.2, 0.2, 0.2, 1.0] } else { [0.8, 0.8, 0.8, 1.0] });
+            let mut c = look::ColorAdjustment::default();
+            c.grade.creative.sharpen = s;
+            adjust(&mut img, &c, Time::ZERO, &luts);
+            (img.at(7, 1)[0], img.at(2, 1)[0])
+        };
+        // Away from the edge nothing changes; at it, sharpened darker, softened lighter.
+        assert!(edge(-1.0).0 > 0.2 + 0.01 && edge(1.0).0 < 0.2 - 0.01 && edge(0.0).0 == 0.2);
+        assert!((edge(1.0).1 - 0.2).abs() < 1e-5);
+        // The iPad's gradeDetail on display values: s + amount·(s − mean), the mean of 4·s and the four neighbours.
+        let (dark, light) = (color::to_display(0.2), color::to_display(0.8));
+        let want = dark + 0.5 * (dark - (4.0 * dark + 2.0 * dark + dark + light) / 8.0);
+        let mut c = look::ColorAdjustment::default();
+        c.grade.creative.sharpen = 0.5;
+        let mut img = Image::generate(16, 4, |x, _| if x < 8 { [0.2, 0.2, 0.2, 1.0] } else { [0.8, 0.8, 0.8, 1.0] });
+        adjust(&mut img, &c, Time::ZERO, &luts);
+        assert!((color::to_display(img.at(7, 1)[0]) - want).abs() < 1e-3);
+    }
     use serde_json::json;
 
     fn grey_ramp() -> Vec<u8> { (0..64u32).flat_map(|i| [(i * 4) as u8, (255 - i * 4) as u8, 128, 255]).collect() }

@@ -15,7 +15,7 @@ struct WorkspaceTab: View {
                     .accessibilityHidden(true)
             }
             if let compactSymbol {
-                Image(systemName: compactSymbol)
+                Image(systemName: compactSymbol).font(.system(size: 16, weight: .semibold))
             } else {
                 Text(title)
                     .lineLimit(1)

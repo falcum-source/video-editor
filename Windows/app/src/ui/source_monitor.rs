@@ -301,6 +301,18 @@ impl SourceMonitor {
         self.seek(p, t);
     }
 
+    /// M in the Source monitor: a clip marker on the file at the frame shown (or the one there taken away). It shows
+    /// on the file's clips on the timeline too.
+    pub fn toggle_marker(&mut self, editor: &mut Editor) {
+        let (Some(m), t) = (self.media, self.time) else { return };
+        let t = editor.project().settings.frame_rate.snap(t);
+        editor.edit("Clip marker", |p| {
+            let item = p.media.iter_mut().find(|i| i.id == m).ok_or(EditError::NoSuchMedia)?;
+            super::marker_extras::toggle_clip_marker(item, t);
+            Ok(())
+        });
+    }
+
     pub fn mark_in(&mut self, editor: &mut Editor) {
         let (Some(m), t) = (self.media, self.time) else { return };
         editor.edit("Mark source in", |p| p.set_source_in(m, Some(t)));
@@ -432,6 +444,13 @@ impl SourceMonitor {
         let x_of = |t: Time| if length > Time::ZERO { bar.min.x + bar.width() * (t.0 as f64 / length.0 as f64) as f32 } else { bar.min.x };
         let rail = Rect::from_center_size(bar.center(), egui::vec2(bar.width(), 6.0));
         painter.rect_filled(rail, 3, theme::RAISED);
+        // The file's clip markers (M here), as small pins on the bar.
+        for m in super::marker_extras::clip_markers(&item) {
+            let (colour, _) = super::timeline::marker_colour(m.color);
+            let x = x_of(m.time);
+            painter.add(egui::Shape::convex_polygon(vec![egui::pos2(x - 4.0, bar.min.y), egui::pos2(x + 4.0, bar.min.y), egui::pos2(x, bar.min.y + 7.0)],
+                colour, egui::Stroke::new(1.0_f32, Color32::from_black_alpha(140))));
+        }
         if let Some(range) = editor.project().source_range_of(media).filter(|_| editor.project().source_marks_of(media).is_some()) {
             // The marked part in the accent, with a bracket at each end.
             let marked = Rect::from_x_y_ranges(x_of(range.start)..=x_of(range.end()), rail.y_range());
@@ -461,7 +480,7 @@ impl SourceMonitor {
         let row = Rect::from_min_max(egui::pos2(rect.min.x + 10.0, bar.max.y), egui::pos2(rect.max.x - 8.0, rect.max.y));
         let mut t = ui.new_child(egui::UiBuilder::new().max_rect(row).layout(egui::Layout::left_to_right(egui::Align::Center)));
         t.spacing_mut().item_spacing.x = 2.0;
-        t.label(RichText::new(rate.timecode(now)).font(theme::timecode(14.0)).color(theme::ACCENT)).on_hover_text("Where the Source monitor is in the file");
+        t.label(RichText::new(widgets::time_text(rate, now)).font(theme::timecode(14.0)).color(theme::ACCENT)).on_hover_text("Where the Source monitor is in the file");
         t.add_space(6.0);
         let mut pressed: Option<&str> = None;
         let mut button = |ui: &mut egui::Ui, icon: &str, label: &str, id: &'static str| { if widgets::icon_button(ui, icon, label, true).clicked() { pressed = Some(id); } };
@@ -482,7 +501,7 @@ impl SourceMonitor {
             if has_audio { drag_handle(ui, icons::WAVEFORM, "Drag only the sound onto the timeline", SourceDrag { media, video: false, audio: true }); }
             if has_video && has_audio { drag_handle(ui, icons::FILM, "Drag only the picture onto the timeline", SourceDrag { media, video: true, audio: false }); }
             if let Some(r) = editor.project().source_range_of(media) {
-                ui.label(RichText::new(rate.timecode(r.duration)).font(theme::timecode(theme::SMALL_SIZE)).color(theme::TEXT_DIM)).on_hover_text("Length of the marked part");
+                ui.label(RichText::new(widgets::time_text(rate, r.duration)).font(theme::timecode(theme::SMALL_SIZE)).color(theme::TEXT_DIM)).on_hover_text("Length of the marked part");
             }
         });
         let p = editor.project().clone();
