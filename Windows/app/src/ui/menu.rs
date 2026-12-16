@@ -68,12 +68,12 @@ pub fn bar(ui: &mut egui::Ui, s: &MenuState) -> Option<Chosen> {
         ui.menu_button("Clip", |ui| items(ui, s, &[Some(Split), Some(SplitAll), None, Some(RippleTrimPrevious),
             Some(RippleTrimNext), None, Some(Speed), Some(Duplicate), None, Some(DetachAudio), Some(Unlink), None,
             Some(AddTransition), Some(AddAudioTransition), Some(AddTitle), None, Some(Nest), Some(Unnest), Some(OpenCompound),
-            Some(AddAdjustmentLayer), Some(CreateMulticam), None, Some(DetectBeats), Some(SplitAtScenes), Some(RemoveSilences), None, Some(AutoCaptions), Some(Stabilize),
+            Some(AddAdjustmentLayer), Some(CreateMulticam), None, Some(DetectBeats), Some(SplitAtScenes), Some(RemoveSilences), Some(AutoDuck), Some(ReduceNoise), None, Some(AutoCaptions), Some(Stabilize),
             Some(TrackObject), Some(ReverseClip), None, Some(InsertSource), Some(OverwriteSource), None, Some(Group), Some(Ungroup),
             Some(PipLayout), Some(ReplaceClip)], o));
         ui.menu_button("Sequence", |ui| {
             items(ui, s, &[Some(AddVideoTrack), Some(AddAudioTrack), Some(AddMarker), None, Some(MarkIn), Some(MarkOut), Some(MarkClip),
-                Some(ClearInOut), Some(Lift), Some(Extract), None, Some(RenderInToOut), Some(RenderAll), Some(DeleteRenderFiles), None, Some(NextEdit), Some(PreviousEdit), Some(NextMarker), Some(PreviousMarker), None], o);
+                Some(ClearInOut), Some(Lift), Some(Extract), None, Some(TrimMode), None, Some(ReframeSequence), None, Some(RenderInToOut), Some(RenderAll), Some(DeleteRenderFiles), None, Some(NextEdit), Some(PreviousEdit), Some(NextMarker), Some(PreviousMarker), None], o);
             ui.menu_button("Playback", |ui| items(ui, s, &[Some(PlayPause), Some(Stop), Some(ShuttleBack), Some(ShuttleForward),
                 None, Some(FrameBack), Some(FrameForward), Some(FiveFramesBack), Some(FiveFramesForward), None, Some(GoToStart),
                 Some(GoToEnd)], o));
@@ -109,9 +109,9 @@ pub fn bar(ui: &mut egui::Ui, s: &MenuState) -> Option<Chosen> {
             // The panels, as Premiere lists them; ticked when they show in front.
             items(ui, s, &[Some(ToggleProjectPanel), Some(ToggleEffectsPanel), Some(ToggleMarkersPanel), Some(ToggleHistoryPanel), Some(ToggleSourcePanel), Some(ToggleProgramPanel), Some(ToggleTimelinePanel),
                 Some(ToggleControlsPanel), Some(ToggleColorPanel), Some(ToggleMixer), Some(ToggleScopesPanel), Some(ShowCaptions),
-                Some(ShowProxies), Some(ShowTranscript), Some(ShowTemplates), None, Some(ToggleMulticamView), Some(MaximizePanel), None, Some(CommandPalette)], o);
+                Some(ShowProxies), Some(ShowTranscript), Some(ShowTemplates), Some(ShowLibrary), None, Some(ToggleMulticamView), Some(MaximizePanel), None, Some(CommandPalette)], o);
         });
-        ui.menu_button("Help", |ui| items(ui, s, &[Some(Shortcuts), Some(CheckUpdates), None, Some(About)], o));
+        ui.menu_button("Help", |ui| items(ui, s, &[Some(GettingStarted), Some(Shortcuts), Some(CheckUpdates), None, Some(About)], o));
     });
     out
 }
@@ -126,7 +126,7 @@ pub fn start_bar(ui: &mut egui::Ui) -> Option<Action> {
     egui::MenuBar::new().ui(ui, |ui| {
         ui.menu_button("File", |ui| items(ui, &s, &[Some(NewProject), Some(OpenProject), Some(ImportProject), Some(OpenArchive), None, Some(Exit)], o));
         ui.menu_button("View", |ui| items(ui, &s, &[Some(FullScreen)], o));
-        ui.menu_button("Help", |ui| items(ui, &s, &[Some(Shortcuts), Some(CheckUpdates), None, Some(About)], o));
+        ui.menu_button("Help", |ui| items(ui, &s, &[Some(GettingStarted), Some(Shortcuts), Some(CheckUpdates), None, Some(About)], o));
     });
     match out { Some(Chosen::Action(a)) => Some(a), _ => None }
 }

@@ -33,7 +33,7 @@ const MEDIA_EXTENSIONS: &[&str] = &[
 ];
 
 /// The Window menu's command for each panel (Shift+1 and its neighbours).
-const PANEL_ACTIONS: [(Action, Panel); 15] = [
+const PANEL_ACTIONS: [(Action, Panel); 16] = [
     (Action::ToggleHistoryPanel, Panel::History),
     (Action::ToggleSourcePanel, Panel::Source),
     (Action::ToggleProjectPanel, Panel::Project), (Action::ToggleEffectsPanel, Panel::Effects), (Action::ToggleMarkersPanel, Panel::Markers),
@@ -41,7 +41,7 @@ const PANEL_ACTIONS: [(Action, Panel); 15] = [
     (Action::ToggleControlsPanel, Panel::EffectControls), (Action::ToggleColorPanel, Panel::Color),
     (Action::ToggleMixer, Panel::Mixer), (Action::ToggleScopesPanel, Panel::Scopes),
     (Action::ShowCaptions, Panel::Captions), (Action::ShowProxies, Panel::Proxies),
-    (Action::ShowTranscript, Panel::Transcript), (Action::ShowTemplates, Panel::Templates),
+    (Action::ShowTranscript, Panel::Transcript), (Action::ShowTemplates, Panel::Templates), (Action::ShowLibrary, Panel::Library),
 ];
 
 /// What a file dialog running on its own thread gives back.
@@ -64,10 +64,15 @@ pub struct EditorScreen {
     export: ExportDialog,
     archive: super::archive_dialog::ArchiveDialog,
     versions: super::archive_dialog::VersionsWindow,
+    reframe_copy: super::reframe_copy::ReframeCopy,
     stills: super::stills_dialog::StillsDialog,
     exchange: super::exchange_dialog::ExchangeDialog,
+    ducking: super::ducking_dialog::DuckingDialog,
+    noise: super::ducking_dialog::NoiseLearner,
     markers_panel: super::markers_panel::MarkersPanel,
     templates: super::templates_panel::TemplatesPanel,
+    library: super::library::LibraryPanel,
+    title_edit: super::title_edit::TitleMonitorEdit,
     /// The preview's quality and statistics.
     layout: Layout,
     /// The layout as last written to disk.
@@ -132,7 +137,7 @@ impl EditorScreen {
         let saved_workspaces = workspaces.to_json();
         EditorScreen {
             editor, timeline: Timeline::default(), preview: Preview::default(), bin: MediaBin::default(),
-            inspector: Inspector::default(), voice: Default::default(), color: Default::default(), name, picked: None, export: ExportDialog::default(), archive: Default::default(), versions: Default::default(), stills: Default::default(), exchange: Default::default(), markers_panel: Default::default(), templates: Default::default(),
+            inspector: Inspector::default(), voice: Default::default(), color: Default::default(), name, picked: None, export: ExportDialog::default(), archive: Default::default(), versions: Default::default(), reframe_copy: Default::default(), stills: Default::default(), exchange: Default::default(), ducking: Default::default(), noise: Default::default(), markers_panel: Default::default(), templates: Default::default(), library: Default::default(), title_edit: Default::default(),
             layout, saved_layout: layout, workspaces, saved_workspaces, remember: true, maximized: None, panel_rects: HashMap::new(),
             new_workspace: None, speed: None, show_about: false,
             clipboard: Default::default(), shuttle: 0.0, go: None, analysis: Default::default(), source: Default::default(), clip_tools: Default::default(), relink: Default::default(),
@@ -167,6 +172,7 @@ impl EditorScreen {
         let scene = super::demo_scene::apply(&mut self.editor);
         if scene.effects_tab { self.workspaces.focus(Panel::Effects); }
         if scene.name == "markers" { self.workspaces.focus(Panel::Markers); }
+        if scene.name == "library" { self.workspaces.focus(Panel::Library); }
         if scene.name == "templates" { self.workspaces.focus(Panel::Templates); }
         if scene.name == "transcript" { self.workspaces.focus(Panel::Transcript); }
         if let Some(marker) = scene.marker { self.timeline.open_marker(&self.editor, marker); }
@@ -267,6 +273,8 @@ impl EditorScreen {
         if self.editor.is_playing() { ctx.request_repaint(); }
         self.analysis.tick(ctx, &mut self.editor);
         self.analysis.detect.tick(ctx, &mut self.editor, waveforms);
+        self.ducking.ui(ctx, &mut self.editor, waveforms);
+        self.noise.ui(ctx, &mut self.editor);
         self.timeline.cut_preview = self.analysis.detect.cut_preview().iter().copied()
             .chain(if self.workspaces.in_front(Panel::Transcript) { self.analysis.transcript.cut_preview() } else { vec![] }).collect();
         self.preview.proxies = self.analysis.preview_files(&self.editor);
@@ -287,7 +295,7 @@ impl EditorScreen {
             }
         }
         // While the Export window (or another window that takes the keyboard) is open, the project stays as it is.
-        let busy = self.export.is_open() || self.archive.is_open() || self.versions.is_open() || self.stills.is_open() || self.exchange.is_open() || self.speed.is_some() || self.multicam_dialog.open || self.preferences.is_open() || self.palette.is_open() || blocked;
+        let busy = self.export.is_open() || self.archive.is_open() || self.versions.is_open() || self.reframe_copy.is_open() || self.stills.is_open() || self.exchange.is_open() || self.ducking.is_open() || self.noise.is_running() || self.speed.is_some() || self.multicam_dialog.open || self.preferences.is_open() || self.palette.is_open() || blocked;
         self.dropped_files(ctx, busy);
         self.shuttle_step(ctx);
         // 1–9 cut between angles while the multicam view shows.
@@ -335,6 +343,7 @@ impl EditorScreen {
         self.stills.ui(ctx, &mut self.editor);
         self.exchange.ui(ctx, &mut self.editor);
         self.versions.ui(ctx, &mut self.editor);
+        if let Some(folder) = self.reframe_copy.ui(ctx, &mut self.editor) { self.go = Some(Go::Open(folder)); }
         self.versions.tick(&self.editor);
         self.multicam_dialog.ui(ctx, &mut self.editor);
         match self.preferences.ui(ctx) {
@@ -550,12 +559,14 @@ impl EditorScreen {
             let mut program = ui.new_child(egui::UiBuilder::new().max_rect(right));
             let frame = self.preview.ui(&mut program, &mut self.editor, frames);
             self.analysis.preview_overlay(&mut program, &self.editor, frame);
+            self.title_edit.overlay(&mut program, &mut self.editor, frame);
             shuttle_badge(&program, frame, self.shuttle);
             proxy_tag(&program, frame, &self.editor, &self.preview.proxies);
         } else {
             let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect));
             let frame = self.preview.ui(&mut child, &mut self.editor, frames);
             self.analysis.preview_overlay(&mut child, &self.editor, frame);
+            self.title_edit.overlay(&mut child, &mut self.editor, frame);
             shuttle_badge(&child, frame, self.shuttle);
             proxy_tag(&child, frame, &self.editor, &self.preview.proxies);
         }
@@ -769,6 +780,8 @@ impl EditorScreen {
             Copy | Deselect => clip.is_some(),
             SelectAll => !p.is_empty(),
             Paste => !self.clipboard.is_empty(),
+            ReduceNoise => !self.noise.is_running() && self.editor.selection.is_some_and(|c| super::ducking_dialog::NoiseLearner::can_learn(&self.editor, c)),
+            AutoDuck => p.tracks.iter().filter(|t| t.kind == TrackKind::Audio && !t.clips.is_empty()).count() >= 2,
             Split | SplitAll | Export | ExportFrame | ExportGif | ExportForEditors | NextEdit | PreviousEdit => !p.is_empty(),
             OpenArchive => false,
             RippleTrimPrevious | RippleTrimNext => self.trim_target().is_some(),
@@ -780,8 +793,10 @@ impl EditorScreen {
             NextMarker | PreviousMarker => !p.markers.is_empty(),
             MarkIn | MarkOut | ClearInOut | PlayPause | FrameBack | FrameForward | GoToStart | GoToEnd if self.source_has_keys() => true,
             ClearInOut => p.in_point.is_some() || p.out_point.is_some(),
+            InsertSource | OverwriteSource if self.timeline.trim_mode && self.timeline.trim_edit.is_some() => true,
             InsertSource | OverwriteSource => self.source.media().is_some_and(|m| p.source_range_of(m).is_some() || p.media_item(m).is_some_and(|i| !i.has_length())),
             Lift | Extract => p.marked_range().is_some(),
+            NudgeBackFive | NudgeForwardFive => self.timeline.trim_edit.is_some(),
             PipLayout => self.editor.selected_ids().iter().any(|id| p.locate(*id).is_some_and(|(t, _)| p.tracks[t].kind == TrackKind::Video && !p.tracks[t].locked)),
             Group => self.editor.selected_ids().len() > 1 && unlocked,
             Ungroup => self.editor.selected_ids().iter().any(|id| p.is_grouped(*id)),
@@ -841,9 +856,20 @@ impl EditorScreen {
             ExportFrame => self.stills.open_frame(),
             ExportGif => self.stills.open_gif(&self.editor),
             ExportForEditors => self.exchange.open_editors(),
+            AutoDuck => self.ducking.open(&self.editor),
+            ReduceNoise => self.noise.start(&self.editor),
             ExportChapters => self.exchange.open_chapters(&self.editor),
             OpenArchive => {}
             Versions => self.versions.open(),
+            ReframeSequence => self.reframe_copy.open(),
+            TrimMode => { self.timeline.trim_mode = !self.timeline.trim_mode; if !self.timeline.trim_mode { self.timeline.trim_edit = None; } }
+            // In trim mode with an edit picked, the comma and full stop nudge it instead of inserting or overwriting.
+            InsertSource | OverwriteSource if self.timeline.trim_mode && self.timeline.trim_edit.is_some() => {
+                if let Some(edit) = self.timeline.trim_edit { super::timeline::nudge_edit(&mut self.editor, edit, if a == InsertSource { -1 } else { 1 }); }
+            }
+            NudgeBackFive | NudgeForwardFive => {
+                if let Some(edit) = self.timeline.trim_edit { super::timeline::nudge_edit(&mut self.editor, edit, if a == NudgeBackFive { -5 } else { 5 }); }
+            }
             CloseProject => self.go = Some(Go::BackToProjects),
             Exit => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
             Undo => e.undo(),
@@ -946,7 +972,7 @@ impl EditorScreen {
             ToolSlip => self.timeline.tool = Tool::Slip,
             ToolSlide => self.timeline.tool = Tool::Slide,
             ToggleProjectPanel | ToggleControlsPanel | ToggleMixer | ToggleEffectsPanel | ToggleProgramPanel | ToggleTimelinePanel
-            | ToggleColorPanel | ToggleScopesPanel | ToggleMarkersPanel | ToggleSourcePanel | ToggleHistoryPanel | ShowCaptions | ShowProxies | ShowTranscript | ShowTemplates => {
+            | ToggleColorPanel | ToggleScopesPanel | ToggleMarkersPanel | ToggleSourcePanel | ToggleHistoryPanel | ShowCaptions | ShowProxies | ShowTranscript | ShowTemplates | ShowLibrary => {
                 if let Some((_, p)) = PANEL_ACTIONS.iter().find(|(x, _)| *x == a) { self.workspaces.toggle(*p); }
                 if self.maximized.is_some_and(|m| !self.workspaces.shows(m)) { self.maximized = None; }
             }
@@ -978,6 +1004,7 @@ impl EditorScreen {
                 ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(!full));
             }
             Shortcuts => self.go = Some(Go::ShowShortcuts),
+            GettingStarted => self.go = Some(Go::ShowWelcome),
             CheckUpdates => crate::update::open_check_window(),
             About => self.show_about = true,
             DetectBeats | SplitAtScenes | RemoveSilences | AutoCaptions | Stabilize | TrackObject | ReverseClip | ImportSubtitles | ExportSubtitles => {
@@ -1359,6 +1386,7 @@ impl egui_dock::TabViewer for Viewer<'_> {
             Panel::Markers => s.markers_panel.ui(ui, &mut s.editor),
             Panel::History => super::history_panel::ui(ui, &mut s.editor),
             Panel::Templates => s.templates.ui(ui, &mut s.editor),
+            Panel::Library => s.library.ui(ui, &mut s.editor, waveforms),
             Panel::Transcript => s.analysis.transcript.ui(ui, &mut s.editor),
             Panel::Program => s.program_panel(ui, frames, waveforms),
             Panel::Source => {

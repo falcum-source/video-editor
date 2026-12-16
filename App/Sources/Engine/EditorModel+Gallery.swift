@@ -3,6 +3,7 @@ import EditorCore
 import Foundation
 import Photos
 import PhotosUI
+import SwiftUI
 import os
 
 /// How far bringing items in from the photo gallery (`model.galleryImport`), or pasting or dropping them from other
