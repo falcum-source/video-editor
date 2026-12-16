@@ -55,6 +55,12 @@ struct EditorView: View {
     @State private var commandSheet: EditorCommandSheet?
     @State private var compactBrowser: Bool?
     @State private var showPlaybackStats = false
+    @State private var programGuides: Set<ProgramGuide> = []
+
+    private var coversSource: Bool {
+        showWorkspaces || showVoiceOver || showRenderSettings || showVersions || showTranscript || showMixer ||
+            showProjectSettings || showCensor || reviewCuts || cut != nil || duckingTrack != nil || commandSheet != nil
+    }
 
     private var showBrowser: Bool {
         (tab == .timeline || tab == .project) && (compactBrowser ?? model.project.isEmpty)
@@ -180,6 +186,9 @@ struct EditorView: View {
                         .padding(6)
                 }
             }
+            .onChange(of: arranged && arrangement.isVisible(.source)) { _, visible in
+                if !visible { sourceSession.playback.stop() }
+            }
             .onChange(of: docked) { _, available in if !available { showWorkspaces = false } }
             .padding(.top, 44)
             .overlay(alignment: .top) {
@@ -199,13 +208,18 @@ struct EditorView: View {
                     .padding(.top, 44)
             }
         }
-        .onChange(of: homeRequest) { _, _ in showWorkspaces = false }
+        .onChange(of: coversSource) { _, covered in if covered { sourceSession.playback.stop() } }
+        .onChange(of: homeRequest) { _, _ in
+            sourceSession.playback.stop()
+            showWorkspaces = false
+        }
         .onReceive(model.player.$isPlaying) { playing in
             if playing { compactBrowser = false }
         }
         .onDisappear { controlWindows.disconnect(controlWindowID) }
         .onChange(of: ObjectIdentifier(model)) { _, _ in
             controlWindows.disconnect(controlWindowID)
+            sourceSession.playback.stop()
             sourceSession = WorkspaceSourceSession()
             controlWindowID = UUID()
         }
@@ -356,7 +370,7 @@ struct EditorView: View {
                 VStack(spacing: 0) {
                     PanelToolbar(pane: .program, originalHeader: arrangement.usesOriginalHeader(.program)) { available in
                         let compact = available < 120 || typeSize.isAccessibilitySize
-                        PreviewQualityMenu(model: model, showStats: $showPlaybackStats,
+                        PreviewQualityMenu(model: model, showStats: $showPlaybackStats, guides: $programGuides,
                                            resolution: compact ? nil : resolution)
                             .labelStyle(.iconOnly)
                             .font(.system(size: 16))
@@ -454,7 +468,7 @@ struct EditorView: View {
             // Side-by-side phones omit the Program header. Keep its quality control
             // directly reachable during playback instead of burying it in Layout.
             if viewport == .phoneColumns {
-                PreviewQualityMenu(model: model, showStats: $showPlaybackStats,
+                PreviewQualityMenu(model: model, showStats: $showPlaybackStats, guides: $programGuides,
                                    resolution: typeSize.isAccessibilitySize ? nil : resolution)
                     .labelStyle(.iconOnly)
                     .font(.system(size: 17))
@@ -484,7 +498,7 @@ struct EditorView: View {
                 .accessibilityAddTraits(.isHeader)
             Spacer(minLength: 4)
             if panel == .monitor {
-                PreviewQualityMenu(model: model, showStats: $showPlaybackStats, resolution: note)
+                PreviewQualityMenu(model: model, showStats: $showPlaybackStats, guides: $programGuides, resolution: note)
                     .layoutPriority(1)
             } else {
                 Text(note).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
@@ -839,7 +853,7 @@ struct EditorView: View {
             PictureFitMenu(title: "Fit for new clips", fit: model.project.settings.defaultFit,
                            select: model.setDefaultFit)
             if viewport == .rows && showBrowser {
-                PreviewQualityMenu(model: model, showStats: $showPlaybackStats, resolution: nil)
+                PreviewQualityMenu(model: model, showStats: $showPlaybackStats, guides: $programGuides, resolution: nil)
             }
             Picker("Preview size", selection: $monitorPercent) {
                 if ![40, 50, 60].contains(monitorPercent) {
@@ -928,6 +942,9 @@ struct EditorView: View {
                                  CGFloat(model.project.settings.height), contentMode: .fit)
                     .background(Color.black)
                     .accessibilityLabel("Video preview")
+                    .overlay {
+                        if !programGuides.isEmpty { ProgramGuideOverlay(guides: programGuides).equatable() }
+                    }
                     .overlay {
                         if let activeMask {
                             MaskOverlay(model: model, player: model.player, maskID: activeMask)

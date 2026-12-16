@@ -347,8 +347,14 @@ Use `model.enhanceVoice(clipID:strength:)` on a picture with linked audio or a s
 is 0.7. Reapplying enables the existing effect and replaces its strength automation with the requested value.
 `model.setVoiceMic(_:of:in:)` changes the microphone without touching automation. The effect uses
 `AudioEffectKind.enhanceVoice`, separate from the older `.voiceEnhance` preset. It stores a `voiceMic` of
-`general`, `headset`, `deskMic`, `laptop` or `phone`. The spectral stage delays the sound by one analysis frame
-(1024 samples at 48 kHz), even with strength set to zero. Bypass the effect to remove the delay.
+`general`, `headset`, `deskMic`, `laptop` or `phone`. Bypass and a strength that stays at zero both pass
+the original audio without delay. Active cleanup adds one analysis frame (1024 samples at 48 kHz). When strength
+changes through zero, the delay stays constant so the sound keeps its place. A seek starts at the destination’s
+strength. A strength-only cut through the same recording and microphone keeps the leading cleanup stages running
+across the cut. Switching streams, changing profiles, adding fades or censoring speech starts a separate pass.
+
+Learning noise uses the selected sound stream and keeps strength keyframes, microphone choice and bypass.
+Choose one stream before learning a profile from a recording with merged audio.
 
 Actions `audio.enhanceVoice` (strength 0–1) and `audio.makeVoiceLevel` (−30 to −10 LUFS, default −16) work on
 the selected clip and selected sound clips respectively. Levelling measures each clip with its effects up to

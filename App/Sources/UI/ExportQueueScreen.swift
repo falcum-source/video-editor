@@ -47,7 +47,7 @@ struct ExportQueueScreen: View {
                         description: Text("Choose Add to queue in video export settings."))
                 }
             } footer: {
-                Text("Queued videos use the timeline as it was when added. Keep the project and its media available. Finished files appear in Files under Exports.")
+                Text("Queued videos keep the original edit. Later bleeps or blurs won’t apply. Keep the project and media available. Finished files appear in Files under Exports.")
             }
 
             ForEach(runner.queue.items) { item in
@@ -111,8 +111,8 @@ struct ExportQueueScreen: View {
                 Label(reason, systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
             case .cancelled: Label("Cancelled", systemImage: "stop.circle")
             case .finished(let name):
-                if let url = runner.fileURL(for: item) {
-                    ShareLink(item: url) {
+                if let file = runner.publishedFile(for: item) {
+                    VerifiedShareButton(files: [file]) {
                         Label(name, systemImage: "square.and.arrow.up").frame(minHeight: 44)
                     }
                 } else {

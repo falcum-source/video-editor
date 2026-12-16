@@ -50,6 +50,7 @@ final class MediaManager: ObservableObject {
     private var proxies: [UUID: (original: AVURLAsset, media: MediaLibrary.Loaded)] = [:]
     private var queue: [UUID] = []
     private var cacheGeneration = UUID()
+    private var checking: [UUID: UUID] = [:]
     private var running: (id: UUID, flag: JobFlag)?
     private var optimizeFlags: [UUID: JobFlag] = [:]
     private var trackMismatches = Set<UUID>()
@@ -88,6 +89,7 @@ final class MediaManager: ObservableObject {
                 // now, leaving published status changes and disk reads until after the edit.
                 for item in media where names[item.id] != item.fileName {
                     if self?.running?.id == item.id { self?.running?.flag.cancel() }
+                    self?.checking[item.id] = nil
                     self?.library.selectSource(item)
                     self?.library.reversed.forget(item.id)
                     self?.proxies[item.id] = nil
@@ -126,19 +128,62 @@ final class MediaManager: ObservableObject {
             fresh.append(item)
         }
         guard !fresh.isEmpty else { return }
-        Task { @MainActor in
-            var reopened = false
-            for item in fresh where library.entry(item.id) == nil {
-                let entry = await library.prepare(item)
-                // A rapid Undo/Redo can overtake an older request.
-                guard entry.canPlay(item), model?.rootProject.mediaItem(item.id)?.fileName == item.fileName else { continue }
-                library.install(entry, for: item.id)
-                model?.waveforms.sourceReopened(item)
-                reopened = true
+        let generation = UUID()
+        for item in fresh { checking[item.id] = generation }
+        Task { @MainActor [weak self] in
+            guard let library = self?.library else { return }
+            let checks = await library.checkSources(fresh, restoring: true)
+            guard let self, !Task.isCancelled, let model, !model.isGone else { return }
+            var videos: [MediaItem] = [], changed: [MediaLibrary.SourceCheck] = []
+            for check in checks {
+                let item = check.item
+                guard checking[item.id] == generation else { continue }
+                checking[item.id] = nil
+                guard let live = model.rootProject.mediaItem(item.id), live.fileName == item.fileName,
+                      live.kind == item.kind, live.duration == item.duration,
+                      library.entry(item.id)?.loadID == check.previous else { continue }
+                if let next = check.next, !next.matchesCensorTracks(of: live) { continue }
+                if check.changed {
+                    guard library.publish(check) else { continue }
+                    changed.append(check)
+                } else if check.next == nil, model.message == nil {
+                    model.message = "Couldn’t open “\(item.name)”. Check its audio tracks or relink it in Project media."
+                }
+                if item.kind == .video, check.next != nil { videos.append(live) }
             }
-            let videos = fresh.filter { $0.kind == .video && self.model?.rootProject.mediaItem($0.id)?.fileName == $0.fileName }
+            if !changed.isEmpty { sourcesChanged(changed) }
             if !videos.isEmpty { consider(videos) }
-            if reopened { reloadPreview() }
+        }
+    }
+
+    /// In-place restore may keep both the project and the filenames unchanged.
+    /// No history publication can be relied upon to drop these old assets.
+    @MainActor
+    func sourcesChanged(_ changes: [MediaLibrary.SourceCheck], restoring: Bool = false, needsReload: Bool = true) {
+        guard !changes.isEmpty, let model, !model.isGone else { return }
+        var videos: [MediaItem] = []
+        for check in changes {
+            let item = check.item
+            forget(item.id, refresh: false)
+            if check.replacedFile {
+                do {
+                    try model.removeRecordingAnalysis(item.id, in: model.analysisFolder)
+                } catch {
+                    model.message = "Couldn’t clear previous scene and highlight analysis for “\(item.name)”. Check any suggested cuts."
+                }
+            }
+            model.analysisAudio.forget(item.id)
+            model.waveforms.sourceReopened(item)
+            if check.next == nil, !item.fileName.isEmpty, model.message == nil {
+                model.message = "The recording or audio tracks for “\(item.name)” changed. Relink it in Project media."
+            }
+            if restoring, check.next != nil, item.kind == .video { videos.append(item) }
+        }
+        model.sourcePlayback?.stop()
+        model.objectWillChange.send()
+        if started {
+            if needsReload { model.reloadPreview(immediately: true) }
+            if !videos.isEmpty { consider(videos) }
         }
     }
 
@@ -263,11 +308,12 @@ final class MediaManager: ObservableObject {
     }
 
     /// The item is gone from the project (or its file changed): stops its work and forgets its proxy.
-    private func forget(_ id: UUID) {
+    private func forget(_ id: UUID, refresh: Bool = true) {
+        checking[id] = nil
         queue.removeAll { $0 == id }
         if running?.id == id { running?.flag.cancel() }
         optimizeFlags[id]?.cancel()
-        if proxies.removeValue(forKey: id) != nil { reloadPreview() }
+        if proxies.removeValue(forKey: id) != nil, refresh { reloadPreview() }
         proxyStatuses[id] = nil
         traits[id] = nil
         variableFrameRate[id] = nil

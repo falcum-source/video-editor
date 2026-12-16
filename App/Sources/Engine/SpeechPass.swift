@@ -89,6 +89,15 @@ struct SpeechPass {
         }
     }
 
+    /// Automatic can listen to the full mix after getting no words from
+    /// the voice tracks. A closing word on the mix doesn't resolve earlier
+    /// speech flagged on a microphone. Keep the short windows separate until
+    /// after the retry, so a word in one doesn't erase its neighbours.
+    static func listeningGaps(_ found: [TimeRange], earlier: [TimeRange], words: [TranscribedWord]) -> [TimeRange] {
+        guard !earlier.isEmpty else { return found }
+        return (words.isEmpty ? earlier : unresolvedGaps(earlier, after: words)) + found
+    }
+
     /// Overlapping requests can flag the same missing phrase twice. Merge
     /// their timeline intervals for review only, keeping the stronger evidence
     /// separate when protecting a saved transcript.

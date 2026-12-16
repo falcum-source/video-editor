@@ -64,9 +64,10 @@ final class AppSession: ObservableObject {
             // Synthetic words on the demo's nine-second tone require no speech or microphone access.
             if ProcessInfo.processInfo.arguments.contains("-demoSpeakers"), let model = session.current,
                let mediaID = project.audioTracks.first?.clips.first?.mediaID {
+                let overlap = ProcessInfo.processInfo.arguments.contains("-demoSpeakerOverlap")
                 let words = ["Can", "you", "hear", "me?", "Loud", "and", "clear."].enumerated().map { index, text in
                     TranscriptWord(text: text, start: Time(seconds: Double(index) * 0.5),
-                                   duration: Time(seconds: 0.4), speaker: index < 4 ? 0 : 1)
+                                   duration: Time(seconds: overlap && index == 3 ? 0.75 : 0.4), speaker: index < 4 ? 0 : 1)
                 }
                 try model.transcripts.save(Transcript(mediaID: mediaID, locale: "en-US", words: words))
             }

@@ -18,11 +18,17 @@ struct EditorEffects: View {
 
     var body: some View {
         GeometryReader { panel in
-            inspector(inset: controls ? InspectorSizing.inset(width: panel.size.width) : 10)
+            ScrollViewReader { reader in
+                inspector(inset: controls ? InspectorSizing.inset(width: panel.size.width) : 10,
+                          reader: reader, viewport: panel.size.height)
+            }
+            // Combined mobile tabs reuse this view, but their offsets belong
+            // to different lists. Keep independent split panels mounted.
+            .id(controls)
         }
     }
 
-    private func inspector(inset: CGFloat) -> some View {
+    private func inspector(inset: CGFloat, reader: ScrollViewProxy, viewport: CGFloat) -> some View {
         ScrollView {
             VStack(alignment: .leading, spacing: controls ? 4 : 7) {
                 if let clip = model.selectedClip, let location = model.project.locate(clip.id) {
@@ -48,7 +54,7 @@ struct EditorEffects: View {
                         .frame(minHeight: 44)
                         .disabled(track.locked)
                     }
-                    effectPanels(clip, on: track)
+                    effectPanels(clip, on: track, reader: reader, viewport: viewport)
                     if controls, clip.title != nil, !track.locked {
                         Button {
                             model.player.pause()
@@ -311,10 +317,10 @@ struct EditorEffects: View {
     }
 
     @ViewBuilder
-    private func effectPanels(_ clip: Clip, on track: Track) -> some View {
+    private func effectPanels(_ clip: Clip, on track: Track, reader: ScrollViewProxy, viewport: CGFloat) -> some View {
         if !track.locked, track.kind == .video {
             if controls {
-                EffectStack(model: model, clip: clip)
+                EffectStack(model: model, clip: clip, reader: reader, viewport: viewport)
             } else {
                 EffectBrowser(model: model, clip: clip, revealControls: revealControls)
             }

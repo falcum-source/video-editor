@@ -13,6 +13,9 @@ case "$1" in
     run=(test-without-building -destination "id=$IPAD_UDID" -resultBundlePath "$out/iPad.xcresult"
          -only-testing:EditorUITests/WorkspacePresetUITests -only-testing:EditorUITests/StudioWorkspaceTests
          -only-testing:EditorUITests/PanelWorkspaceTests -only-testing:EditorUITests/ProjectBarTests
+         -only-testing:EditorUITests/EffectControlsWindowTests
+         -only-testing:EditorUITests/ProjectBinTests
+         -only-testing:EditorUITests/TransportRangeTests/testWideTabletStepsAndTimelineActions
          -only-testing:EditorUITests/AutoCaptionTests)
     ;;
   iphone)

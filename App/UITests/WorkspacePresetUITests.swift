@@ -31,6 +31,9 @@ final class WorkspacePresetUITests: XCTestCase {
         XCTAssertGreaterThan(colour.frame.minX, program.frame.maxX)
         XCTAssertEqual(colour.frame.midX, captions.frame.midX, accuracy: 1)
         XCTAssertGreaterThan(captions.frame.minY, colour.frame.maxY)
+        let clock = app.staticTexts["editor.timecode"]
+        XCTAssertTrue(clock.appears(within: 5))
+        let position = try XCTUnwrap(clock.value as? String)
         let before = program.frame
         let timeline = sequence.frame
         let shot = XCTAttachment(screenshot: app.screenshot())
@@ -51,19 +54,45 @@ final class WorkspacePresetUITests: XCTestCase {
             XCTAssertTrue(app.buttons[selected].waitForHittable())
             XCTAssertEqual(program.frame, before)
             XCTAssertEqual(sequence.frame, timeline)
+            XCTAssertEqual(clock.value as? String, position)
             XCTAssertTrue(app.buttons["Back to projects"].isHittable)
             if tab == "Source" {
+                let controls = app.buttons["Effect Controls"]
+                XCTAssertTrue(controls.waitForHittable())
+                XCTAssertLessThanOrEqual(controls.frame.maxX, button.frame.minX + 1)
+                XCTAssertEqual(controls.frame.midY, button.frame.midY, accuracy: 1)
                 let choose = app.buttons["Choose source"]
                 XCTAssertTrue(choose.waitForHittable())
                 choose.tap()
-                let red = app.buttons["Choose Red"]
-                XCTAssertTrue(red.waitForHittable())
-                red.tap()
+                let blue = app.buttons["Choose Blue"]
+                XCTAssertTrue(blue.waitForHittable())
+                blue.tap()
                 let next = app.buttons["Next source frame"]
                 XCTAssertTrue(next.waitForHittable())
+                XCTAssertEqual(choose.value as? String, "Blue")
+
+                // Opening a recording from Project should reveal Source, not place it
+                // on the timeline or move the Program playhead.
+                controls.tap()
+                XCTAssertTrue(app.buttons["Effect Controls panel menu"].waitForHittable())
+                let project = app.buttons["Project media"]
+                XCTAssertTrue(project.waitForHittable())
+                if !project.isSelected { project.tap() }
+                let open = app.buttons["Open Red in Source"]
+                XCTAssertTrue(open.waitForHittable())
+                assertMinimumTouchTarget(open)
+                open.tap()
+                XCTAssertTrue(app.buttons[selected].waitForHittable())
+                XCTAssertTrue(next.waitForHittable())
+                XCTAssertEqual(choose.value as? String, "Red")
+                XCTAssertFalse(app.buttons["editor.undo"].isEnabled)
+                XCTAssertEqual(clock.value as? String, position)
                 next.tap()
-                app.buttons["Mark source In"].tap()
+                let mark = app.buttons["Mark source In"]
+                mark.tap()
+                XCTAssertEqual(mark.value as? String, "00:00:00:01")
                 XCTAssertTrue(app.buttons["Previous source frame"].isEnabled)
+                XCTAssertEqual(clock.value as? String, position)
                 XCTAssertEqual(program.frame, before)
                 XCTAssertEqual(sequence.frame, timeline)
             }
@@ -185,6 +214,24 @@ final class WorkspacePresetUITests: XCTestCase {
         app.alerts.buttons["Delete"].tap()
         XCTAssertFalse(app.buttons[name].exists)
         app.buttons["Close workspaces"].tap()
+
+        // This part of the lower tab used to insert an entire column.
+        let from = app.buttons["Effect Controls"]
+        let to = app.buttons["Effects"]
+        XCTAssertTrue(from.waitForHittable())
+        XCTAssertTrue(to.waitForHittable())
+        let start = from.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+        let edge = to.coordinate(withNormalizedOffset: CGVector(dx: 0, dy: 0.5))
+        start.press(forDuration: 0.1, thenDragTo: edge.withOffset(CGVector(dx: 12, dy: 0)),
+                    withVelocity: .slow, thenHoldForDuration: 0.3)
+        XCTAssertTrue(from.waitForHittable())
+        XCTAssertEqual(from.frame.midY, to.frame.midY, accuracy: 1)
+        XCTAssertGreaterThan(from.frame.midY, project.frame.maxY)
+        let grouped = program.frame
+        to.tap()
+        XCTAssertTrue(effects.waitForHittable())
+        XCTAssertEqual(program.frame, grouped)
+        XCTAssertTrue(home.isHittable)
         restoreEditorLayout(app)
     }
 }

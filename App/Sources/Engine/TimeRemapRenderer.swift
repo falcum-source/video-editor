@@ -17,6 +17,7 @@ import Vision
 struct ShiftedLane {
     /// The composition track that plays the shifted clip.
     let track: CMPersistentTrackID
+    let loadID: UUID
     let mediaFrame: Time
     let mediaLength: Time
 }
@@ -91,11 +92,11 @@ enum TimeRemapRenderer {
     /// For a clip that plays slower than its media's frames somewhere and asks for blending or optical flow: the same
     /// pieces one media frame later, on a track of their own (one per lane, made when first needed), so the
     /// compositor has the next frame to mix with. nil when not needed or not possible.
-    static func blendTrack(for clip: Clip, item: MediaItem, before: Time, after: Time, mediaLength: Time,
+    static func blendTrack(for clip: Clip, item: MediaItem, loadID: UUID, before: Time, after: Time, mediaLength: Time,
                            from: AVAssetTrack, reversedFrom: AVAssetTrack?, lane: inout AVMutableCompositionTrack?,
                            composition: AVMutableComposition, frame: Time, hold: PictureHold) -> SlowMotionBlend? {
         guard clip.slowMotionQuality != .frameSampling, !clip.freeze, clip.speedBounds.lowerBound < 1 else { return nil }
-        return shiftedTrack(for: clip, item: item, byMediaFrames: 1, before: before, after: after, mediaLength: mediaLength,
+        return shiftedTrack(for: clip, item: item, loadID: loadID, byMediaFrames: 1, before: before, after: after, mediaLength: mediaLength,
                             from: from, reversedFrom: reversedFrom, lane: &lane, composition: composition, frame: frame, hold: hold)
     }
 
@@ -103,18 +104,18 @@ enum TimeRemapRenderer {
     /// pieces one media frame earlier, on a track of their own, so every frame the compositor draws comes with the
     /// frame before it (paused, scrubbing and exporting alike). Before the media's first frame that track holds the
     /// first frame, so the clip's very first frame has no movement to blur. nil when not needed or not possible.
-    static func previousFrameTrack(for clip: Clip, item: MediaItem, before: Time, after: Time, mediaLength: Time,
+    static func previousFrameTrack(for clip: Clip, item: MediaItem, loadID: UUID, before: Time, after: Time, mediaLength: Time,
                                    from: AVAssetTrack, reversedFrom: AVAssetTrack?, lane: inout AVMutableCompositionTrack?,
                                    composition: AVMutableComposition, frame: Time, hold: PictureHold) -> ShiftedLane? {
         guard !clip.freeze, EffectRenderer.measuresFlow(clip.effects) else { return nil }
-        return shiftedTrack(for: clip, item: item, byMediaFrames: -1, before: before, after: after, mediaLength: mediaLength,
+        return shiftedTrack(for: clip, item: item, loadID: loadID, byMediaFrames: -1, before: before, after: after, mediaLength: mediaLength,
                             from: from, reversedFrom: reversedFrom, lane: &lane, composition: composition, frame: frame, hold: hold)
     }
 
     /// The clip's pieces shifted by whole frames of its media in the order they play (1: the next frame, −1: the one
     /// before), put on `lane` (made when first needed). Where the shifted clip runs past the file, its edge frame is
     /// held (`Clip.remapPieces`).
-    private static func shiftedTrack(for clip: Clip, item: MediaItem, byMediaFrames frames: Int64, before: Time,
+    private static func shiftedTrack(for clip: Clip, item: MediaItem, loadID: UUID, byMediaFrames frames: Int64, before: Time,
                                      after: Time, mediaLength: Time, from: AVAssetTrack, reversedFrom: AVAssetTrack?,
                                      lane: inout AVMutableCompositionTrack?, composition: AVMutableComposition,
                                      frame: Time, hold: PictureHold) -> ShiftedLane? {
@@ -129,7 +130,7 @@ enum TimeRemapRenderer {
                                 step: Time(flicks: frame.flicks * stepFrames))
         if lane == nil { lane = composition.addMutableTrack(withMediaType: .video, preferredTrackID: kCMPersistentTrackID_Invalid) }
         guard let track = lane, insert(pieces, from: from, reversedFrom: reversedFrom, into: track, video: true) else { return nil }
-        return ShiftedLane(track: track.trackID, mediaFrame: mediaFrame, mediaLength: mediaLength)
+        return ShiftedLane(track: track.trackID, loadID: loadID, mediaFrame: mediaFrame, mediaLength: mediaLength)
     }
 }
 
@@ -153,7 +154,7 @@ enum SlowMotion {
             let shown = clip.sourceTime(at: time)
             let file = clip.reversed ? blend.mediaLength - shown : shown
             let index = Int64((Double(file.flicks) / Double(blend.mediaFrame.flicks)).rounded(.down))
-            let key = FlowFrameKey(media: clip.mediaID, reversed: clip.reversed, frame: index,
+            let key = FlowFrameKey(media: clip.mediaID, loadID: blend.loadID, reversed: clip.reversed, frame: index,
                                    extentWidth: Int(picture.extent.width.rounded()),
                                    extentHeight: Int(picture.extent.height.rounded()),
                                    orientation: orientation.rawValue, context: ObjectIdentifier(context))
@@ -241,6 +242,8 @@ enum SlowMotion {
 /// decodes HDR frames its own way).
 struct FlowFrameKey: Hashable, Sendable {
     var media: UUID
+    /// Original, proxy or reverse file actually inserted on this lane.
+    var loadID: UUID
     var reversed: Bool
     var frame: Int64
     var extentWidth: Int

@@ -134,7 +134,7 @@ extension EditorModel {
     }
 
     @MainActor
-    private func removeRecordingAnalysis(_ id: UUID, in folder: URL) throws {
+    func removeRecordingAnalysis(_ id: UUID, in folder: URL) throws {
         for name in [HighlightLibrary.fileName(id), SceneLibrary.fileName(id)] {
             do {
                 let file = folder.appendingPathComponent(name)

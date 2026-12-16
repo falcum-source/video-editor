@@ -22,6 +22,15 @@ final class EffectStackTests: XCTestCase {
         XCTAssertGreaterThanOrEqual(addBlur.frame.width, 44)
         XCTAssertGreaterThanOrEqual(addBlur.frame.height, 44)
         capture("Effects browser", in: app)
+        let category = app.buttons["effect.category"]
+        XCTAssertTrue(category.waitForHittable())
+        category.tap()
+        app.descendants(matching: .any)["Keying"].firstMatch.tap()
+        XCTAssertTrue(app.buttons["effect.add.removeBackground"].waitForHittable())
+        XCTAssertFalse(addBlur.exists)
+        category.tap()
+        app.descendants(matching: .any)["Blur"].firstMatch.tap()
+        XCTAssertTrue(addBlur.waitForHittable())
         addBlur.tap()
         let radius = app.sliders["effect.parameter.gaussianBlur.radius"]
         XCTAssertTrue(radius.appears(within: 3))

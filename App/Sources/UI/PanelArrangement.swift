@@ -322,6 +322,13 @@ struct PanelArrangement: Codable, Equatable {
         reveal(pane)
     }
 
+    /// The dock binding is shared across windows. A later move, resize or
+    /// dock must win over the end of a gesture that started on an old frame.
+    mutating func place(_ pane: EditorPane, frame: CGRect, from start: FloatingPlacement, in area: CGSize) {
+        guard windows.contains(pane), floatingPlacement(for: pane, in: area) == start else { return }
+        place(pane, frame: frame)
+    }
+
     func frame(for pane: EditorPane, in area: CGSize, move: CGSize = .zero, resize: CGSize = .zero) -> CGRect {
         floatingPlacement(for: pane, in: area).target(move: move, resize: resize)
     }
@@ -347,7 +354,7 @@ struct PanelArrangement: Codable, Equatable {
 
 /// The starting rectangle and its limits stay fixed during a drag. No lookup of
 /// the saved window or recalculation of the default placement on each pointer event.
-struct FloatingPlacement {
+struct FloatingPlacement: Equatable {
     let frame: CGRect
     let minimum: CGSize
     let area: CGSize
