@@ -151,7 +151,7 @@ final class PlayerEngine: ObservableObject {
             guard let self = self, let item = note.object as? AVPlayerItem, item === self.player.currentItem else {
                 return
             }
-            self.finishPlayback(item)
+            self.finishPause(onlyAtBoundary: true)
         }
 
         // The player stopping by itself (a phone call, another app taking the sound).
@@ -181,8 +181,11 @@ final class PlayerEngine: ObservableObject {
         if allowingReuse, let built, update(built, layout: layout) { return }
 
         let wasPlaying = isPlaying
-        discardSeeks()
         player.pause()
+        // Keep the latest decoded position, even if the synchronous build
+        // held up display ticks. Read before dropping any pending target.
+        let stopped = built == nil ? nil : stoppedPosition()
+        discardSeeks()
 
         guard let built = built else {
             loadedLayout = Layout()
@@ -216,8 +219,8 @@ final class PlayerEngine: ObservableObject {
         drawingSize = item.videoComposition?.renderSize
         meter.stop()
 
-        let kept = time.clamped(.zero, duration)
-        if wasPlaying && kept >= duration { setPlaying(false) }
+        let kept = (stopped?.position ?? time).clamped(.zero, duration)
+        if wasPlaying && (kept >= duration || stopped?.terminal == true) { setPlaying(false) }
         playWhenSeekLands = isPlaying && reverseStepper == nil
         seek(to: kept)
     }
@@ -327,8 +330,8 @@ final class PlayerEngine: ObservableObject {
     // and release queued preview rebuilds. Check the latest status after a seek, too.
     private func reconcilePause() {
         guard isPlaying, !seeks.inFlight, reverseStepper == nil, player.rate == 0,
-              player.timeControlStatus == .paused, let item = player.currentItem else { return }
-        if !finishPlayback(item) { setPlaying(false) }
+              player.timeControlStatus == .paused, player.currentItem != nil else { return }
+        finishPause()
     }
 
     private func discardSeeks() {
@@ -338,26 +341,28 @@ final class PlayerEngine: ObservableObject {
         playWhenSeekLands = false
     }
 
+    private func stoppedPosition() -> PreviewStop? {
+        PreviewStop.capture(playing: isPlaying, seeking: seeks.inFlight || playWhenSeekLands,
+                            stepping: reverseStepper != nil, reverse: shuttleRate < 0, duration: duration) {
+            guard let item = loadedItem, item === player.currentItem, item.status == .readyToPlay else { return nil }
+            let now = item.currentTime()
+            guard now.isNumeric else { return nil }
+            let length = item.duration
+            return (Time(now), length.isNumeric ? Time(length) : nil)
+        }
+    }
+
     /// Keep the logical out point at duration while AVPlayer displays the final drawable frame.
     /// A delayed end notification from before a restart must never stop the new run.
-    @discardableResult
-    private func finishPlayback(_ item: AVPlayerItem) -> Bool {
-        guard isPlaying, !seeks.inFlight, reverseStepper == nil, player.rate == 0 else { return false }
-        let now = item.currentTime()
-        guard now.isNumeric else { return false }
-        if shuttleRate < 0 {
-            guard Time(now) <= .zero else { return false }
-            setTime(.zero)
-            setPlaying(false)
-            return true
-        }
-        let end = item.duration.isNumeric ? min(duration, Time(item.duration)) : duration
-        guard end > .zero, Time(now) >= end else { return false }
-        setTime(duration)
+    private func finishPause(onlyAtBoundary: Bool = false) {
+        if onlyAtBoundary && player.rate != 0 { return }
+        let stopped = stoppedPosition()
+        if onlyAtBoundary && stopped?.terminal != true { return }
+        playWhenSeekLands = false
+        if let stopped { setTime(stopped.position) }
         setPlaying(false)
         // Applying a deferred preview resize may already have requested this frame.
-        if !seeks.inFlight { seek(to: duration) }
-        return true
+        if let stopped, stopped.terminal, stopped.position == duration, !seeks.inFlight { seek(to: duration) }
     }
 
     /// Restart immediately, even when the decoder is still finding the last frame.
@@ -395,6 +400,13 @@ final class PlayerEngine: ObservableObject {
     }
 
     func pause() {
+        player.pause()
+        finishPause()
+    }
+
+    /// An explicit seek or a failed decoder request owns the playhead.
+    /// Sampling the player here would replace that target with the old picture.
+    private func pauseKeepingTarget() {
         playWhenSeekLands = false
         player.pause()
         setPlaying(false)
@@ -430,7 +442,7 @@ final class PlayerEngine: ObservableObject {
         setTime(target)
         guard player.currentItem != nil else { return }
         if target == duration && isPlaying && shuttleRate > 0 {
-            pause()
+            pauseKeepingTarget()
         }
         let last = Self.lastFrameStart(duration: duration, frame: frame)
         chase(min(target, last), scrubbing: scrubbing && target < last)
@@ -472,7 +484,7 @@ final class PlayerEngine: ObservableObject {
                     if retry, self.player.currentItem?.status != .failed {
                         self.chase(target, retry: false)
                     } else {
-                        self.pause()
+                        self.pauseKeepingTarget()
                     }
                 } else if near && (!self.isPlaying || self.playWhenSeekLands) {
                     self.chase(target)
