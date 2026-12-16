@@ -2,6 +2,26 @@ import XCTest
 @testable import EditorCore
 
 final class CensorPhraseTests: XCTestCase {
+    func testIndexRetainsShortTailsOfEarlierPhrasesOnReusedClips() throws {
+        let media = MediaItem(name: "Room", kind: .audio, fileName: "room.wav", duration: s(300), hasAudio: true)
+        var project = Project(name: "Repeated tails")
+        project.media = [media]
+        let clips = [0, 130, 133, 134].enumerated().map { index, offset in
+            Clip(mediaID: media.id, start: s(Double(index)), duration: s(1), sourceStart: s(Double(offset)))
+        }
+        project.tracks = [Track(kind: .audio, name: "Mic", clips: clips)]
+        var words = (0..<256).map { TranscriptWord(text: "ok", start: s(Double($0)), duration: s(1)) }
+        // The phrase ends six seconds past the 128-word boundary. Each
+        // repeated cut holds less than half a word and still needs review.
+        words[126] = TranscriptWord(text: "red flag", start: s(126), duration: s(8))
+        let files = [media.id: Transcript(mediaID: media.id, locale: "en", words: words)]
+        let cleanup = CaptionCleanup(profanity: .hide, extraProfanity: ["red flag"])
+        let hits = project.censorHits(files, cleanup: cleanup)
+        XCTAssertEqual(hits.map(\.clipID), [clips[1].id, clips[2].id])
+        XCTAssertEqual(hits.map(\.range), [clips[1].range, clips[2].range])
+        XCTAssertFalse(project.timelineWords(files).contains { $0.index == 126 })
+    }
+
     private func clean(_ text: String, using rules: CaptionCleanup) -> String? {
         let heard = TranscribedWord(text: text, start: .zero, duration: s(2))
         return Project.cleanedCaptionWords([heard], cleanup: rules).first?.text
