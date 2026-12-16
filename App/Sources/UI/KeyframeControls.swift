@@ -232,6 +232,7 @@ struct KeyframeControls: View {
                 model.player.pause()
                 model.edit("Clear keyframes") {
                     switch track {
+                    case let .color(parameter): try $0.setColorKeyframing(parameter, false, of: clip.id, at: time)
                     case .lookIntensity: try $0.setLUTIntensityKeyframing(false, of: clip.id, at: time)
                     case let .property(property): try $0.clearKeyframes(property, of: clip.id)
                     case let .mask(mask, parameter):
@@ -262,6 +263,14 @@ struct KeyframeControls: View {
         let value = track.value(in: clip, at: time)
         model.edit(filled ? "Remove keyframe" : "Add keyframe") {
             switch track {
+            case let .color(parameter):
+                if filled {
+                    try $0.removeColorKeyframe(parameter, of: clip.id, at: time)
+                } else if track.keys(in: clip).isEmpty {
+                    try $0.setColorKeyframing(parameter, true, of: clip.id, at: time)
+                } else {
+                    try $0.setColorValue(parameter, value, of: clip.id, at: time)
+                }
             case .lookIntensity:
                 if filled {
                     try $0.removeLUTIntensityKeyframe(of: clip.id, at: time)
@@ -303,6 +312,8 @@ struct KeyframeControls: View {
         model.player.pause()
         model.edit("Keyframe easing") {
             switch track {
+            case let .color(parameter):
+                try $0.setColorKeyframeEasing(parameter, easing, of: clip.id, at: time)
             case .lookIntensity:
                 try $0.setLUTIntensityKeyframeEasing(easing, of: clip.id, at: time)
             case let .property(property):

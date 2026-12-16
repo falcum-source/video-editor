@@ -55,6 +55,7 @@ enum OtherEditorExporter {
             let wanted = project.usedMediaRanges(handle: handle)
             let used = project.usedMediaRanges(handle: .zero)
             var trims: [UUID: MediaTrim] = [:]
+            var streams: [UUID: [MediaAudioStream]] = [:]
             var done = 0
             for (id, range) in wanted.sorted(by: { $0.key.uuidString < $1.key.uuidString }) {
                 try Task.checkCancellation()
@@ -63,16 +64,19 @@ enum OtherEditorExporter {
                 let source = mediaFolder.appendingPathComponent(item.fileName)
                 guard files.fileExists(atPath: source.path) else { continue }
                 let reach = (used[id]?.end ?? range.end) - range.start
-                if let cut = await MediaTrimmer.trim(source, kind: item.kind, range: range, mustReach: reach,
-                                                     into: scratch, baseName: id.uuidString + "-trim") {
+                if let cut = try await MediaTrimmer.trim(source, item: item, range: range, mustReach: reach,
+                                                         into: scratch, baseName: id.uuidString + "-trim") {
                     trims[id] = MediaTrim(range: TimeRange(start: range.start, duration: cut.duration),
                                           fileName: cut.url.lastPathComponent)
                     trimmed[id] = cut.url
+                    streams[id] = cut.streams
                 } else {
                     notes.append("\(item.name) couldn't be trimmed without re-encoding, so all of it is included.")
                 }
             }
+            try Task.checkCancellation()
             exported = project.trimmingMedia(trims)
+            MediaTrimmer.updateStreams(streams, in: &exported)
         }
 
         // 2. The file.

@@ -2,6 +2,7 @@
 //! Used by tests/agrees_with_swift.rs to send the same edits to both and compare what comes out.
 
 use crate::color::{ColorGrade, ColorMatch, LutReference};
+use crate::color_keyframes::ColorParameter;
 use crate::easing::Easing;
 use crate::keyframes::ClipProperty;
 use crate::masks::{BlendMode, Mask, MaskParameter, MaskShape};
@@ -132,6 +133,15 @@ struct Request {
     pitch: Option<f64>,
     samples: Option<Vec<f64>>,
     remove_previous: Option<bool>,
+    /// `autoReframe` (reframe.rs): the subject's boxes in the clip's media time, and how calm the moves are.
+    subject: Option<Vec<SubjectSample>>,
+    smoothness: Option<f64>,
+    /// `highlights` (highlights.rs): a recording's signals (for `mediaID`), how cues count and highlights are
+    /// picked, and what to make of them ("markers", "subclips" or "assemble"; `name` and a crossfade of `duration`).
+    highlight_signals: Option<crate::highlights::HighlightSignals>,
+    highlight_weights: Option<crate::highlights::HighlightWeights>,
+    highlight_settings: Option<crate::highlights::HighlightSettings>,
+    highlight_action: Option<String>,
     template: Option<crate::templates::GraphicTemplate>,
     options: Option<crate::templates::TemplateOptions>,
     nest: Option<bool>,
@@ -148,7 +158,8 @@ struct Request {
     on: Option<bool>,
     easing: Option<Easing>,
     property: Option<ClipProperty>,
-    parameter: Option<MaskParameter>,
+    /// A mask's or the colour's parameter, by name (each op reads it as its own kind).
+    parameter: Option<String>,
     shape: Option<MaskShape>,
     blend_mode: Option<BlendMode>,
     mask: Option<Mask>,
@@ -191,6 +202,14 @@ impl Default for Session {
 }
 
 const MISSING: &str = "A value the request needs is missing.";
+
+/// One box of a followed subject, as `autoReframe` takes it.
+#[derive(Clone, Deserialize)]
+struct SubjectSample {
+    time: Time,
+    #[serde(rename = "box")]
+    b: crate::tracking::PictureBox,
+}
 
 fn need<T>(v: Option<T>) -> Result<T, String> { v.ok_or_else(|| MISSING.to_string()) }
 fn edit<T>(r: Result<T, EditError>) -> Result<T, String> { r.map_err(|e| e.to_string()) }
@@ -616,24 +635,24 @@ impl Session {
                 edit(perform(h, open, "Mask", |p| p.update_mask(m, c, |mask| *mask = new.clone())))?;
             }
             "setMaskParameter" => {
-                let (c, m, param, v) = (need(r.clip_id)?, need(r.mask_id)?, need(r.parameter)?, need(r.value)?);
+                let (c, m, param, v) = (need(r.clip_id)?, need(r.mask_id)?, mask_parameter(&r.parameter)?, need(r.value)?);
                 edit(perform(h, open, "Mask", |p| p.set_mask_parameter(param, m, c, v, r.time)))?;
             }
             "setMaskKeyframe" => {
-                let (c, m, param, t, v) = (need(r.clip_id)?, need(r.mask_id)?, need(r.parameter)?, need(r.time)?, need(r.value)?);
+                let (c, m, param, t, v) = (need(r.clip_id)?, need(r.mask_id)?, mask_parameter(&r.parameter)?, need(r.time)?, need(r.value)?);
                 let easing = r.easing.unwrap_or(Easing::Linear);
                 edit(perform(h, open, "Keyframe", |p| p.set_mask_keyframe(param, m, c, t, v, easing)))?;
             }
             "setMaskKeyframeEasing" => {
-                let (c, m, param, t, easing) = (need(r.clip_id)?, need(r.mask_id)?, need(r.parameter)?, need(r.time)?, need(r.easing)?);
+                let (c, m, param, t, easing) = (need(r.clip_id)?, need(r.mask_id)?, mask_parameter(&r.parameter)?, need(r.time)?, need(r.easing)?);
                 edit(perform(h, open, "Keyframe easing", |p| p.set_mask_keyframe_easing(easing, param, m, c, t)))?;
             }
             "removeMaskKeyframe" => {
-                let (c, m, param, t) = (need(r.clip_id)?, need(r.mask_id)?, need(r.parameter)?, need(r.time)?);
+                let (c, m, param, t) = (need(r.clip_id)?, need(r.mask_id)?, mask_parameter(&r.parameter)?, need(r.time)?);
                 edit(perform(h, open, "Remove keyframe", |p| p.remove_mask_keyframe(param, m, c, t)))?;
             }
             "clearMaskKeyframes" => {
-                let (c, m, param) = (need(r.clip_id)?, need(r.mask_id)?, need(r.parameter)?);
+                let (c, m, param) = (need(r.clip_id)?, need(r.mask_id)?, mask_parameter(&r.parameter)?);
                 edit(perform(h, open, "Clear keyframes", |p| p.clear_mask_keyframes(param, m, c)))?;
             }
 
@@ -671,6 +690,31 @@ impl Session {
             "removeLUTIntensityKeyframe" => {
                 let (c, t) = (need(r.clip_id)?, need(r.time)?);
                 edit(perform(h, open, "Remove keyframe", |p| p.remove_lut_intensity_keyframe(c, t)))?;
+            }
+            // Colour keyframes (color_keyframes.rs).
+            "setColorValue" => {
+                let (c, v, p) = (need(r.clip_id)?, need(r.value)?, color_parameter(&r.parameter)?);
+                edit(perform(h, open, p.title(), |pr| pr.set_color_value(p, v, c, r.time)))?;
+            }
+            "setColorKeyframing" => {
+                let (c, on, t, p) = (need(r.clip_id)?, need(r.on)?, need(r.time)?, color_parameter(&r.parameter)?);
+                edit(perform(h, open, "Keyframes", |pr| pr.set_color_keyframing(p, on, c, t)))?;
+            }
+            "setColorKeyframeEasing" => {
+                let (c, easing, t, p) = (need(r.clip_id)?, need(r.easing)?, need(r.time)?, color_parameter(&r.parameter)?);
+                edit(perform(h, open, "Keyframe easing", |pr| pr.set_color_keyframe_easing(p, easing, c, t)))?;
+            }
+            "removeColorKeyframe" => {
+                let (c, t, p) = (need(r.clip_id)?, need(r.time)?, color_parameter(&r.parameter)?);
+                edit(perform(h, open, "Remove keyframe", |pr| pr.remove_color_keyframe(p, c, t)))?;
+            }
+            "colorAt" => {
+                let (c, t) = (need(r.clip_id)?, need(r.time)?);
+                let project = view(h, open);
+                let clip = project.clip(c).ok_or_else(|| EditError::NoSuchClip.to_string())?;
+                let color = clip.color_adjustment().at(clip.source_time(t));
+                out["values"] = json!(ColorParameter::ALL.map(|p| p.value(&color)));
+                changes = false;
             }
             "setGrade" => {
                 let (c, grade) = (need(r.clip_id)?, need(r.grade)?);
@@ -1068,6 +1112,38 @@ impl Session {
                 let (strip, e, mic) = (mix_strip(&r)?, need(r.effect_id)?, need(r.voice_mic.clone())?);
                 edit(perform(h, open, "Microphone", |p| p.set_mix_voice_mic(&mic, e, strip)))?;
             }
+            "highlights" => {
+                use crate::highlights::*;
+                let (media, action) = (need(r.media_id)?, need(r.highlight_action.clone())?);
+                let mut signals = need(r.highlight_signals.clone())?;
+                signals.media_id = media;
+                let hits = r.transcript.as_ref().map(|t| HighlightKeywords::standard().hits(&t.words)).unwrap_or_default();
+                let scores = HighlightScorer::score(&signals, &hits, &r.highlight_weights.unwrap_or_default());
+                let settings = r.highlight_settings.unwrap_or_default();
+                let found = |p: &Project| HighlightFinder::find(&scores, signals.duration, &settings, None, Some(p.settings.frame_rate));
+                match action.as_str() {
+                    "markers" => {
+                        perform_any(h, open, "Add highlight markers", |p| { let f = found(p); p.add_highlight_markers(&f, media, None, MarkerColor::Red) })?;
+                    }
+                    "subclips" => {
+                        let made = perform_any(h, None, "Make highlight subclips", |p| { let f = found(p); p.make_highlight_subclips(&f, media, HIGHLIGHT_BIN_NAME, None) })?;
+                        out["itemIDs"] = json!(made.1);
+                    }
+                    "assemble" => {
+                        let (name, crossfade) = (r.name.clone(), r.duration.unwrap_or(Time::ZERO));
+                        let id = perform_any(h, None, "Assemble highlights", |p| { let f = found(p); p.assemble_highlights(&f, media, name.as_deref(), crossfade) })?;
+                        out["itemID"] = json!(id);
+                    }
+                    _ => return Err(MISSING.to_string()),
+                }
+            }
+            "autoReframe" => {
+                use crate::tracking::{TrackSample, TrackedPath};
+                let id = need(r.clip_id)?;
+                let subject = TrackedPath::new(need(r.subject.clone())?.into_iter().map(|s| TrackSample::new(s.time, s.b)).collect());
+                let smoothness = r.smoothness.unwrap_or(50.0);
+                edit(perform(h, open, "Auto reframe", |p| p.auto_reframe(id, &subject, smoothness)))?;
+            }
             "autoCensor" => {
                 use crate::censor::{word_id, CensorSound, WordCensor};
                 use std::collections::HashMap;
@@ -1151,3 +1227,10 @@ impl Session {
         Ok(out)
     }
 }
+
+fn named<T: serde::de::DeserializeOwned>(name: &Option<String>) -> Result<T, String> {
+    let name = name.clone().ok_or("missing parameter")?;
+    serde_json::from_value(Value::String(name.clone())).map_err(|_| format!("unknown parameter {name}"))
+}
+fn color_parameter(name: &Option<String>) -> Result<ColorParameter, String> { named(name) }
+fn mask_parameter(name: &Option<String>) -> Result<MaskParameter, String> { named(name) }

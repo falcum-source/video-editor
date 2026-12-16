@@ -256,3 +256,25 @@ Only gaps (rows where Windows is partial or missing) are listed; 128 features ar
 - Readout by the pointer (edge timecode and signed delta) while trimming, rolling or slipping.
 - Lift (;), Extract (') and Mark clip (X) in the Sequence menu and keymap. Insert / Overwrite still need a source monitor.
 - Marquee select was already in main (box drag on empty lane); the table above was wrong on that row.
+
+## Premiere menu audit (Edit, Clip, Sequence, Markers, Graphics, timeline right-click)
+
+Present before this audit: Undo/Redo, Cut/Copy/Paste, Paste/Remove attributes, Delete, Ripple delete, Select all,
+Deselect, Duplicate, Split, Add edit to all tracks, Ripple trim previous/next, Speed/Duration, Reverse, Freeze, Link/Unlink,
+Group/Ungroup, Nest, Multicam, Replace clip, Insert/Overwrite, Lift/Extract, Match frame, Render in to out/all/delete,
+Add tracks, Delete track, Snap, Zoom, Mark in/out/clip, Go to in/out, Clear in/out, Add/delete marker, Next/previous
+marker, Subclips (bin), Fit modes, transitions (video, audio, default), Titles, Graphics shapes, Auto reframe.
+
+Added in this pass: Crop effect (both cores, CPU and card renderers), Paste insert (Ctrl+Shift+V), Clear all markers
+(Ctrl+Alt+M), Mark selection (/), Go to next/previous gap (Shift+' / Shift+;), Extend selected edit to playhead (E),
+Graphics arrange (bring to front / forward, send backward / to back) in the graphic inspector.
+
+Still missing (need a model field or are not meant for Windows):
+| Item | Why not done |
+|---|---|
+| Enable / disable clip (Shift+E) | needs a `Clip.enabled` field in both cores, and the iPad renderer and mixer to skip it |
+| Rename clip, clip label colours | need a clip name / label field in both cores (the iPad draws names from the media) |
+| Reverse match frame | needs the Source monitor to show the timeline's frame back in its media; not built |
+| Render selection | the render cache renders a range or all; no selection range |
+| Normalize master track, Edit in Audition, Adobe-only items | not applicable |
+| Chapter and flash-cue marker types | chapters exist as export chapters, not as a marker kind |

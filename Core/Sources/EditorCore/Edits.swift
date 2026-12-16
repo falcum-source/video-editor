@@ -716,6 +716,7 @@ extension Project {
                     out.append("clip runs past its media on \(track.name)")
                 }
                 out += effectProblems(clip, on: track, seen: &effectsSeen)
+                out += colorKeyframeProblems(clip, on: track)
                 out += maskProblems(clip, on: track, seen: &masksSeen)
                 out += audioEffectProblems(clip, on: track, seen: &effectsSeen)
                 out += remapProblems(clip, mediaLength: item.kind == .video || item.kind == .audio || item.kind == .sequence

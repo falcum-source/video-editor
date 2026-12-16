@@ -38,6 +38,11 @@ impl Clipboard {
     /// As `paste`, giving the id of every clip put in, in timeline order. With `track`, the copied clips of the first
     /// clip's kind start from that track instead of their own.
     pub fn paste_many(&self, p: &mut Project, start: Time, track: Option<Id>) -> Result<Vec<Id>, EditError> {
+        self.paste_with(p, start, track, PlaceMode::Overwrite)
+    }
+
+    /// As `paste_many`, in the way asked: over what is there, or pushing everything after it later (Paste insert).
+    pub fn paste_with(&self, p: &mut Project, start: Time, track: Option<Id>, mode: PlaceMode) -> Result<Vec<Id>, EditError> {
         let board = self.board.as_ref().ok_or(EditError::NothingToPaste)?;
         let kind = board.attribute_source().map(|(c, _)| if board.is_sound(c.id) { TrackKind::Audio } else { TrackKind::Video });
         let (mut video, mut audio) = (None, None);
@@ -46,7 +51,7 @@ impl Clipboard {
             if Some(t.kind) != kind { return Err(EditError::WrongTrackKind); }
             if t.kind == TrackKind::Video { video = Some(id) } else { audio = Some(id) }
         }
-        p.paste(board, start, video, audio, PlaceMode::Overwrite)
+        p.paste(board, start, video, audio, mode)
     }
 }
 

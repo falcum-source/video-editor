@@ -9,204 +9,22 @@
 use super::flow::{self, Pyramid};
 use super::frames::{self, FrameRequest, FrameSource, Gray};
 use super::job::{AnalysisError, AnalysisResult, Cancel, Job};
-use super::stabilize::{CameraPose, Stabilization, StabilizationLibrary, Stabilizer};
-use editor_core::{Easing, Id, MediaKind, Project, Time, TimeRange};
-use serde::{Deserialize, Serialize};
+use super::stabilize::{CameraPose, Stabilization, StabilizationLibrary};
+use editor_core::{Id, MediaKind, Project, Time, TimeRange};
 use serde_json::{json, Value};
 use std::path::PathBuf;
 
 // MARK: - Boxes and paths
 
-#[derive(Clone, Copy, Debug, PartialEq, Default, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct PictureBox {
-    pub center_x: f64,
-    pub center_y: f64,
-    pub width: f64,
-    pub height: f64,
-}
+// The boxes, paths and the keyframe reducer are the core's (Windows/core/src/tracking.rs), shared with auto reframe.
+pub use editor_core::keyframes::Keyframe;
+pub use editor_core::tracking::{KeyframeReducer, PictureBox, TrackSample, TrackedPath, TRACK_TOLERANCE};
 
-impl PictureBox {
-    pub fn new(center_x: f64, center_y: f64, width: f64, height: f64) -> PictureBox { PictureBox { center_x, center_y, width, height } }
-
-    /// From a rectangle 0…1 of the picture from its lower-left corner, y up (as Vision gives them).
-    pub fn from_lower_left(x: f64, y: f64, width: f64, height: f64) -> PictureBox {
-        PictureBox::new(x + width / 2.0 - 0.5, 0.5 - (y + height / 2.0), width, height)
-    }
-
-    /// 0…1 of the picture from its lower-left corner, y up: x, y, width, height.
-    pub fn lower_left(&self) -> (f64, f64, f64, f64) {
-        (self.center_x + 0.5 - self.width / 2.0, 0.5 - self.center_y - self.height / 2.0, self.width, self.height)
-    }
-
-    /// The box made `factor` times as wide and high about its centre.
-    pub fn grown(&self, factor: f64) -> PictureBox { PictureBox::new(self.center_x, self.center_y, self.width * factor, self.height * factor) }
-
-    /// How much two boxes overlap: their shared area over their joint area, 0…1.
-    pub fn overlap(&self, other: &PictureBox) -> f64 {
-        let (a, b) = (self.lower_left(), other.lower_left());
-        let w = (a.0 + a.2).min(b.0 + b.2) - a.0.max(b.0);
-        let h = (a.1 + a.3).min(b.1 + b.3) - a.1.max(b.1);
-        if w <= 0.0 || h <= 0.0 { return 0.0; }
-        let shared = w * h;
-        let joint = a.2 * a.3 + b.2 * b.3 - shared;
-        if joint > 0.0 { shared / joint } else { 0.0 }
-    }
-
-    /// The box after a change of the picture (in picture heights) of a picture `aspect` wide and 1 high: its centre
-    /// moved, its size scaled (a turn doesn't turn it: boxes stay upright).
-    pub fn mapped(&self, pose: &CameraPose, aspect: f64) -> PictureBox {
-        let p = pose.apply(self.center_x * aspect, self.center_y);
-        PictureBox::new(p.0 / aspect, p.1, self.width * pose.scale(), self.height * pose.scale())
-    }
-
-    pub fn interpolated(&self, other: &PictureBox, f: f64) -> PictureBox {
-        PictureBox::new(self.center_x + (other.center_x - self.center_x) * f, self.center_y + (other.center_y - self.center_y) * f,
-                        self.width + (other.width - self.width) * f, self.height + (other.height - self.height) * f)
-    }
-
-    pub fn is_finite(&self) -> bool { self.center_x.is_finite() && self.center_y.is_finite() && self.width.is_finite() && self.height.is_finite() }
-}
-
-/// Where the followed thing was at one frame.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct TrackSample {
-    /// The clip's media time.
-    pub time: Time,
-    pub b: PictureBox,
-    /// How sure the tracker was, 0…1.
-    pub confidence: f64,
-}
-
-impl TrackSample {
-    pub fn new(time: Time, b: PictureBox) -> TrackSample { TrackSample { time, b, confidence: 1.0 } }
-}
-
-/// A followed box over time, in a clip's media time: sorted, one sample per time.
-#[derive(Clone, Debug, PartialEq, Default)]
-pub struct TrackedPath {
-    samples: Vec<TrackSample>,
-}
-
-impl TrackedPath {
-    /// Sorted by time; of samples at the same time the last given is kept; boxes that aren't numbers are dropped.
-    pub fn new(samples: Vec<TrackSample>) -> TrackedPath {
-        let mut by_time = std::collections::BTreeMap::new();
-        for s in samples.into_iter().filter(|s| s.b.is_finite()) { by_time.insert(s.time, s); }
-        TrackedPath { samples: by_time.into_values().collect() }
-    }
-
-    pub fn samples(&self) -> &[TrackSample] { &self.samples }
-    pub fn is_empty(&self) -> bool { self.samples.is_empty() }
-    /// The first and last sample's times.
-    pub fn span(&self) -> Option<(Time, Time)> { Some((self.samples.first()?.time, self.samples.last()?.time)) }
-
-    /// The box at a media time: between samples by straight lines, the first or last one's outside.
-    pub fn box_at(&self, time: Time) -> Option<PictureBox> {
-        let (first, last) = (self.samples.first()?, self.samples.last()?);
-        if time <= first.time { return Some(first.b); }
-        if time >= last.time { return Some(last.b); }
-        let low = self.samples.partition_point(|s| s.time <= time) - 1;
-        let (a, b) = (&self.samples[low], &self.samples[low + 1]);
-        Some(a.b.interpolated(&b.b, (time - a.time).0 as f64 / (b.time - a.time).0.max(1) as f64))
-    }
-
-    /// This path and another one (a backward run and a forward one) as one; where both have a time, `other` wins.
-    pub fn merged(&self, other: &TrackedPath) -> TrackedPath {
-        TrackedPath::new(self.samples.iter().chain(&other.samples).copied().collect())
-    }
-
-    /// Every box changed (e.g. into the stabilised picture).
-    pub fn mapped(&self, change: impl Fn(&TrackSample) -> PictureBox) -> TrackedPath {
-        TrackedPath::new(self.samples.iter().map(|s| TrackSample { time: s.time, b: change(s), confidence: s.confidence }).collect())
-    }
-
-    /// Only the samples within a stretch of media time (both ends included).
-    pub fn clipped(&self, from: Time, to: Time) -> TrackedPath {
-        TrackedPath::new(self.samples.iter().filter(|s| s.time >= from && s.time <= to).copied().collect())
-    }
-
-    /// Jitter taken out: every number smoothed with a Gaussian `seconds` wide (one standard deviation).
-    pub fn smoothed(&self, seconds: f64) -> TrackedPath {
-        if self.samples.len() <= 2 || seconds <= 0.0 { return self.clone(); }
-        let sigma = seconds / Stabilizer::frame_seconds(&self.samples.iter().map(|s| s.time).collect::<Vec<_>>());
-        let pick = |f: fn(&PictureBox) -> f64| Stabilizer::smooth(&self.samples.iter().map(|s| f(&s.b)).collect::<Vec<_>>(), sigma);
-        let (x, y, w, h) = (pick(|b| b.center_x), pick(|b| b.center_y), pick(|b| b.width), pick(|b| b.height));
-        TrackedPath::new(self.samples.iter().enumerate().map(|(i, s)| TrackSample {
-            time: s.time, b: PictureBox::new(x[i], y[i], w[i].max(0.0), h[i].max(0.0)), confidence: s.confidence,
-        }).collect())
-    }
-
-    /// The usual gap between samples (1/30 s when unknown).
-    pub fn sample_gap(&self) -> Time {
-        Time::seconds(Stabilizer::frame_seconds(&self.samples.iter().map(|s| s.time).collect::<Vec<_>>()))
-    }
-}
-
-// MARK: - Keyframes
-
-/// A value at a moment of a clip's media time (Keyframes.swift; the project file's form).
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
-pub struct Keyframe {
-    pub time: Time,
-    pub value: f64,
-    pub easing: Easing,
-}
-
-impl Keyframe {
-    pub fn new(time: Time, value: f64) -> Keyframe { Keyframe { time, value, easing: Easing::Linear } }
-
-    /// The value at a time: before the first keyframe its value, after the last its value, in between by the
-    /// earlier one's easing. `fallback` when there are none.
-    pub fn value(keyframes: &[Keyframe], time: Time, fallback: f64) -> f64 {
-        let (Some(first), Some(last)) = (keyframes.first(), keyframes.last()) else { return fallback };
-        if time <= first.time { return first.value; }
-        if time >= last.time { return last.value; }
-        let low = keyframes.partition_point(|k| k.time <= time) - 1;
-        let (a, b) = (&keyframes[low], &keyframes[low + 1]);
-        let span = (b.time - a.time).0 as f64;
-        let f = if span > 0.0 { (time - a.time).0 as f64 / span } else { 1.0 };
-        if a.easing == Easing::Hold { return a.value; }
-        a.value + (b.value - a.value) * a.easing.progress(f)
-    }
-}
-
-pub struct KeyframeReducer;
-
-impl KeyframeReducer {
-    /// The fewest keyframes (straight lines between them) that stay within `tolerance` of every value: the
-    /// Ramer–Douglas–Peucker way. Points must be in time order; the first and last are always kept.
-    pub fn reduce(points: &[(Time, f64)], tolerance: f64) -> Vec<Keyframe> {
-        if points.len() <= 2 { return points.iter().map(|p| Keyframe::new(p.0, p.1)).collect(); }
-        let mut keep = vec![false; points.len()];
-        keep[0] = true;
-        keep[points.len() - 1] = true;
-        let mut stack = vec![(0usize, points.len() - 1)];
-        while let Some((a, b)) = stack.pop() {
-            if b <= a + 1 { continue; }
-            let (ta, tb) = (points[a].0 .0 as f64, points[b].0 .0 as f64);
-            let (mut worst, mut at) = (-1.0, 0usize);
-            for (i, p) in points.iter().enumerate().take(b).skip(a + 1) {
-                let f = if tb > ta { (p.0 .0 as f64 - ta) / (tb - ta) } else { 0.0 };
-                let line = points[a].1 + (points[b].1 - points[a].1) * f;
-                let off = (p.1 - line).abs();
-                if off > worst { worst = off; at = i; }
-            }
-            if worst > tolerance && at > 0 {
-                keep[at] = true;
-                stack.push((a, at));
-                stack.push((at, b));
-            }
-        }
-        points.iter().zip(keep).filter(|(_, k)| *k).map(|(p, _)| Keyframe::new(p.0, p.1)).collect()
-    }
-
-    /// `keyframes` with those inside `from…to` replaced by `new` (those outside are kept), in order.
-    pub fn splice(keyframes: &[Keyframe], new: &[Keyframe], from: Time, to: Time) -> Vec<Keyframe> {
-        let mut out: Vec<Keyframe> = keyframes.iter().filter(|k| k.time < from || k.time > to).chain(new).copied().collect();
-        out.sort_by_key(|k| k.time);
-        out
-    }
+/// A box after a change of the picture (in picture heights) of a picture `aspect` wide and 1 high: its centre
+/// moved, its size scaled (a turn doesn't turn it: boxes stay upright).
+pub fn map_box(b: &PictureBox, pose: &CameraPose, aspect: f64) -> PictureBox {
+    let p = pose.apply(b.center_x * aspect, b.center_y);
+    PictureBox::new(p.0 / aspect, p.1, b.width * pose.scale(), b.height * pose.scale())
 }
 
 // MARK: - A mask that follows a track
@@ -225,8 +43,6 @@ impl std::fmt::Display for TrackError {
     }
 }
 
-/// How closely keyframes made from a track follow it, in picture or frame widths and heights.
-pub const TRACK_TOLERANCE: f64 = 0.0008;
 
 /// Reads one of a box's values (for a mask's keyframes).
 type Measure = Box<dyn Fn(&PictureBox) -> f64>;
@@ -274,7 +90,7 @@ pub fn mask_box(project: &Project, clip_id: Id, mask_id: Id, source_time: Time) 
         let a = mask.get(name);
         let plain = a.and_then(|a| a.get("value")).and_then(Value::as_f64).unwrap_or(default);
         let keys: Vec<Keyframe> = a.and_then(|a| a.get("keyframes")).cloned().and_then(|k| serde_json::from_value(k).ok()).unwrap_or_default();
-        let v = Keyframe::value(&keys, source_time, plain);
+        let v = editor_core::keyframes::keyframe_value(&keys, source_time, plain);
         if v.is_finite() { v.clamp(lo, hi) } else { default }
     };
     Some(PictureBox::new(value("centerX", 0.0, -2.0, 2.0), value("centerY", 0.0, -2.0, 2.0), value("width", 0.5, 0.0, 4.0), value("height", 0.5, 0.0, 4.0)))
@@ -475,10 +291,10 @@ mod tests {
         let wobbly: Vec<(Time, f64)> = (0..100).map(|i| (frame_time(i, z), (i as f64 / 30.0).sin())).collect();
         let reduced = KeyframeReducer::reduce(&wobbly, 0.01);
         assert!(reduced.len() < 25);
-        for p in &wobbly { assert!((Keyframe::value(&reduced, p.0, 0.0) - p.1).abs() < 0.0101); }
+        for p in &wobbly { assert!((editor_core::keyframes::keyframe_value(&reduced, p.0, 0.0) - p.1).abs() < 0.0101); }
         assert!(KeyframeReducer::reduce(&[], 0.1).is_empty());
-        let old = [Keyframe::new(frame_time(0, z), 1.0), Keyframe::new(frame_time(5, z), 2.0), Keyframe::new(frame_time(20, z), 3.0)];
-        let new = [Keyframe::new(frame_time(3, z), 9.0), Keyframe::new(frame_time(10, z), 9.0)];
+        let old = [Keyframe::new(frame_time(0, z), 1.0, editor_core::Easing::Linear), Keyframe::new(frame_time(5, z), 2.0, editor_core::Easing::Linear), Keyframe::new(frame_time(20, z), 3.0, editor_core::Easing::Linear)];
+        let new = [Keyframe::new(frame_time(3, z), 9.0, editor_core::Easing::Linear), Keyframe::new(frame_time(10, z), 9.0, editor_core::Easing::Linear)];
         assert_eq!(KeyframeReducer::splice(&old, &new, frame_time(3, z), frame_time(10, z)).iter().map(|k| k.time).collect::<Vec<_>>(),
                    vec![frame_time(0, z), frame_time(3, z), frame_time(10, z), frame_time(20, z)]);
     }
