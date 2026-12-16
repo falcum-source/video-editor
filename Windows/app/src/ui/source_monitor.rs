@@ -124,6 +124,10 @@ pub struct SourceMonitor {
     /// Its own sound player (made on first play), and the file it plays: the program's player stays the timeline's.
     sound: Option<AudioPlayer>,
     sound_file: Option<PathBuf>,
+    /// A multicam source: the angle that Insert and Overwrite put on the timeline (clicked, or keys 1–9), and the
+    /// grid's pictures.
+    pub angle: usize,
+    angles: super::multicam::MulticamViewer,
 }
 
 impl SourceMonitor {
@@ -139,6 +143,30 @@ impl SourceMonitor {
         self.playing = None;
         self.shown = None;
         self.focused = true;
+        self.angle = 0;
+    }
+
+    /// Match frame: the file open with its playhead on the frame given (the clip's media time under the timeline's
+    /// playhead), keeping its marks.
+    pub fn open_at(&mut self, editor: &Editor, media: Id, at: Time) {
+        self.open(editor, media);
+        self.seek(editor.project(), at);
+    }
+
+    /// Whether the open source is a multicam sequence (shown as a grid of angles).
+    pub fn is_multicam(&self, p: &Project) -> bool {
+        self.media.is_some_and(|m| p.nested_sequence(m).is_some_and(|s| s.multicam.is_some()))
+    }
+
+    /// The keys 1–9 pick the angle Insert and Overwrite use, while the multicam source has the keyboard.
+    pub fn angle_keys(&mut self, ctx: &egui::Context, p: &Project) -> bool {
+        if !self.focused || !self.is_multicam(p) || ctx.wants_keyboard_input() { return false; }
+        let count = self.media.and_then(|m| p.nested_sequence(m)).and_then(|s| s.multicam.as_ref()).map_or(0, |m| m.angles.len());
+        use egui::Key::*;
+        for (i, key) in [Num1, Num2, Num3, Num4, Num5, Num6, Num7, Num8, Num9].into_iter().enumerate() {
+            if i < count && ctx.input_mut(|input| input.consume_key(egui::Modifiers::NONE, key)) { self.angle = i; return true; }
+        }
+        false
     }
 
     pub fn close(&mut self) {
@@ -295,6 +323,23 @@ impl SourceMonitor {
                 match (&self.texture, &self.shown) {
                     (Some(tex), Some(_)) => { painter.image(tex.id(), area, Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)), Color32::WHITE); }
                     _ => { painter.text(area.center(), egui::Align2::CENTER_CENTER, &item.file_name, egui::FontId::proportional(13.0), theme::TEXT_DIM); }
+                }
+            }
+            MediaKind::Sequence if self.is_multicam(editor.project()) => {
+                // A multicam source: every angle at the playhead, the one to use framed; click one to pick it.
+                let view = editor.project().clone();
+                if let Some(info) = view.nested_sequence(media).and_then(|s| s.multicam.clone()) {
+                    let angle = self.angle.min(info.angles.len().saturating_sub(1));
+                    let mut clip = editor_core::Clip::new(media, Time::ZERO, item.duration);
+                    clip.multicam_angle = Some(angle as i64);
+                    let heard = if info.audio_follows_video { angle } else { info.audio_angle.max(0) as usize };
+                    painter.text(screen.min + egui::vec2(10.0, 8.0), egui::Align2::LEFT_TOP, "Click an angle, or press 1–9, to choose the one Insert and Overwrite use",
+                        egui::FontId::proportional(theme::SMALL_SIZE), theme::TEXT_DIM);
+                    let grid = Rect::from_min_max(screen.min + egui::vec2(0.0, 24.0), screen.max);
+                    if let Some(i) = super::multicam::angle_grid(ui, grid, &mut self.angles, editor, frames, None, &view, &clip, &info, now, angle, heard) {
+                        self.angle = i;
+                        self.focused = true;
+                    }
                 }
             }
             _ => {
@@ -520,5 +565,20 @@ mod tests {
         assert!(p.problems().is_empty());
         t.toggle_target(a1);
         assert!(t.is_targeted(a1));
+    }
+
+    #[test]
+    fn a_multicam_source_can_be_inserted_and_keeps_the_angle_picked() {
+        let mut p = Project::new("Cams");
+        let video = |name: &str| MediaItem { id: Id::new(), name: name.into(), kind: MediaKind::Video, file_name: format!("{name}.mp4"), duration: s(10.0),
+            width: 1920, height: 1080, frame_rate: None, has_audio: true, extra: Default::default() };
+        let (a, b) = (video("A"), video("B"));
+        p.media.extend([a.clone(), b.clone()]);
+        let seq = p.create_multicam(&[a.id, b.id], &editor_core::MulticamSync::Start, None).unwrap();
+        let placed = source_edit(&mut p, seq, SourceEditMode::Insert, Time::ZERO, &Targets::default(), false).unwrap();
+        let clip = placed.iter().find(|c| c.media_id == seq).expect("the compound clip is placed");
+        p.adjust(clip.id, |c| c.multicam_angle = Some(1)).unwrap();
+        assert_eq!(p.clip(clip.id).unwrap().multicam_angle, Some(1));
+        assert!(p.problems().is_empty(), "{:?}", p.problems());
     }
 }

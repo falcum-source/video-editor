@@ -178,11 +178,21 @@ pub fn multicam_viewer(ui: &mut Ui, viewer: &mut MulticamViewer, editor: &mut Ed
         });
     });
 
+    let area = ui.available_rect_before_wrap();
+    let whole = ui.input(|i| i.modifiers.shift);
+    let clicked = angle_grid(ui, area, viewer, editor, frames, Some(waveforms), &view, &clip, &info, time, shown, heard);
+    if let Some(i) = clicked { if whole { set_clip_angle(editor, clip.id, i); } else { switch_angle(editor, i); } }
+}
+
+/// The angles of a multicam clip as a grid of pictures in `area`, the shown one framed in the accent colour, the
+/// heard one marked, each with its level meter when `waveforms` is given. Gives the angle clicked, if one was.
+#[allow(clippy::too_many_arguments)]
+pub fn angle_grid(ui: &mut Ui, area: Rect, viewer: &mut MulticamViewer, editor: &Editor, frames: &FrameServer, waveforms: Option<&Waveforms>,
+                  view: &Project, clip: &Clip, info: &editor_core::MulticamInfo, time: Time, shown: usize, heard: usize) -> Option<usize> {
     // The grid: as square as it gets, each cell 16:9.
     let n = info.angles.len().max(1);
     let cols = (n as f32).sqrt().ceil() as usize;
     let rows = n.div_ceil(cols);
-    let area = ui.available_rect_before_wrap();
     ui.painter().rect_filled(area, CornerRadius::ZERO, theme::MONITOR);
     let gap = 4.0;
     let cell_w = ((area.width() - gap * (cols as f32 + 1.0)) / cols as f32).min(((area.height() - gap * (rows as f32 + 1.0)) / rows as f32) * 16.0 / 9.0);
@@ -191,7 +201,6 @@ pub fn multicam_viewer(ui: &mut Ui, viewer: &mut MulticamViewer, editor: &mut Ed
     let origin = area.center() - grid / 2.0;
     let playing = editor.is_playing();
     let mut clicked = None;
-    let whole = ui.input(|i| i.modifiers.shift);
     for (i, angle) in info.angles.iter().enumerate() {
         let (col, row) = (i % cols, i / cols);
         let rect = Rect::from_min_size(origin + Vec2::new(col as f32 * (cell.x + gap), row as f32 * (cell.y + gap)), cell);
@@ -202,7 +211,7 @@ pub fn multicam_viewer(ui: &mut Ui, viewer: &mut MulticamViewer, editor: &mut Ed
 
         let painter = ui.painter();
         painter.rect_filled(rect, CornerRadius::same(2), Color32::from_rgb(20, 24, 32));
-        let source = angle_source(&view, &clip, i, time)
+        let source = angle_source(view, clip, i, time)
             .and_then(|(media, t)| view.media_item(media).map(|m| (editor.media_path(m), t)));
         match source.and_then(|(path, t)| picture(ui, viewer, frames, i, &path, t, playing, cell.x)) {
             Some(tex) => {
@@ -224,7 +233,7 @@ pub fn multicam_viewer(ui: &mut Ui, viewer: &mut MulticamViewer, editor: &mut Ed
         painter.text(Pos2::new(band.left() + 6.0, band.center().y), Align2::LEFT_CENTER, caption, FontId::proportional(theme::SMALL_SIZE),
             if i == shown { theme::ACCENT } else { theme::TEXT });
         // A level meter down the cell's right edge, for the angles that have sound.
-        if let Some(level) = angle_level(&view, editor, waveforms, &clip, i, time) {
+        if let Some(level) = waveforms.and_then(|w| angle_level(view, editor, w, clip, i, time)) {
             let meter = Rect::from_min_max(Pos2::new(rect.right() - 7.0, rect.top() + 3.0), Pos2::new(rect.right() - 3.0, band.top() - 3.0));
             painter.rect_filled(meter, CornerRadius::same(1), Color32::from_black_alpha(150));
             let lit = Rect::from_min_max(Pos2::new(meter.left(), meter.bottom() - meter.height() * level), meter.max);
@@ -240,7 +249,7 @@ pub fn multicam_viewer(ui: &mut Ui, viewer: &mut MulticamViewer, editor: &mut Ed
     }
     ui.allocate_rect(area, Sense::hover());
     viewer.textures.retain(|&i, _| i < info.angles.len());
-    if let Some(i) = clicked { if whole { set_clip_angle(editor, clip.id, i); } else { switch_angle(editor, i); } }
+    clicked
 }
 
 /// An angle's picture as a texture (the newest the decoder has), made again only when the picture changed.
