@@ -98,9 +98,7 @@ final class PlayerEngine: ObservableObject {
     private var previewSizeWaits = false
     private let meter = PlaybackMeter()
     var measurementStartedAt: TimeInterval? { meter.startedAt }
-    /// When observers were last told of the playhead, and whether a late telling is on its way.
-    private var lastAnnounced: TimeInterval = 0
-    private var announcing = false
+    private var announcements = PlayheadAnnouncements(interval: 1 / PlayerEngine.announcedTimesPerSecond)
 
     private var seeks = PreviewSeekQueue()
     /// How far a scrub's in-between seek may land from its target, either way: room to show a frame the decoder
@@ -652,19 +650,14 @@ final class PlayerEngine: ObservableObject {
     /// `announcedTimesPerSecond` times a second while playing (the last change always gets told).
     private func announceTime() {
         let now = ProcessInfo.processInfo.systemUptime
-        let gap = 1 / PlayerEngine.announcedTimesPerSecond
-        guard isPlaying, now - lastAnnounced < gap else {
-            lastAnnounced = now
-            objectWillChange.send()
-            return
-        }
-        guard !announcing else { return }
-        announcing = true
-        DispatchQueue.main.asyncAfter(deadline: .now() + (lastAnnounced + gap - now)) { [weak self] in
-            guard let self else { return }
-            self.announcing = false
-            self.lastAnnounced = ProcessInfo.processInfo.systemUptime
-            self.objectWillChange.send()
+        switch announcements.changed(at: now, playing: isPlaying) {
+        case .send: objectWillChange.send()
+        case .pending: break
+        case .schedule(let deadline):
+            DispatchQueue.main.asyncAfter(deadline: .now() + (deadline - now)) { [weak self] in
+                guard let self, self.announcements.fire(deadline, at: ProcessInfo.processInfo.systemUptime) else { return }
+                self.objectWillChange.send()
+            }
         }
     }
 
@@ -708,7 +701,11 @@ final class PlayerEngine: ObservableObject {
     private func setPlaying(_ new: Bool) {
         if !new { stopReverseStepper() }
         if new { startDisplayLink() } else { stopDisplayLink() }
-        if isPlaying != new { isPlaying = new }
+        if isPlaying != new {
+            // The state publication also refreshes the latest time.
+            announcements.cancel()
+            isPlaying = new
+        }
         if !new {
             meter.stop()
             if previewSizeWaits { applyPreviewSize(force: true) }
