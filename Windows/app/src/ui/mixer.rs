@@ -295,7 +295,12 @@ impl Mixer {
             let peaks = levels.submixes.get(k).copied().unwrap_or(floor);
             self.meters.entry(submix.id).or_insert_with(MeterState::new).feed(peaks, floor, dt);
         }
-        self.meters.retain(|id, _| project.track(*id).is_some() || project.submix(*id).is_some());
+        let sends = media::mix::send_order(project);
+        for (k, send) in sends.iter().enumerate() {
+            let peaks = levels.sends.get(k).copied().unwrap_or(floor);
+            self.meters.entry(*send).or_insert_with(MeterState::new).feed(peaks, floor, dt);
+        }
+        self.meters.retain(|id, _| project.track(*id).is_some() || project.submix(*id).is_some() || sends.contains(id));
     }
 
     // MARK: A strip
@@ -578,6 +583,9 @@ impl Mixer {
                                 else { editor.edit("Send level", |p| p.set_send_level(s.id, track, level)); }
                             }
                             if r.drag_stopped() { editor.end_drag("Send level"); }
+                            // What the send takes to the submix now.
+                            let level = self.meters.get(&s.id).map_or([METER_FLOOR; 2], |m| m.level);
+                            send_meter(ui, level);
                             let mut pre = s.pre_fader;
                             if ui.checkbox(&mut pre, "Pre").on_hover_text("Taken before the track's fader and pan").changed() {
                                 editor.edit("Send before fader", |p| p.set_send_pre_fader(s.id, track, pre));
@@ -932,6 +940,22 @@ impl Mixer {
 }
 
 /// Levels as if the demo project were playing loud music.
+/// A send's level in the Sends menu: a short bar per side, on the meters' scale and colours.
+fn send_meter(ui: &mut Ui, level: [f64; 2]) {
+    let (rect, r) = ui.allocate_exact_size(Vec2::new(60.0, 12.0), Sense::hover());
+    let p = ui.painter();
+    p.rect_filled(rect, CornerRadius::same(2), theme::BG);
+    for (side, db) in level.iter().enumerate() {
+        let row = Rect::from_min_size(Pos2::new(rect.left(), rect.top() + 1.0 + side as f32 * 5.5), Vec2::new(rect.width(), 4.5));
+        let f = fader_position(rules::gain(db.max(METER_FLOOR))) / fader_position(1.0);
+        let lit = Rect::from_min_size(row.min, Vec2::new(row.width() * f.clamp(0.0, 1.0), row.height()));
+        let colour = if *db > -6.0 { Color32::from_rgb(230, 80, 70) } else if *db > -18.0 { theme::AMBER } else { METER_GREEN };
+        if *db > METER_FLOOR { p.rect_filled(lit, CornerRadius::ZERO, colour); }
+    }
+    let loudest = level[0].max(level[1]);
+    r.on_hover_text(if loudest > METER_FLOOR { format!("Sending {loudest:.1} dB") } else { "Nothing sent now".to_string() });
+}
+
 /// A strip's effects set to copies of `effects` (each a new effect of its own), after its own when `append`. The
 /// keyframes come along (they are timeline times, so they stay where they were).
 fn paste_chain(p: &mut Project, strip: MixStrip, effects: &[editor_core::audio_effects::AudioEffect], append: bool) -> Result<(), EditError> {
@@ -984,6 +1008,7 @@ fn demo_levels(project: &Project) -> AudioLevels {
         match n { 1 => [-7.5, -9.0], 2 => [-12.0, -12.0], _ => [AudioLevels::FLOOR; 2] }
     }).collect();
     levels.submixes = project.mix().submixes.iter().map(|_| [-21.0, -19.5]).collect();
+    levels.sends = media::mix::send_order(project).iter().map(|_| [-24.0, -23.0]).collect();
     levels
 }
 

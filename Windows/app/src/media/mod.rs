@@ -364,13 +364,15 @@ pub struct AudioLevels {
     pub tracks: Vec<[f64; 2]>,
     /// Each submix's, by its place in the mixer (dBFS, left and right).
     pub submixes: Vec<[f64; 2]>,
+    /// Each send's, what it takes to its submix, by `mix::send_order`.
+    pub sends: Vec<[f64; 2]>,
 }
 
 impl AudioLevels {
     pub const FLOOR: f64 = -90.0;
     pub fn silent() -> AudioLevels {
         let c = ChannelLevel { peak: Self::FLOOR, rms: Self::FLOOR };
-        AudioLevels { channels: [c, c], momentary: None, tracks: vec![], submixes: vec![] }
+        AudioLevels { channels: [c, c], momentary: None, tracks: vec![], submixes: vec![], sends: vec![] }
     }
 }
 
