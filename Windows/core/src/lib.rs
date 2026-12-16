@@ -42,6 +42,7 @@ pub mod mix;
 pub mod mixer;
 pub mod model;
 pub mod multicam;
+pub mod music_remix;
 pub mod nesting;
 pub mod placing;
 pub mod platform_presets;
