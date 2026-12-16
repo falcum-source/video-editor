@@ -151,6 +151,24 @@ enum GamingEffectRenderer {
             let bottom = extent.midY - height / 2
             return kernel.apply(extent: extent, arguments: [image, CIVector(x: bottom, y: bottom + height), opacity]) ?? image
 
+        case .crop:
+            let left = v("left"), right = v("right"), top = v("top"), bottom = v("bottom"), feather = v("feather")
+            guard left > 0.0005 || right > 0.0005 || top > 0.0005 || bottom > 0.0005 else { return image }
+            // Core Image's y runs upwards, so the "top" side is the high end.
+            let kept = CGRect(x: extent.minX + extent.width * left, y: extent.minY + extent.height * bottom,
+                              width: extent.width * (1 - left - right), height: extent.height * (1 - top - bottom))
+            guard kept.width > 0.5, kept.height > 0.5 else { return CIImage.empty() }
+            var coverage = CIImage(color: .white).cropped(to: kept)
+            let soft = CGFloat(feather) * extent.height
+            if soft > 0.5 {
+                // The soft edge lies inside the kept area: shrink the white patch, then blur it by half the distance.
+                let inner = kept.insetBy(dx: min(soft / 2, kept.width / 2), dy: min(soft / 2, kept.height / 2))
+                coverage = CIImage(color: .white).cropped(to: inner).applyingGaussianBlur(sigma: Double(soft / 3))
+                    .cropped(to: kept)
+            }
+            return image.applyingFilter("CISourceInCompositing", parameters: [kCIInputBackgroundImageKey: coverage])
+                .cropped(to: extent)
+
         case .removeBackground:
             return BackgroundRemoval.apply(effect, to: image, c)
 

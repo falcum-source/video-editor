@@ -8,7 +8,7 @@ extension EffectKind {
     /// The kinds added for gaming and short-form edits, in the order to offer them.
     public static let gaming: [EffectKind] = [
         .cameraShake, .rgbSplit, .glitch, .zoomPunch, .flash, .vhs, .radialBlur, .mirror, .kaleidoscope,
-        .outlineGlow, .lensDistortion, .posterize, .invert, .letterbox, .removeBackground,
+        .outlineGlow, .lensDistortion, .posterize, .invert, .letterbox, .crop, .removeBackground,
     ]
 
     var gamingTitle: String? {
@@ -27,6 +27,7 @@ extension EffectKind {
         case .posterize: return "Posterize"
         case .invert: return "Invert"
         case .letterbox: return "Letterbox"
+        case .crop: return "Crop"
         case .removeBackground: return "Remove background"
         default: return nil
         }
@@ -106,6 +107,15 @@ extension EffectKind {
             // Black bars for a wider shape: `ratio` is width / height (2.39 the cinema's).
             return [P(key: "ratio", title: "Shape", range: 1...4, defaultValue: 2.39),
                     P(key: "opacity", title: "Opacity", range: 0...1, defaultValue: 1)]
+        case .crop:
+            // Each side as a fraction of the frame cut away (what is left turns see-through, so the tracks below show).
+            // `feather` softens the new edges inwards, as a fraction of the frame's height. Keyframe the sides to
+            // wipe or reveal.
+            return [P(key: "left", title: "Left", range: 0...1, defaultValue: 0),
+                    P(key: "top", title: "Top", range: 0...1, defaultValue: 0),
+                    P(key: "right", title: "Right", range: 0...1, defaultValue: 0),
+                    P(key: "bottom", title: "Bottom", range: 0...1, defaultValue: 0),
+                    P(key: "feather", title: "Edge feather", range: 0...0.5, defaultValue: 0)]
         case .removeBackground:
             // `subject` 0: people; 1: any main subject (iPhone and iPad on iOS 17 or later, else people).
             // `background` 0: see-through (the tracks below show), 1: the picture blurred by `blur`, 2: a colour.
