@@ -22,6 +22,11 @@ extension EditorModel {
     /// open until all are done. Report ambiguous matches and any files that need individual review.
     @MainActor
     func relinkMatchingFiles(in folder: URL, names: [UUID: String]) async throws -> [String] {
+        try await relinkMatchingFiles(in: folder, names: names, originals: [:])
+    }
+
+    @MainActor
+    func relinkMatchingFiles(in folder: URL, names: [UUID: String], originals: [UUID: String]) async throws -> [String] {
         let scoped = folder.startAccessingSecurityScopedResource()
         defer { if scoped { folder.stopAccessingSecurityScopedResource() } }
         let request = rootProject
@@ -38,15 +43,20 @@ extension EditorModel {
         var notes: [String] = []
         let missing = await missingMediaFiles()
         guard rootProject == request, ownsSavedSource() else { throw AppSession.SessionError.unsaved }
-        let matches = found.matches(missing: missing, names: names)
-        if !matches.isEmpty { snapshotBefore("Relink media") }
+        let knownNames = names.merging(originals) { requested, _ in requested }
+        let matches = found.matches(missing: missing, names: knownNames, allMedia: request.media)
+        var needsSnapshot = true
         // In name order, so the notes come in an order the user can follow.
         for (id, name) in names.sorted(by: { $0.value.localizedStandardCompare($1.value) == .orderedAscending }) {
             guard !Task.isCancelled, !isGone else { throw CancellationError() }
             guard let match = matches[id], rootProject.mediaItem(id) == request.mediaItem(id) else { continue }
             guard case .unique(let file) = match else {
-                notes.append("Several matches for \(name). Use Locate to choose the right file.")
+                notes.append("Ambiguous match for \(name). Use Locate to choose the right file.")
                 continue
+            }
+            if needsSnapshot {
+                snapshotBefore("Relink media")
+                needsSnapshot = false
             }
             if let changes = await relink(mediaID: id, to: file) {
                 notes.append(contentsOf: changes)
@@ -140,27 +150,42 @@ struct RelinkFolderIndex: Sendable {
 
     /// Resolve the whole batch before changing any clip. "A.mov" and "A.mxf"
     /// must not silently adopt the same "A.mov" through an extension fallback.
-    func matches(missing: [MediaItem], names: [UUID: String]) -> [UUID: Match] {
+    func matches(missing: [MediaItem], names: [UUID: String], allMedia: [MediaItem] = []) -> [UUID: Match] {
         guard !stoppedEarly else { return [:] }
         var matches: [UUID: Match] = [:]
-        var claims: [URL: [(id: UUID, rank: Int)]] = [:]
+        // Locate may have linked one of two takes with the same name earlier.
+        // A subsequent folder search must not assign its file to the other one.
+        let missingIDs = Set(missing.map(\.id))
+        var linkedStems = Set<String>()
+        for item in allMedia where item.hasFile && !missingIDs.contains(item.id) {
+            for value in [item.name, item.fileName, names[item.id] ?? ""] where !value.isEmpty {
+                let name = value.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                linkedStems.insert(name)
+                linkedStems.insert((name as NSString).deletingPathExtension)
+            }
+        }
+        var claims: [URL: [(id: UUID, rank: Int, stored: String)]] = [:]
         for item in missing {
             let stored = item.fileName.lowercased()
             let name = (names[item.id] ?? item.name).trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
             let candidates = [byName[stored], byName[name], stems(stored), stems(name)]
             guard let rank = candidates.firstIndex(where: { $0 != nil }),
                   let files = candidates[rank], let file = files.first else { continue }
-            guard files.count == 1 else {
+            let stem = file.deletingPathExtension().lastPathComponent.lowercased()
+            guard files.count == 1, rank == 0 || !linkedStems.contains(stem) else {
                 matches[item.id] = .ambiguous
                 continue
             }
-            claims[file, default: []].append((item.id, min(2, rank)))
+            claims[file, default: []].append((item.id, min(2, rank), item.fileName))
         }
         for (file, group) in claims {
             guard let best = group.map(\.rank).min() else { continue }
             let winners = group.filter { $0.rank == best }
+            // Multiple IDs can deliberately share one exact project filename.
+            // Display names or case-folded spelling alone don't prove an alias.
+            let aliases = best == 0 && Set(winners.map(\.stored)).count == 1
             for claim in group {
-                matches[claim.id] = winners.count == 1 && claim.rank == best ? .unique(file) : .ambiguous
+                matches[claim.id] = (winners.count == 1 || aliases) && claim.rank == best ? .unique(file) : .ambiguous
             }
         }
         return matches

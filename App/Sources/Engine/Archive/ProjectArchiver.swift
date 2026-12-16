@@ -172,11 +172,11 @@ enum ProjectArchiver {
                                       sourceOffset: trims[item.id]?.range.start ?? .zero, duration: item.duration,
                                       byteCount: 0)
             defer { manifestMedia.append(entry) }
-            guard options.media != .none, !item.fileName.isEmpty else { continue }
+            guard options.media != .none else { continue }
             let file: URL
             if let trimmed = trimmedFiles[item.id] {
                 file = trimmed
-            } else if let original = try await recording(item.fileName) {
+            } else if !item.fileName.isEmpty, let original = try await recording(item.fileName) {
                 file = original
             } else {
                 notes.append("The file of \(item.name) is missing; it is left out.")
@@ -447,8 +447,11 @@ enum ProjectArchiver {
                 if parts.count == 2, parts[0] == ProjectArchive.mediaFolder { present.insert(parts[1]) }
             }
             try Task.checkCancellation()
-            let (prepared, unlinked) = ProjectArchive.prepareImport(project, newID: newID, present: present)
-            try bindOfflineTranscripts(unlinked, in: making)
+            let (prepared, newlyOffline) = ProjectArchive.prepareImport(project, newID: newID, present: present)
+            // Include files already offline in the source project in the receipt.
+            // Only newly unlinked recordings need their transcript binding reset.
+            let unlinked = newlyOffline + project.unlinkedMedia
+            try bindOfflineTranscripts(newlyOffline, in: making)
             try ProjectStore.write(ProjectFile.encode(prepared),
                                    to: making.appendingPathComponent("project.json", isDirectory: false))
             try Task.checkCancellation()

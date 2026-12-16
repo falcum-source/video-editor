@@ -174,7 +174,8 @@ struct RelinkMediaView: View {
                 ($0.id, paths[$0.id]?.originalFileName ?? $0.name)
             }, uniquingKeysWith: { first, _ in first })
             do {
-                let changes = try await model.relinkMatchingFiles(in: url, names: names)
+                let changes = try await model.relinkMatchingFiles(in: url, names: names,
+                                                                  originals: paths.mapValues(\.originalFileName))
                 missing = await model.missingMediaFiles()
                 let count = Set(names.keys).subtracting(missing.map(\.id)).count
                 notes.append("Linked \(count) of \(names.count) files.")
