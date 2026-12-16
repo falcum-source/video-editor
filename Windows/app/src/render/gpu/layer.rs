@@ -496,7 +496,7 @@ pub fn colour(e: &mut Engine, t: Tex, c: &ColorAdjustment, source_time: Time, lu
         }
         let cv = &g.curves;
         if !cv.is_identity() {
-            let mut tables = vec![0f32; TABLE * 5];
+            let mut tables = vec![0f32; TABLE * 9];
             if !cv.luma.is_identity() { tables[..TABLE].copy_from_slice(&tone_table(&cv.luma.points)); grade |= 64; }
             if !cv.channels_identity() {
                 let t = |pts: &[(f64, f64)]| if pts.is_empty() || pts == [(0.0, 0.0), (1.0, 1.0)] {
@@ -512,6 +512,19 @@ pub fn colour(e: &mut Engine, t: Tex, c: &ColorAdjustment, source_time: Time, lu
                     tables[4 * TABLE + i] = hue_value(&cv.hue_vs_saturation.points, i as f64 / TABLE as f64) as f32;
                 }
                 grade |= 256;
+            }
+            let hue_curve = |tables: &mut Vec<f32>, at: usize, c: &crate::render::look::HueCurve| {
+                for i in 0..TABLE { tables[at * TABLE + i] = hue_value(&c.points, i as f64 / TABLE as f64) as f32; }
+            };
+            if !cv.hue_vs_hue.is_identity() { hue_curve(&mut tables, 5, &cv.hue_vs_hue); grade |= 65536; }
+            if !cv.hue_vs_luma.is_identity() { hue_curve(&mut tables, 6, &cv.hue_vs_luma); grade |= 131072; }
+            if !cv.luma_vs_saturation.is_identity() {
+                tables[7 * TABLE..8 * TABLE].copy_from_slice(&tone_table(&cv.luma_vs_saturation.points));
+                grade |= 262144;
+            }
+            if !cv.saturation_vs_saturation.is_identity() {
+                tables[8 * TABLE..9 * TABLE].copy_from_slice(&tone_table(&cv.saturation_vs_saturation.points));
+                grade |= 524288;
             }
             let off = e.push_data(&tables);
             p = p.u(7, off);
@@ -532,14 +545,17 @@ pub fn colour(e: &mut Engine, t: Tex, c: &ColorAdjustment, source_time: Time, lu
                            s.luma_low, s.luma_high, s.luma_softness].iter().enumerate() {
                 p = p.f(32 + i, *v as f32);
             }
-            p = p.f(41, turn.cos() as f32).f(42, turn.sin() as f32).f(43, s.saturation as f32).f(44, s.brightness as f32);
+            p = p.f(41, turn.cos() as f32).f(42, turn.sin() as f32).f(43, s.saturation as f32).f(44, s.brightness as f32)
+                .u(19, s.preview).f(31, s.contrast as f32).f(45, s.temperature as f32).f(46, s.tint as f32);
         }
         // Keeping the light above white alone draws nothing.
         if grade & !32768 != 0 { flags |= 8 | grade; }
     }
     let sharpen = c.grade.creative.sharpen as f32;
     let sharpen = if sharpen.is_finite() && sharpen != 0.0 { sharpen.clamp(-1.0, 1.0) } else { 0.0 };
-    if sharpen != 0.0 {
+    let key_blur = c.grade.secondary.map_or(0.0, |s| s.blur_px(e.size(t).1 as usize));
+    let blur_key = key_blur >= 0.3 && flags & 1024 != 0;
+    if sharpen != 0.0 || blur_key {
         // Sharpen sits between the creative section and the curves, on display values (as `render::adjust_keeping`):
         // the colour pass in two halves around it.
         flags |= 8;
@@ -547,11 +563,26 @@ pub fn colour(e: &mut Engine, t: Tex, c: &ColorAdjustment, source_time: Time, lu
         let size = e.size(t);
         let first = e.acquire(size);
         e.pass_luts("colour", Some(t), None, first, p.u(0, flags).u(18, 1), l0, l1);
-        let detailed = e.run("grade_detail", Some(first), None, size, Params::new().f(0, sharpen));
-        e.release(first);
+        let detailed = if sharpen != 0.0 {
+            let d = e.run("grade_detail", Some(first), None, size, Params::new().f(0, sharpen));
+            e.release(first);
+            d
+        } else { first };
         let out = e.acquire(size);
-        e.pass_luts("colour", Some(detailed), Some(t), out, p.u(0, flags).u(18, 2), l0, l1);
-        e.release(detailed);
+        if blur_key {
+            // The secondary's key of the whole picture, blurred, then the secondary mixed by it.
+            let shown = e.run("colour", Some(detailed), None, size, p.u(0, flags).u(18, 3));
+            e.release(detailed);
+            let key = e.run("colour", Some(shown), None, size, p.u(0, flags).u(18, 4));
+            let soft = gaussian(e, key, key_blur);
+            e.release(key);
+            e.pass3("colour", shown, soft, Some(t), out, p.u(0, flags).u(18, 5));
+            e.release(shown);
+            e.release(soft);
+        } else {
+            e.pass_luts("colour", Some(detailed), Some(t), out, p.u(0, flags).u(18, 2), l0, l1);
+            e.release(detailed);
+        }
         e.release(t);
         return out;
     }

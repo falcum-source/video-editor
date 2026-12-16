@@ -291,6 +291,17 @@ fn colour_is_drawn_alike() {
         json!({"grade": {"creative": {"sharpen": 0.8}}}),
         json!({"grade": {"creative": {"sharpen": -0.7}}}),
         json!({"grade": {"vignette": {"amount": -0.8, "midpoint": 0.3, "roundness": 0.6, "feather": 0.5}}}),
+        // The hue and saturation curves, and the secondary's new parts (editor_core::color).
+        json!({"grade": {"curves": {"hueVsHue": pts(&[(0.0, 1.3), (0.4, 0.8), (0.8, 1.0)]), "hueVsLuma": pts(&[(0.1, 1.4), (0.6, 0.7)]),
+                                     "lumaVsSaturation": pts(&[(0.0, 0.4), (0.5, 1.5), (1.0, 0.9)]),
+                                     "saturationVsSaturation": pts(&[(0.0, 1.6), (1.0, 0.6)])}}}),
+        json!({"grade": {"secondary": {"hue": 20, "hueRange": 40, "hueSoftness": 20, "hueShift": 30, "saturation": 1.2,
+                                        "contrast": 0.5, "temperature": -0.6, "tint": 0.4}}}),
+        json!({"grade": {"secondary": {"hue": 20, "hueRange": 60, "hueSoftness": 20, "showMask": true, "maskPreview": "colorOnBlack"}}}),
+        json!({"grade": {"secondary": {"hue": 20, "hueRange": 60, "hueSoftness": 20, "showMask": true, "maskPreview": "whiteOnBlack"}}}),
+        json!({"grade": {"secondary": {"hue": 20, "hueRange": 50, "hueSoftness": 10, "saturation": 0.2, "blur": 0.8}}}),
+        json!({"grade": {"secondary": {"hue": 20, "hueRange": 50, "hueSoftness": 10, "brightness": 0.2, "blur": 1.0},
+                         "creative": {"sharpen": 0.4}}}),
         json!({"grade": {"vignette": {"amount": 0.6, "midpoint": 0.5, "roundness": -0.8, "feather": 0.2},
                          "tone": {"shadows": 0.3}, "creative": {"vibrance": -0.5, "sharpen": 0.4}}}),
     ];
