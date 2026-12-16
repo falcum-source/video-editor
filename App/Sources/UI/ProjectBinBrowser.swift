@@ -200,6 +200,7 @@ private struct BinList: View {
                         if let source = page.media[item.mediaID] {
                             HStack(spacing: 0) {
                                 row(item, source: source, showThumbnail: showThumbnail)
+                                SourceOpenButton(id: item.id, media: source, name: item.name)
                                 Button { editing = item } label: {
                                     Image(systemName: "ellipsis").frame(width: 44, height: 44)
                                 }.accessibilityLabel("Manage " + item.name)

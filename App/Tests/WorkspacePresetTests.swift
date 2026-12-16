@@ -70,6 +70,8 @@ final class WorkspacePresetTests: XCTestCase {
         XCTAssertEqual(original.column(.right), [.right, .lower])
         XCTAssertEqual(original.groups[.lower], [.captions, .transcript])
         XCTAssertEqual(original.groups[.right], [.colour, .mixer])
+        XCTAssertEqual(original.groups[.innerLeft], [.controls, .source])
+        XCTAssertTrue(original.isVisible(.controls))
         for size in sizes + [CGSize(width: 1920, height: 980)] {
             var panels = original
             let canvas = PanelLayout(size: size, rowFraction: 0.6, sideFraction: 40.0 / 168, timelineFirst: false)
@@ -84,7 +86,7 @@ final class WorkspacePresetTests: XCTestCase {
             XCTAssertEqual(grading.maxX, size.width, accuracy: 0.01)
             XCTAssertEqual(captions.minY, grading.maxY + 3, accuracy: 0.01)
             XCTAssertEqual(captions.maxY, program.maxY, accuracy: 0.01)
-            for pane in [EditorPane.mixer, .transcript, .effects, .colour, .captions, .controls] {
+            for pane in [EditorPane.mixer, .transcript, .effects, .colour, .captions, .source, .controls] {
                 panels.reveal(pane)
                 XCTAssertTrue(panels.isVisible(pane))
                 XCTAssertEqual(canvas.frames(panels), first)
@@ -112,6 +114,13 @@ final class WorkspacePresetTests: XCTestCase {
         XCTAssertTrue(legacy.windows.isEmpty)
         XCTAssertFalse(legacy.destinations.contains(.lower))
         var panels = try XCTUnwrap(WorkspacePreset.wide.layout.panels)
+        XCTAssertNil(legacy.dock(of: .source))
+        panels.closeTool(.source)
+        panels.showTool(.source)
+        XCTAssertEqual(panels.dock(of: .source), panels.dock(of: .controls))
+        XCTAssertTrue(panels.isVisible(.source))
+        panels.closeTool(.source)
+        XCTAssertTrue(panels.isVisible(.controls))
         panels.closeTool(.program)
         XCTAssertTrue(panels.isVisible(.program))
         panels.closeTool(.captions)

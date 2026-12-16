@@ -47,6 +47,7 @@ struct EditorView: View {
     @AppStorage("workspace.browserPercent") private var browserPercent = 42
 
     @AppStorage("workspace.panelArrangement") private var dockData = Data()
+    @State private var sourceSession = WorkspaceSourceSession()
     @State private var panelReader = SavedPanelReader()
     private var savedPanels: SavedPanelReader.Snapshot { panelReader.read(dockData) }
     private var landscapeSplit: Bool { savedPanels.landscapeSplit(requested: requestedLandscapeSplit) }
@@ -205,6 +206,7 @@ struct EditorView: View {
         .onDisappear { controlWindows.disconnect(controlWindowID) }
         .onChange(of: ObjectIdentifier(model)) { _, _ in
             controlWindows.disconnect(controlWindowID)
+            sourceSession = WorkspaceSourceSession()
             controlWindowID = UUID()
         }
         .preferredColorScheme(.dark)
@@ -327,9 +329,19 @@ struct EditorView: View {
         case .controls: tab = .controls
         case .project: tab = .project
         case .sequence, .program: tab = .timeline
-        case .colour, .mixer, .captions, .transcript: break
+        case .source, .colour, .mixer, .captions, .transcript: break
         }
         if savedPanels.custom != nil { arrangement.reveal(pane) }
+    }
+
+    private var sourceAction: OpenInSource? {
+        guard arrangement.dock(of: .source) != nil || arrangement.windows.contains(.source) else { return nil }
+        return OpenInSource { id in
+            guard let panels = savedPanels.custom,
+                  panels.dock(of: .source) != nil || panels.windows.contains(.source),
+                  sourceSession.open(id, model: model) else { return }
+            arrangement.reveal(.source)
+        }
     }
 
     private func workspace(_ canvas: PanelLayout) -> some View {
@@ -339,7 +351,7 @@ struct EditorView: View {
                               restore: restoreLayout, select: selectPane) { pane in
             switch pane {
             case .project:
-                mediaList
+                mediaList.environment(\.openInSource, sourceAction)
             case .program:
                 VStack(spacing: 0) {
                     PanelToolbar(pane: .program, originalHeader: arrangement.usesOriginalHeader(.program)) { available in
@@ -357,6 +369,7 @@ struct EditorView: View {
                 }
             case .sequence:
                 sequence(docked: true, compact: false)
+            case .source: WorkspaceSource(model: model, session: sourceSession)
             case .colour: WorkspaceColour(model: model)
             case .mixer: WorkspaceMixer(model: model)
             case .captions: WorkspaceCaptions(model: model)
@@ -1034,27 +1047,34 @@ struct EditorView: View {
             LazyVGrid(columns: [GridItem(.adaptive(minimum: compact ? 128 : 112), spacing: compact ? 6 : 10)],
                       spacing: compact ? 3 : 12) {
                 ForEach(model.project.media) { item in
-                    Button {
-                        if item.isEmptySequence {
-                            model.player.pause()
-                            model.openSequence(item.id)
-                        } else {
-                            model.place(item.id)
-                        }
-                    } label: {
-                        MediaTile(model: model, item: item, compact: compact)
+                    HStack(spacing: 0) {
+                        projectItem(item, compact: compact)
+                        SourceOpenButton(id: item.id, media: item, name: item.name)
                     }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel(item.isEmptySequence ? "Open \(item.name)" : "Add \(item.name) at playhead")
-                    .disabled(item.isEmptySequence && !model.canManageSequences)
-                    .accessibilityValue(item.animation?.isAnimated == true ? "Animated image" :
-                        (item.duration > .zero ? model.project.settings.frameRate.timecode(item.duration) : ""))
-                    .disabled(!model.isOpen || model.isDragging)
-                    .modifier(ProjectItemDrag(model: model, itemID: item.id, source: item))
                 }
             }
             .padding(.horizontal, compact ? 5 : 10)
             .padding(.vertical, compact ? 0 : 10)
         }
+    }
+
+    private func projectItem(_ item: MediaItem, compact: Bool) -> some View {
+        Button {
+            if item.isEmptySequence {
+                model.player.pause()
+                model.openSequence(item.id)
+            } else {
+                model.place(item.id)
+            }
+        } label: {
+            MediaTile(model: model, item: item, compact: compact)
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(item.isEmptySequence ? "Open \(item.name)" : "Add \(item.name) at playhead")
+        .disabled(item.isEmptySequence && !model.canManageSequences)
+        .accessibilityValue(item.animation?.isAnimated == true ? "Animated image" :
+            (item.duration > .zero ? model.project.settings.frameRate.timecode(item.duration) : ""))
+        .disabled(!model.isOpen || model.isDragging)
+        .modifier(ProjectItemDrag(model: model, itemID: item.id, source: item))
     }
 }

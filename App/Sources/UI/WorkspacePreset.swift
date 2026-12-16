@@ -65,7 +65,7 @@ enum WorkspacePreset: String, CaseIterable {
         switch self {
         case .editing: "Browser tabs beside Program"
         case .studio: "Project above Effects, controls beside them"
-        case .wide: "Add colour, mixer, captions and transcript on the right"
+        case .wide: "Source beside controls, colour, mixer and text on the right"
         case .effects: "Effects and controls on opposite sides"
         case .review: "Full-width picture with tools below"
         }
@@ -82,6 +82,8 @@ enum WorkspacePreset: String, CaseIterable {
         case .wide:
             var panels = PanelArrangement()
             panels.move(.controls, to: .innerLeft)
+            panels.move(.source, to: .innerLeft)
+            panels.reveal(.controls)
             panels.stack(.effects, below: .left)
             panels.move(.colour, to: .right)
             panels.move(.mixer, to: .right)
