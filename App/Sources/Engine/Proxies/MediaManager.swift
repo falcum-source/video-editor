@@ -54,14 +54,14 @@ final class MediaManager: ObservableObject {
     private var optimizeFlags: [UUID: JobFlag] = [:]
     private var trackMismatches = Set<UUID>()
     private var timingChecked: Set<UUID> = []
-    /// Files of media taken out of the project (file name → media id), removed once nothing can bring them back.
-    private var pendingRemovals: [String: UUID] = [:]
+    /// Export-only models never attach to the editor and must never clean up its files.
+    private let editorID = UUID()
+    private var cleanup: (holds: ExportSourceHolds, project: UUID)?
 
     init(library: MediaLibrary, projectFolder: URL, cacheFolder: URL = MediaManager.sharedCacheFolder) {
         self.library = library
         self.projectFolder = projectFolder
         self.cacheFolder = cacheFolder
-        pendingRemovals = MediaManager.readPending(projectFolder)
     }
 
     deinit {
@@ -69,12 +69,15 @@ final class MediaManager: ObservableObject {
         // was last seen (and saved) go.
         for flag in optimizeFlags.values { flag.cancel() }
         running?.flag.cancel()
-        sweep()
+        editorReleased()
     }
 
     /// Follows the model's project. Called once, at the end of the model's init.
     func attach(to model: EditorModel) {
         self.model = model
+        let projectID = model.rootProject.id
+        cleanup = (model.store.exportSources, projectID)
+        model.store.exportSources.opened(editorID, project: projectID)
         media = model.project.media
         var names: [UUID: String] = [:]
         subscription = model.$history
@@ -103,7 +106,7 @@ final class MediaManager: ObservableObject {
     func projectOpened(_ media: [MediaItem]) {
         self.media = media
         started = true
-        sweep()
+        if model?.history.canUndo != true && model?.history.canRedo != true { sweep() }
         consider(media.filter { $0.kind == .video })
     }
 
@@ -546,20 +549,57 @@ final class MediaManager: ObservableObject {
     /// Files of media taken out of the project. They stay until the model closes for good (undo may bring the
     /// items back), and are removed then or when the project is next opened, if still unused.
     func markForRemoval(_ files: [(fileName: String, mediaID: UUID)]) {
-        for (name, id) in files where !name.isEmpty { pendingRemovals[name] = id }
-        MediaManager.writePending(pendingRemovals, projectFolder)
+        guard cleanup != nil else { return }
+        var pending = MediaManager.readPending(projectFolder)
+        for (name, id) in files where !name.isEmpty { pending[name] = id }
+        MediaManager.writePending(pending, projectFolder)
     }
 
-    /// Removes the waiting files the project no longer uses, with their proxies.
+    /// Backgrounding calls close(), but the window can still undo. Only release()
+    /// or final teardown gives up this editor's hold on the project.
+    func editorReleased() {
+        guard let cleanup else { return }
+        sweep()
+        cleanup.holds.released(editorID, project: cleanup.project)
+        self.cleanup = nil
+    }
+
     private func sweep() {
-        guard !pendingRemovals.isEmpty else { return }
-        let used = Set(media.map(\.fileName)), ids = Set(media.map(\.id))
-        for (name, id) in pendingRemovals where !used.contains(name) {
-            try? FileManager.default.removeItem(at: library.folder.appendingPathComponent(name))
-            if !ids.contains(id) { removeCacheFiles(of: id, partialOnly: false) }
+        guard let cleanup else { return }
+        cleanup.holds.sweep(project: cleanup.project, editor: editorID) { queueNames in
+            let files = FileManager.default
+            func type(_ url: URL) -> FileAttributeType? {
+                (try? files.attributesOfItem(atPath: url.path))?[.type] as? FileAttributeType
+            }
+            let savedURL = projectFolder.appendingPathComponent("project.json")
+            guard type(projectFolder) == .typeDirectory, type(library.folder) == .typeDirectory,
+                  type(Self.pendingFile(projectFolder)) == .typeRegular else { return }
+            var pending = Self.readPending(projectFolder)
+            // A failed save can leave the only playable edit in project.json.
+            guard !pending.isEmpty, type(savedURL) == .typeRegular,
+                  let data = try? Data(contentsOf: savedURL), let saved = try? ProjectFile.decode(data),
+                  saved.id == cleanup.project else { return }
+            let current = model?.rootProject.media ?? media
+            let used = Set(current.map { $0.fileName.uppercased() })
+            let savedNames = Set(saved.media.map { $0.fileName.uppercased() })
+            let ids = Set(current.map(\.id)).union(saved.media.map(\.id))
+            for (name, id) in pending {
+                let key = name.uppercased()
+                if used.contains(key) && savedNames.contains(key) {
+                    pending[name] = nil
+                    continue
+                }
+                guard !used.contains(key), !savedNames.contains(key), !queueNames.contains(key),
+                      !name.utf8.contains(0x2f), !name.utf8.contains(0x5c), !name.utf8.contains(0),
+                      ZipPath.isSafe(name) else { continue }
+                let file = library.folder.appendingPathComponent(name, isDirectory: false)
+                guard type(file) == .typeRegular else { continue }
+                do { try files.removeItem(at: file) } catch { continue }
+                pending[name] = nil
+                if !ids.contains(id) { removeCacheFiles(of: id, partialOnly: false) }
+            }
+            Self.writePending(pending, projectFolder)
         }
-        pendingRemovals.removeAll()
-        MediaManager.writePending(pendingRemovals, projectFolder)
     }
 
     private static func pendingFile(_ folder: URL) -> URL { folder.appendingPathComponent("removed-media.json") }

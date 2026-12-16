@@ -77,6 +77,7 @@ final class ExportQueueRunner: ObservableObject {
     private func loadQueue() {
         guard !loaded else { return }
         loaded = true
+        store.exportSources.deferCleanup()
         do {
             let data = try Data(contentsOf: queueFile)
             var saved = try ExportQueue.decode(data)
@@ -89,6 +90,7 @@ final class ExportQueueRunner: ObservableObject {
             queue = saved
             save()
         } catch CocoaError.fileReadNoSuchFile {
+            store.exportSources.saved(queue, rendering: nil)
             return
         } catch {
             unreadableQueue = true
@@ -339,9 +341,11 @@ final class ExportQueueRunner: ObservableObject {
 
     private func save() {
         guard loaded, !unreadableQueue else { return }
+        store.exportSources.deferCleanup()
         do {
             try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
             try ExportQueue.encode(queue).write(to: queueFile, options: .atomic)
+            store.exportSources.saved(queue, rendering: runningModel?.rootProject)
             if persistenceWarning != nil { persistenceWarning = nil }
         } catch {
             persistenceWarning = "Couldn’t save the queue. Keep Studio open and check available storage."
