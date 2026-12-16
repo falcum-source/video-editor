@@ -13,6 +13,42 @@ final class SpeakerGroupingTests: XCTestCase {
         try XCTUnwrap(SpeakerReading.measure(tone(hz)[...]))
     }
 
+    func testParallelPitchSearchMatchesScalarPeaksAndRejections() {
+        // Reference one lag at a time, including the end cases where a
+        // candidate has no previous peak or still needs its right neighbour.
+        func scalar(_ x: [Double]) -> (Int, Double)? {
+            var last = 0.0, previous = 0.0
+            for lag in 22...110 {
+                var cross = 0.0, norm = 0.0
+                for i in 0..<208 {
+                    let a = x[i], b = x[i + lag]
+                    cross += a * b
+                    norm += a * a + b * b
+                }
+                let match = 2 * cross / max(1e-12, norm)
+                if last > 0.78, last > previous, last >= match { return (lag - 1, last) }
+                previous = last
+                last = match
+            }
+            return nil
+        }
+        var seed: UInt64 = 112358
+        for period in 20...112 {
+            for noise in [0.0, 0.6, 1.5] {
+                let frame: [Double] = (0..<320).map { i in
+                    seed = seed &* 6364136223846793005 &+ 1
+                    let angle = 2 * Double.pi * Double(i) / Double(period)
+                    return sin(angle) + 0.4 * sin(angle * 2) + noise * (Double(seed >> 32) / 2147483648 - 1)
+                }
+                let peak = SpeakerReading.pitchPeak(frame), expected = scalar(frame)
+                XCTAssertEqual(peak?.lag, expected?.0, "Period \(period), noise \(noise)")
+                XCTAssertEqual(peak?.strength ?? 0, expected?.1 ?? 0, accuracy: 1e-12)
+            }
+        }
+        XCTAssertNil(SpeakerReading.pitchPeak(Array(repeating: 0, count: 320)))
+        XCTAssertNil(SpeakerReading.pitchPeak(Array(repeating: 1, count: 319)))
+    }
+
     func testQuietLeadInKeepsShortClearVowel() throws {
         let word = [Float](repeating: 0, count: 14400) + tone(120).prefix(7200)
         let measured = try XCTUnwrap(SpeakerReading.measure(word[...]))
