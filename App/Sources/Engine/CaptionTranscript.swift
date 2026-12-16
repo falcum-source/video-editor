@@ -51,9 +51,10 @@ enum CaptionTranscript {
             var end = start + 1
             while end < pieces.count {
                 let a = pieces[end - 1].clip, b = pieces[end].clip
+                // A stream switch alone does not interrupt a recording's
+                // transcript. A gap, jump or change of direction does.
                 guard pieces[end - 1].trackID == pieces[end].trackID, a.mediaID == b.mediaID,
                       a.end == b.start, a.reversed == b.reversed, !a.freeze, !b.freeze,
-                      a.playsAllAudioStreams == b.playsAllAudioStreams, a.audioStreamIndex == b.audioStreamIndex,
                       a.sourceTime(at: a.end) == b.sourceTime(at: b.start) else { break }
                 end += 1
             }
@@ -61,6 +62,11 @@ enum CaptionTranscript {
             start = end
         }
         return result
+    }
+
+    private struct SourceWord: Hashable {
+        let mediaID: UUID
+        let index: Int
     }
 
     static func words(_ project: Project, files: [UUID: Transcript]) -> [TimelineWord] {
@@ -75,6 +81,24 @@ enum CaptionTranscript {
             if a.trackID != b.trackID { return (order[a.trackID] ?? 0) < (order[b.trackID] ?? 0) }
             return a.index < b.index
         }
-        return TimelineSpeech.unique(words)
+        // A muted or trimmed microphone can supply a fragment of the same
+        // word already covered by another stream. In start order we need only
+        // compare with the occurrence that reaches furthest. A later placement
+        // extending beyond it is a real repeat, even if the two overlap.
+        var furthest: [SourceWord: Int] = [:]
+        var result: [TimelineWord] = []
+        for word in words {
+            let key = SourceWord(mediaID: word.mediaID, index: word.index)
+            if let index = furthest[key] {
+                if word.end <= result[index].end { continue }
+                if word.start == result[index].start {
+                    result[index] = word
+                    continue
+                }
+            }
+            furthest[key] = result.count
+            result.append(word)
+        }
+        return result
     }
 }

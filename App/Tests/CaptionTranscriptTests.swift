@@ -65,17 +65,63 @@ final class CaptionTranscriptTests: XCTestCase {
         XCTAssertEqual(words.map(\.range), [TimeRange(start: t(4.9), end: t(5.4))])
     }
 
+    func testStreamSwitchKeepsOneContinuousWordButNotAcrossMutedAudio() throws {
+        var (project, media, files) = fixture()
+        let track = try XCTUnwrap(project.tracks.firstIndex { $0.kind == .audio })
+        let left = Clip(mediaID: media.id, start: .zero, duration: t(2))
+        var right = Clip(mediaID: media.id, start: t(2), duration: t(1), sourceStart: t(2))
+        right.audioStream = 1
+        project.tracks[track].clips = [left, right]
+        let saved = CaptionTranscript.words(project, files: files)
+        XCTAssertEqual(saved.map(\.range), [TimeRange(start: t(1.8), end: t(2.2))])
+        XCTAssertEqual(saved.map(\.speaker), [1])
+        XCTAssertEqual(TimelineSpeech.words(project, files: files).count, 2)
+        project.tracks[track].clips[1].muted = true
+        XCTAssertEqual(CaptionTranscript.words(project, files: files).map(\.range),
+                       [TimeRange(start: t(1.8), end: t(2))])
+    }
+
+    func testPartialMicUnderFullWordIsNotASecondCaptionInEitherTrackOrder() {
+        var (project, media, files) = fixture()
+        let whole = Clip(mediaID: media.id, start: .zero, duration: t(3))
+        let game = Track(kind: .audio, name: "Game", clips: [whole])
+        for mutedIndex in [0, 1] {
+            var halves = [Clip(mediaID: media.id, start: .zero, duration: t(2)),
+                          Clip(mediaID: media.id, start: t(2), duration: t(1), sourceStart: t(2))]
+            for i in halves.indices { halves[i].audioStream = 1 }
+            halves[mutedIndex].muted = true
+            let mic = Track(kind: .audio, name: "Mic", clips: halves)
+            for tracks in [[game, mic], [mic, game]] {
+                project.tracks = tracks
+                let words = CaptionTranscript.words(project, files: files)
+                XCTAssertEqual(words.map(\.clipID), [whole.id])
+                XCTAssertEqual(words.map(\.range), [TimeRange(start: t(1.8), end: t(2.2))])
+                let lines = Project.timedCaptionLines(Project.captionWords(words), frameRate: .fps30)
+                XCTAssertEqual(lines.map(\.text), ["Corrected"])
+                XCTAssertEqual(TimelineSpeech.words(project, files: files).count, 2)
+            }
+        }
+    }
+
+    func testOverlappingOffsetRepeatIsNotAContainedCopy() {
+        var (project, media, files) = fixture()
+        project.tracks = [0.0, 0.1].map { start in
+            let clip = Clip(mediaID: media.id, start: t(start), duration: t(3))
+            return Track(kind: .audio, name: "Interview", clips: [clip])
+        }
+        XCTAssertEqual(CaptionTranscript.words(project, files: files).map(\.start), [t(1.8), t(1.9)])
+    }
+
     func testMuteTimelineGapOrSourceJumpBreaksContinuity() throws {
         var (project, media, files) = fixture()
         let track = try XCTUnwrap(project.tracks.firstIndex { $0.kind == .audio })
         let left = Clip(mediaID: media.id, start: .zero, duration: t(2))
         let right = Clip(mediaID: media.id, start: t(2), duration: t(1), sourceStart: t(2))
-        var muted = right, delayed = right, jumped = right, switched = right
+        var muted = right, delayed = right, jumped = right
         muted.muted = true
         delayed.start = t(3)
         jumped.sourceStart = t(2.5)
-        switched.audioStream = 1
-        for tail in [muted, delayed, jumped, switched] {
+        for tail in [muted, delayed, jumped] {
             project.tracks[track].clips = [left, tail]
             XCTAssertEqual(CaptionTranscript.words(project, files: files), TimelineSpeech.words(project, files: files))
         }
