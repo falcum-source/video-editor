@@ -34,10 +34,14 @@ struct InspectorTools: View {
     let hasSound: Bool
     @Binding var selection: InspectorTool?
 
+    // Two tools fit in a 208 pt dock at the default type size. Grow the columns
+    // with the text so large accessibility fonts can use the full width.
+    @ScaledMetric(relativeTo: .caption) private var column: CGFloat = 90
+
     var body: some View {
         let tools: [InspectorTool] = (video ? [.motion, .masks] : [])
             + (hasSound ? [.audio] : []) + [.fades, .timing, .clip]
-        LazyVGrid(columns: [GridItem(.adaptive(minimum: 94), spacing: 5)], spacing: 5) {
+        LazyVGrid(columns: [GridItem(.adaptive(minimum: min(max(column, 90), 156)), spacing: 5)], spacing: 5) {
             ForEach(tools, id: \.self) { tool in
                 let active = selection == tool
                 Button {
@@ -45,13 +49,14 @@ struct InspectorTools: View {
                 } label: {
                     HStack(spacing: 5) {
                         Image(systemName: tool.icon)
+                            .font(.system(size: 14))
                             .foregroundStyle(Color(red: 0.49, green: 0.75, blue: 1))
                             .frame(width: 16)
                         Text(tool.rawValue)
                         Spacer(minLength: 0)
                     }
                     .font(.caption.weight(.medium))
-                    .padding(.horizontal, 8)
+                    .padding(.horizontal, 6)
                     .frame(minWidth: 44, minHeight: 44)
                     .background(active ? Color(red: 0.13, green: 0.23, blue: 0.34)
                                        : Color(red: 0.137, green: 0.153, blue: 0.196),
