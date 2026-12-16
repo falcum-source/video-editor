@@ -18,6 +18,10 @@ final class ProjectStore: ObservableObject {
     func recordingReviews(_ projectID: UUID) -> RecordingReviews {
         RecordingReviews(root: reviews, project: projectID)
     }
+    func captionDrafts(_ projectID: UUID) -> CaptionDraftLedger {
+        CaptionDraftLedger(projectID: projectID, file: reviews.appendingPathComponent(projectID.uuidString + ".drafts"))
+    }
+
     let exportSources = ExportSourceHolds()
 
     // A window can still own unsaved edits and recordings while backgrounded.
@@ -334,6 +338,7 @@ final class ProjectStore: ObservableObject {
         guard !FileManager.default.fileExists(atPath: file(id).path) else { return false }
         if let source = coverSource(id) { try? FileManager.default.removeItem(at: source.receipt) }
         try? FileManager.default.removeItem(at: recordingReviews(id).file)
+        try? FileManager.default.removeItem(at: captionDrafts(id).file)
         try? FileManager.default.removeItem(at: SpeakerReviewReceipt.directory(folder(id)))
         summaries.removeAll { $0.id == id }
         projects.removeAll { $0.id == id }

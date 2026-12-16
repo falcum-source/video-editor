@@ -50,7 +50,7 @@ final class CaptionDraftTests: XCTestCase {
     }
 
     @MainActor
-    func testOneEditKeepsOtherDraftsAndGapsUntilUndo() throws {
+    func testOneEditKeepsOtherDraftsAndGapsUntilUndo() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
         let store = ProjectStore(root: root)
@@ -64,23 +64,36 @@ final class CaptionDraftTests: XCTestCase {
         }
         let progress = model.captionProgress
         let gaps = [TimeRange(start: Time(seconds: 3), duration: Time(seconds: 0.5))]
+        let ledger = store.captionDrafts(project.id)
+        try ledger.record(rows, in: project)
+        await model.restoreCaptionDrafts()
+        XCTAssertEqual(progress.reviewDrafts, rows)
         progress.rememberGaps(gaps, drafts: rows, in: model)
         XCTAssertEqual(progress.reviewCount, 3)
         let first = try XCTUnwrap(rows.first)
         let last = try XCTUnwrap(rows.last)
-        XCTAssertThrowsError(try model.reviewCaption(first, text: "Reveal it now"))
+        do { try await model.reviewCaption(first, text: "Reveal it now"); XCTFail("Invalid review was accepted") }
+        catch is CaptionDraft.Issue {}
         XCTAssertFalse(model.canUndo)
         XCTAssertEqual(progress.reviewDrafts, rows)
-        try model.reviewCaption(first, text: "Bonjour **** now.")
+        try await model.reviewCaption(first, text: "Bonjour **** now.")
         XCTAssertEqual(model.project.clip(first.id)?.title?.words.first?.text, "Bonjour")
         XCTAssertEqual(progress.reviewDrafts, [last])
-        XCTAssertThrowsError(try model.reviewCaption(first, text: first.text))
-        try model.reviewCaption(last, text: last.text)
+        do { try await model.reviewCaption(first, text: first.text); XCTFail("Invalid review was accepted") }
+        catch is CaptionDraft.Issue {}
+        try await model.reviewCaption(last, text: last.text)
         XCTAssertTrue(progress.reviewDrafts.isEmpty)
         XCTAssertEqual(progress.reviewGaps, gaps)
         model.undo()
         XCTAssertEqual(model.project, project)
         XCTAssertEqual(progress.reviewCount, 0)
-        XCTAssertThrowsError(try model.reviewCaption(last, text: "Stale."))
+        await model.restoreCaptionDrafts()
+        XCTAssertEqual(progress.reviewDrafts, [first])
+        XCTAssertTrue(progress.reviewGaps.isEmpty)
+        model.redo()
+        await model.restoreCaptionDrafts()
+        XCTAssertTrue(progress.reviewDrafts.isEmpty)
+        do { try await model.reviewCaption(last, text: "Stale."); XCTFail("Invalid review was accepted") }
+        catch is CaptionDraft.Issue {}
     }
 }
