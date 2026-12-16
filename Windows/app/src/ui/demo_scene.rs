@@ -153,6 +153,8 @@ pub fn apply(editor: &mut Editor) -> Scene {
             let Some(clip) = music else { return scene };
             editor.selection = Some(clip);
             editor.edit("Demo", |p| {
+                let mood = p.add_audio_effect("mood", clip)?;
+                p.set_sound_mood("underwater", mood.id, clip)?;
                 let eq = p.add_audio_effect("equalizer", clip)?;
                 p.set_audio_effect_parameter("low", eq.id, clip, 3.0, None)?;
                 p.set_audio_effect_parameter("high", eq.id, clip, -2.5, None)?;
