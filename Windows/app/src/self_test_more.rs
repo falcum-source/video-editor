@@ -14,7 +14,7 @@ use crate::render::{self, blend, look::BlendMode, Image, LutLibrary};
 use editor_core::{Easing, FrameRate, MediaKind, PlaceMode, Project, Time, TimeRange, TrackKind};
 use serde_json::json;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// What the first part made and read.
 pub struct Made {
@@ -118,7 +118,47 @@ pub fn run_checks(folder: &Path, report: &mut Report, made: &Made) {
     report.group("voice-over-style recording");
     report.step("voice-over", |r| voice_over_check(r, folder, made));
 
+    report.group("Remove background models");
+    report.step("cutout speed", cutout_speed_check);
+
     super::extra::run_checks(folder, report, made);
+}
+
+/// How long the cutout models (SAM 2.1 + BEN2) take a frame on this computer, and whether they ran on the graphics
+/// card (DirectML): the click frame and four frames followed, on a made-up 1280 × 720 picture. Skipped when the
+/// models aren't installed.
+fn cutout_speed_check(r: &mut Report) -> Result<(), String> {
+    use crate::analysis::subject_masks as masks;
+    let Some(files) = masks::find_models() else {
+        r.skip("cutout speed", masks::missing_models_message());
+        return Ok(());
+    };
+    #[cfg(windows)]
+    {
+        use cutout::backend::{CancelToken, Prompt};
+        let backend = masks::backend().map_err(|e| e.to_string())?;
+        let fixture = cutout::fixture::Fixture::constant(1280, 720, FrameRate::FPS30, 5);
+        let cancel = CancelToken::new();
+        let prompt = Prompt { include: vec![(0.5, 0.45)], exclude: vec![], corrected: None };
+        let started = Instant::now();
+        let (mut tracker, _) = backend.start(&fixture.frame(0), Time::ZERO, &prompt, false, &cancel).map_err(|e| e.to_string())?;
+        let first = started.elapsed().as_secs_f64();
+        let following = Instant::now();
+        for i in 1..5 {
+            tracker.next(&fixture.frame(i), Time::seconds(i as f64 / 30.0), &cancel).map_err(|e| e.to_string())?;
+        }
+        let per_frame = following.elapsed().as_secs_f64() / 4.0;
+        let device = cutout::runtime::Runtime::load(&files.runtime).ok().and_then(|rt| rt.device());
+        let on = match device { Some(cutout::runtime::Device::GraphicsCard) => "graphics card (DirectML)", Some(_) => "processor", None => "unknown" };
+        r.check("cutout speed", per_frame.is_finite(),
+                format!("{first:.1} s for the click frame, {per_frame:.1} s a frame while following, on the {on}"));
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = files;
+        r.skip("cutout speed", "the cutout models run on Windows");
+    }
+    Ok(())
 }
 
 // MARK: Exporting and reading back

@@ -69,6 +69,10 @@ pub struct Prefs {
     pub cache_limit_gb: f64,
     /// A new transition's length, seconds (on the project's frames when used).
     pub transition_seconds: f64,
+    /// The video transition Ctrl+D puts on a cut (`TransitionKind::raw`); an unknown name means a cross dissolve.
+    pub default_transition: String,
+    /// The audio crossfade Ctrl+Shift+D puts on a cut, seconds (on the project's frames when used).
+    pub audio_crossfade_seconds: f64,
     /// A picture's or title's length when it is put on the timeline, seconds.
     pub still_seconds: f64,
     /// Clips snap to edits, markers and the playhead while dragged.
@@ -100,7 +104,7 @@ impl Default for Prefs {
     fn default() -> Self {
         Prefs {
             autosave_minutes: 5, autosave_keep: 10, preview_quality: Default::default(), renderer: Renderer::Auto,
-            cache_folder: None, cache_limit_gb: crate::render_cache::store::DEFAULT_LIMIT as f64 / 1e9, transition_seconds: 1.0,
+            cache_folder: None, cache_limit_gb: crate::render_cache::store::DEFAULT_LIMIT as f64 / 1e9, transition_seconds: 1.0, default_transition: "crossDissolve".into(), audio_crossfade_seconds: 1.0,
             still_seconds: 5.0, snap: true, check_updates: true, ui_scale: 1.0, high_contrast: false, microphone: None, library_folder: None, timeline_look: Default::default(), project_columns_off: None, pre_roll_seconds: 2.0, post_roll_seconds: 2.0, time_display: TimeDisplay::Timecode, audio_output: None,
         }
     }
@@ -123,6 +127,8 @@ impl Prefs {
         self.autosave_keep = self.autosave_keep.clamp(Self::AUTOSAVE_KEEP.0, Self::AUTOSAVE_KEEP.1);
         self.cache_limit_gb = fit(self.cache_limit_gb, Self::CACHE_GB, d.cache_limit_gb);
         self.transition_seconds = fit(self.transition_seconds, Self::TRANSITION_SECONDS, d.transition_seconds);
+        self.audio_crossfade_seconds = fit(self.audio_crossfade_seconds, Self::TRANSITION_SECONDS, d.audio_crossfade_seconds);
+        if editor_core::TransitionKind::from_raw(&self.default_transition).is_none() { self.default_transition = d.default_transition.clone(); }
         self.still_seconds = fit(self.still_seconds, Self::STILL_SECONDS, d.still_seconds);
         self.ui_scale = fit(self.ui_scale, Self::UI_SCALE, d.ui_scale);
         self.pre_roll_seconds = fit(self.pre_roll_seconds, Self::ROLL_SECONDS, d.pre_roll_seconds);
@@ -187,6 +193,16 @@ pub fn use_for_now(prefs: Prefs) {
 /// A new transition's length on the project's frames, at least a frame.
 pub fn transition_length(rate: FrameRate) -> Time {
     rate.snap(Time::seconds(get().transition_seconds)).max(rate.frame())
+}
+
+/// The audio crossfade's length on the project's frames, at least a frame.
+pub fn audio_crossfade_length(rate: FrameRate) -> Time {
+    rate.snap(Time::seconds(get().audio_crossfade_seconds)).max(rate.frame())
+}
+
+/// The video transition Ctrl+D applies.
+pub fn default_transition() -> editor_core::TransitionKind {
+    editor_core::TransitionKind::from_raw(&get().default_transition).unwrap_or(editor_core::TransitionKind::CrossDissolve)
 }
 
 /// A picture's or title's length when placed, on the project's frames, at least a frame.

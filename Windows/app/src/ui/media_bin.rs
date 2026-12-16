@@ -109,7 +109,9 @@ impl MediaBin {
         if self.bin.is_some_and(|b| editor.project().panel().bin(b).is_none()) { self.bin = None; }
         if self.smart.is_some_and(|b| editor.project().panel().smart_bin(b).is_none()) { self.smart = None; }
         ui.horizontal(|ui| {
-            let r = widgets::flat_tool(ui, icons::DOWNLOAD, "Import", "Import media (Ctrl+I)", true, true, Some(theme::ACCENT));
+            // In a narrow panel the Import button keeps only its icon, so the search keeps its room.
+            let words = ui.available_width() > 280.0;
+            let r = widgets::flat_tool(ui, icons::DOWNLOAD, "Import", "Import media (Ctrl+I)", true, words, Some(theme::ACCENT));
             import = r.clicked();
             // Room left for the two buttons after it, so the row never pushes the panel wider.
             let search = ui.add(egui::TextEdit::singleline(&mut self.filter).hint_text(RichText::new(format!("{}  Search", icons::SEARCH)).color(theme::TEXT_FAINT))
