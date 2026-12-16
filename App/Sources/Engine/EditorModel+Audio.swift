@@ -80,7 +80,7 @@ extension EditorModel {
         guard !ids.isEmpty, target.isFinite, progress.begin() else { return false }
         defer { progress.end(nil) }
         await open()
-        guard !isGone, !Task.isCancelled, project == original else { return false }
+        guard !isGone, !Task.isCancelled, project.matchesLoudnessScan(original) else { return false }
         let sources = AudioScanSources(library)
         var trial = original
         var gains = [UUID: Double]()
@@ -322,7 +322,7 @@ extension EditorModel {
         }
         if let original {
             guard !loudnessProgress.isCancelled else { return false }
-            guard project == original else {
+            guard project.matchesLoudnessScan(original) else {
                 message = "The timeline changed during measurement. Try again."
                 return false
             }
