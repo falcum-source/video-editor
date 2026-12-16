@@ -28,6 +28,7 @@ extension EditorModel {
     /// After `close()`, for a project that is being left: the player lets go of its timeline (and the decoders
     /// and memory that go with it) and the timeline's thumbnails are dropped. Opening it again needs a new model.
     func release() {
+        retire()
         mediaManager.editorReleased()
         player.load(nil)
         thumbnails.removeAll()

@@ -126,11 +126,15 @@ final class EditorModel: ObservableObject {
     /// The project as the store has it, which is how it is on disk: only a project that differs from it is
     /// written. Asked of the store each time, so a file that something else wrote meanwhile is noticed.
     private var saved: Project? { store.savedProject(project.id) }
-    /// True once the store has had this project. If it then has it no more, it was deleted.
-    private var wasSaved: Bool
+    /// Compare against what this window last saved as well as what is now on disk.
+    /// A background notification must never write an untouched stale window back.
+    private var saveBase: Project?
+    private(set) var retired = false
+    enum SaveConflict: Equatable { case changed, removed }
+    @Published var saveConflict: SaveConflict?
     /// Deleted while this model was still at work (an import can go on long after its screen is gone): nothing
     /// may bring the project back.
-    var isGone: Bool { wasSaved && saved == nil }
+    var isGone: Bool { retired || (saveBase != nil && saved == nil) }
     private var pendingSave: DispatchWorkItem?
     private var exporting = false
     /// How many imports are going on (the photo picker, the Files app and the gallery can overlap).
@@ -190,7 +194,7 @@ final class EditorModel: ObservableObject {
         StabilizationLibrary.shared.register(folder: store.folder(project.id)
             .appendingPathComponent(StabilizationLibrary.folderName, isDirectory: true))
         // A project the store doesn't have yet is written by the first save.
-        wasSaved = store.contains(project.id)
+        saveBase = store.savedProject(project.id)
         voiceOver.onChange = { [weak self] recording, level in
             guard let self else { return }
             if self.isRecordingVoiceOver != recording { self.isRecordingVoiceOver = recording }
@@ -493,8 +497,10 @@ final class EditorModel: ObservableObject {
     @MainActor
     private func openMedia() async {
         await library.open(project.media)
+        guard !retired else { return }
         if !exportOnly { mediaManager.projectOpened(project.media) }
         filler = await SampleMedia.filler()
+        guard !retired else { return }
         mediaIsOpen = true
         if exportOnly {
             // Only what an export needs: reversed copies; no preview, no saving, no media details.
@@ -679,7 +685,7 @@ final class EditorModel: ObservableObject {
         // Seek after loading the parent. An empty sequence clamps every seek to zero.
         if let returnTime { player.seek(to: returnTime) }
         if exportOnly { return }
-        if saved != rootProject { scheduleSave() } else { cancelSave() }
+        if !retired && saveBase != rootProject { scheduleSave() } else { cancelSave() }
     }
 
     /// Gives the player its timeline again from the same project: media it plays became ready (a reversed copy).
@@ -812,24 +818,55 @@ final class EditorModel: ObservableObject {
         pendingSave = nil
     }
 
-    /// Saves now if anything changed since the last save (not during a drag: its end saves).
-    func saveNow() {
-        cancelSave()
-        // A snapshot being exported must never be written over the project.
-        guard !exportOnly else { return }
-        // Never the half-moved state of a drag: the end of the drag saves.
-        guard dragStart == nil, saved != rootProject else { return }
-        do {
-            // Writing a project that was deleted would bring it back.
-            if isGone { throw ProjectStore.Failure.noSuchProject }
-            try store.save(rootProject)
-            wasSaved = true
-            versionKeeper.projectSaved(rootProject)
-            store.thumbnailer.schedule(self)
-        } catch {
-            message = EditorModel.isOutOfSpace(error) ? "Couldn't save the project: the storage is full."
-                : "Couldn't save the project."
+    /// Version, transcript and analysis files are shared with the other windows.
+    /// Even a locally untouched timeline must check before writing those files.
+    func ownsSavedSource() -> Bool {
+        guard !retired, !exportOnly else { return false }
+        let disk = saved
+        guard disk == saveBase else {
+            saveConflict = disk == nil ? .removed : .changed
+            return false
         }
+        return true
+    }
+
+    /// Saves now if anything changed since the last save (not during a drag: its end saves).
+    @discardableResult
+    func saveNow() -> Bool {
+        cancelSave()
+        guard !exportOnly, !retired, dragStart == nil else { return false }
+        let snapshot = rootProject
+        let disk = saved
+        if snapshot == disk {
+            saveBase = snapshot
+        } else if snapshot != saveBase {
+            guard disk == saveBase else {
+                saveConflict = disk == nil ? .removed : .changed
+                return false
+            }
+            do {
+                try store.save(snapshot)
+                saveBase = snapshot
+                versionKeeper.projectSaved(snapshot)
+                store.thumbnailer.schedule(self)
+            } catch {
+                message = EditorModel.isOutOfSpace(error) ? "Couldn't save the project: the storage is full."
+                    : "Couldn't save the project."
+                return false
+            }
+        }
+        if saveConflict != nil { saveConflict = nil }
+        return true
+    }
+
+    /// Session exit only. Backgrounding temporarily closes playback but still
+    /// owns this editor, its unsaved recordings and its undo stack.
+    func retire() {
+        guard !retired else { return }
+        retired = true
+        cancelSave()
+        player.pause()
+        speakerAudition.stop()
     }
 
     // MARK: Helpers
