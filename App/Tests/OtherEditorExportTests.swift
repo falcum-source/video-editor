@@ -80,7 +80,17 @@ final class OtherEditorExportTests: XCTestCase {
                                                                   media: .none, handle: .zero, mediaBaseURL: nil) { _ in }
                 let xml = try Data(contentsOf: result.url)
                 let back = try ProjectImporter.importProject(data: xml, fileName: result.url.lastPathComponent).project
-                let clips = back.audioTracks.flatMap(\.clips).sorted { $0.start < $1.start }
+                let timeline: Project
+                if nested {
+                    let outer = back.tracks.flatMap(\.clips)
+                    XCTAssertEqual(outer.count, 1)
+                    let compound = try XCTUnwrap(outer.first)
+                    XCTAssertTrue(back.isCompoundClip(compound))
+                    timeline = try XCTUnwrap(back.focused(on: compound.mediaID))
+                } else {
+                    timeline = back
+                }
+                let clips = timeline.audioTracks.flatMap(\.clips).sorted { $0.start < $1.start }
                 guard clips.count == 2 else { return XCTFail("Lost audio clips at gain \(gain), nested \(nested)") }
                 // FCPXML writes silence at −96 dB and rounds decimal decibels.
                 let peak = min(1.2 * gain, pow(10.0, 12.0 / 20.0))
