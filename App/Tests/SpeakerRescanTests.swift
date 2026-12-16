@@ -7,6 +7,7 @@ final class SpeakerRescanTests: XCTestCase {
     private var folder: URL { root.appendingPathComponent("Transcripts") }
 
     override func tearDown() {
+        try? FileManager.default.removeItem(at: SpeakerReviewReceipt.directory(root))
         try? FileManager.default.removeItem(at: root)
         super.tearDown()
     }
@@ -55,12 +56,12 @@ final class SpeakerRescanTests: XCTestCase {
         try store.saveDetected([id: t], editedSpeakers: [id: [2]])
         XCTAssertEqual(store.inferredSpeakerWords[id], [3])
         let reopened = TranscriptStore(folder: folder)
-        XCTAssertTrue(reopened.inferredSpeakerWords.isEmpty)
+        XCTAssertEqual(reopened.inferredSpeakerWords[id], [3])
         XCTAssertEqual(reopened.transcript(id), t)
         XCTAssertEqual(reopened.confirmedMicrophones[id], [1])
         t.words[3].duration = Time(seconds: 0.5)
         try store.save(t)
-        XCTAssertNil(store.inferredSpeakerWords[id])
+        XCTAssertEqual(store.inferredSpeakerWords[id], [3])
     }
 
     func testFailedConfirmationAndMicrophoneChange() throws {
@@ -76,8 +77,11 @@ final class SpeakerRescanTests: XCTestCase {
         XCTAssertEqual(store.inferredSpeakerWords[id], [0])
         t.words[0].text = "one"
         try other.save(t)
-        try store.save(t, streams: [1])
-        XCTAssertNil(store.inferredSpeakerWords[id])
+        XCTAssertThrowsError(try store.save(t, streams: [1]))
+        XCTAssertNotNil(other.confirmSpeaker(0, in: id, words: [0]))
+        try other.save(t, streams: [1])
+        XCTAssertEqual(other.inferredSpeakerWords[id], [0])
+        XCTAssertEqual(TranscriptStore(folder: folder).inferredSpeakerWords[id], [0])
     }
 
     func testVersionSwapKeepsIdenticalWordsConfirmedOnlyOnTheirRecording() throws {
@@ -103,10 +107,12 @@ final class SpeakerRescanTests: XCTestCase {
         XCTAssertTrue(store.all.isEmpty)
         XCTAssertTrue(store.inferredSpeakerWords.isEmpty)
         try detectAndConfirm(second)
-        try store.followRelinkHistory(from: swapped, to: original)
-        XCTAssertEqual(store.inferredSpeakerWords, [second: [0]])
-        try store.followRelinkHistory(from: original, to: swapped)
-        XCTAssertEqual(store.inferredSpeakerWords, [first: [0]])
+        let reopened = TranscriptStore(folder: folder, media: swapped.media)
+        try reopened.followRelinkHistory(from: swapped, to: original)
+        XCTAssertEqual(reopened.inferredSpeakerWords, [second: [0]])
+        let undo = TranscriptStore(folder: folder, media: original.media)
+        try undo.followRelinkHistory(from: original, to: swapped)
+        XCTAssertEqual(undo.inferredSpeakerWords, [first: [0]])
     }
 
     func testGuessesFollowOnlyTheSameRecordingThroughOptimizationAndRelink() throws {
@@ -126,7 +132,7 @@ final class SpeakerRescanTests: XCTestCase {
         XCTAssertNil(store.inferredSpeakerWords[id])
     }
 
-    func testConfirmingDetectedWordsIsSessionOnlyLocalAndReversible() throws {
+    func testConfirmingDetectedWordsIsLocalAndReversible() throws {
         let store = TranscriptStore(folder: folder)
         let words = [0, 1, 1].enumerated().map {
             TranscriptWord(text: "word", start: Time(seconds: Double($0.offset)),
@@ -153,5 +159,105 @@ final class SpeakerRescanTests: XCTestCase {
         try store.saveDetected([id: a], editedSpeakers: [id: [1, 2]])
         XCTAssertFalse(store.undoConfirmation(last))
         XCTAssertEqual(store.inferredSpeakerWords[id], [0])
+    }
+
+    func testReviewIsBoundToRecordingAndNotPortableAsTranscriptJSON() throws {
+        let media = MediaItem(name: "Take", kind: .audio, fileName: "take.wav", duration: Time(seconds: 4))
+        let id = media.id
+        let recordings = root.appendingPathComponent("Media")
+        let audio = recordings.appendingPathComponent(media.fileName)
+        try FileManager.default.createDirectory(at: recordings, withIntermediateDirectories: true)
+        try Data("first take".utf8).write(to: audio)
+        let store = TranscriptStore(folder: folder, media: [media])
+        let word = TranscriptWord(text: "Confidential discussion", start: .zero, duration: Time(seconds: 1), speaker: 0)
+        var t = Transcript(mediaID: id, locale: "en", words: [word])
+        t.speakers = ["Private name"]
+        try store.saveDetected([id: t], streams: [id: [2]], chosen: [id], inferred: true)
+        XCTAssertNotNil(store.confirmSpeaker(0, in: id, words: [0]))
+        let reopened = TranscriptStore(folder: folder, media: [media])
+        XCTAssertNil(reopened.inferredSpeakerWords[id])
+        let json = folder.appendingPathComponent(id.uuidString + ".json")
+        let data = try Data(contentsOf: json)
+        let receipt = try XCTUnwrap(SpeakerReviewReceipt(json, source: media.fileName, data: data, count: 1))
+        let binary = try Data(contentsOf: receipt.file)
+        XCTAssertEqual(binary.count, 33)
+        XCTAssertNil(binary.range(of: Data(t.speakers[0].utf8)))
+        XCTAssertNil(binary.range(of: Data(t.words[0].text.utf8)))
+        // A copied transcript and old private receipt must not prove review.
+        let copy = root.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: SpeakerReviewReceipt.directory(copy)) }
+        let destination = copy.appendingPathComponent("Transcripts")
+        try FileManager.default.createDirectory(at: copy, withIntermediateDirectories: true)
+        try FileManager.default.copyItem(at: folder, to: destination)
+        try FileManager.default.copyItem(at: SpeakerReviewReceipt.directory(root),
+                                         to: SpeakerReviewReceipt.directory(copy))
+        XCTAssertEqual(TranscriptStore(folder: destination, media: [media]).inferredSpeakerWords[id], [0])
+        // Same filename, same track numbers, different take.
+        try Data("other take".utf8).write(to: audio, options: .atomic)
+        XCTAssertThrowsError(try reopened.save(t))
+        let changed = TranscriptStore(folder: folder, media: [media])
+        XCTAssertEqual(changed.inferredSpeakerWords[id], [0])
+        XCTAssertEqual(changed.transcript(id), t)
+        XCTAssertEqual(changed.confirmedMicrophones[id], [2])
+        // Unlike an edit or optimisation, a true relink can replace lost media.
+        try reopened.archiveForRelink(id, from: media.fileName, restoring: "unrelated.wav")
+        XCTAssertNil(reopened.transcript(id))
+        try reopened.archiveForRelink(id, from: "unrelated.wav", restoring: media.fileName)
+        XCTAssertEqual(reopened.transcript(id), t)
+        XCTAssertEqual(reopened.inferredSpeakerWords[id], [0])
+    }
+
+    func testConcurrentConfirmationsCannotSilentlyEraseEachOther() throws {
+        let store = TranscriptStore(folder: folder)
+        let id = UUID()
+        let words = (0..<11).map { TranscriptWord(text: "a", start: Time(seconds: Double($0)),
+                                                   duration: Time(seconds: 1), speaker: 0) }
+        let t = Transcript(mediaID: id, locale: "en", words: words)
+        try store.saveDetected([id: t], inferred: true)
+        let stale = TranscriptStore(folder: folder)
+        let token = try XCTUnwrap(store.confirmSpeaker(0, in: id, words: [1, 8]))
+        XCTAssertNil(stale.confirmSpeaker(0, in: id, words: [0]))
+        XCTAssertThrowsError(try stale.save(t))
+        stale.remove(id)
+        let latest = TranscriptStore(folder: folder)
+        XCTAssertEqual(latest.inferredSpeakerWords[id], Set(words.indices).subtracting([1, 8]))
+        let newer = try XCTUnwrap(latest.confirmSpeaker(0, in: id, words: [9]))
+        XCTAssertFalse(store.undoConfirmation(token))
+        XCTAssertEqual(TranscriptStore(folder: folder).inferredSpeakerWords[id], Set(words.indices).subtracting([1, 8, 9]))
+        XCTAssertTrue(latest.undoConfirmation(newer))
+        XCTAssertEqual(TranscriptStore(folder: folder).inferredSpeakerWords[id], Set(words.indices).subtracting([1, 8]))
+    }
+
+    func testCorruptOrMissingProofKeepsLabelsButRequiresReviewAndSupportsRepair() throws {
+        let store = TranscriptStore(folder: folder)
+        let id = UUID()
+        var t = Transcript(mediaID: id, locale: "en", words: [
+            TranscriptWord(text: "a", start: .zero, duration: Time(seconds: 1), speaker: 0),
+            TranscriptWord(text: "b", start: Time(seconds: 1), duration: Time(seconds: 1))
+        ])
+        t.speakers = ["Host"]
+        t.words[1].speakerCleared = true
+        try store.save(t)
+        let json = folder.appendingPathComponent(id.uuidString + ".json")
+        let data = try Data(contentsOf: json)
+        let receipt = try XCTUnwrap(SpeakerReviewReceipt(json, source: nil, data: data, count: 2))
+        var corrupt = try Data(contentsOf: receipt.file)
+        corrupt[0] ^= 1
+        try corrupt.write(to: receipt.file, options: .atomic)
+        XCTAssertThrowsError(try store.save(t))
+        let damaged = TranscriptStore(folder: folder)
+        XCTAssertEqual(damaged.transcript(id), t)
+        XCTAssertEqual(damaged.inferredSpeakerWords[id], [0])
+        XCTAssertNotNil(damaged.confirmSpeaker(0, in: id, words: [0]))
+        XCTAssertNil(TranscriptStore(folder: folder).inferredSpeakerWords[id])
+        try data.write(to: json, options: .atomic)
+        XCTAssertEqual(TranscriptStore(folder: folder).inferredSpeakerWords[id], [0])
+        try FileManager.default.removeItem(at: receipt.file)
+        let imported = TranscriptStore(folder: folder)
+        XCTAssertEqual(imported.transcript(id), t)
+        XCTAssertEqual(imported.inferredSpeakerWords[id], [0])
+        try FileManager.default.createDirectory(at: receipt.file, withIntermediateDirectories: true)
+        XCTAssertNil(imported.confirmSpeaker(0, in: id, words: [0]))
+        XCTAssertEqual(imported.inferredSpeakerWords[id], [0])
     }
 }

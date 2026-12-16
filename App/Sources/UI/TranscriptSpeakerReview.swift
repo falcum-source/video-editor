@@ -292,7 +292,7 @@ struct TranscriptSpeakerReview: View {
 
     private func title(_ option: TranscriptDocument.ReviewFilter, detailed: Bool = false) -> String {
         switch option {
-        case .detected where detailed: return "Detected this session"
+        case .detected where detailed: return "Needs confirmation"
         case .unresolved where detailed: return "Unresolved · skip cleared"
         case .overlap where detailed: return "Overlapping word times"
         case .voice(let voice):

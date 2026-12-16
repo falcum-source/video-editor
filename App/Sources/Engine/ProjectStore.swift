@@ -317,6 +317,7 @@ final class ProjectStore: ObservableObject {
         guard !FileManager.default.fileExists(atPath: file(id).path) else { return false }
         if let source = coverSource(id) { try? FileManager.default.removeItem(at: source.receipt) }
         try? FileManager.default.removeItem(at: recordingReviews(id).file)
+        try? FileManager.default.removeItem(at: SpeakerReviewReceipt.directory(folder(id)))
         summaries.removeAll { $0.id == id }
         projects.removeAll { $0.id == id }
         onDisk[id] = nil

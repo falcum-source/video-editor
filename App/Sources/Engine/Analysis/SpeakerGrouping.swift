@@ -113,8 +113,8 @@ struct SpeakerReading: Sendable {
         }
     }
 
-    /// Existing assignments always survive a rescan. A guess made earlier in
-    /// this editor session may veto a conflict but cannot by itself justify a new
+    /// Existing assignments always survive a rescan. A label without local
+    /// confirmation may veto a conflict but cannot by itself justify a new
     /// label. Keep the same observations and withhold just those speaker numbers.
     static func labels(_ words: [(reading: Self, speaker: Int?)], reserved: Set<Int>,
                        inferred: Set<Int>) -> [Int?] {

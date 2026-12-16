@@ -103,8 +103,8 @@ final class TranscriptStore: ObservableObject {
     var confirmedMicrophones: [UUID: [Int]] { routes.filter { confirmed.contains($0.key) } }
     func sourceStreams(_ id: UUID) -> [Int]? { routes[id] }
 
-    // Session only. Older files contain no evidence of how a number was assigned.
-    // Keep source-word indices for the live scan, never voice features or audio.
+    // Unverified includes older/imported labels without local review history.
+    private var reviews: [UUID: SpeakerReviewReceipt] = [:]
     @Published private(set) var inferredSpeakerWords: [UUID: Set<Int>] = [:] {
         didSet { reviewRevision = UUID() }
     }
@@ -131,7 +131,7 @@ final class TranscriptStore: ObservableObject {
         isolatedSpeakers = others
     }
 
-    /// Confirmation changes only this session's evidence for future scans. Never
+    /// Confirmation changes only this device's evidence for future scans. Never
     /// rewrite the transcript or its microphone choices to toggle this flag.
     struct Confirmation {
         fileprivate let revision: UUID
@@ -145,6 +145,7 @@ final class TranscriptStore: ObservableObject {
               var pending = inferredSpeakerWords[id], words.isSubset(of: pending),
               words.allSatisfy({ Guess(file, at: $0)?.speaker == speaker }) else { return nil }
         pending.subtract(words)
+        do { try saveReview(id, pending: pending) } catch { return nil }
         inferredSpeakerWords[id] = pending.isEmpty ? nil : pending
         let offer = isolatedSpeakers[id]?[speaker]
         if offer != nil { isolatedSpeakers[id]?[speaker] = nil }
@@ -154,7 +155,9 @@ final class TranscriptStore: ObservableObject {
     /// Any newer review, transcript save or recording swap invalidates this token.
     func undoConfirmation(_ confirmation: Confirmation) -> Bool {
         guard reviewRevision == confirmation.revision else { return false }
-        inferredSpeakerWords[confirmation.mediaID, default: []].formUnion(confirmation.words)
+        let pending = (inferredSpeakerWords[confirmation.mediaID] ?? []).union(confirmation.words)
+        do { try saveReview(confirmation.mediaID, pending: pending) } catch { return false }
+        inferredSpeakerWords[confirmation.mediaID] = pending
         if let offer = confirmation.offer {
             isolatedSpeakers[offer.mediaID, default: [:]][offer.speaker] = offer
         }
@@ -172,7 +175,35 @@ final class TranscriptStore: ObservableObject {
             speaker = id
         }
     }
-    private var archivedGuesses: [URL: (streams: [Int]?, words: [Int: Guess])] = [:]
+    private func saveReview(_ id: UUID, pending: Set<Int>) throws {
+        guard var review = reviews[id] else { throw StaleTranscript() }
+        try review.save(pending)
+        reviews[id] = review
+    }
+
+    private static func labelled(_ value: Transcript) -> Set<Int> {
+        Set(value.words.indices.filter { Guess(value, at: $0) != nil })
+    }
+
+    /// A transcript is still usable if the private receipt is missing or
+    /// damaged. Never use such words as confirmed training or audition examples.
+    private func bindReview(_ value: Transcript, source: String?, data: Data, restoring: Bool = false) {
+        let id = value.mediaID
+        guard value.words.contains(where: { $0.speaker != nil }) else {
+            reviews[id] = nil
+            inferredSpeakerWords[id] = nil
+            return
+        }
+        let review = SpeakerReviewReceipt(file(id), source: source, data: data, count: value.words.count)
+        reviews[id] = review
+        if restoring {
+            let pending = review?.pending(value.words) ?? Self.labelled(value)
+            inferredSpeakerWords[id] = pending.isEmpty ? nil : pending
+        } else {
+            do { try saveReview(id, pending: inferredSpeakerWords[id] ?? []) }
+            catch { inferredSpeakerWords[id] = Self.labelled(value) }
+        }
+    }
 
     /// Call only after the disk write succeeds. Editing text or renaming a
     /// person leaves the assignment alone. Explicitly picking even the same
@@ -181,16 +212,15 @@ final class TranscriptStore: ObservableObject {
                                edited: Set<Int> = []) {
         let id = file.mediaID, old = all[id]
         if isolatedSpeakers[id] != nil { isolatedSpeakers[id] = nil }
+        let prior = inferredSpeakerWords[id] ?? []
         var kept: Set<Int> = []
-        if streams == routes[id], let prior = inferredSpeakerWords[id] {
-            for i in prior where !edited.contains(i) {
-                if let guess = Guess(file, at: i), guess == Guess(old, at: i) { kept.insert(i) }
-            }
-        }
-        if inferred {
-            for i in file.words.indices where !edited.contains(i) && file.words[i].speaker != nil {
-                if Guess(old, at: i) == nil && file.words[i].speakerCleared != true { kept.insert(i) }
-            }
+        for i in file.words.indices where !edited.contains(i) {
+            guard let guess = Guess(file, at: i) else { continue }
+            if let old {
+                // A timing change, shifted word or different microphone cannot
+                // establish provenance. A rename or spelling fix can retain it.
+                if streams != routes[id] || prior.contains(i) || Guess(old, at: i) != guess { kept.insert(i) }
+            } else if inferred { kept.insert(i) }
         }
         inferredSpeakerWords[id] = kept.isEmpty ? nil : kept
     }
@@ -221,6 +251,7 @@ final class TranscriptStore: ObservableObject {
             existingFiles[id] = file
             confirmed.remove(id)
             found[record.value.mediaID] = record.value
+            bindReview(record.value, source: record.source, data: data, restoring: true)
             sources[record.value.mediaID] = record.source
             routes[record.value.mediaID] = record.streams
             if record.confirmed { confirmed.insert(record.value.mediaID) }
@@ -241,6 +272,8 @@ final class TranscriptStore: ObservableObject {
             // Never expose a different recording's words if recovery failed.
             for change in changes {
                 all[change.id] = nil
+                reviews[change.id] = nil
+                inferredSpeakerWords[change.id] = nil
                 routes[change.id] = nil
                 confirmed.remove(change.id)
             }
@@ -273,6 +306,7 @@ final class TranscriptStore: ObservableObject {
         _ = try checkedOriginal(transcript.mediaID)
         try data.write(to: file(transcript.mediaID), options: .atomic)
         updateGuesses(transcript, streams: record.streams, inferred: false)
+        bindReview(transcript, source: record.source, data: data)
         routes[transcript.mediaID] = record.streams
         if !keep { confirmed.remove(transcript.mediaID) }
         all[transcript.mediaID] = transcript
@@ -289,9 +323,12 @@ final class TranscriptStore: ObservableObject {
     }
 
     // Each editor window has its own store. Only back up and replace the version this window analysed.
-    private func checkedOriginal(_ id: UUID) throws -> Data? {
-        try Self.checkedOriginal(at: file(id), expected: all[id], source: sources[id],
-                                 streams: routes[id], confirmed: confirmed.contains(id))
+    private func checkedOriginal(_ id: UUID, relinking: Bool = false) throws -> Data? {
+        if let review = reviews[id], !(relinking ? review.currentDocument : review.current) {
+            throw StaleTranscript()
+        }
+        return try Self.checkedOriginal(at: file(id), expected: all[id], source: sources[id],
+                                        streams: routes[id], confirmed: confirmed.contains(id))
     }
 
     /// Audition does not write to disk. Snapshot the expected record on main
@@ -300,7 +337,9 @@ final class TranscriptStore: ObservableObject {
     func checkForAudition(_ id: UUID) async throws {
         let url = file(id), source = sources[id], streams = routes[id], chosen = confirmed.contains(id)
         guard let expected = all[id] else { throw StaleTranscript() }
+        let review = reviews[id]
         try await Task.detached(priority: .userInitiated) {
+            guard review?.current != false else { throw StaleTranscript() }
             _ = try Self.checkedOriginal(at: url, expected: expected, source: source,
                                          streams: streams, confirmed: chosen)
         }.value
@@ -344,6 +383,7 @@ final class TranscriptStore: ObservableObject {
         var retainBackup = false
         defer { if !retainBackup { try? fm.removeItem(at: staging) } }
         var next = confirmed
+        var encoded: [UUID: Data] = [:]
         for (id, value) in changes {
             let destination = file(id)
             if let original = try checkedOriginal(id) {
@@ -356,7 +396,9 @@ final class TranscriptStore: ObservableObject {
             }
             let record = try StoredTranscript(value, streams: streams[id] ?? routes[id], confirmed: next.contains(id),
                                               source: sources[id])
-            try record.encoded().write(to: staging.appendingPathComponent(id.uuidString))
+            let data = try record.encoded()
+            if value.words.contains(where: { $0.speaker != nil }) { encoded[id] = data }
+            try data.write(to: staging.appendingPathComponent(id.uuidString))
         }
         var installed: [UUID] = []
         do {
@@ -377,6 +419,9 @@ final class TranscriptStore: ObservableObject {
                 do {
                     if fm.fileExists(atPath: backup.path) {
                         try replace(destination, with: backup)
+                        if let original = all[id], let data = try? Data(contentsOf: destination) {
+                            bindReview(original, source: sources[id], data: data)
+                        }
                     } else {
                         try fm.removeItem(at: destination)
                     }
@@ -387,6 +432,7 @@ final class TranscriptStore: ObservableObject {
         for (id, file) in changes {
             let route = streams[id]?.sorted() ?? routes[id]
             updateGuesses(file, streams: route, inferred: inferred, edited: editedSpeakers[id] ?? [])
+            bindReview(file, source: sources[id], data: encoded[id] ?? Data())
             routes[id] = route
         }
         confirmed = next
@@ -462,7 +508,9 @@ final class TranscriptStore: ObservableObject {
             guard sources[id] == item.fileName else { throw StaleTranscript() }
             try checkCurrent([id])
             let detached = try StoredTranscript(record, streams: routes[id], confirmed: confirmed.contains(id), source: "")
-            try detached.encoded().write(to: file(id), options: .atomic)
+            let data = try detached.encoded()
+            try data.write(to: file(id), options: .atomic)
+            bindReview(record, source: "", data: data)
             sources[id] = ""
         }
     }
@@ -479,15 +527,21 @@ final class TranscriptStore: ObservableObject {
         var rebound: [UUID: (original: Data, record: StoredTranscript)] = [:]
         var incoming: [UUID: (URL, StoredTranscript, rebind: Bool)] = [:]
         var outgoing: [UUID: (URL, Data)] = [:]
+        var restored: [UUID: Set<Int>] = [:]
+        var changedRecordings: Set<UUID> = []
         for (id, from, to) in changes {
-            if let original = try checkedOriginal(id) {
+            // Relink must remain possible after losing the source. A newer
+            // transcript or review in a second window still blocks this swap.
+            if let original = try checkedOriginal(id, relinking: true) {
                 let record = try JSONDecoder().decode(StoredTranscript.self, from: original)
                 if let from, let to, recording(id, from) == recording(id, to) {
+                    guard reviews[id]?.current != false else { throw StaleTranscript() }
                     let next = try StoredTranscript(record.value, streams: record.streams, confirmed: record.confirmed,
                                                     source: to)
                     rebound[id] = (original, next)
                     continue
                 }
+                if reviews[id]?.current == false { changedRecordings.insert(id) }
                 let source = from ?? UUID().uuidString
                 let bound = try StoredTranscript(record.value, streams: record.streams, confirmed: record.confirmed,
                                                 source: source)
@@ -501,12 +555,24 @@ final class TranscriptStore: ObservableObject {
             let record = try JSONDecoder().decode(StoredTranscript.self, from: data)
             guard record.value.mediaID == id, let source = record.source,
                   recording(id, source) == recording(id, to) else { throw StaleTranscript() }
+            if record.value.words.contains(where: { $0.speaker != nil }) {
+                let receipt = SpeakerReviewReceipt(url, source: source, data: data, count: record.value.words.count)
+                restored[id] = receipt?.pending(record.value.words) ?? Self.labelled(record.value)
+            }
             incoming[id] = (url, try StoredTranscript(record.value, streams: record.streams,
                                                       confirmed: record.confirmed, source: to), source != to)
         }
         if !outgoing.isEmpty { try fm.createDirectory(at: backups, withIntermediateDirectories: true) }
         if !incoming.isEmpty { try fm.createDirectory(at: folder, withIntermediateDirectories: true) }
-        for (backup, data) in outgoing.values { try data.write(to: backup, options: .atomic) }
+        for (id, pair) in outgoing {
+            let (backup, data) = pair
+            try data.write(to: backup, options: .atomic)
+            if reviews[id] != nil, let value = all[id],
+               var receipt = SpeakerReviewReceipt(backup, source: sources[id], data: data, count: value.words.count) {
+                let pending = changedRecordings.contains(id) ? Self.labelled(value) : (inferredSpeakerWords[id] ?? [])
+                try receipt.save(pending)
+            }
+        }
         var installed: [UUID] = []
         do {
             for (id, _, _) in changes {
@@ -524,11 +590,21 @@ final class TranscriptStore: ObservableObject {
         } catch {
             for id in installed.reversed() {
                 if let change = rebound[id] {
-                    try? change.original.write(to: file(id), options: .atomic)
+                    if let original = all[id], (try? change.original.write(to: file(id), options: .atomic)) != nil {
+                        bindReview(original, source: sources[id], data: change.original)
+                    }
                     continue
                 }
-                if let (url, _, _) = incoming[id] { try? fm.moveItem(at: file(id), to: url) }
-                if let (url, _) = outgoing[id] { try? fm.moveItem(at: url, to: file(id)) }
+                if let (url, record, _) = incoming[id], (try? fm.moveItem(at: file(id), to: url)) != nil,
+                   let pending = restored[id], let data = try? Data(contentsOf: url),
+                   var receipt = SpeakerReviewReceipt(url, source: record.source, data: data, count: record.value.words.count) {
+                    try? receipt.save(pending)
+                }
+                if let (url, data) = outgoing[id], let original = all[id],
+                   (try? fm.moveItem(at: url, to: file(id))) != nil {
+                    if changedRecordings.contains(id) { inferredSpeakerWords[id] = Self.labelled(original) }
+                    bindReview(original, source: sources[id], data: data)
+                }
             }
             throw error
         }
@@ -536,19 +612,18 @@ final class TranscriptStore: ObservableObject {
         for (id, _, to) in changes {
             isolatedSpeakers[id] = nil
             let next = rebound[id]?.record ?? incoming[id]?.1
-            // The optimiser keeps the same audio. Other sources must never
-            // inherit marks, including when Undo restores an old recording.
+            // Only optimised copies keep the current evidence. Other
+            // recordings have independent receipts, including across Undo.
             if rebound[id] == nil {
-                if let (url, _) = outgoing[id] {
-                    var saved: [Int: Guess] = [:]
-                    for i in inferredSpeakerWords[id] ?? [] { saved[i] = Guess(all[id], at: i) }
-                    archivedGuesses[url] = saved.isEmpty ? nil : (routes[id], saved)
-                }
-                inferredSpeakerWords[id] = nil
-                if let (url, record, _) = incoming[id], let saved = archivedGuesses.removeValue(forKey: url),
-                   saved.streams == record.streams {
-                    let kept = saved.words.keys.filter { saved.words[$0] == Guess(record.value, at: $0) }
-                    if !kept.isEmpty { inferredSpeakerWords[id] = Set(kept) }
+                let pending = restored[id] ?? []
+                inferredSpeakerWords[id] = pending.isEmpty ? nil : pending
+            }
+            reviews[id] = nil
+            if let next, next.value.words.contains(where: { $0.speaker != nil }) {
+                if let data = try? Data(contentsOf: file(id)) {
+                    bindReview(next.value, source: to, data: data)
+                } else {
+                    inferredSpeakerWords[id] = Self.labelled(next.value)
                 }
             }
             sources[id] = to
@@ -560,7 +635,9 @@ final class TranscriptStore: ObservableObject {
     }
 
     func remove(_ mediaID: UUID) {
-        try? FileManager.default.removeItem(at: file(mediaID))
+        guard (try? checkedOriginal(mediaID)) != nil else { return }
+        do { try FileManager.default.removeItem(at: file(mediaID)) } catch { return }
+        if let receipt = reviews.removeValue(forKey: mediaID) { try? FileManager.default.removeItem(at: receipt.file) }
         confirmed.remove(mediaID)
         isolatedSpeakers[mediaID] = nil
         inferredSpeakerWords[mediaID] = nil
