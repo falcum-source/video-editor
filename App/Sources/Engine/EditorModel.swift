@@ -386,12 +386,17 @@ final class EditorModel: ObservableObject {
     }
 
     private func restoreHistory(_ next: History) {
-        if history.project.media != next.project.media, !ownsSavedSource() { return }
-        do {
-            try transcripts.followRelinkHistory(from: history.project, to: next.project)
-        } catch {
-            message = "Couldn’t switch the saved transcript. The recording hasn’t changed."
-            return
+        // Titles and adjustment layers have no recording. A conflict should
+        // not prevent undo of a local edit that cannot switch transcript files.
+        if history.project.media != next.project.media,
+           history.project.media.filter(\.hasFile) != next.project.media.filter(\.hasFile) {
+            guard ownsSavedSource() else { return }
+            do {
+                try transcripts.followRelinkHistory(from: history.project, to: next.project)
+            } catch {
+                message = "Couldn’t switch the saved transcript. The recording hasn’t changed."
+                return
+            }
         }
         dragStart = nil
         history = next
