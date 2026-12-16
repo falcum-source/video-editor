@@ -122,32 +122,31 @@ extension EditorModel {
             return nil
         }
         var pieces: [UUID] = []
+        var placed: MusicRemixPlan?
         var failure: Error?
         let done = edit("Remix music") { p in
             do {
                 if request.stream == 0, item.beats == nil { try p.setBeatGrid(grid, for: item.id) }
                 pieces = try p.applyMusicRemix(plan, to: id, at: request.range.start, crossfade: settings.crossfade)
+                placed = try request.placed(plan, pieces: pieces, in: p, settings: settings)
             } catch {
                 failure = error
                 throw error
             }
         }
-        guard done else {
+        guard done, let placed else {
             if let failure { message = EditorModel.describeRemix(failure) }
             return nil
         }
         if let first = pieces.first { selection = first }
-        let duration = (pieces.last.flatMap { project.clip($0)?.end } ?? request.range.end) - request.range.start
-        if !plan.withinTolerance {
-            message = String(format: "The closest the song allows is %.2f s (%.2f s asked).", duration.seconds,
-                             plan.target.seconds)
+        let seconds = placed.duration.seconds.formatted(.number.precision(.fractionLength(2)))
+        if !placed.withinTolerance {
+            let asked = placed.target.seconds.formatted(.number.precision(.fractionLength(2)))
+            message = "Remixed to \(seconds) s. You asked for \(asked) s. Undo restores the previous music."
         } else {
             let count = max(0, pieces.count - 1)
-            let seconds = duration.seconds.formatted(.number.precision(.fractionLength(2)))
             message = "Remixed to \(seconds) s (\(count) \(count == 1 ? "join" : "joins"))."
         }
-        var placed = plan
-        placed.mediaID = item.id
         return placed
     }
 

@@ -151,6 +151,79 @@ final class RemixRequestTests: XCTestCase {
         }
     }
 
+    func testPlacedPlanMatchesFrameRoundedClipsAndUndoIsAtomic() throws {
+        let song = Self.song()
+        let grid = try XCTUnwrap(BeatDetector.analyze(song))
+        let features = MusicRemixer.features(song, grid: grid)
+        for rate in [FrameRate.ntsc24, .ntsc30, .fps60] {
+            let (before, clip) = timeline(rate)
+            for target in [11.5, 12.1, 36.1] {
+                let request = try RemixRequest(before, clipID: clip.id, target: .duration(Time(seconds: target)))
+                let plan = try MusicRemixer.plan(features: features, target: request.range.duration)
+                var history = History(before)
+                let result = try history.perform("Remix music") { p in
+                    let ids = try p.applyMusicRemix(plan, to: clip.id, at: request.range.start)
+                    return try request.placed(plan, pieces: ids, in: p, settings: .init())
+                }
+                let after = history.project
+                let pieces = after.audioTracks[0].clips
+                let duration = try XCTUnwrap(pieces.last).end - request.range.start
+                XCTAssertEqual(result.mediaID, clip.mediaID)
+                XCTAssertEqual(result.target, request.range.duration)
+                XCTAssertEqual(result.duration, duration)
+                XCTAssertEqual(result.withinTolerance, abs((duration - result.target).seconds) <= plan.beat.seconds + 1e-6)
+                XCTAssertEqual(result.segments.map(\.sourceStart), pieces.map(\.sourceStart))
+                XCTAssertEqual(result.segments.map(\.sourceEnd), pieces.map(\.sourceRange.end))
+                XCTAssertEqual(result.jumps.map(\.from), pieces.dropLast().map(\.sourceRange.end))
+                XCTAssertEqual(result.jumps.map(\.to), pieces.dropFirst().map(\.sourceStart))
+                XCTAssertEqual(result.jumps.map(\.similarity), plan.jumps.map(\.similarity))
+                XCTAssertEqual(after.playedTransitions(trackIndex: 1).count, result.jumps.count)
+                XCTAssertTrue(history.undo())
+                XCTAssertEqual(history.project, before)
+                XCTAssertFalse(history.canUndo)
+                XCTAssertThrowsError(try history.perform("Incomplete remix") { p in
+                    try p.setBeatGrid(grid, for: clip.mediaID)
+                    let ids = try p.applyMusicRemix(plan, to: clip.id)
+                    return try request.placed(plan, pieces: ids + [UUID()], in: p, settings: .init())
+                })
+                XCTAssertEqual(history.project, before)
+                XCTAssertTrue(history.redo())
+                XCTAssertEqual(history.project, after)
+            }
+        }
+    }
+
+    func testLongSongChecksSizeBeforeSpectraAndAllowsAlreadyFittingOrTrimmedMusic() throws {
+        // A 30-minute grid with a low sample rate keeps this fixture small.
+        var (p, _) = timeline(.fps30)
+        p.media[0].duration = Time(seconds: 1800)
+        p.media[0].beats = BeatGrid(bpm: 120, beats: (0..<3600).map { Time(seconds: Double($0) / 2) })
+        let id = p.audioTracks[1].clips[0].id
+        let song = AnalysisSignal(sampleRate: 100, samples: Array(repeating: 0.5, count: 180_000))
+        var progress = 0.0
+        func plan(_ length: Double, budget: Double, signal: AnalysisSignal) throws -> MusicRemixPlan {
+            let request = try RemixRequest(p, clipID: id, target: .duration(Time(seconds: length)))
+            return try request.plan(signal, settings: .init(), budget: budget, progress: { progress = $0 },
+                                    cancelled: { false }).0
+        }
+        XCTAssertThrowsError(try plan(300, budget: 64e6, signal: song)) {
+            XCTAssertEqual($0 as? RemixRequest.Failure, .memory)
+        }
+        XCTAssertEqual(progress, 0.5)
+        XCTAssertThrowsError(try plan(1740, budget: 512e6, signal: song)) {
+            XCTAssertEqual($0 as? MusicRemixError, .tooLong)
+        }
+        XCTAssertEqual(progress, 0.5)
+        let unchanged = try plan(1800, budget: 64e6, signal: song)
+        XCTAssertTrue(unchanged.jumps.isEmpty)
+        XCTAssertEqual(unchanged.duration, song.duration)
+        var trimmed = song
+        for i in 2000..<trimmed.samples.count { trimmed.samples[i] = 0 }
+        let short = try plan(12, budget: 64e6, signal: trimmed)
+        XCTAssertLessThan(short.songRange.duration, Time(seconds: 21))
+        XCTAssertTrue(short.withinTolerance)
+    }
+
     func testRejectChangedTrackFileMarksAndLockButKeepUnrelatedEdits() throws {
         var (p, clip) = timeline()
         p.inPoint = Time(seconds: 1)

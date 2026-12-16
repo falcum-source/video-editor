@@ -264,6 +264,8 @@ final class AudioAnalysisEngineTests: XCTestCase {
             XCTAssertFalse(model.audioAnalysis.isRunning)
             let pieces = model.project.audioTracks[0].clips
             XCTAssertGreaterThan(pieces.count, 1)
+            XCTAssertEqual(plan?.duration, (pieces.last?.end ?? .zero) - tone.start)
+            XCTAssertEqual(plan?.segments.map(\.sourceEnd), pieces.map(\.sourceRange.end))
             XCTAssertEqual(pieces.last?.end.seconds ?? 0, 6, accuracy: 0.45)
             XCTAssertEqual(model.project.problems(), [])
             model.undo()
