@@ -159,7 +159,7 @@ extension EditorModel {
     func hasSubtitleSpeakers(on track: Track, range: ExportRange) -> Bool {
         guard let window = range.resolve(in: rootProject) else { return false }
         return track.clips.contains { clip in
-            guard clip.start < window.end, clip.end > window.start, let title = clip.title,
+            guard clip.isEnabled, clip.start < window.end, clip.end > window.start, let title = clip.title,
                   !title.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return false }
             return title.words.contains { word in
                 guard let index = word.speaker else { return false }
@@ -181,9 +181,10 @@ extension EditorModel {
     /// speaker (`<v Name>`, from `captionSpeakerNames`).
     func subtitleText(format: SubtitleFormat, track: UUID? = nil, keepStyling: Bool = false,
                       range: ExportRange = .whole, speakerVoices: Bool = false) -> String {
-        rootProject.subtitleText(format: format, options: SubtitleOptions(
+        let options = SubtitleOptions(
             trackID: track, keepStyling: keepStyling, range: range,
-            speakerNames: format == .webVTT && speakerVoices ? subtitleSpeakerNames : [:]))
+            speakerNames: format == .webVTT && speakerVoices ? subtitleSpeakerNames : [:])
+        return SubtitleWriter.text(CaptionExport.cues(in: rootProject, options: options), format: format)
     }
 
     /// `subtitleText` written to a file (UTF-8) named after the project, for sharing. Throws when there are no
@@ -192,10 +193,11 @@ extension EditorModel {
                          range: ExportRange = .whole, speakerVoices: Bool = false) throws -> URL {
         let options = SubtitleOptions(trackID: track, keepStyling: keepStyling, range: range,
                                       speakerNames: format == .webVTT && speakerVoices ? subtitleSpeakerNames : [:])
-        guard !rootProject.subtitleCues(options).isEmpty else {
+        let cues = CaptionExport.cues(in: rootProject, options: options)
+        guard !cues.isEmpty else {
             throw ExportError.failed("There are no captions to export. Add captions first, or choose another track.")
         }
-        let text = rootProject.subtitleText(format: format, options: options)
+        let text = SubtitleWriter.text(cues, format: format)
         let folder = try EditorModel.freshFolder("Subtitles")
         let url = folder.appendingPathComponent(EditorModel.fileName(for: rootProject.name))
             .appendingPathExtension(format.fileExtension)

@@ -372,7 +372,10 @@ extension EditorAction {
                 return await m.blurFaces(clipID: clip.id)
             }
         case "clip.autoReframe":
-            return later({ m, a in m.targetClip(a).map { m.isMedia($0, .video) || m.isMedia($0, .image) } ?? false }) { m, a in
+            return later({ m, a in
+                guard !m.isDragging, let clip = m.targetClip(a) else { return false }
+                return m.reframeTarget(clip.id) != nil
+            }) { m, a in
                 guard let clip = m.targetClip(a) else { return false }
                 return await m.autoReframe(clipID: clip.id)
             }

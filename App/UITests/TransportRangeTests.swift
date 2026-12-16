@@ -3,6 +3,56 @@ import XCTest
 
 final class TransportRangeTests: XCTestCase {
     @MainActor
+    func testWideTabletStepsAndTimelineActions() throws {
+        try XCTSkipUnless(UIDevice.current.userInterfaceIdiom == .pad)
+        let device = XCUIDevice.shared
+        let before = device.orientation
+        device.orientation = .landscapeLeft
+        defer { device.orientation = before }
+        let app = XCUIApplication()
+        app.launchArguments = ["-demo", "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryM"]
+        app.launch()
+        let play = app.buttons["editor.play"]
+        XCTAssertTrue(play.waitForHittable(timeout: 30))
+        restoreEditorLayout(app)
+        let timeline = app.scrollViews["editor.timeline"]
+        XCTAssertTrue(timeline.waitForExistence(timeout: 5))
+        let width = timeline.frame.width + app.buttons["Trim tool"].frame.width + app.buttons["Add marker"].frame.width
+        try XCTSkipUnless(width >= 1130, "Requires a wide iPad timeline")
+        let split = app.buttons["Split at playhead"]
+        let export = app.buttons["Export video"]
+        XCTAssertTrue(export.waitForHittable())
+        for name in ["Add media", "timeline.edit", "Voice-over", "Fit sequence", "Export video"] {
+            let item = app.buttons[name]
+            XCTAssertTrue(item.isHittable, name)
+            assertMinimumTouchTarget(item, name: name)
+            XCTAssertEqual(item.frame.midY, split.frame.midY, accuracy: 1, name)
+        }
+        let controls = ["Go to start", "Previous edit", "Step back one frame", "editor.play",
+                        "Step forward one frame", "Next edit", "Go to end"]
+        for (index, title) in controls.enumerated() {
+            let button = app.buttons[title]
+            XCTAssertTrue(button.waitForHittable(), title)
+            assertMinimumTouchTarget(button, name: title)
+            XCTAssertEqual(button.frame.midX, play.frame.midX + CGFloat(index - 3) * 44, accuracy: 1, title)
+        }
+        let clock = app.staticTexts["editor.timecode"]
+        app.buttons["Go to start"].tap()
+        app.buttons["Step forward one frame"].tap()
+        let one = NSPredicate(format: "value == '00:00:00:01'")
+        XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: one, object: clock)], timeout: 4), .completed)
+        let fixed = export.frame
+        let clip = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Red,'")).firstMatch
+        XCTAssertTrue(clip.waitForHittable())
+        clip.tap()
+        XCTAssertEqual(export.frame, fixed)
+        let shot = XCTAttachment(screenshot: app.screenshot())
+        shot.name = "Wide iPad transport and single-row timeline tools"
+        shot.lifetime = .keepAlways
+        add(shot)
+    }
+
+    @MainActor
     func testFrameInclusiveOutAndNavigation() {
         continueAfterFailure = false
         let device = XCUIDevice.shared

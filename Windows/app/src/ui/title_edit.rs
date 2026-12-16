@@ -64,7 +64,7 @@ impl TitleMonitorEdit {
         let mut changed = false;
         let mut done = false;
         egui::Area::new(egui::Id::new(("title-typing", clip.id))).order(egui::Order::Foreground).fixed_pos(area.min).show(ui.ctx(), |ui| {
-            egui::Frame::new().fill(egui::Color32::from_black_alpha(190)).stroke(egui::Stroke::new(1.5_f32, theme::ACCENT)).corner_radius(3).show(ui, |ui| {
+            egui::Frame::new().fill(egui::Color32::from_black_alpha(190)).stroke(egui::Stroke::new(1.5_f32, theme::ACCENT)).corner_radius(crate::ui::theme::corner(3)).show(ui, |ui| {
                 let edit = egui::TextEdit::multiline(&mut self.text).font(egui::FontId::proportional(letter)).desired_width(area.width()).desired_rows(1)
                     .horizontal_align(egui::Align::Center).frame(false).text_color(egui::Color32::WHITE);
                 let r = ui.add(edit);

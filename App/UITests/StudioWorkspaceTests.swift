@@ -89,7 +89,15 @@ final class StudioWorkspaceTests: XCTestCase {
         add(shot)
         app.buttons["Motion blur"].tap()
         XCTAssertFalse(slider.exists)
-        app.buttons["Gaming"].tap()
+        let browser = app.scrollViews["editor.effectBrowser"].firstMatch
+        for title in ["Gaming", "Presets"] {
+            let menu = browser.buttons[title].firstMatch
+            XCTAssertTrue(menu.waitForExistence(timeout: 4))
+            assertMinimumTouchTarget(menu, name: title)
+            XCTAssertGreaterThanOrEqual(menu.frame.minX, browser.frame.minX - 1)
+            XCTAssertLessThanOrEqual(menu.frame.maxX, browser.frame.maxX + 1)
+        }
+        browser.buttons["Gaming"].firstMatch.tap()
         app.buttons["Mirror"].tap()
         let mode = app.buttons["Mode"].firstMatch
         XCTAssertTrue(mode.waitForExistence(timeout: 4))
@@ -99,7 +107,7 @@ final class StudioWorkspaceTests: XCTestCase {
         gaming.name = "Mirror mode choices in the compact inspector"
         gaming.lifetime = .keepAlways
         add(gaming)
-        app.buttons["Presets"].tap()
+        browser.buttons["Presets"].firstMatch.tap()
         app.buttons["Cinematic bars"].tap()
         XCTAssertTrue(app.buttons["effect.remove.letterbox"].waitForExistence(timeout: 4))
         app.buttons["Undo"].tap()

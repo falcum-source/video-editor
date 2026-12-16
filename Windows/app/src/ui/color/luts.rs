@@ -423,7 +423,7 @@ fn intensity(ui: &mut egui::Ui, editor: &mut Editor, clip: &Clip, lut: &LutRefer
                 b.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, enabled, label));
                 b.on_hover_text(label).clicked()
             };
-            if small(ui, icons::RIGHT, "Next keyframe", n.next.is_some(), theme::TEXT) { if let Some(t) = n.next { editor.seek(t); } }
+            if small(ui, icons::RIGHT, "Next keyframe", n.next.is_some(), *theme::TEXT) { if let Some(t) = n.next { editor.seek(t); } }
             let here = n.current.is_some();
             let label = if here { "Remove the keyframe here" } else if animated { "Add a keyframe here" } else { "Animate the intensity (a keyframe here)" };
             if diamond_button(ui, here, label, inside) {
@@ -437,7 +437,7 @@ fn intensity(ui: &mut egui::Ui, editor: &mut Editor, clip: &Clip, lut: &LutRefer
                     editor.edit("Look intensity", |p| model::set_lut_intensity(p, id, value, Some(t)));
                 }
             }
-            if small(ui, icons::LEFT, "Previous keyframe", n.previous.is_some(), theme::TEXT) { if let Some(t) = n.previous { editor.seek(t); } }
+            if small(ui, icons::LEFT, "Previous keyframe", n.previous.is_some(), *theme::TEXT) { if let Some(t) = n.previous { editor.seek(t); } }
             ui.label(RichText::new(percent(value)).monospace().color(theme::ACCENT));
         });
     });
@@ -482,7 +482,7 @@ fn diamond_button(ui: &mut egui::Ui, filled: bool, label: &str, enabled: bool) -
     let c = rect.center();
     let d = 5.5;
     let points = vec![c + egui::vec2(0.0, -d), c + egui::vec2(d, 0.0), c + egui::vec2(0.0, d), c + egui::vec2(-d, 0.0)];
-    let colour = if !enabled { theme::LINE } else if filled { theme::AMBER } else if r.hovered() { Color32::WHITE } else { theme::TEXT_DIM };
+    let colour = if !enabled { *theme::LINE } else if filled { theme::AMBER } else if r.hovered() { Color32::WHITE } else { *theme::TEXT_DIM };
     let fill = if filled { colour } else { Color32::TRANSPARENT };
     ui.painter().add(egui::Shape::convex_polygon(points, fill, egui::Stroke::new(1.5_f32, colour)));
     r.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, enabled, label));
@@ -498,13 +498,13 @@ fn look_tile(ui: &mut egui::Ui, look: BuiltInLook, chosen: bool, width: f32) -> 
 fn tile(ui: &mut egui::Ui, title: &str, transform: impl Fn([f64; 3]) -> [f64; 3], chosen: bool, width: f32) -> egui::Response {
     let (rect, r) = ui.allocate_exact_size(egui::vec2(width, width * 0.55 + 24.0), egui::Sense::click());
     let p = ui.painter();
-    p.rect_filled(rect, 5, if r.hovered() { theme::HOVER } else { theme::RAISED });
+    p.rect_filled(rect, crate::ui::theme::corner(5), if r.hovered() { theme::HOVER } else { theme::RAISED });
     let picture = Rect::from_min_size(rect.min + egui::vec2(5.0, 5.0), egui::vec2(width - 10.0, width * 0.55 - 6.0));
     sample(p, picture, &transform);
     let words = if chosen { format!("{}  {title}", icons::CHECK) } else { title.to_string() };
     p.text(Pos2::new(rect.left() + 7.0, rect.bottom() - 11.0), egui::Align2::LEFT_CENTER, words, egui::FontId::proportional(12.5),
-        if chosen { theme::ACCENT } else { theme::TEXT });
-    if chosen { p.rect_stroke(rect, 5, egui::Stroke::new(2.0_f32, theme::ACCENT), egui::StrokeKind::Inside); }
+        if chosen { theme::ACCENT } else { *theme::TEXT });
+    if chosen { p.rect_stroke(rect, crate::ui::theme::corner(5), egui::Stroke::new(2.0_f32, theme::ACCENT), egui::StrokeKind::Inside); }
     r.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::Button, true, chosen, title));
     r
 }

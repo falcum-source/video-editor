@@ -13,6 +13,7 @@ use crate::editor::looks::{self, ClipProperty, Keyframe};
 use crate::editor::Editor;
 use editor_core::color_keyframes::ColorParameter;
 use editor_core::graphics::GraphicParameter;
+use editor_core::masks::{Mask, MaskParameter};
 use editor_core::{Clip, EditError, Easing, GraphicError, Id, Project, Time};
 use egui::{Color32, Pos2, Sense, Stroke, Vec2};
 
@@ -27,7 +28,11 @@ pub enum Target {
     Shape { shape: Id, parameter: GraphicParameter },
     /// A number of the clip's colour (the Color panel).
     Color(ColorParameter),
+    /// A number of one of the clip's masks.
+    Mask { mask: Id, parameter: MaskParameter },
 }
+
+fn mask_of(clip: &Clip, mask: Id) -> Option<Mask> { clip.mask_list().into_iter().flatten().find(|m| m.id == mask) }
 
 fn graphic_error(e: GraphicError) -> EditError { match e { GraphicError::Edit(x) => x, _ => EditError::NoSuchClip } }
 
@@ -44,6 +49,7 @@ impl Target {
             Target::Effect { effect, key } => P::Effect { id: effect, parameter: key.to_string() },
             Target::Shape { shape, parameter } => P::Shape { id: shape, parameter },
             Target::Color(parameter) => P::Color { parameter },
+            Target::Mask { mask, parameter } => P::Mask { id: mask, parameter },
         }
     }
 
@@ -54,6 +60,7 @@ impl Target {
                 .map(|e| e.keys(key).to_vec()).unwrap_or_default(),
             Target::Shape { shape, parameter } => shape_of(clip, shape).and_then(|s| s.parameters.get(parameter.key())).map(|a| a.keyframes.clone()).unwrap_or_default(),
             Target::Color(p) => clip.color_adjustment().keyframes.get(&p).cloned().unwrap_or_default(),
+            Target::Mask { mask, parameter } => mask_of(clip, mask).map(|m| m.get(parameter).keyframes.clone()).unwrap_or_default(),
         }
     }
 
@@ -65,6 +72,7 @@ impl Target {
                 .map(|e| e.value(key, clip.source_time(time))).unwrap_or(0.0),
             Target::Shape { shape, parameter } => shape_of(clip, shape).map_or(parameter.default_value(), |s| s.value(parameter, clip.source_time(time))),
             Target::Color(p) => clip.color_adjustment().value_of(p, clip.source_time(time)),
+            Target::Mask { mask, parameter } => mask_of(clip, mask).map_or(parameter.default_value(), |m| m.value(parameter, clip.source_time(time))),
         }
     }
 
@@ -76,6 +84,7 @@ impl Target {
                 .and_then(|e| e.info().and_then(|k| k.param(key))).map_or((0.0, 1.0), |p| (p.min, p.max)),
             Target::Shape { parameter, .. } => parameter.range(),
             Target::Color(p) => p.range(),
+            Target::Mask { parameter, .. } => parameter.range(),
         }
     }
 
@@ -86,6 +95,7 @@ impl Target {
             Target::Effect { .. } => self.value(clip, clip.start),
             Target::Shape { shape, parameter } => shape_of(clip, shape).and_then(|s| s.parameters.get(parameter.key())).map_or(parameter.default_value(), |a| a.value),
             Target::Color(p) => p.value(&clip.color_adjustment()),
+            Target::Mask { mask, parameter } => mask_of(clip, mask).map_or(parameter.default_value(), |m| m.get(parameter).value),
         }
     }
 
@@ -93,7 +103,8 @@ impl Target {
     pub fn display_factor(self) -> f64 {
         match self {
             Target::Property(ClipProperty::Rotation) | Target::Effect { .. } | Target::Shape { parameter: GraphicParameter::Rotation, .. }
-            | Target::Color(_) => 1.0,
+            | Target::Color(_) | Target::Mask { parameter: MaskParameter::Rotation | MaskParameter::Feather, .. } => 1.0,
+            Target::Mask { .. } => 100.0,
             Target::Shape { .. } => 100.0,
             Target::Property(_) => 100.0,
         }
@@ -107,6 +118,7 @@ pub fn easing_change(target: Target, clip_id: Id, at: Time, easing: Easing) -> i
         Target::Effect { effect, key } => looks::set_effect_keyframe_easing(p, easing, key, effect, clip_id, at),
         Target::Shape { shape, parameter } => p.set_shape_keyframe_easing(easing, parameter, shape, clip_id, at).map_err(graphic_error),
         Target::Color(c) => p.set_color_keyframe_easing(c, easing, clip_id, at),
+        Target::Mask { mask, parameter } => p.set_mask_keyframe_easing(easing, parameter, mask, clip_id, at),
     }
 }
 
@@ -179,13 +191,54 @@ fn diamond(ui: &mut egui::Ui, filled: bool, animated: bool, enabled: bool, size:
     let (rect, r) = ui.allocate_exact_size(Vec2::splat(size), if enabled { Sense::click() } else { Sense::hover() });
     let hovered = enabled && r.hovered();
     if hovered { ui.painter().rect_filled(rect, theme::RADIUS, theme::HOVER); }
-    let colour = if !enabled { theme::TEXT_DIM.gamma_multiply(0.5) } else if animated || hovered { theme::ACCENT } else { theme::TEXT_DIM };
+    let colour = if !enabled { theme::TEXT_DIM.gamma_multiply(0.5) } else if animated || hovered { theme::ACCENT } else { *theme::TEXT_DIM };
     let points = diamond_points(rect.center(), size * 0.27);
     let fill = if filled { colour } else { Color32::TRANSPARENT };
     ui.painter().add(egui::Shape::convex_polygon(points, fill, Stroke::new(1.3_f32, colour)));
     r.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::Button, enabled, filled, label));
     let tip = format!("{label} at the playhead. Right-click for easing.");
     if enabled { r.on_hover_text(tip) } else { r.on_hover_text("Move the playhead into the clip to add a keyframe") }
+}
+
+/// Premiere's stopwatch in front of a value's name: blue while the value is animated. Click it on a value that
+/// isn't animated to start (a keyframe at the playhead), on one that is to stop (its keyframes go).
+pub fn stopwatch(ui: &mut egui::Ui, rect: egui::Rect, editor: &mut Editor, clip: &Clip, target: Target, name: &str) {
+    let now = editor.project().settings.frame_rate.snap(editor.playhead());
+    let keys = target.keys(clip);
+    let animated = !keys.is_empty();
+    let inside = clip.start <= now && now <= clip.end();
+    let enabled = animated || inside;
+    let r = ui.interact(rect, egui::Id::new(("stopwatch", clip.id, target)), if enabled { Sense::click() } else { Sense::hover() });
+    let colour = if animated { theme::ACCENT } else if enabled && r.hovered() { *theme::TEXT } else { *theme::TEXT_DIM };
+    paint_stopwatch(ui.painter(), rect.center(), colour);
+    let label = if animated { format!("Stop animating {name}") } else { format!("Animate {name}") };
+    r.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::Checkbox, enabled, animated, &label));
+    let tip = if animated { format!("{label}: its keyframes go") } else if inside { format!("{label}: a keyframe at the playhead") } else { "Move the playhead into the clip to animate it".to_string() };
+    if r.on_hover_text(tip).clicked() {
+        if animated { clear(editor, clip, target, now); } else { toggle(editor, clip, target, now, false, true); }
+    }
+}
+
+/// A small stopwatch: a ring, the button on top, a hand.
+pub fn paint_stopwatch(p: &egui::Painter, c: Pos2, colour: Color32) {
+    let stroke = Stroke::new(1.2_f32, colour);
+    let centre = c + egui::vec2(0.0, 1.0);
+    p.circle_stroke(centre, 5.0, stroke);
+    p.line_segment([centre + egui::vec2(-1.5, -7.0), centre + egui::vec2(1.5, -7.0)], stroke);
+    p.line_segment([centre + egui::vec2(0.0, -7.0), centre + egui::vec2(0.0, -5.0)], stroke);
+    p.line_segment([centre, centre + egui::vec2(2.0, -2.5)], stroke);
+}
+
+/// One value's keyframes in Effect Controls' small timeline: shapes at their times, filled where the playhead is.
+pub fn paint_lane(p: &egui::Painter, clip: &Clip, target: Target, x: egui::Rangef, y: f32, now: Time) {
+    let span = (clip.end() - clip.start).as_seconds().max(1e-6);
+    for k in target.keys(clip) {
+        let Some(t) = clip.key_position(&k) else { continue };
+        let at = x.min + ((t - clip.start).as_seconds() / span) as f32 * x.span();
+        let filled = t == now;
+        let fill = if filled { theme::ACCENT } else { *theme::TEXT_DIM };
+        paint_key(p, egui::pos2(at, y), 4.5, KeyShape::of(k.easing), fill, Stroke::new(1.0_f32, Color32::from_black_alpha(160)));
+    }
 }
 
 /// The four corners of a diamond around `c`, `r` from it.
@@ -211,6 +264,8 @@ fn toggle(editor: &mut Editor, clip: &Clip, target: Target, now: Time, filled: b
         Target::Color(c) if filled => p.remove_color_keyframe(c, id, now),
         Target::Color(c) if first => p.set_color_keyframing(c, true, id, now),
         Target::Color(c) => p.set_color_value(c, value, id, Some(now)),
+        Target::Mask { mask, parameter } if filled => p.remove_mask_keyframe(parameter, mask, id, now),
+        Target::Mask { mask, parameter } => p.set_mask_keyframe(parameter, mask, id, now, value, Easing::Linear),
     });
 }
 
@@ -229,6 +284,12 @@ fn clear(editor: &mut Editor, clip: &Clip, target: Target, now: Time) {
         Target::Effect { effect, key } => looks::set_effect_keyframing(p, false, key, effect, id, now),
         Target::Shape { shape, parameter } => p.set_shape_keyframing(false, parameter, shape, id, now).map_err(graphic_error),
         Target::Color(c) => p.set_color_keyframing(c, false, id, now),
+        Target::Mask { mask, parameter } => {
+            // As an effect setting: it keeps the value it has at the playhead.
+            let v = target.value(clip, now.clamped(clip.start, clip.end()));
+            p.clear_mask_keyframes(parameter, mask, id)?;
+            p.set_mask_parameter(parameter, mask, id, v, None)
+        }
     });
 }
 

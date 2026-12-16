@@ -13,7 +13,7 @@ final class NearbyTransfer: ObservableObject {
         let text: String
     }
     @Published private(set) var question: Prompt?
-    @Published var progress: Double?
+    @Published var progress: NearbyProgress?
     @Published var received: [URL] = []
     @Published var busy = false
     private var browser: NWBrowser?
@@ -174,6 +174,18 @@ final class NearbyTransfer: ObservableObject {
         start(NWConnection(to: endpoint, using: .tcp))
     }
 
+    /// While hashing a retained prefix there may be no pending socket operation
+    /// to fail for minutes. Stop local reads on a confirmed connection failure.
+    /// After finalization starts only the transfer task knows if a copy was saved.
+    func disconnected() {
+        guard !finalizing else { return }
+        if question != nil {
+            stop("The other device disconnected. Connect again to continue.")
+        } else if progress?.checking == true {
+            stop("Disconnected while checking saved data. Retry the same files in the same order to resume.")
+        }
+    }
+
     private func start(_ connection: NWConnection) {
         listener?.cancel()
         listener = nil
@@ -186,8 +198,8 @@ final class NearbyTransfer: ObservableObject {
             switch state {
             case .failed, .cancelled:
                 Task { @MainActor in
-                    guard let self, let connection, self.link === connection, self.question != nil else { return }
-                    self.stop("The other device disconnected. Connect again to continue.")
+                    guard let self, let connection, self.link === connection else { return }
+                    self.disconnected()
                 }
             default: break
             }
@@ -199,12 +211,13 @@ final class NearbyTransfer: ObservableObject {
                 try await channel.pair(sending: files != nil) { code in
                     try await self.ask("Compare this code on both devices\n" + code)
                 }
-                let update: NearbyLink.Update = { file, bytes in
+                let update: NearbyLink.Update = { file, sample in
                     await MainActor.run {
                         guard !Task.isCancelled else { return }
-                        let direction = files == nil ? "Receiving" : "Sending"
-                        self.progress = file.size == 0 ? 1 : Double(bytes) / Double(file.size)
-                        self.status = "\(direction) \(file.i + 1) of \(self.count)\n\(file.name)"
+                        let action = sample.checking ? "Verifying ·" : (files == nil ? "Receiving" : "Sending")
+                        let title = "\(action) \(file.i + 1) of \(self.count)\n\(file.name)"
+                        if self.status != title { self.status = title }
+                        self.progress = sample
                     }
                 }
                 if let files {

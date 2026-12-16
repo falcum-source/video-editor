@@ -312,7 +312,7 @@ impl Mixer {
         let submix = matches!(strip, MixStrip::Submix(_));
         let fill = if master { theme::BG } else if submix { theme::PANEL } else { theme::RAISED };
         let picked = self.picked.contains(&strip);
-        ui.painter().rect(rect, CornerRadius::same(theme::RADIUS), fill,
+        ui.painter().rect(rect, CornerRadius::same(*theme::RADIUS), fill,
             if picked { Stroke::new(2.0_f32, theme::ACCENT) } else { Stroke::new(1.0_f32, theme::LINE) }, egui::StrokeKind::Inside);
         let p = editor.project();
         let heard = media::mix::with_solo_safe(p);
@@ -335,7 +335,7 @@ impl Mixer {
         if let MixStrip::Track(id) = strip {
             if let Some(index) = p.tracks.iter().position(|t| t.id == id) {
                 let band = Rect::from_min_size(rect.min + Vec2::new(1.0, 1.0), Vec2::new(rect.width() - 2.0, 4.0));
-                ui.painter().rect_filled(band, CornerRadius { nw: theme::RADIUS, ne: theme::RADIUS, sw: 0, se: 0 },
+                ui.painter().rect_filled(band, CornerRadius { nw: *theme::RADIUS, ne: *theme::RADIUS, sw: 0, se: 0 },
                     super::timeline::track_colour(p, index).gamma_multiply(if audible { 1.0 } else { 0.4 }));
             }
         }
@@ -425,7 +425,7 @@ impl Mixer {
         let value = Rect::from_min_size(Pos2::new(inner.left(), bottom), Vec2::new(inner.width(), 16.0));
         ui.painter().rect_filled(value, CornerRadius::same(2), theme::BG);
         ui.painter().text(value.center(), Align2::CENTER_CENTER, format!("{} dB", db_text(volume)),
-            FontId::monospace(theme::SMALL_SIZE), if audible { theme::ACCENT } else { theme::TEXT_DIM });
+            FontId::monospace(theme::SMALL_SIZE), if audible { theme::ACCENT } else { *theme::TEXT_DIM });
         let name_pos = Pos2::new(inner.center().x, inner.bottom() - 7.0);
         let shown = if name.chars().count() > 11 { format!("{}…", name.chars().take(10).collect::<String>()) } else { name.clone() };
         let name_r = ui.interact(Rect::from_center_size(name_pos, Vec2::new(inner.width(), 14.0)), ui.id().with(("strip name", strip)), Sense::click());
@@ -456,7 +456,7 @@ impl Mixer {
             });
         }
         ui.painter().text(name_pos, Align2::CENTER_CENTER, shown, FontId::proportional(theme::SMALL_SIZE),
-            if master || submix { theme::ACCENT } else { theme::TEXT });
+            if master || submix { theme::ACCENT } else { *theme::TEXT });
     }
 
     /// "FX" and how many effects the strip has; opens its effects window.
@@ -465,10 +465,10 @@ impl Mixer {
         let label = if count == 0 { "FX".to_string() } else { format!("FX {count}") };
         let r = ui.interact(rect, ui.id().with(("fx", strip)), Sense::click());
         r.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::Button, true, open, format!("{name} effects")));
-        let fill = if open { theme::ACCENT_FILL } else if r.hovered() { theme::HOVER } else { theme::PANEL };
+        let fill = if open { theme::ACCENT_FILL } else if r.hovered() { *theme::HOVER } else { *theme::PANEL };
         ui.painter().rect(rect, CornerRadius::same(2), fill, Stroke::new(1.0_f32, theme::LINE), egui::StrokeKind::Inside);
         ui.painter().text(rect.center(), Align2::CENTER_CENTER, label, theme::bold(theme::SMALL_SIZE),
-            if open { theme::BG } else if count > 0 { theme::ACCENT } else { theme::TEXT_DIM });
+            if open { *theme::BG } else if count > 0 { theme::ACCENT } else { *theme::TEXT_DIM });
         let r = r.on_hover_text(format!("Effects on everything through {name}: EQ, compressor, limiter, reverb… (right-click to copy or paste them)"));
         if r.clicked() {
             self.effects_open = if open { None } else { Some(strip) };
@@ -579,7 +579,7 @@ impl Mixer {
         let sends = p.track_mix(track).sends;
         let submixes: Vec<(Id, String)> = p.mix().submixes.iter().map(|s| (s.id, s.name.clone())).collect();
         let label = if sends.is_empty() { "Sends".to_string() } else { format!("Sends {}", sends.len()) };
-        let button = egui::Button::new(RichText::new(label).size(theme::SMALL_SIZE).color(if sends.is_empty() { theme::TEXT_DIM } else { theme::ACCENT }))
+        let button = egui::Button::new(RichText::new(label).size(theme::SMALL_SIZE).color(if sends.is_empty() { *theme::TEXT_DIM } else { theme::ACCENT }))
             .min_size(rect.size());
         ui.scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| {
             let (r, _) = egui::containers::menu::MenuButton::from_button(button).ui(ui, |ui| {
@@ -659,7 +659,7 @@ impl Mixer {
         let centre = Pos2::new(rect.center().x, rect.top() + 14.0);
         let radius = 11.0;
         let active = r.hovered() || r.dragged();
-        painter.circle(centre, radius, theme::PANEL, Stroke::new(1.0_f32, if active { theme::ACCENT } else { theme::LINE }));
+        painter.circle(centre, radius, theme::PANEL, Stroke::new(1.0_f32, if active { theme::ACCENT } else { *theme::LINE }));
         // From −135° (full left) to +135° (full right), 0 being straight up.
         let angle = |v: f64| (v as f32) * 135f32.to_radians();
         let point = |a: f32, r: f32| centre + Vec2::new(a.sin() * r, -a.cos() * r);
@@ -669,7 +669,7 @@ impl Mixer {
         if pan.abs() > 0.005 { painter.add(egui::Shape::line(arc, Stroke::new(2.0_f32, theme::ACCENT))); }
         painter.line_segment([centre, point(a1, radius - 2.0)], Stroke::new(2.0_f32, theme::TEXT));
         painter.text(Pos2::new(rect.center().x, rect.bottom() - 5.0), Align2::CENTER_CENTER, pan_text(pan),
-            FontId::proportional(theme::SMALL_SIZE - 0.5), theme::TEXT_DIM);
+            FontId::proportional(theme::SMALL_SIZE - 0.5), *theme::TEXT_DIM);
     }
 
     /// A fader: drag the cap (Shift for fine moves), double-click for 0 dB.
@@ -720,7 +720,7 @@ impl Mixer {
                 Stroke::new(1.0_f32, if strong { theme::TEXT_DIM } else { theme::LINE }));
             let label = if db > 0.0 { format!("+{db:.0}") } else { format!("{db:.0}").replace('-', "−") };
             painter.text(Pos2::new(rect.right(), y), Align2::RIGHT_CENTER, label, FontId::proportional(8.5),
-                if strong { theme::TEXT } else { theme::TEXT_DIM });
+                if strong { *theme::TEXT } else { *theme::TEXT_DIM });
         }
         let cap = Rect::from_center_size(Pos2::new(slot_x, y_of(fader_position(volume))), Vec2::new(16.0, 9.0));
         let lit = r.hovered() || r.dragged();
@@ -826,7 +826,7 @@ impl Mixer {
         let recording = self.recording.is_some();
         ui.scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| {
             ui.spacing_mut().interact_size.y = rect.height();
-            let colour = match current { Mode::Read => theme::TEXT_DIM, _ => theme::AMBER };
+            let colour = match current { Mode::Read => *theme::TEXT_DIM, _ => theme::AMBER };
             let marked = if has_volume || has_pan { format!("{} {}", current.title(), icons::DIAMOND) } else { current.title().to_string() };
             ui.add_enabled_ui(!recording, |ui| {
                 egui::ComboBox::from_id_salt(("automation", strip))
@@ -870,7 +870,7 @@ impl Mixer {
                     ui.label(RichText::new(format!("{:.1} LU", report.loudness_range)).monospace().color(colour));
                     ui.label(RichText::new("True peak").color(theme::TEXT_DIM));
                     let over = report.true_peak.is_some_and(|p| p > LoudnessTarget::TRUE_PEAK_CEILING);
-                    ui.label(RichText::new(level_text(report.true_peak, "dBTP")).monospace().color(if over { theme::DANGER } else { colour }));
+                    ui.label(RichText::new(level_text(report.true_peak, "dBTP")).monospace().color(if over { theme::DANGER } else { *colour }));
                     if stale { ui.label(RichText::new("(the mix changed since)").small().color(theme::TEXT_DIM)); }
                 }
                 None => { ui.label(RichText::new("Not measured yet").color(theme::TEXT_DIM)); }
@@ -1044,9 +1044,9 @@ const ACCENT_SOLO: Color32 = Color32::from_rgb(236, 214, 92);
 fn letter_button(ui: &mut Ui, rect: Rect, letter: &str, on: bool, colour: Color32, label: &str) -> Response {
     let r = ui.interact(rect, ui.id().with((label, rect.min.x as i32, rect.min.y as i32)), Sense::click());
     r.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::Checkbox, true, on, label));
-    let fill = if on { colour } else if r.hovered() { theme::HOVER } else { theme::PANEL };
-    ui.painter().rect(rect, CornerRadius::same(2), fill, Stroke::new(1.0_f32, if on { colour } else { theme::LINE }), egui::StrokeKind::Inside);
-    ui.painter().text(rect.center(), Align2::CENTER_CENTER, letter, theme::bold(theme::SMALL_SIZE), if on { theme::BG } else { theme::TEXT_DIM });
+    let fill = if on { colour } else if r.hovered() { *theme::HOVER } else { *theme::PANEL };
+    ui.painter().rect(rect, CornerRadius::same(2), fill, Stroke::new(1.0_f32, if on { colour } else { *theme::LINE }), egui::StrokeKind::Inside);
+    ui.painter().text(rect.center(), Align2::CENTER_CENTER, letter, theme::bold(theme::SMALL_SIZE), if on { *theme::BG } else { *theme::TEXT_DIM });
     r.on_hover_text(label)
 }
 
@@ -1086,7 +1086,7 @@ fn meter(ui: &mut Ui, state: &MeterState, rect: Rect, rms: bool, silenced: bool)
         if rms { fill(state.rms[ch], 1.0); }
         if state.hold[ch] > METER_FLOOR {
             let y = meter_y(bar, state.hold[ch]);
-            let colour = if state.hold[ch] >= 0.0 { theme::DANGER } else { theme::TEXT };
+            let colour = if state.hold[ch] >= 0.0 { theme::DANGER } else { *theme::TEXT };
             painter.line_segment([Pos2::new(bar.left(), y), Pos2::new(bar.right(), y)], Stroke::new(1.5_f32, dim(colour, 1.0)));
         }
     }

@@ -7,10 +7,11 @@ struct PanelWorkspace<Content: View>: View {
     @Binding var browserPercent: Int
     let resizingEnabled: Bool
     let restore: () -> Void
+    let select: (EditorPane) -> Void
     @ViewBuilder let content: (EditorPane) -> Content
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    private let slate = Color(red: 0.106, green: 0.118, blue: 0.149)
+    private let slate = WorkspaceStrip.surface
     private let sky = Color(red: 0.49, green: 0.75, blue: 1)
 
     var body: some View {
@@ -79,7 +80,7 @@ struct PanelWorkspace<Content: View>: View {
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 0) {
                         ForEach(tabs, id: \.self) { item in
-                            Button { arrangement.reveal(item) } label: {
+                            Button { select(item) } label: {
                                 WorkspaceTab(title: item.rawValue, selected: item == pane)
                             }
                             .buttonStyle(.plain)
@@ -99,7 +100,7 @@ struct PanelWorkspace<Content: View>: View {
             menu(pane, dock: dock)
         }
         .frame(height: 44)
-        .background(Studio.canvas)
+        .background { WorkspaceStrip() }
     }
 
     private func menu(_ pane: EditorPane, dock: PanelDock) -> some View {
@@ -130,7 +131,7 @@ struct PanelWorkspace<Content: View>: View {
             if !arrangement.windows.isEmpty {
                 Menu("Bring to front") {
                     ForEach(arrangement.windows, id: \.self) { window in
-                        Button(window.rawValue) { arrangement.reveal(window) }
+                        Button(window.rawValue) { select(window) }
                     }
                 }
             }

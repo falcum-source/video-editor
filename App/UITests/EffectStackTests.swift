@@ -18,6 +18,9 @@ final class EffectStackTests: XCTestCase {
         app.buttons["Effects"].tap()
         let addBlur = app.buttons["effect.add.gaussianBlur"]
         XCTAssertTrue(addBlur.waitForExistence(timeout: 3))
+        XCTAssertEqual(addBlur.label, "Add Gaussian blur")
+        XCTAssertGreaterThanOrEqual(addBlur.frame.width, 44)
+        XCTAssertGreaterThanOrEqual(addBlur.frame.height, 44)
         capture("Effects browser", in: app)
         addBlur.tap()
         let radius = app.sliders["effect.parameter.gaussianBlur.radius"]

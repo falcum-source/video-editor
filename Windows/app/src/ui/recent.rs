@@ -69,7 +69,7 @@ pub fn initials(name: &str) -> String {
 /// the top and bottom, and its initials large in the middle. Rounded at the top, to sit at the top of a card.
 pub fn paint_card(painter: &egui::Painter, rect: Rect, folder: &Path, name: &str, broken: bool) {
     let fill = if broken { Color32::from_rgb(70, 40, 44) } else { card_colour(folder) };
-    let r = crate::ui::theme::PANEL_RADIUS as f32;
+    let r = f32::from(crate::ui::theme::PANEL_RADIUS);
     let corners = egui::epaint::CornerRadiusF32 { nw: r, ne: r, sw: 0.0, se: 0.0 };
     // Lighter at the top, deep at the bottom.
     crate::ui::widgets::gradient_rect_corners(painter, rect, corners, fill.lerp_to_gamma(Color32::WHITE, 0.06), fill.lerp_to_gamma(Color32::BLACK, 0.55));
@@ -101,7 +101,7 @@ pub fn paint_thumbnail(painter: &egui::Painter, rect: Rect, texture: &egui::Text
         Rect::from_min_max(egui::pos2(0.0, (1.0 - k) / 2.0), egui::pos2(1.0, (1.0 + k) / 2.0))
     };
     let r = crate::ui::theme::PANEL_RADIUS;
-    let shape = egui::epaint::RectShape::filled(rect, egui::CornerRadius { nw: r, ne: r, sw: 0, se: 0 }, Color32::WHITE)
+    let shape = egui::epaint::RectShape::filled(rect, egui::CornerRadius { nw: *r, ne: *r, sw: 0, se: 0 }, Color32::WHITE)
         .with_texture(texture.id(), uv);
     painter.add(shape);
     // A light shade along the bottom, so the edge under the picture reads.

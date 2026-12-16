@@ -22,7 +22,7 @@ pub fn ui(ui: &mut egui::Ui, editor: &mut Editor) {
             let (rect, r) = ui.allocate_exact_size(egui::vec2(ui.available_width(), theme::ROW), Sense::click());
             let p = ui.painter();
             if current { p.rect_filled(rect, 0, theme::ACCENT_DIM); } else if r.hovered() { p.rect_filled(rect, 0, theme::HOVER); }
-            let colour = if current { egui::Color32::WHITE } else if is_done { theme::TEXT } else { theme::TEXT_DIM };
+            let colour = if current { egui::Color32::WHITE } else if is_done { *theme::TEXT } else { *theme::TEXT_DIM };
             let text = if name.is_empty() { "Change".to_string() } else { name };
             p.text(egui::pos2(rect.min.x + 8.0, rect.center().y), egui::Align2::LEFT_CENTER, &text, egui::FontId::proportional(theme::TEXT_SIZE), colour);
             let what = if current { format!("{text}: the project as it is now") } else if is_done { format!("{text}: go back to just after it") } else { format!("{text}: undone; click to redo up to it") };

@@ -4,11 +4,8 @@ extern "C" {
 namespace coreimage {
 #include "GradeMath.h"
 
-// HSLSecondary.mask in ColorGrade.swift. Keep the key opaque for the spatial blur.
-// Source alpha is applied exactly once in secondaryCorrection.
-float4 secondarySelection(sample_t s, float3 hue, float3 sat, float3 luma, float inverted) {
-    if (s.a <= 0.0) return float4(0.0, 0.0, 0.0, 1.0);
-    float3 c = s.rgb / s.a;
+// HSLSecondary.mask in ColorGrade.swift. Both paths use the same display-space key.
+static float secondaryWeight(float3 c, float3 hue, float3 sat, float3 luma, float inverted) {
     float2 hs = gradeHueSat(c);
     float d = fmod(abs(hs.x - hue.x), 360.0);
     float y = gradeLuma(c);
@@ -17,14 +14,12 @@ float4 secondarySelection(sample_t s, float3 hue, float3 sat, float3 luma, float
     float l = gradeRamp(y, luma.x - luma.z, luma.x) * (1.0 - gradeRamp(y, luma.y, luma.y + luma.z));
     float m = h * v * l;
     if (inverted > 0.5) m = 1.0 - m;
-    return float4(m, m, m, 1.0);
+    return m;
 }
 
 // HSLSecondary.apply. settings: saturation, brightness, contrast factor, preview mode.
-float4 secondaryCorrection(sample_t s, sample_t mask, float2 turn, float4 settings, float3 balance) {
-    if (s.a <= 0.0) return s;
-    float3 c = s.rgb / s.a;
-    float m = clamp(mask.r, 0.0, 1.0);
+static float3 secondaryColor(float3 c, float weight, float2 turn, float4 settings, float3 balance) {
+    float m = clamp(weight, 0.0, 1.0);
     float3 result;
     if (settings.w > 2.5) {
         result = float3(m);
@@ -39,7 +34,28 @@ float4 secondaryCorrection(sample_t s, sample_t mask, float2 turn, float4 settin
         adjusted = (adjusted - 0.5) * settings.z + 0.5 + balance;
         result = mix(c, adjusted, m);
     }
-    return float4(result * s.a, s.a);
+    return result;
+}
+
+// An unblurred key needs no second branch reading the preceding corrections.
+float4 secondaryPoint(sample_t s, float3 hue, float3 sat, float3 luma, float inverted,
+                      float2 turn, float4 settings, float3 balance) {
+    if (s.a <= 0.0) return s;
+    float3 c = s.rgb / s.a;
+    float m = secondaryWeight(c, hue, sat, luma, inverted);
+    return float4(secondaryColor(c, m, turn, settings, balance) * s.a, s.a);
+}
+
+// For spatial keys blur only the opaque mask. Apply source alpha exactly once.
+float4 secondarySelection(sample_t s, float3 hue, float3 sat, float3 luma, float inverted) {
+    if (s.a <= 0.0) return float4(0.0, 0.0, 0.0, 1.0);
+    float m = secondaryWeight(s.rgb / s.a, hue, sat, luma, inverted);
+    return float4(m, m, m, 1.0);
+}
+
+float4 secondaryCorrection(sample_t s, sample_t mask, float2 turn, float4 settings, float3 balance) {
+    if (s.a <= 0.0) return s;
+    return float4(secondaryColor(s.rgb / s.a, mask.r, turn, settings, balance) * s.a, s.a);
 }
 
 }

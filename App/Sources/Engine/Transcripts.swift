@@ -61,6 +61,42 @@ final class TranscriptStore: ObservableObject {
     var confirmedMicrophones: [UUID: [Int]] { routes.filter { confirmed.contains($0.key) } }
     func sourceStreams(_ id: UUID) -> [Int]? { routes[id] }
 
+    // Session only. Older files contain no evidence of how a number was assigned.
+    // Keep source-word indices for the live scan, never voice features or audio.
+    private(set) var inferredSpeakerWords: [UUID: Set<Int>] = [:]
+    private struct Guess: Equatable {
+        let range: TimeRange
+        let speaker: Int
+
+        init?(_ file: Transcript?, at index: Int) {
+            guard let file, file.words.indices.contains(index), let id = file.words[index].speaker,
+                  file.words[index].speakerCleared != true else { return nil }
+            range = file.words[index].range
+            speaker = id
+        }
+    }
+    private var archivedGuesses: [URL: (streams: [Int]?, words: [Int: Guess])] = [:]
+
+    /// Call only after the disk write succeeds. Editing text or renaming a
+    /// person leaves the assignment alone. Explicitly picking even the same
+    /// number confirms the selected words, not every word with that number.
+    private func updateGuesses(_ file: Transcript, streams: [Int]?, inferred: Bool,
+                               edited: Set<Int> = []) {
+        let id = file.mediaID, old = all[id]
+        var kept: Set<Int> = []
+        if streams == routes[id], let prior = inferredSpeakerWords[id] {
+            for i in prior where !edited.contains(i) {
+                if let guess = Guess(file, at: i), guess == Guess(old, at: i) { kept.insert(i) }
+            }
+        }
+        if inferred {
+            for i in file.words.indices where !edited.contains(i) && file.words[i].speaker != nil {
+                if Guess(old, at: i) == nil && file.words[i].speakerCleared != true { kept.insert(i) }
+            }
+        }
+        inferredSpeakerWords[id] = kept.isEmpty ? nil : kept
+    }
+
     private var sources: [UUID: String] = [:]
     // Local to the editable project. Portable archives use the actual filename
     // saved in StoredTranscript and never need the optimiser's history.
@@ -118,6 +154,7 @@ final class TranscriptStore: ObservableObject {
         let data = try record.encoded()
         _ = try checkedOriginal(transcript.mediaID)
         try data.write(to: file(transcript.mediaID), options: .atomic)
+        updateGuesses(transcript, streams: record.streams, inferred: false)
         routes[transcript.mediaID] = record.streams
         if !keep { confirmed.remove(transcript.mediaID) }
         all[transcript.mediaID] = transcript
@@ -161,7 +198,8 @@ final class TranscriptStore: ObservableObject {
 
     /// Stage the replacement files beside the originals. Publish the entire set only after every write succeeds.
     func saveDetected(_ changes: [UUID: Transcript], streams: [UUID: [Int]] = [:],
-                      chosen: Set<UUID> = []) throws {
+                      chosen: Set<UUID> = [], inferred: Bool = false,
+                      editedSpeakers: [UUID: Set<Int>] = [:]) throws {
         guard !changes.isEmpty else { return }
         let fm = FileManager.default
         // Project archives skip hidden folders, including backups retained after a failed rollback.
@@ -210,7 +248,11 @@ final class TranscriptStore: ObservableObject {
             }
             throw error
         }
-        for id in changes.keys where streams[id] != nil { routes[id] = streams[id]?.sorted() }
+        for (id, file) in changes {
+            let route = streams[id]?.sorted() ?? routes[id]
+            updateGuesses(file, streams: route, inferred: inferred, edited: editedSpeakers[id] ?? [])
+            routes[id] = route
+        }
         confirmed = next
         all.merge(changes) { _, detected in detected }
     }
@@ -343,6 +385,21 @@ final class TranscriptStore: ObservableObject {
         var active = all
         for (id, _, to) in changes {
             let next = rebound[id]?.record ?? incoming[id]?.1
+            // The optimiser keeps the same audio. Other sources must never
+            // inherit marks, including when Undo restores an old recording.
+            if rebound[id] == nil {
+                if let (url, _) = outgoing[id] {
+                    var saved: [Int: Guess] = [:]
+                    for i in inferredSpeakerWords[id] ?? [] { saved[i] = Guess(all[id], at: i) }
+                    archivedGuesses[url] = saved.isEmpty ? nil : (routes[id], saved)
+                }
+                inferredSpeakerWords[id] = nil
+                if let (url, record, _) = incoming[id], let saved = archivedGuesses.removeValue(forKey: url),
+                   saved.streams == record.streams {
+                    let kept = saved.words.keys.filter { saved.words[$0] == Guess(record.value, at: $0) }
+                    if !kept.isEmpty { inferredSpeakerWords[id] = Set(kept) }
+                }
+            }
             sources[id] = to
             if next?.confirmed == true { confirmed.insert(id) } else { confirmed.remove(id) }
             routes[id] = next?.streams
@@ -354,6 +411,7 @@ final class TranscriptStore: ObservableObject {
     func remove(_ mediaID: UUID) {
         try? FileManager.default.removeItem(at: file(mediaID))
         confirmed.remove(mediaID)
+        inferredSpeakerWords[mediaID] = nil
         routes[mediaID] = nil
         all[mediaID] = nil
     }

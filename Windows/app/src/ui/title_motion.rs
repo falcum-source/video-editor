@@ -120,7 +120,7 @@ fn tile(ui: &mut egui::Ui, preset: &MotionPreset, on: bool, width: f32) -> egui:
     let frame = Rect::from_min_size(rect.min, egui::vec2(width, 40.0));
     let p = ui.painter();
     p.rect_filled(frame, theme::RADIUS, if r.hovered() { theme::HOVER } else { theme::MONITOR });
-    p.rect_stroke(frame, theme::RADIUS, egui::Stroke::new(1.0_f32, if on { theme::ACCENT } else { theme::LINE }), egui::StrokeKind::Inside);
+    p.rect_stroke(frame, theme::RADIUS, egui::Stroke::new(1.0_f32, if on { theme::ACCENT } else { *theme::LINE }), egui::StrokeKind::Inside);
     let words = ["Your", "title"];
     let t = if r.hovered() { ui.ctx().request_repaint(); ui.input(|i| i.time) } else { 1.4 };
     let states = tile_state(preset, words.len(), t);
@@ -139,7 +139,7 @@ fn tile(ui: &mut egui::Ui, preset: &MotionPreset, on: bool, width: f32) -> egui:
         x += w + gap;
     }
     p.text(egui::pos2(rect.center().x, rect.max.y - 7.0), egui::Align2::CENTER_CENTER, preset.name,
-        egui::FontId::proportional(theme::SMALL_SIZE), if on { Color32::WHITE } else { theme::TEXT_DIM });
+        egui::FontId::proportional(theme::SMALL_SIZE), if on { Color32::WHITE } else { *theme::TEXT_DIM });
     r.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::SelectableLabel, true, on, format!("{} title motion", preset.name)));
     r.on_hover_text(format!("{}: in {}, out {}", preset.name, preset.in_style, preset.out_style))
 }

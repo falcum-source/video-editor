@@ -70,7 +70,7 @@ impl MarkersPanel {
             ui.spacing_mut().item_spacing.y = 2.0;
             for m in shown {
                 let here = rate.snap(m.time) == rate.snap(playhead);
-                let frame = egui::Frame::new().fill(if here { theme::ACCENT_DIM } else { theme::RAISED }).corner_radius(theme::RADIUS)
+                let frame = egui::Frame::new().fill(if here { *theme::ACCENT_DIM } else { *theme::RAISED }).corner_radius(theme::RADIUS)
                     .inner_margin(egui::Margin::symmetric(6, 4));
                 let row = frame.show(ui, |ui| {
                     ui.set_width(ui.available_width());

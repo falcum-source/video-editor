@@ -23,6 +23,7 @@ struct ColourGrading: View {
     let clip: Clip
     @State private var tool = Tool.wheels
     @State private var measuring = false
+    @State private var selectedCorrection = 0
 
     // The analyser can read file-backed video and photos only.
     private var measurable: Bool {
@@ -68,6 +69,7 @@ struct ColourGrading: View {
                 .allowsHitTesting(sectionEnabled)
                 .opacity(sectionEnabled ? 1 : 0.55)
                 Divider()
+                GradeCubeExport(model: model, clip: clip)
                 Button("Reset grade") {
                     guard model.selection == clip.id, !model.isDragging else { return }
                     model.player.pause()
@@ -89,8 +91,11 @@ struct ColourGrading: View {
         .onChange(of: measurable) { _, available in
             if !available && tool == .match { tool = .wheels }
         }
-        if clip.color.grade.active.secondary?.showMask == true {
-            Button("Hide HSL mask") { grade.wrappedValue.secondary?.showMask = false }
+        .onChange(of: clip.id) { _, _ in selectedCorrection = 0 }
+        .onChange(of: corrections.count) { _, _ in selectedCorrection = currentIndex }
+        if hasMask {
+            Button(corrections.count > 1 ? "Hide all HSL masks" : "Hide HSL mask", action: hideMasks)
+                .disabled(model.isDragging)
                 .frame(minHeight: 44)
         }
     }
@@ -200,12 +205,102 @@ struct ColourGrading: View {
         }
     }
 
+    private var corrections: [HSLSecondary] { clip.color.grade.secondaries }
+    private var currentIndex: Int { min(selectedCorrection, max(0, corrections.count - 1)) }
+    private var hasMask: Bool { corrections.contains(where: \.showMask) }
+
+    private func changeCorrections(_ name: String, select: Int, _ edit: (inout [HSLSecondary]) -> Void) {
+        guard model.selection == clip.id, !model.isDragging,
+              model.project.clip(clip.id)?.color.grade.secondaries == corrections else { return }
+        model.player.pause()
+        if model.adjustGrade(name, { edit(&$0.secondaries) }) { selectedCorrection = select }
+    }
+
+    private func hideMasks() {
+        changeCorrections("Hide HSL masks", select: currentIndex) { stack in
+            for i in stack.indices { stack[i].showMask = false }
+        }
+    }
+
+    private func correctionBar(_ index: Int) -> some View {
+        let count = corrections.count
+        return HStack(spacing: 2) {
+            Menu {
+                ForEach(Array(corrections.enumerated()), id: \.offset) { i, entry in
+                    Button {
+                        selectedCorrection = i
+                    } label: {
+                        Label("HSL \(i + 1) · \(Int(entry.hue.rounded()))°",
+                              systemImage: index == i ? "checkmark" : (entry.showMask ? "eye" : "circle"))
+                    }
+                    .accessibilityIdentifier("grade.hsl.choose.\(i)")
+                }
+            } label: {
+                HStack(spacing: 5) {
+                    if corrections.indices.contains(index) {
+                        Circle().fill(Color(hue: corrections[index].hue / 360, saturation: 0.75, brightness: 1))
+                            .frame(width: 10, height: 10)
+                    }
+                    Text(count == 0 ? "HSL" : "HSL \(index + 1)/\(count)").lineLimit(1)
+                    Image(systemName: "chevron.down").font(.caption2)
+                }
+                .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                .contentShape(Rectangle())
+            }
+            .disabled(count < 2)
+            .accessibilityLabel("Selected HSL correction")
+            .accessibilityValue(count == 0 ? "None" : "\(index + 1) of \(count)")
+            .accessibilityIdentifier("grade.hsl.selection")
+            Button {
+                changeCorrections("Add HSL correction", select: count) { $0.append(HSLSecondary()) }
+            } label: {
+                Image(systemName: "plus").frame(width: 44, height: 44).contentShape(Rectangle())
+            }
+            .accessibilityLabel("Add HSL correction")
+            .disabled(count >= ColorGrade.maxSecondaries)
+            Menu {
+                Button("Move earlier", systemImage: "arrow.up") {
+                    changeCorrections("Move HSL correction", select: index - 1) { $0.swapAt(index, index - 1) }
+                }.disabled(index == 0)
+                Button("Move later", systemImage: "arrow.down") {
+                    changeCorrections("Move HSL correction", select: index + 1) { $0.swapAt(index, index + 1) }
+                }.disabled(index + 1 >= count)
+                if hasMask {
+                    Button("Hide all HSL masks", systemImage: "eye.slash", action: hideMasks)
+                }
+                Button("Remove HSL correction", systemImage: "trash", role: .destructive) {
+                    changeCorrections("Remove HSL correction", select: max(0, min(index, count - 2))) {
+                        $0.remove(at: index)
+                    }
+                }
+            } label: {
+                Image(systemName: "ellipsis").frame(width: 44, height: 44).contentShape(Rectangle())
+            }
+            .accessibilityLabel("HSL correction options")
+            .disabled(count == 0)
+        }
+        .disabled(model.isDragging)
+    }
+
     @ViewBuilder private var secondary: some View {
+        let index = currentIndex
         let key = Binding<HSLSecondary>(
-            get: { grade.wrappedValue.secondary ?? HSLSecondary() },
-            set: { grade.wrappedValue.secondary = $0 }
+            get: {
+                let stack = grade.wrappedValue.secondaries
+                return stack.indices.contains(index) ? stack[index] : HSLSecondary()
+            },
+            set: { value in
+                var updated = grade.wrappedValue
+                if updated.secondaries.isEmpty && index == 0 {
+                    updated.secondaries.append(value)
+                } else if updated.secondaries.indices.contains(index) {
+                    updated.secondaries[index] = value
+                } else { return }
+                grade.wrappedValue = updated
+            }
         )
-        if measurable { SecondaryEyedropper(model: model, clip: clip).id(clip.id) }
+        correctionBar(index)
+        if measurable { SecondaryEyedropper(model: model, clip: clip, index: index).id(clip.id) }
         Toggle("Show HSL mask", isOn: key.showMask).frame(minHeight: 44)
         if key.wrappedValue.showMask {
             Picker("Mask preview", selection: key.maskPreview) {
@@ -235,8 +330,14 @@ struct ColourGrading: View {
         GradeSlider(model: model, label: "Hue shift", value: key.hueShift, limits: -180...180, degrees: true)
         GradeSlider(model: model, label: "Saturation scale", value: key.saturation, limits: 0...2)
         GradeSlider(model: model, label: "Brightness", value: key.brightness, limits: -1...1)
-        Button("Reset HSL") { grade.wrappedValue.secondary = nil }
-            .frame(minHeight: 44).disabled(clip.color.grade.secondary == nil)
+        Button("Reset HSL") {
+            changeCorrections("Reset HSL", select: index) { stack in
+                if stack.count == 1 { stack.removeAll() } else { stack[index] = HSLSecondary() }
+            }
+        }
+        .frame(minHeight: 44)
+        .disabled(corrections.isEmpty || model.isDragging)
+        .accessibilityHint("Reset only the selected HSL correction.")
     }
 
     private func thresholds(_ name: String, low: Binding<Double>, high: Binding<Double>,

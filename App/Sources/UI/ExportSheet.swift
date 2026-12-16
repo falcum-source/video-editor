@@ -200,23 +200,19 @@ struct ExportSheet: View {
             if platform != nil {
                 Button("Keep settings without site checks") { platform = nil }
             }
-            ForEach(SocialPlatform.allCases) { site in
-                let choices = options.filter { $0.platform == site }
-                if !choices.isEmpty {
-                    Section(site.title) {
-                        ForEach(choices) { preset in
-                            Button(preset.title) {
-                                draft = ExportDraft(preset.settings, project: model.rootProject.settings)
-                                platform = preset
-                            }
-                        }
-                    }
+            // Every preset already names its site. Keep the portrait presets together
+            // at the top even when the system opens the menu above the button.
+            ForEach(options) { preset in
+                Button(preset.title) {
+                    draft = ExportDraft(preset.settings, project: model.rootProject.settings)
+                    platform = preset
                 }
             }
         } label: {
             LabeledContent("Publish to", value: platform?.title ?? "Choose a site")
                 .frame(minHeight: 44).contentShape(Rectangle())
         }
+        .menuOrder(.fixed)
         .accessibilityLabel("Platform preset")
         .accessibilityValue(platform?.title ?? "Choose a site")
     }

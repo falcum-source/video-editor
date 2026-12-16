@@ -304,7 +304,7 @@ impl ProjectsScreen {
             }
         }
         egui::TopBottomPanel::bottom("projects-status").exact_height(theme::STATUS_HEIGHT).show_separator_line(false)
-            .frame(egui::Frame::new().fill(theme::BG).inner_margin(egui::Margin::symmetric(10, 0)))
+            .frame(egui::Frame::new().fill(*theme::BG).inner_margin(egui::Margin::symmetric(10, 0)))
             .show(ctx, |ui| {
                 ui.horizontal_centered(|ui| {
                     let n = self.projects.len();
@@ -328,7 +328,7 @@ impl ProjectsScreen {
                 });
             });
         egui::CentralPanel::default()
-            .frame(egui::Frame::new().fill(theme::BG).inner_margin(egui::Margin::symmetric(32, 20)))
+            .frame(egui::Frame::new().fill(*theme::BG).inner_margin(egui::Margin::symmetric(32, 20)))
             .show(ctx, |ui| {
                 let full = ui.available_rect_before_wrap();
                 let width = full.width().min(1100.0);
@@ -359,7 +359,7 @@ impl ProjectsScreen {
             let (mark, _) = ui.allocate_exact_size(egui::vec2(52.0, 52.0), Sense::hover());
             let p = ui.painter();
             widgets::gradient_rect(p, mark, 12.0, egui::Color32::from_rgb(44, 86, 138), egui::Color32::from_rgb(22, 44, 76));
-            p.rect_stroke(mark, 12, egui::Stroke::new(1.0_f32, egui::Color32::from_rgb(70, 116, 170)), egui::StrokeKind::Inside);
+            p.rect_stroke(mark, crate::ui::theme::corner(12), egui::Stroke::new(1.0_f32, egui::Color32::from_rgb(70, 116, 170)), egui::StrokeKind::Inside);
             p.text(mark.center(), egui::Align2::CENTER_CENTER, icons::FILM, egui::FontId::proportional(24.0), theme::ACCENT);
             ui.add_space(8.0);
             ui.vertical(|ui| {
@@ -404,10 +404,10 @@ impl ProjectsScreen {
             ui.label(RichText::new("Recent projects").font(theme::bold(theme::HEADING_SIZE)).color(theme::TEXT));
             if !self.projects.is_empty() {
                 let n = if self.query.trim().is_empty() { self.projects.len().to_string() } else { format!("{} of {}", self.visible().len(), self.projects.len()) };
-                let g = ui.painter().layout_no_wrap(n, theme::bold(theme::SMALL_SIZE), theme::TEXT_DIM);
+                let g = ui.painter().layout_no_wrap(n, theme::bold(theme::SMALL_SIZE), *theme::TEXT_DIM);
                 let (chip, _) = ui.allocate_exact_size(g.size() + egui::vec2(12.0, 4.0), Sense::hover());
-                ui.painter().rect_filled(chip, 9, theme::RAISED);
-                ui.painter().galley(chip.center() - g.size() / 2.0, g, theme::TEXT_DIM);
+                ui.painter().rect_filled(chip, crate::ui::theme::corner(9), theme::RAISED);
+                ui.painter().galley(chip.center() - g.size() / 2.0, g, *theme::TEXT_DIM);
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     let r = ui.add(egui::TextEdit::singleline(&mut self.query).hint_text(RichText::new(format!("{}  Search projects", icons::SEARCH)).color(theme::TEXT_FAINT))
                         .desired_width(240.0).margin(egui::vec2(8.0, 4.0)));
@@ -422,7 +422,7 @@ impl ProjectsScreen {
             return go;
         }
         if self.projects.is_empty() {
-            egui::Frame::new().fill(theme::PANEL).stroke(egui::Stroke::new(1.0_f32, theme::LINE)).corner_radius(theme::PANEL_RADIUS).show(ui, |ui| {
+            egui::Frame::new().fill(*theme::PANEL).stroke(egui::Stroke::new(1.0_f32, theme::LINE)).corner_radius(theme::PANEL_RADIUS).show(ui, |ui| {
                 ui.set_min_size(egui::vec2(ui.available_width(), 220.0_f32.min(ui.available_height())));
                 widgets::empty_state(ui, icons::FILM, "No projects yet", "Make one with New project, then import your videos, sounds and pictures.");
             });
@@ -549,19 +549,19 @@ impl ProjectsScreen {
                 let format = match (e.size, e.rate) { (Some((w, h)), Some(r)) => format!("{w}×{h} · {}", widgets::rate_text(r)), _ => "—".into() };
                 let mut job = egui::text::LayoutJob::default();
                 job.append(&length, 0.0, egui::text::TextFormat { font_id: theme::timecode(theme::SMALL_SIZE), color: theme::ACCENT, ..Default::default() });
-                job.append(&format!("   {format}"), 0.0, egui::text::TextFormat { font_id: egui::FontId::proportional(theme::SMALL_SIZE), color: theme::TEXT_DIM, ..Default::default() });
+                job.append(&format!("   {format}"), 0.0, egui::text::TextFormat { font_id: egui::FontId::proportional(theme::SMALL_SIZE), color: *theme::TEXT_DIM, ..Default::default() });
                 job.wrap = egui::text::TextWrapping::truncate_at_width(text_w);
-                painter.galley(egui::pos2(text_x, y1), painter.layout_job(job), theme::TEXT_DIM);
+                painter.galley(egui::pos2(text_x, y1), painter.layout_job(job), *theme::TEXT_DIM);
             }
         }
-        line(y2, format!("{}  ·  {}", store::describe_time(p.modified, now), bytes_text(e.bytes)), theme::TEXT_FAINT, egui::FontId::proportional(theme::SMALL_SIZE));
+        line(y2, format!("{}  ·  {}", store::describe_time(p.modified, now), bytes_text(e.bytes)), *theme::TEXT_FAINT, egui::FontId::proportional(theme::SMALL_SIZE));
 
         // The pin: a round button on the picture's corner, shown when pinned, or while the card is hovered.
         let pinned = self.prefs.is_pinned(&p.folder);
         let pin = egui::Rect::from_center_size(egui::pos2(picture.max.x - 18.0, picture.min.y + 18.0), egui::vec2(26.0, 26.0));
         let pin_response = ui.interact(pin, ui.id().with(("pin", &p.folder)), Sense::click());
         if pinned || r.hovered() || pin_response.hovered() {
-            let colour = if pinned { theme::AMBER } else if pin_response.hovered() { egui::Color32::WHITE } else { theme::TEXT };
+            let colour = if pinned { theme::AMBER } else if pin_response.hovered() { egui::Color32::WHITE } else { *theme::TEXT };
             painter.circle_filled(pin.center(), 13.0, egui::Color32::from_black_alpha(if pin_response.hovered() { 170 } else { 120 }));
             painter.text(pin.center(), egui::Align2::CENTER_CENTER, recent::PIN_ICON, egui::FontId::proportional(theme::ICON_SIZE), colour);
         }
@@ -715,19 +715,19 @@ fn big_action(ui: &mut egui::Ui, width: f32, icon: &str, title: &str, detail: &s
     let (rect, r) = ui.allocate_exact_size(egui::vec2(width, 74.0), Sense::click());
     let p = ui.painter();
     let (hover, down) = (r.hovered(), r.is_pointer_button_down_on());
-    let radius = theme::PANEL_RADIUS as f32 + 2.0;
+    let radius = f32::from(theme::PANEL_RADIUS) + 2.0;
     if primary {
         let top = if down { egui::Color32::from_rgb(150, 198, 246) } else if hover { egui::Color32::from_rgb(184, 222, 255) } else { theme::ACCENT_FILL };
         widgets::gradient_rect(p, rect, radius, top, top.lerp_to_gamma(egui::Color32::from_rgb(110, 168, 232), 0.55));
     } else {
         let top = if down { theme::PRESSED } else if hover { theme::HOVER } else { theme::RAISED };
-        widgets::gradient_rect(p, rect, radius, top, top.lerp_to_gamma(theme::PANEL, 0.5));
+        widgets::gradient_rect(p, rect, radius, *top, top.lerp_to_gamma(*theme::PANEL, 0.5));
         p.rect_stroke(rect, radius as u8, egui::Stroke::new(1.0_f32, if hover { theme::LINE_STRONG } else { theme::LINE }), egui::StrokeKind::Inside);
     }
-    let (ink, sub) = if primary { (theme::BG, egui::Color32::from_rgb(28, 52, 84)) } else { (egui::Color32::WHITE, theme::TEXT_DIM) };
+    let (ink, sub) = if primary { (*theme::BG, egui::Color32::from_rgb(28, 52, 84)) } else { (egui::Color32::WHITE, *theme::TEXT_DIM) };
     let tile = egui::Rect::from_min_size(egui::pos2(rect.min.x + 14.0, rect.center().y - 20.0), egui::vec2(40.0, 40.0));
-    p.rect_filled(tile, 9, if primary { egui::Color32::from_white_alpha(70) } else { theme::ACCENT_DIM });
-    p.text(tile.center(), egui::Align2::CENTER_CENTER, icon, egui::FontId::proportional(19.0), if primary { theme::BG } else { theme::ACCENT });
+    p.rect_filled(tile, crate::ui::theme::corner(9), if primary { egui::Color32::from_white_alpha(70) } else { *theme::ACCENT_DIM });
+    p.text(tile.center(), egui::Align2::CENTER_CENTER, icon, egui::FontId::proportional(19.0), if primary { *theme::BG } else { theme::ACCENT });
     let x = tile.max.x + 14.0;
     p.text(egui::pos2(x, rect.center().y - 9.0), egui::Align2::LEFT_CENTER, title, theme::bold(theme::HEADING_SIZE), ink);
     let mut job = egui::text::LayoutJob::simple_singleline(detail.to_string(), egui::FontId::proportional(theme::SMALL_SIZE + 0.5), sub);

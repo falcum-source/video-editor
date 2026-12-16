@@ -239,6 +239,36 @@ enum SampleMedia {
     }
 
     #if DEBUG
+    /// Two alternating tones in one stereo track. This exercises channel
+    /// selection without using a microphone, speech access or personal media.
+    private static func stereoMicDemo(_ folder: URL, library: MediaLibrary) async throws -> MediaItem {
+        let url = folder.appendingPathComponent("Interview.m4a")
+        try autoreleasepool {
+            let rate = 44100
+            let settings: [String: Any] = [AVFormatIDKey: kAudioFormatMPEG4AAC,
+                                           AVSampleRateKey: Double(rate), AVNumberOfChannelsKey: 2]
+            let file = try AVAudioFile(forWriting: url, settings: settings, commonFormat: .pcmFormatFloat32,
+                                       interleaved: false)
+            guard file.processingFormat.channelCount == 2,
+                  let buffer = AVAudioPCMBuffer(pcmFormat: file.processingFormat, frameCapacity: AVAudioFrameCount(rate)),
+                  let channels = buffer.floatChannelData else { throw Failure.cannotWrite }
+            buffer.frameLength = AVAudioFrameCount(rate)
+            for second in 0..<9 {
+                let side = second % 2
+                let frequency = side == 0 ? 440.0 : 660.0
+                for i in 0..<rate {
+                    channels[side][i] = Float(0.25 * sin(2 * Double.pi * frequency * Double(i) / Double(rate)))
+                    channels[1 - side][i] = 0
+                }
+                try file.write(from: buffer)
+            }
+        }
+        var item = try await library.importFile(at: url, name: "Stereo interview")
+        guard item.audioStreams?.count == 1, item.audioStream(0)?.channels == 2 else { throw Failure.cannotWrite }
+        item.audioStreams?[0].name = "Interview mics"
+        return item
+    }
+
     /// The UI test exercises actual source tracks without recording or requesting speech access.
     private static func microphoneDemo(_ first: URL, library: MediaLibrary) async throws -> MediaItem {
         let folder = first.deletingLastPathComponent()
@@ -308,15 +338,20 @@ enum SampleMedia {
         try project.adjust(overlay.id) { $0.transform.scale = 0.5 }
 
         let toneFile = scratch.appendingPathComponent("Tone.m4a")
-        try makeTone(at: toneFile, seconds: 9)
         let tone: MediaItem
         #if DEBUG
-        if ProcessInfo.processInfo.arguments.contains("-demoMicrophones") {
-            tone = try await microphoneDemo(toneFile, library: library)
+        if ProcessInfo.processInfo.arguments.contains("-demoStereoMics") {
+            tone = try await stereoMicDemo(scratch, library: library)
         } else {
-            tone = try await library.importFile(at: toneFile, name: "Tone")
+            try makeTone(at: toneFile, seconds: 9)
+            if ProcessInfo.processInfo.arguments.contains("-demoMicrophones") {
+                tone = try await microphoneDemo(toneFile, library: library)
+            } else {
+                tone = try await library.importFile(at: toneFile, name: "Tone")
+            }
         }
         #else
+        try makeTone(at: toneFile, seconds: 9)
         tone = try await library.importFile(at: toneFile, name: "Tone")
         #endif
         project.media.append(tone)

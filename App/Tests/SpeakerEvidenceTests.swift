@@ -41,6 +41,26 @@ final class SpeakerEvidenceTests: XCTestCase {
         XCTAssertEqual(SpeakerReading.labels(words, reserved: []), [4, 4, 7, 4, 4])
     }
 
+    func testLoneCorrectionBetweenDifferentVoicesNeedsClosePitchBeyondEachChange() {
+        let edge = SpeakerReading(pitch: 5.5, brightness: -10, level: -20)
+        let anchor = SpeakerReading(pitch: 4, brightness: -10, level: -20)
+        let close = SpeakerReading(pitch: 5, brightness: -10, level: -20)
+        let low = SpeakerReading(pitch: -2, brightness: -10, level: -20)
+        let high = SpeakerReading(pitch: 12, brightness: -10, level: -20)
+        var words: [(SpeakerReading, Int?)] = [
+            (edge, nil), (close, nil), (low, 1), (edge, nil), (anchor, 2),
+            (edge, nil), (high, 3), (close, nil), (edge, nil)
+        ]
+        XCTAssertEqual(SpeakerReading.labels(words, reserved: []), [nil, 2, 1, 2, 2, 2, 3, 2, nil])
+        // A repeated correction supports the broader range.
+        words[3].1 = 2
+        XCTAssertEqual(SpeakerReading.labels(words, reserved: []), [2, 2, 1, 2, 2, 2, 3, 2, 2])
+        // Two speakers alternating do not meet the three-voice condition.
+        words[3].1 = nil
+        words[6] = (low, 1)
+        XCTAssertEqual(SpeakerReading.labels(words, reserved: []), [2, 2, 1, 2, 2, 2, 1, 2, 2])
+    }
+
     func testClosePitchNeedsDistinctRepeatedSpectralEvidence() {
         let a = SpeakerReading(pitch: 4, brightness: -13, level: -20)
         let b = SpeakerReading(pitch: 4.5, brightness: -5, level: -20)

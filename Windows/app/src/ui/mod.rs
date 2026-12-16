@@ -26,6 +26,7 @@ mod keyframes;
 mod keys_window;
 pub(crate) mod marker_extras;
 mod markers;
+mod mask_controls;
 pub mod layout;
 mod look_worker;
 mod media_bin;
@@ -38,6 +39,7 @@ mod audio_effects;
 mod preferences;
 mod preview;
 pub(crate) mod program;
+mod program_handles;
 mod program_output;
 pub(crate) mod render_cache_ui;
 mod project_import;
@@ -50,7 +52,7 @@ mod titles;
 mod value_graph;
 mod voice_over;
 mod widgets;
-mod analysis_jobs; mod analysis_panels; mod captions; mod source_monitor; pub(crate) mod clip_tools; pub(crate) mod relink; mod track_headers; mod title_motion; mod proxies; mod reframe; mod highlights; pub(crate) mod caches_dialog; pub(crate) mod essential_sound; mod censor_section; mod reframe_copy; mod reverse; mod stabilize; mod tracking;
+mod analysis_jobs; mod analysis_panels; mod captions; mod source_monitor; pub(crate) mod clip_tools; pub(crate) mod relink; mod track_headers; mod title_motion; mod template_cards; mod template_inspector; mod proxies; mod reframe; mod highlights; pub(crate) mod caches_dialog; pub(crate) mod essential_sound; mod censor_section; mod reframe_copy; mod reverse; mod stabilize; mod tracking;
 
 use crate::editor::{Editor, Waker};
 use crate::media::{waveform::Waveforms, AudioPlayer, FrameServer};
@@ -85,7 +87,7 @@ pub enum Go {
 
 pub struct StudioApp {
     /// The interface's size and high contrast as last applied (theme::set_look), from the preferences.
-    look: Option<(f32, bool)>,
+    look: Option<(f32, bool, crate::prefs::InterfaceStyle)>,
     store: Store,
     screen: Screen,
     frames: FrameServer,
@@ -293,9 +295,9 @@ impl eframe::App for StudioApp {
         crate::startup::frame_drawn(self.drawn_frames);
         if crate::startup::measuring() { ctx.request_repaint(); }
         let prefs = crate::prefs::get();
-        let look = (prefs.ui_scale as f32, prefs.high_contrast);
+        let look = (prefs.ui_scale as f32, prefs.high_contrast, prefs.interface_style);
         if self.look != Some(look) {
-            theme::set_look(ctx, look.0, look.1);
+            theme::set_look(ctx, look.0, look.1, look.2);
             self.look = Some(look);
         }
         self.screenshot_step(ctx);
@@ -349,7 +351,7 @@ impl eframe::App for StudioApp {
         if let Screen::Editor(e) = old { let _ = e.close(); }
     }
 
-    fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] { theme::CLEAR }
+    fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] { theme::clear() }
 }
 
 fn save_png(path: &std::path::Path, image: &egui::ColorImage) -> Result<(), String> {

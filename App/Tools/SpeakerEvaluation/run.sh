@@ -2,13 +2,13 @@
 set -euo pipefail
 
 usage() {
-    echo "Usage: [MIC_TEST=1|quiet] $0 /path/to/FSDD/recordings [dev|held|all] [git-revision]" >&2
+    echo "Usage: [MIC_TEST=1|quiet|stereo] $0 /path/to/FSDD/recordings [dev|held|all] [git-revision]" >&2
     exit 2
 }
 
 [[ $# -ge 1 && $# -le 3 && -d $1 ]] || usage
 case ${2:-dev} in dev|held|all) ;; *) usage ;; esac
-case ${MIC_TEST:-0} in 0|1|quiet) ;; *) usage ;; esac
+case ${MIC_TEST:-0} in 0|1|quiet|stereo) ;; *) usage ;; esac
 here=$(cd "$(dirname "$0")" && pwd)
 root=$(cd "$here/../../.." && pwd)
 work=$(mktemp -d "${TMPDIR:-/tmp}/speaker-eval.XXXXXXXX")
@@ -34,6 +34,15 @@ if [[ ${MIC_TEST:-0} != 0 ]]; then
     copy_source SpeakerCapture.swift
     flags+=(-D MICROPHONES)
     if [[ $MIC_TEST == quiet ]]; then flags+=(-D QUIET_OVERLAP); fi
+    if [[ $MIC_TEST == stereo ]]; then flags+=(-D STEREO_TEST); fi
 fi
 swiftc "${flags[@]}" -whole-module-optimization "$work"/*.swift "$here/main.swift" -o "$work/evaluate"
-"$work/evaluate" "$1" "${2:-dev}"
+if [[ ${MIC_TEST:-0} == stereo ]]; then
+    for percent in 6 20; do
+        for route in downmix split; do
+            "$work/evaluate" "$1" "${2:-dev}" "$percent" "$route"
+        done
+    done
+else
+    "$work/evaluate" "$1" "${2:-dev}"
+fi

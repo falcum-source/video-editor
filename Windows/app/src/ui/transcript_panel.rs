@@ -144,7 +144,7 @@ impl TranscriptPanel {
                         let cut = self.cuts.iter().any(|c| c.words.is_some_and(|(a, b)| i >= a && i <= b));
                         let mut text = RichText::new(&w.text).size(theme::TEXT_SIZE);
                         text = if cut { text.strikethrough().color(theme::DANGER) } else if w.confidence > 0.0 && w.confidence < 0.4 { text.color(theme::TEXT_DIM) } else { text.color(theme::TEXT) };
-                        let fill = if is_selected { theme::ACCENT_DIM } else if is_found { Color32::from_rgb(110, 90, 20) } else if playing { theme::HOVER } else { Color32::TRANSPARENT };
+                        let fill = if is_selected { *theme::ACCENT_DIM } else if is_found { Color32::from_rgb(110, 90, 20) } else if playing { *theme::HOVER } else { Color32::TRANSPARENT };
                         let b = ui.add(egui::Button::new(text).fill(fill).frame(true).min_size(egui::vec2(0.0, row_height - 4.0)));
                         b.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, format!("Word {}", w.text)));
                         if b.clicked() { clicked = Some((i, ui.input(|i| i.modifiers.shift))); }

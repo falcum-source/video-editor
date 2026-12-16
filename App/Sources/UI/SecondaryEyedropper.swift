@@ -4,8 +4,18 @@ import SwiftUI
 struct SecondaryEyedropper: View {
     @ObservedObject var model: EditorModel
     let clip: Clip
+    let index: Int
+    private struct Target: Equatable {
+        let clip: Clip
+        let index: Int
+        let path: [UUID]
+        let file: String?
+    }
+    private var target: Target {
+        Target(clip: clip, index: index, path: model.timelinePath, file: model.project.mediaItem(clip.mediaID)?.fileName)
+    }
     @State private var playhead: Time?
-    @State private var sample: (pixels: FramePixels, image: CGImage)?
+    @State private var sample: (pixels: FramePixels, image: CGImage, target: Target)?
     @State private var hint: String?
     @State private var stroke: [CGPoint] = []
     @GestureState private var drawing = false
@@ -16,10 +26,8 @@ struct SecondaryEyedropper: View {
                 model.player.pause()
                 playhead = model.player.time
             } else {
-                playhead = nil
+                reset()
             }
-            sample = nil
-            hint = nil
         } label: {
             Label(playhead == nil ? "Pick colour" : "Cancel eyedropper",
                   systemImage: playhead == nil ? "eyedropper" : "xmark")
@@ -30,7 +38,7 @@ struct SecondaryEyedropper: View {
             let onClip = clip.range.contains(sampledTime)
             let time = onClip ? sampledTime : clip.start + clip.duration.scaled(by: 0.5)
             VStack(spacing: 4) {
-                if let sample {
+                if let sample, sample.target == target {
                     Image(decorative: sample.image, scale: 1)
                         .resizable().aspectRatio(contentMode: .fit)
                         .overlay { samplingGesture(sample.pixels) }
@@ -43,16 +51,24 @@ struct SecondaryEyedropper: View {
                 } else if hint == nil {
                     ProgressView("Reading frame…")
                 }
-                Text(hint ?? (onClip ? "Tap or drag to sample before HSL." : "Tap or drag on the clip’s middle frame before HSL."))
+                Text(hint ?? instructions(onClip: onClip))
                     .font(.caption).foregroundStyle(.secondary)
             }
             .task(id: time) { await load(at: time) }
-            .onChange(of: clip) { _, _ in
-                playhead = nil
-                sample = nil
-                hint = nil
-            }
+            .onChange(of: target) { _, _ in reset() }
         }
+    }
+
+    private func instructions(onClip: Bool) -> String {
+        let frame = onClip ? "Tap or drag" : "Tap or drag on the middle frame"
+        return index == 0 ? "\(frame) to sample before HSL." : "\(frame) to sample before correction \(index + 1)."
+    }
+
+    private func reset() {
+        playhead = nil
+        stroke = []
+        sample = nil
+        hint = nil
     }
 
     private func samplingGesture(_ pixels: FramePixels) -> some View {
@@ -82,24 +98,26 @@ struct SecondaryEyedropper: View {
     }
 
     @MainActor private func load(at time: Time) async {
-        let frame = await model.secondaryFrame(of: clip, at: time)
-        guard !Task.isCancelled else { return }
-        sample = frame
+        let request = target
+        let frame = await model.secondaryFrame(of: clip, at: time, before: index)
+        guard !Task.isCancelled, request == target else { return }
+        sample = frame.map { ($0.pixels, $0.image, request) }
         if frame == nil {
             hint = "Frame unavailable. Move the playhead and reopen the eyedropper."
         }
     }
 
     private func pick(_ pixels: FramePixels, along points: [SIMD2<Double>]) {
-        guard model.selection == clip.id, model.project.clip(clip.id) == clip,
+        guard sample?.target == target, model.selection == clip.id, model.project.clip(clip.id) == clip,
               !model.isGone, !model.isDragging else { return }
-        guard let key = SecondarySample.pick(clip.color.grade.secondary ?? HSLSecondary(), in: pixels, along: points) else {
+        guard let grade = SecondarySample.pickedGrade(clip.color.grade, index: index, in: pixels, along: points) else {
             hint = "Tap a visible colour."
             return
         }
-        model.adjustGrade("Pick HSL colour") { $0.secondary = key }
-        playhead = nil
-        sample = nil
-        hint = nil
+        guard model.adjustGrade("Pick HSL colour", { $0 = grade }) else {
+            hint = "Unlock the track to pick a colour."
+            return
+        }
+        reset()
     }
 }

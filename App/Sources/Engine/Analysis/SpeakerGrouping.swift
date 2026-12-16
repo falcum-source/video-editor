@@ -98,6 +98,23 @@ struct SpeakerReading: Sendable {
         }
     }
 
+    /// Existing assignments always survive a rescan. A guess made earlier in
+    /// this editor session may veto a conflict but cannot by itself justify a new
+    /// label. Keep the same observations and withhold just those speaker numbers.
+    static func labels(_ words: [(reading: Self, speaker: Int?)], reserved: Set<Int>,
+                       inferred: Set<Int>) -> [Int?] {
+        var result = labels(words, reserved: reserved)
+        guard !inferred.isEmpty, !Task.isCancelled,
+              words.indices.contains(where: { words[$0].speaker == nil && result[$0] != nil }) else { return result }
+        var independent = words
+        for i in inferred where independent.indices.contains(i) { independent[i].speaker = nil }
+        let checked = labels(independent, reserved: reserved)
+        for i in words.indices where words[i].speaker == nil && result[i] != checked[i] {
+            result[i] = nil
+        }
+        return result
+    }
+
     /// Find peaks in the whole recording first. Changes in intonation and vowel brightness can
     /// fragment one person's speech into several small groups if we assign words as they arrive.
     static func labels(_ words: [(reading: Self, speaker: Int?)], reserved: Set<Int>) -> [Int?] {
@@ -189,6 +206,7 @@ struct SpeakerReading: Sendable {
         // repeated examples are tight, separate and consistent. Never seed a new ID.
         // Skip this refinement on heavily labelled transcripts instead of ignoring
         // contradictions beyond an arbitrary prefix of the examples.
+        let closePitch = 1.5
         let labelled = words.indices.filter { out[$0] != nil }
         if (6...256).contains(labelled.count) {
             let examples = Dictionary(grouping: labelled, by: { out[$0]! })
@@ -202,7 +220,7 @@ struct SpeakerReading: Sendable {
                     var close = 0, nearest = Double.infinity, furthest = 0.0
                     for index in references {
                         let sample = words[index].reading
-                        guard abs(sample.pitch - reading.pitch) < 1.5 else { continue }
+                        guard abs(sample.pitch - reading.pitch) < closePitch else { continue }
                         close += 1
                         let distance = abs(sample.brightness - reading.brightness)
                         nearest = min(nearest, distance)
@@ -220,8 +238,9 @@ struct SpeakerReading: Sendable {
                    (0..<64).contains(id) { out[i] = id }
             }
         }
-        let assigned = out.compactMap { $0 }
-        var used = reserved.union(assigned)
+        var assignedCounts: [Int: Int] = [:]
+        for case let id? in out { assignedCounts[id, default: 0] += 1 }
+        var used = reserved.union(assignedCounts.keys)
         let peaks = pitchPeaks(words.map { $0.reading.pitch })
 
         struct Group {
@@ -282,19 +301,33 @@ struct SpeakerReading: Sendable {
             guard group.anchors.count <= 1,
                   let id = group.anchors.first ?? (0..<64).first(where: { !used.contains($0) }),
                   !reserved.contains(id), (0..<64).contains(id) else { continue }
+            var isolated: (pitch: Double, before: Int, after: Int)?
             // Even a single correction outside this group makes reusing its number unsafe.
             if !group.anchors.isEmpty {
-                let matching = group.indices.filter { words[$0].speaker == id }.count
-                guard matching == assigned.filter({ $0 == id }).count else { continue }
+                let matches = group.indices.filter { words[$0].speaker == id }
+                guard matches.count == assignedCounts[id] else { continue }
                 // A competing correction can fall just outside the peak's two-semitone
                 // window. Require repeated support before extending a number across
                 // similar voices, even when the competitor never forms its own peak.
-                if matching < 3, labelled.contains(where: {
+                if matches.count < 3, labelled.contains(where: {
                     words[$0].speaker != id && abs(words[$0].reading.pitch - group.pitch) < separation
                 }) { continue }
+                // A lone example between two different voices can sit on the
+                // edge of a broad peak. Beyond either speaker change, require
+                // a close match to that example itself, not just the peak.
+                if matches.count == 1, let index = matches.first,
+                   let before = labelled.last(where: { $0 < index }),
+                   let after = labelled.first(where: { $0 > index }),
+                   words[before].speaker != words[after].speaker {
+                    isolated = (words[index].reading.pitch, before, after)
+                }
             }
             used.insert(id)
-            for i in group.indices where out[i] == nil { out[i] = id }
+            for i in group.indices where out[i] == nil {
+                if let isolated, (i < isolated.before || i > isolated.after),
+                   abs(words[i].reading.pitch - isolated.pitch) >= closePitch { continue }
+                out[i] = id
+            }
         }
         return out
     }
