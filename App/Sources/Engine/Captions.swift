@@ -357,7 +357,7 @@ enum TimelineTranscriber {
                     // Retry the missing speech locally first. Never upload it
                     // because of a blank result or let a draft override a final.
                     try Task.checkCancellation()
-                    provisional.append((chunk, blank.words))
+                    provisional.append(blank.draft(in: chunk))
                     pieces.append((chunk, []))
                 } catch Failure.timedOut {
                     // A missing callback is not a reason to upload the recording.
@@ -451,6 +451,12 @@ enum TimelineTranscriber {
                         }
                         if !answer.isEmpty { emptyRetries = 0 }
                         retries.append((attempt, answer))
+                    } catch let blank as RunningRecognition.BlankFinal {
+                        try Task.checkCancellation()
+                        // A retry can also withdraw its final answer. Keep
+                        // only draft evidence, never count it as a successful
+                        // retry or let it hide a gap or a confirmed word.
+                        provisional.append(blank.draft(in: attempt, offset: chunk.range.start))
                     } catch Failure.timedOut {
                         // Keep collecting review windows without repeatedly
                         // waiting for a stalled optional recognition service.
@@ -650,6 +656,17 @@ final class RunningRecognition {
 
     struct BlankFinal: Error {
         let words: [TranscribedWord]
+
+        /// A retry's WAV and its word times are relative to the missing
+        /// window. Shift only that window into the recording. The join adds
+        /// its start to each word once, after checking the local bounds.
+        func draft(in request: TranscriptionChunk, offset: Time = .zero)
+            -> (chunk: TranscriptionChunk, words: [TranscribedWord]) {
+            var chunk = request
+            chunk.range.start += offset
+            chunk.owned.start += offset
+            return (chunk, words)
+        }
     }
 
     func receive(_ words: [TranscribedWord], final: Bool) {
