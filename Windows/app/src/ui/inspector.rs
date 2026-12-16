@@ -57,7 +57,7 @@ fn nothing_selected(ui: &mut egui::Ui, p: &Project) {
             };
             row(ui, "Size", format!("{} × {}", s.width, s.height));
             row(ui, "Frame rate", widgets::rate_text(s.frame_rate));
-            row(ui, "Length", s.frame_rate.timecode(p.duration()));
+            row(ui, "Length", widgets::time_text(s.frame_rate, p.duration()));
             row(ui, "Clips", p.tracks.iter().map(|t| t.clips.len()).sum::<usize>().to_string());
         });
     });
@@ -99,11 +99,11 @@ fn clip_ui(ui: &mut egui::Ui, editor: &mut Editor, clip: &Clip, title: &mut Titl
         .inner_margin(egui::Margin::symmetric(8, 5)).show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.spacing_mut().item_spacing.y = 2.0;
-            let times = format!("{}  –  {}", rate.timecode(clip.start), rate.timecode(clip.end()));
+            let times = format!("{}  –  {}", widgets::time_text(rate, clip.start), widgets::time_text(rate, clip.end()));
             ui.add(egui::Label::new(RichText::new(times).font(theme::timecode(theme::SMALL_SIZE)).color(theme::TEXT)).truncate())
                 .on_hover_text("Where the clip starts and ends on the timeline");
             if timed {
-                ui.add(egui::Label::new(RichText::new(format!("From {} in the media", rate.timecode(clip.source_start))).size(theme::SMALL_SIZE).color(theme::TEXT_DIM)).truncate());
+                ui.add(egui::Label::new(RichText::new(format!("From {} in the media", widgets::time_text(rate, clip.source_start))).size(theme::SMALL_SIZE).color(theme::TEXT_DIM)).truncate());
             }
         });
     ui.add_space(8.0);
@@ -170,6 +170,9 @@ fn clip_ui(ui: &mut egui::Ui, editor: &mut Editor, clip: &Clip, title: &mut Titl
         fold(ui, "Volume", false, |ui| {
             ui.label(RichText::new("Its sound is the linked clip on an audio track.").color(theme::TEXT_DIM).size(theme::SMALL_SIZE));
         });
+    }
+    if has_sound && item.audio_stream_count() > 1 {
+        fold(ui, "Sound tracks", true, |ui| streams_ui(ui, editor, clip, &item, track.locked));
     }
     fold(ui, "Fades", true, |ui| {
         let max_fade = clip.duration.as_seconds();
@@ -300,6 +303,35 @@ const LABEL_WIDTH: f32 = 78.0;
 
 /// The clip's effects in order, each a card that folds, with its on/off switch, its place in the order and
 /// Remove, and its settings (each can be animated).
+/// A file with several sound tracks (OBS: the game, the microphone, voice chat): which one the clip plays, or all
+/// mixed, and turning the sound into a clip for every track, or back into one.
+fn streams_ui(ui: &mut egui::Ui, editor: &mut Editor, clip: &Clip, item: &editor_core::MediaItem, locked: bool) {
+    let id = clip.id;
+    let count = item.audio_stream_count();
+    let label_of = |i: i64| item.audio_stream(i).map_or_else(|| format!("Track {}", i + 1), |s| s.label());
+    let shown = if clip.plays_all_audio_streams() { "All tracks mixed".to_string() } else { label_of(clip.audio_stream_index()) };
+    ui.add_enabled_ui(!locked, |ui| {
+        let mut chosen: Option<Option<i64>> = None;
+        ui.horizontal(|ui| {
+            ui.label(RichText::new("Plays").color(theme::TEXT_DIM));
+            let combo = egui::ComboBox::from_id_salt(("streams", id)).selected_text(shown).width(ui.available_width() - 8.0).show_ui(ui, |ui| {
+                for i in 0..count { if ui.selectable_label(!clip.plays_all_audio_streams() && clip.audio_stream_index() == i, label_of(i)).clicked() { chosen = Some(Some(i)); } }
+                if ui.selectable_label(clip.plays_all_audio_streams(), "All tracks mixed").clicked() { chosen = Some(Some(Clip::ALL_AUDIO_STREAMS)); }
+            });
+            combo.response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::ComboBox, true, "Which sound track the clip plays"));
+        });
+        if let Some(stream) = chosen { editor.edit("Sound track", |p| p.set_audio_stream(id, stream)); }
+        ui.horizontal(|ui| {
+            if ui.button("One clip for each track").on_hover_text("Each sound track becomes a clip of its own on its own audio track, linked with this one").clicked() {
+                editor.edit("Separate sound tracks", |p| p.separate_audio_streams(id).map(|_| ()));
+            }
+            if ui.button("Merge into one clip").on_hover_text("One clip plays every sound track mixed; the others go").clicked() {
+                editor.edit("Merge sound tracks", |p| p.merge_audio_streams(id).map(|_| ()));
+            }
+        });
+    });
+}
+
 fn effects_ui(ui: &mut egui::Ui, editor: &mut Editor, clip: &Clip, locked: bool) {
     let list = looks::effects(clip);
     if list.is_empty() {

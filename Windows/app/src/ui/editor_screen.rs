@@ -32,6 +32,9 @@ const MEDIA_EXTENSIONS: &[&str] = &[
     "flac", "aiff", "aif", "jpg", "jpeg", "png", "heic", "heif", "bmp", "gif", "tif", "tiff", "webp",
 ];
 
+/// K held with J or L: a quarter of normal speed.
+const SLOW: f64 = 0.25;
+
 /// The Window menu's command for each panel (Shift+1 and its neighbours).
 const PANEL_ACTIONS: [(Action, Panel); 16] = [
     (Action::ToggleHistoryPanel, Panel::History),
@@ -63,6 +66,7 @@ pub struct EditorScreen {
     picked: Option<Receiver<Picked>>,
     export: ExportDialog,
     export_queue: super::export_queue::ExportQueue,
+    project_settings: super::project_settings::ProjectSettingsWindow,
     archive: super::archive_dialog::ArchiveDialog,
     versions: super::archive_dialog::VersionsWindow,
     reframe_copy: super::reframe_copy::ReframeCopy,
@@ -130,6 +134,8 @@ pub struct EditorScreen {
     window_motion: WindowMotion,
     /// The program shown full screen on a display of its own (program_output.rs).
     output: super::program_output::ProgramOutput,
+    /// When K and J (or L) began to be held together, for slow motion.
+    slow_since: Option<std::time::Instant>,
     /// Find a command (Ctrl+Shift+P).
     palette: super::command_palette::CommandPalette,
     /// Edit → Preferences.
@@ -146,12 +152,12 @@ impl EditorScreen {
         let saved_workspaces = workspaces.to_json();
         EditorScreen {
             editor, timeline: Timeline::default(), preview: Preview::default(), bin: MediaBin::default(),
-            inspector: Inspector::default(), voice: Default::default(), color: Default::default(), name, picked: None, export: ExportDialog::default(), export_queue: Default::default(), archive: Default::default(), versions: Default::default(), reframe_copy: Default::default(), caches: Default::default(), voice_toggle: false, stills: Default::default(), exchange: Default::default(), ducking: Default::default(), noise: Default::default(), masker: Default::default(), markers_panel: Default::default(), templates: Default::default(), library: Default::default(), title_edit: Default::default(),
+            inspector: Inspector::default(), voice: Default::default(), color: Default::default(), name, picked: None, export: ExportDialog::default(), export_queue: Default::default(), project_settings: Default::default(), archive: Default::default(), versions: Default::default(), reframe_copy: Default::default(), caches: Default::default(), voice_toggle: false, stills: Default::default(), exchange: Default::default(), ducking: Default::default(), noise: Default::default(), masker: Default::default(), markers_panel: Default::default(), templates: Default::default(), library: Default::default(), title_edit: Default::default(),
             layout, saved_layout: layout, workspaces, saved_workspaces, remember: true, maximized: None, panel_rects: HashMap::new(),
             new_workspace: None, speed: None, show_about: false,
             clipboard: Default::default(), shuttle: 0.0, go: None, analysis: Default::default(), source: Default::default(), clip_tools: Default::default(), relink: Default::default(),
             mixer: Default::default(), angles: Default::default(), multicam_view: false, multicam_dialog: Default::default(),
-            preferences: Default::default(), palette: Default::default(), window_motion: Default::default(), output: Default::default(), seq_tabs: vec![None], tab_shown: None, tab_playheads: HashMap::new(), renaming_tab: None, backup_seen: None,
+            preferences: Default::default(), palette: Default::default(), slow_since: None, window_motion: Default::default(), output: Default::default(), seq_tabs: vec![None], tab_shown: None, tab_playheads: HashMap::new(), renaming_tab: None, backup_seen: None,
             render_cache: Default::default(),
         }
     }
@@ -233,9 +239,34 @@ impl EditorScreen {
             // A panel floating in a window of its own over the Editing workspace.
             "floating" => self.workspaces.focus(Panel::Scopes),
             "maximised" => self.maximized = Some(Panel::Timeline),
+            "timeline-large" => self.timeline.look = super::TimelineLook { size: super::timeline::look::TrackSize::Large, pictures: super::timeline::look::ClipPictures::First,
+                wave: super::timeline::look::WaveStyle::Rectified },
+            "timeline-small" => self.timeline.look = super::TimelineLook { size: super::timeline::look::TrackSize::Small, pictures: super::timeline::look::ClipPictures::None, ..Default::default() },
             "project-list" => { self.maximized = Some(Panel::Project); self.bin.set_up_demo(true); }
             "project-icons" => { self.maximized = Some(Panel::Project); self.bin.set_up_demo(false); }
             "command-palette" => self.palette.set_up_demo("panel"),
+            "command-palette-edit" => self.palette.set_up_demo("edit"),
+            // A range marker over 6–10 s and clip markers on the first video file, with the Markers panel.
+            "range-markers" => {
+                let video = self.editor.project().media.iter().find(|m| m.kind == editor_core::MediaKind::Video).map(|m| m.id);
+                self.editor.edit("Demo", |p: &mut Project| {
+                    let m = p.add_marker(Time::seconds(6.0), "Chorus", editor_core::MarkerColor::Blue);
+                    p.update_marker(m.id, |x| super::marker_extras::set_duration(x, Time::seconds(4.0)));
+                    if let Some(item) = video.and_then(|v| p.media.iter_mut().find(|i| i.id == v)) {
+                        super::marker_extras::toggle_clip_marker(item, Time::seconds(2.0));
+                        super::marker_extras::toggle_clip_marker(item, Time::seconds(7.0));
+                    }
+                    Ok::<_, editor_core::EditError>(())
+                });
+                self.workspaces.focus(Panel::Markers);
+            }
+            // Safe margins and guides over the program, side by side with the selected clip before its look.
+            "monitor-view" => {
+                self.layout.safe_margins = true;
+                self.layout.guides = true;
+                self.preview.compare = super::monitor_view::Compare::SideBySide;
+            }
+            "monitor-zoom" => self.preview.zoom = Some(1.5),
             // The program full screen on the (only) display.
             "program-output" => self.output.toggle(),
             "sequences" => {
@@ -258,6 +289,13 @@ impl EditorScreen {
                 crate::prefs::use_for_now(crate::prefs::Prefs { ui_scale: 1.2, high_contrast: true, ..crate::prefs::get() });
                 self.preferences.open_on_appearance();
             }
+            "project-settings" => {
+                let p = self.editor.project().clone();
+                self.project_settings.open(&p);
+                // A new frame rate and size, so the window shows what each does to this project.
+                self.project_settings.preview(&p, (1080, 1920), editor_core::FrameRate::FPS25);
+            }
+            "preferences-audio" => self.preferences.open_on_audio(),
             "history" => {
                 // A few changes, the last one undone, so the History panel has done and undone steps to show.
                 self.editor.add_marker();
@@ -286,6 +324,7 @@ impl EditorScreen {
         if let Some(w) = wake { ctx.request_repaint_after(w); }
         if self.editor.is_playing() { ctx.request_repaint(); }
         self.analysis.tick(ctx, &mut self.editor);
+        if self.analysis.essential.take_duck_request() { self.ducking.open(&self.editor); }
         self.analysis.detect.tick(ctx, &mut self.editor, waveforms);
         self.ducking.ui(ctx, &mut self.editor, waveforms);
         self.noise.ui(ctx, &mut self.editor);
@@ -340,6 +379,7 @@ impl EditorScreen {
                 match chosen {
                     Some(Chosen::Action(a)) => self.run(a, ctx),
                     Some(Chosen::Quality(q)) => self.layout.preview_quality = q,
+                    Some(Chosen::Look(change)) => self.timeline.choose_look(change),
                     Some(Chosen::Workspace(i)) => { self.workspaces.switch(i); self.maximized = None; }
                     None => {}
                 }
@@ -369,6 +409,7 @@ impl EditorScreen {
         }
         self.export_queue.tick(ctx);
         self.export_queue.ui(ctx);
+        self.project_settings.ui(ctx, &mut self.editor);
         self.archive.ui(ctx, &mut self.editor);
         self.stills.ui(ctx, &mut self.editor);
         self.exchange.ui(ctx, &mut self.editor);
@@ -399,7 +440,7 @@ impl EditorScreen {
             None => {}
         }
         let mut palette = std::mem::take(&mut self.palette);
-        let chosen = palette.ui(ctx, |a| self.can(a));
+        let chosen = palette.ui(ctx, |a| if self.can(a) { None } else { Some(super::command_palette::why_not(a)) });
         self.palette = palette;
         if let Some(a) = chosen { self.run(a, ctx); }
         self.speed_window(ctx);
@@ -594,6 +635,8 @@ impl EditorScreen {
         let stats = &mut self.layout.playback_stats;
         let multicam = &mut self.multicam_view;
         let proxies = &mut self.analysis.proxies;
+        let preview = &mut self.preview;
+        let (safe, guides) = (&mut self.layout.safe_margins, &mut self.layout.guides);
         widgets::panel_header(ui, &[], 0, |ui| {
             let on = proxies.use_for_preview();
             let label = "Proxies: play the small copies of heavy videos where they are ready (export always uses the originals)";
@@ -602,15 +645,40 @@ impl EditorScreen {
             if widgets::tool_toggle(ui, icons::GRID, label, *multicam).clicked() { *multicam = !*multicam; }
             let on = *stats;
             if widgets::tool_toggle(ui, icons::GAUGE, "Playback statistics: frames a second and dropped frames", on).clicked() { *stats = !on; }
-            let combo = egui::ComboBox::from_id_salt("preview-quality").selected_text(format!("Quality: {}", quality.title())).width(108.0)
+            // The monitor's view: zoom, before/after, safe margins and guides.
+            let view = egui::Button::new(RichText::new(format!("{} View", icons::SEARCH)).size(theme::TEXT_SIZE)).frame_when_inactive(false)
+                .min_size(egui::vec2(0.0, theme::CONTROL));
+            let (r, _) = egui::containers::menu::MenuButton::from_button(view).ui(ui, |ui| {
+                ui.set_min_width(220.0);
+                ui.label(RichText::new("Zoom").color(theme::TEXT_DIM).size(theme::SMALL_SIZE));
+                if widgets::menu_check(ui, "Fit", "", preview.zoom.is_none()) { preview.zoom = None; ui.close(); }
+                for z in super::monitor_view::ZOOMS {
+                    let text = format!("{:.0}%", z * 100.0);
+                    if widgets::menu_check(ui, &text, "", preview.zoom == Some(z)) { preview.zoom = Some(z); ui.close(); }
+                }
+                ui.separator();
+                ui.label(RichText::new("Compare the selected clip").color(theme::TEXT_DIM).size(theme::SMALL_SIZE));
+                for c in super::monitor_view::Compare::ALL {
+                    if widgets::menu_check(ui, c.title(), "", preview.compare == c) { preview.compare = c; ui.close(); }
+                }
+                ui.separator();
+                if widgets::menu_check(ui, "Safe margins (title and action)", "", *safe) { *safe = !*safe; ui.close(); }
+                if widgets::menu_check(ui, "Guides (thirds)", "", *guides) { *guides = !*guides; ui.close(); }
+            });
+            r.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, "Monitor view: zoom, compare, safe margins, guides"));
+            r.on_hover_text("Zoom (middle-drag pans when zoomed in), before and after for the selected clip, safe margins and guides");
+            if let Some(z) = preview.zoom { ui.label(RichText::new(format!("{:.0}%", z * 100.0)).size(theme::SMALL_SIZE).color(theme::ACCENT)); }
+            let combo = egui::ComboBox::from_id_salt("preview-quality").selected_text(format!("Resolution: {}", quality.title())).width(124.0)
                 .show_ui(ui, |ui| {
                     for q in PreviewQuality::ALL { ui.selectable_value(quality, q, q.title()); }
                 });
-            combo.response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::ComboBox, true, "Preview quality"));
-            combo.response.on_hover_text("How sharp the preview is drawn: lower plays more smoothly on slow computers. Exports are always full quality.");
+            combo.response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::ComboBox, true, "Playback resolution"));
+            combo.response.on_hover_text("Playback resolution: Full, 1/2 or 1/4 of the project's size decode and draw fewer pixels, so heavy timelines play smoothly. Exports are always full quality.");
         });
         self.preview.quality = self.layout.preview_quality;
         self.preview.show_stats = self.layout.playback_stats;
+        self.preview.safe_margins = self.layout.safe_margins;
+        self.preview.guides = self.layout.guides;
         // The monitor reaches the panel's sides.
         let mut rect = ui.available_rect_before_wrap();
         rect.min.x -= pad as f32;
@@ -711,6 +779,7 @@ impl EditorScreen {
         rect.min.x = full.min.x - theme::PANEL_PAD as f32;
         rect.max.x = full.max.x + theme::PANEL_PAD as f32;
         let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect));
+        self.timeline.follow = self.layout.follow;
         self.timeline.ui(&mut child, &mut self.editor, frames, waveforms);
         ui.advance_cursor_after_rect(rect);
     }
@@ -809,6 +878,7 @@ impl EditorScreen {
         let p = self.editor.project().clone();
         match a {
             MarkIn => self.source.mark_in(&mut self.editor),
+            AddMarker => self.source.toggle_marker(&mut self.editor),
             MarkOut => self.source.mark_out(&mut self.editor),
             ClearInOut => self.source.clear_marks(&mut self.editor),
             PlayPause => self.source.toggle_play(&mut self.editor),
@@ -930,13 +1000,16 @@ impl EditorScreen {
             RemoveAttributes => unlocked,
             ReplaceClip => unlocked && clip.is_some_and(|c| p.media_item(c.media_id).is_some_and(|m| m.kind != editor_core::MediaKind::Title)),
             MarkClip => clip.is_some(),
-            PlayPause | ShuttleForward => p.duration() > Time::ZERO,
+            PlayPause | ShuttleForward | PlayAround => p.duration() > Time::ZERO,
             a if super::analysis_panels::ACTIONS.contains(&a) => self.analysis.can(a, &self.editor),
             Nest => super::nesting::can_nest(&self.editor),
             Unnest => super::nesting::can_unnest(&self.editor),
             OpenCompound => super::nesting::can_open_selection(&self.editor),
             CloseCompound => self.editor.open_sequence().is_some(),
             CreateMulticam => super::multicam::can_create_multicam(&self.editor),
+            NudgeClipBack | NudgeClipForward | NudgeClipBackFive | NudgeClipForwardFive => unlocked,
+            CloseGaps => !p.is_empty(),
+            AddRangeMarker => p.marked_range().is_some(),
             _ => true,
         }
     }
@@ -948,6 +1021,12 @@ impl EditorScreen {
         s.checked.insert(Action::TogglePlaybackStats, self.layout.playback_stats);
         s.checked.insert(Action::ToggleMulticamView, self.multicam_view);
         s.checked.insert(Action::ProgramOutput, self.output.is_showing());
+        {
+            use super::timeline::geometry::Follow;
+            for (a, f) in [(Action::FollowPage, Follow::Page), (Action::FollowSmooth, Follow::Smooth), (Action::FollowNone, Follow::None)] {
+                s.checked.insert(a, self.layout.follow == f);
+            }
+        }
         s.checked.insert(Action::ToggleSnap, crate::prefs::get().snap);
         s.checked.insert(Action::SnapToBeats, self.timeline.snap_beats);
         s.checked.insert(Action::MaximizePanel, self.maximized.is_some());
@@ -957,6 +1036,7 @@ impl EditorScreen {
         if let Some(n) = self.editor.undo_name().filter(|n| !n.is_empty()) { s.labels.insert(Action::Undo, format!("Undo {n}")); }
         if let Some(n) = self.editor.redo_name().filter(|n| !n.is_empty()) { s.labels.insert(Action::Redo, format!("Redo {n}")); }
         s.quality = Some(self.layout.preview_quality);
+        s.look = Some(self.timeline.look);
         s
     }
 
@@ -982,6 +1062,13 @@ impl EditorScreen {
             Export => self.open_export(),
             ArchiveProject => self.archive.open(),
             ExportQueue => self.export_queue.open = !self.export_queue.open,
+            ProjectSettings => { let p = self.editor.project().clone(); self.project_settings.open(&p); }
+            PlayAround => {
+                if self.source.is_playing() { let p = self.editor.project().clone(); self.source.pause(&p); }
+                self.shuttle = 0.0;
+                let prefs = crate::prefs::get();
+                self.editor.play_around(Time::seconds(prefs.pre_roll_seconds), Time::seconds(prefs.post_roll_seconds));
+            }
             ExportFrame => self.stills.open_frame(),
             ExportGif => self.stills.open_gif(&self.editor),
             ExportForEditors => self.exchange.open_editors(),
@@ -1066,6 +1153,17 @@ impl EditorScreen {
             AddVideoTrack => e.add_track(TrackKind::Video),
             AddAudioTrack => e.add_track(TrackKind::Audio),
             AddMarker => e.add_marker(),
+            AddRangeMarker => {
+                // A marker over the marked part, as long as it: one undo step.
+                if let Some(range) = e.project().marked_range() {
+                    let n = e.project().markers.len() + 1;
+                    e.edit("Add range marker", |p: &mut Project| {
+                        let m = p.add_marker(range.start, &format!("Marker {n}"), editor_core::MarkerColor::Blue);
+                        p.update_marker(m.id, |x| super::marker_extras::set_duration(x, range.duration));
+                        Ok::<_, editor_core::EditError>(())
+                    });
+                }
+            }
             NextEdit | PreviousEdit => {
                 let direction = if a == NextEdit { EditDirection::Next } else { EditDirection::Previous };
                 if let Some(t) = e.project().edit_point(direction, playhead) { e.pause(); e.seek(t); }
@@ -1140,6 +1238,26 @@ impl EditorScreen {
             CreateMulticam => self.multicam_dialog.open(&[]),
             ToggleMulticamView => self.multicam_view = !self.multicam_view,
             ProgramOutput => self.output.toggle(),
+            NudgeClipBack | NudgeClipForward | NudgeClipBackFive | NudgeClipForwardFive => {
+                let frames = match a { NudgeClipBack => -1, NudgeClipForward => 1, NudgeClipBackFive => -5, _ => 5 };
+                let delta = Time(e.project().frame().0 * frames);
+                let ids = e.selected_ids();
+                e.edit("Nudge", |p: &mut Project| super::multi_select::move_group(p, &ids, delta));
+            }
+            CloseGaps => {
+                // The selected clip's track, else every track that isn't locked.
+                let p = e.project();
+                let tracks: Vec<editor_core::Id> = match e.selected_clip().and_then(|c| p.locate(c.id)) {
+                    Some((t, _)) => vec![p.tracks[t].id],
+                    None => p.tracks.iter().filter(|t| !t.locked).map(|t| t.id).collect(),
+                };
+                let mut closed = 0;
+                e.edit("Close gaps", |p: &mut Project| { for t in &tracks { closed += p.close_gaps(*t)?; } Ok(()) });
+                if closed == 0 { e.show_message("No gap could be closed (a linked clip in the way leaves its gap)."); }
+            }
+            FollowPage => self.layout.follow = super::timeline::geometry::Follow::Page,
+            FollowSmooth => self.layout.follow = super::timeline::geometry::Follow::Smooth,
+            FollowNone => self.layout.follow = super::timeline::geometry::Follow::None,
             Preferences => self.preferences.open(),
             SnapToBeats => self.timeline.snap_beats = !self.timeline.snap_beats,
             ClearBeats => {
@@ -1357,6 +1475,20 @@ impl EditorScreen {
 
     /// Moves the playhead while shuttling; a click anywhere or reaching an end stops it.
     fn shuttle_step(&mut self, ctx: &egui::Context) {
+        // K held with J or L held too: slow motion, backwards or forwards (Premiere's quarter speed), while held.
+        let (k, j, l) = ctx.input(|i| (i.key_down(egui::Key::K), i.key_down(egui::Key::J), i.key_down(egui::Key::L)));
+        let typing = ctx.wants_keyboard_input();
+        if k && (j != l) && !typing {
+            let since = *self.slow_since.get_or_insert_with(std::time::Instant::now);
+            if since.elapsed() >= std::time::Duration::from_millis(300) {
+                self.editor.pause();
+                self.shuttle = if l { SLOW } else { -SLOW };
+            }
+            ctx.request_repaint();
+        } else {
+            self.slow_since = None;
+            if self.shuttle.abs() == SLOW { self.shuttle = 0.0; }
+        }
         if self.shuttle == 0.0 { return; }
         if ctx.input(|i| i.pointer.any_pressed()) || self.editor.is_playing() { self.shuttle = 0.0; return; }
         let dt = ctx.input(|i| i.stable_dt).min(0.1) as f64;
@@ -1458,7 +1590,7 @@ impl EditorScreen {
         painter.rect_filled(rect, 0, egui::Color32::from_black_alpha(120));
         painter.rect_stroke(rect.shrink(4.0), 3, egui::Stroke::new(2.0_f32, theme::ACCENT), egui::StrokeKind::Inside);
         let text = match over_timeline {
-            Some(t) => format!("Drop to import and place at {}", self.editor.project().settings.frame_rate.timecode(t)),
+            Some(t) => format!("Drop to import and place at {}", crate::ui::widgets::time_text(self.editor.project().settings.frame_rate, t)),
             None => "Drop to import into the project".to_string(),
         };
         painter.text(rect.center(), egui::Align2::CENTER_CENTER, text, egui::FontId::proportional(18.0), egui::Color32::WHITE);

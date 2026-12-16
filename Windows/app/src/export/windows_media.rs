@@ -218,6 +218,53 @@ struct MfVideo {
     p010: bool,
 }
 
+/// A decoded P010 sample's part `crop` (x, y, width, height) as 16-bit RGBA (export/p010.rs), not yet turned upright.
+/// `width` × `height` is the decoded picture's size, `stride` its row length in bytes when the type says. None if
+/// the buffer can't be read. The preview's decoder reads HDR files with it too (media/windows/video.rs).
+pub(crate) fn read_p010(sample: &IMFSample, width: usize, height: usize, stride: Option<i32>,
+                        crop: (usize, usize, usize, usize)) -> Option<Vec<[u16; 4]>> {
+    let (cx, cy, cw, ch) = crop;
+    if width == 0 || height < 2 || cw == 0 || ch == 0 || cx + cw > width || cy + ch > height { return None; }
+    // SAFETY: the buffer stays locked while its rows are read, and every row read lies inside the locked length
+    // (checked against `needed`, or a 2D lock, which covers the whole picture).
+    unsafe {
+        let buffer = sample.ConvertToContiguousBuffer().ok()?;
+        let row_bytes = width * 2;
+        // The brightness plane's first row and the distance between rows; the colour plane follows the
+        // brightness plane's `height` rows.
+        let (mut scan0, mut pitch, mut length) = (std::ptr::null_mut::<u8>(), 0i32, 0usize);
+        let two_d = buffer.cast::<IMF2DBuffer>().ok();
+        let locked = match &two_d {
+            Some(b2) => b2.Lock2D(&mut scan0, &mut pitch).is_ok().then(|| { length = usize::MAX; }),
+            None => {
+                let mut len = 0u32;
+                let ok = buffer.Lock(&mut scan0, None, Some(&mut len)).is_ok();
+                pitch = stride.filter(|s| *s > 0).unwrap_or(row_bytes as i32);
+                length = len as usize;
+                ok.then_some(())
+            }
+        };
+        locked?;
+        let pitch_bytes = pitch as usize;
+        let needed = pitch_bytes * (height + height / 2);
+        let ok = !scan0.is_null() && pitch > 0 && pitch_bytes >= row_bytes && (length == usize::MAX || length >= needed);
+        let mut out = None;
+        if ok {
+            let base = scan0 as *const u8;
+            let values = |at: usize| std::slice::from_raw_parts(base.add(at) as *const u16, cw);
+            let rows = crate::export::p010::P010Rows {
+                width: cw,
+                height: ch,
+                y: |r: usize| values((r + cy) * pitch_bytes + cx * 2),
+                uv: |r: usize| values((height + (r + cy / 2)) * pitch_bytes + (cx & !1) * 2),
+            };
+            out = Some(crate::export::p010::to_rgba16(&rows));
+        }
+        match &two_d { Some(b2) => { let _ = b2.Unlock2D(); } None => { let _ = buffer.Unlock(); } }
+        out
+    }
+}
+
 /// Whether a file's video is HDR (PQ or HLG), from its native type's transfer function.
 fn is_hdr_video(path: &Path) -> bool {
     let Ok(reader) = open_native(path) else { return false };
@@ -272,45 +319,10 @@ impl MfVideo {
     /// buffer can't be read.
     fn copy_out_p010(&mut self, sample: &IMFSample) -> bool {
         let f = self.format;
-        let (cx, cy, cw, ch) = f.crop;
-        if f.width == 0 || f.height < 2 || cw == 0 || ch == 0 { return false; }
-        unsafe {
-            let Ok(buffer) = sample.ConvertToContiguousBuffer() else { return false };
-            let row_bytes = f.width * 2;
-            // The brightness plane's first row and the distance between rows; the colour plane follows the
-            // brightness plane's `height` rows.
-            let (mut scan0, mut pitch, mut length) = (std::ptr::null_mut::<u8>(), 0i32, 0usize);
-            let two_d = buffer.cast::<IMF2DBuffer>().ok();
-            let locked = match &two_d {
-                Some(b2) => b2.Lock2D(&mut scan0, &mut pitch).is_ok().then(|| { length = usize::MAX; }),
-                None => {
-                    let mut len = 0u32;
-                    let ok = buffer.Lock(&mut scan0, None, Some(&mut len)).is_ok();
-                    pitch = f.stride.filter(|s| *s > 0).unwrap_or(row_bytes as i32);
-                    length = len as usize;
-                    ok.then_some(())
-                }
-            };
-            if locked.is_none() { return false; }
-            let pitch_bytes = pitch as usize;
-            let needed = pitch_bytes * (f.height + f.height / 2);
-            let ok = !scan0.is_null() && pitch > 0 && pitch_bytes >= row_bytes && (length == usize::MAX || length >= needed);
-            if ok {
-                let base = scan0 as *const u8;
-                let values = |at: usize| std::slice::from_raw_parts(base.add(at) as *const u16, cw);
-                let rows = crate::export::p010::P010Rows {
-                    width: cw,
-                    height: ch,
-                    y: |r: usize| values((r + cy) * pitch_bytes + cx * 2),
-                    uv: |r: usize| values((f.height + (r + cy / 2)) * pitch_bytes + (cx & !1) * 2),
-                };
-                let px = crate::export::p010::to_rgba16(&rows);
-                let (px, w, h) = crate::export::p010::reorient(px, cw, ch, self.orientation);
-                crate::export::p010::into_picture(px, w, h, &mut self.picture);
-            }
-            match &two_d { Some(b2) => { let _ = b2.Unlock2D(); } None => { let _ = buffer.Unlock(); } }
-            ok
-        }
+        let Some(px) = read_p010(sample, f.width, f.height, f.stride, f.crop) else { return false };
+        let (px, w, h) = crate::export::p010::reorient(px, f.crop.2, f.crop.3, self.orientation);
+        crate::export::p010::into_picture(px, w, h, &mut self.picture);
+        true
     }
 
     /// Copies a decoded frame out, upright and cropped. False if its buffer can't be read.
@@ -457,6 +469,8 @@ impl VideoSource for CardVideo {
 
 struct MfSound {
     reader: IMFSourceReader,
+    /// The reader's number for the sound track played.
+    stream: u32,
     rate: u32,
     channels: usize,
     /// Where the next piece is expected (file samples), once the first has been read.
@@ -467,17 +481,37 @@ struct MfSound {
 
 impl MfSound {
     fn open(path: &Path, from: Time) -> windows::core::Result<MfSound> {
-        let reader = open_reader(path, AUDIO_STREAM, &MFAudioFormat_Float, false)?;
-        let (rate, channels) = audio_format(&reader)?;
+        // "file?stream=2" is that file's third sound track (media::maths::stream_path).
+        let (path, ordinal) = crate::media::maths::split_stream_path(path);
+        let stream = if ordinal == 0 { AUDIO_STREAM } else {
+            let probe = open_native(&path)?;
+            nth_audio_stream(&probe, ordinal).ok_or_else(windows::core::Error::empty)?
+        };
+        let reader = open_reader(&path, stream, &MFAudioFormat_Float, false)?;
+        let (rate, channels) = audio_format(&reader, stream)?;
         // A little early: a seek may land a little late, and the mixer skips what comes before.
         seek(&reader, plan::to_100ns(from) - 1_000_000)?;
-        Ok(MfSound { reader, rate, channels, next_index: None, ended: false, scratch: vec![] })
+        Ok(MfSound { reader, stream, rate, channels, next_index: None, ended: false, scratch: vec![] })
     }
 }
 
-fn audio_format(reader: &IMFSourceReader) -> windows::core::Result<(u32, usize)> {
+/// The reader's stream number of the file's `ordinal`-th sound track.
+fn nth_audio_stream(reader: &IMFSourceReader, ordinal: usize) -> Option<u32> {
+    let mut seen = 0;
+    for stream in 0..64u32 {
+        // SAFETY: plain getters; an error means there is no such stream.
+        let Ok(t) = (unsafe { reader.GetNativeMediaType(stream, 0) }) else { return None };
+        if unsafe { t.GetGUID(&MF_MT_MAJOR_TYPE) }.is_ok_and(|g| g == MFMediaType_Audio) {
+            if seen == ordinal { return Some(stream); }
+            seen += 1;
+        }
+    }
+    None
+}
+
+fn audio_format(reader: &IMFSourceReader, stream: u32) -> windows::core::Result<(u32, usize)> {
     unsafe {
-        let t = reader.GetCurrentMediaType(AUDIO_STREAM)?;
+        let t = reader.GetCurrentMediaType(stream)?;
         Ok((t.GetUINT32(&MF_MT_AUDIO_SAMPLES_PER_SECOND)?.max(1), t.GetUINT32(&MF_MT_AUDIO_NUM_CHANNELS)?.max(1) as usize))
     }
 }
@@ -488,13 +522,13 @@ impl SoundSource for MfSound {
     fn read(&mut self) -> Option<(i64, Vec<f32>)> {
         if self.ended { return None; }
         let mut changed = false;
-        let Some((sample, time, ended)) = read_sample(&self.reader, AUDIO_STREAM, &mut changed) else {
+        let Some((sample, time, ended)) = read_sample(&self.reader, self.stream, &mut changed) else {
             self.ended = true;
             return None;
         };
         self.ended = ended;
         if changed {
-            match audio_format(&self.reader) {
+            match audio_format(&self.reader, self.stream) {
                 Ok((rate, channels)) if rate == self.rate => self.channels = channels,
                 // The mixer can't follow a change of rate mid-file: the rest is silent.
                 _ => { self.ended = true; return None; }

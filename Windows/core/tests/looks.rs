@@ -1,7 +1,7 @@
 //! The rules of a clip's look (effects, keyframes, masks, titles, colour): edge cases, and the JSON they write. The
 //! same edits are compared with Swift's at random by agrees_with_swift.rs; these pin down what matters most.
 
-use editor_core::color::{AutoColorResult, ColorWheel, CurvePoint, LutReference, ToneCurve};
+use editor_core::color::{AutoColorResult, ColorGrade, ColorTone, ColorWheel, CurvePoint, GradeSection, GradeVignette, LutReference, ToneCurve};
 use editor_core::masks::MaskMode;
 use editor_core::*;
 use serde_json::json;
@@ -208,4 +208,23 @@ fn unknown_fields_from_a_newer_app_are_kept() {
     let read: Effect = serde_json::from_value(newer.clone()).unwrap();
     assert!(read.info().is_none());
     assert_eq!(read.parameters["shine"].value, 3.0);
+}
+
+#[test]
+fn grade_sections_switch_off_without_losing_their_settings() {
+    let mut grade = ColorGrade { lift: ColorWheel { red: 0.3, ..Default::default() }, tone: ColorTone { shadows: 0.5, ..Default::default() },
+                                 vignette: GradeVignette { amount: -0.5, ..Default::default() }, ..Default::default() };
+    assert!(serde_json::to_value(&grade).unwrap().get("off").is_none());
+    assert_eq!(grade.active(), grade);
+    grade.off = vec![GradeSection::Vignette, GradeSection::Wheels, GradeSection::Vignette];
+    let c = grade.clamped();
+    assert_eq!(c.off, vec![GradeSection::Wheels, GradeSection::Vignette]);
+    assert!(!c.is_on(GradeSection::Wheels) && c.is_on(GradeSection::Tone));
+    assert_eq!(c.active(), ColorGrade { tone: ColorTone { shadows: 0.5, ..Default::default() }, ..Default::default() });
+    assert_eq!(c.lift.red, 0.3);
+    assert_eq!(serde_json::to_value(&c).unwrap()["off"], json!(["wheels", "vignette"]));
+    // A section name from a newer version is dropped, the order is fixed.
+    let decoded: ColorGrade = serde_json::from_value(json!({"off": ["vignette", "future", "tone"]})).unwrap();
+    assert_eq!(decoded.off, vec![GradeSection::Tone, GradeSection::Vignette]);
+    assert!(!decoded.is_identity());
 }

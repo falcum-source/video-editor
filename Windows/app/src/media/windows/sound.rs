@@ -9,7 +9,8 @@ use super::com;
 use super::sound_file::SoundFile;
 use crate::media::audio_fx::{EffectChain, LoudnessMeter};
 use crate::media::maths::{self, Gain, MeterAccumulator, Ring, TrackPeaks, Voice, VoiceEffects, VoiceFeed, VoiceKey};
-use crate::media::{AudioLevels, SoundClip};
+use crate::media::lanes::{LaneMixer, RoutingPlan};
+use crate::media::{AudioLevels, SoundClip, SoundMix};
 use editor_core::Time;
 use parking_lot::{Condvar, Mutex};
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU32, AtomicU64, Ordering};
@@ -48,12 +49,15 @@ struct Control {
     playing: bool,
     from: Time,
     clips: Vec<SoundClip>,
+    routing: Option<Arc<RoutingPlan>>,
     version: u64,
 }
 
 struct Mix {
     gen: u64,
     voices: Vec<(Arc<Voice>, Gain)>,
+    /// With routing: the tracks' lanes. Only the sound thread runs it; the feeder locks it briefly to retune.
+    lanes: Option<Arc<Mutex<LaneMixer>>>,
 }
 
 #[derive(Clone, Copy)]
@@ -131,9 +135,9 @@ pub struct AudioPlayer {
 impl AudioPlayer {
     pub fn new() -> AudioPlayer {
         let shared = Arc::new(Shared {
-            ctl: Mutex::new(Control { gen: 0, playing: false, from: Time::ZERO, clips: Vec::new(), version: 0 }),
+            ctl: Mutex::new(Control { gen: 0, playing: false, from: Time::ZERO, clips: Vec::new(), routing: None, version: 0 }),
             wake: Condvar::new(),
-            mix: Mutex::new(Arc::new(Mix { gen: 0, voices: Vec::new() })),
+            mix: Mutex::new(Arc::new(Mix { gen: 0, voices: Vec::new(), lanes: None })),
             clock: Mutex::new(ClockState { clock: Clock::Stopped, shown: None }),
             format: Mutex::new(None),
             cursor: AtomicI64::new(0),
@@ -171,14 +175,15 @@ impl AudioPlayer {
         }
     }
 
-    pub fn play(&mut self, clips: Vec<SoundClip>, from: Time) {
+    pub fn play(&mut self, mix: SoundMix, from: Time) {
         let threads = self.start_threads();
-        self.count_tracks(&clips);
+        self.count_tracks(&mix.clips);
         let mut ctl = self.shared.ctl.lock();
         ctl.gen += 1;
         ctl.playing = true;
         ctl.from = from;
-        ctl.clips = clips;
+        ctl.clips = mix.clips;
+        ctl.routing = mix.routing;
         ctl.version += 1;
         let gen = ctl.gen;
         drop(ctl);
@@ -189,11 +194,12 @@ impl AudioPlayer {
         self.shared.wake.notify_all();
     }
 
-    pub fn update(&mut self, clips: Vec<SoundClip>) {
+    pub fn update(&mut self, mix: SoundMix) {
         let mut ctl = self.shared.ctl.lock();
         if !ctl.playing { return; }
-        self.count_tracks(&clips);
-        ctl.clips = clips;
+        self.count_tracks(&mix.clips);
+        ctl.clips = mix.clips;
+        ctl.routing = mix.routing;
         ctl.version += 1;
         drop(ctl);
         self.shared.wake.notify_all();
@@ -213,7 +219,7 @@ impl AudioPlayer {
     }
 
     fn count_tracks(&self, clips: &[SoundClip]) {
-        let n = clips.iter().map(|c| c.track + 1).max().unwrap_or(0);
+        let n = clips.iter().map(|c| c.meter + 1).max().unwrap_or(0);
         self.shared.track_count.store(n as u32, Ordering::Relaxed);
     }
 
@@ -294,13 +300,27 @@ impl Drop for TaskMem {
     }
 }
 
+/// Set when the speakers chosen in Preferences change.
+static OUTPUT_CHANGED: AtomicBool = AtomicBool::new(false);
+
+/// Tells the player to open the speakers Preferences now names, when playback next starts.
+pub fn output_changed() { OUTPUT_CHANGED.store(true, Ordering::Release); }
+
 impl Device {
     fn open() -> Result<Device> {
         com::ensure();
         // SAFETY: standard WASAPI set-up; the mix format is read without assuming alignment and freed after use.
         unsafe {
             let devices: IMMDeviceEnumerator = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)?;
-            let endpoint = devices.GetDefaultAudioEndpoint(eRender, eConsole)?;
+            // The speakers chosen in Preferences; the default ones when none is chosen or it isn't there any more.
+            let chosen = crate::prefs::get().audio_output.filter(|id| !id.is_empty());
+            let endpoint = match chosen.and_then(|id| {
+                let wide: Vec<u16> = id.encode_utf16().chain(Some(0)).collect();
+                devices.GetDevice(windows::core::PCWSTR(wide.as_ptr())).ok()
+            }) {
+                Some(device) => device,
+                None => devices.GetDefaultAudioEndpoint(eRender, eConsole)?,
+            };
             let client: IAudioClient = endpoint.Activate(CLSCTX_ALL, None)?;
             let mix = TaskMem(client.GetMixFormat()?);
             if mix.0.is_null() { return Err(E_FAIL.into()); }
@@ -432,6 +452,8 @@ fn out_thread(shared: &Shared) {
                 shared.wake.wait_for(&mut ctl, Duration::from_secs(1));
             }
         };
+        // New speakers chosen in Preferences: the old ones are let go and the new ones opened for this playback.
+        if OUTPUT_CHANGED.swap(false, Ordering::AcqRel) { device = None; failed_at = None; }
         if device.is_none() && failed_at.is_none_or(|at| at.elapsed() > Duration::from_secs(2)) {
             device = Device::open().ok();
             if device.is_none() { failed_at = Some(Instant::now()); }
@@ -478,7 +500,7 @@ fn play_session(shared: &Shared, dev: &Device, gen: u64, from: Time) -> Result<(
     let mut level = 0.0f32;
     let mut target = 1.0f32;
     let mut cursor = 0i64;
-    let mut mix = Arc::new(Mix { gen, voices: Vec::new() });
+    let mut mix = Arc::new(Mix { gen, voices: Vec::new(), lanes: None });
     let mut buf: Vec<f32> = Vec::new();
     let mut scratch: Vec<f32> = Vec::new();
     // The momentary loudness, measured on what is played (no history, no true peak: cheap enough for this thread).
@@ -509,7 +531,9 @@ fn play_session(shared: &Shared, dev: &Device, gen: u64, from: Time) -> Result<(
             buf.clear();
             buf.resize(free * ch, 0.0);
             let mut track_peaks = TrackPeaks::new();
-            maths::mix_block(&mix.voices, from, dev.rate, ch, cursor, &mut buf, &mut scratch, &mut track_peaks);
+            let mut lanes = mix.lanes.as_ref().map(|l| l.lock());
+            maths::mix_block(&mix.voices, from, dev.rate, ch, cursor, &mut buf, &mut scratch, &mut track_peaks, lanes.as_deref_mut());
+            drop(lanes);
             maths::apply_ramp(&mut buf, ch, &mut level, target, step);
             loudness.process(&buf);
             if let Some(mut m) = shared.meters.try_lock() { m.add(&buf, ch, loudness.momentary_power(), &track_peaks); }
@@ -585,7 +609,7 @@ impl Plan {
                 let ring = Ring::new(ch, (rate as f64 * RING_SECONDS) as usize);
                 let effects = parking_lot::Mutex::new(effects_for(&self.clip, rate, ch));
                 self.voice = Some(Feeding {
-                    voice: Arc::new(Voice { start_frame: start, end_frame: self.end, ring, effects }),
+                    voice: Arc::new(Voice { start_frame: start, end_frame: self.end, ring, effects, censors: self.clip.censors.to_vec() }),
                     feed: VoiceFeed::new(ch, rate, self.clip.speed, source, self.end - start),
                     file,
                     ended: false,
@@ -640,25 +664,38 @@ fn refresh_effects(plan: &Plan, rate: u32, ch: usize) {
     *slot = effects_for(&plan.clip, rate, ch);
 }
 
-fn publish(shared: &Shared, gen: u64, plans: &[Plan]) {
+fn publish(shared: &Shared, gen: u64, plans: &[Plan], lanes: &Option<Arc<Mutex<LaneMixer>>>) {
     let voices = plans.iter().filter_map(|p| p.voice.as_ref().map(|f| (f.voice.clone(), p.gain.clone()))).collect();
-    *shared.mix.lock() = Arc::new(Mix { gen, voices });
+    *shared.mix.lock() = Arc::new(Mix { gen, voices, lanes: lanes.clone() });
+}
+
+/// The lanes for a new routing: the running ones retuned when only settings changed (keeping reverb tails), else
+/// new ones. Made here, off the sound thread. The sound card's buffer is far under a second.
+fn lanes_for(old: &Option<Arc<Mutex<LaneMixer>>>, plan: Option<Arc<RoutingPlan>>, rate: u32, ch: usize) -> Option<Arc<Mutex<LaneMixer>>> {
+    let plan = plan?;
+    if let Some(old) = old {
+        let mut m = old.lock();
+        if Arc::ptr_eq(m.plan(), &plan) || **m.plan() == *plan || m.retune(plan.clone()) { return Some(old.clone()); }
+    }
+    Some(Arc::new(Mutex::new(LaneMixer::new(plan, rate, ch, rate as usize))))
 }
 
 fn feed_thread(shared: &Shared) {
     com::ensure();
     let mut plans: Vec<Plan> = Vec::new();
+    let mut lanes: Option<Arc<Mutex<LaneMixer>>> = None;
     let (mut my_gen, mut my_version) = (0u64, 0u64);
     let mut tmp = Vec::new();
     loop {
         if shared.quit.load(Ordering::Acquire) { return; }
         let format = *shared.format.lock();
-        let (gen, playing, from, version, clips) = {
+        let (gen, playing, from, version, clips, routing) = {
             let mut ctl = shared.ctl.lock();
             if !ctl.playing || format.is_none() {
                 if !plans.is_empty() {
                     plans.clear();
-                    publish(shared, ctl.gen, &plans);
+                    lanes = None;
+                    publish(shared, ctl.gen, &plans, &lanes);
                 }
                 my_gen = 0;
                 // Wait for a play (or, while playing without a sound card yet, check again soon).
@@ -667,13 +704,16 @@ fn feed_thread(shared: &Shared) {
                 continue;
             }
             let changed = ctl.gen != my_gen || ctl.version != my_version;
-            (ctl.gen, ctl.playing, ctl.from, ctl.version, if changed { Some(ctl.clips.clone()) } else { None })
+            let routing = ctl.routing.clone();
+            (ctl.gen, ctl.playing, ctl.from, ctl.version, if changed { Some(ctl.clips.clone()) } else { None }, routing)
         };
         let Some((rate, ch)) = format else { continue };
         if !playing { continue; }
         let mut changed = false;
         if gen != my_gen {
             plans = clips.unwrap_or_default().into_iter().map(|c| Plan::new(c, from, rate)).collect();
+            // A new start: fresh lanes, so no reverb tail from before the jump.
+            lanes = lanes_for(&None, routing, rate, ch);
             (my_gen, my_version) = (gen, version);
             changed = true;
         } else if let Some(new) = clips {
@@ -693,6 +733,7 @@ fn feed_thread(shared: &Shared) {
                     None => Plan::new(c, from, rate),
                 });
             }
+            lanes = lanes_for(&lanes, routing, rate, ch);
             my_version = version;
             changed = true;
         }
@@ -711,7 +752,7 @@ fn feed_thread(shared: &Shared) {
         let before = plans.len();
         plans.retain(|p| p.end > cursor);
         changed |= plans.len() != before;
-        if changed { publish(shared, gen, &plans); }
+        if changed { publish(shared, gen, &plans, &lanes); }
         shared.ready_gen.store(gen, Ordering::Release);
         let mut ctl = shared.ctl.lock();
         if ctl.gen == my_gen && ctl.version == my_version { shared.wake.wait_for(&mut ctl, Duration::from_millis(5)); }

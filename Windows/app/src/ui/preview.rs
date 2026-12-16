@@ -56,6 +56,14 @@ pub struct Preview {
     pub quality: PreviewQuality,
     /// The playback readout (frames per second, dropped frames) over the picture.
     pub show_stats: bool,
+    /// The monitor's view (monitor_view.rs): zoom (None: fit) and where it is panned, before/after, overlays.
+    pub zoom: Option<f32>,
+    pan: egui::Vec2,
+    pub compare: super::monitor_view::Compare,
+    pub safe_margins: bool,
+    pub guides: bool,
+    /// The selected clip's picture without its look, for "before", and its texture.
+    before: Option<(Arc<Frame>, TextureHandle)>,
     stats: PlaybackStats,
     /// Files played instead of the originals: ready proxies (set by the editor screen each frame).
     pub proxies: std::collections::HashMap<editor_core::Id, PathBuf>,
@@ -186,11 +194,23 @@ impl Preview {
         let full = ui.available_rect_before_wrap();
         let screen = Rect::from_min_max(full.min, egui::pos2(full.max.x, full.max.y - TRANSPORT_HEIGHT));
         let settings = editor.project().settings;
-        let aspect = settings.width.max(1) as f32 / settings.height.max(1) as f32;
+        use super::monitor_view::{self as view, Compare};
+        let frame_px = egui::vec2(settings.width.max(1) as f32, settings.height.max(1) as f32);
         let room = screen.shrink(12.0);
-        let mut size = egui::vec2(room.width(), room.width() / aspect);
-        if size.y > room.height() { size = egui::vec2(room.height() * aspect, room.height()); }
-        let area = Rect::from_center_size(room.center(), size.max(egui::vec2(1.0, 1.0)));
+        // Side by side: "before" takes the left half, the program the right.
+        let (before_room, room) = if self.compare == Compare::SideBySide && self.before_clip(editor).is_some() {
+            let (l, r) = view::halves(room);
+            (Some(l), r)
+        } else { (None, room) };
+        let ppp = ui.ctx().pixels_per_point();
+        // Zoomed in, the middle button pans (as the hand in Premiere's monitor).
+        if self.zoom.is_some() {
+            let pan_drag = ui.interact(screen, ui.id().with("monitor-pan"), egui::Sense::drag());
+            if pan_drag.dragged_by(egui::PointerButton::Middle) { self.pan += pan_drag.drag_delta(); }
+        } else { self.pan = egui::Vec2::ZERO; }
+        let size = view::frame_rect(frame_px, room, self.zoom, ppp, egui::Vec2::ZERO).size();
+        self.pan = view::clamp_pan(self.pan, size, room);
+        let area = view::frame_rect(frame_px, room, self.zoom, ppp, self.pan);
         let painter = ui.painter_at(screen);
         painter.rect_filled(screen, 0, theme::MONITOR);
         // The frame's edge, so a dark picture still shows where it ends.
@@ -201,6 +221,10 @@ impl Preview {
         let before = on_screen(self);
         self.picture(ui, &painter, area, editor, frames);
         let new_picture = on_screen(self) != before;
+        // Before and after, then the overlays, over the picture.
+        self.draw_before(ui, &painter, area, before_room, editor, frames);
+        if self.safe_margins { view::draw_safe_margins(&painter, area); }
+        if self.guides { view::draw_guides(&painter, area); }
         let frame = editor.project().frame();
         self.stats.update(editor.is_playing(), editor.playhead(), frame, new_picture, Instant::now());
         if editor.is_playing() { self.stats.note_on_time(editor.playhead(), frame, self.on_time); }
@@ -384,6 +408,58 @@ impl Preview {
         let Some(id) = card.or(self.texture.as_ref().map(|t| t.id())) else { return };
         let uv = Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0));
         painter.image(id, super::program_output::fit(frame_size, room), uv, Color32::WHITE);
+    }
+
+    /// The selected clip, if it plays at the playhead and has a picture of its own (for before/after).
+    fn before_clip(&self, editor: &Editor) -> Option<Clip> {
+        let c = editor.selected_clip()?;
+        let p = editor.project();
+        let kind = p.media_item(c.media_id)?.kind;
+        (matches!(kind, MediaKind::Video | MediaKind::Image) && c.range().contains(editor.playhead())).then(|| c.clone())
+    }
+
+    /// "Before": the selected clip's picture as it comes from its file, without its colour or effects, fitted in
+    /// the left half (side by side) or over the left half of the picture (split). Nothing when no clip is chosen.
+    fn draw_before(&mut self, ui: &egui::Ui, painter: &egui::Painter, area: Rect, side: Option<Rect>, editor: &Editor, frames: &FrameServer) {
+        use super::monitor_view::{self as view, Compare};
+        if self.compare == Compare::Off { self.before = None; return; }
+        let Some(clip) = self.before_clip(editor) else { return };
+        let p = editor.project();
+        let Some(item) = p.media_item(clip.media_id) else { return };
+        let path = self.proxies.get(&item.id).cloned().unwrap_or_else(|| editor.media_path(item));
+        let width = self.quality.max_width(p.settings.width, area.width() * ui.ctx().pixels_per_point());
+        let t = clip.source_time(editor.playhead());
+        if let Some(frame) = frames.frame(&path, t, editor.is_playing(), width).filter(|f| f.card.is_none() && !f.rgba.is_empty()) {
+            if !self.before.as_ref().is_some_and(|(f, _)| Arc::ptr_eq(f, &frame)) {
+                let image = egui::ColorImage::from_rgba_unmultiplied([frame.width as usize, frame.height as usize], &frame.rgba);
+                match self.before.take() {
+                    Some((_, mut tex)) => { tex.set(image, TextureOptions::LINEAR); self.before = Some((frame, tex)); }
+                    None => { let tex = ui.ctx().load_texture("preview-before", image, TextureOptions::LINEAR); self.before = Some((frame, tex)); }
+                }
+            }
+        }
+        let Some((frame, tex)) = &self.before else { return };
+        let full_uv = Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0));
+        let picture = egui::vec2(frame.width as f32, frame.height as f32);
+        match side {
+            Some(left) => {
+                let at = view::fit(picture, left);
+                painter.rect_filled(left, 0, Color32::BLACK);
+                painter.image(tex.id(), at, full_uv, Color32::WHITE);
+                view::tag(painter, left.min, "Before", true);
+                view::tag(painter, egui::pos2(area.max.x, area.min.y), "After", false);
+            }
+            None => {
+                // Split: the left half of the frame shows the clip before, the right half after.
+                let at = view::fit(picture, area);
+                let half = Rect::from_min_max(area.min, egui::pos2(area.center().x, area.max.y));
+                painter.with_clip_rect(half).rect_filled(half, 0, Color32::BLACK);
+                painter.with_clip_rect(half).image(tex.id(), at, full_uv, Color32::WHITE);
+                painter.vline(area.center().x, area.y_range(), egui::Stroke::new(1.5_f32, Color32::WHITE));
+                view::tag(painter, area.min, "Before", true);
+                view::tag(painter, egui::pos2(area.max.x, area.min.y), "After", false);
+            }
+        }
     }
 
     /// The texture where it was last placed.
@@ -621,8 +697,8 @@ impl TransportFit {
 fn transport_ui(ui: &mut egui::Ui, rect: Rect, editor: &mut Editor) {
     let rate = editor.project().settings.frame_rate;
     let end = editor.project().duration();
-    let now = rate.timecode(editor.playhead());
-    let total = format!(" / {}", rate.timecode(end));
+    let now = widgets::time_text(rate, editor.playhead());
+    let total = format!(" / {}", widgets::time_text(rate, end));
     let measure = |text: &str, size: f32| ui.painter().layout_no_wrap(text.to_string(), FontId::monospace(size), Color32::WHITE).size().x;
     let mut chosen = (TransportFit::ALL[TransportFit::ALL.len() - 1], 0.0);
     for fit in TransportFit::ALL {
@@ -636,7 +712,7 @@ fn transport_ui(ui: &mut egui::Ui, rect: Rect, editor: &mut Editor) {
     let mut left = row(rect.shrink2(egui::vec2(10.0, 0.0)), ui);
     let tc = left.label(RichText::new(now).font(theme::timecode(fit.timecode_size)).color(theme::ACCENT))
         .on_hover_text("Where the playhead is: hours, minutes, seconds and frames");
-    tc.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, format!("Playhead at {}", rate.timecode(editor.playhead()))));
+    tc.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, format!("Playhead at {}", widgets::time_text(rate, editor.playhead()))));
     if fit.total {
         left.add_space(-left.spacing().item_spacing.x);
         left.label(RichText::new(total).font(theme::timecode(11.0)).color(theme::TEXT_FAINT)).on_hover_text("The length of the project");

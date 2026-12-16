@@ -34,6 +34,30 @@ final class GradeAdjustmentTests: XCTestCase {
             dragInspectorSlider(slider, in: app, from: 0.5, to: 0.7)
             let reset = app.buttons["Reset \(name.lowercased())"]
             XCTAssertTrue(reset.isEnabled)
+            if name == "Tone" {
+                let toggle = app.buttons["grade.section.tone"]
+                let adjusted = slider.value as? String
+                XCTAssertTrue(toggle.waitForExistence(timeout: 5))
+                assertMinimumTouchTarget(toggle)
+                toggle.tap()
+                XCTAssertEqual(toggle.value as? String, "Bypassed")
+                XCTAssertFalse(slider.isEnabled)
+                XCTAssertEqual(slider.value as? String, adjusted)
+                let top = slider.frame.minY
+                undoInspectorEdit(app)
+                XCTAssertEqual(toggle.value as? String, "On")
+                XCTAssertTrue(slider.isEnabled)
+                XCTAssertEqual(slider.value as? String, adjusted)
+                XCTAssertEqual(slider.frame.minY, top, accuracy: 1)
+                toggle.tap()
+                choose("Wheels")
+                XCTAssertEqual(app.buttons["grade.section.wheels"].value as? String, "On")
+                choose("Tone")
+                XCTAssertEqual(toggle.value as? String, "Bypassed")
+                toggle.tap()
+                XCTAssertTrue(slider.isEnabled)
+                XCTAssertEqual(slider.value as? String, adjusted)
+            }
             if name == "Vignette" {
                 reset.tap()
                 XCTAssertFalse(reset.isEnabled)

@@ -24,6 +24,14 @@ Let H be the final Noise handshake hash. Generate independent random 32-byte S o
 
 Both show the first four bytes of SHA256(H || S || R) as unsigned big-endian modulo 1000000, padded to six decimal digits. The test case of three 32-byte all-zero inputs gives 871441. Each sends `{"t":"pair.confirm","ok":true}` only when the user confirms a visual match. Require both confirmations before sharing any metadata. Cancel on mismatch.
 
+## iOS timeouts
+
+These are local iOS limits. The peers do not negotiate them.
+
+- Each pending TCP write has 60 seconds. The first read has 60 seconds. After the first bytes arrive, each subsequent read has 300 seconds. These deadlines apply per socket operation, including reads that return just part of a frame.
+- Each local confirmation prompt (code comparison or file review) expires after 240 seconds. Allow time for the other person to answer before giving up on the connection.
+- Reviewing an offer or rehashing a resumed prefix does not start a local socket timer. The peer may already be waiting on a read. A large prefix can take longer than that peer’s timeout if neither device sends data. Do not insert ping or keepalive records into the v1 exchange. iOS expects the next message in sequence and will disconnect on an unexpected record. After a timeout, reconnect, pair again and retry the same ordered offer. If done may have reached the receiver, check for a published copy first.
+
 ## File flow
 
 Use these type 1 messages. Values illustrate a three-byte file. Use integer fields, signed 64-bit size, offset and modified time. Keep a stable lowercase UUID for a retry of the same file. One stream and 4194304-byte chunks are mandatory.
@@ -37,6 +45,8 @@ Use these type 1 messages. Values illustrate a three-byte file. Use integer fiel
 {"t":"done","transfer":"e16a6b60-7756-49fa-a578-508292861a38","files":[{"i":0,"sha256":"<file digest>"}]}
 {"t":"complete","transfer":"e16a6b60-7756-49fa-a578-508292861a38"}
 ```
+
+Treat the transfer ID as an opaque lowercase UUID string with 8-4-4-4-12 hex digits. Accept any version and variant bits. The iOS sender formats the first 16 bytes of a manifest hash directly as a UUID, without setting those bits. For example, `15a25f4d-e208-972d-fcbf-a4bbd3e422b3` is valid. Echo the exact string in every reply. Windows senders can choose their own stable ID and must reuse it when retrying the same offer. The hello id is a separate, per-connection value.
 
 - Without negotiated batch support the sender offers one regular file of 0 to 2^40 bytes. Modified is UTC Unix milliseconds. Kind is video, image, gif, audio, project or other, informational only. Validate the basename as TransferPlan.swift does, max 200 UTF-8 bytes. Reject Windows device names and unsafe paths locally. Never overwrite or auto-open. Show name and size before accepting. Check free space.
 - Receiver accepts with have empty, or one object `{"i":0,"chunks":"/wE="}` for nine present chunks of nine. Use canonical padded RFC 4648 base64 of ceil(chunkCount/8) bytes. Bit i%8 of byte i/8 denotes chunk i, least significant first. Only contiguous prefixes allowed, spare bits zero. Discard incomplete trailing bytes and recompute hashes of the retained prefix on both sides.

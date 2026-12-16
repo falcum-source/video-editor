@@ -1,14 +1,17 @@
 //! The Color panel: the iPad's colour grading (pull requests #34 and #35) for the selected clip, laid out as
 //! Premiere's Lumetri: live scopes of the frame on screen (beside the controls when the panel is wide, else on top),
-//! then the sections Basic correction (exposure … tint, with presets), Creative (built-in looks and imported `.cube`
-//! files, with an intensity that can be animated), Curves (RGB, luma, hue vs saturation), Colour wheels & match
-//! (Auto, lift / gamma / gain, matching another clip), HSL secondary and Vignette, and resetting the grade.
+//! then the sections Basic correction (exposure … tint, with presets, then highlights, shadows, whites, blacks),
+//! Creative (built-in looks and imported `.cube` files, with an intensity that can be animated, then vibrance, faded
+//! film, sharpen and the shadow and highlight tints), Curves (RGB, luma, hue vs saturation), Colour wheels & match
+//! (Auto, lift / gamma / gain, matching another clip), HSL secondary and Vignette, and resetting the grade. Each
+//! part of the grade has an On switch that keeps its settings (lumetri.rs).
 //!
 //! Every change goes through the editor as one undo step; a drag (a slider, a wheel's puck, a curve's point) is one
 //! step for the whole drag. The clip's `color` is written exactly as the Swift core writes it (model.rs).
 
 mod curves;
 mod hsl;
+mod lumetri;
 mod luts;
 pub mod model;
 mod scopes_view;
@@ -21,7 +24,7 @@ use crate::media::{Frame, FrameServer};
 use crate::scopes::{analysis, FramePixels};
 use editor_core::{Clip, Id, MediaKind, Time, TrackKind};
 use egui::{Response, RichText};
-use model::{set_color, ColorAdjustment, ColorMatch};
+use model::{set_color, ColorAdjustment, ColorMatch, GradeSection};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -113,10 +116,20 @@ impl ColorPanel {
     /// Vignette.
     fn clip_ui(&mut self, ui: &mut egui::Ui, editor: &mut Editor, clip: &Clip, title: bool) {
         let color = ColorAdjustment::of(clip);
-        fold(ui, "Basic correction", true, |ui| basic(ui, editor, clip.id, &color));
-        fold(ui, "Creative", true, |ui| self.luts.ui(ui, editor, clip, &color));
-        fold(ui, "Curves", true, |ui| self.curves.ui(ui, editor, clip.id, &color));
+        fold(ui, "Basic correction", true, |ui| {
+            basic(ui, editor, clip.id, &color);
+            lumetri::tone(ui, editor, clip.id, &color);
+        });
+        fold(ui, "Creative", true, |ui| {
+            self.luts.ui(ui, editor, clip, &color);
+            lumetri::creative(ui, editor, clip.id, &color);
+        });
+        fold(ui, "Curves", true, |ui| {
+            lumetri::switch(ui, editor, clip.id, &color, GradeSection::Curves, "curves");
+            self.curves.ui(ui, editor, clip.id, &color);
+        });
         fold(ui, "Colour wheels & match", true, |ui| {
+            lumetri::switch(ui, editor, clip.id, &color, GradeSection::Wheels, "colour wheels");
             if !title {
                 let auto = widgets::flat_tool(ui, icons::SPARKLES, "Auto colour", "Set exposure and balance from the frame at the playhead", true, true, Some(theme::ACCENT));
                 if auto.clicked() { self.start_measuring(editor, clip.id, None); }
@@ -129,8 +142,17 @@ impl ColorPanel {
                 self.match_ui(ui, editor, clip, &color);
             }
         });
-        fold(ui, "HSL secondary", false, |ui| hsl::ui(ui, editor, clip.id, &color));
-        fold(ui, "Vignette", false, |ui| vignette::ui(ui, editor, clip));
+        fold(ui, "HSL secondary", false, |ui| {
+            lumetri::switch(ui, editor, clip.id, &color, GradeSection::Secondary, "HSL secondary");
+            hsl::ui(ui, editor, clip.id, &color);
+        });
+        fold(ui, "Vignette", false, |ui| {
+            lumetri::vignette(ui, editor, clip.id, &color);
+            // The vignette effect stays here too: it is the one that can be animated.
+            ui.add_space(6.0);
+            ui.label(RichText::new("Animated vignette (effect)").font(theme::bold(12.5)).color(theme::TEXT_DIM));
+            vignette::ui(ui, editor, clip);
+        });
         if color.grade.secondary.is_some_and(|s| s.show_mask) {
             ui.label(RichText::new(format!("{}  The HSL mask shows in exports until you hide it.", icons::ALERT)).color(theme::AMBER).size(12.0));
             if ui.button("Hide HSL mask").clicked() {
@@ -142,7 +164,7 @@ impl ColorPanel {
         ui.add_space(4.0);
         ui.horizontal(|ui| {
             let r = ui.add_enabled(color.grade != model::ColorGrade::default(), egui::Button::new(format!("{}  Reset grade", icons::RESET)))
-                .on_hover_text("Takes away the wheels, curves, HSL and match; keeps the basic correction and the look");
+                .on_hover_text("Takes away the tone, creative adjustments, wheels, curves, HSL, match and vignette; keeps the basic correction and the look");
             if r.clicked() {
                 let mut next = color.clone();
                 next.grade = Default::default();
@@ -162,7 +184,7 @@ impl ColorPanel {
             .filter(|c| c.id != clip.id && c.title.is_none())
             .filter_map(|c| {
                 let item = project.media_item(c.media_id)?;
-                (item.kind != MediaKind::Title).then(|| (c.id, format!("{} · {}", item.name, rate.timecode(c.start))))
+                (item.kind != MediaKind::Title).then(|| (c.id, format!("{} · {}", item.name, crate::ui::widgets::time_text(rate, c.start))))
             }).collect();
         if references.is_empty() {
             hint(ui, "Add another video or photo to match its colour.");

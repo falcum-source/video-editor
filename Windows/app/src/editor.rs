@@ -2,7 +2,7 @@
 //! the selection, the playhead, playing, importing and saving. The screens read it and call its methods; they never
 //! change the project themselves, so every change is one undo step with a plain name.
 
-use crate::media::{self, AudioPlayer, SoundClip};
+use crate::media::{self, AudioPlayer};
 use crate::store;
 use crossbeam_channel::{Receiver, Sender};
 use editor_core::{EditError, History, Id, MarkerColor, MediaItem, MediaKind, PlaceMode, Project, Time, TrackKind, Transition};
@@ -28,8 +28,6 @@ pub struct Message {
 /// What an import thread sends back once all its files are copied and read.
 struct ImportResult {
     items: Vec<MediaItem>,
-    /// What each item's file said about itself (codecs), kept in the Project panel's entries.
-    details: Vec<(Id, editor_core::bins::MediaDetails)>,
     failures: Vec<String>,
     /// Where to put them: a track and a time (None: where `add_media` puts media, at the playhead).
     place: Option<(Option<Id>, Time)>,
@@ -47,15 +45,15 @@ pub struct Editor {
     playing: bool,
     audio: AudioPlayer,
     /// The mix the player was given last, so it's only told again when the sound really changed.
-    sound_given: Vec<SoundClip>,
+    sound_given: media::SoundMix,
+    /// "Play around": where to stop, and where the playhead goes back to.
+    play_around: Option<(Time, Time)>,
     message: Option<Message>,
     /// When the oldest change not yet written happened.
     unsaved_since: Option<Instant>,
     saver: Saver,
     imports_tx: Sender<ImportResult>,
     imports_rx: Receiver<ImportResult>,
-    /// Codec details of files just read, until `add_media` puts them in the project.
-    pending_details: std::collections::HashMap<Id, editor_core::bins::MediaDetails>,
     importing: usize,
     /// Media that finished importing during a drag: placed when the drag ends, as a drag takes every change into
     /// its own undo step.
@@ -82,7 +80,7 @@ impl Editor {
         crate::autosave::mark_open(&folder);
         Editor {
             history: History::new(project), folder, selection: None, extra_selection: vec![], extra_for: None, playhead: Time::ZERO, playing: false, audio,
-            sound_given: vec![], message: None, unsaved_since: None, saver, imports_tx, imports_rx, pending_details: Default::default(), importing: 0,
+            sound_given: Default::default(), play_around: None, message: None, unsaved_since: None, saver, imports_tx, imports_rx, importing: 0,
             waiting_media: vec![], drag_origin: None, waker, sequence_path: vec![], sequence_times: vec![], view: None,
             backups: Default::default(),
         }
@@ -399,10 +397,10 @@ impl Editor {
         let tx = self.imports_tx.clone();
         let waker = self.waker.clone();
         std::thread::spawn(move || {
-            let mut result = ImportResult { items: vec![], details: vec![], failures: vec![], place };
+            let mut result = ImportResult { items: vec![], failures: vec![], place };
             for file in files {
                 match import_one(&file, &media) {
-                    Ok((item, details)) => { result.details.push((item.id, details)); result.items.push(item) }
+                    Ok(item) => result.items.push(item),
                     Err(e) => result.failures.push(e),
                 }
             }
@@ -416,10 +414,12 @@ impl Editor {
         if self.history.is_dragging() { self.waiting_media.push((items, place)); return; }
         let playhead = place.map_or(self.playhead, |(_, at)| at.max(Time::ZERO));
         let mut left_out = vec![];
-        let mut details = std::mem::take(&mut self.pending_details);
+        // The codecs found when the files were read go to the Project panel's details, not into the saved item.
+        let mut items = items;
+        let details: Vec<_> = items.iter_mut().filter_map(|i| media::take_codecs(i).map(|d| (i.id, d))).collect();
         self.edit("Add media", |p| {
             p.media.extend(items.iter().cloned());
-            for item in &items { if let Some(d) = details.remove(&item.id) { p.set_details(Some(d), item.id); } }
+            for (id, d) in &details { p.set_details(Some(d.clone()), *id); }
             let before: std::collections::HashSet<Id> = p.tracks.iter().flat_map(|t| &t.clips).map(|c| c.id).collect();
             let wanted = place.and_then(|(t, _)| t).filter(|&t| items.len() == 1 && p.track(t).is_some_and(|tr| Project::fits(&items[0], tr.kind) && !tr.locked));
             left_out = match wanted {
@@ -441,17 +441,32 @@ impl Editor {
         let end = self.project().duration();
         if end <= Time::ZERO { return; }
         if self.playhead >= end - self.project().frame() { self.playhead = Time::ZERO; }
-        self.sound_given = sound_clips(self.project(), &store::media_folder(&self.folder));
+        self.sound_given = media::sound_mix(self.project(), &store::media_folder(&self.folder));
         self.audio.play(self.sound_given.clone(), self.playhead);
         self.playing = true;
     }
 
     pub fn pause(&mut self) {
+        self.play_around = None;
         if !self.playing { return; }
         self.audio.stop();
         self.playing = false;
         // Stops on a whole frame, so stepping and splitting work from a frame the picture shows.
         self.playhead = self.project().settings.frame_rate.floor(self.playhead);
+    }
+
+    /// Plays from `pre` before the playhead to `post` after it, then stops with the playhead back where it was.
+    pub fn play_around(&mut self, pre: Time, post: Time) {
+        let end = self.project().duration();
+        if end <= Time::ZERO { return; }
+        let rate = self.project().settings.frame_rate;
+        let back = self.playhead;
+        let stop = rate.floor((back + post.max(Time::ZERO)).min(end));
+        let start = rate.floor((back - pre.max(Time::ZERO)).max(Time::ZERO));
+        self.pause();
+        self.playhead = start;
+        self.play();
+        self.play_around = (self.playing && stop > start).then_some((stop, back));
     }
 
     pub fn toggle_play(&mut self) { if self.playing { self.pause() } else { self.play() } }
@@ -489,7 +504,6 @@ impl Editor {
                 let text = if more == 0 { first.clone() } else { format!("{first} (and {more} more)") };
                 self.show_message(text);
             }
-            self.pending_details.extend(result.details);
             self.add_media(result.items, result.place);
         }
         if let Some(e) = self.saver.take_error() { self.show_message(e); }
@@ -501,7 +515,11 @@ impl Editor {
                 None => self.playing = false,
             }
             let end = self.project().duration();
-            if self.playhead >= end {
+            if let Some((stop, back)) = self.play_around.filter(|(stop, _)| self.playhead >= *stop) {
+                let _ = stop;
+                self.pause();
+                self.playhead = back;
+            } else if self.playhead >= end {
                 self.pause();
                 self.playhead = end;
             }
@@ -613,7 +631,7 @@ impl Editor {
         if self.unsaved_since.is_none() { self.unsaved_since = Some(Instant::now()); }
         self.backups.changed(crate::prefs::get().autosave_minutes);
         if self.playing {
-            let mix = sound_clips(self.project(), &store::media_folder(&self.folder));
+            let mix = media::sound_mix(self.project(), &store::media_folder(&self.folder));
             if mix != self.sound_given {
                 self.sound_given = mix.clone();
                 self.audio.update(mix);
@@ -840,7 +858,7 @@ fn locked_message(kind: MediaKind) -> String {
 }
 
 /// Copies one file into the media folder under a name no other file there has, and reads what it is.
-fn import_one(file: &Path, media: &Path) -> Result<(MediaItem, editor_core::bins::MediaDetails), String> {
+fn import_one(file: &Path, media: &Path) -> Result<MediaItem, String> {
     let shown = file.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "the file".into());
     let probe = media::probe(file).map_err(|e| format!("Couldn't open {shown}: {e}"))?;
     std::fs::create_dir_all(media).map_err(|e| store::friendly(&format!("Couldn't add {shown}"), &e))?;
@@ -851,12 +869,9 @@ fn import_one(file: &Path, media: &Path) -> Result<(MediaItem, editor_core::bins
         store::friendly(&format!("Couldn't copy {shown}"), &e)
     })?;
     let name = file.file_stem().map(|n| n.to_string_lossy().into_owned()).unwrap_or(shown);
-    let details = editor_core::bins::MediaDetails { added: Some(crate::archive::now()), created: None, video_codec: probe.video_codec.clone(), audio_codec: probe.audio_codec.clone() };
-    Ok((probe.media_item(name, file_name), details))
+    Ok(probe.media_item(name, file_name))
 }
 
-/// What the sound player plays: every heard clip with its loudness, track mix and effects (see
-/// `media::sound_clips`).
 /// Gives pictures, titles and adjustment layers just placed the length the Preferences ask for (the core places
 /// them at `Project::STILL_DURATION`), as far as there is room: a longer one stops at the next clip.
 pub fn fit_stills(p: &mut Project, ids: &[Id]) {
@@ -883,7 +898,9 @@ fn perform<T>(history: &mut History, open: Option<Id>, name: &str, change: impl 
     })
 }
 
-pub fn sound_clips(project: &Project, media_folder: &Path) -> Vec<SoundClip> { media::sound_clips(project, media_folder) }
+/// Every heard clip with its loudness, track mix and effects (`media::sound_clips`), for the tests.
+#[cfg(test)]
+pub fn sound_clips(project: &Project, media_folder: &Path) -> Vec<crate::media::SoundClip> { media::sound_clips(project, media_folder) }
 
 // MARK: Saving in the background
 
@@ -940,6 +957,44 @@ mod tests {
     fn temp_editor(project: Project) -> Editor {
         let folder = std::env::temp_dir().join(format!("destinova-editor-test-{}", Id::new()));
         Editor::new(folder, project, AudioPlayer::new(), Arc::new(|| {}))
+    }
+
+    #[test]
+    fn play_around_starts_before_the_playhead_and_pausing_forgets_it() {
+        let mut p = Project::new("x");
+        p.media.push(item(MediaKind::Video, 20, false));
+        let m = p.media[0].id;
+        p.place_all(&[p.media[0].clone()], Time::ZERO);
+        let _ = m;
+        let mut e = temp_editor(p);
+        e.seek(Time::seconds(10.0));
+        e.play_around(Time::seconds(2.0), Time::seconds(3.0));
+        assert_eq!(e.playhead(), Time::seconds(8.0));
+        assert!(e.is_playing());
+        assert_eq!(e.play_around, Some((Time::seconds(13.0), Time::seconds(10.0))));
+        e.pause();
+        assert_eq!(e.play_around, None);
+        // Near the start the pre-roll stops at zero.
+        e.seek(Time::seconds(1.0));
+        e.play_around(Time::seconds(5.0), Time::seconds(1.0));
+        assert_eq!(e.playhead(), Time::ZERO);
+    }
+
+    #[test]
+    fn probed_codecs_land_in_the_panel_details_not_the_saved_item() {
+        let mut e = temp_editor(Project::new("Codecs"));
+        let probe = media::Probe { kind: MediaKind::Video, duration: Time(2 * Time::PER_SECOND), width: 1920, height: 1080,
+            frame_rate: Some(FrameRate::FPS30), has_audio: true, color: None, audio_streams: vec![], video_codec: Some("HEVC".into()), audio_codec: Some("AAC".into()) };
+        let item = probe.media_item("clip".into(), "clip.mp4".into());
+        let id = item.id;
+        e.add_media(vec![item], None);
+        let shown = e.project().panel_items_matching(&Default::default(), Default::default());
+        let d = shown.iter().find(|i| i.id == id).and_then(|i| i.details.clone()).expect("details set");
+        assert_eq!((d.video_codec.as_deref(), d.audio_codec.as_deref()), (Some("HEVC"), Some("AAC")));
+        assert!(e.project().media_item(id).unwrap().extra.get("probedVideoCodec").is_none());
+        // One undo step takes the media and its details away together.
+        e.undo();
+        assert!(e.project().media_item(id).is_none());
     }
 
     #[test]

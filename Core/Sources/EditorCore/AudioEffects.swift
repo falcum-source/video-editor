@@ -14,6 +14,9 @@ public enum AudioEffectKind: String, Codable, CaseIterable, Sendable {
     /// "Enhance voice" (VoiceEnhance.swift): a one-click clean-up chain for speech, one `strength`; the microphone
     /// it is tuned for is the effect's `voiceMic`.
     case enhanceVoice
+    /// Stereo width (mid/side): the side signal (what differs between left and right) times `width`; 0 is mono, 1
+    /// the sound as it is, 2 twice as wide. Does nothing to a mono sound.
+    case stereoWidth
 
     public var title: String {
         switch self {
@@ -32,6 +35,7 @@ public enum AudioEffectKind: String, Codable, CaseIterable, Sendable {
         case .limiter: return "Limiter"
         case .mood: return "Sound mood"
         case .enhanceVoice: return "Enhance voice"
+        case .stereoWidth: return "Stereo width"
         }
     }
 
@@ -96,6 +100,8 @@ public enum AudioEffectKind: String, Codable, CaseIterable, Sendable {
         case .enhanceVoice:
             // 0 the sound untouched, 1 the whole clean-up (hum, rumble, noise, room, EQ, de-ess, level, peaks).
             return [P(key: "strength", title: "Strength", range: 0...1, defaultValue: VoiceEnhancer.defaultStrength)]
+        case .stereoWidth:
+            return [P(key: "width", title: "Width", range: 0...2, defaultValue: 1)]
         }
     }
 

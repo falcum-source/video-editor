@@ -54,3 +54,23 @@ for the whole recording, with only bleed on the second.
 This is an idealized test of stream isolation and grouping. Isolation supplies extra
 information about who is talking. It does not show the app can distinguish those same
 people in a mixed recording, with a shared microphone, or in a real room with echoes.
+
+## Quiet competing voice
+
+Use `MIC_TEST=quiet` to put a different voice on the second mic during overlaps, without
+simulated bleed. Its RMS is 6% of the lead in one trial and alternates between 3% and 12%
+in another. Clean turns still use one fixed input per speaker. Only this mode’s `all` run
+adds extraA (development speakers, takes 25–49) and extraB (held-out speakers, takes 0–24).
+
+```bash
+MIC_TEST=quiet "$tool" "$audio" all 046ca74    # before the microphone envelope check
+MIC_TEST=quiet "$tool" "$audio" all 320bf9b    # with the check
+```
+
+| Overlapping windows assigned a speaker | Dev | Held | Extra A | Extra B | Total |
+|---|---:|---:|---:|---:|---:|
+| Before | 442 | 422 | 284 | 298 | 1,446 / 6,000 |
+| With the check | 130 | 139 | 65 | 138 | 472 / 6,000 |
+
+Clean coverage and speaker separation were unchanged in each batch. These trials simulate
+isolated microphones. Room noise, echoes and voices mixed onto one track need separate checks.

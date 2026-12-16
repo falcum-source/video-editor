@@ -261,7 +261,8 @@ pub fn cache_name(path: &Path, size: u64, modified_nanos: u128) -> String {
 }
 
 fn cache_name_of(path: &Path) -> Option<String> {
-    let meta = std::fs::metadata(path).ok()?;
+    // A later sound track of a file ("file?stream=2") is cached by its own name, from the file's size and date.
+    let meta = std::fs::metadata(super::maths::split_stream_path(path).0).ok()?;
     let modified = meta.modified().ok()?.duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
     Some(cache_name(path, meta.len(), modified))
 }

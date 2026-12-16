@@ -15,6 +15,15 @@ struct PanelSplit: Equatable {
     var value: Int { Int((isSide ? layout.sideFraction * 168 : layout.rowFraction * 100).rounded()) }
     private var reversed: Bool { isSide ? direction == .right : layout.timelineFirst }
 
+    // Keep a usable Program row and a full timeline track wherever both fit.
+    // In still shorter windows the Sequence panel scrolls at its minimum height.
+    static func programHeight(_ size: CGSize, fraction: CGFloat) -> CGFloat {
+        let available = max(0, size.height - 3)
+        let minimum = min(available / 2, PanelLayout.contentHeight(.program))
+        let maximum = max(minimum, available - PanelLayout.contentHeight(.sequence))
+        return min(maximum, max(minimum, size.height * fraction))
+    }
+
     static func phoneWidth(_ size: CGSize, fraction: CGFloat) -> CGFloat {
         min(max(280, size.width * fraction), max(280, size.width - 289))
     }
@@ -49,11 +58,11 @@ struct PanelSplit: Equatable {
         }
         if isSide {
             let width = paired ? Self.sideWidth(size, fraction: CGFloat(percent) / 168) : size.width * ratio
-            let row = size.height * layout.rowFraction
+            let row = Self.programHeight(size, fraction: layout.rowFraction)
             return CGPoint(x: reversed ? size.width - width - 1.5 : width + 1.5,
                            y: layout.timelineFirst ? size.height - row / 2 : row / 2)
         }
-        let height = size.height * ratio
+        let height = Self.programHeight(size, fraction: ratio)
         return CGPoint(x: size.width / 2, y: reversed ? size.height - height - 1.5 : height + 1.5)
     }
 

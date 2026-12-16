@@ -22,10 +22,11 @@ mod frame_copy;
 mod gif;
 pub mod stills;
 pub mod options;
-mod p010;
+pub(crate) mod p010;
 mod picture;
 pub(crate) mod plan;
 pub mod smoke;
+mod smart;
 mod sound;
 mod title;
 
@@ -33,10 +34,16 @@ mod title;
 mod windows_media;
 #[cfg(windows)]
 mod windows_writer;
+#[cfg(windows)]
+mod windows_smart;
 
 // The preview draws its frames with the export's drawer (ui/program.rs).
 pub(crate) use driver::{card_renderer, draw_frame, draw_frame_gpu, time_export, Kept, Media, PatternMedia, VideoSource};
 pub(crate) use picture::Picture;
+#[cfg(windows)]
+pub(crate) use picture::quarter_turns;
+#[cfg(windows)]
+pub(crate) use windows_media::read_p010;
 /// The processor's 10-bit conversions, which the GPU renderer's tests compare with.
 #[cfg(test)]
 pub(crate) use picture::{to_p010, to_p010_hdr};
@@ -156,7 +163,11 @@ pub(crate) struct Shared {
 }
 
 impl Shared {
+    #[cfg_attr(not(windows), allow(dead_code))]
+    fn progress(&self) -> f32 { f32::from_bits(self.progress.load(Ordering::Relaxed)) }
     fn is_cancelled(&self) -> bool { self.cancel.load(Ordering::Relaxed) }
+    #[cfg_attr(not(windows), allow(dead_code))]
+    fn cancel(&self) { self.cancel.store(true, Ordering::SeqCst); }
     fn set_progress(&self, p: f32) { self.progress.store(p.clamp(0.0, 1.0).to_bits(), Ordering::Relaxed); }
     /// Where the writer, on a thread of its own, says which encoder it got.
     #[cfg_attr(not(windows), allow(dead_code))]
@@ -245,6 +256,27 @@ fn remove_partial(output: &Path) {
 
 #[cfg(windows)]
 fn run(project: &Project, folder: &Path, output: &Path, settings: ExportSettings, options: EncodeOptions, shared: &Shared) -> Result<(), String> {
+    // Smart rendering: untouched stretches of files copied as they are, only the rest encoded.
+    // `DESTINOVA_SMART_RENDER=off` always encodes.
+    if std::env::var("DESTINOVA_SMART_RENDER").map_or(true, |v| v != "off") {
+        match smart::parts(project, folder, &settings, &options) {
+            Ok(parts) => match windows_smart::run(project, folder, output, &settings, &options, parts, shared) {
+                Ok(result) => {
+                    *NOT_COPIED.lock() = None;
+                    return result;
+                }
+                // Not copyable after all (no stretch between key frames, streams that can't be joined, …).
+                Err(why) => log_not_copied(&why),
+            },
+            Err(why) => log_not_copied(&why),
+        }
+    }
+    encode(project, folder, output, settings, options, shared)
+}
+
+/// The usual export: every frame drawn and encoded.
+#[cfg(windows)]
+fn encode(project: &Project, folder: &Path, output: &Path, settings: ExportSettings, options: EncodeOptions, shared: &Shared) -> Result<(), String> {
     let plan = options.resolve(&settings, &available_encoders()).map_err(|e| e.to_string())?;
     let mut media = windows_media::MfMedia::new()?;
     // Drawn in 10 bits when the first choice of encoder takes them; a fallback to 8 bits gets them rounded.
@@ -255,6 +287,16 @@ fn run(project: &Project, folder: &Path, output: &Path, settings: ExportSettings
     let out = driver::PictureOut { range: options.colour.range(), timecode: options.burn_timecode };
     driver::run_hdr(&shown, folder, &settings, &mut media, encoder, shared, deep, out)
 }
+
+/// Why an export wasn't copied (kept for the self-test and the log; nothing to tell the owner).
+#[cfg_attr(not(windows), allow(dead_code))]
+fn log_not_copied(why: &str) { *NOT_COPIED.lock() = Some(why.to_string()); }
+
+/// Why the last export that could have been copied wasn't.
+#[allow(dead_code)]
+pub(crate) fn last_not_copied() -> Option<String> { NOT_COPIED.lock().clone() }
+
+static NOT_COPIED: Mutex<Option<String>> = Mutex::new(None);
 
 #[cfg(not(windows))]
 fn run(_: &Project, _: &Path, _: &Path, _: ExportSettings, _: EncodeOptions, _: &Shared) -> Result<(), String> {

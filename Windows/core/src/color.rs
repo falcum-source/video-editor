@@ -307,6 +307,25 @@ impl ColorMatch {
     }
 }
 
+/// A part of the grade that can be switched off without losing its settings (Lumetri's per-section switch).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum GradeSection { Tone, Creative, Curves, Wheels, Secondary, Vignette }
+
+impl GradeSection {
+    pub const ALL: [GradeSection; 6] = [GradeSection::Tone, GradeSection::Creative, GradeSection::Curves,
+                                        GradeSection::Wheels, GradeSection::Secondary, GradeSection::Vignette];
+}
+
+/// Sections in `GradeSection::ALL` order, each once; a name this version doesn't know (from a newer app) is dropped
+/// rather than failing the file.
+fn lenient_sections<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<GradeSection>, D::Error> {
+    let names: Option<Vec<Value>> = Option::deserialize(d)?;
+    let names: Vec<GradeSection> = names.unwrap_or_default().into_iter()
+        .filter_map(|v| serde_json::from_value(v).ok()).collect();
+    Ok(GradeSection::ALL.into_iter().filter(|s| names.contains(s)).collect())
+}
+
 /// Everything Lumetri-style a clip has on top of its basic correction and creative look.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -331,6 +350,9 @@ pub struct ColorGrade {
     /// Lumetri's vignette, over the whole frame.
     #[serde(skip_serializing_if = "GradeVignette::is_default")]
     pub vignette: GradeVignette,
+    /// Sections switched off: kept, but not drawn. In `GradeSection::ALL` order, each once.
+    #[serde(skip_serializing_if = "Vec::is_empty", deserialize_with = "lenient_sections")]
+    pub off: Vec<GradeSection>,
 }
 
 impl ColorGrade {
@@ -338,13 +360,30 @@ impl ColorGrade {
     pub fn is_identity(&self) -> bool {
         self.color_match.is_none() && self.curves.is_identity() && self.wheels_are_neutral()
             && self.secondary.map_or(true, |s| s.is_identity())
-            && self.tone.is_identity() && self.creative.is_identity() && self.vignette.is_identity()
+            && self.tone.is_identity() && self.creative.is_identity() && self.vignette.is_identity() && self.off.is_empty()
+    }
+    pub fn is_on(&self, section: GradeSection) -> bool { !self.off.contains(&section) }
+    /// What is drawn: the grade with its switched-off sections reset. Renderers draw this, not the grade itself.
+    pub fn active(&self) -> ColorGrade {
+        let mut g = self.clone();
+        for section in std::mem::take(&mut g.off) {
+            match section {
+                GradeSection::Tone => g.tone = ColorTone::default(),
+                GradeSection::Creative => g.creative = CreativeLook::default(),
+                GradeSection::Curves => g.curves = ColorCurves::default(),
+                GradeSection::Wheels => { g.lift = ColorWheel::default(); g.gamma = ColorWheel::default(); g.gain = ColorWheel::default(); }
+                GradeSection::Secondary => g.secondary = None,
+                GradeSection::Vignette => g.vignette = GradeVignette::default(),
+            }
+        }
+        g
     }
     pub fn wheels_are_neutral(&self) -> bool { self.lift.is_neutral() && self.gamma.is_neutral() && self.gain.is_neutral() }
     pub fn clamped(&self) -> ColorGrade {
         ColorGrade { color_match: self.color_match.map(|m| m.clamped()), curves: self.curves.clamped(), lift: self.lift.clamped(),
                      gamma: self.gamma.clamped(), gain: self.gain.clamped(), secondary: self.secondary.map(|s| s.clamped()),
-                     tone: self.tone.clamped(), creative: self.creative.clamped(), vignette: self.vignette.clamped() }
+                     tone: self.tone.clamped(), creative: self.creative.clamped(), vignette: self.vignette.clamped(),
+                     off: GradeSection::ALL.into_iter().filter(|s| self.off.contains(s)).collect() }
     }
 }
 

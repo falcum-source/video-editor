@@ -292,7 +292,7 @@ impl MediaBin {
                             }
                         }
                         if let Some(l) = item.label { painter.rect_filled(egui::Rect::from_min_size(rect.min, egui::vec2(TILE_W, 3.0)), 0, label_colour(l)); }
-                        let text = if item.kind == MediaKind::Image { "Still".to_string() } else { rate.timecode(item.duration) };
+                        let text = if item.kind == MediaKind::Image { "Still".to_string() } else { widgets::time_text(rate, item.duration) };
                         painter.text(picture.max - egui::vec2(3.0, 3.0), egui::Align2::RIGHT_BOTTOM, text, egui::FontId::monospace(9.5), theme::TEXT);
                         if missing { painter.circle_filled(picture.min + egui::vec2(8.0, 8.0), 3.0, theme::DANGER); }
                         let name_at = egui::pos2(rect.min.x + 5.0, picture.max.y + 4.0);
@@ -530,7 +530,7 @@ impl MediaBin {
         egui::Window::new(format!("Properties: {}", item.name)).id(egui::Id::new("media-properties")).open(&mut open)
             .collapsible(false).resizable(false).show(ctx, |ui| {
                 egui::Grid::new("media-properties-grid").num_columns(2).spacing([14.0, 4.0]).show(ui, |ui| {
-                    let mut row = |ui: &mut egui::Ui, name: &str, value: String| {
+                    let row = |ui: &mut egui::Ui, name: &str, value: String| {
                         ui.label(RichText::new(name).color(theme::TEXT_DIM));
                         ui.label(value);
                         ui.end_row();
@@ -541,7 +541,7 @@ impl MediaBin {
                     row(ui, "Size on disk", disk.map_or("the file isn't there".to_string(), |b| super::export_dialog::bytes_text(b as f64)));
                     if item.width > 0 && item.height > 0 { row(ui, "Picture", format!("{} × {} pixels", item.width, item.height)); }
                     if let Some(r) = item.frame_rate { row(ui, "Frame rate", widgets::rate_text(r)); }
-                    if item.has_length() { row(ui, "Length", rate.timecode(item.duration)); }
+                    if item.has_length() { row(ui, "Length", widgets::time_text(rate, item.duration)); }
                     if matches!(item.kind, MediaKind::Video | MediaKind::Audio) { row(ui, "Sound", if item.has_audio || item.kind == MediaKind::Audio { "yes" } else { "none" }.to_string()); }
                     row(ui, "Used", format!("{uses} time{} on the timelines", if uses == 1 { "" } else { "s" }));
                     row(ui, "Location", path.display().to_string());
@@ -617,7 +617,7 @@ impl Col {
     fn cell(self, item: &PanelItem, project_rate: editor_core::FrameRate) -> String {
         match self {
             Col::Name => item.name.clone(),
-            Col::Length => if item.kind == MediaKind::Image { "Still".into() } else { project_rate.timecode(item.duration) },
+            Col::Length => if item.kind == MediaKind::Image { "Still".into() } else { widgets::time_text(project_rate, item.duration) },
             Col::Size => if item.width > 0 && item.height > 0 { format!("{}×{}", item.width, item.height) } else { "—".into() },
             Col::Rate => item.frame_rate.map(widgets::rate_number).unwrap_or_else(|| "—".into()),
             Col::Codec => codec_text(item),

@@ -192,6 +192,9 @@ final class NearbyTransfer: ObservableObject {
                 stop("\(count) sent.", drain: true)
             } catch NearbyError.unconfirmed {
                 if !Task.isCancelled { stop("No final confirmation. Check the receiving device before retrying.") }
+            } catch let error where (error as? CocoaError)?.code == .fileWriteOutOfSpace
+                || (error as? POSIXError)?.code == .ENOSPC {
+                if !Task.isCancelled { stop("Not enough storage. Free space, then retry the same files in the same order.") }
             } catch NearbyError.singleOnly {
                 if !Task.isCancelled { stop("This device only accepts one file per transfer.") }
             } catch {

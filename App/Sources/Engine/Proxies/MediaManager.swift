@@ -129,6 +129,7 @@ final class MediaManager: ObservableObject {
                 // A rapid Undo/Redo can overtake an older request.
                 guard entry.canPlay(item), model?.rootProject.mediaItem(item.id)?.fileName == item.fileName else { continue }
                 library.install(entry, for: item.id)
+                model?.waveforms.sourceReopened(item)
                 reopened = true
             }
             let videos = fresh.filter { $0.kind == .video && self.model?.rootProject.mediaItem($0.id)?.fileName == $0.fileName }

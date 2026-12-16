@@ -28,6 +28,16 @@ screens. The owner is not a programmer: explain things to them in plain words.
   whose rules are already in `Core/` but have no engine yet (check `Core/Sources/EditorCore` against
   `App/Sources/Engine`).
 
+## New audio effect: stereo width
+`AudioEffectKind.stereoWidth` (one setting, `width`, 0…2, default 1) is in `Core/` and on Windows. The iPad's
+`AudioEffectUnits.swift` has a first `StereoWidthProcessor` (mid/side on the first two channels, nothing for mono
+sound); check that it plays in the preview and the export, and that the effect shows in the audio effect stack.
+
+## iPad grading status
+Tone, creative adjustments, vignette and the six section switches are implemented in the inspector and
+renderer. Preview and export use `grade.active` and follow the [drawing order](../effects-and-keyframes.md#looks-luts)
+described above the LUT reference. The simulator pixel tests and device HDR comparison still need verification.
+
 ## When the owner says "stop" (or "Claude is back")
 1. Commit and push what you have, even if it's unfinished (say so in the commit message).
 2. Update each pull request's description: what is done, what is half done, and what you would do next.

@@ -476,6 +476,11 @@ enum Lab {
 
 // MARK: - The grade
 
+/// A part of the grade that can be switched off without losing its settings (Lumetri's per-section switch).
+public enum GradeSection: String, Codable, CaseIterable, Hashable, Sendable {
+    case tone, creative, curves, wheels, secondary, vignette
+}
+
 /// Everything Lumetri-style a clip has on top of its basic correction and creative look. See the order at the
 /// top of this file.
 public struct ColorGrade: Hashable, Codable, Sendable {
@@ -494,22 +499,44 @@ public struct ColorGrade: Hashable, Codable, Sendable {
     public var creative: CreativeLook = .identity
     /// Lumetri's vignette, over the whole frame.
     public var vignette: GradeVignette = .none
+    /// Sections switched off: kept, but not drawn. In `GradeSection.allCases` order, each once.
+    public var off: [GradeSection] = []
 
     public init(match: ColorMatch? = nil, curves: ColorCurves = .identity, lift: ColorWheel = .neutral,
                 gamma: ColorWheel = .neutral, gain: ColorWheel = .neutral, secondary: HSLSecondary? = nil,
-                tone: ColorTone = .identity, creative: CreativeLook = .identity, vignette: GradeVignette = .none) {
-        self.tone = tone; self.creative = creative; self.vignette = vignette
+                tone: ColorTone = .identity, creative: CreativeLook = .identity, vignette: GradeVignette = .none, off: [GradeSection] = []) {
+        self.off = off; self.tone = tone; self.creative = creative; self.vignette = vignette
         self.match = match; self.curves = curves; self.lift = lift; self.gamma = gamma; self.gain = gain
         self.secondary = secondary
     }
     public static let identity = ColorGrade()
     public var isIdentity: Bool {
         match == nil && curves.isIdentity && wheelsAreNeutral && (secondary?.isIdentity ?? true)
-            && tone.isIdentity && creative.isIdentity && vignette.isIdentity
+            && tone.isIdentity && creative.isIdentity && vignette.isIdentity && off.isEmpty
+    }
+
+    public func isOn(_ section: GradeSection) -> Bool { !off.contains(section) }
+
+    /// What is drawn: the grade with its switched-off sections reset. Renderers draw this, not the grade itself.
+    public var active: ColorGrade {
+        if off.isEmpty { return self }
+        var g = self
+        g.off = []
+        for section in off {
+            switch section {
+            case .tone: g.tone = .identity
+            case .creative: g.creative = .identity
+            case .curves: g.curves = .identity
+            case .wheels: g.lift = .neutral; g.gamma = .neutral; g.gain = .neutral
+            case .secondary: g.secondary = nil
+            case .vignette: g.vignette = .none
+            }
+        }
+        return g
     }
     public var wheelsAreNeutral: Bool { lift.isNeutral && gamma.isNeutral && gain.isNeutral }
 
-    private enum CodingKeys: String, CodingKey { case match, curves, lift, gamma, gain, secondary, tone, creative, vignette }
+    private enum CodingKeys: String, CodingKey { case match, curves, lift, gamma, gain, secondary, tone, creative, vignette, off }
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         match = try c.decodeIfPresent(ColorMatch.self, forKey: .match)
@@ -521,6 +548,9 @@ public struct ColorGrade: Hashable, Codable, Sendable {
         tone = try c.decodeIfPresent(ColorTone.self, forKey: .tone) ?? .identity
         creative = try c.decodeIfPresent(CreativeLook.self, forKey: .creative) ?? .identity
         vignette = try c.decodeIfPresent(GradeVignette.self, forKey: .vignette) ?? .none
+        // A section name this version doesn't know (from a newer app) is dropped rather than failing the file.
+        let names = try c.decodeIfPresent([String].self, forKey: .off) ?? []
+        off = GradeSection.allCases.filter { names.contains($0.rawValue) }
     }
 
     // The Lumetri sections are written only when set, so a grade without them is written as before.
@@ -535,12 +565,13 @@ public struct ColorGrade: Hashable, Codable, Sendable {
         if tone != .identity { try c.encode(tone, forKey: .tone) }
         if creative != .identity { try c.encode(creative, forKey: .creative) }
         if vignette != .none { try c.encode(vignette, forKey: .vignette) }
+        if !off.isEmpty { try c.encode(off, forKey: .off) }
     }
 
     func clamped() -> ColorGrade {
         ColorGrade(match: match?.clamped(), curves: curves.clamped(), lift: lift.clamped(), gamma: gamma.clamped(),
                    gain: gain.clamped(), secondary: secondary?.clamped(), tone: tone.clamped(), creative: creative.clamped(),
-                   vignette: vignette.clamped())
+                   vignette: vignette.clamped(), off: GradeSection.allCases.filter(off.contains))
     }
 
     /// The colour wheels, the reference for the engine's wheels kernel: per channel x·(1 + gain), then
@@ -639,6 +670,7 @@ extension ColorAdjustment {
     /// look (`lut`, the parsed table of `self.lut`, mixed by `intensity`), the creative section, curves, wheels,
     /// secondary. Sharpen and the vignette work on the picture, not one colour: the renderer does them.
     public func applyGrade(_ c: SIMD3<Double>, lut table: CubeLUT? = nil, intensity: Double? = nil) -> SIMD3<Double> {
+        let grade = self.grade.active
         var out = grade.tone.isIdentity ? c : grade.tone.apply(c)
         if let match = grade.match { out = match.apply(out) }
         if let table, let lut {

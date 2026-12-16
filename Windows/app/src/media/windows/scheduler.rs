@@ -94,13 +94,22 @@ pub fn warm_times(length: Time) -> Vec<Time> {
 }
 
 /// What the screen asked of a file.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug)]
 pub struct Request {
     pub t: Time,
     pub playing: bool,
     pub max_width: u32,
     /// Getting a clip ready before the playhead reaches it: never takes a lane from playback.
     pub prefetch: bool,
+    /// When it was asked: playback's speed is measured from these, not from when the decoder got to them.
+    pub asked: Instant,
+}
+
+/// The same picture asked for again is the same request, whenever it was asked: a lane is sent it only once.
+impl PartialEq for Request {
+    fn eq(&self, o: &Self) -> bool {
+        (self.t, self.playing, self.max_width, self.prefetch) == (o.t, o.playing, o.max_width, o.prefetch)
+    }
 }
 
 /// A decoded picture not yet copied out of the decoder (most aren't: skipping them is what makes seeking quick).
@@ -293,6 +302,102 @@ fn ready_from(cache: &mut FrameCache, path: &Path, t: Time, size: u32, frame_len
     n
 }
 
+/// How many pictures in a row are cached at `t`, `t + step`, `t + 2·step`… (`step` may be negative: playing
+/// backwards), stopping at `limit` or before time zero.
+fn ready_stride(cache: &mut FrameCache, path: &Path, t: Time, size: u32, step: Time, limit: usize) -> usize {
+    let mut n = 0;
+    while n < limit {
+        let at = t + Time(step.0 * n as i64);
+        if at < Time::ZERO || cache.exact(path, at, size).is_none() { break; }
+        n += 1;
+    }
+    n
+}
+
+/// How playback is moving through a file: pictures per request (the preview asks once a frame), negative when
+/// playing backwards; 1 when not playing or after a jump. Measured as media time per wall-clock time over a
+/// short window, not from the gap between two requests: while the decoder is busy several requests arrive and
+/// only the newest is handled, so at 1× the gaps it sees are often 3 or 4 frames.
+#[derive(Clone, Copy, Debug)]
+struct Motion {
+    /// Where the window started: the request's time and when it came.
+    anchor: Option<(Time, Instant)>,
+    last: Option<Time>,
+    stride: i64,
+}
+
+impl Default for Motion {
+    fn default() -> Self { Motion { anchor: None, last: None, stride: 1 } }
+}
+
+/// Further than this between two playing requests (beyond what the fastest speed covers) is a jump.
+const JUMP: Time = Time(Time::PER_SECOND * 2);
+/// The fastest speed (pictures per frame) handled as a speed: 16×.
+const MAX_STRIDE: i64 = 16;
+/// How long playback is watched before its speed is taken.
+const MOTION_WINDOW: Duration = Duration::from_millis(300);
+
+impl Motion {
+    /// Takes a request in: the stride to use for it (never 0).
+    fn note(&mut self, req: &Request) -> i64 {
+        let now = req.asked;
+        if !req.playing {
+            *self = Motion::default();
+            return 1;
+        }
+        let Some((t0, w0)) = self.anchor else {
+            self.anchor = Some((req.t, now));
+            self.last = Some(req.t);
+            return self.stride;
+        };
+        let wall = now.saturating_duration_since(w0).as_secs_f64();
+        let d = req.t - t0;
+        let reach = JUMP.0 as f64 + MAX_STRIDE as f64 * wall * Time::PER_SECOND as f64;
+        let back = self.last.is_some_and(|l| req.t < l);
+        let on = self.last.is_some_and(|l| req.t > l);
+        if d.0.abs() as f64 > reach {
+            // A jump: start measuring again from here.
+            *self = Motion { anchor: Some((req.t, now)), last: Some(req.t), stride: 1 };
+            return 1;
+        }
+        if (back && self.stride > 0) || (on && self.stride < 0) {
+            // The direction changed: that shows at once; the speed is measured again.
+            self.stride = if back { -1 } else { 1 };
+            self.anchor = Some((req.t, now));
+        } else if wall >= MOTION_WINDOW.as_secs_f64() {
+            // Pictures per output frame, taking the file's frame rate as the output's. Only a speed close to a
+            // whole one skips pictures; at any other every picture is kept (a stride that doesn't divide the
+            // pictures asked for would pass over most of them).
+            let speed = d.as_seconds() / wall;
+            let a = speed.abs();
+            let whole = if (a - a.round()).abs() < 0.2 { a.round() } else { 1.0 };
+            let s = (whole as i64).clamp(1, MAX_STRIDE);
+            self.stride = if speed < 0.0 { -s } else { s };
+            self.anchor = Some((req.t, now));
+        }
+        self.last = Some(req.t);
+        self.stride
+    }
+}
+
+/// The clock playback speed is measured with; tests move it on a frame per request.
+#[cfg(not(test))]
+fn motion_now() -> Instant { Instant::now() }
+
+#[cfg(test)]
+thread_local! {
+    static TEST_CLOCK: std::cell::Cell<Option<Instant>> = const { std::cell::Cell::new(None) };
+}
+
+#[cfg(test)]
+fn motion_now() -> Instant {
+    TEST_CLOCK.with(|c| {
+        let t = c.get().map_or_else(Instant::now, |t| t + Duration::from_nanos(1_000_000_000 / 30));
+        c.set(Some(t));
+        t
+    })
+}
+
 // ---------------------------------------------------------------------------------------------------------------
 // Choosing a lane
 // ---------------------------------------------------------------------------------------------------------------
@@ -324,7 +429,9 @@ pub fn pick_lane(lanes: &[LaneInfo], req: &Request, now: Instant) -> Pick {
     let distance = |l: &LaneInfo, reach: Time| {
         let last = l.last.filter(|last| last.max_width == req.max_width)?;
         let d = req.t - last.t;
-        (d >= -NEAR_BEHIND && d <= reach).then_some(d.0.abs())
+        // Playing backwards (a reversed clip) steps back from the lane's last picture: still that lane's.
+        let behind = if req.playing && last.playing { PLAY_REACH } else { NEAR_BEHIND };
+        (d >= -behind && d <= reach).then_some(d.0.abs())
     };
     if req.prefetch && lanes.iter().any(|l| l.busy(now) && distance(l, PLAY_REACH).is_some()) {
         // Playback reads ahead into it anyway.
@@ -385,7 +492,7 @@ impl<O: Open> Previews<O> {
             }
         };
         // Nothing to do when the picture is there and nothing needs reading ahead.
-        if !exact || playing { self.ask(path, Request { t, playing, max_width, prefetch: false }); }
+        if !exact || playing { self.ask(path, Request { t, playing, max_width, prefetch: false, asked: motion_now() }); }
         found
     }
 
@@ -400,7 +507,7 @@ impl<O: Open> Previews<O> {
     pub fn prefetch(&self, path: &Path, t: Time, max_width: u32) {
         let (t, max_width) = Self::normalise(path, t, max_width);
         if self.shared.cache.lock().exact(path, t, max_width).is_some() { return; }
-        self.ask(path, Request { t, playing: false, max_width, prefetch: true });
+        self.ask(path, Request { t, playing: false, max_width, prefetch: true, asked: motion_now() });
     }
 
     fn ask(&self, path: &Path, req: Request) {
@@ -502,12 +609,13 @@ struct FileDecoder<O: Open> {
     gpu: bool,
     failed_at: Option<(Instant, u32)>,
     late_until: Time,
+    motion: Motion,
 }
 
 impl<O: Open> FileDecoder<O> {
     fn new(path: PathBuf, shared: Arc<Shared>, opener: Arc<O>) -> FileDecoder<O> {
         let picture = maths::is_picture_path(&path);
-        FileDecoder { path, shared, opener, picture, decoder: None, gpu: true, failed_at: None, late_until: Time::ZERO }
+        FileDecoder { path, shared, opener, picture, decoder: None, gpu: true, failed_at: None, late_until: Time::ZERO, motion: Motion::default() }
     }
 
     fn run(mut self, rx: Receiver<Request>) {
@@ -578,15 +686,24 @@ impl<O: Open> FileDecoder<O> {
     /// Decodes on (seeking first when that's quicker) until the picture at the asked time is there, and while
     /// playing, a little further.
     fn decode(&mut self, mut req: Request, rx: &Receiver<Request>) -> Step {
+        let Some(frame_len) = self.decoder.as_ref().map(|d| d.d.frame_len().max(Time(1))) else { return Step::Done };
+        // Played backwards (a reversed clip) or fast (a speed ramp): only every `stride`-th picture is shown.
+        let stride = self.motion.note(&req);
+        if req.playing && stride < 0 { return self.decode_backwards(req, rx, -stride); }
+        let step = Time(frame_len.0 * stride.max(1));
         let Some(counted) = self.decoder.as_mut() else { return Step::Done };
         let dec = &mut counted.d;
         let path = self.path.as_path();
         let shared = &*self.shared;
         let stats = &shared.stats;
-        let frame_len = dec.frame_len().max(Time(1));
         let ahead_frames = ((AHEAD.0 / frame_len.0) as usize).max(2).min((AHEAD_BYTES / dec.frame_bytes().max(1)).max(3));
         let ready = |req: &Request| {
-            let n = ready_from(&mut shared.cache.lock(), path, req.t, req.max_width, frame_len, ahead_frames);
+            let mut cache = shared.cache.lock();
+            let n = if step == frame_len {
+                ready_from(&mut cache, path, req.t, req.max_width, frame_len, ahead_frames)
+            } else {
+                ready_stride(&mut cache, path, req.t, req.max_width, step, ahead_frames)
+            };
             if req.playing { stats.buffered.store(n, Ordering::Relaxed); }
             n
         };
@@ -595,7 +712,7 @@ impl<O: Open> FileDecoder<O> {
         let have = ready(&req);
         if req.playing && have >= ahead_frames { return Step::Done; }
         // The first picture that's missing: decode on to it unless the decoder is past it or far before it.
-        let want = req.t + Time(frame_len.0 * have as i64);
+        let want = req.t + Time(step.0 * have as i64);
         let p = dec.position().unwrap_or(Time::ZERO);
         let begun = std::time::Instant::now();
         let mut seek_tries = 0u32;
@@ -670,6 +787,11 @@ impl<O: Open> FileDecoder<O> {
                 last = Some(sample);
                 continue;
             }
+            // Fast: only the pictures that will be shown are copied out (the others are decoded on the way).
+            if req.playing && step > frame_len {
+                let k = ((sample.time() - req.t).0.max(0) as u64).div_ceil(step.0 as u64) as i64;
+                if !sample.covers(req.t + Time(step.0 * k)) { last = Some(sample); continue; }
+            }
             let have = shared.cache.lock().exact(path, sample.time(), req.max_width).is_some();
             if !have {
                 match dec.picture(&sample) {
@@ -687,6 +809,62 @@ impl<O: Open> FileDecoder<O> {
             }
             if !req.playing || ready(&req) >= ahead_frames { return Step::Done; }
             last = Some(sample);
+        }
+    }
+
+    /// Playing backwards, `stride` pictures a frame: the pictures before the playhead are decoded forwards in
+    /// stretches (from the key frame before each stretch) and kept, then shown from the cache as the playhead goes
+    /// back over them. A stretch is half of what reading ahead keeps.
+    fn decode_backwards(&mut self, req: Request, rx: &Receiver<Request>, stride: i64) -> Step {
+        let Some(counted) = self.decoder.as_mut() else { return Step::Done };
+        let dec = &mut counted.d;
+        let path = self.path.as_path();
+        let shared = &*self.shared;
+        let stats = &shared.stats;
+        let frame_len = dec.frame_len().max(Time(1));
+        let step = Time(frame_len.0 * stride);
+        let ahead_frames = ((AHEAD.0 / frame_len.0) as usize).max(2).min((AHEAD_BYTES / dec.frame_bytes().max(1)).max(3));
+        note_late(&mut self.late_until, shared, path, &req, frame_len);
+        let have = ready_stride(&mut shared.cache.lock(), path, req.t, req.max_width, -step, ahead_frames);
+        stats.buffered.store(have, Ordering::Relaxed);
+        // Half of what reading ahead keeps is one stretch, decoded while the other half is played back over: the
+        // picture shown next in a stretch is the last one decoded in it, so a stretch must be ready before the one
+        // above it runs out. (A whole stretch, started with half left, needed twice the decoding speed.)
+        let stretch = (ahead_frames / 2).max(2);
+        if have > ahead_frames - stretch { return Step::Done; }
+        // The latest picture missing below the playhead, and a stretch down from it.
+        let top = req.t - Time(step.0 * have as i64);
+        if top < Time::ZERO { return Step::Done; }
+        let bottom = (top - Time(step.0 * stretch as i64 - frame_len.0)).max(Time::ZERO);
+        if dec.seek(bottom).is_err() { return self.lost(req); }
+        stats.seeks.fetch_add(1, Ordering::Relaxed);
+        loop {
+            match newest(rx) {
+                Err(()) => return Step::Closed,
+                // Still going back through this stretch: carry on filling it; anything else starts again.
+                Ok(Some(n)) if !(n.playing && n.max_width == req.max_width && n.t >= bottom && n.t <= req.t) => return Step::Newer(n),
+                _ => {}
+            }
+            let sample = match dec.read() {
+                Ok(Some(s)) => s,
+                Ok(None) => return Step::Done,
+                Err(()) => return self.lost(req),
+            };
+            stats.decoded.fetch_add(1, Ordering::Relaxed);
+            if sample.time() > top { return Step::Done; }
+            // The shown time this picture covers, if any: req.t − k·step for some k.
+            let k = ((req.t - (sample.time() + sample.duration() - Time(1))).0.max(0) as u64).div_ceil(step.0 as u64) as i64;
+            let shown = req.t - Time(step.0 * k);
+            if shown < bottom || !sample.covers(shown) || shown < sample.time() { continue; }
+            if shared.cache.lock().exact(path, sample.time(), req.max_width).is_some() { continue; }
+            match dec.picture(&sample) {
+                Ok(f) => {
+                    shared.cache.lock().insert(path, req.max_width, Arc::new(f), sample.duration());
+                    stats.ready.fetch_add(1, Ordering::Relaxed);
+                    shared.tell();
+                }
+                Err(()) => return self.lost(req),
+            }
         }
     }
 
@@ -758,7 +936,7 @@ mod tests {
         }
         fn picture(&self, s: &FakeSample) -> Result<Frame, ()> {
             self.log.pictures.fetch_add(1, Ordering::Relaxed);
-            Ok(Frame { width: 2, height: 1, rgba: vec![0; 8], card: None, time: s.time() })
+            Ok(Frame { width: 2, height: 1, rgba: vec![0; 8], card: None, deep: None, time: s.time() })
         }
         fn hardware(&self) -> bool { self.hardware }
     }
@@ -797,7 +975,7 @@ mod tests {
         Rig { log, shared, dec, tx, rx }
     }
 
-    fn scrub(frame: i64) -> Request { Request { t: at(frame), playing: false, max_width: 640, prefetch: false } }
+    fn scrub(frame: i64) -> Request { Request { t: at(frame), playing: false, max_width: 640, prefetch: false, asked: motion_now() } }
     fn play(frame: i64) -> Request { Request { playing: true, ..scrub(frame) } }
 
     impl Rig {
@@ -877,12 +1055,89 @@ mod tests {
         assert_eq!(r.n(&r.log.seeks), 1);
         // Everything up to `ahead` was copied out: nothing skipped after the key frame's run-up.
         assert_eq!(r.n(&r.log.pictures) as i64, ahead);
-        // The playhead moves on: reads further ahead from where it is.
-        r.serve(play(110));
+        // The playhead moves on, a frame at a time: reads further ahead from where it is.
+        for f in 101..=110 { r.serve(play(f)); }
         assert!((110..110 + ahead).all(|f| r.cached(f)));
         assert_eq!(r.n(&r.log.seeks), 1);
         assert_eq!(r.n(&r.log.pictures) as i64, ahead + 10);
         assert!(r.shared.stats.snapshot().buffered >= ahead as usize);
+    }
+
+    #[test]
+    fn playing_backwards_decodes_stretches_forwards_and_shows_them_back() {
+        let mut r = rig(15, true);
+        let ahead = AHEAD.0 / FL.0;
+        // A reversed clip: the playhead goes back a frame at a time from 600.
+        for f in (450..=600).rev() {
+            r.serve(play(f));
+            assert!(r.cached(f), "frame {f} not ready when shown");
+        }
+        // One seek per stretch, not one per frame.
+        let stretches = (150 / (ahead / 2)) as usize + 2;
+        assert!(r.n(&r.log.seeks) <= stretches + 1, "{} seeks for {stretches} stretches", r.n(&r.log.seeks));
+        // Each shown picture copied out once, plus what the first request read ahead (the direction shows from the
+        // second) and the last stretch's pictures below where the test stops.
+        assert!(r.n(&r.log.pictures) <= 151 + 2 * ahead as usize + 4, "{} pictures", r.n(&r.log.pictures));
+    }
+
+    #[test]
+    fn playing_fast_copies_out_only_the_pictures_shown() {
+        let mut r = rig(15, true);
+        // Four times as fast: every fourth picture is asked for.
+        for k in 0..40 {
+            let f = 100 + 4 * k;
+            r.serve(play(f));
+            assert!(r.cached(f), "frame {f} not ready when shown");
+        }
+        // Every picture decoded on the way, but only the shown ones (and those read ahead) copied out.
+        assert!(r.n(&r.log.reads) >= 160);
+        // (Until the speed shows, after MOTION_WINDOW, reading ahead copies out every picture.)
+        let window = (MOTION_WINDOW.as_millis() as usize * 30).div_ceil(1000) * 4;
+        assert!(r.n(&r.log.pictures) <= 40 + window + 2 * (AHEAD.0 / FL.0) as usize + 4, "{} pictures", r.n(&r.log.pictures));
+        assert!(r.n(&r.log.pictures) * 2 < r.n(&r.log.reads));
+        assert!(!r.cached(201) && !r.cached(202));
+        // Backwards and fast together.
+        let mut r = rig(15, true);
+        for k in 0..30 {
+            let f = 900 - 3 * k;
+            r.serve(play(f));
+            assert!(r.cached(f), "frame {f} not ready when shown");
+        }
+        assert!(!r.cached(899));
+    }
+
+    #[test]
+    fn speed_is_measured_against_the_clock_not_from_the_gaps_between_requests() {
+        let start = Instant::now();
+        let ms = |n: u64| start + Duration::from_millis(n);
+        // 1×, but the decoder only gets to every third or fourth request: still one picture a frame.
+        let mut m = Motion::default();
+        let mut t = 0u64;
+        for gap in [3, 4, 3, 3, 4, 4, 3, 4, 3, 3, 4, 3] {
+            t += gap * 33;
+            assert_eq!(m.note(&Request { asked: ms(t), ..play((t / 33) as i64) }), 1, "at {t} ms");
+        }
+        // 4×, measured the same way.
+        let mut m = Motion::default();
+        let mut s = 0;
+        for k in 0..20u64 { s = m.note(&Request { asked: ms(k * 100), ..play(4 * k as i64 * 3) }); }
+        assert_eq!(s, 4);
+        // Backwards shows at once; 1.5× keeps every picture (no shown picture passed over).
+        assert_eq!(m.note(&Request { asked: ms(2100), ..play(200) }), -1);
+        let mut m = Motion::default();
+        for k in 0..20u64 { s = m.note(&Request { asked: ms(k * 33), ..play((k * 3 / 2) as i64) }); }
+        assert_eq!(s, 1);
+        // A jump starts again at 1; stopping too.
+        assert_eq!(m.note(&Request { asked: ms(700), ..play(5000) }), 1);
+        assert_eq!(m.note(&Request { asked: ms(733), ..scrub(10) }), 1);
+    }
+
+    #[test]
+    fn a_request_asked_again_later_is_the_same_request() {
+        let a = play(10);
+        let b = Request { asked: a.asked + Duration::from_millis(500), ..a };
+        assert_eq!(a, b);
+        assert_ne!(a, play(11));
     }
 
     #[test]
@@ -1011,7 +1266,7 @@ mod tests {
     #[test]
     fn scrubbing_shows_a_nearer_thumbnail_until_the_picture_comes() {
         let s = Time::seconds;
-        let pic = |t: f64, w: u32| Arc::new(Frame { width: w, height: 1, rgba: vec![0; w as usize * 4], card: None, time: s(t) });
+        let pic = |t: f64, w: u32| Arc::new(Frame { width: w, height: 1, rgba: vec![0; w as usize * 4], card: None, deep: None, time: s(t) });
         // The preview's picture is close: it stays.
         assert_eq!(scrub_stand_in(Some(pic(9.8, 1920)), Some(pic(10.0, 160)), s(10.0)).unwrap().width, 1920);
         // Far from the asked time: a thumbnail of the right moment instead.
