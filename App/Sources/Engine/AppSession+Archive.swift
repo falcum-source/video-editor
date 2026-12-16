@@ -93,6 +93,12 @@ extension AppSession {
     /// The archives in the iCloud Drive folder, newest first.
     func cloudArchives() async -> [CloudArchives.Item] { await CloudArchives.list() }
 
+    /// The picker needs to distinguish an unconfigured drive, an empty
+    /// folder and a read error so it can offer the correct recovery action.
+    func availableCloudArchives() async throws -> [CloudArchives.Item]? {
+        try await CloudArchives.availableItems()
+    }
+
     /// Downloads an archive of the iCloud Drive folder if needed and opens it as a new project.
     @MainActor
     @discardableResult
