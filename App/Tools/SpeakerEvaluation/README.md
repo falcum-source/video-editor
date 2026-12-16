@@ -101,6 +101,31 @@ remain unchanged. Low-level readings need repeated evidence from two distinct in
 These simulations use known word boundaries and cannot measure speech recognition
 on a quiet recording.
 
+## Distinguishing delayed copies from similar voices
+
+For words up to two seconds, compare the lower speech band of the two inputs at
+several delays. If the quieter signal has enough energy there but never matches,
+leave the word for review. This only vetoes readings on separate inputs.
+
+```bash
+for revision in 474d9f4c HEAD; do
+    MIC_TEST=quiet "$tool" "$audio" all "$revision"
+    MIC_TEST=quiet MIC_LEVEL=low "$tool" "$audio" all "$revision"
+    MIC_TEST=1 "$tool" "$audio" all "$revision"
+done
+```
+
+| Overlap labels in 6,000 simulated windows | Before | With delay check | Clean labels in 6,000, both |
+|---|---:|---:|---:|
+| 0.04 direct RMS | 472 | 14 | 1,380 |
+| 0.002 direct RMS | 24 | 0 | 1,276 |
+
+At 0.04 RMS the held-out overlap count fell from 139 to 3 out of 1,500.
+The separate 5 ms bleed check kept 779 clean labels in 3,000 windows and
+zero labels on equal or 2:1 overlaps. Most clean words still went unassigned.
+Brief interjections or a second voice buried under a delayed copy may escape
+the check. Use Transcript → Speakers to listen before confirming a group.
+
 ## Stereo pair versus mono downmix
 
 Use `MIC_TEST=stereo` to compare two ways to analyze the same signals. Run both commands
