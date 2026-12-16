@@ -120,9 +120,10 @@ struct SharedEffect: Identifiable {
     }
 
     func mixed(_ key: String, at time: Time) -> Bool {
-        let first = effects[0].value(key, at: selection.clips[0].sourceTime(at: time))
+        let display = EffectParameterDisplay(effects[0].kind, key)
+        let first = display.value(effects[0].value(key, at: selection.clips[0].sourceTime(at: time)))
         return zip(selection.clips, effects).dropFirst().contains { clip, effect in
-            abs(effect.value(key, at: clip.sourceTime(at: time)) - first) > 1e-6
+            abs(display.value(effect.value(key, at: clip.sourceTime(at: time))) - first) > 1e-6
         }
     }
 

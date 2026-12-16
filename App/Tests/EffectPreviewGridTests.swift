@@ -52,8 +52,8 @@ final class EffectPreviewGridTests: XCTestCase {
         let page = EffectPreviewCategory.keying
         XCTAssertEqual(page.matching(nil), page.kinds)
         XCTAssertEqual(page.matching("  "), EffectPreviewCategory.all.kinds)
-        XCTAssertEqual(page.matching("glow"), [.glow, .outlineGlow])
-        XCTAssertEqual(page.matching(" stylize   Glow "), [.outlineGlow])
+        XCTAssertEqual(page.matching("glow"), [.glow, .outlineGlow, .radiantGlow])
+        XCTAssertEqual(page.matching(" stylize   Glow "), [.outlineGlow, .radiantGlow])
         XCTAssertEqual(page.matching("color"), page.matching("colour"))
         XCTAssertEqual(page.matching("green screen"), [.chromaKey])
         XCTAssertEqual(page.matching("gaming mir"), [.mirror])
@@ -63,6 +63,26 @@ final class EffectPreviewGridTests: XCTestCase {
         }
         for category in EffectPreviewCategory.allCases where category != .all && category != .video {
             XCTAssertEqual(Set(page.matching(category.rawValue)), Set(category.kinds))
+        }
+    }
+
+    func testRadiantGlowHasItsOwnShortcutCategoryAndSearchTerms() throws {
+        let kinds = EffectPreviewCategory.video.kinds
+        let ordinary = try XCTUnwrap(kinds.firstIndex(of: .glow))
+        XCTAssertEqual(kinds.firstIndex(of: .radiantGlow), ordinary + 1)
+        XCTAssertTrue(EffectPreviewCategory.stylize.kinds.contains(.radiantGlow))
+        XCTAssertEqual(EffectPreviewCategory.colour.matching("colour glow"), [.glow])
+        for search in ["Radiant", "Wide glow", "BLOOM", "linear light", "stylise highlights"] {
+            XCTAssertEqual(EffectPreviewCategory.blur.matching(search), [.radiantGlow])
+        }
+        for width: CGFloat in [121, 160, 222, 384, 640] {
+            for accessible in [false, true] {
+                let grid = EffectPreviewGrid(width: width, scaledMinimum: accessible ? 90 : 56,
+                                             accessibility: accessible)
+                XCTAssertEqual(grid.caption(.radiantGlow), "Radiant glow")
+                XCTAssertEqual(grid.caption(.glow), "Glow")
+                XCTAssertEqual(grid.caption(.outlineGlow), "Outline glow")
+            }
         }
     }
 

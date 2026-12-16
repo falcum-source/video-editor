@@ -91,11 +91,7 @@ struct SharedEffectPanel: View {
             .buttonStyle(.plain)
             .background { WorkspaceStrip() }
             if open {
-                ForEach(effect.kind.parameters, id: \.key) { parameter in
-                    Divider()
-                    EffectParameterSlider(model: model, player: model.player, clip: group.clips[0],
-                                          effect: effect, parameter: parameter, shared: row)
-                }
+                EffectParameterList(model: model, clip: group.clips[0], effect: effect, shared: row)
             }
         }
         .background(WorkspaceStrip.surface)
