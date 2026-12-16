@@ -28,15 +28,21 @@ screens. The owner is not a programmer: explain things to them in plain words.
   whose rules are already in `Core/` but have no engine yet (check `Core/Sources/EditorCore` against
   `App/Sources/Engine`).
 
-## New audio effect: stereo width
-`AudioEffectKind.stereoWidth` (one setting, `width`, 0…2, default 1) is in `Core/` and on Windows. The iPad's
-`AudioEffectUnits.swift` has a first `StereoWidthProcessor` (mid/side on the first two channels, nothing for mono
-sound); check that it plays in the preview and the export, and that the effect shows in the audio effect stack.
+## Stereo width
+The clip effect stack and mixer insert menu expose `AudioEffectKind.stereoWidth`. The lane renderer
+uses the same mid/side processor for both. Mono, bypass, width and automation passed focused tests.
+Check playback and the rendered file on device.
 
 ## iPad grading status
 Tone, creative adjustments, vignette and the six section switches are implemented in the inspector and
 renderer. Preview and export use `grade.active` and follow the [drawing order](../effects-and-keyframes.md#looks-luts)
 described above the LUT reference. The simulator pixel tests and device HDR comparison still need verification.
+
+## Animated colour
+The iOS controls, value and speed graphs, preview and export now use all 16 `ColorParameter` cases.
+Basic presets and resets preserve grading animation and the LUT. Auto keys an animated exposure at
+the measured frame. Section resets clear only that section’s keys. Trimmed archives shift source-time
+animation and censor intervals with the media. Run the encoded frame comparison and UI tests on a Mac.
 
 ## When the owner says "stop" (or "Claude is back")
 1. Commit and push what you have, even if it's unfinished (say so in the commit message).

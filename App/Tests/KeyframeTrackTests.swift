@@ -27,6 +27,42 @@ final class KeyframeTrackTests: XCTestCase {
         XCTAssertNil(track.neighbours(in: clip, at: clip.end, project: project).next)
     }
 
+    func testColorTracksShareTimelineMarkersButStepOnlyTheirOwnKeys() {
+        let project = Project(name: "Grade")
+        let frame = project.settings.frameRate.frame
+        let length = frame.scaled(by: 60)
+        var clip = Clip(mediaID: UUID(), start: length, duration: length, sourceStart: length, speed: 2)
+        clip.reversed = true
+        let middle = clip.start + frame.scaled(by: 30)
+        let other = clip.start + frame.scaled(by: 15)
+        clip.color.keyframes[.exposure] = [
+            Keyframe(time: .zero, value: -3),  // hidden by the trim
+            Keyframe(time: length, value: -2),
+            Keyframe(time: length.scaled(by: 2), value: 1),
+            Keyframe(time: length.scaled(by: 3), value: 2)
+        ]
+        clip.color.keyframes[.vignetteAmount] = [
+            Keyframe(time: clip.sourceTime(at: other), value: 0.7),
+            Keyframe(time: clip.sourceTime(at: middle), value: 0.3)
+        ].sorted { $0.time < $1.time }
+
+        XCTAssertEqual(KeyframeTrack.positions(in: clip).sorted(), [clip.start, other, middle, clip.end])
+        let exposure = KeyframeTrack.color(.exposure)
+        let neighbours = exposure.neighbours(in: clip, at: middle, project: project)
+        XCTAssertEqual(neighbours.previous, clip.start)
+        XCTAssertEqual(neighbours.current?.value, 1)
+        XCTAssertEqual(neighbours.next, clip.end)
+        XCTAssertNil(exposure.neighbours(in: clip, at: clip.end, project: project).next)
+        XCTAssertEqual(exposure.value(in: clip, at: clip.start), 2)
+        XCTAssertEqual(exposure.value(in: clip, at: clip.end), -2)
+        XCTAssertEqual(KeyframeTrack.color(.vignetteAmount).value(in: clip, at: other), 0.7)
+        for parameter in ColorParameter.allCases {
+            let track = KeyframeTrack.color(parameter)
+            XCTAssertEqual(track.graphProperty, .color(parameter))
+            XCTAssertEqual(track.keys(in: clip), clip.color.keyframes[parameter] ?? [])
+        }
+    }
+
     func testDestinationsDeduplicateFramesAndExcludeHiddenKeysBeforeSnapping() {
         let rate = Project(name: "Grid").settings.frameRate
         let clip = Clip(mediaID: UUID(), start: rate.frame, duration: rate.frame.scaled(by: 12))

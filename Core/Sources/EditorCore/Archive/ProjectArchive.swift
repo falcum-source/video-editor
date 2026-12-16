@@ -276,6 +276,22 @@ extension Project {
             guard let trim = trims[clip.mediaID] else { return }
             let offset = trim.range.start
             clip.sourceStart = clip.sourceStart - offset
+            // Keep keys outside the retained interval too. They may control
+            // interpolation at either edge of the first or last visible clip.
+            clip.shiftSourceKeyframes(by: .zero - offset)
+            if let edits = clip.censors {
+                // Match the trimmed transcript's source ranges so a reviewed
+                // word still covers the same sound and can be edited again.
+                let kept = edits.compactMap { edit -> WordCensor? in
+                    let start = max(edit.source.start, offset)
+                    let end = min(edit.source.end, trim.range.end)
+                    guard start < end else { return nil }
+                    return WordCensor(source: TimeRange(start: start - offset, end: end - offset),
+                                      stream: edit.stream, sound: edit.sound, pitch: edit.pitch,
+                                      level: edit.level, replacement: edit.replacement)
+                }
+                clip.censors = kept.isEmpty ? nil : kept
+            }
             if var s = clip.stabilization {
                 s.sourceRange.start = s.sourceRange.start - offset
                 clip.stabilization = s

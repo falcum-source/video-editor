@@ -11,6 +11,7 @@
 use super::{curve_editor, icons, theme, value_graph};
 use crate::editor::looks::{self, ClipProperty, Keyframe};
 use crate::editor::Editor;
+use editor_core::color_keyframes::ColorParameter;
 use editor_core::graphics::GraphicParameter;
 use editor_core::{Clip, EditError, Easing, GraphicError, Id, Project, Time};
 use egui::{Color32, Pos2, Sense, Stroke, Vec2};
@@ -24,6 +25,8 @@ pub enum Target {
     Effect { effect: Id, key: &'static str },
     /// A number of one of a graphic's shapes (graphics_inspector.rs).
     Shape { shape: Id, parameter: GraphicParameter },
+    /// A number of the clip's colour (the Color panel).
+    Color(ColorParameter),
 }
 
 fn graphic_error(e: GraphicError) -> EditError { match e { GraphicError::Edit(x) => x, _ => EditError::NoSuchClip } }
@@ -39,6 +42,7 @@ impl Target {
             Target::Effect { effect, key } => looks::effects(clip).into_iter().flatten().find(|e| e.id == effect)
                 .map(|e| e.keys(key).to_vec()).unwrap_or_default(),
             Target::Shape { shape, parameter } => shape_of(clip, shape).and_then(|s| s.parameters.get(parameter.key())).map(|a| a.keyframes.clone()).unwrap_or_default(),
+            Target::Color(p) => clip.color_adjustment().keyframes.get(&p).cloned().unwrap_or_default(),
         }
     }
 
@@ -49,6 +53,7 @@ impl Target {
             Target::Effect { effect, key } => looks::effects(clip).into_iter().flatten().find(|e| e.id == effect)
                 .map(|e| e.value(key, clip.source_time(time))).unwrap_or(0.0),
             Target::Shape { shape, parameter } => shape_of(clip, shape).map_or(parameter.default_value(), |s| s.value(parameter, clip.source_time(time))),
+            Target::Color(p) => clip.color_adjustment().value_of(p, clip.source_time(time)),
         }
     }
 
@@ -59,6 +64,7 @@ impl Target {
             Target::Effect { effect, key } => looks::effects(clip).into_iter().flatten().find(|e| e.id == effect)
                 .and_then(|e| e.info().and_then(|k| k.param(key))).map_or((0.0, 1.0), |p| (p.min, p.max)),
             Target::Shape { parameter, .. } => parameter.range(),
+            Target::Color(p) => p.range(),
         }
     }
 
@@ -68,13 +74,15 @@ impl Target {
             Target::Property(p) => looks::static_value(clip, p),
             Target::Effect { .. } => self.value(clip, clip.start),
             Target::Shape { shape, parameter } => shape_of(clip, shape).and_then(|s| s.parameters.get(parameter.key())).map_or(parameter.default_value(), |a| a.value),
+            Target::Color(p) => p.value(&clip.color_adjustment()),
         }
     }
 
     /// How many shown units one model unit is: Effect Controls shows scale, position, opacity and volume in percent.
     pub fn display_factor(self) -> f64 {
         match self {
-            Target::Property(ClipProperty::Rotation) | Target::Effect { .. } | Target::Shape { parameter: GraphicParameter::Rotation, .. } => 1.0,
+            Target::Property(ClipProperty::Rotation) | Target::Effect { .. } | Target::Shape { parameter: GraphicParameter::Rotation, .. }
+            | Target::Color(_) => 1.0,
             Target::Shape { .. } => 100.0,
             Target::Property(_) => 100.0,
         }
@@ -87,6 +95,7 @@ pub fn easing_change(target: Target, clip_id: Id, at: Time, easing: Easing) -> i
         Target::Property(prop) => looks::set_keyframe_easing(p, prop, clip_id, at, easing),
         Target::Effect { effect, key } => looks::set_effect_keyframe_easing(p, easing, key, effect, clip_id, at),
         Target::Shape { shape, parameter } => p.set_shape_keyframe_easing(easing, parameter, shape, clip_id, at).map_err(graphic_error),
+        Target::Color(c) => p.set_color_keyframe_easing(c, easing, clip_id, at),
     }
 }
 
@@ -188,6 +197,9 @@ fn toggle(editor: &mut Editor, clip: &Clip, target: Target, now: Time, filled: b
         Target::Shape { shape, parameter } if filled => p.remove_shape_keyframe(parameter, shape, id, now).map_err(graphic_error),
         Target::Shape { shape, parameter } if first => p.set_shape_keyframing(true, parameter, shape, id, now).map_err(graphic_error),
         Target::Shape { shape, parameter } => p.set_shape_parameter(parameter, shape, id, value, Some(now)).map_err(graphic_error),
+        Target::Color(c) if filled => p.remove_color_keyframe(c, id, now),
+        Target::Color(c) if first => p.set_color_keyframing(c, true, id, now),
+        Target::Color(c) => p.set_color_value(c, value, id, Some(now)),
     });
 }
 
@@ -205,6 +217,7 @@ fn clear(editor: &mut Editor, clip: &Clip, target: Target, now: Time) {
         Target::Property(prop) => looks::clear_keyframes(p, prop, id),
         Target::Effect { effect, key } => looks::set_effect_keyframing(p, false, key, effect, id, now),
         Target::Shape { shape, parameter } => p.set_shape_keyframing(false, parameter, shape, id, now).map_err(graphic_error),
+        Target::Color(c) => p.set_color_keyframing(c, false, id, now),
     });
 }
 

@@ -882,6 +882,7 @@ impl Project {
                 if (item.kind == MediaKind::Title) != clip.title.is_some() { out.push("title without words, or words on a non-title".into()) }
                 out.extend(Project::effect_problems(clip, track, &mut effects_seen));
                 out.extend(Project::keyframe_problems(clip, track));
+                out.extend(Project::color_keyframe_problems(clip, track));
                 out.extend(Project::mask_problems(clip, track, &mut masks_seen));
                 out.extend(self.audio_effect_problems(clip, track, &mut effects_seen));
                 let has_length = item.has_length();
