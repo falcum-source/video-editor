@@ -20,10 +20,31 @@ use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
-/// Memory for preview pictures. A 1920-wide picture is 8 MB, so this is a few dozen of them: reading ahead while
-/// playing (at most `AHEAD_BYTES`) and the stretch just played or scrubbed over. Pictures on the graphics card
-/// (`FrameServer::send_to_card`) count at their NV12 size.
+/// Memory for preview pictures when nothing better is known (`set_budget` sets it from the computer's free memory).
+/// A 1920-wide picture is 8 MB, so this is a few dozen of them: reading ahead while playing (`ahead_bytes`) and the
+/// stretch just played or scrubbed over. Pictures on the graphics card (`FrameServer::send_to_card`) count at their
+/// NV12 size.
 pub const CACHE_BYTES: usize = 224 << 20;
+
+/// The memory preview pictures may take now (the cache's limit).
+static BUDGET: AtomicUsize = AtomicUsize::new(CACHE_BYTES);
+
+pub fn budget() -> usize { BUDGET.load(Ordering::Relaxed) }
+
+/// How much of it reading ahead while playing (or back, playing backwards) may fill: a little over half, so the
+/// pictures just shown stay for scrubbing back over them.
+fn ahead_bytes() -> usize { budget() * 4 / 7 }
+
+/// The picture memory for a computer with `free_ram` bytes of free memory and, when pictures stay on the graphics
+/// card, its memory (this app's use, and the budget Windows gives it): an eighth of the free memory, a third of
+/// what is left of the card's budget, at least `CACHE_BYTES` and at most 1.5 GB (more doesn't play smoother).
+pub fn budget_for(free_ram: u64, card: Option<(u64, u64)>) -> usize {
+    const MOST: u64 = 1536 << 20;
+    let least = CACHE_BYTES as u64;
+    let mut b = (free_ram / 8).clamp(least, MOST);
+    if let Some((used, budget)) = card { b = b.min((budget.saturating_sub(used) / 3).clamp(least, MOST)); }
+    b as usize
+}
 /// At most this many decoding threads (over all files) at once; the least recently used is closed first.
 const MAX_OPEN: usize = 12;
 /// At most this many decoding threads for one file.
@@ -32,8 +53,6 @@ const LANES: usize = 3;
 const IDLE: Duration = Duration::from_secs(20);
 /// While playing, pictures are decoded this far ahead of the one being shown…
 const AHEAD: Time = Time(Time::PER_SECOND * 3 / 4);
-/// …using at most this much memory.
-const AHEAD_BYTES: usize = 128 << 20;
 /// Asked times this far past where the decoder is are reached by decoding on rather than seeking (seeking lands on
 /// a key frame and decodes on from there anyway).
 const SCRUB_REACH: Time = Time(Time::PER_SECOND * 3 / 2);
@@ -50,6 +69,9 @@ const STAND_IN_AFTER: u32 = 2;
 /// A preview picture this close to the asked time is shown as it is while scrubbing; one further away gives way
 /// to a nearer timeline thumbnail until the decoder gets there.
 pub const SCRUB_CLOSE: Time = Time(Time::PER_SECOND / 2);
+/// After a scrub, while nothing else is asked, this many frames each side of the picture shown are decoded too,
+/// so scrubbing back and forth over them shows them at once (`fill_around`).
+const AROUND: i64 = 8;
 
 /// While scrubbing (paused): what to show for `t` until its own picture is decoded. The preview's nearest picture
 /// when it is close; otherwise whichever of it and the file's nearest timeline thumbnail is nearer in time (a small
@@ -274,7 +296,14 @@ pub struct Shared {
 
 impl Shared {
     pub fn new(stats: Arc<Stats>) -> Shared {
-        Shared { cache: Mutex::new(FrameCache::new(CACHE_BYTES)), news: AtomicBool::new(false), waker: Mutex::new(None), stats }
+        Shared { cache: Mutex::new(FrameCache::new(budget())), news: AtomicBool::new(false), waker: Mutex::new(None), stats }
+    }
+
+    /// The picture memory from now on (`budget_for`): this cache's limit, what reading ahead may fill, and the
+    /// card's pool of shared pictures.
+    pub fn set_budget(&self, bytes: usize) {
+        BUDGET.store(bytes, Ordering::Relaxed);
+        self.cache.lock().set_budget(bytes);
     }
 
     /// Something new was decoded: flag it and wake the app.
@@ -610,12 +639,14 @@ struct FileDecoder<O: Open> {
     failed_at: Option<(Instant, u32)>,
     late_until: Time,
     motion: Motion,
+    /// The last scrub, to fill around when the thread has nothing else to do.
+    around: Option<Request>,
 }
 
 impl<O: Open> FileDecoder<O> {
     fn new(path: PathBuf, shared: Arc<Shared>, opener: Arc<O>) -> FileDecoder<O> {
         let picture = maths::is_picture_path(&path);
-        FileDecoder { path, shared, opener, picture, decoder: None, gpu: true, failed_at: None, late_until: Time::ZERO, motion: Motion::default() }
+        FileDecoder { path, shared, opener, picture, decoder: None, gpu: true, failed_at: None, late_until: Time::ZERO, motion: Motion::default(), around: None }
     }
 
     fn run(mut self, rx: Receiver<Request>) {
@@ -624,18 +655,32 @@ impl<O: Open> FileDecoder<O> {
         loop {
             let req = match next.take() {
                 Some(r) => r,
-                None => match rx.recv() {
-                    Ok(r) => r,
-                    Err(_) => return,
-                },
+                None => {
+                    // Nothing asked: fill in around the last scrub, until something is.
+                    if let Some(a) = self.around.take() {
+                        match self.fill_around(a, &rx) {
+                            Step::Done => {}
+                            Step::Newer(r) => next = Some(r),
+                            Step::Closed => return,
+                        }
+                        continue;
+                    }
+                    match rx.recv() {
+                        Ok(r) => r,
+                        Err(_) => return,
+                    }
+                }
             };
             let req = match newest(&rx) {
                 Ok(n) => n.unwrap_or(req),
                 Err(()) => return,
             };
             match self.serve(req, &rx) {
-                Step::Done => {}
-                Step::Newer(r) => next = Some(r),
+                Step::Done => self.around = (!req.playing && !req.prefetch).then_some(req),
+                Step::Newer(r) => {
+                    self.around = None;
+                    next = Some(r);
+                }
                 Step::Closed => return,
             }
         }
@@ -696,7 +741,7 @@ impl<O: Open> FileDecoder<O> {
         let path = self.path.as_path();
         let shared = &*self.shared;
         let stats = &shared.stats;
-        let ahead_frames = ((AHEAD.0 / frame_len.0) as usize).max(2).min((AHEAD_BYTES / dec.frame_bytes().max(1)).max(3));
+        let ahead_frames = ((AHEAD.0 / frame_len.0) as usize).max(2).min((ahead_bytes() / dec.frame_bytes().max(1)).max(3));
         let ready = |req: &Request| {
             let mut cache = shared.cache.lock();
             let n = if step == frame_len {
@@ -823,7 +868,7 @@ impl<O: Open> FileDecoder<O> {
         let stats = &shared.stats;
         let frame_len = dec.frame_len().max(Time(1));
         let step = Time(frame_len.0 * stride);
-        let ahead_frames = ((AHEAD.0 / frame_len.0) as usize).max(2).min((AHEAD_BYTES / dec.frame_bytes().max(1)).max(3));
+        let ahead_frames = ((AHEAD.0 / frame_len.0) as usize).max(2).min((ahead_bytes() / dec.frame_bytes().max(1)).max(3));
         note_late(&mut self.late_until, shared, path, &req, frame_len);
         let have = ready_stride(&mut shared.cache.lock(), path, req.t, req.max_width, -step, ahead_frames);
         stats.buffered.store(have, Ordering::Relaxed);
@@ -866,6 +911,52 @@ impl<O: Open> FileDecoder<O> {
                 Err(()) => return self.lost(req),
             }
         }
+    }
+
+    /// Decodes the pictures around a scrubbed one, `AROUND` frames each side, that aren't decoded yet: after it
+    /// first (the decoder is there already), then before it (from the key frame before them). Stops as soon as
+    /// anything is asked.
+    fn fill_around(&mut self, a: Request, rx: &Receiver<Request>) -> Step {
+        let Some(counted) = self.decoder.as_mut() else { return Step::Done };
+        let dec = &mut counted.d;
+        if dec.max_width() != a.max_width { return Step::Done; }
+        let path = self.path.as_path();
+        let shared = &*self.shared;
+        let frame_len = dec.frame_len().max(Time(1));
+        let span = Time(frame_len.0 * AROUND);
+        for (from, to) in [(a.t + frame_len, a.t + span), ((a.t - span).max(Time::ZERO), a.t - frame_len)] {
+            if to < from { continue; }
+            let missing = {
+                let mut cache = shared.cache.lock();
+                (0..=AROUND).map(|k| from + Time(frame_len.0 * k)).take_while(|t| *t <= to)
+                    .any(|t| cache.exact(path, t, a.max_width).is_none())
+            };
+            if !missing { continue; }
+            let p = dec.position().unwrap_or(Time::ZERO);
+            if from < p || from > p + SCRUB_REACH {
+                if dec.seek(from).is_err() { return Step::Done; }
+                shared.stats.seeks.fetch_add(1, Ordering::Relaxed);
+            }
+            loop {
+                match newest(rx) {
+                    Err(()) => return Step::Closed,
+                    Ok(Some(n)) => return Step::Newer(n),
+                    Ok(None) => {}
+                }
+                let sample = match dec.read() {
+                    Ok(Some(s)) => s,
+                    Ok(None) | Err(()) => break,
+                };
+                shared.stats.decoded.fetch_add(1, Ordering::Relaxed);
+                if sample.time() > to { break; }
+                if sample.time() + sample.duration() <= from { continue; }
+                if shared.cache.lock().exact(path, sample.time(), a.max_width).is_some() { continue; }
+                let Ok(f) = dec.picture(&sample) else { break };
+                shared.cache.lock().insert(path, a.max_width, Arc::new(f), sample.duration());
+                shared.stats.ready.fetch_add(1, Ordering::Relaxed);
+            }
+        }
+        Step::Done
     }
 
     /// The decoder stopped working (a graphics driver reset, a file that went away): close it and try once more
@@ -1021,14 +1112,16 @@ mod tests {
         let Rig { dec, rx, tx, log, shared } = r;
         let thread = std::thread::spawn(move || dec.run(rx));
         let deadline = Instant::now() + Duration::from_secs(5);
-        while shared.cache.lock().exact(Path::new("clip.mp4"), at(190), 640).is_none() {
+        // The last picture filled in around it (before it, done after those after it).
+        while shared.cache.lock().exact(Path::new("clip.mp4"), at(190 - 1), 640).is_none() {
             assert!(Instant::now() < deadline, "picture never came");
             std::thread::sleep(Duration::from_millis(2));
         }
         drop(tx);
         thread.join().unwrap();
-        // The newest's key frame (a stand-in) and the newest; none of the others.
-        assert_eq!(log.pictures.load(Ordering::Relaxed), 2);
+        // The newest's key frame (a stand-in) and the newest, then (nothing else asked) the pictures around it;
+        // none of the others.
+        assert_eq!(log.pictures.load(Ordering::Relaxed), 2 + 2 * AROUND as usize);
         let mut cache = shared.cache.lock();
         assert!(cache.exact(Path::new("clip.mp4"), at(190), 640).is_some());
         assert!(cache.exact(Path::new("clip.mp4"), at(100), 640).is_none());
@@ -1138,6 +1231,39 @@ mod tests {
         let b = Request { asked: a.asked + Duration::from_millis(500), ..a };
         assert_eq!(a, b);
         assert_ne!(a, play(11));
+    }
+
+    #[test]
+    fn after_a_scrub_the_pictures_around_it_are_decoded_while_nothing_else_is_asked() {
+        let mut r = rig(15, true);
+        r.serve(scrub(500));
+        assert!(r.cached(500));
+        assert!(!r.cached(501) && !r.cached(499));
+        assert!(matches!(r.dec.fill_around(scrub(500), &r.rx), Step::Done));
+        for f in (500 - AROUND)..=(500 + AROUND) { assert!(r.cached(f), "frame {f} not decoded around the scrub"); }
+        assert!(!r.cached(500 + AROUND + 1));
+        // Scrubbing back and forth over them decodes nothing more.
+        let decoded = r.n(&r.log.reads);
+        for f in [503, 497, 506, 494, 500] { r.serve(scrub(f)); }
+        assert_eq!(r.n(&r.log.reads), decoded);
+        // Anything asked stops it at once.
+        let mut r = rig(15, true);
+        r.serve(scrub(800));
+        r.tx.send(scrub(10)).unwrap();
+        assert!(matches!(r.dec.fill_around(scrub(800), &r.rx), Step::Newer(n) if n.t == at(10)));
+        assert!(!r.cached(801));
+    }
+
+    #[test]
+    fn the_picture_memory_follows_the_free_memory_and_the_cards() {
+        let mb = |n: u64| n << 20;
+        // An eighth of the free memory, between the old fixed size and 1.5 GB.
+        assert_eq!(budget_for(mb(4096), None), mb(512) as usize);
+        assert_eq!(budget_for(mb(512), None), CACHE_BYTES);
+        assert_eq!(budget_for(mb(64 << 10), None), mb(1536) as usize);
+        // Pictures on the card: no more than a third of what is left of its budget.
+        assert_eq!(budget_for(mb(16 << 10), Some((mb(1024), mb(2048)))), (mb(1024) / 3) as usize);
+        assert_eq!(budget_for(mb(16 << 10), Some((mb(2000), mb(2048)))), CACHE_BYTES);
     }
 
     #[test]

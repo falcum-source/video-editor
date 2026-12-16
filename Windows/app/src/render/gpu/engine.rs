@@ -15,6 +15,13 @@ pub const WORK: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 pub const PARAMS: usize = 64;
 const PARAMS_STRIDE: u64 = 256;
 
+/// A frame on its way back from the card (`Engine::nv12_start`).
+pub struct PendingRead {
+    staging: wgpu::Buffer,
+    bytes: usize,
+    submission: wgpu::SubmissionIndex,
+}
+
 /// A picture in the pool.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Tex(pub u32);
@@ -79,11 +86,27 @@ pub struct Engine {
     dummy3d: wgpu::TextureView,
     dummy8: wgpu::TextureView,
     dummy_words: wgpu::Buffer,
+    /// The NV12 pass's output, kept for the next frame of the same size (the queue runs in order, so the next
+    /// frame's pass writes it only after this one's copy has read it).
+    nv12_words: Option<wgpu::Buffer>,
+    /// Read-back buffers no longer waited on, for reuse.
+    staging: Vec<wgpu::Buffer>,
     ops: Vec<Op>,
     params: Vec<Params>,
     pub data: Vec<f32>,
     params_buf: Option<wgpu::Buffer>,
     data_buf: Option<wgpu::Buffer>,
+}
+
+/// Bytes of working pictures kept idle between frames at most (in use ones aside): what a few 4K layers need.
+const IDLE_BUDGET: u64 = 512 << 20;
+
+fn slot_bytes(s: &Slot) -> u64 {
+    let per = match s.format {
+        wgpu::TextureFormat::Rgba16Float | wgpu::TextureFormat::Rgba16Unorm => 8, wgpu::TextureFormat::Rgba32Float => 16,
+        wgpu::TextureFormat::R8Unorm => 1, wgpu::TextureFormat::Rg8Unorm => 2, _ => 4,
+    };
+    s.size.0 as u64 * s.size.1 as u64 * per
 }
 
 /// Every pass, for `warm_up` and the background compile.
@@ -163,7 +186,7 @@ impl Engine {
         let mut engine = Engine {
             device, queue, module, layout, pipeline_layout, out_module, out_layout, out_pipeline_layout,
             pipelines: HashMap::new(), compiled: None, slots: vec![], luts: vec![], lut_ids: HashMap::new(), dummy2d, dummy3d, dummy8,
-            dummy_words, ops: vec![], params: vec![], data: vec![], params_buf: None, data_buf: None,
+            dummy_words, nv12_words: None, staging: vec![], ops: vec![], params: vec![], data: vec![], params_buf: None, data_buf: None,
         };
         // The passes every frame uses, made now so a card that can't run them is found out here.
         for entry in ["in_rgba8", "copy", "colour", "place", "blend", "fill", "finish"] { engine.pipeline(entry); }
@@ -443,6 +466,22 @@ impl Engine {
             let keep = if used.contains(&(slot.size, slot.format)) { 30 } else { 3 };
             if slot.idle > keep { *s = None; }
         }
+        self.keep_within(IDLE_BUDGET);
+    }
+
+    /// Lets go of pictures not in use, the longest unused first, until those kept idle take at most `budget` bytes
+    /// (many 4K layers would otherwise keep a frame's worth of pictures each for a second).
+    pub fn keep_within(&mut self, budget: u64) {
+        let idle = |s: &Slot| !s.in_use && !s.held && !s.borrowed;
+        let mut over = self.slots.iter().flatten().filter(|s| idle(s)).map(slot_bytes).sum::<u64>().saturating_sub(budget);
+        if over == 0 { return; }
+        let mut order: Vec<(u32, usize)> = self.slots.iter().enumerate()
+            .filter_map(|(i, s)| s.as_ref().filter(|s| idle(s)).map(|s| (s.idle, i))).collect();
+        order.sort_by_key(|o| std::cmp::Reverse(o.0));
+        for (_, i) in order {
+            if over == 0 { break; }
+            if let Some(s) = self.slots[i].take() { over = over.saturating_sub(slot_bytes(&s)); }
+        }
     }
 
     /// Lets go of every picture not in use, for when no frames are coming (the preview paused, an export finished).
@@ -454,12 +493,8 @@ impl Engine {
 
     /// Bytes of working pictures held (in use or kept for reuse), and how many.
     pub fn pool_bytes(&self) -> (u64, usize) {
-        let per = |f: wgpu::TextureFormat| match f {
-            wgpu::TextureFormat::Rgba16Float | wgpu::TextureFormat::Rgba16Unorm => 8, wgpu::TextureFormat::Rgba32Float => 16, wgpu::TextureFormat::R8Unorm => 1,
-            wgpu::TextureFormat::Rg8Unorm => 2, _ => 4,
-        };
         let live: Vec<&Slot> = self.slots.iter().flatten().filter(|s| !s.borrowed).collect();
-        (live.iter().map(|s| s.size.0 as u64 * s.size.1 as u64 * per(s.format)).sum(), live.len())
+        (live.iter().map(|s| slot_bytes(s)).sum(), live.len())
     }
 
     /// Every pass's pipeline made now (each is compiled the first time it is used otherwise). Gives how long it took.
@@ -519,22 +554,55 @@ impl Engine {
 
     /// The export's NV12 (BT.709 video range) of an 8-bit frame, read back. Width and height even.
     pub fn nv12(&mut self, frame8: &wgpu::Texture, out: &mut Vec<u8>) {
+        let pending = self.nv12_start(frame8);
+        self.finish_read(pending, out);
+    }
+
+    /// `nv12` in two halves: the conversion and the copy into a read-back buffer sent to the card now, the bytes
+    /// collected by `finish_read` later, so the next frame can be drawn while this one comes back.
+    pub fn nv12_start(&mut self, frame8: &wgpu::Texture) -> PendingRead {
         let (w, h) = (frame8.width(), frame8.height());
         let bytes = (w * h * 3 / 2) as u64;
         let luma_words = w * h / 4;
         let words = bytes.div_ceil(4) as u32;
         let size = (words as u64 * 4).max(4);
-        let buffer = self.device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("render nv12"), size, usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
-            mapped_at_creation: false,
-        });
+        if self.nv12_words.as_ref().is_none_or(|b| b.size() != size) {
+            self.nv12_words = Some(self.device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("render nv12"), size, usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
+                mapped_at_creation: false,
+            }));
+        }
+        let buffer = self.nv12_words.clone().expect("made above");
         let groups = words.div_ceil(64);
         let (gx, gy) = (groups.min(65535), groups.div_ceil(65535));
         let params = Params::new().u(0, w).u(1, h).u(2, luma_words).u(3, words);
         self.output_pass("nv12", frame8.create_view(&Default::default()), None, Some(&buffer), params, (gx, gy));
-        let read = self.read_buffer(&buffer, size);
-        out.clear();
-        out.extend_from_slice(&read[..bytes as usize]);
+        let staging = match self.staging.iter().position(|b| b.size() == size) {
+            Some(i) => self.staging.swap_remove(i),
+            None => self.device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("render read back"), size, usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            }),
+        };
+        let mut encoder = self.device.create_command_encoder(&Default::default());
+        encoder.copy_buffer_to_buffer(&buffer, 0, &staging, 0, size);
+        let submission = self.queue.submit([encoder.finish()]);
+        staging.slice(..).map_async(wgpu::MapMode::Read, |_| {});
+        PendingRead { staging, bytes: bytes as usize, submission }
+    }
+
+    /// Waits for a read `nv12_start` began (only for its own submission, not frames sent since) and gives its bytes.
+    pub fn finish_read(&mut self, p: PendingRead, out: &mut Vec<u8>) {
+        trace(|| "waiting for the card".into());
+        let _ = self.device.poll(wgpu::PollType::Wait { submission_index: Some(p.submission), timeout: None });
+        {
+            let data = p.staging.slice(..).get_mapped_range();
+            out.clear();
+            out.extend_from_slice(&data[..p.bytes.min(data.len())]);
+        }
+        p.staging.unmap();
+        // A couple kept: one waited on while the next is filled.
+        if self.staging.len() < 3 { self.staging.push(p.staging); }
     }
 
     /// The export's P010 of a float canvas (10 bits, video range): Rec. 709 (`mode` 0), or BT.2020 PQ (1) or HLG

@@ -100,7 +100,12 @@ impl CacheUi {
     }
 
     /// Render in to out (`in_to_out`) or Render all: what to say in the status bar.
-    pub fn render(&mut self, editor: &Editor, in_to_out: bool) -> String {
+    pub fn render(&mut self, editor: &Editor, in_to_out: bool) -> String { self.render_for(editor, in_to_out, false) }
+
+    /// As `render`, for the stretch the selected clips cover (Sequence → Render selection).
+    pub fn render_selection(&mut self, editor: &Editor) -> String { self.render_for(editor, false, true) }
+
+    fn render_for(&mut self, editor: &Editor, in_to_out: bool, selection: bool) -> String {
         // Asked for while the units are still being worked out (or an edit hasn't settled): worked out now, since
         // the render needs them and was asked for.
         if !self.fresh && Self::on_main_timeline(editor) && !editor.is_dragging() {
@@ -113,9 +118,10 @@ impl CacheUi {
         }
         if !self.usable(editor) { return "Only the main timeline can be rendered (not inside a compound clip).".into(); }
         let project = editor.root_project();
-        let within = if in_to_out { project.marked_range() } else { None };
+        let within = if in_to_out { project.marked_range() } else if selection { selected_span(editor) } else { None };
         if in_to_out && within.is_none() { return "Mark an in and an out point first (I and O).".into(); }
-        let n = self.cache.render(project, editor.media_folder(), &self.units, editor.playhead(), within, !in_to_out);
+        if selection && within.is_none() { return "Select a clip first.".into(); }
+        let n = self.cache.render(project, editor.media_folder(), &self.units, editor.playhead(), within, !in_to_out && !selection);
         self.bar = None;
         match n {
             0 => "Nothing there needs rendering.".into(),
@@ -141,4 +147,15 @@ impl CacheUi {
         let share = if p.total > 0 { (p.done as f32 + p.current_progress) / p.total as f32 } else { 0.0 };
         Some(format!("Rendering {} of {} ({:.0}%)", (p.done + 1).min(p.total), p.total, share * 100.0))
     }
+}
+
+/// The time the selected clips cover, from the earliest start to the latest end.
+fn selected_span(editor: &Editor) -> Option<editor_core::TimeRange> {
+    let p = editor.root_project();
+    let (mut a, mut b) = (None, None);
+    for c in editor.selected_ids().iter().filter_map(|&id| p.clip(id)) {
+        a = Some(a.map_or(c.start, |x: editor_core::Time| x.min(c.start)));
+        b = Some(b.map_or(c.end(), |x: editor_core::Time| x.max(c.end())));
+    }
+    Some(editor_core::TimeRange::new(a?, b? - a?))
 }

@@ -217,6 +217,7 @@ impl MediaBin {
                             if renaming { self.rename_field(ui, editor, rect); }
                         }).response;
                         let r = ui.interact(response.rect, id.with("click"), Sense::click());
+                        widgets::focus_ring(ui, &r, response.rect);
                         r.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, format!("{} {}, double-click to place", kind_name(item.kind), item.name)));
                         if r.clicked() { self.selected = Some(item.id); }
                         if r.double_clicked() { place = Some(item.id); }
@@ -309,6 +310,7 @@ impl MediaBin {
                         let _ = r;
                     }).response;
                     let r = ui.interact(response.rect, id.with("click"), Sense::click());
+                    widgets::focus_ring(ui, &r, response.rect);
                     r.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, format!("{} {}, double-click to place", kind_name(item.kind), item.name)));
                     if r.clicked() { self.selected = Some(item.id); }
                     if r.double_clicked() { *place = Some(item.id); }

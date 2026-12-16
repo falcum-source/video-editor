@@ -18,6 +18,25 @@ pub fn set_duration(m: &mut editor_core::Marker, d: Time) {
     if d.0 > 0 { m.extra.insert("duration".into(), Value::from(d.0)); } else { m.extra.remove("duration"); }
 }
 
+/// What a marker is for (Premiere's marker types). Kept in the marker's unknown fields as `kind`, so the iPad keeps it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MarkerKind { Comment, Chapter, FlashCue }
+
+impl MarkerKind {
+    pub const ALL: [MarkerKind; 3] = [MarkerKind::Comment, MarkerKind::Chapter, MarkerKind::FlashCue];
+    pub fn title(self) -> &'static str { match self { MarkerKind::Comment => "Comment", MarkerKind::Chapter => "Chapter", MarkerKind::FlashCue => "Flash cue" } }
+    pub fn key(self) -> &'static str { match self { MarkerKind::Comment => "comment", MarkerKind::Chapter => "chapter", MarkerKind::FlashCue => "flashCue" } }
+}
+
+pub fn kind_of(m: &editor_core::Marker) -> MarkerKind {
+    let raw = m.extra.get("kind").and_then(Value::as_str);
+    MarkerKind::ALL.into_iter().find(|k| Some(k.key()) == raw).unwrap_or(MarkerKind::Comment)
+}
+
+pub fn set_kind(m: &mut editor_core::Marker, kind: MarkerKind) {
+    if kind == MarkerKind::Comment { m.extra.remove("kind"); } else { m.extra.insert("kind".into(), Value::from(kind.key())); }
+}
+
 /// One marker on a media file, at a time in the file.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ClipMarker {
@@ -58,6 +77,19 @@ pub fn markers_in_clip(item: &MediaItem, clip: &Clip) -> Vec<(Time, ClipMarker)>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn marker_kinds_round_trip_and_default_to_comment() {
+        let mut p = editor_core::Project::new("t");
+        let mut m = p.add_marker(Time::seconds(1.0), "a", MarkerColor::Red);
+        assert_eq!(kind_of(&m), MarkerKind::Comment);
+        set_kind(&mut m, MarkerKind::Chapter);
+        assert_eq!(kind_of(&m), MarkerKind::Chapter);
+        m.extra.insert("kind".into(), Value::from("somethingNew"));
+        assert_eq!(kind_of(&m), MarkerKind::Comment);
+        set_kind(&mut m, MarkerKind::Comment);
+        assert!(m.extra.get("kind").is_none());
+    }
     use editor_core::{MediaKind, PlaceMode, Project};
 
     #[test]
