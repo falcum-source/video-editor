@@ -35,6 +35,7 @@ pub mod silence;
 pub mod sound_signal;
 pub mod sound_sync;
 pub mod speech;
+pub mod speakers;
 pub mod stabilize;
 pub mod transcripts;
 pub mod whisper;
