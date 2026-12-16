@@ -841,6 +841,9 @@ final class EditorModel: ObservableObject {
         } else if snapshot != saveBase {
             guard disk == saveBase else {
                 saveConflict = disk == nil ? .removed : .changed
+                if disk == nil, store.contains(snapshot.id) {
+                    message = "Couldn’t read the saved project. Restore the file or save your edits as a copy."
+                }
                 return false
             }
             do {
