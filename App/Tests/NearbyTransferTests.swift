@@ -9,6 +9,9 @@ final class NearbyTransferTests: XCTestCase {
     private final class Pipe: NearbyStream {
         private let outgoing: AsyncStream<Data>.Continuation
         private var incoming: AsyncStream<Data>.Iterator
+        private(set) var checked: [Int64] = []
+        func checkingPrefix(_ bytes: Int64) { checked.append(bytes) }
+
         var sent = 0
         var failAfterForwarding = false
 
@@ -86,6 +89,44 @@ final class NearbyTransferTests: XCTestCase {
         XCTAssertEqual(empty.sample(0), NearbyProgress(bytes: 0, size: 0, checking: false))
     }
 
+    func testVerificationAllowanceCoversEitherFasterPeerWithoutExtendingLaterTraffic() throws {
+        var wait = NearbyVerificationDeadline()
+        let start = ContinuousClock.Instant.now
+        let gib: Int64 = 1 << 30
+        wait.checking(0, at: start)
+        XCTAssertEqual(wait.seconds(base: 60, at: start), 60)
+        // A single 80 GiB resume. At 1 GiB/s we finish in 80 seconds,
+        // but a peer reading 100 MiB/s needs 820 seconds. Either can send.
+        wait.checking(80 * gib, at: start)
+        let fast = start + .seconds(80)
+        for base in [60, 300] {
+            XCTAssertLessThan(80 + base, 820)
+            XCTAssertGreaterThan(80 + wait.seconds(base: base, at: fast), 820)
+            XCTAssertEqual(wait.seconds(base: base, at: fast), base + 2480)
+            XCTAssertEqual(wait.seconds(base: base, at: start + .seconds(3000)), base)
+        }
+        wait.received()
+        XCTAssertEqual(wait.seconds(base: 60, at: fast), 60)
+        XCTAssertEqual(wait.seconds(base: 300, at: fast), 300)
+    }
+
+    func testConsecutiveVerifiedFilesShareOneBoundedPeerDeadline() throws {
+        var wait = NearbyVerificationDeadline()
+        let start = ContinuousClock.Instant.now
+        let gib: Int64 = 1 << 30
+        wait.checking(10 * gib, at: start)
+        wait.checking(20 * gib, at: start + .seconds(100))
+        XCTAssertEqual(wait.seconds(base: 60, at: start + .seconds(150)), 60 + 960 - 150)
+        // Neither another file nor repeated successful writes can restart the clock.
+        wait.checking(1 << 40, at: start + .seconds(200))
+        XCTAssertEqual(wait.seconds(base: 300, at: start + .seconds(200)), 300 + 7200 - 200)
+        wait.checking(1 << 40, at: start + .seconds(7200))
+        XCTAssertEqual(wait.seconds(base: 60, at: start + .seconds(7200)), 60)
+        wait.received()
+        wait.checking(gib, at: start + .seconds(8200))
+        XCTAssertEqual(wait.seconds(base: 60, at: start + .seconds(8200)), 92)
+    }
+
     func testCancelAfterLastAckRetainsShortFinalChunkWithoutPublishing() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         let documents = root.appendingPathComponent("Documents")
@@ -128,6 +169,11 @@ final class NearbyTransferTests: XCTestCase {
         let saved = try await receipt
         XCTAssertEqual(samples.map(\.bytes), [0, Int64(TransferPlan.defaultChunkSize), Int64(source.count)])
         XCTAssertTrue(samples.allSatisfy(\.checking))
+        XCTAssertEqual(samples.map(\.checkedPrefix), [false, false, true])
+        XCTAssertEqual(sender.checked, [])
+        XCTAssertEqual(receiver.checked, [])
+        XCTAssertEqual(retry.checked, [Int64(source.count)])
+        XCTAssertEqual(destination.checked, [Int64(source.count)])
         XCTAssertLessThan(retry.sent, 10_000, "The sender retransmitted a verified chunk")
         XCTAssertEqual(try Data(contentsOf: saved.files[1]), source)
     }

@@ -10,6 +10,7 @@ struct EditorView: View {
     @Environment(\.supportsMultipleWindows) private var supportsMultipleWindows
     @Environment(\.openWindow) private var openWindow
     @State private var controlWindowID = UUID()
+    @State private var controlAnchor = EffectWindowAnchor()
     @Environment(\.dynamicTypeSize) private var typeSize
     @Environment(\.scenePhase) private var phase
 
@@ -72,13 +73,14 @@ struct EditorView: View {
     private var landscapeSplit: Bool { savedPanels.landscapeSplit(requested: requestedLandscapeSplit) }
     @State private var browsePhotos = true
     @State private var commandSheet: EditorCommandSheet?
+    @State private var showCaptions = false
     @State private var compactBrowser: Bool?
     @State private var compactSearchWidth: CGFloat?
     @State private var showPlaybackStats = false
     @State private var programGuides: Set<ProgramGuide> = []
 
     private var coversSource: Bool {
-        showWorkspaces || showVoiceOver || showRenderSettings || showVersions || showTranscript || showMixer ||
+        showWorkspaces || showVoiceOver || showRenderSettings || showVersions || showTranscript || showMixer || showCaptions ||
             showProjectSettings || showCensor || reviewCuts || cut != nil || duckingTrack != nil || commandSheet != nil
     }
 
@@ -217,7 +219,7 @@ struct EditorView: View {
             .onChange(of: docked) { _, available in if !available { showWorkspaces = false } }
             .padding(.top, 44)
             .overlay(alignment: .top) {
-                projectBar(viewport)
+                projectBar(viewport, width: geometry.size.width)
                     .disabled(model.isDragging)
             }
         }
@@ -242,6 +244,7 @@ struct EditorView: View {
             if playing { compactBrowser = false }
         }
         .onAppear { if sessionTab == nil { sessionTab = tab } }
+        .background(controlAnchor.frame(width: 0, height: 0))
         .onDisappear { controlWindows.disconnect(controlWindowID) }
         .onChange(of: ObjectIdentifier(model)) { _, _ in
             controlWindows.disconnect(controlWindowID)
@@ -297,6 +300,7 @@ struct EditorView: View {
             Text(model.message ?? "")
         }
         .modifier(EditorCommands(model: model, sheet: $commandSheet, voiceOver: $showVoiceOver,
+                                 captions: $showCaptions,
                                  blocked: showWorkspaces || cut != nil || activeMask != nil || cannotLeaveProject))
         .modifier(ProjectExit(model: model, request: homeRequest, showProjects: showProjects))
         .modifier(ProjectSaveConflict(model: model, saveCopy: saveCopy))
@@ -467,7 +471,7 @@ struct EditorView: View {
         return true
     }
 
-    private func projectBar(_ viewport: WorkspaceViewport) -> some View {
+    private func projectBar(_ viewport: WorkspaceViewport, width: CGFloat) -> some View {
         let docked = viewport == .desktop
         let showLabels = docked && !typeSize.isAccessibilitySize
         return HStack(spacing: 6) {
@@ -503,7 +507,9 @@ struct EditorView: View {
                     .lineLimit(1)
                 Divider().frame(height: 18)
             }
-            AutoCaptionButton(model: model, showsLabel: showLabels)
+            // One permanent anchor, even when the originating palette, dock
+            // or software keyboard is no longer on screen.
+            AutoCaptionButton(model: model, showsLabel: showLabels, editorWidth: width, presented: $showCaptions)
                 .font(.system(size: 17))
                 .disabled(showVoiceOver || showWorkspaces)
             Divider().frame(height: 18)
@@ -864,7 +870,7 @@ struct EditorView: View {
             Toggle(viewport.orderTitle, isOn: $timelineFirst)
             if UIDevice.current.userInterfaceIdiom == .pad && supportsMultipleWindows {
                 Button("Open Effect Controls Window", systemImage: "macwindow.badge.plus") {
-                    controlWindows.connect(controlWindowID, model: model, mask: $activeMask)
+                    controlWindows.connect(controlWindowID, model: model, mask: $activeMask, origin: controlAnchor.scene)
                     openWindow(value: controlWindowID)
                 }
                 .disabled(cannotLeaveProject)

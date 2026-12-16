@@ -6,6 +6,13 @@ import Foundation
 /// Keep the recognition route with the words in one atomic file. Older readers ignore
 /// this optional key. A transcript without a recorded route keeps automatic selection.
 struct StoredTranscript: Codable {
+    /// Active transcripts have exactly one UUID filename. A neighbouring
+    /// backup or rejected edit is never a second source of microphone choices.
+    static func fileID(_ name: String) -> UUID? {
+        guard name.lowercased().hasSuffix(".json") else { return nil }
+        return UUID(uuidString: String(name.dropLast(5)))
+    }
+
     let value: Transcript
     let streams: [Int]?
     let confirmed: Bool
@@ -202,9 +209,17 @@ final class TranscriptStore: ObservableObject {
            let saved = try? JSONDecoder().decode([String: String].self, from: data) { originals = saved }
         let files = (try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)) ?? []
         var found: [UUID: Transcript] = [:]
-        for file in files where file.pathExtension == "json" {
-            guard let data = try? Data(contentsOf: file), let record = try? JSONDecoder().decode(StoredTranscript.self, from: data)
-            else { continue }
+        for file in files {
+            guard let id = StoredTranscript.fileID(file.lastPathComponent),
+                  MediaFileIdentity.readOnWorker(file) != nil,
+                  let data = try? Data(contentsOf: file),
+                  let record = try? JSONDecoder().decode(StoredTranscript.self, from: data),
+                  record.value.mediaID == id else { continue }
+            // A legacy lowercase UUID is valid. Prefer the canonical entry
+            // deterministically if the volume supports both spellings.
+            if found[id] != nil, file.lastPathComponent != id.uuidString + ".json" { continue }
+            existingFiles[id] = file
+            confirmed.remove(id)
             found[record.value.mediaID] = record.value
             sources[record.value.mediaID] = record.source
             routes[record.value.mediaID] = record.streams
@@ -243,7 +258,10 @@ final class TranscriptStore: ObservableObject {
         }
     }
 
-    private func file(_ mediaID: UUID) -> URL { folder.appendingPathComponent(mediaID.uuidString + ".json") }
+    private var existingFiles: [UUID: URL] = [:]
+    private func file(_ mediaID: UUID) -> URL {
+        existingFiles[mediaID] ?? folder.appendingPathComponent(mediaID.uuidString + ".json")
+    }
 
     /// Keeps a transcript (replacing the one the file had).
     func save(_ transcript: Transcript, streams: [Int]? = nil) throws {
@@ -433,6 +451,20 @@ final class TranscriptStore: ObservableObject {
             return (item.id, from, item.fileName)
         }
         try switchSources(changes)
+    }
+
+    /// Staging a recovery copy may unlink a missing recording. Its edited
+    /// words and chosen streams still belong to that same offline item.
+    func markNewlyOffline(from original: Project, to copy: Project) throws {
+        for item in original.media where item.hasFile && !item.fileName.isEmpty {
+            let id = item.id
+            guard copy.mediaItem(id)?.fileName == "", let record = all[id] else { continue }
+            guard sources[id] == item.fileName else { throw StaleTranscript() }
+            try checkCurrent([id])
+            let detached = try StoredTranscript(record, streams: routes[id], confirmed: confirmed.contains(id), source: "")
+            try detached.encoded().write(to: file(id), options: .atomic)
+            sources[id] = ""
+        }
     }
 
     func archiveForRelink(_ id: UUID, from source: String? = nil, restoring target: String? = nil) throws {

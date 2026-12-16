@@ -3,7 +3,8 @@
 
 mod archive_dialog;
 #[cfg(test)]
-mod panel_bench;
+pub(crate) mod panel_bench;
+pub(crate) mod frame_profile;
 mod clipboard;
 mod ducking_dialog;
 mod effect_previews;
@@ -296,6 +297,10 @@ impl StudioApp {
 impl eframe::App for StudioApp {
     fn update(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
         timeline::note_whole_frame(frame.info().cpu_usage);
+        if frame_profile::frame_started(frame.info().cpu_usage) { ctx.send_viewport_cmd(egui::ViewportCommand::Close); }
+        if frame_profile::on() { ctx.request_repaint(); }
+        if frame_profile::count_idle_frames(self.drawn_frames) { ctx.send_viewport_cmd(egui::ViewportCommand::Close); }
+        if std::env::var_os("DESTINOVA_COUNT_FRAMES").is_some() { ctx.request_repaint_after(std::time::Duration::from_millis(500)); }
         self.drawn_frames += 1;
         crate::startup::frame_drawn(self.drawn_frames);
         if crate::startup::measuring() { ctx.request_repaint(); }
@@ -312,7 +317,7 @@ impl eframe::App for StudioApp {
         let blocked = self.keys.is_open() || self.importer.is_busy() || self.new_project.is_open();
         let go = match &mut self.screen {
             Screen::Projects(p) => p.ui(ctx, &self.store, blocked),
-            Screen::Editor(e) => e.ui(ctx, &self.frames, &self.waveforms, blocked),
+            Screen::Editor(e) => frame_profile::section("editor screen (all of it)", || e.ui(ctx, &self.frames, &self.waveforms, blocked)),
         };
         match go {
             Go::Stay => {}

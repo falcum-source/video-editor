@@ -166,4 +166,38 @@ final class ProjectLibraryTests: XCTestCase {
         XCTAssertNil(session.lastProjectID)
         defaults.removePersistentDomain(forName: "library-tests")
     }
+
+    func testCopyDetectsSidecarChangesAndLoadedRecordingReplacement() throws {
+        let store = makeStore()
+        var project = try store.create(name: "Review")
+        let item = MediaItem(name: "Mic", kind: .audio, fileName: "mic.m4a", duration: Time(seconds: 2), hasAudio: true)
+        project.media.append(item)
+        try store.save(project)
+        let folder = store.folder(project.id)
+        let url = store.mediaFolder(project.id).appendingPathComponent(item.fileName)
+        try Data([4]).write(to: url)
+        let loaded = try XCTUnwrap(MediaFileIdentity.readOnWorker(url))
+        let revision = try XCTUnwrap(MediaFileIdentity.readOnWorker(folder.appendingPathComponent("project.json")))
+        func check() throws -> ProjectCopySources {
+            try ProjectCopySources(folder: folder, project: project, revision: revision, opened: [item.fileName: loaded])
+        }
+        let transcripts = TranscriptStore(folder: folder.appendingPathComponent("Transcripts"), media: project.media)
+        let before = try check()
+        let first = Transcript(mediaID: item.id, locale: "en", words: [], speakers: ["One"])
+        try transcripts.save(first, streams: [0])
+        XCTAssertFalse(before.unchanged)
+        let corrected = try check()
+        try transcripts.save(Transcript(mediaID: item.id, locale: "en", words: [], speakers: ["Other"]), streams: [0])
+        XCTAssertFalse(corrected.unchanged)
+        let aliases = folder.appendingPathComponent(".optimized-audio-sources.json")
+        try Data("{}".utf8).write(to: aliases)
+        let bound = try check()
+        XCTAssertTrue(bound.unchanged)
+        try FileManager.default.removeItem(at: aliases)
+        XCTAssertFalse(bound.unchanged)
+        try Data([4]).write(to: url, options: .atomic)
+        XCTAssertThrowsError(try check())
+        try FileManager.default.removeItem(at: url)
+        XCTAssertTrue(try check().unchanged, "A genuinely offline file can still be recovered unlinked")
+    }
 }

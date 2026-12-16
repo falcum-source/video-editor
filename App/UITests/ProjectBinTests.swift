@@ -42,7 +42,7 @@ final class ProjectBinTests: XCTestCase {
         XCTAssertTrue((red.value as? String)?.contains("1 use") == true)
         XCTAssertEqual(search.frame, bar)
         XCTAssertTrue(grid.waitForHittable())
-        let media = XCTAttachment(screenshot: app.screenshot())
+        let media = XCTAttachment(screenshot: app.editorScreenshot())
         media.name = "Project media list and timeline usage"
         media.lifetime = .keepAlways
         add(media)
@@ -55,7 +55,7 @@ final class ProjectBinTests: XCTestCase {
         XCTAssertTrue(blue.appears(within: 4))
         let back = app.buttons["Back to project media"]
         XCTAssertTrue(back.exists)
-        let shot = XCTAttachment(screenshot: app.screenshot())
+        let shot = XCTAttachment(screenshot: app.editorScreenshot())
         shot.name = "Project bins and source clips"
         shot.lifetime = .keepAlways
         add(shot)
@@ -144,7 +144,7 @@ final class ProjectBinTests: XCTestCase {
         XCTAssertFalse(app.buttons["Manage Red"].exists)
         inspect.tap()
         XCTAssertTrue(app.buttons["Save name and notes"].waitForExistence(timeout: 4))
-        let shot = XCTAttachment(screenshot: app.screenshot())
+        let shot = XCTAttachment(screenshot: app.editorScreenshot())
         shot.name = "Inspect media in a saved smart bin"
         shot.lifetime = .keepAlways
         add(shot)

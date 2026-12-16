@@ -75,6 +75,7 @@ struct ProjectSaveConflict: ViewModifier {
     let saveCopy: @MainActor () async throws -> Void
     @State private var copying = false
     @State private var failed = false
+    @State private var sourceChanged = false
 
     func body(content: Content) -> some View {
         let removed = model.saveConflict == .removed
@@ -96,7 +97,8 @@ struct ProjectSaveConflict: ViewModifier {
                     Task { @MainActor in
                         defer { copying = false }
                         do { try await saveCopy() }
-                        catch { failed = true }
+                        catch ProjectStore.Failure.changed { sourceChanged = true; failed = true }
+                        catch { sourceChanged = false; failed = true }
                     }
                 }
                 Button("Keep editing", role: .cancel) {}
@@ -108,7 +110,9 @@ struct ProjectSaveConflict: ViewModifier {
             .alert("Couldn’t save the copy", isPresented: $failed) {
                 Button("OK") {}
             } message: {
-                Text("Your edits are still open. Check available storage and try Home again.")
+                Text(sourceChanged
+                     ? "The project or its files changed. Your edits are still open. Finish edits in other windows and check the original media in Files, then try saving a copy again."
+                     : "Your edits are still open. Check available storage and try saving a copy again.")
             }
     }
 }

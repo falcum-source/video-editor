@@ -422,6 +422,11 @@ pub fn normalising_gain(report: &audio_fx::LoudnessReport, target: audio_fx::Lou
     report.gain_to(target)
 }
 
+/// The width pictures are decoded and drawn at for something shown `w` pixels wide: one of a few steps at or above
+/// it, so that resizing the window or moving it to a monitor of another scale doesn't decode and draw everything
+/// again at each new width.
+pub fn width_step(w: u32) -> u32 { maths::width_step(w) }
+
 /// Opens a file's sound for the 48 kHz mix (`mix::OfflineMix`), from a time of the file. Windows only.
 #[allow(dead_code)]
 pub fn open_sound_source(path: &Path, from: Time) -> Result<Box<dyn mix::SoundSource>, String> {

@@ -23,6 +23,8 @@ final class MediaDerivativeKeyTests: XCTestCase {
             let reread = try XCTUnwrap(MediaFileIdentity.readOnWorker(url))
             XCTAssertEqual(proxy, MediaDerivativeKey.proxy(item, revision: reread))
             let reversed = MediaDerivativeKey.reversed(item, revision: revision, mediaFolder: folder)
+            XCTAssertTrue(reversed.video.lastPathComponent.hasSuffix("-reversed-v3.mov"))
+            XCTAssertTrue(reversed.audio.lastPathComponent.hasSuffix("-reversed.caf"))
             try FileManager.default.createDirectory(at: reversed.video.deletingLastPathComponent(), withIntermediateDirectories: true)
             let game = ReversedMedia.audioURL(reversed.audio, stream: 0, sourceTrackID: 2)
             let mic = ReversedMedia.audioURL(reversed.audio, stream: 1, sourceTrackID: 3)

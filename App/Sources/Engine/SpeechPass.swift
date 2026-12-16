@@ -22,13 +22,13 @@ struct SpeechPass {
             let minimum = Time(seconds: 4)
             // The last request may be only a few seconds long. A closing word
             // can leave less than four seconds for the rest of the sentence.
-            // At most two shorter requests per recording, local only. The
-            // normal speech check still applies and quiet boosting needs 4 s.
+            // At most two short windows per recording. A server-only
+            // language still needs local gap review, never a second upload.
             // A carry-over word in the first two seconds can make the only
             // unheard opening look like an interior gap. Never retry the
             // word itself or add a second short opening to the request.
             let opening = result.isEmpty && cursor <= max(.zero, leadingOverlap)
-            let shortEdge = finalChunk && onDevice && firstPassMayHaveSpeech && !words.isEmpty &&
+            let shortEdge = finalChunk && firstPassMayHaveSpeech && !words.isEmpty &&
                 (opening || end == duration) && length >= Time(seconds: 2)
             guard length >= minimum || shortEdge else { return }
             for var chunk in Project.transcriptionChunks(duration: length, maxLength: Time(seconds: 6),
@@ -58,8 +58,16 @@ struct SpeechPass {
         return result
     }
 
+    static let shortReplyMinimum = 0.7
+
     /// Keep a lone word from an adjacent chunk's overlap from masking a longer gap.
-    static func possibleGaps(_ samples: [Float], sampleRate: Double, window: TimeRange) -> [TimeRange] {
+    static func possibleGaps(_ samples: [Float], sampleRate: Double, window: TimeRange,
+                             shortReply: Bool = false) -> [TimeRange] {
+        // Only a screened final reply may use less than a second of evidence.
+        func detectedSpeech(_ block: [Float]) -> Bool {
+            let presence = SpeechPresence.analyze(block, sampleRate: sampleRate)
+            return presence.mayHaveSpeech || (shortReply && presence.speechLikeSeconds >= shortReplyMinimum)
+        }
         // Rounding to PCM frames can run past the next word by a fraction of a
         // sample. Such a sliver must not mark a missing phrase as covered.
         func range(_ span: Range<Int>) -> TimeRange {
@@ -72,12 +80,12 @@ struct SpeechPass {
         // request. Split when each half can meet the one-second threshold.
         let spans = samples.count >= Int(sampleRate * 2) ? [0..<half, half..<samples.count] : [0..<samples.count]
         let detected: [TimeRange] = spans.compactMap { span in
-            guard SpeechPresence.analyze(Array(samples[span]), sampleRate: sampleRate).mayHaveSpeech else { return nil }
+            guard detectedSpeech(Array(samples[span])) else { return nil }
             return range(span)
         }
         // A short utterance can straddle the split and fall under the one-second
         // speech threshold on both sides.
-        if detected.isEmpty, spans.count > 1, SpeechPresence.analyze(samples, sampleRate: sampleRate).mayHaveSpeech {
+        if detected.isEmpty, spans.count > 1, detectedSpeech(samples) {
             return [range(samples.indices)]
         }
         // In a short final retry, the midpoint can fall just inside a

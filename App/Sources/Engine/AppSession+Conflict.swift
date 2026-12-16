@@ -28,19 +28,40 @@ extension EditorModel {
         let destination = store.folder(id)
         let files = FileManager.default
         defer { try? files.removeItem(at: staging) }
-        var copy = try await Task.detached(priority: .userInitiated) {
-            try Self.stageCopy(snapshot, from: sourceFolder, to: staging, id: id)
-        }.value
-        try Task.checkCancellation()
-        guard readyToLeave, !retired, snapshot == rootProject, source == store.savedProject(snapshot.id) else {
-            throw AppSession.SessionError.unsaved
+        let revision = MediaFileIdentity.readOnWorker(sourceFolder.appendingPathComponent(ProjectArchive.projectPath))
+        var loaded: [String: MediaFileIdentity] = [:]
+        for item in snapshot.media where item.hasFile && !item.fileName.isEmpty {
+            if let opened = library.waveformSource(item)?.fileIdentity {
+                if let previous = loaded[item.fileName], previous != opened { throw ProjectStore.Failure.changed }
+                loaded[item.fileName] = opened
+            }
         }
+        let opened = loaded
+        let worker = Task.detached(priority: .userInitiated) {
+            let check = try ProjectCopySources(folder: sourceFolder, project: snapshot, revision: revision, opened: opened)
+            let copied = try Self.stageCopy(snapshot, from: sourceFolder, to: staging, id: id)
+            return (copied, check)
+        }
+        let (staged, check) = try await withTaskCancellationHandler {
+            try await worker.value
+        } onCancel: {
+            worker.cancel()
+        }
+        try Task.checkCancellation()
+        guard readyToLeave, !retired else { throw AppSession.SessionError.unsaved }
+        guard snapshot == rootProject, source == store.savedProject(snapshot.id) else { throw ProjectStore.Failure.changed }
+        var copy = staged
+        let transcripts = TranscriptStore(folder: staging.appendingPathComponent("Transcripts"),
+                                          media: source?.media ?? snapshot.media)
         if let source {
-            // Preserve the local recording's transcript if the other window relinked it.
-            let transcripts = TranscriptStore(folder: staging.appendingPathComponent("Transcripts"), media: source.media)
-            try transcripts.followRelinkHistory(from: source, to: copy)
+            // Select this editor's recording before clearing any missing file
+            // bindings. A relink in another window may have parked its words.
+            try transcripts.followRelinkHistory(from: source, to: snapshot)
             try invalidateChangedAnalysis(from: source, to: copy, in: staging)
         }
+        try transcripts.markNewlyOffline(from: snapshot, to: copy)
+        guard check.unchanged else { throw ProjectStore.Failure.changed }
+        try Task.checkCancellation()
         copy.name = ProjectStore.copyName(snapshot.name)
         try files.moveItem(at: staging, to: destination)
         do { try store.save(copy) }
@@ -58,13 +79,19 @@ extension EditorModel {
         let files = FileManager.default
         let media = staging.appendingPathComponent(ProjectArchive.mediaFolder, isDirectory: true)
         try files.createDirectory(at: media, withIntermediateDirectories: true)
+        var copied = Set<Data>()
         for index in copy.media.indices where copy.media[index].hasFile {
+            try Task.checkCancellation()
             let name = copy.media[index].fileName
             guard !name.isEmpty else { continue }
             guard name != ".", name != "..", !name.contains("/") else { throw CocoaError(.fileReadInvalidFileName) }
             let url = source.appendingPathComponent(ProjectArchive.mediaFolder).appendingPathComponent(name)
             let target = media.appendingPathComponent(name)
-            if files.fileExists(atPath: target.path) { continue }
+            if !copied.insert(Data(name.utf8)).inserted {
+                if !files.fileExists(atPath: target.path) { copy.media[index].fileName = "" }
+                continue
+            }
+            guard !files.fileExists(atPath: target.path) else { throw ProjectStore.Failure.changed }
             do {
                 guard try url.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile == true else {
                     throw CocoaError(.fileReadCorruptFile)
@@ -77,7 +104,8 @@ extension EditorModel {
         }
         // Relinking parks words beside the transcript folder. The recording
         // aliases are needed to match an optimised file to the same source.
-        for name in ProjectArchive.sideFolders + ["Previous Transcripts", ".optimized-audio-sources.json"] {
+        for name in ProjectCopySources.sideNames {
+            try Task.checkCancellation()
             let url = source.appendingPathComponent(name)
             if files.fileExists(atPath: url.path) {
                 try files.copyItem(at: url, to: staging.appendingPathComponent(name))
