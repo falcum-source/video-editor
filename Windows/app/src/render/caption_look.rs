@@ -421,10 +421,9 @@ mod look_check {
             let (r, g, b) = if speaker == 0 { (0.878, 0.063, 0.118) } else { (0.098, 0.784, 0.902) };
             let c = serde_json::json!({"red": r, "green": g, "blue": b, "alpha": 1.0});
             let dark = serde_json::json!({"red": r * 0.55, "green": g * 0.55, "blue": b * 0.55, "alpha": 1.0});
-            let mut title = serde_json::json!({"outline": c, "outlineWidth": 0.07, "extrude": dark, "extrudeOffsetX": 0.05,
+            let title = serde_json::json!({"outline": c, "outlineWidth": 0.07, "extrude": dark, "extrudeOffsetX": 0.05,
                 "extrudeOffsetY": 0.05, "shadow": {"red": 0, "green": 0, "blue": 0, "alpha": 0.55}, "shadowRadius": 0.3,
                 "shadowOffsetX": 0.02, "shadowOffsetY": 0.08});
-            if speaker == 1 { title["glow"] = c.clone(); title["glowRadius"] = serde_json::json!(0.35); }
             let d = super::Decor::read(&title).unwrap();
             let img = super::decorate(&letters, &d, font);
             for y in 0..120 { for x in 0..w {
