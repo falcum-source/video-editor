@@ -16,7 +16,7 @@ enum ColorGradeRenderer {
         let grade = color.at(sourceTime).grade.active
         guard color.lut != nil || !grade.isIdentity else { return image }
         if keepHighlights {
-            return HDRRenderer.gradeKeepingHighlights(image) {
+            return HDRRenderer.gradeKeepingHighlights(image, showingMask: grade.secondary?.showMask == true) {
                 draw($0, grade: grade, lut: color.lut, sourceTime: sourceTime)
             }
         }
