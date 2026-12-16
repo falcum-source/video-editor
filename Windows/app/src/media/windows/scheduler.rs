@@ -101,6 +101,8 @@ pub struct Request {
     pub max_width: u32,
     /// Getting a clip ready before the playhead reaches it: never takes a lane from playback.
     pub prefetch: bool,
+    /// When it was asked: playback's speed is measured from these, not from when the decoder got to them.
+    pub asked: Instant,
 }
 
 /// A decoded picture not yet copied out of the decoder (most aren't: skipping them is what makes seeking quick).
@@ -326,11 +328,12 @@ const JUMP: Time = Time(Time::PER_SECOND * 2);
 /// The fastest speed (pictures per frame) handled as a speed: 16×.
 const MAX_STRIDE: i64 = 16;
 /// How long playback is watched before its speed is taken.
-const MOTION_WINDOW: Duration = Duration::from_millis(200);
+const MOTION_WINDOW: Duration = Duration::from_millis(300);
 
 impl Motion {
     /// Takes a request in: the stride to use for it (never 0).
-    fn note(&mut self, req: &Request, now: Instant) -> i64 {
+    fn note(&mut self, req: &Request) -> i64 {
+        let now = req.asked;
         if !req.playing {
             *self = Motion::default();
             return 1;
@@ -355,11 +358,12 @@ impl Motion {
             self.stride = if back { -1 } else { 1 };
             self.anchor = Some((req.t, now));
         } else if wall >= MOTION_WINDOW.as_secs_f64() {
-            // Pictures per output frame, taking the file's frame rate as the output's. Rounded only when close to
-            // a whole speed; otherwise down, so no picture that is shown is passed over.
+            // Pictures per output frame, taking the file's frame rate as the output's. Only a speed close to a
+            // whole one skips pictures; at any other every picture is kept (a stride that doesn't divide the
+            // pictures asked for would pass over most of them).
             let speed = d.as_seconds() / wall;
             let a = speed.abs();
-            let whole = if (a - a.round()).abs() < 0.15 { a.round() } else { a.floor() };
+            let whole = if (a - a.round()).abs() < 0.2 { a.round() } else { 1.0 };
             let s = (whole as i64).clamp(1, MAX_STRIDE);
             self.stride = if speed < 0.0 { -s } else { s };
             self.anchor = Some((req.t, now));
@@ -481,7 +485,7 @@ impl<O: Open> Previews<O> {
             }
         };
         // Nothing to do when the picture is there and nothing needs reading ahead.
-        if !exact || playing { self.ask(path, Request { t, playing, max_width, prefetch: false }); }
+        if !exact || playing { self.ask(path, Request { t, playing, max_width, prefetch: false, asked: motion_now() }); }
         found
     }
 
@@ -496,7 +500,7 @@ impl<O: Open> Previews<O> {
     pub fn prefetch(&self, path: &Path, t: Time, max_width: u32) {
         let (t, max_width) = Self::normalise(path, t, max_width);
         if self.shared.cache.lock().exact(path, t, max_width).is_some() { return; }
-        self.ask(path, Request { t, playing: false, max_width, prefetch: true });
+        self.ask(path, Request { t, playing: false, max_width, prefetch: true, asked: motion_now() });
     }
 
     fn ask(&self, path: &Path, req: Request) {
@@ -677,7 +681,7 @@ impl<O: Open> FileDecoder<O> {
     fn decode(&mut self, mut req: Request, rx: &Receiver<Request>) -> Step {
         let Some(frame_len) = self.decoder.as_ref().map(|d| d.d.frame_len().max(Time(1))) else { return Step::Done };
         // Played backwards (a reversed clip) or fast (a speed ramp): only every `stride`-th picture is shown.
-        let stride = self.motion.note(&req, motion_now());
+        let stride = self.motion.note(&req);
         if req.playing && stride < 0 { return self.decode_backwards(req, rx, -stride); }
         let step = Time(frame_len.0 * stride.max(1));
         let Some(counted) = self.decoder.as_mut() else { return Step::Done };
@@ -964,7 +968,7 @@ mod tests {
         Rig { log, shared, dec, tx, rx }
     }
 
-    fn scrub(frame: i64) -> Request { Request { t: at(frame), playing: false, max_width: 640, prefetch: false } }
+    fn scrub(frame: i64) -> Request { Request { t: at(frame), playing: false, max_width: 640, prefetch: false, asked: motion_now() } }
     fn play(frame: i64) -> Request { Request { playing: true, ..scrub(frame) } }
 
     impl Rig {
@@ -1104,21 +1108,21 @@ mod tests {
         let mut t = 0u64;
         for gap in [3, 4, 3, 3, 4, 4, 3, 4, 3, 3, 4, 3] {
             t += gap * 33;
-            assert_eq!(m.note(&play((t / 33) as i64), ms(t)), 1, "at {t} ms");
+            assert_eq!(m.note(&Request { asked: ms(t), ..play((t / 33) as i64) }), 1, "at {t} ms");
         }
         // 4×, measured the same way.
         let mut m = Motion::default();
         let mut s = 0;
-        for k in 0..20u64 { s = m.note(&play(4 * k as i64 * 3), ms(k * 100)); }
+        for k in 0..20u64 { s = m.note(&Request { asked: ms(k * 100), ..play(4 * k as i64 * 3) }); }
         assert_eq!(s, 4);
-        // Backwards shows at once; 1.5× is taken down to 1 (no shown picture passed over).
-        assert_eq!(m.note(&play(200), ms(2100)), -1);
+        // Backwards shows at once; 1.5× keeps every picture (no shown picture passed over).
+        assert_eq!(m.note(&Request { asked: ms(2100), ..play(200) }), -1);
         let mut m = Motion::default();
-        for k in 0..20u64 { s = m.note(&play((k * 3 / 2) as i64), ms(k * 33)); }
+        for k in 0..20u64 { s = m.note(&Request { asked: ms(k * 33), ..play((k * 3 / 2) as i64) }); }
         assert_eq!(s, 1);
         // A jump starts again at 1; stopping too.
-        assert_eq!(m.note(&play(5000), ms(700)), 1);
-        assert_eq!(m.note(&scrub(10), ms(733)), 1);
+        assert_eq!(m.note(&Request { asked: ms(700), ..play(5000) }), 1);
+        assert_eq!(m.note(&Request { asked: ms(733), ..scrub(10) }), 1);
     }
 
     #[test]
