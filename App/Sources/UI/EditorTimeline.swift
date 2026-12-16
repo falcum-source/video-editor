@@ -1173,6 +1173,17 @@ final class TimelineSurface: UIView, UIScrollViewDelegate {
 
     @objc private func selectClip(_ sender: TimelineClip, event: UIEvent?) {
         guard let model, !model.isDragging, let id = visible.first(where: { $0.value === sender })?.key else { return }
+        // A finger, Pencil or pointer tap returns typing focus to this sequence.
+        // Keyboard and accessibility activation must not dismiss an active field.
+        if event?.touches(for: sender)?.isEmpty == false, let window,
+           window.rootViewController?.presentedViewController == nil {
+            switch EditorTextFocus.leaveField(in: window) {
+            case .idle: break
+            case .blocked: return
+            case .ended:
+                guard !model.isDragging, visible[id] === sender, model.project.clip(id) != nil else { return }
+            }
+        }
         let modifiers = event?.modifierFlags ?? []
         let extend = extendingSelection || modifiers.contains(.shift) || modifiers.contains(.command)
         if !extend, event?.touches(for: sender)?.first?.tapCount == 2,

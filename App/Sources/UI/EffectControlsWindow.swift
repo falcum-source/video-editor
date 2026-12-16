@@ -115,6 +115,7 @@ struct EffectControlsWindow: View {
 private struct WindowInspector: View {
     @ObservedObject var model: EditorModel
     let close: () -> Void
+    @Environment(\.scenePhase) private var phase
 
     var body: some View {
         VStack(spacing: 0) {
@@ -134,5 +135,7 @@ private struct WindowInspector: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .disabled(!model.isOpen || model.isRecordingVoiceOver || model.isImporting)
         }
+        .modifier(EditorKeyboard(model: model, enabled: phase == .active && model.keyboardReady,
+                                 scope: .inspector, run: { model.perform(actionID: $0) }))
     }
 }

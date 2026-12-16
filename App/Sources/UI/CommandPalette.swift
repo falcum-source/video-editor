@@ -5,6 +5,7 @@ import UniformTypeIdentifiers
 struct CommandPalette: View {
     @ObservedObject var model: EditorModel
     @ObservedObject private var shortcuts: ShortcutSettings
+    let paste: ([NSItemProvider]) -> Void
     let run: (String, ActionArgument?) -> Void
 
     @Environment(\.dismiss) private var dismiss
@@ -14,10 +15,12 @@ struct CommandPalette: View {
     @State private var prompt: EditorAction?
     @FocusState private var searching: Bool
 
-    init(model: EditorModel, input: EditorAction? = nil, run: @escaping (String, ActionArgument?) -> Void) {
+    init(model: EditorModel, input: EditorAction? = nil, paste: @escaping ([NSItemProvider]) -> Void,
+         run: @escaping (String, ActionArgument?) -> Void) {
         self.model = model
         _shortcuts = ObservedObject(wrappedValue: model.shortcuts)
         _prompt = State(initialValue: input)
+        self.paste = paste
         self.run = run
     }
 
@@ -180,8 +183,7 @@ struct CommandPalette: View {
                 PasteButton(supportedContentTypes: EditorModel.acceptedMediaTypes) { providers in
                     searching = false
                     model.player.pause()
-                    dismiss()
-                    Task { @MainActor in await model.pasteMedia(providers) }
+                    paste(providers)
                 }
                 .labelStyle(.iconOnly)
                 .controlSize(.large)

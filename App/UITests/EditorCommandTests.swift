@@ -63,7 +63,15 @@ final class EditorCommandTests: XCTestCase {
             let search = app.textFields["commands.search"]
             XCTAssertTrue(search.appears(within: 5))
             search.tap()
-            search.typeText(query)
+            if id == "copy" {
+                // A real selection is active. Shuttle, Space and Delete must all
+                // edit the search field, leaving the selected clips available.
+                search.typeText("copy jkl")
+                search.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: 4))
+                XCTAssertEqual(search.value as? String, query)
+            } else {
+                search.typeText(query)
+            }
             let command = app.buttons["command.edit." + id]
             XCTAssertTrue(command.appears(within: 5))
             XCTAssertTrue(command.isEnabled)
