@@ -724,14 +724,19 @@ impl TransportFit {
 
     fn controls_width(&self) -> f32 {
         let n = if self.frame_steps { 6.0 } else { 4.0 };
-        n * self.button + PLAY_SIZE + n * self.gap
+        n * self.drawn_button() + PLAY_SIZE + n * self.gap
     }
 
-    fn right_width(&self) -> f32 { 2.0 * self.button + self.gap + 8.0 + METER_WIDTH }
+    /// A button's real width: at least the icon and the theme's button padding on both sides.
+    fn drawn_button(&self) -> f32 { self.button.max(theme::ICON_SIZE + 1.0 + 16.0) }
+
+    /// Undo, Redo, the sound meter and the room around them (the strip's padding and the space before the meter).
+    fn right_width(&self) -> f32 { 2.0 * self.drawn_button() + 2.0 * self.gap + 6.0 + 10.0 + METER_WIDTH }
 
     /// Where the controls start, if this fits in `width` with a timecode `left` wide.
     fn place(&self, width: f32, left: f32) -> Option<f32> {
-        let margin = 8.0;
+        // Room either side of the controls, so they never touch the timecode or Undo.
+        let margin = 16.0;
         let controls = self.controls_width();
         let right = self.right_width();
         if self.centred {
