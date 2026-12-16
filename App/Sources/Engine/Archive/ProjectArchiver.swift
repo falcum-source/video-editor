@@ -39,7 +39,7 @@ enum ArchiveFailure: LocalizedError, Equatable {
     case damaged
     case notEnoughSpace(needed: Int64)
     case nothingToShare
-    case recordingChanged, archiveChanged
+    case recordingChanged, archiveChanged, projectUnavailable
 
     var errorDescription: String? {
         switch self {
@@ -51,6 +51,7 @@ enum ArchiveFailure: LocalizedError, Equatable {
             return "There isn't enough free space: about \(size) is needed."
         case .archiveChanged: return "The selected archive changed. Choose it again in Files."
         case .recordingChanged: return "A recording changed during export. Check the project’s media and try again."
+        case .projectUnavailable: return "The project changed or couldn’t be read. Check file access and try again."
         case .nothingToShare: return "That project is no longer on this device."
         }
     }
@@ -102,17 +103,43 @@ enum ProjectArchiver {
         var trims: [UUID: MediaTrim] = [:]
         var recordings: [URL: MediaFileIdentity] = [:]
 
-        // A ZIP checksum is valid even for a mixture of bytes from before and
-        // after a replacement in Files. Track each original through publication.
-        func recording(_ name: String) async throws -> URL? {
-            guard ZipPath.isSafe(name), !name.unicodeScalars.contains("/"), !name.hasPrefix(".") else {
-                throw ArchiveFailure.damaged
+        // Pin every selected recording before the first long trim. A second
+        // window can replace a later file while AVFoundation works on this one.
+        // An unavailable file is not necessarily missing. Only confirmed absence
+        // permits an offline entry in a successful archive.
+        func type(at url: URL) throws -> FileAttributeType? {
+            do { return try files.attributesOfItem(atPath: url.path)[.type] as? FileAttributeType }
+            catch let error as CocoaError where error.code == .fileNoSuchFile || error.code == .fileReadNoSuchFile {
+                return nil
+            } catch { throw ArchiveFailure.projectUnavailable }
+        }
+        guard try type(at: folder) == .typeDirectory else { throw ArchiveFailure.projectUnavailable }
+        let projectFile = folder.appendingPathComponent(ProjectArchive.projectPath)
+        let savedProject = MediaFileIdentity.readOnWorker(projectFile)
+        if savedProject == nil, try type(at: projectFile) != nil { throw ArchiveFailure.projectUnavailable }
+        let selection = options.media == .trimmed ? project.mediaUsedAnywhere : nil
+        let selected = selection ?? Set(project.media.map(\.id))
+        let sideInventory = try inventory(folder, selected: selected)
+        if options.media != .none, let kind = try type(at: mediaFolder) {
+            guard kind == .typeDirectory else { throw ArchiveFailure.projectUnavailable }
+            for item in project.media where item.hasFile && !item.fileName.isEmpty && selected.contains(item.id) {
+                try Task.checkCancellation()
+                let name = item.fileName
+                guard ZipPath.isSafe(name), !name.unicodeScalars.contains("/"), !name.hasPrefix(".") else {
+                    throw ArchiveFailure.damaged
+                }
+                let url = mediaFolder.appendingPathComponent(name, isDirectory: false)
+                guard recordings[url] == nil, let type = try type(at: url) else { continue }
+                guard type == .typeRegular, let identity = MediaFileIdentity.readOnWorker(url) else {
+                    throw ArchiveFailure.projectUnavailable
+                }
+                recordings[url] = identity
             }
+        }
+        func recording(_ name: String) throws -> URL? {
             let url = mediaFolder.appendingPathComponent(name, isDirectory: false)
-            if recordings[url] != nil { return url }
-            guard files.fileExists(atPath: url.path) else { return nil }
-            guard let identity = await MediaFileIdentity.read(url) else { throw ArchiveFailure.damaged }
-            recordings[url] = identity
+            guard let original = recordings[url] else { return nil }
+            guard MediaFileIdentity.readOnWorker(url) == original else { throw ArchiveFailure.recordingChanged }
             return url
         }
 
@@ -129,7 +156,7 @@ enum ProjectArchiver {
                 try Task.checkCancellation()
                 defer { done += 1; update(0.3 * Double(done) / Double(max(1, wanted.count))) }
                 guard let item = project.mediaItem(id), !item.fileName.isEmpty else { continue }
-                guard let source = try await recording(item.fileName) else { continue }
+                guard let source = try recording(item.fileName) else { continue }
                 let reach = (used[id]?.end ?? range.end) - range.start
                 let stem = id.uuidString + "-trim"
                 var name = stem
@@ -178,7 +205,7 @@ enum ProjectArchiver {
             let file: URL
             if let trimmed = trimmedFiles[item.id] {
                 file = trimmed
-            } else if !item.fileName.isEmpty, let original = try await recording(item.fileName) {
+            } else if !item.fileName.isEmpty, let original = try recording(item.fileName) {
                 file = original
             } else {
                 notes.append("The file of \(item.name) is missing; it is left out.")
@@ -198,7 +225,7 @@ enum ProjectArchiver {
         }
 
         // 3. The side files (thumbnail, LUTs, transcripts, analyses), fitted to trimmed media.
-        let side = try sideFiles(of: folder, project: project, archived: archived, trims: trims)
+        let side = try sideFiles(in: sideInventory, project: project, archived: archived, trims: trims)
 
         let manifest = ArchiveManifest(creator: creator, project: archived, mediaMode: options.media,
                                        handle: options.media == .trimmed ? options.handle : .zero, media: manifestMedia)
@@ -245,8 +272,11 @@ enum ProjectArchiver {
             }
             for (source, identity) in recordings {
                 try Task.checkCancellation()
-                guard await MediaFileIdentity.read(source) == identity else { throw ArchiveFailure.recordingChanged }
+                guard MediaFileIdentity.readOnWorker(source) == identity else { throw ArchiveFailure.recordingChanged }
             }
+            try Task.checkCancellation()
+            guard try inventory(folder, selected: selected, editsOnly: true).edits == sideInventory.edits,
+                  MediaFileIdentity.readOnWorker(projectFile) == savedProject else { throw ArchiveFailure.projectUnavailable }
             try Task.checkCancellation()
             // Both files are siblings. POSIX rename replaces files atomically and
             // never removes a directory or leaves a gap on a failed replacement.
@@ -294,31 +324,67 @@ enum ProjectArchiver {
         var data: Data?
     }
 
-    private static func sideFiles(of folder: URL, project: Project, archived: Project,
-                                  trims: [UUID: MediaTrim]) throws -> [SideFile] {
+    /// Caption corrections and LUT changes don't necessarily save project.json.
+    /// Freeze their revisions too, excluding regenerated thumbnails and analysis.
+    private struct SideInventory {
+        var paths: [URL: String] = [:]
+        var edits: [URL: MediaFileIdentity] = [:]
+    }
+
+    private static func inventory(_ folder: URL, selected: Set<UUID>, editsOnly: Bool = false) throws -> SideInventory {
         let files = FileManager.default
+        var result = SideInventory()
+        // DirectoryEnumerator skips unreadable subdirectories by default. A
+        // protected transcript folder must stop the archive instead.
+        let roots = editsOnly ? ["Transcripts", "LUTs"] : ProjectArchive.sideFolders + [ProjectArchive.thumbnailPath]
+        var pending = roots.map { folder.appendingPathComponent($0, isDirectory: false) }
+        let root = folder.standardizedFileURL.resolvingSymlinksInPath().path
+        while let url = pending.popLast() {
+            try Task.checkCancellation()
+            let full = url.standardizedFileURL.resolvingSymlinksInPath().path
+            guard full.hasPrefix(root + "/") else { continue }
+            let relative = String(full.dropFirst(root.count + 1))
+            let type: FileAttributeType?
+            do { type = try files.attributesOfItem(atPath: url.path)[.type] as? FileAttributeType }
+            catch let error as CocoaError where error.code == .fileNoSuchFile || error.code == .fileReadNoSuchFile {
+                if roots.contains(relative) { continue }
+                throw ArchiveFailure.projectUnavailable
+            } catch { throw ArchiveFailure.projectUnavailable }
+            if type == .typeDirectory {
+                guard ProjectArchive.sideFolders.contains(relative) || relative.hasPrefix("LUTs/")
+                        || relative.hasPrefix("Analysis/") else { continue }
+                do {
+                    pending += try files.contentsOfDirectory(at: url, includingPropertiesForKeys: nil,
+                                                             options: .skipsHiddenFiles)
+                } catch { throw ArchiveFailure.projectUnavailable }
+                continue
+            }
+            guard type == .typeRegular, ProjectArchive.includes(relative) else { continue }
+            if relative.hasPrefix("Transcripts/") {
+                guard let id = StoredTranscript.fileID(url.lastPathComponent), selected.contains(id) else { continue }
+            }
+            if relative.hasPrefix("Transcripts/") || relative.hasPrefix("LUTs/") {
+                guard let revision = MediaFileIdentity.readOnWorker(url) else { throw ArchiveFailure.projectUnavailable }
+                result.edits[url] = revision
+            }
+            result.paths[url] = relative
+        }
+        return result
+    }
+
+    private static func sideFiles(in inventory: SideInventory, project: Project, archived: Project,
+                                  trims: [UUID: MediaTrim]) throws -> [SideFile] {
         let kept = Set(archived.media.map(\.id))
         let unchanged = kept.subtracting(trims.keys)
         let validHighlights = Set(unchanged.map(HighlightLibrary.fileName))
         let validScenes = Set(unchanged.map(SceneLibrary.fileName))
         var out: [SideFile] = []
         var transcriptIDs = Set<UUID>()
-        let root = folder.standardizedFileURL.resolvingSymlinksInPath().path
-        let keys: [URLResourceKey] = [.isRegularFileKey, .isDirectoryKey]
-        guard let walker = files.enumerator(at: folder, includingPropertiesForKeys: keys) else { return [] }
-        for case let url as URL in walker {
+        for (url, relative) in inventory.paths {
             try Task.checkCancellation()
-            let full = url.standardizedFileURL.resolvingSymlinksInPath().path
-            guard full.hasPrefix(root + "/") else { continue }
-            let relative = String(full.dropFirst(root.count + 1))
-            let values = try? url.resourceValues(forKeys: Set(keys))
-            if values?.isDirectory == true {
-                // Media is chosen by the project, and caches and versions stay: not even walked through.
-                if !relative.contains("/"), !ProjectArchive.sideFolders.contains(relative) { walker.skipDescendants() }
-                continue
+            if let revision = inventory.edits[url], MediaFileIdentity.readOnWorker(url) != revision {
+                throw ArchiveFailure.projectUnavailable
             }
-            guard values?.isRegularFile == true else { continue }
-            guard ProjectArchive.includes(relative) else { continue }
             // A cover from an older app may be an uncensored source still.
             // The receiving editor can regenerate it after reviewing the media.
             if relative == ProjectArchive.thumbnailPath, project.requiresMaskedCover { continue }
@@ -411,13 +477,18 @@ enum ProjectArchiver {
             let reader = try checkedReader(url)
             guard let manifestEntry = reader.entry(ProjectArchive.manifestPath),
                   let projectEntry = reader.entry(ProjectArchive.projectPath) else { throw ArchiveFailure.notAnArchive }
-            _ = try ArchiveManifest.decode(reader.data(manifestEntry))
+            let manifest = try ArchiveManifest.decode(reader.data(manifestEntry))
             let project = try ProjectFile.decode(reader.data(projectEntry))
 
             let mediaIDs = Set(project.media.map(\.id))
+            // Old manifests may omit their file list, or list one ID for
+            // aliases. Only referenced files can enter the new project.
+            let names = Set(project.media.filter(\.hasFile).map(\.fileName))
             let wanted = reader.entries.filter { entry in
                 guard !entry.isDirectory, let parts = try? ZipPath.components(entry.path) else { return false }
-                if parts.count == 2, parts[0] == ProjectArchive.mediaFolder { return !parts[1].hasPrefix(".") }
+                if parts.count == 2, parts[0] == ProjectArchive.mediaFolder {
+                    return manifest.mediaMode != .none && !parts[1].hasPrefix(".") && names.contains(parts[1])
+                }
                 if parts.first == "Transcripts" {
                     guard parts.count == 2, let id = StoredTranscript.fileID(parts[1]) else { return false }
                     return mediaIDs.contains(id)
@@ -492,6 +563,9 @@ enum ProjectArchiver {
             if !unlinked.isEmpty {
                 notes.append(unlinked.count == 1 ? "1 media file wasn't in the archive: relink it to use it."
                              : "\(unlinked.count) media files weren't in the archive: relink them to use them.")
+            }
+            if !RecordingReviews.protectedSources(prepared).isEmpty {
+                notes.append("Review bleeps and masks before export. Recording approvals stay with the original project.")
             }
             return ArchiveImport(projectID: newID, name: prepared.name, unlinked: unlinked, notes: notes)
         } catch {

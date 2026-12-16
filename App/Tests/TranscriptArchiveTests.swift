@@ -48,6 +48,7 @@ final class TranscriptArchiveTests: XCTestCase {
         XCTAssertEqual(reader.entries.map(\.path).filter { $0.hasPrefix("Transcripts/") }, ["Transcripts/" + name])
         let result = try ProjectArchiver.unpack(archive.url, intoProjectsFolder: root)
         let folder = root.appendingPathComponent(result.projectID.uuidString)
+        XCTAssertTrue(result.notes.contains { $0.contains("Recording approvals") })
         let copy = try ProjectFile.decode(Data(contentsOf: folder.appendingPathComponent("project.json")))
         XCTAssertEqual(copy.clip(audio.id)?.censors?.map(\.replacement), [pcm])
         XCTAssertEqual(copy.clip(graphic.id)?.graphic, graphic.graphic)
