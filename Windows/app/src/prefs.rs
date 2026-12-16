@@ -23,6 +23,22 @@ pub enum TimeDisplay {
     Frames,
 }
 
+/// The interface's colours (Preferences > Appearance).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub enum InterfaceStyle {
+    /// Neutral dark greys and square corners, as in Premiere.
+    #[default]
+    Dark,
+    /// The first look: navy panels with rounded corners.
+    MidnightBlue,
+}
+
+impl InterfaceStyle {
+    pub const ALL: [InterfaceStyle; 2] = [InterfaceStyle::Dark, InterfaceStyle::MidnightBlue];
+    pub fn title(self) -> &'static str { match self { InterfaceStyle::Dark => "Dark", InterfaceStyle::MidnightBlue => "Midnight blue" } }
+}
+
 impl TimeDisplay {
     pub const ALL: [TimeDisplay; 2] = [TimeDisplay::Timecode, TimeDisplay::Frames];
     pub fn title(self) -> &'static str { match self { TimeDisplay::Timecode => "Timecode (00:00:03:12)", TimeDisplay::Frames => "Frames (108)" } }
@@ -87,6 +103,8 @@ pub struct Prefs {
     pub ui_scale: f64,
     /// Brighter words and lines, and edges round every control, for reading more easily.
     pub high_contrast: bool,
+    /// The interface's colours and corners.
+    pub interface_style: InterfaceStyle,
     /// Windows' id of the microphone voice-overs are recorded from; None: Windows' default.
     pub microphone: Option<String>,
     /// View > Timeline: the pictures on clips, the waveform style and the track size.
@@ -113,7 +131,7 @@ impl Default for Prefs {
         Prefs {
             autosave_minutes: 5, autosave_keep: 10, preview_quality: Default::default(), renderer: Renderer::Auto,
             cache_folder: None, cache_limit_gb: crate::render_cache::store::DEFAULT_LIMIT as f64 / 1e9, render_while_idle: true, transition_seconds: 1.0, default_transition: "crossDissolve".into(), audio_crossfade_seconds: 1.0,
-            still_seconds: 5.0, snap: true, check_updates: true, ui_scale: 1.0, high_contrast: false, microphone: None, library_folder: None, timeline_look: Default::default(), project_columns_off: None, new_project_shape: None, pre_roll_seconds: 2.0, post_roll_seconds: 2.0, time_display: TimeDisplay::Timecode, audio_output: None,
+            still_seconds: 5.0, snap: true, check_updates: true, ui_scale: 1.0, high_contrast: false, interface_style: InterfaceStyle::Dark, microphone: None, library_folder: None, timeline_look: Default::default(), project_columns_off: None, new_project_shape: None, pre_roll_seconds: 2.0, post_roll_seconds: 2.0, time_display: TimeDisplay::Timecode, audio_output: None,
             audio_scrubbing: true, shuttle_sound: Default::default(),
         }
     }

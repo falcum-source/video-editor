@@ -20,21 +20,19 @@ enum Page {
     Audio,
     Media,
     Timeline,
-    Updates,
 }
 
 impl Page {
-    const ALL: [Page; 7] = [Page::General, Page::Appearance, Page::Playback, Page::Audio, Page::Media, Page::Timeline, Page::Updates];
+    const ALL: [Page; 6] = [Page::General, Page::Appearance, Page::Playback, Page::Audio, Page::Timeline, Page::Media];
     fn title(self) -> &'static str {
         match self {
             Page::General => "General", Page::Appearance => "Appearance", Page::Playback => "Playback", Page::Audio => "Audio", Page::Media => "Media", Page::Timeline => "Timeline",
-            Page::Updates => "Updates",
         }
     }
     fn icon(self) -> &'static str {
         match self {
             Page::General => icons::GRID, Page::Appearance => icons::DROPLET, Page::Playback => icons::PLAY, Page::Audio => icons::VOLUME,
-            Page::Media => icons::FOLDER, Page::Timeline => icons::LAYERS, Page::Updates => icons::DOWNLOAD,
+            Page::Media => icons::FOLDER, Page::Timeline => icons::LAYERS,
         }
     }
 }
@@ -105,12 +103,12 @@ impl PreferencesWindow {
         let (mut ok, mut cancel) = (false, false);
         let mut open = self.open;
         egui::Window::new("Preferences").open(&mut open).collapsible(false).resizable(false)
-            .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO).fixed_size(egui::vec2(SIDEBAR_WIDTH + PAGE_WIDTH + 24.0, 400.0)).show(ctx, |ui| {
+            .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO).fixed_size(egui::vec2(SIDEBAR_WIDTH + PAGE_WIDTH + 24.0, 460.0)).show(ctx, |ui| {
             ui.horizontal_top(|ui| {
                 // The sections, in a darker column: an icon and the name, the chosen one in the accent.
-                egui::Frame::new().fill(theme::SURFACE).corner_radius(theme::RADIUS + 1).inner_margin(egui::Margin::same(4)).show(ui, |ui| {
+                egui::Frame::new().fill(*theme::SURFACE).corner_radius(theme::RADIUS + 1).inner_margin(egui::Margin::same(4)).show(ui, |ui| {
                     ui.set_width(SIDEBAR_WIDTH - 8.0);
-                    ui.set_min_height(384.0);
+                    ui.set_min_height(444.0);
                     ui.vertical(|ui| {
                         ui.spacing_mut().item_spacing.y = 2.0;
                         for page in Page::ALL {
@@ -121,22 +119,22 @@ impl PreferencesWindow {
                 ui.add_space(14.0);
                 ui.vertical(|ui| {
                     ui.set_width(PAGE_WIDTH);
-                    ui.set_min_height(384.0);
+                    ui.set_min_height(444.0);
                     ui.add_space(2.0);
                     ui.label(RichText::new(self.page.title()).font(theme::bold(theme::HEADING_SIZE)).color(egui::Color32::WHITE));
                     ui.add_space(4.0);
                     let (line, _) = ui.allocate_exact_size(egui::vec2(PAGE_WIDTH, 1.0), egui::Sense::hover());
                     ui.painter().hline(line.x_range(), line.center().y, egui::Stroke::new(1.0_f32, theme::LINE));
                     ui.add_space(8.0);
-                    match self.page {
+                    // A long page scrolls; the sections and the buttons stay.
+                    egui::ScrollArea::vertical().max_height(390.0).auto_shrink([false, true]).show(ui, |ui| match self.page {
                         Page::General => self.general(ui),
                         Page::Appearance => self.appearance(ui),
                         Page::Playback => self.playback(ui),
                         Page::Audio => self.audio(ui),
                         Page::Media => if self.media(ui, ctx) { outcome = Some(Outcome::CleanCache); },
                         Page::Timeline => self.timeline(ui),
-                        Page::Updates => self.updates(ui),
-                    }
+                    });
                 });
             });
             ui.separator();
@@ -170,8 +168,7 @@ impl PreferencesWindow {
 
     fn general(&mut self, ui: &mut egui::Ui) {
         let d = &mut self.draft;
-        note(ui, "The project is saved as you work. Besides, a backup copy of it can be made now and then, for going \
-                  back to an earlier state or after something went wrong.");
+        heading(ui, "Backups");
         row(ui, "Backup copy every", |ui| {
             let (low, high) = Prefs::AUTOSAVE_MINUTES;
             widgets::scrub(ui, egui::DragValue::new(&mut d.autosave_minutes).range(low..=high).speed(0.2))
@@ -179,23 +176,36 @@ impl PreferencesWindow {
             ui.label(RichText::new(if d.autosave_minutes == 0 { "minutes (off)" } else { "minutes" }).color(theme::TEXT_DIM));
         });
         ui.add_enabled_ui(d.autosave_minutes > 0, |ui| {
-            row(ui, "Keep the newest", |ui| {
+            row(ui, "Keep", |ui| {
                 let (low, high) = Prefs::AUTOSAVE_KEEP;
                 widgets::scrub(ui, egui::DragValue::new(&mut d.autosave_keep).range(low..=high).speed(0.2));
                 ui.label(RichText::new("copies of each project").color(theme::TEXT_DIM));
             });
         });
-        hint(ui, "The copies are in the project's folder, in Auto-Save. After a crash the start page offers the newest.");
+        hint(ui, "The project is saved as you work; these are extra copies, in the project's Auto-Save folder. After a crash the start page offers the newest.");
+        heading(ui, "Time");
         row(ui, "Show times as", |ui| {
             egui::ComboBox::from_id_salt("prefs time display").selected_text(d.time_display.title()).width(200.0).show_ui(ui, |ui| {
                 for t in prefs::TimeDisplay::ALL { ui.selectable_value(&mut d.time_display, t, t.title()); }
             });
         });
-        hint(ui, "The clocks, lengths and readouts. Frames count from 0 at the start, whatever the frame rate.");
+        heading(ui, "Updates");
+        row(ui, "New versions", |ui| {
+            ui.checkbox(&mut d.check_updates, "Look for one once a day");
+            if widgets::plain_button(ui, "Check now", "Look for a new version now", true).clicked() { crate::update::updater().check_now(); }
+        });
+        hint(ui, "When one is out, the status bar offers it.");
     }
 
     fn appearance(&mut self, ui: &mut egui::Ui) {
         let d = &mut self.draft;
+        heading(ui, "Look");
+        row(ui, "Style", |ui| {
+            egui::ComboBox::from_id_salt("prefs interface style").selected_text(d.interface_style.title()).width(180.0).show_ui(ui, |ui| {
+                for s in prefs::InterfaceStyle::ALL { ui.selectable_value(&mut d.interface_style, s, s.title()); }
+            });
+        });
+        hint(ui, "Dark: neutral greys, as in Premiere. Midnight blue: navy panels with rounded corners.");
         row(ui, "Interface size", |ui| {
             // In steps of 10 %, from 90 % to 150 %.
             let mut percent = (d.ui_scale * 100.0).round() as i64;
@@ -203,45 +213,45 @@ impl PreferencesWindow {
             let slider = ui.add(egui::Slider::new(&mut percent, (low * 100.0) as i64..=(high * 100.0) as i64).step_by(10.0).suffix(" %"));
             slider.widget_info(|| egui::WidgetInfo::slider(true, percent as f64, "Interface size"));
             d.ui_scale = percent as f64 / 100.0;
-            if widgets::plain_button(ui, "100 %", "The usual size", d.ui_scale != 1.0).clicked() { d.ui_scale = 1.0; }
+            if widgets::plain_button(ui, "Reset", "Back to the usual size, 100 %", d.ui_scale != 1.0).clicked() { d.ui_scale = 1.0; }
         });
-        row(ui, "Contrast", |ui| {
-            ui.checkbox(&mut d.high_contrast, "High contrast");
+        row(ui, "High contrast", |ui| {
+            ui.checkbox(&mut d.high_contrast, "Brighter words and lines, an edge round every control");
         });
-        hint(ui, "High contrast: brighter words and lines, an edge round every control.");
-        hint(ui, "Bigger sizes suit high-resolution screens and reading from further away. Both change when you press OK.");
-        hint(ui, "Every control can also be reached with the keyboard: Tab moves between them, Space or Enter presses one.");
+        hint(ui, "All three change when you press OK.");
     }
 
     fn playback(&mut self, ui: &mut egui::Ui) {
         let d = &mut self.draft;
-        row(ui, "Preview quality", |ui| {
+        heading(ui, "Preview");
+        row(ui, "Quality", |ui| {
             egui::ComboBox::from_id_salt("prefs quality").selected_text(d.preview_quality.title()).width(180.0).show_ui(ui, |ui| {
                 for q in PreviewQuality::ALL { ui.selectable_value(&mut d.preview_quality, q, q.title()); }
             });
         });
-        row(ui, "Renderer", |ui| {
+        hint(ui, "Where a new layout starts; the Program monitor's own menu changes it for now.");
+        row(ui, "Drawn by", |ui| {
             egui::ComboBox::from_id_salt("prefs renderer").selected_text(d.renderer.title()).width(180.0).show_ui(ui, |ui| {
                 for r in Renderer::ALL { ui.selectable_value(&mut d.renderer, r, r.title()); }
             });
         });
+        hint(ui, "The processor is for a graphics card whose drivers draw the picture wrongly. Used from the next start.");
+        heading(ui, "Play around the playhead");
         let (low, high) = Prefs::ROLL_SECONDS;
-        row(ui, "Pre-roll", |ui| {
+        row(ui, "Before (pre-roll)", |ui| {
             widgets::scrub(ui, egui::DragValue::new(&mut d.pre_roll_seconds).range(low..=high).speed(0.05).suffix(" s").max_decimals(2));
         });
-        row(ui, "Post-roll", |ui| {
+        row(ui, "After (post-roll)", |ui| {
             widgets::scrub(ui, egui::DragValue::new(&mut d.post_roll_seconds).range(low..=high).speed(0.05).suffix(" s").max_decimals(2));
         });
-        hint(ui, "Sequence > Playback > Play around playhead plays from the pre-roll before the playhead to the post-roll after it, then stops with the playhead back where it was.");
-        hint(ui, "Preview quality is where a new layout starts; the Program monitor's own menu changes it for now.");
-        hint(ui, "Processor: for a graphics card whose drivers draw the picture wrongly. A new renderer is used from the \
-                  next time Destinova Studio starts.");
+        hint(ui, "Sequence > Playback > Play around playhead plays this much before and after, then puts the playhead back.");
     }
 
     fn audio(&mut self, ui: &mut egui::Ui) {
         let outputs = self.outputs.get_or_insert_with(crate::media::recording::output_devices).clone();
         let d = &mut self.draft;
-        row(ui, "Output", |ui| {
+        heading(ui, "Output");
+        row(ui, "Speakers", |ui| {
             let shown = match &d.audio_output {
                 None => "Windows' default".to_string(),
                 Some(id) => outputs.iter().find(|o| &o.id == id).map(|o| o.name.clone()).unwrap_or_else(|| "Not connected".into()),
@@ -251,31 +261,35 @@ impl PreferencesWindow {
                 for o in &outputs { ui.selectable_value(&mut d.audio_output, Some(o.id.clone()), &o.name); }
             });
         });
+        hint(ui, "Used from the next time playback starts. When they are unplugged, Windows' default takes over.");
         row(ui, "Sample rate", |ui| {
             ui.label(RichText::new("The device's own; exports are 48 kHz").color(theme::TEXT));
         });
-        row(ui, "Scrubbing", |ui| {
-            ui.checkbox(&mut d.audio_scrubbing, "Play the sound while dragging the playhead");
+        hint(ui, "Set in Windows: Settings > System > Sound > the device > Properties.");
+        heading(ui, "Scrubbing");
+        row(ui, "Dragging the playhead", |ui| {
+            ui.checkbox(&mut d.audio_scrubbing, "Plays the sound under it");
         });
         row(ui, "Shuttle (J, L)", |ui| {
             egui::ComboBox::from_id_salt("prefs shuttle sound").selected_text(d.shuttle_sound.title()).width(220.0).show_ui(ui, |ui| {
                 for s in crate::media::scrub_sound::ShuttleSound::ALL { ui.selectable_value(&mut d.shuttle_sound, s, s.title()); }
             });
         });
-        hint(ui, "Shuttling at 2×, 4× and 8× (and backwards) plays the sound too: with its pitch kept (short pieces of it at normal speed), or simply sped up like a tape.");
-        hint(ui, "The sound plays on these speakers or headphones from the next time playback starts. When they are unplugged, Windows' default takes over.");
-        hint(ui, "The sample rate of playback is the one the device is set to in Windows (Settings > System > Sound > the device > Properties); Destinova Studio follows it.");
+        hint(ui, "At 2×, 4× and 8× (and backwards): its pitch kept, or sped up like a tape.");
     }
 
     /// Gives true when "Clean cache" was pressed.
     fn media(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) -> bool {
         let mut clean = false;
-        row(ui, "Proxies", |ui| {
+        heading(ui, "Proxies");
+        row(ui, "Make proxies", |ui| {
             egui::ComboBox::from_id_salt("prefs proxies").selected_text(self.proxy_mode.title()).width(180.0).show_ui(ui, |ui| {
                 for m in ProxyMode::ALL { ui.selectable_value(&mut self.proxy_mode, m, m.title()); }
             });
         });
-        tall_row(ui, "Render cache folder", |ui| {
+        hint(ui, "Automatic: for heavy files. Always: for every video larger than a proxy.");
+        heading(ui, "Render cache");
+        tall_row(ui, "Folder", |ui| {
             let shown = self.draft.cache_folder.clone().unwrap_or_else(crate::render_cache::CacheStore::default_folder);
             path_label(ui, &shown);
             ui.horizontal(|ui| {
@@ -294,7 +308,23 @@ impl PreferencesWindow {
                 }
             });
         });
-        tall_row(ui, "Library folder", |ui| {
+        row(ui, "Size", |ui| {
+            let (low, high) = Prefs::CACHE_GB;
+            widgets::scrub(ui, egui::DragValue::new(&mut self.draft.cache_limit_gb).range(low..=high).speed(0.5).suffix(" GB").max_decimals(0));
+            ui.label(RichText::new("at most; the least used files go first").color(theme::TEXT_DIM));
+        });
+        row(ui, "While idle", |ui| {
+            let r = ui.checkbox(&mut self.draft.render_while_idle, "Render heavy (red) stretches");
+            r.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::Checkbox, true, self.draft.render_while_idle, "Render while idle"));
+        });
+        row(ui, "", |ui| {
+            if widgets::plain_button(ui, &format!("{} Clean cache", icons::TRASH), "Delete every rendered preview file now", true).clicked() {
+                clean = true;
+            }
+        });
+        hint(ui, "The folder and size count for projects opened from now on.");
+        heading(ui, "Library");
+        tall_row(ui, "Music and sounds", |ui| {
             path_label(ui, &prefs::library_folder_of(&self.draft));
             ui.horizontal(|ui| {
                 if widgets::plain_button(ui, &format!("{} Choose…", icons::FOLDER), "Choose the folder of music and sound effects", self.picked.is_none()).clicked() {
@@ -312,62 +342,51 @@ impl PreferencesWindow {
                 }
             });
         });
-        row(ui, "Background rendering", |ui| {
-            let r = ui.checkbox(&mut self.draft.render_while_idle, "Render heavy (red) stretches while the app is idle");
-            r.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::Checkbox, true, self.draft.render_while_idle, "Render while idle"));
-        });
-        row(ui, "Render cache size", |ui| {
-            let (low, high) = Prefs::CACHE_GB;
-            widgets::scrub(ui, egui::DragValue::new(&mut self.draft.cache_limit_gb).range(low..=high).speed(0.5).suffix(" GB").max_decimals(0));
-            ui.label(RichText::new("at most; the least used files go first").color(theme::TEXT_DIM));
-        });
-        row(ui, "", |ui| {
-            if widgets::plain_button(ui, &format!("{} Clean cache", icons::TRASH), "Delete every rendered preview file now", true).clicked() {
-                clean = true;
-            }
-        });
-        hint(ui, "Proxies: Automatic makes them for heavy files; Always for every video larger than a proxy.");
-        hint(ui, "The cache's folder and size count for projects opened from now on.");
         clean
     }
 
     fn timeline(&mut self, ui: &mut egui::Ui) {
         let d = &mut self.draft;
-        let (low, high) = Prefs::TRANSITION_SECONDS;
-        row(ui, "Transition length", |ui| {
-            widgets::scrub(ui, egui::DragValue::new(&mut d.transition_seconds).range(low..=high).speed(0.02).suffix(" s").max_decimals(2));
-        });
-        row(ui, "Default video transition", |ui| {
+        heading(ui, "Transitions");
+        row(ui, "Video transition", |ui| {
             egui::ComboBox::from_id_salt("prefs default transition")
                 .selected_text(editor_core::TransitionKind::from_raw(&d.default_transition).map(|k| k.title()).unwrap_or("Cross dissolve"))
+                .width(180.0)
                 .show_ui(ui, |ui| {
                     for k in editor_core::TransitionKind::ALL {
                         if ui.selectable_label(d.default_transition == k.raw(), k.title()).clicked() { d.default_transition = k.raw().to_string(); }
                     }
                 });
         });
+        let (low, high) = Prefs::TRANSITION_SECONDS;
+        row(ui, "Its length", |ui| {
+            widgets::scrub(ui, egui::DragValue::new(&mut d.transition_seconds).range(low..=high).speed(0.02).suffix(" s").max_decimals(2));
+        });
         row(ui, "Audio crossfade length", |ui| {
             widgets::scrub(ui, egui::DragValue::new(&mut d.audio_crossfade_seconds).range(low..=high).speed(0.02).suffix(" s").max_decimals(2));
         });
+        hint(ui, "What Ctrl+D and Ctrl+Shift+D put on a cut. Lengths are rounded to the project's frames.");
+        heading(ui, "Editing");
         row(ui, "Still image length", |ui| {
             let (low, high) = Prefs::STILL_SECONDS;
             widgets::scrub(ui, egui::DragValue::new(&mut d.still_seconds).range(low..=high).speed(0.05).suffix(" s").max_decimals(2));
         });
+        hint(ui, "Pictures, titles and adjustment layers, when put on the timeline.");
         row(ui, "Snapping", |ui| {
             ui.checkbox(&mut d.snap, "Clips snap to edits, markers and the playhead");
         });
-        hint(ui, "Lengths are rounded to the project's frames. Still images are pictures, titles and adjustment layers.");
     }
+}
 
-    fn updates(&mut self, ui: &mut egui::Ui) {
-        row(ui, "New versions", |ui| {
-            ui.checkbox(&mut self.draft.check_updates, "Look for one once a day");
-        });
-        row(ui, "", |ui| {
-            if widgets::plain_button(ui, "Check now", "Look for a new version now", true).clicked() { crate::update::updater().check_now(); }
-        });
-        hint(ui, "When one is out, the status bar offers it. Help → Check for updates looks at any time.");
-    }
+/// A group of settings on a page: its name in small grey capitals, a hairline after it.
+fn heading(ui: &mut egui::Ui, title: &str) {
+    ui.add_space(10.0);
+    ui.horizontal(|ui| {
+        ui.label(widgets::spaced(&title.to_uppercase(), theme::bold(10.5), *theme::TEXT_DIM, 1.0));
+        let (line, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 10.0), egui::Sense::hover());
+        ui.painter().hline(line.x_range(), line.center().y, egui::Stroke::new(1.0_f32, theme::LINE));
+    });
+    ui.add_space(2.0);
 }
 
 /// A section in the column at the left: its icon and name, a band of the accent with a bar at its left edge when
@@ -381,7 +400,7 @@ fn section_button(ui: &mut egui::Ui, page: Page, chosen: bool) -> egui::Response
     } else if r.hovered() {
         p.rect_filled(rect, theme::RADIUS, theme::HOVER);
     }
-    let colour = if chosen { egui::Color32::WHITE } else if r.hovered() { theme::TEXT } else { theme::TEXT_DIM };
+    let colour = if chosen { egui::Color32::WHITE } else if r.hovered() { *theme::TEXT } else { *theme::TEXT_DIM };
     p.text(egui::pos2(rect.left() + 20.0, rect.center().y), egui::Align2::CENTER_CENTER, page.icon(), egui::FontId::proportional(theme::ICON_SIZE - 1.0),
         if chosen { theme::ACCENT } else { colour });
     p.text(egui::pos2(rect.left() + 36.0, rect.center().y), egui::Align2::LEFT_CENTER, page.title(), egui::FontId::proportional(theme::TEXT_SIZE), colour);
@@ -419,17 +438,11 @@ fn path_label(ui: &mut egui::Ui, path: &std::path::Path) {
     });
 }
 
-/// Words that introduce a page, at the top of it.
-fn note(ui: &mut egui::Ui, text: &str) {
-    ui.label(RichText::new(text).color(theme::TEXT_DIM));
-    ui.add_space(6.0);
-}
-
 /// Small grey words under the settings, explaining them; lined up with the controls, under the names' column.
 fn hint(ui: &mut egui::Ui, text: &str) {
     ui.add_space(2.0);
     ui.horizontal_top(|ui| {
         ui.add_space(NAME_WIDTH + ui.spacing().item_spacing.x);
-        ui.add(egui::Label::new(RichText::new(text).size(theme::SMALL_SIZE).color(theme::TEXT_FAINT)).wrap());
+        ui.add(egui::Label::new(RichText::new(text).size(theme::SMALL_SIZE).color(theme::TEXT_DIM)).wrap());
     });
 }

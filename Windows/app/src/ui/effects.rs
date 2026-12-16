@@ -146,14 +146,14 @@ fn tile(ui: &mut egui::Ui, width: f32, icon: &str, colour: Color32, name: &str, 
     if hovered {
         let c = egui::pos2(picture.max.x - 13.0, picture.min.y + 13.0);
         p.circle_filled(c, 10.0, theme::ACCENT_FILL);
-        p.text(c, Align2::CENTER_CENTER, icons::PLUS, FontId::proportional(theme::ICON_SIZE - 2.0), theme::BG);
+        p.text(c, Align2::CENTER_CENTER, icons::PLUS, FontId::proportional(theme::ICON_SIZE - 2.0), *theme::BG);
     }
     // The name under the picture, cut short rather than spilling over.
     let text = if enabled || on { theme::TEXT } else { theme::TEXT_DIM };
-    let mut job = egui::text::LayoutJob::simple_singleline(name.to_string(), FontId::proportional(theme::LABEL_SIZE), text);
+    let mut job = egui::text::LayoutJob::simple_singleline(name.to_string(), FontId::proportional(theme::LABEL_SIZE), *text);
     job.wrap = egui::text::TextWrapping::truncate_at_width(width - 4.0);
     let galley = p.layout_job(job);
-    p.galley(egui::pos2(rect.center().x - galley.size().x / 2.0, picture.max.y + 4.0), galley, text);
+    p.galley(egui::pos2(rect.center().x - galley.size().x / 2.0, picture.max.y + 4.0), galley, *text);
     r.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::Button, enabled, on, name));
     r
 }

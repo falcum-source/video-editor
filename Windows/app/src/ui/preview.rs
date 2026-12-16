@@ -313,7 +313,7 @@ impl Preview {
         let painter = ui.painter_at(screen);
         painter.rect_filled(screen, 0, theme::MONITOR);
         // The frame's edge, so a dark picture still shows where it ends.
-        painter.rect_stroke(area.expand(1.0), 0, egui::Stroke::new(1.0_f32, Color32::from_rgb(28, 33, 44)), egui::StrokeKind::Outside);
+        painter.rect_stroke(area.expand(1.0), 0, egui::Stroke::new(1.0_f32, theme::SURFACE), egui::StrokeKind::Outside);
         painter.rect_filled(area, 0, Color32::BLACK);
         self.profile_step(editor);
         let on_screen = |p: &Self| (p.full.as_ref().map(Arc::as_ptr), p.drawn.as_ref().map(Arc::as_ptr));
@@ -350,7 +350,7 @@ impl Preview {
         let t = if editor.is_playing() { project.settings.frame_rate.floor(editor.playhead()) } else { editor.playhead() };
         self.on_time = true;
         if project.is_empty() {
-            painter.text(area.center(), Align2::CENTER_CENTER, "Import media to begin", FontId::proportional(16.0), theme::TEXT_DIM);
+            painter.text(area.center(), Align2::CENTER_CENTER, "Import media to begin", FontId::proportional(16.0), *theme::TEXT_DIM);
             return;
         }
         let playing = editor.is_playing();
@@ -650,15 +650,15 @@ impl Preview {
             // Low in the frame, so a title over it stays readable.
             let at = egui::pos2(area.center().x, area.max.y - area.height() * 0.18);
             // A dark card with a warning icon, the words and the file's name.
-            let name = painter.layout_no_wrap(item.file_name.clone(), FontId::proportional(12.0), theme::TEXT_DIM);
+            let name = painter.layout_no_wrap(item.file_name.clone(), FontId::proportional(12.0), *theme::TEXT_DIM);
             let card = Rect::from_center_size(at, egui::vec2(name.size().x.max(150.0) + 64.0, 58.0));
             painter.rect_filled(card, theme::PANEL_RADIUS, Color32::from_rgba_unmultiplied(18, 22, 30, 225));
             painter.rect_stroke(card, theme::PANEL_RADIUS, egui::Stroke::new(1.0_f32, theme::AMBER.gamma_multiply(0.35)), egui::StrokeKind::Inside);
             let icon = egui::pos2(card.min.x + 26.0, card.center().y);
             painter.circle_filled(icon, 14.0, Color32::from_rgb(66, 50, 22));
             painter.text(icon, Align2::CENTER_CENTER, super::icons::ALERT, FontId::proportional(15.0), theme::AMBER);
-            painter.text(egui::pos2(card.min.x + 50.0, card.center().y - 9.0), Align2::LEFT_CENTER, "Media missing", theme::bold(14.0), theme::TEXT);
-            painter.galley(egui::pos2(card.min.x + 50.0, card.center().y + 2.0), name, theme::TEXT_DIM);
+            painter.text(egui::pos2(card.min.x + 50.0, card.center().y - 9.0), Align2::LEFT_CENTER, "Media missing", theme::bold(14.0), *theme::TEXT);
+            painter.galley(egui::pos2(card.min.x + 50.0, card.center().y + 2.0), name, *theme::TEXT_DIM);
             return;
         }
         let source = clip.source_time(t);
@@ -785,10 +785,10 @@ impl Preview {
         let scale = self.adaptive.policy.scale();
         let quality = if self.quality == PreviewQuality::Automatic && scale < 1.0 { format!("Automatic at {:.0} %", scale * 100.0) } else { self.quality.title().to_string() };
         let size = self.shown.as_ref().map(|f| format!("\n{}×{} · {quality}", f.width, f.height)).unwrap_or_default();
-        let galley = painter.layout(format!("{lines}{size}"), FontId::monospace(10.5), theme::TEXT, 320.0);
+        let galley = painter.layout(format!("{lines}{size}"), FontId::monospace(10.5), *theme::TEXT, 320.0);
         let at = screen.min + egui::vec2(8.0, 8.0);
         painter.rect_filled(Rect::from_min_size(at, galley.size()).expand(5.0), 3, Color32::from_black_alpha(170));
-        let colour = if self.stats.dropped > 0 && self.stats.playing() { theme::AMBER } else { theme::TEXT };
+        let colour = if self.stats.dropped > 0 && self.stats.playing() { theme::AMBER } else { *theme::TEXT };
         painter.galley(at, galley, colour);
     }
 }
@@ -903,26 +903,26 @@ fn transport_ui(ui: &mut egui::Ui, rect: Rect, editor: &mut Editor) {
     c.spacing_mut().item_spacing.x = fit.gap;
     let has_markers = !editor.project().markers.is_empty();
     let w = fit.button;
-    if transport_button(&mut c, icons::SKIP_BACK, &super::shortcuts::tip("Go to the start", super::shortcuts::Action::GoToStart), true, w, theme::TEXT).clicked() { editor.seek(Time::ZERO); }
+    if transport_button(&mut c, icons::SKIP_BACK, &super::shortcuts::tip("Go to the start", super::shortcuts::Action::GoToStart), true, w, *theme::TEXT).clicked() { editor.seek(Time::ZERO); }
     if transport_button(&mut c, icons::FIRST, &super::shortcuts::tip("Previous marker", super::shortcuts::Action::PreviousMarker), has_markers, w, theme::AMBER).clicked() { editor.go_to_marker(false); }
-    if fit.frame_steps && transport_button(&mut c, icons::LEFT, &super::shortcuts::tip("Previous frame", super::shortcuts::Action::FrameBack), true, w, theme::TEXT).clicked() { editor.step_frames(-1); }
+    if fit.frame_steps && transport_button(&mut c, icons::LEFT, &super::shortcuts::tip("Previous frame", super::shortcuts::Action::FrameBack), true, w, *theme::TEXT).clicked() { editor.step_frames(-1); }
     if play_button(&mut c, editor.is_playing()).clicked() { editor.toggle_play(); }
-    if fit.frame_steps && transport_button(&mut c, icons::RIGHT, &super::shortcuts::tip("Next frame", super::shortcuts::Action::FrameForward), true, w, theme::TEXT).clicked() { editor.step_frames(1); }
+    if fit.frame_steps && transport_button(&mut c, icons::RIGHT, &super::shortcuts::tip("Next frame", super::shortcuts::Action::FrameForward), true, w, *theme::TEXT).clicked() { editor.step_frames(1); }
     if transport_button(&mut c, icons::LAST, &super::shortcuts::tip("Next marker", super::shortcuts::Action::NextMarker), has_markers, w, theme::AMBER).clicked() { editor.go_to_marker(true); }
-    if transport_button(&mut c, icons::SKIP_FORWARD, &super::shortcuts::tip("Go to the end", super::shortcuts::Action::GoToEnd), true, w, theme::TEXT).clicked() { editor.pause(); editor.seek(end); }
+    if transport_button(&mut c, icons::SKIP_FORWARD, &super::shortcuts::tip("Go to the end", super::shortcuts::Action::GoToEnd), true, w, *theme::TEXT).clicked() { editor.pause(); editor.seek(end); }
 
     let mut right = ui.new_child(egui::UiBuilder::new().max_rect(rect.shrink2(egui::vec2(10.0, 0.0))).layout(egui::Layout::right_to_left(egui::Align::Center)));
     right.spacing_mut().item_spacing.x = fit.gap;
     super::voice_over::meter(&mut right, &editor.meters(), egui::vec2(METER_WIDTH, 22.0));
     right.add_space(6.0);
     let redo_tip = editor.redo_name().map(|n| super::shortcuts::tip(&format!("Redo {n}"), super::shortcuts::Action::Redo)).unwrap_or_else(|| "Nothing to redo".into());
-    if transport_button(&mut right, icons::REDO, &redo_tip, editor.can_redo(), w, theme::TEXT).clicked() { editor.redo(); }
+    if transport_button(&mut right, icons::REDO, &redo_tip, editor.can_redo(), w, *theme::TEXT).clicked() { editor.redo(); }
     let undo_tip = editor.undo_name().map(|n| super::shortcuts::tip(&format!("Undo {n}"), super::shortcuts::Action::Undo)).unwrap_or_else(|| "Nothing to undo".into());
-    if transport_button(&mut right, icons::UNDO, &undo_tip, editor.can_undo(), w, theme::TEXT).clicked() { editor.undo(); }
+    if transport_button(&mut right, icons::UNDO, &undo_tip, editor.can_undo(), w, *theme::TEXT).clicked() { editor.undo(); }
 }
 
 fn transport_button(ui: &mut egui::Ui, icon: &str, label: &str, enabled: bool, width: f32, colour: Color32) -> egui::Response {
-    let r = ui.add_enabled(enabled, egui::Button::new(RichText::new(icon).size(theme::ICON_SIZE + 1.0).color(if enabled { colour } else { theme::TEXT_FAINT }))
+    let r = ui.add_enabled(enabled, egui::Button::new(RichText::new(icon).size(theme::ICON_SIZE + 1.0).color(if enabled { colour } else { *theme::TEXT_FAINT }))
         .frame_when_inactive(false).corner_radius(width / 2.0).min_size(egui::vec2(width, width.max(theme::CONTROL))));
     r.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, enabled, label));
     r.on_hover_text(label)
@@ -941,7 +941,7 @@ fn play_button(ui: &mut egui::Ui, playing: bool) -> egui::Response {
     // The play triangle looks centred a little right of the middle.
     let nudge = if playing { 0.0 } else { 1.5 };
     p.text(rect.center() + egui::vec2(nudge, 0.0), Align2::CENTER_CENTER, if playing { icons::PAUSE } else { icons::PLAY },
-        FontId::proportional(15.0), theme::BG);
+        FontId::proportional(15.0), *theme::BG);
     r.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, label));
     r.on_hover_text(label)
 }

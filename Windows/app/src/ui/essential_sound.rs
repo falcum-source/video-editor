@@ -151,7 +151,7 @@ pub fn ui(ui: &mut egui::Ui, editor: &mut Editor, state: &mut EssentialSound) {
     ui.horizontal_wrapped(|ui| {
         for r in Role::ALL {
             let on = role == Some(r);
-            let b = ui.add_enabled(!locked, egui::Button::new(RichText::new(r.title()).color(if on { theme::ACCENT } else { theme::TEXT })).selected(on).min_size(egui::vec2(0.0, theme::CONTROL)));
+            let b = ui.add_enabled(!locked, egui::Button::new(RichText::new(r.title()).color(if on { theme::ACCENT } else { *theme::TEXT })).selected(on).min_size(egui::vec2(0.0, theme::CONTROL)));
             b.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::Button, true, on, format!("This clip is {}", r.title())));
             if b.clicked() { editor.edit("Audio type", |p| set_role(p, id, if on { None } else { Some(r) })); }
         }

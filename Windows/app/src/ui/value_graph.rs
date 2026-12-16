@@ -59,7 +59,7 @@ pub fn toggle(ui: &mut egui::Ui, clip: &Clip, target: Target, name: &str, size: 
     let mut s = state(ui.ctx(), clip, target);
     let (rect, r) = ui.allocate_exact_size(vec2(size, size), Sense::click());
     if s.open || r.hovered() { ui.painter().rect_filled(rect, theme::RADIUS, if s.open { theme::ACCENT_DIM } else { theme::HOVER }); }
-    let colour = if s.open || r.hovered() { theme::ACCENT } else { theme::TEXT_DIM };
+    let colour = if s.open || r.hovered() { theme::ACCENT } else { *theme::TEXT_DIM };
     // A small graph: two axes and a line with a corner.
     let g = rect.shrink(size * 0.24);
     let stroke = Stroke::new(1.3_f32, colour);
@@ -160,8 +160,8 @@ pub fn ui(ui: &mut egui::Ui, editor: &mut Editor, clip: &Clip, target: Target, n
         (Mode::Speed, _) => format!("{}/s", if along_path { format!("{v:.2}") } else { show(v) }),
     };
     let font = egui::FontId::proportional(9.5);
-    painter.text(pos2(rect.left() + 3.0, rect.top() + 1.0), egui::Align2::LEFT_TOP, words(high), font.clone(), theme::TEXT_DIM);
-    painter.text(pos2(rect.left() + 3.0, rect.bottom() - 1.0), egui::Align2::LEFT_BOTTOM, words(low), font.clone(), theme::TEXT_DIM);
+    painter.text(pos2(rect.left() + 3.0, rect.top() + 1.0), egui::Align2::LEFT_TOP, words(high), font.clone(), *theme::TEXT_DIM);
+    painter.text(pos2(rect.left() + 3.0, rect.bottom() - 1.0), egui::Align2::LEFT_BOTTOM, words(low), font.clone(), *theme::TEXT_DIM);
 
     let line = Stroke::new(1.6_f32, theme::ACCENT);
     let points: Vec<Pos2> = samples.iter().filter(|(_, v)| v.is_finite())
@@ -265,7 +265,7 @@ pub fn ui(ui: &mut egui::Ui, editor: &mut Editor, clip: &Clip, target: Target, n
                 let property = property.clone();
                 let _ = editor.drag_update(move |p| p.move_keyframes(&property, clip.id, &[d.from], offset, delta).map(|_| ()));
                 painter.text(centre + vec2(8.0, -8.0), egui::Align2::LEFT_BOTTOM,
-                    format!("{}  {}", crate::ui::widgets::time_text(rate, d.from + offset), words((d.value + delta).max(min).min(max))), font.clone(), theme::TEXT);
+                    format!("{}  {}", crate::ui::widgets::time_text(rate, d.from + offset), words((d.value + delta).max(min).min(max))), font.clone(), *theme::TEXT);
             }
         }
         if r.drag_stopped() {

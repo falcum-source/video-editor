@@ -398,7 +398,7 @@ fn my_styles(ui: &mut egui::Ui, state: &mut CaptionsPanel) {
         ui.horizontal_wrapped(|ui| {
             for (i, u) in state.user.iter().enumerate() {
                 let on = state.user_choice == Some(i);
-                let r = ui.add(egui::Button::new(RichText::new(&u.name).color(if on { theme::ACCENT } else { theme::TEXT })).selected(on).min_size(egui::vec2(0.0, theme::CONTROL)));
+                let r = ui.add(egui::Button::new(RichText::new(&u.name).color(if on { theme::ACCENT } else { *theme::TEXT })).selected(on).min_size(egui::vec2(0.0, theme::CONTROL)));
                 r.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::Button, true, on, format!("My style {}", u.name)));
                 if r.clone().on_hover_text("Use this look; right-click to delete it").clicked() { state.user_choice = Some(i); state.custom = Custom::default(); }
                 r.context_menu(|ui| { if ui.button(format!("{}  Delete {}", icons::TRASH, u.name)).clicked() { remove = Some(i); ui.close(); } });
@@ -553,7 +553,7 @@ fn preset_tile(ui: &mut egui::Ui, preset: &CaptionPreset, on: bool, width: f32) 
     let p = ui.painter();
     let fill = if on { theme::ACCENT_DIM } else if r.hovered() { theme::HOVER } else { theme::RAISED };
     p.rect_filled(rect, theme::RADIUS, fill);
-    p.rect_stroke(rect, theme::RADIUS, egui::Stroke::new(1.0_f32, if on { theme::ACCENT } else { theme::LINE }), egui::StrokeKind::Inside);
+    p.rect_stroke(rect, theme::RADIUS, egui::Stroke::new(1.0_f32, if on { theme::ACCENT } else { *theme::LINE }), egui::StrokeKind::Inside);
     // The sample: the look's colours on a dark picture.
     let title = &preset.style.title;
     let text = if title.get("uppercase").and_then(Value::as_bool).unwrap_or(false) { "CAPTION" } else { "Caption" };
@@ -573,7 +573,7 @@ fn preset_tile(ui: &mut egui::Ui, preset: &CaptionPreset, on: bool, width: f32) 
     }
     p.galley(sample.center() - galley.size() / 2.0, galley, colour);
     p.text(egui::pos2(rect.center().x, rect.max.y - 9.0), egui::Align2::CENTER_CENTER, preset.name,
-        egui::FontId::proportional(theme::SMALL_SIZE), if on { Color32::WHITE } else { theme::TEXT_DIM });
+        egui::FontId::proportional(theme::SMALL_SIZE), if on { Color32::WHITE } else { *theme::TEXT_DIM });
     r.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::SelectableLabel, true, on, format!("{} caption style", preset.name)));
     r.on_hover_text(format!("{} style", preset.name))
 }
@@ -635,11 +635,11 @@ fn lines_ui(ui: &mut egui::Ui, editor: &mut Editor, state: &mut CaptionsPanel, t
             let here = *start <= playhead && playhead < *end;
             let selected = editor.selection == Some(*id);
             let frame = egui::Frame::new().inner_margin(egui::Margin::symmetric(2, 2)).corner_radius(theme::RADIUS)
-                .fill(if selected { theme::ACCENT_DIM } else if here { theme::RAISED } else { Color32::TRANSPARENT });
+                .fill(if selected { *theme::ACCENT_DIM } else if here { *theme::RAISED } else { Color32::TRANSPARENT });
             frame.show(ui, |ui| {
                 ui.horizontal(|ui| {
                     let number = ui.add(egui::Button::new(RichText::new(format!("{}", i + 1)).monospace().size(theme::SMALL_SIZE)
-                        .color(if here { theme::ACCENT } else { theme::TEXT_DIM })).frame_when_inactive(false).min_size(egui::vec2(26.0, theme::CONTROL)));
+                        .color(if here { theme::ACCENT } else { *theme::TEXT_DIM })).frame_when_inactive(false).min_size(egui::vec2(26.0, theme::CONTROL)));
                     number.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, format!("Go to caption {}", i + 1)));
                     if number.on_hover_text("Go to this caption").clicked() { go = Some((*id, *start)); }
                     ui.vertical(|ui| {

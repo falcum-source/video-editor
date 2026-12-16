@@ -174,14 +174,14 @@ fn bar_style(style: &mut egui::Style) {
     style.spacing.button_padding = egui::vec2(8.0, 3.0);
     style.spacing.item_spacing.x = 1.0;
     style.visuals.override_text_color = None;
-    style.visuals.selection.bg_fill = theme::HIGHLIGHT;
+    style.visuals.selection.bg_fill = *theme::HIGHLIGHT;
     style.visuals.selection.stroke = egui::Stroke::new(1.0_f32, egui::Color32::WHITE);
     let w = &mut style.visuals.widgets;
-    w.inactive.fg_stroke.color = theme::TEXT;
-    w.hovered.weak_bg_fill = theme::HOVER;
+    w.inactive.fg_stroke.color = *theme::TEXT;
+    w.hovered.weak_bg_fill = *theme::HOVER;
     w.hovered.fg_stroke.color = egui::Color32::WHITE;
-    w.active.weak_bg_fill = theme::PRESSED;
-    w.open.weak_bg_fill = theme::HIGHLIGHT;
+    w.active.weak_bg_fill = *theme::PRESSED;
+    w.open.weak_bg_fill = *theme::HIGHLIGHT;
     w.open.fg_stroke.color = egui::Color32::WHITE;
     for state in [&mut w.inactive, &mut w.hovered, &mut w.active, &mut w.open] { state.corner_radius = egui::CornerRadius::same(theme::RADIUS - 1); }
 }
@@ -194,7 +194,7 @@ fn title<R>(ui: &mut egui::Ui, text: &str, content: impl FnOnce(&mut egui::Ui) -
 
 /// The frame of the menu bar: the window's darkest colour.
 pub fn frame() -> egui::Frame {
-    egui::Frame::new().fill(theme::BG).inner_margin(egui::Margin { left: 8, right: 10, top: 0, bottom: 0 })
+    egui::Frame::new().fill(*theme::BG).inner_margin(egui::Margin { left: 8, right: 10, top: 0, bottom: 0 })
 }
 
 /// The app's mark at the left of the menu bar: a small rounded tile with the film icon, and the name.

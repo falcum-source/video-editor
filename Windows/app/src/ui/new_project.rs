@@ -96,12 +96,12 @@ impl NewProjectDialog {
             ui.label(RichText::new("Shape").size(theme::SMALL_SIZE).color(theme::TEXT_DIM));
             for (i, (name, note, w, h, _)) in PRESETS.iter().enumerate() {
                 let on = !self.custom && self.preset == Some(i);
-                let r = ui.add(egui::Button::new(RichText::new(format!("{name}   {w} × {h}")).color(if on { egui::Color32::WHITE } else { theme::TEXT }))
+                let r = ui.add(egui::Button::new(RichText::new(format!("{name}   {w} × {h}")).color(if on { egui::Color32::WHITE } else { *theme::TEXT }))
                     .selected(on).min_size(egui::vec2(ui.available_width(), theme::CONTROL)));
                 r.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::RadioButton, true, on, format!("{name}, {w} by {h}")));
                 if r.on_hover_text(*note).clicked() { self.preset = Some(i); self.custom = false; }
             }
-            let r = ui.add(egui::Button::new(RichText::new("Custom size").color(if self.custom { egui::Color32::WHITE } else { theme::TEXT }))
+            let r = ui.add(egui::Button::new(RichText::new("Custom size").color(if self.custom { egui::Color32::WHITE } else { *theme::TEXT }))
                 .selected(self.custom).min_size(egui::vec2(ui.available_width(), theme::CONTROL)));
             r.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::RadioButton, true, self.custom, "Custom size"));
             if r.clicked() { self.custom = true; }
