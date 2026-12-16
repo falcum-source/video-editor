@@ -148,7 +148,7 @@ pub fn multicam_viewer(ui: &mut Ui, viewer: &mut MulticamViewer, editor: &mut Ed
         let rect = ui.available_rect_before_wrap();
         ui.painter().rect_filled(rect, CornerRadius::ZERO, theme::MONITOR);
         ui.painter().text(rect.center(), Align2::CENTER_CENTER, "Put the playhead on a multicam clip to see its angles",
-            FontId::proportional(theme::TEXT_SIZE), theme::TEXT_DIM);
+            FontId::proportional(theme::TEXT_SIZE), *theme::TEXT_DIM);
         ui.allocate_rect(rect, Sense::hover());
         viewer.textures.clear();
         return;
@@ -210,7 +210,7 @@ pub fn angle_grid(ui: &mut Ui, area: Rect, viewer: &mut MulticamViewer, editor: 
         if r.clicked() { clicked = Some(i); }
 
         let painter = ui.painter();
-        painter.rect_filled(rect, CornerRadius::same(2), Color32::from_rgb(20, 24, 32));
+        painter.rect_filled(rect, CornerRadius::same(2), theme::SUNKEN);
         let source = angle_source(view, clip, i, time)
             .and_then(|(media, t)| view.media_item(media).map(|m| (editor.media_path(m), t)));
         match source.and_then(|(path, t)| picture(ui, viewer, frames, i, &path, t, playing, cell.x)) {
@@ -222,7 +222,7 @@ pub fn angle_grid(ui: &mut Ui, area: Rect, viewer: &mut MulticamViewer, editor: 
             }
             None => {
                 let what = if angle.video_track_id.is_none() { icons::MUSIC } else { icons::FILM };
-                ui.painter().text(rect.center(), Align2::CENTER_CENTER, what, FontId::proportional(28.0), theme::LINE);
+                ui.painter().text(rect.center(), Align2::CENTER_CENTER, what, FontId::proportional(28.0), *theme::LINE);
             }
         }
         let painter = ui.painter();
@@ -231,7 +231,7 @@ pub fn angle_grid(ui: &mut Ui, area: Rect, viewer: &mut MulticamViewer, editor: 
         painter.rect_filled(band, CornerRadius::ZERO, Color32::from_black_alpha(160));
         let caption = format!("{}  {}", i + 1, angle.name);
         painter.text(Pos2::new(band.left() + 6.0, band.center().y), Align2::LEFT_CENTER, caption, FontId::proportional(theme::SMALL_SIZE),
-            if i == shown { theme::ACCENT } else { theme::TEXT });
+            if i == shown { theme::ACCENT } else { *theme::TEXT });
         // A level meter down the cell's right edge, for the angles that have sound.
         if let Some(level) = waveforms.and_then(|w| angle_level(view, editor, w, clip, i, time)) {
             let meter = Rect::from_min_max(Pos2::new(rect.right() - 7.0, rect.top() + 3.0), Pos2::new(rect.right() - 3.0, band.top() - 3.0));
@@ -244,7 +244,7 @@ pub fn angle_grid(ui: &mut Ui, area: Rect, viewer: &mut MulticamViewer, editor: 
             painter.text(Pos2::new(band.right() - 6.0, band.center().y), Align2::RIGHT_CENTER, icons::VOLUME,
                 FontId::proportional(theme::SMALL_SIZE), theme::AMBER);
         }
-        let (stroke, colour) = if i == shown { (2.0_f32, theme::ACCENT) } else if r.hovered() { (1.0, theme::TEXT_DIM) } else { (1.0, theme::LINE) };
+        let (stroke, colour) = if i == shown { (2.0_f32, theme::ACCENT) } else if r.hovered() { (1.0, *theme::TEXT_DIM) } else { (1.0, *theme::LINE) };
         painter.rect_stroke(rect, CornerRadius::same(2), Stroke::new(stroke, colour), egui::StrokeKind::Inside);
     }
     ui.allocate_rect(area, Sense::hover());
@@ -380,7 +380,7 @@ impl MulticamDialog {
                             let text = self.times.entry(*id).or_insert_with(|| "00:00:00:00".into());
                             let ok = parse_timecode(text, rate).is_some();
                             let field = egui::TextEdit::singleline(text).desired_width(96.0).font(egui::TextStyle::Monospace)
-                                .text_color(if ok { theme::TEXT } else { theme::DANGER });
+                                .text_color(if ok { *theme::TEXT } else { theme::DANGER });
                             ui.add(field).on_hover_text(if self.sync == SyncChoice::Timecode { "The file's start timecode" } else { "When the sync moment is, in the file" });
                         } else {
                             ui.label("");

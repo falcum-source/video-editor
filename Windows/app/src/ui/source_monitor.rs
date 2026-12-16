@@ -392,8 +392,8 @@ impl SourceMonitor {
         painter.hline(title.x_range(), title.max.y - 0.5, egui::Stroke::new(1.0_f32, theme::LINE));
         let mut head = ui.new_child(egui::UiBuilder::new().max_rect(title.shrink2(egui::vec2(10.0, 0.0))).layout(egui::Layout::left_to_right(egui::Align::Center)));
         head.spacing_mut().item_spacing.x = 6.0;
-        head.label(RichText::new("SOURCE").font(theme::bold(10.5)).color(if self.focused { theme::ACCENT } else { theme::TEXT_FAINT }));
-        head.label(RichText::new(&item.name).font(theme::bold(theme::TEXT_SIZE)).color(if self.focused { Color32::WHITE } else { theme::TEXT_DIM }));
+        head.label(RichText::new("SOURCE").font(theme::bold(10.5)).color(if self.focused { theme::ACCENT } else { *theme::TEXT_FAINT }));
+        head.label(RichText::new(&item.name).font(theme::bold(theme::TEXT_SIZE)).color(if self.focused { Color32::WHITE } else { *theme::TEXT_DIM }));
         let picture = matches!(item.kind, MediaKind::Video | MediaKind::Image | MediaKind::Sequence);
         head.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             if widgets::icon_button(ui, icons::CLOSE, "Close the Source monitor", true).clicked() { self.close(); }
@@ -449,11 +449,11 @@ impl SourceMonitor {
                 } else if self.shown.is_none() {
                     ui.ctx().request_repaint_after(std::time::Duration::from_millis(200));
                 }
-                painter.rect_stroke(area.expand(1.0), 0, egui::Stroke::new(1.0_f32, Color32::from_rgb(28, 33, 44)), egui::StrokeKind::Outside);
+                painter.rect_stroke(area.expand(1.0), 0, egui::Stroke::new(1.0_f32, theme::SURFACE), egui::StrokeKind::Outside);
                 painter.rect_filled(area, 0, Color32::BLACK);
                 match (&self.texture, &self.shown) {
                     (Some(tex), Some(_)) => { painter.image(tex.id(), area, Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)), Color32::WHITE); }
-                    _ => { painter.text(area.center(), egui::Align2::CENTER_CENTER, &item.file_name, egui::FontId::proportional(13.0), theme::TEXT_DIM); }
+                    _ => { painter.text(area.center(), egui::Align2::CENTER_CENTER, &item.file_name, egui::FontId::proportional(13.0), *theme::TEXT_DIM); }
                 }
             }
             MediaKind::Sequence if self.is_multicam(editor.project()) => {
@@ -465,7 +465,7 @@ impl SourceMonitor {
                     clip.multicam_angle = Some(angle as i64);
                     let heard = if info.audio_follows_video { angle } else { info.audio_angle.max(0) as usize };
                     painter.text(screen.min + egui::vec2(10.0, 8.0), egui::Align2::LEFT_TOP, "Click an angle, or press 1–9, to choose the one Insert and Overwrite use",
-                        egui::FontId::proportional(theme::SMALL_SIZE), theme::TEXT_DIM);
+                        egui::FontId::proportional(theme::SMALL_SIZE), *theme::TEXT_DIM);
                     let grid = Rect::from_min_max(screen.min + egui::vec2(0.0, 24.0), screen.max);
                     if let Some(i) = super::multicam::angle_grid(ui, grid, &mut self.angles, editor, frames, None, &view, &clip, &info, now, angle, heard) {
                         self.angle = i;
@@ -479,7 +479,7 @@ impl SourceMonitor {
                 painter.rect_filled(area, 0, Color32::BLACK);
                 match (&self.texture, self.sequence.has_picture) {
                     (Some(tex), true) => { painter.image(tex.id(), area, Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)), Color32::WHITE); }
-                    _ => { painter.text(area.center(), egui::Align2::CENTER_CENTER, format!("{} {}", icons::LAYERS, item.name), egui::FontId::proportional(13.0), theme::TEXT_DIM); }
+                    _ => { painter.text(area.center(), egui::Align2::CENTER_CENTER, format!("{} {}", icons::LAYERS, item.name), egui::FontId::proportional(13.0), *theme::TEXT_DIM); }
                 }
             }
             _ => {
@@ -507,10 +507,10 @@ impl SourceMonitor {
                         painter.hline(wave.x_range(), mid, egui::Stroke::new(1.0_f32, green.gamma_multiply(0.3)));
                     }
                     None if !path.exists() => {
-                        painter.text(wave.center(), egui::Align2::CENTER_CENTER, format!("{}  {} is missing", icons::ALERT, item.file_name), egui::FontId::proportional(13.0), theme::TEXT_DIM);
+                        painter.text(wave.center(), egui::Align2::CENTER_CENTER, format!("{}  {} is missing", icons::ALERT, item.file_name), egui::FontId::proportional(13.0), *theme::TEXT_DIM);
                     }
                     None => {
-                        painter.text(wave.center(), egui::Align2::CENTER_CENTER, format!("{}  Reading the sound…", icons::WAVEFORM), egui::FontId::proportional(13.0), theme::TEXT_DIM);
+                        painter.text(wave.center(), egui::Align2::CENTER_CENTER, format!("{}  Reading the sound…", icons::WAVEFORM), egui::FontId::proportional(13.0), *theme::TEXT_DIM);
                         ui.ctx().request_repaint_after(std::time::Duration::from_millis(250));
                     }
                 }
@@ -525,7 +525,7 @@ impl SourceMonitor {
                         self.seek(&p, Time((length.0 as f64 * f) as i64));
                     }
                 }
-                painter.text(egui::pos2(wave.min.x, screen.min.y + 4.0), egui::Align2::LEFT_TOP, &item.name, theme::bold(12.0), theme::TEXT_DIM);
+                painter.text(egui::pos2(wave.min.x, screen.min.y + 4.0), egui::Align2::LEFT_TOP, &item.name, theme::bold(12.0), *theme::TEXT_DIM);
             }
         }
         // Safe margins and guides over the picture.
@@ -653,7 +653,7 @@ impl SourceMonitor {
 /// A small icon that drags part of the source (picture only or sound only).
 fn drag_handle(ui: &mut egui::Ui, icon: &str, label: &str, payload: SourceDrag) {
     let (rect, r) = ui.allocate_exact_size(egui::vec2(theme::CONTROL, theme::CONTROL), Sense::drag());
-    let colour = if r.hovered() { Color32::WHITE } else { theme::TEXT_DIM };
+    let colour = if r.hovered() { Color32::WHITE } else { *theme::TEXT_DIM };
     if r.hovered() { ui.painter().rect_filled(rect, theme::RADIUS, theme::HOVER); }
     ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, icon, egui::FontId::proportional(theme::ICON_SIZE), colour);
     r.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, label));

@@ -72,16 +72,16 @@ impl TemplatesPanel {
                     let hovered = ui.rect_contains_pointer(rect);
                     let p = ui.painter();
                     if selected { p.rect_filled(rect, 0, theme::ACCENT_DIM); } else if hovered { p.rect_filled(rect, 0, theme::HOVER); }
-                    else if n % 2 == 1 { p.rect_filled(rect, 0, Color32::from_rgb(26, 30, 40)); }
+                    else if n % 2 == 1 { p.rect_filled(rect, 0, theme::STRIPE); }
                     // A tile in the template's own colour, with its first letters.
                     let tile = egui::Rect::from_min_size(egui::pos2(rect.min.x + 6.0, rect.center().y - 14.0), egui::vec2(46.0, 28.0));
                     p.rect_filled(tile, 3, colour(t.default_accent()).gamma_multiply(0.85));
                     let letters: String = t.title().split_whitespace().filter_map(|w| w.chars().next()).take(2).collect::<String>().to_uppercase();
                     p.text(tile.center(), egui::Align2::CENTER_CENTER, letters, egui::FontId::proportional(12.0), Color32::WHITE);
-                    p.text(egui::pos2(tile.max.x + 8.0, rect.center().y - 7.0), egui::Align2::LEFT_CENTER, t.title(), egui::FontId::proportional(theme::TEXT_SIZE), theme::TEXT);
+                    p.text(egui::pos2(tile.max.x + 8.0, rect.center().y - 7.0), egui::Align2::LEFT_CENTER, t.title(), egui::FontId::proportional(theme::TEXT_SIZE), *theme::TEXT);
                     let length = t.default_duration().map_or("to the end".to_string(), |d| format!("{:.0} s", d.as_seconds()));
                     p.text(egui::pos2(tile.max.x + 8.0, rect.center().y + 8.0), egui::Align2::LEFT_CENTER, format!("{} · {length}", t.category().title()),
-                        egui::FontId::proportional(theme::SMALL_SIZE), theme::TEXT_DIM);
+                        egui::FontId::proportional(theme::SMALL_SIZE), *theme::TEXT_DIM);
                 }).response;
                 let r = ui.interact(response.rect, egui::Id::new(("template-click", t.raw())), Sense::click());
                 r.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, format!("Template {}, click to set it up, double-click to add", t.title())));

@@ -242,7 +242,7 @@ fn layout_tile(ui: &mut egui::Ui, layout: &PipLayout) -> egui::Response {
     let size = frame.size() * layout.scale as f32;
     let centre = frame.center() + egui::vec2(layout.x as f32 * frame.width(), layout.y as f32 * frame.height());
     p.rect_filled(egui::Rect::from_center_size(centre, size), 2, theme::ACCENT.gamma_multiply(0.7));
-    p.text(egui::pos2(rect.center().x, rect.max.y - 7.0), egui::Align2::CENTER_CENTER, layout.name, egui::FontId::proportional(10.5), theme::TEXT_DIM);
+    p.text(egui::pos2(rect.center().x, rect.max.y - 7.0), egui::Align2::CENTER_CENTER, layout.name, egui::FontId::proportional(10.5), *theme::TEXT_DIM);
     r.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, format!("Picture in picture: {}", layout.name)));
     r.on_hover_text(layout.name)
 }

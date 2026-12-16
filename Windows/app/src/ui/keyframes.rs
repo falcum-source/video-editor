@@ -179,7 +179,7 @@ fn diamond(ui: &mut egui::Ui, filled: bool, animated: bool, enabled: bool, size:
     let (rect, r) = ui.allocate_exact_size(Vec2::splat(size), if enabled { Sense::click() } else { Sense::hover() });
     let hovered = enabled && r.hovered();
     if hovered { ui.painter().rect_filled(rect, theme::RADIUS, theme::HOVER); }
-    let colour = if !enabled { theme::TEXT_DIM.gamma_multiply(0.5) } else if animated || hovered { theme::ACCENT } else { theme::TEXT_DIM };
+    let colour = if !enabled { theme::TEXT_DIM.gamma_multiply(0.5) } else if animated || hovered { theme::ACCENT } else { *theme::TEXT_DIM };
     let points = diamond_points(rect.center(), size * 0.27);
     let fill = if filled { colour } else { Color32::TRANSPARENT };
     ui.painter().add(egui::Shape::convex_polygon(points, fill, Stroke::new(1.3_f32, colour)));

@@ -120,7 +120,7 @@ fn card(ui: &mut egui::Ui, editor: &mut Editor, host: Host, index: usize, count:
         let head = ui.horizontal(|ui| {
             ui.set_min_height(theme::ROW);
             let caption = format!("{}  {}. {}", if open { icons::DOWN } else { icons::RIGHT }, index + 1, title);
-            let colour = if effect.enabled { egui::Color32::WHITE } else { theme::TEXT_DIM };
+            let colour = if effect.enabled { egui::Color32::WHITE } else { *theme::TEXT_DIM };
             let r = ui.add(egui::Button::new(RichText::new(caption).font(theme::bold(theme::TEXT_SIZE)).color(colour)).frame_when_inactive(false));
             r.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::CollapsingHeader, true, open, format!("{}, audio effect {}", kind.title, index + 1)));
             if r.on_hover_text(if open { "Fold" } else { "Show its settings" }).clicked() { ui.data_mut(|d| d.insert_temp(open_id, !open)); }
@@ -219,7 +219,7 @@ fn strip_key(ui: &mut egui::Ui, editor: &mut Editor, strip: MixStrip, effect: &A
     let (fill, stroke) = match (animated, here) {
         (true, true) => (gold, egui::Stroke::new(1.0_f32, gold)),
         (true, false) => (egui::Color32::TRANSPARENT, egui::Stroke::new(1.5_f32, gold)),
-        _ => (egui::Color32::TRANSPARENT, egui::Stroke::new(1.0_f32, if r.hovered() { egui::Color32::WHITE } else { theme::TEXT_DIM })),
+        _ => (egui::Color32::TRANSPARENT, egui::Stroke::new(1.0_f32, if r.hovered() { egui::Color32::WHITE } else { *theme::TEXT_DIM })),
     };
     let easing = keys.iter().find(|k| k.time == playhead).map_or(editor_core::Easing::Linear, |k| k.easing);
     crate::ui::keyframes::paint_key(ui.painter(), rect.center(), 5.0, crate::ui::keyframes::KeyShape::of(easing), fill, stroke);

@@ -43,7 +43,7 @@ pub fn ui(ui: &mut egui::Ui, editor: &mut Editor, id: Id, color: &ColorAdjustmen
 
 fn one(ui: &mut egui::Ui, editor: &mut Editor, id: Id, color: &ColorAdjustment, band: Band, width: f32) {
     let wheel = band.get(color);
-    ui.label(egui::RichText::new(band.name()).size(12.5).color(if wheel.is_neutral() { theme::TEXT_DIM } else { theme::ACCENT }));
+    ui.label(egui::RichText::new(band.name()).size(12.5).color(if wheel.is_neutral() { *theme::TEXT_DIM } else { theme::ACCENT }));
     let (rect, r) = ui.allocate_exact_size(egui::vec2(width, width), Sense::click_and_drag());
     let centre = rect.center();
     let radius = width / 2.0 - 4.0;

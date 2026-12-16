@@ -95,7 +95,7 @@ fn clip_ui(ui: &mut egui::Ui, editor: &mut Editor, clip: &Clip, title: &mut Titl
     });
     ui.add_space(4.0);
     // Where it sits, in small timecodes on a strip.
-    egui::Frame::new().fill(egui::Color32::from_rgb(17, 21, 30)).stroke(egui::Stroke::new(1.0_f32, theme::LINE)).corner_radius(theme::RADIUS)
+    egui::Frame::new().fill(*theme::SUNKEN).stroke(egui::Stroke::new(1.0_f32, theme::LINE)).corner_radius(theme::RADIUS)
         .inner_margin(egui::Margin::symmetric(8, 5)).show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.spacing_mut().item_spacing.y = 2.0;
@@ -250,7 +250,7 @@ pub(super) fn fold(ui: &mut egui::Ui, title: &str, open_at_first: bool, body: im
         // The heading: a grey chevron, then the name in white.
         let mut job = egui::text::LayoutJob::default();
         let chevron = if open { icons::DOWN } else { icons::RIGHT };
-        job.append(chevron, 0.0, egui::text::TextFormat { font_id: egui::FontId::proportional(theme::SMALL_SIZE + 1.0), color: theme::TEXT_DIM, valign: egui::Align::Center, ..Default::default() });
+        job.append(chevron, 0.0, egui::text::TextFormat { font_id: egui::FontId::proportional(theme::SMALL_SIZE + 1.0), color: *theme::TEXT_DIM, valign: egui::Align::Center, ..Default::default() });
         job.append(title, 8.0, egui::text::TextFormat { font_id: theme::bold(theme::TEXT_SIZE + 0.5), color: egui::Color32::WHITE, valign: egui::Align::Center, ..Default::default() });
         let head = ui.add(egui::Button::new(job).frame_when_inactive(false).min_size(egui::vec2(ui.available_width(), theme::ROW + 4.0)));
         // The button's words sit at its left, like a heading.
@@ -316,10 +316,10 @@ pub(super) fn param(ui: &mut egui::Ui, editor: &mut Editor, name: &str, value: f
 /// A value's name in the names' column, grey, cut short to fit.
 fn name_cell(ui: &mut egui::Ui, name: &str) {
     let (cell, _) = ui.allocate_exact_size(egui::vec2(LABEL_WIDTH, theme::ROW), egui::Sense::hover());
-    let mut job = egui::text::LayoutJob::simple_singleline(name.to_string(), egui::FontId::proportional(theme::LABEL_SIZE), theme::TEXT_DIM);
+    let mut job = egui::text::LayoutJob::simple_singleline(name.to_string(), egui::FontId::proportional(theme::LABEL_SIZE), *theme::TEXT_DIM);
     job.wrap = egui::text::TextWrapping::truncate_at_width(LABEL_WIDTH - 4.0);
     let g = ui.painter().layout_job(job);
-    ui.painter().galley(egui::pos2(cell.min.x, cell.center().y - g.size().y / 2.0), g, theme::TEXT_DIM);
+    ui.painter().galley(egui::pos2(cell.min.x, cell.center().y - g.size().y / 2.0), g, *theme::TEXT_DIM);
 }
 
 /// The number as Premiere shows it: blue, no box, a dotted line under it while the pointer is over it; drag
@@ -368,7 +368,7 @@ fn reset_button(ui: &mut egui::Ui, editor: &mut Editor, name: &str, value: f64, 
     let changed = (value - default).abs() > 1e-9;
     let can_reset = changed && enabled;
     let reset = ui.add_enabled(can_reset, egui::Button::new(RichText::new(icons::RESET).size(theme::ICON_SIZE - 1.0)
-        .color(if can_reset { theme::TEXT_DIM } else { theme::TEXT_FAINT.gamma_multiply(0.6) })).frame_when_inactive(false)
+        .color(if can_reset { *theme::TEXT_DIM } else { theme::TEXT_FAINT.gamma_multiply(0.6) })).frame_when_inactive(false)
         .min_size(egui::vec2(RESET_WIDTH, theme::CONTROL - 2.0)));
     reset.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, can_reset, format!("Reset {name}")));
     let reset = reset.on_hover_text(format!("Reset {name}"));
@@ -453,7 +453,7 @@ fn effect_card(ui: &mut egui::Ui, editor: &mut Editor, clip: &Clip, index: usize
         let head = ui.horizontal(|ui| {
             ui.set_min_height(theme::ROW);
             let caption = format!("{}  {}. {}", if open { icons::DOWN } else { icons::RIGHT }, index + 1, kind.title);
-            let colour = if effect.enabled { egui::Color32::WHITE } else { theme::TEXT_DIM };
+            let colour = if effect.enabled { egui::Color32::WHITE } else { *theme::TEXT_DIM };
             let r = ui.add(egui::Button::new(RichText::new(caption).font(theme::bold(theme::TEXT_SIZE)).color(colour)).frame_when_inactive(false));
             r.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::CollapsingHeader, true, open, format!("{}, effect {}", kind.title, index + 1)));
             if r.on_hover_text(if open { "Fold" } else { "Show its settings" }).clicked() { ui.data_mut(|d| d.insert_temp(open_id, !open)); }
@@ -529,12 +529,12 @@ pub(super) fn switch(ui: &mut egui::Ui, on: bool, enabled: bool, label: &str) ->
     let (rect, r) = ui.allocate_exact_size(egui::vec2(size.x + 4.0, theme::CONTROL), if enabled { egui::Sense::click() } else { egui::Sense::hover() });
     let track = egui::Rect::from_center_size(rect.center(), size);
     let t = ui.ctx().animate_bool(r.id, on);
-    let fill = if on { theme::ACCENT_DIM.lerp_to_gamma(theme::ACCENT, 0.35) } else { theme::LINE };
+    let fill = if on { theme::ACCENT_DIM.lerp_to_gamma(theme::ACCENT, 0.35) } else { *theme::LINE };
     let fill = if enabled { fill } else { fill.gamma_multiply(0.5) };
     let p = ui.painter();
-    p.rect(track, size.y / 2.0, fill, egui::Stroke::new(1.0_f32, if r.hovered() && enabled { theme::ACCENT } else { theme::LINE }), egui::StrokeKind::Inside);
+    p.rect(track, size.y / 2.0, fill, egui::Stroke::new(1.0_f32, if r.hovered() && enabled { theme::ACCENT } else { *theme::LINE }), egui::StrokeKind::Inside);
     let x = egui::lerp(track.min.x + size.y / 2.0..=track.max.x - size.y / 2.0, t);
-    p.circle_filled(egui::pos2(x, track.center().y), size.y / 2.0 - 2.0, if on { egui::Color32::WHITE } else { theme::TEXT_DIM });
+    p.circle_filled(egui::pos2(x, track.center().y), size.y / 2.0 - 2.0, if on { egui::Color32::WHITE } else { *theme::TEXT_DIM });
     r.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::Checkbox, enabled, on, label));
     r.on_hover_text(if on { "On: click to turn it off" } else { "Off: click to turn it on" })
 }
@@ -600,7 +600,7 @@ fn speed_presets(ui: &mut egui::Ui, editor: &mut Editor, speed: f64) {
         let width = ((ui.available_width() - gap * (SPEEDS.len() as f32 - 1.0)) / SPEEDS.len() as f32).floor();
         for (value, label) in SPEEDS {
             let on = (speed - value).abs() < 1e-6;
-            let text = RichText::new(label).size(theme::TEXT_SIZE).color(if on { theme::ACCENT } else { theme::TEXT });
+            let text = RichText::new(label).size(theme::TEXT_SIZE).color(if on { theme::ACCENT } else { *theme::TEXT });
             let b = ui.add(egui::Button::new(text).selected(on).min_size(egui::vec2(width, theme::CONTROL)));
             b.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::Button, true, on, format!("Speed {label}")));
             if b.clicked() { editor.set_speed(value); }

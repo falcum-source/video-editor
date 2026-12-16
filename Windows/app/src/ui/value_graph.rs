@@ -43,7 +43,7 @@ pub fn toggle(ui: &mut egui::Ui, clip: &Clip, target: Target, name: &str, size: 
     let mut s = state(ui.ctx(), clip, target);
     let (rect, r) = ui.allocate_exact_size(vec2(size, size), Sense::click());
     if s.open || r.hovered() { ui.painter().rect_filled(rect, theme::RADIUS, if s.open { theme::ACCENT_DIM } else { theme::HOVER }); }
-    let colour = if s.open || r.hovered() { theme::ACCENT } else { theme::TEXT_DIM };
+    let colour = if s.open || r.hovered() { theme::ACCENT } else { *theme::TEXT_DIM };
     // A small graph: two axes and a line with a corner.
     let g = rect.shrink(size * 0.24);
     let stroke = Stroke::new(1.3_f32, colour);
@@ -147,8 +147,8 @@ pub fn ui(ui: &mut egui::Ui, editor: &mut Editor, clip: &Clip, target: Target, n
     if s.mode == Mode::Speed { painter.hline(plot.x_range(), y_of(0.0), Stroke::new(1.0_f32, theme::LINE)); }
     let words = |v: f64| match s.mode { Mode::Value => show(v), Mode::Speed => format!("{}/s", show(v)) };
     let font = egui::FontId::proportional(9.5);
-    painter.text(pos2(rect.left() + 3.0, rect.top() + 1.0), egui::Align2::LEFT_TOP, words(high), font.clone(), theme::TEXT_DIM);
-    painter.text(pos2(rect.left() + 3.0, rect.bottom() - 1.0), egui::Align2::LEFT_BOTTOM, words(low), font.clone(), theme::TEXT_DIM);
+    painter.text(pos2(rect.left() + 3.0, rect.top() + 1.0), egui::Align2::LEFT_TOP, words(high), font.clone(), *theme::TEXT_DIM);
+    painter.text(pos2(rect.left() + 3.0, rect.bottom() - 1.0), egui::Align2::LEFT_BOTTOM, words(low), font.clone(), *theme::TEXT_DIM);
 
     // The line, broken where there is nothing to draw.
     let mut run: Vec<Pos2> = vec![];
@@ -204,7 +204,7 @@ pub fn ui(ui: &mut egui::Ui, editor: &mut Editor, clip: &Clip, target: Target, n
                 let value = match s.mode { Mode::Value => v_of(pointer.y).max(min).min(max), Mode::Speed => d.value };
                 let _ = editor.drag_update(move_key(target, clip.id, d.from, to, value, d.easing));
                 painter.text(centre + vec2(8.0, -8.0), egui::Align2::LEFT_BOTTOM,
-                    format!("{}  {}", crate::ui::widgets::time_text(rate, to), show(value)), font.clone(), theme::TEXT);
+                    format!("{}  {}", crate::ui::widgets::time_text(rate, to), show(value)), font.clone(), *theme::TEXT);
             }
         }
         if r.drag_stopped() {

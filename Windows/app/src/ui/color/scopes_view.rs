@@ -106,7 +106,7 @@ impl ScopesView {
         p.rect_filled(rect, 3, Color32::BLACK);
         r.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Other, true, kind.title()));
         let Some(frame) = frame else {
-            p.text(rect.center(), egui::Align2::CENTER_CENTER, "No picture at the playhead", egui::FontId::proportional(12.0), theme::TEXT_DIM);
+            p.text(rect.center(), egui::Align2::CENTER_CENTER, "No picture at the playhead", egui::FontId::proportional(12.0), *theme::TEXT_DIM);
             return;
         };
         let (color, source) = clip.map_or((Value::Null, Time::ZERO), |c| (c.color.clone(), c.source_time(editor.playhead())));

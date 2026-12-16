@@ -182,9 +182,9 @@ pub fn paint(painter: &Painter, ctx: &egui::Context, s: &Scene, thumbs: &mut Thu
 pub const COMPACT: f32 = 16.0;
 
 /// The lanes clips sit in: darker than the panel, sound tracks a shade apart.
-const LANE: Color32 = Color32::from_rgb(15, 18, 26);
-const LANE_AUDIO: Color32 = Color32::from_rgb(17, 21, 29);
-const LANE_LINE: Color32 = Color32::from_rgb(30, 36, 49);
+const LANE: theme::Swatch = theme::SUNKEN;
+const LANE_AUDIO: theme::Swatch = theme::LANE_AUDIO;
+const LANE_LINE: theme::Swatch = theme::LANE_LINE;
 
 /// The render cache's bar along the top of the ruler: red where heavy and not rendered (the preview may stutter),
 /// amber while rendering, green where a rendered file plays.
@@ -495,7 +495,7 @@ fn transition_mark(p: &Painter, s: &Scene, rect: Rect, duration: Time) {
     let c = egui::pos2(rect.min.x, (rect.max.y - 10.0).max(rect.center().y));
     p.circle_filled(c, 9.5, Color32::from_black_alpha(140));
     p.circle_filled(c, 8.0, theme::AMBER);
-    p.text(c, Align2::CENTER_CENTER, icons::SWAP, FontId::proportional(10.0), theme::BG);
+    p.text(c, Align2::CENTER_CENTER, icons::SWAP, FontId::proportional(10.0), *theme::BG);
 }
 
 /// Where the selected clip's fade handles are: at the top, where each fade ends (just inside the clip when there
@@ -515,7 +515,7 @@ fn fade_handles(p: &Painter, s: &Scene, clip: &Clip, rect: Rect) {
         p.circle_filled(c, 9.5, Color32::from_black_alpha(130));
         p.circle(c, 8.0, theme::AMBER, Stroke::new(1.0_f32, Color32::from_white_alpha(90)));
         let mark = if fade > Time::ZERO { icon } else { icons::PLUS };
-        p.text(c, Align2::CENTER_CENTER, mark, FontId::proportional(10.0), theme::BG);
+        p.text(c, Align2::CENTER_CENTER, mark, FontId::proportional(10.0), *theme::BG);
     }
 }
 
@@ -550,7 +550,7 @@ fn ruler(painter: &Painter, s: &Scene, project: &Project) {
         if t > s.view.end() { break; }
         let x = s.view.x(t);
         p.line_segment([egui::pos2(x, r.max.y - 12.0), egui::pos2(x, r.max.y - 1.0)], Stroke::new(1.0_f32, theme::LINE_STRONG));
-        p.text(egui::pos2(x + 4.0, label_y), Align2::LEFT_CENTER, geometry::ruler_label(t, step, rate), theme::timecode(10.5), theme::TEXT_DIM);
+        p.text(egui::pos2(x + 4.0, label_y), Align2::LEFT_CENTER, geometry::ruler_label(t, step, rate), theme::timecode(10.5), *theme::TEXT_DIM);
         for k in 1..ticks {
             let xt = s.view.x(Time(t.0 + step.0 * k as i64 / ticks as i64));
             let tall = ticks % 2 == 0 && k * 2 == ticks;
@@ -581,7 +581,7 @@ fn ruler(painter: &Painter, s: &Scene, project: &Project) {
             // The name on a small dark tag, so it reads over the ruler's numbers.
             let g = p.layout_no_wrap(m.name.clone(), FontId::proportional(10.5), colour);
             let tag = Rect::from_min_size(egui::pos2(x + 8.0, top - 1.0), g.size() + egui::vec2(8.0, 2.0));
-            p.rect_filled(tag, 3, Color32::from_rgb(20, 24, 33));
+            p.rect_filled(tag, 3, theme::SUNKEN);
             p.rect_stroke(tag, 3, Stroke::new(1.0_f32, colour.gamma_multiply(0.45)), StrokeKind::Inside);
             p.galley(tag.min + egui::vec2(4.0, 1.0), g, colour);
         }

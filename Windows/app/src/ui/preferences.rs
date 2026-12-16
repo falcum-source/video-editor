@@ -108,7 +108,7 @@ impl PreferencesWindow {
             .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO).fixed_size(egui::vec2(SIDEBAR_WIDTH + PAGE_WIDTH + 24.0, 400.0)).show(ctx, |ui| {
             ui.horizontal_top(|ui| {
                 // The sections, in a darker column: an icon and the name, the chosen one in the accent.
-                egui::Frame::new().fill(theme::SURFACE).corner_radius(theme::RADIUS + 1).inner_margin(egui::Margin::same(4)).show(ui, |ui| {
+                egui::Frame::new().fill(*theme::SURFACE).corner_radius(theme::RADIUS + 1).inner_margin(egui::Margin::same(4)).show(ui, |ui| {
                     ui.set_width(SIDEBAR_WIDTH - 8.0);
                     ui.set_min_height(384.0);
                     ui.vertical(|ui| {
@@ -196,6 +196,11 @@ impl PreferencesWindow {
 
     fn appearance(&mut self, ui: &mut egui::Ui) {
         let d = &mut self.draft;
+        row(ui, "Style", |ui| {
+            egui::ComboBox::from_id_salt("prefs interface style").selected_text(d.interface_style.title()).width(180.0).show_ui(ui, |ui| {
+                for s in prefs::InterfaceStyle::ALL { ui.selectable_value(&mut d.interface_style, s, s.title()); }
+            });
+        });
         row(ui, "Interface size", |ui| {
             // In steps of 10 %, from 90 % to 150 %.
             let mut percent = (d.ui_scale * 100.0).round() as i64;
@@ -381,7 +386,7 @@ fn section_button(ui: &mut egui::Ui, page: Page, chosen: bool) -> egui::Response
     } else if r.hovered() {
         p.rect_filled(rect, theme::RADIUS, theme::HOVER);
     }
-    let colour = if chosen { egui::Color32::WHITE } else if r.hovered() { theme::TEXT } else { theme::TEXT_DIM };
+    let colour = if chosen { egui::Color32::WHITE } else if r.hovered() { *theme::TEXT } else { *theme::TEXT_DIM };
     p.text(egui::pos2(rect.left() + 20.0, rect.center().y), egui::Align2::CENTER_CENTER, page.icon(), egui::FontId::proportional(theme::ICON_SIZE - 1.0),
         if chosen { theme::ACCENT } else { colour });
     p.text(egui::pos2(rect.left() + 36.0, rect.center().y), egui::Align2::LEFT_CENTER, page.title(), egui::FontId::proportional(theme::TEXT_SIZE), colour);

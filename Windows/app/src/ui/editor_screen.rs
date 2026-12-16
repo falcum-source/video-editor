@@ -436,7 +436,7 @@ impl EditorScreen {
         egui::TopBottomPanel::bottom("editor-status")
             .exact_height(theme::STATUS_HEIGHT)
             .show_separator_line(false)
-            .frame(egui::Frame::new().fill(theme::BG).inner_margin(Margin::symmetric(10, 0)))
+            .frame(egui::Frame::new().fill(*theme::BG).inner_margin(Margin::symmetric(10, 0)))
             .show(ctx, |ui| self.status(ui));
         self.workspace_area(ctx, frames, waveforms);
         if std::mem::take(&mut self.voice_toggle) { self.voice.toggle(&mut self.editor, waveforms); }
@@ -523,7 +523,7 @@ impl EditorScreen {
     /// Everything under the menu bar: the docked panels of the workspace in use (or one panel maximised).
     fn workspace_area(&mut self, ctx: &egui::Context, frames: &FrameServer, waveforms: &Waveforms) {
         let mut viewer_out = Requests::default();
-        egui::CentralPanel::default().frame(egui::Frame::new().fill(theme::BG)).show(ctx, |ui| {
+        egui::CentralPanel::default().frame(egui::Frame::new().fill(*theme::BG)).show(ctx, |ui| {
             if let Some(panel) = self.maximized.filter(|p| self.workspaces.shows(*p)) {
                 // As Premiere's `: the panel fills the window until ` is pressed again.
                 let mut viewer = Viewer { s: self, ctx, frames, waveforms, out: &mut viewer_out };
@@ -659,10 +659,10 @@ impl EditorScreen {
         ui.scope(|ui| {
             // As wide as the name (while typing too), within reason.
             let font = egui::FontId::proportional(theme::TEXT_SIZE);
-            let text_width = ui.painter().layout_no_wrap(self.name.clone(), font.clone(), theme::TEXT).size().x;
+            let text_width = ui.painter().layout_no_wrap(self.name.clone(), font.clone(), *theme::TEXT).size().x;
             let width = (text_width + 12.0).clamp(80.0, 300.0);
             let name = ui.add(egui::TextEdit::singleline(&mut self.name).frame(false).desired_width(width)
-                .font(font).text_color(theme::TEXT_DIM).margin(egui::vec2(2.0, 1.0)).hint_text("Project name"));
+                .font(font).text_color(*theme::TEXT_DIM).margin(egui::vec2(2.0, 1.0)).hint_text("Project name"));
             name.widget_info(|| egui::WidgetInfo::text_edit(true, self.name.clone(), "", "Project name"));
             let name = name.on_hover_text("The project's name: click to rename it");
             if name.lost_focus() {
