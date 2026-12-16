@@ -110,6 +110,12 @@ pub struct EditorScreen {
     multicam_dialog: super::multicam::MulticamDialog,
     /// The newest backup copy's time, read from the disk now and then (not every frame) for the status bar.
     backup_seen: Option<(std::time::Instant, Option<std::time::SystemTime>)>,
+    /// The Timeline panel's sequence tabs (None: the main sequence), the one shown last, where each one's playhead
+    /// was, and a tab being renamed.
+    seq_tabs: Vec<Option<editor_core::Id>>,
+    tab_shown: Option<editor_core::Id>,
+    tab_playheads: HashMap<Option<editor_core::Id>, Time>,
+    renaming_tab: Option<(editor_core::Id, String)>,
     /// Find a command (Ctrl+Shift+P).
     palette: super::command_palette::CommandPalette,
     /// Edit → Preferences.
@@ -131,7 +137,7 @@ impl EditorScreen {
             new_workspace: None, speed: None, show_about: false,
             clipboard: Default::default(), shuttle: 0.0, go: None, analysis: Default::default(), source: Default::default(), clip_tools: Default::default(), relink: Default::default(),
             mixer: Default::default(), angles: Default::default(), multicam_view: false, multicam_dialog: Default::default(),
-            preferences: Default::default(), palette: Default::default(), backup_seen: None,
+            preferences: Default::default(), palette: Default::default(), seq_tabs: vec![None], tab_shown: None, tab_playheads: HashMap::new(), renaming_tab: None, backup_seen: None,
             render_cache: Default::default(),
         }
     }
@@ -212,6 +218,21 @@ impl EditorScreen {
             "floating" => self.workspaces.focus(Panel::Scopes),
             "maximised" => self.maximized = Some(Panel::Timeline),
             "command-palette" => self.palette.set_up_demo("panel"),
+            "sequences" => {
+                // A second sequence with a clip in it, on its own tab beside the main one, and open in the Source
+                // monitor to edit into the main sequence.
+                let mut made = None;
+                self.editor.edit("Demo", |p: &mut Project| { made = Some(p.new_sequence("B-roll")?); Ok(()) });
+                if let Some(id) = made {
+                    self.go_to_tab(Some(id));
+                    let video = self.editor.project().media.iter().find(|m| m.kind == editor_core::MediaKind::Video).map(|m| m.id);
+                    if let Some(v) = video {
+                        self.editor.edit("Demo", |p: &mut Project| { let t = p.tracks[0].id; p.insert(v, t, Time::ZERO, editor_core::PlaceMode::Overwrite, false).map(|_| ()) });
+                    }
+                    self.go_to_tab(None);
+                    self.open_source(id);
+                }
+            }
             // High contrast at 120 %, with Preferences open on Appearance.
             "appearance" => {
                 crate::prefs::use_for_now(crate::prefs::Prefs { ui_scale: 1.2, high_contrast: true, ..crate::prefs::get() });
@@ -531,19 +552,6 @@ impl EditorScreen {
             self.analysis.preview_overlay(&mut program, &self.editor, frame);
             shuttle_badge(&program, frame, self.shuttle);
             proxy_tag(&program, frame, &self.editor, &self.preview.proxies);
-        } else if self.source.is_open() {
-            // As Premiere: the Source monitor on the left, the Program monitor on the right.
-            let split = rect.left() + rect.width() / 2.0;
-            let (left, right) = (egui::Rect::from_min_max(rect.min, egui::pos2(split - 1.0, rect.max.y)),
-                egui::Rect::from_min_max(egui::pos2(split, rect.min.y), rect.max));
-            ui.painter().vline(split - 0.5, rect.y_range(), egui::Stroke::new(1.0_f32, theme::LINE));
-            let mut source = ui.new_child(egui::UiBuilder::new().max_rect(left));
-            self.source.ui(&mut source, left, &mut self.editor, frames, &self.preview.proxies);
-            let mut program = ui.new_child(egui::UiBuilder::new().max_rect(right));
-            let frame = self.preview.ui(&mut program, &mut self.editor, frames);
-            self.analysis.preview_overlay(&mut program, &self.editor, frame);
-            shuttle_badge(&program, frame, self.shuttle);
-            proxy_tag(&program, frame, &self.editor, &self.preview.proxies);
         } else {
             let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect));
             let frame = self.preview.ui(&mut child, &mut self.editor, frames);
@@ -817,6 +825,7 @@ impl EditorScreen {
         let playhead = e.playhead();
         match a {
             NewProject => self.go = Some(Go::NewProject),
+            NewSequence => self.run_new_sequence(),
             OpenProject => self.ask_for_project(ctx),
             Save => {
                 let wrote = e.save_now();
@@ -992,6 +1001,103 @@ impl EditorScreen {
                     if let Some(i) = self.editor.project().in_point { self.editor.seek(i); }
                 }
             }
+        }
+    }
+
+    // MARK: Sequence tabs
+
+    /// The Timeline panel's tabs, one per sequence opened (as Premiere's): click one to show it, + for a new sequence,
+    /// right-click to rename, duplicate, open in the Source monitor or close it. Each keeps its scroll, zoom and
+    /// playhead. A compound clip opened inside a sequence stays on that sequence's tab (its path shows below).
+    fn sequence_tabs(&mut self, ui: &mut egui::Ui) {
+        let root = self.editor.root_project();
+        self.seq_tabs.retain(|t| t.is_none_or(|id| root.nested_sequence(id).is_some()));
+        let current = self.editor.sequence_root();
+        if !self.seq_tabs.contains(&current) { self.seq_tabs.push(current); }
+        if current != self.tab_shown {
+            self.timeline.switch_tab(self.tab_shown, current);
+            self.tab_shown = current;
+        }
+        let names: Vec<(Option<editor_core::Id>, String)> = self.seq_tabs.iter().map(|&t| (t, match t {
+            None => "Main sequence".to_string(),
+            Some(id) => root.nested_sequence(id).map(|s| s.name.clone()).unwrap_or_default(),
+        })).collect();
+        let mut go = None;
+        let mut action: Option<(&str, editor_core::Id)> = None;
+        let mut new = false;
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 0.0;
+            for (tab, name) in &names {
+                if let (Some(id), Some((rid, text))) = (tab, self.renaming_tab.as_mut()) {
+                    if id == rid {
+                        let field = ui.add(egui::TextEdit::singleline(text).desired_width(140.0));
+                        if !field.has_focus() && !field.lost_focus() { field.request_focus(); }
+                        if field.lost_focus() { action = Some(("rename", *id)); }
+                        continue;
+                    }
+                }
+                let on = *tab == current;
+                let r = widgets::tab(ui, if tab.is_some() { icons::LAYERS } else { icons::FILM }, name, on, true);
+                if r.clicked() && !on { go = Some(*tab); }
+                if let Some(id) = tab {
+                    r.context_menu(|ui| {
+                        if widgets::menu_item(ui, "Rename", "", true) { action = Some(("start-rename", *id)); ui.close(); }
+                        if widgets::menu_item(ui, "Duplicate", "", true) { action = Some(("duplicate", *id)); ui.close(); }
+                        if widgets::menu_item(ui, "Open in Source monitor", "", true) { action = Some(("source", *id)); ui.close(); }
+                        ui.separator();
+                        if widgets::menu_item(ui, "Close tab", "", true) { action = Some(("close", *id)); ui.close(); }
+                    });
+                }
+            }
+            ui.add_space(4.0);
+            if widgets::icon_button(ui, icons::PLUS, &shortcuts::tip("New sequence", Action::NewSequence), true).clicked() { new = true; }
+        });
+        if new { self.run_new_sequence(); }
+        if let Some(t) = go { self.go_to_tab(t); }
+        match action {
+            Some(("start-rename", id)) => {
+                let name = self.editor.root_project().nested_sequence(id).map(|s| s.name.clone()).unwrap_or_default();
+                self.renaming_tab = Some((id, name));
+            }
+            Some(("rename", id)) => {
+                if let Some((_, name)) = self.renaming_tab.take() {
+                    self.editor.edit("Rename sequence", |p: &mut Project| p.rename_panel_item(id, &name).map_err(|_| editor_core::EditError::NoSuchSequence));
+                }
+            }
+            Some(("duplicate", id)) => {
+                self.go_to_tab(None);
+                let mut made = None;
+                if self.editor.edit("Duplicate sequence", |p: &mut Project| { made = Some(p.duplicate_sequence(id)?); Ok(()) }) {
+                    if let Some(copy) = made { self.go_to_tab(Some(copy)); }
+                }
+            }
+            Some(("source", id)) => self.open_source(id),
+            Some(("close", id)) => {
+                if current == Some(id) { self.go_to_tab(None); }
+                self.seq_tabs.retain(|t| *t != Some(id));
+            }
+            _ => {}
+        }
+    }
+
+    /// Shows a sequence's tab (opening the tab if it isn't), with the playhead where it was on it.
+    fn go_to_tab(&mut self, tab: Option<editor_core::Id>) {
+        let from = self.editor.sequence_root();
+        if from == tab && self.editor.open_sequence() == tab { return; }
+        self.tab_playheads.insert(from, self.editor.playhead());
+        if !self.editor.show_sequence(tab) { return; }
+        if !self.seq_tabs.contains(&tab) { self.seq_tabs.push(tab); }
+        if let Some(&t) = self.tab_playheads.get(&tab) { self.editor.seek(t); }
+        self.workspaces.focus(Panel::Timeline);
+    }
+
+    /// File → New sequence: an empty sequence on a tab of its own.
+    fn run_new_sequence(&mut self) {
+        // Sequences are made from the main timeline (the core's rule), so it is shown first.
+        self.go_to_tab(None);
+        let mut made = None;
+        if self.editor.edit("New sequence", |p: &mut Project| { made = Some(p.new_sequence("")?); Ok(()) }) {
+            if let Some(id) = made { self.go_to_tab(Some(id)); }
         }
     }
 
@@ -1242,7 +1348,10 @@ impl egui_dock::TabViewer for Viewer<'_> {
         match tab {
             Panel::Project => {
                 if s.bin.ui(ui, &mut s.editor, frames) { s.ask_for_media(ctx); }
-                if let Some(id) = s.bin.opened.take() { self.out.open_source = Some(id); }
+                if let Some(id) = s.bin.opened.take() {
+                    // A sequence opens on its own tab in the Timeline, as in Premiere; a file in the Source monitor.
+                    if s.editor.project().nested_sequence(id).is_some() { s.go_to_tab(Some(id)); } else { self.out.open_source = Some(id); }
+                }
             }
             Panel::Effects => {
                 if effects::ui(ui, &mut s.editor) { self.out.focus.push(Panel::EffectControls); }
@@ -1265,7 +1374,12 @@ impl egui_dock::TabViewer for Viewer<'_> {
                         .color(theme::TEXT_DIM)));
                 }
             }
-            Panel::Timeline => s.sequence(ui, ctx, frames, waveforms),
+            Panel::Timeline => {
+                s.sequence_tabs(ui);
+                // The sequence's toolbar and timeline in the room under the tabs (they paint from their top).
+                let mut rest = ui.new_child(egui::UiBuilder::new().max_rect(ui.available_rect_before_wrap()));
+                s.sequence(&mut rest, ctx, frames, waveforms);
+            }
             Panel::EffectControls => {
                 let analysis = &mut s.analysis;
                 s.inspector.ui(ui, &mut s.editor, |ui, editor| analysis.clip_cards(ui, editor));

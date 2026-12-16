@@ -13,7 +13,7 @@ use std::sync::{OnceLock, RwLock};
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Action {
     // File
-    NewProject, OpenProject, Save, Import, ImportProject, Export, CloseProject, Exit,
+    NewProject, NewSequence, OpenProject, Save, Import, ImportProject, Export, CloseProject, Exit,
     ArchiveProject, Versions, OpenArchive, ExportFrame, ExportGif, ExportForEditors, ExportChapters,
     // Edit
     Undo, Redo, Cut, Copy, Paste, Delete, RippleDelete, SelectAll, Deselect, Preferences,
@@ -47,9 +47,9 @@ pub enum Action {
 
 impl Action {
     /// Every action, in menu order.
-    pub const ALL: [Action; 125] = {
+    pub const ALL: [Action; 126] = {
         use Action::*;
-        [NewProject, OpenProject, Save, Import, ImportProject, Export, CloseProject, Exit,
+        [NewProject, NewSequence, OpenProject, Save, Import, ImportProject, Export, CloseProject, Exit,
          ArchiveProject, Versions, OpenArchive, ExportFrame, ExportGif, ExportForEditors, ExportChapters,
          Undo, Redo, Cut, Copy, Paste, Delete, RippleDelete, SelectAll, Deselect, Preferences,
          Split, SplitAll, RippleTrimPrevious, RippleTrimNext, Speed, DetachAudio, Unlink, Duplicate, AddTransition,
@@ -74,7 +74,7 @@ impl Action {
     pub fn title(self) -> &'static str {
         use Action::*;
         match self {
-            NewProject => "New project", OpenProject => "Open project…", Save => "Save", Import => "Import media…",
+            NewProject => "New project", NewSequence => "New sequence", OpenProject => "Open project…", Save => "Save", Import => "Import media…",
             ImportProject => "Import project…", Export => "Export…", CloseProject => "Close project", Exit => "Exit",
             ArchiveProject => "Archive project…", Versions => "Versions…", OpenArchive => "Open archive…",
             ExportFrame => "Export frame…", ExportGif => "Export GIF…",
@@ -119,7 +119,7 @@ impl Action {
     pub fn group(self) -> &'static str {
         use Action::*;
         match self {
-            NewProject | OpenProject | Save | Import | ImportProject | Export | CloseProject | Exit | ArchiveProject
+            NewProject | NewSequence | OpenProject | Save | Import | ImportProject | Export | CloseProject | Exit | ArchiveProject
             | Versions | OpenArchive | ExportFrame | ExportGif | ExportForEditors | ExportChapters => "File",
             Undo | Redo | Cut | Copy | Paste | Delete | RippleDelete | SelectAll | Deselect | Preferences => "Edit",
             Split | SplitAll | RippleTrimPrevious | RippleTrimNext | Speed | DetachAudio | Unlink | Duplicate
@@ -229,6 +229,8 @@ const fn k(action: Action, mods: Mods, key: Key) -> Binding { Binding { action, 
 /// users expect (Ctrl+Y, Backspace, the + key). Not Premiere's: Ctrl+T (add title) and F11 (full screen).
 pub const PREMIERE: &[Binding] = &[
     k(Action::NewProject, CTRL_ALT, Key::N),
+    // Premiere: Ctrl+N is a new sequence (a new project is Ctrl+Alt+N).
+    k(Action::NewSequence, CTRL, Key::N),
     k(Action::OpenProject, CTRL, Key::O),
     k(Action::Save, CTRL, Key::S),
     k(Action::Import, CTRL, Key::I),
