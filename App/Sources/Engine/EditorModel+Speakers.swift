@@ -297,6 +297,7 @@ extension EditorModel {
         for (number, window) in windows.enumerated() {
             try Task.checkCancellation()
             var captures: [Int: SpeakerCapture] = [:]
+            var gaps = Set<Int>()
             for (stream, track, source) in sources {
                 try Task.checkCancellation()
                 let offset = max(window.range.start, source.start)
@@ -304,7 +305,9 @@ extension EditorModel {
                 guard offset < limit else { continue }
                 let range = TimeRange(start: offset, end: limit)
                 let stereo = splitStereo ? try SplitStereo.read(asset: entry.asset, track: track, range: range) : nil
-                let pcm = splitStereo ? [] : try readMono(asset: entry.asset, track: track, range: range, alignToSource: true)
+                var decoded = IndexSet()
+                let pcm = splitStereo ? [] : try readMono(asset: entry.asset, track: track, range: range,
+                                                          alignToSource: true, decoded: &decoded)
                 for index in window.indices {
                     try Task.checkCancellation()
                     let word = words[index]
@@ -319,7 +322,10 @@ extension EditorModel {
                         if complete { result[index] = stereo.reading(a..<b, mediaID: item.id) }
                         continue
                     }
-                    guard b <= pcm.count else { continue }
+                    guard b <= pcm.count, decoded.contains(integersIn: a..<b) else {
+                        gaps.insert(index)
+                        continue
+                    }
                     if sources.count == 1 {
                         if complete { result[index] = SpeakerReading.measure(pcm[a..<b]) }
                     } else {
@@ -327,7 +333,7 @@ extension EditorModel {
                     }
                 }
             }
-            for (index, capture) in captures {
+            for (index, capture) in captures where !gaps.contains(index) {
                 result[index] = capture.resolve(mediaID: item.id, microphoneCount: separate ? streams.count : nil)
             }
             report(Double(number + 1) / Double(windows.count))
