@@ -82,13 +82,13 @@ final class PreviewQualityTests: XCTestCase {
         wide.name = "Playback stats in landscape"
         wide.lifetime = .keepAlways
         add(wide)
-        // Narrow landscape windows can keep the header instead of using the side-by-side layout.
-        if !preview.exists {
-            app.buttons["Layout"].tap()
-        }
-        XCTAssertTrue(preview.waitForExistence(timeout: 4))
+        // Rotation moves the phone's quality menu from Program to the fixed project bar.
+        // Both the compact bar and the full Program header must expose it directly.
+        guard preview.waitForHittable() else { return XCTFail("No reachable landscape preview quality menu") }
+        assertMinimumTouchTarget(preview)
+        XCTAssertEqual(preview.value as? String, original)
         preview.tap()
-        XCTAssertTrue(stats.waitForExistence(timeout: 4))
+        XCTAssertTrue(stats.waitForHittable())
         stats.tap()
         XCTAssertTrue(overlay.waitForNonExistence(timeout: 4))
     }

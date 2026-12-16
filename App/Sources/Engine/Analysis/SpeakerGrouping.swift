@@ -14,15 +14,18 @@ struct SpeakerReading: Sendable {
     let level: Double
     var microphone: SpeakerMicrophone? = nil
     var sourceID: UUID? = nil
+    // Quiet readings may support independent microphones, never pitch-only grouping.
+    var requiresIndependentMic = false
 
     private var recording: UUID? { sourceID ?? microphone?.mediaID }
 
     /// A word at 48 kHz. Average six samples at a time for the 8 kHz correlation search.
-    static func measure(_ pcm: ArraySlice<Float>) -> SpeakerReading? {
+    static func measure(_ pcm: ArraySlice<Float>, quietMic: Bool = false) -> SpeakerReading? {
         guard pcm.count >= 5_760 else { return nil }
         var pitches: [Double] = [], balances: [Double] = []
         var energy = 0.0, voicedEnergy = 0.0, frames = 0
         var x = [Double](repeating: 0, count: 320)
+        let floor = quietMic ? SpeechOverlap.quietMicMeanSquare * Double(x.count) : 0.003
         for start in stride(from: pcm.startIndex, through: pcm.endIndex - 1920, by: 1440) {
             var mean = 0.0
             for i in x.indices {
@@ -41,7 +44,7 @@ struct SpeakerReading: Sendable {
             }
             frames += 1
             energy += power
-            guard power.isFinite, power > 0.003, high > 0 else { continue }
+            guard power.isFinite, power > floor, high > 0 else { continue }
             // Take the first convincing peak to avoid mistaking a multiple of the period for a lower voice.
             var last = 0.0, previous = 0.0
             for lag in 22...110 {
@@ -67,9 +70,9 @@ struct SpeakerReading: Sendable {
         pitches.sort()
         balances.sort()
         let n = pitches.count
-        guard pitches[3*n/4] - pitches[n/4] < 3, !SpeechOverlap.likely(pcm) else { return nil }
+        guard pitches[3*n/4] - pitches[n/4] < 3, !SpeechOverlap.likely(pcm, quietMic: quietMic) else { return nil }
         return SpeakerReading(pitch: pitches[n/2], brightness: balances[n/2],
-                              level: 10 * log10(energy / Double(frames * x.count)))
+                              level: 10 * log10(energy / Double(frames * x.count)), requiresIndependentMic: quietMic)
     }
 
     /// Reject crosstalk: only use a microphone with a clear lead.
@@ -148,7 +151,9 @@ struct SpeakerReading: Sendable {
         let supported = byMic.filter { $0.value.count >= 3 }
         let sources = Dictionary(grouping: supported.keys, by: \.mediaID)
         let independent = Set(sources.filter { $0.value.count >= 2 }.keys)
-        guard !independent.isEmpty else { return acousticLabels(words, reserved: reserved) }
+        if independent.isEmpty && !words.contains(where: { $0.reading.requiresIndependentMic }) {
+            return acousticLabels(words, reserved: reserved)
+        }
         var result = words.map(\.speaker)
         let anchors = Dictionary(grouping: result.compactMap { $0 }, by: { $0 })
         var used = reserved.union(anchors.keys)
@@ -168,6 +173,9 @@ struct SpeakerReading: Sendable {
             for i in indices { result[i] = id }
             used.insert(id)
         }
+        // Unconfirmed quiet inputs cannot seed pitch groups or carry a
+        // correction into another group. Their manual numbers stay reserved.
+        for i in words.indices where words[i].reading.requiresIndependentMic { covered.insert(i) }
         let remaining = words.indices.filter { !covered.contains($0) }
         let protected = reserved.union(covered.compactMap { result[$0] })
         let rest = acousticLabels(remaining.map { words[$0] }, reserved: protected)

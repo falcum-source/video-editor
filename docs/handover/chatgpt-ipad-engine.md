@@ -65,11 +65,17 @@ master gain follow timeline keys with ramps between values. The mixer supports T
 Listen back after releasing the control. There is no live monitoring of a new pass during the drag.
 Thirteen focused DSP tests passed locally. Verify the encoded audio test on a Mac.
 
+## Auto Tone
+Basic Correction uses the selected clip’s ungraded frame and applies the six shared Auto Tone values
+in one undo step. Animated parameters get a key at the measured frame. Auto Colour in the grading
+tools still uses exposure and colour wheels. Verify both actions with a trimmed clip on device.
+
 ## Colour curves and secondary
 The inspector and renderer now include Hue vs Hue, Hue vs Luma, Luma vs Saturation and Saturation
 vs Saturation. The eyedropper samples a Rec. 709 thumbnail before secondary correction. The secondary
-supports mask modes, spatial blur, temperature, tint and contrast. Check preview and exported pixels
-on Apple hardware, including HDR highlights with a mask visible.
+supports mask modes, spatial blur, temperature, tint and contrast. The inspection mask stays in editable projects.
+Rendered copies omit the mask and keep the correction, including queued snapshots. Verify HDR output
+on Apple hardware.
 
 ## When the owner says "stop" (or "Claude is back")
 1. Commit and push what you have, even if it's unfinished (say so in the commit message).

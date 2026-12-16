@@ -224,10 +224,7 @@ extension EditorModel {
     private static func readSpeakers(_ entry: MediaLibrary.Loaded, item: MediaItem, streams: [Int],
                                      transcript: Transcript, indices: [Int],
                                      report: (Double) -> Void) async throws -> [Int: SpeakerReading] {
-        let separate = streams.count > 1 && streams.allSatisfy { index in
-            guard let stream = item.audioStream(index) else { return false }
-            return SpeakerCapture.individualMic(channels: stream.channels, name: stream.name)
-        }
+        var separate = streams.count > 1
         var result: [Int: SpeakerReading] = [:]
         let words = transcript.words
         let windows = SpeakerReadWindow.plan(words: words, indices: indices, length: entry.length)
@@ -236,6 +233,18 @@ extension EditorModel {
         for stream in streams {
             try Task.checkCancellation()
             guard let track = entry.audio(stream: stream) else { report(1); return [:] }
+            if separate {
+                // A saved route can have valid track IDs but no channel counts.
+                // Read only missing metadata from the selected source. Changing the
+                // project's stream list here could redirect automatic recognition.
+                var metadata = item.audioStream(stream)
+                if metadata?.channels == 0 {
+                    let actual = await MediaLibrary.audioStreams(of: [track]).first
+                    metadata?.channels = actual?.channels ?? 0
+                    if metadata?.name == nil { metadata?.name = actual?.name }
+                }
+                separate = SpeakerCapture.individualMic(channels: metadata?.channels ?? 0, name: metadata?.name)
+            }
             let source = try await track.load(.timeRange)
             guard source.start.isNumeric, source.duration.isNumeric else { report(1); return [:] }
             sources.append((stream, track, TimeRange(start: Time(source.start), duration: Time(source.duration))))

@@ -5,6 +5,11 @@ final class TrackMixerTests: XCTestCase {
     @MainActor
     func testRecordMasterVolumePointsAndClear() {
         continueAfterFailure = false
+        let device = XCUIDevice.shared
+        let previous = device.orientation
+        device.orientation = .portrait
+        defer { device.orientation = previous }
+
         let app = XCUIApplication()
         app.launchArguments = ["-demo"]
         app.launch()
@@ -30,6 +35,7 @@ final class TrackMixerTests: XCTestCase {
         XCTAssertEqual(key.label, "Add keyframe")
         app.buttons["mixer.fader.done"].tap()
         XCTAssertTrue(open.waitForHittable())
+        assertMinimumTouchTarget(open)
         XCTAssertEqual(open.value as? String, "0 keyframes")
     }
 

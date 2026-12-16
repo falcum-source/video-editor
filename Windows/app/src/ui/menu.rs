@@ -73,7 +73,7 @@ pub fn bar(ui: &mut egui::Ui, s: &MenuState) -> Option<Chosen> {
         ui.menu_button("Clip", |ui| items(ui, s, &[Some(Split), Some(SplitAll), None, Some(RippleTrimPrevious),
             Some(RippleTrimNext), None, Some(Speed), Some(Duplicate), None, Some(DetachAudio), Some(Unlink), None,
             Some(AddTransition), Some(AddAudioTransition), Some(AddTitle), None, Some(Nest), Some(Unnest), Some(OpenCompound),
-            Some(AddAdjustmentLayer), Some(CreateMulticam), None, Some(DetectBeats), Some(ClearBeats), Some(SplitAtScenes), Some(RemoveSilences), Some(FindHighlights), Some(AutoDuck), Some(ReduceNoise), Some(RemixMusic), Some(PrepareRemoveBackground), Some(GetCutoutModels), None, Some(AutoCaptions), Some(Stabilize),
+            Some(AddAdjustmentLayer), Some(CreateMulticam), None, Some(DetectBeats), Some(ClearBeats), Some(SplitAtScenes), Some(RemoveSilences), Some(SoundReview), Some(SourceShots), Some(FindHighlights), Some(AutoDuck), Some(ReduceNoise), Some(RemixMusic), Some(PrepareRemoveBackground), Some(GetCutoutModels), None, Some(AutoCaptions), Some(Stabilize),
             Some(TrackObject), Some(ReverseClip), None, Some(InsertSource), Some(OverwriteSource), Some(MakeSubclip), None, Some(Group), Some(Ungroup),
             Some(PipLayout), Some(ReplaceClip)], o));
         ui.menu_button("Sequence", |ui| {
@@ -86,7 +86,7 @@ pub fn bar(ui: &mut egui::Ui, s: &MenuState) -> Option<Chosen> {
             ui.menu_button("Tools", |ui| items(ui, s, &[Some(ToolSelect), Some(ToolRazor), Some(ToolRipple), Some(ToolRoll),
                 Some(ToolSlip), Some(ToolSlide)], o));
             ui.separator();
-            items(ui, s, &[Some(ZoomIn), Some(ZoomOut), Some(ZoomFit), None, Some(ToggleSnap), Some(SnapToBeats), None, Some(CloseCompound)], o);
+            items(ui, s, &[Some(ZoomIn), Some(ZoomOut), Some(ZoomFit), None, Some(ToggleSnap), Some(SnapToBeats), Some(RemixTrim), None, Some(CloseCompound)], o);
         });
         ui.menu_button("View", |ui| {
             items(ui, s, &[Some(TogglePlaybackStats)], o);

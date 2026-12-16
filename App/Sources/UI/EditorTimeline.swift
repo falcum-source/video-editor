@@ -182,6 +182,8 @@ final class TimelineSurface: UIView, UIScrollViewDelegate {
                 self?.chooseTool(option)
             }
             action.subtitle = option.instruction
+            action.accessibilityLabel = option.rawValue
+            action.accessibilityHint = option.instruction
             return action
         } + [duplicate])
         updateHandleLabels(rate: scale.rate)
@@ -324,7 +326,11 @@ final class TimelineSurface: UIView, UIScrollViewDelegate {
             model.closeGaps(on: trackID)
         }
         close.subtitle = "Includes the leading gap. Linked and sync-locked tracks follow."
-        actions.append(close)
+        close.accessibilityLabel = close.title
+        close.accessibilityHint = close.subtitle
+        // Prioritise the available edit before the track toggles on a short screen.
+        if close.attributes.contains(.disabled) { actions.append(close) }
+        else { actions.insert(close, at: 0) }
         let sameKind = rows.filter { $0.kind == track.kind }
         if let index = sameKind.firstIndex(where: { $0.id == track.id }) {
             // Video tracks are displayed topmost first. Audio tracks use project order.
@@ -633,7 +639,7 @@ final class TimelineSurface: UIView, UIScrollViewDelegate {
         guard !copyOnDrag else { return }
         if tool.usesBody {
             let frame = scroll.convert(view.frame, to: self).intersection(scroll.frame)
-            guard !frame.isNull, frame.height >= 44 else { return }
+            guard !frame.isNull, frame.height >= 44, scroll.frame.width >= 44 else { return }
             bodyHandle.center = CGPoint(x: min(max(frame.midX, scroll.frame.minX + 22), scroll.frame.maxX - 22),
                                         y: frame.midY)
             showBody = true
@@ -641,28 +647,27 @@ final class TimelineSurface: UIView, UIScrollViewDelegate {
         }
         let left = scroll.frame.midX + scale.x(clip.start) - scroll.contentOffset.x
         let right = scroll.frame.midX + scale.x(clip.end) - scroll.contentOffset.x
-        // Keep both 44-point drag targets reachable at the first and last compact row.
         let rowCenter = scroll.convert(view.center, to: self).y
-        guard rowCenter >= scroll.frame.minY, rowCenter <= scroll.frame.maxY else { return }
-        let y = scroll.frame.height >= 88
-            ? min(max(rowCenter, scroll.frame.minY + 44), scroll.frame.maxY - 44)
-            : rowCenter
-        let first = left + scale.x(clip.fadeIn)
-        let last = right - scale.x(clip.fadeOut)
-        let offset = max(0, (44 - (last - first)) / 2)
-        for (handle, x) in [(fadeIn, first - offset), (fadeOut, last + offset)] where tool == .select {
-            let center = CGPoint(x: x, y: y - 22)
-            guard scroll.frame.insetBy(dx: 0, dy: 22).contains(center) else { continue }
-            handle.center = center
-            if handle === fadeIn { showIncoming = true } else { showOutgoing = true }
+        guard let layout = TimelineHandleLayout(viewport: scroll.frame, rowCenter: rowCenter, fades: tool == .select)
+        else { return }
+        if let top = layout.fadeTop {
+            let fades = layout.centers(left + scale.x(clip.fadeIn), right - scale.x(clip.fadeOut))
+            if let x = fades.left {
+                fadeIn.center = CGPoint(x: x, y: top + 22)
+                showIncoming = true
+            }
+            if let x = fades.right {
+                fadeOut.center = CGPoint(x: x, y: top + 22)
+                showOutgoing = true
+            }
         }
-        guard y >= scroll.frame.minY, y <= scroll.frame.maxY - 44 else { return }
-        let spread = max(0, (44 - (right - left)) / 2)
-        for (handle, x) in [(startHandle, left - spread), (endHandle, right + spread)] {
-            guard x >= scroll.frame.minX, x <= scroll.frame.maxX else { continue }
-            handle.center = CGPoint(x: x, y: y + 22)
-            let height = min(42, max(10, rowCenter + rowHeight / 2 - 3 - y))
-            handle.subviews.first?.frame = CGRect(x: 18, y: 0, width: 8, height: height)
+        let trims = layout.centers(left, right)
+        for (handle, center, edge) in [(startHandle, trims.left, left), (endHandle, trims.right, right)] {
+            guard let x = center else { continue }
+            handle.center = CGPoint(x: x, y: layout.trimTop + 22)
+            let height = min(42, max(10, rowCenter + rowHeight / 2 - 3 - layout.trimTop))
+            let barX = min(max(edge - x + 18, 0), 36)
+            handle.subviews.first?.frame = CGRect(x: barX, y: 0, width: 8, height: height)
             if handle === startHandle { showStart = true } else { showEnd = true }
         }
     }
@@ -711,7 +716,8 @@ final class TimelineSurface: UIView, UIScrollViewDelegate {
                 view.showFades(current, scale: scale, left: view.frame.minX - scroll.bounds.width / 2)
                 let length = incoming ? current.fadeIn : current.fadeOut
                 let time = incoming ? current.start + length : current.end - length
-                pan.view?.center.x = scroll.frame.midX + scale.x(time) - scroll.contentOffset.x
+                let x = scroll.frame.midX + scale.x(time) - scroll.contentOffset.x
+                pan.view?.center.x = min(max(x, scroll.frame.minX + 22), scroll.frame.maxX - 22)
             }
         case .failed, .cancelled:
             if activeRecognizer === pan { finishFade(cancel: true) }

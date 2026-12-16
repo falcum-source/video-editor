@@ -16,6 +16,7 @@ struct TranscriptPanel: View {
     @State private var censor = false
     @State private var changedCensoredAudio = false
     @State private var confirmReplacement: TranscriptRequest?
+    @State private var quietReplacement: TranscriptReplacement?
     @State private var starting = false
     @State private var error: String?
     @State private var document: TranscriptDocument?
@@ -125,6 +126,18 @@ struct TranscriptPanel: View {
         ), titleVisibility: .visible, presenting: confirmReplacement) { request in
             Button("Transcribe again", role: .destructive) { transcribe(request) }
         }
+        .alert("Some saved words may be missing", isPresented: Binding(
+            get: { quietReplacement != nil }, set: { if !$0 { quietReplacement = nil } }
+        ), presenting: quietReplacement) { replacement in
+            Button("Keep saved transcript", role: .cancel) { replacement.discard() }
+            Button("Replace anyway", role: .destructive) {
+                model.acceptTranscriptReplacement(replacement)
+                showError()
+            }
+        } message: { replacement in
+            let at = model.project.settings.frameRate.timecode(replacement.missed)
+            Text("The new transcript has a gap near \(at) where the saved one has words. Replacing it removes the saved words and corrections. This cannot be undone.")
+        }
         .alert(speakerChange?.title ?? "Assign speaker", isPresented: Binding(
             get: { speakerChange != nil }, set: { if !$0 { speakerChange = nil } }
         ), presenting: speakerChange) { change in
@@ -166,7 +179,11 @@ struct TranscriptPanel: View {
             let code = Locale(identifier: language).language.languageCode?.identifier ?? "en"
             TranscriptCleanup(model: model, language: code)
         }
-        .onDisappear { model.player.pause() }
+        .onDisappear {
+            quietReplacement?.discard()
+            quietReplacement = nil
+            model.player.pause()
+        }
     }
 
     private var savedStreams: [Int] {
@@ -321,7 +338,7 @@ struct TranscriptPanel: View {
         error = nil
         Task { @MainActor in
             defer { starting = false }
-            await model.transcribe(request)
+            await model.transcribe(request) { quietReplacement = $0 }
             showError()
         }
     }

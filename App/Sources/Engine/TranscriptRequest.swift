@@ -43,6 +43,20 @@ struct TranscriptRequest {
         return nil
     }
 
+    /// Quiet speech can fall below the energy threshold. A saved word well
+    /// inside a new gap is independent evidence to check before overwriting.
+    func quietLoss(in result: Transcript) -> Time? {
+        let id = result.mediaID
+        guard originals[id] != nil, let item = project.mediaItem(id) else { return nil }
+        let span = TimeRange(start: .zero, duration: item.duration)
+        let tolerance = Time(seconds: 0.35)
+        let gaps = TranscriptCoverage.gaps(in: span, words: result.words.lazy.map(\.range)).map {
+            TimeRange(start: $0.start == .zero ? .zero : $0.start + tolerance,
+                      end: $0.end == span.end ? span.end : $0.end - tolerance)
+        }
+        return missedSavedWord(id, gaps: gaps)
+    }
+
     func savedStreams(_ id: UUID) -> [Int] { routes[id] ?? [] }
 
     func requiresDevice(_ id: UUID, currentPreference: Bool) -> Bool {
@@ -57,5 +71,54 @@ struct TranscriptRequest {
               transcript == originals[id], (streams ?? []) == savedStreams(id) else { return false }
         // A timeline request covers only the clips present when it was made.
         return source != nil || (current.focusedSequence == project.focusedSequence && current.tracks == project.tracks)
+    }
+}
+
+/// A tentative replacement that dropped a previously transcribed passage. The saved
+/// file stays untouched until the editor chooses the new version.
+@MainActor
+final class TranscriptReplacement {
+    let request: TranscriptRequest
+    let result: Transcript
+    let streams: [Int]
+    let missed: Time
+    private let run: Int
+    private var pending = true
+
+    init(request: TranscriptRequest, result: Transcript, streams: [Int], missed: Time, run: Int) {
+        self.request = request
+        self.result = result
+        self.streams = streams
+        self.missed = missed
+        self.run = run
+    }
+
+    func discard() { pending = false }
+
+    /// Cancelled alerts and callbacks from a previous transcription must not
+    /// replace anything, even if both runs started with identical words.
+    func claim(currentRun: Int) -> Bool {
+        defer { discard() }
+        return pending && run == currentRun
+    }
+}
+
+/// A successful recognition can still return only the opening and closing words.
+/// Use the same four-second threshold as the retry pass, including quiet gaps
+/// which did not trigger that pass. The supplied word ranges are in time order.
+enum TranscriptCoverage {
+    static func gaps(in span: TimeRange, words: some Sequence<TimeRange>) -> [TimeRange] {
+        var cursor = span.start
+        var gaps: [TimeRange] = []
+        func append(until end: Time) {
+            if end - cursor >= Time(seconds: 4) { gaps.append(TimeRange(start: cursor, end: end)) }
+        }
+        for range in words {
+            if range.start >= span.end { break }
+            append(until: range.start)
+            cursor = max(cursor, range.end)
+        }
+        append(until: span.end)
+        return gaps
     }
 }

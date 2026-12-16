@@ -12,7 +12,7 @@ struct NearbySheet: View {
             ScrollView {
                 VStack(spacing: 14) {
                     Image(systemName: "lock.shield").font(.largeTitle).foregroundStyle(.mint)
-                    Text(transfer.question ?? transfer.status)
+                    Text(verbatim: transfer.question?.text ?? transfer.status)
                         .font(transfer.question == nil ? .body : .title3.monospacedDigit().bold())
                         .multilineTextAlignment(.center)
                     if let progress = transfer.progress {
@@ -21,8 +21,11 @@ struct NearbySheet: View {
                     }
                     if transfer.busy {
                         if let question = transfer.question {
-                            Button(question.hasPrefix("Compare") ? "Codes match" : "Accept") { transfer.confirm() }
-                                .buttonStyle(.borderedProminent)
+                            Button(question.text.hasPrefix("Compare") ? "Codes match" : "Accept") {
+                                transfer.confirm(question.id)
+                            }
+                            .id(question.id)
+                            .buttonStyle(.borderedProminent)
                         }
                         ForEach(transfer.peers, id: \.self) { peer in
                             if case .service(let name, _, _, _) = peer {

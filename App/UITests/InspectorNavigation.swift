@@ -16,10 +16,14 @@ extension XCUIApplication {
 
     @MainActor
     func trimCommand(_ title: String) -> XCUIElement {
-        // UIKit includes UIAction.subtitle in the spoken name on some iOS releases.
-        descendants(matching: .any).matching(NSPredicate(
-            format: "label BEGINSWITH %@ AND (elementType == %d OR elementType == %d)", title,
-            Int(XCUIElement.ElementType.button.rawValue), Int(XCUIElement.ElementType.menuItem.rawValue)
+        // UIKit can expose the row as a menu item, a button with its subtitle,
+        // or a separate title. Never choose a similarly named toolbar action.
+        let escaped = NSRegularExpression.escapedPattern(for: title)
+        let pattern = "(?s)^" + escaped + "(?:$|[,.:\\n].*|\\s+(?:Trim|Move|Change|Hold|Includes)\\b.*)"
+        return descendants(matching: .any).matching(NSPredicate(
+            format: "(identifier == %@ OR label MATCHES %@) AND (elementType == %d OR elementType == %d OR elementType == %d)",
+            title, pattern, Int(XCUIElement.ElementType.button.rawValue), Int(XCUIElement.ElementType.menuItem.rawValue),
+            Int(XCUIElement.ElementType.staticText.rawValue)
         )).firstMatch
     }
 }

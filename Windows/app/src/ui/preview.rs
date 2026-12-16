@@ -60,12 +60,16 @@ pub struct Preview {
     pub zoom: Option<f32>,
     pan: egui::Vec2,
     pub compare: super::monitor_view::Compare,
+    pub before_shows: super::monitor_view::Before,
+    /// Where the split line is, a share of the frame's width (None: the middle).
+    pub split: Option<f32>,
     pub safe_margins: bool,
     pub guides: bool,
     /// A tall site whose covered areas are shaded over the picture.
     pub safe_site: Option<editor_core::platform_presets::SocialPlatform>,
-    /// The selected clip's picture without its look, for "before", and its texture.
-    before: Option<(Arc<Frame>, TextureHandle)>,
+    /// The selected clip's picture for "before", what it was made from (the decoded frame, and a key of the clip's
+    /// effects and masks and of what "before" shows), and its texture.
+    before: Option<(Arc<Frame>, u64, TextureHandle)>,
     stats: PlaybackStats,
     /// Automatic quality made adaptive (editor_core::adaptive_preview): a level down while playing drops frames, back
     /// up after a calm stretch.
@@ -162,20 +166,28 @@ struct Adaptive {
 
 impl Adaptive {
     /// Called every draw: playing starting and stopping, and once a second while playing a measurement.
-    fn update(&mut self, stats: &PlaybackStats, playing: bool, rate: f64, now: Instant) {
+    /// `render_times` gives how long the full frames drawn since it was last called took (average and slowest, in
+    /// milliseconds; None when none was: a single picture is only decoded, which frames skipped tell of).
+    fn update(&mut self, stats: &PlaybackStats, playing: bool, rate: f64, now: Instant,
+              mut render_times: impl FnMut() -> Option<(f64, f64)>) {
         let seconds = now.duration_since(*self.clock.get_or_insert(now)).as_secs_f64();
         match (playing, self.playing) {
-            (true, false) => { self.policy.playback_started(seconds); self.last = Some(now); }
+            (true, false) => {
+                self.policy.playback_started(seconds);
+                self.last = Some(now);
+                // Frames drawn while paused or scrubbing don't count.
+                render_times();
+            }
             (false, true) => self.policy.playback_stopped(),
             _ => {}
         }
         self.playing = playing;
         if !playing || self.last.is_some_and(|l| now.duration_since(l) < Duration::from_secs(1)) { return; }
         self.last = Some(now);
-        // No drawing times are measured here: frames skipped and the pictures a second decide.
+        let (average, slowest) = render_times().unwrap_or((0.0, 0.0));
         let sample = editor_core::adaptive_preview::PlaybackSample {
-            frames_per_second: stats.fps(), target_frames_per_second: rate, average_render_milliseconds: 0.0,
-            slowest_render_milliseconds: 0.0, dropped_frames: stats.dropped as i64, frames_drawn: stats.count as i64,
+            frames_per_second: stats.fps(), target_frames_per_second: rate, average_render_milliseconds: average,
+            slowest_render_milliseconds: slowest, dropped_frames: stats.dropped as i64, frames_drawn: stats.count as i64,
         };
         self.policy.observe(&sample, seconds);
     }
@@ -220,7 +232,45 @@ pub fn place_picture(area: Rect, w: f32, h: f32, transform: &editor_core::ClipTr
     Rect::from_center_size(centre, size)
 }
 
+/// What the quality box says: a short label ("Auto 70% · proxy · 12 dropped") and, for its tooltip, why.
+pub fn quality_indicator(quality: PreviewQuality, scale: f64, reason: editor_core::adaptive_preview::AdaptiveReason, proxies_in_use: bool,
+                         playing: bool, dropped: u64) -> (String, String) {
+    use editor_core::adaptive_preview::AdaptiveReason as R;
+    let lowered = quality == PreviewQuality::Automatic && scale < 0.995;
+    let mut label = match quality {
+        PreviewQuality::Automatic if lowered => format!("Auto {:.0}%", scale * 100.0),
+        q => q.title().to_string(),
+    };
+    let mut why = match quality {
+        PreviewQuality::Automatic if lowered => format!("Automatic quality is drawing at {:.0}% of the usual size{}.", scale * 100.0, match reason {
+            R::DroppedFrames => ", because frames were skipped while playing",
+            R::SlowFrames => ", because frames took too long to draw",
+            R::Heat => ", because the computer is hot",
+            R::LowPower => ", because power saving is on",
+            R::Memory => ", because memory is short",
+            _ => "",
+        }),
+        PreviewQuality::Automatic => "Automatic quality draws as sharp as the monitor shows, and gets smaller by itself if playing struggles.".to_string(),
+        q => format!("The preview is fixed at {} of the project's size.", q.title()),
+    };
+    if proxies_in_use {
+        label.push_str(" · proxy");
+        why.push_str(" Smaller proxy files stand in for the originals while you edit; exports use the originals.");
+    }
+    if playing && dropped > 0 {
+        label.push_str(&format!(" · {dropped} dropped"));
+        why.push_str(&format!(" {dropped} frame{} skipped since playing began.", if dropped == 1 { " was" } else { "s were" }));
+    }
+    why.push_str(" Click to change it. Exports are always full quality.");
+    (label, why)
+}
+
 impl Preview {
+    /// The quality box's label and tooltip for what the preview is doing now.
+    pub fn quality_status(&self, quality: PreviewQuality) -> (String, String) {
+        quality_indicator(quality, self.adaptive.policy.scale(), self.adaptive.policy.reason(), !self.proxies.is_empty(), self.stats.playing(), self.stats.dropped)
+    }
+
     /// The widest picture to ask for: the quality's, and for Automatic smaller while playing struggles.
     fn max_width(&self, project_width: i64, shown: f32) -> u32 {
         let width = self.quality.max_width(project_width, shown);
@@ -275,7 +325,9 @@ impl Preview {
         let frame = editor.project().frame();
         self.stats.update(editor.is_playing(), editor.playhead(), frame, new_picture, Instant::now());
         if editor.is_playing() { self.stats.note_on_time(editor.playhead(), frame, self.on_time); }
-        self.adaptive.update(&self.stats, editor.is_playing(), editor.project().settings.frame_rate.per_second(), Instant::now());
+        let program = &self.program;
+        self.adaptive.update(&self.stats, editor.is_playing(), editor.project().settings.frame_rate.per_second(), Instant::now(),
+                             || program.as_ref().and_then(|p| p.take_render_times()));
         if self.show_stats { self.stats_overlay(&painter, screen, editor); }
         let transport = Rect::from_min_max(egui::pos2(full.min.x, screen.max.y), full.max);
         ui.painter().rect_filled(transport, 0, theme::SURFACE);
@@ -466,8 +518,9 @@ impl Preview {
         (matches!(kind, MediaKind::Video | MediaKind::Image) && c.range().contains(editor.playhead())).then(|| c.clone())
     }
 
-    /// "Before": the selected clip's picture as it comes from its file, without its colour or effects, fitted in
-    /// the left half (side by side) or over the left half of the picture (split). Nothing when no clip is chosen.
+    /// "Before": the selected clip's picture without its colour (its effects and masks drawn), or as it comes from
+    /// its file, fitted in the left half (side by side) or over the picture left of the split line, which can be
+    /// dragged. Nothing when no clip is chosen.
     fn draw_before(&mut self, ui: &egui::Ui, painter: &egui::Painter, area: Rect, side: Option<Rect>, editor: &Editor, frames: &FrameServer) {
         use super::monitor_view::{self as view, Compare};
         if self.compare == Compare::Off { self.before = None; return; }
@@ -477,16 +530,35 @@ impl Preview {
         let path = self.proxies.get(&item.id).cloned().unwrap_or_else(|| editor.media_path(item));
         let width = self.max_width(p.settings.width, area.width() * ui.ctx().pixels_per_point());
         let t = clip.source_time(editor.playhead());
+        // Without its colour: the clip's effects and masks drawn on the frame as the export draws them (the frame
+        // changes with the playhead, and keyframed effects with it).
+        let plain = (self.before_shows == view::Before::WithoutColor).then(|| {
+            let mut c = clip.clone();
+            c.color = serde_json::json!({});
+            c
+        });
+        let key = {
+            use std::hash::{Hash, Hasher};
+            let mut h = std::collections::hash_map::DefaultHasher::new();
+            if let Some(c) = &plain { (c.effects.len(), serde_json::to_string(&c.effects).ok(), serde_json::to_string(&c.masks).ok(), editor.playhead().0).hash(&mut h); }
+            h.finish()
+        };
         if let Some(frame) = frames.frame(&path, t, editor.is_playing(), width).filter(|f| f.card.is_none() && !f.rgba.is_empty()) {
-            if !self.before.as_ref().is_some_and(|(f, _)| Arc::ptr_eq(f, &frame)) {
-                let image = egui::ColorImage::from_rgba_unmultiplied([frame.width as usize, frame.height as usize], &frame.rgba);
+            if !self.before.as_ref().is_some_and(|(f, k, _)| Arc::ptr_eq(f, &frame) && *k == key) {
+                let mut rgba = frame.rgba.to_vec();
+                if let Some(c) = &plain {
+                    let luts = crate::render::lut::LutLibrary::new(None);
+                    let shown = (p.settings.width.max(1) as u32, p.settings.height.max(1) as u32);
+                    crate::render::process_rgba(&mut rgba, frame.width, frame.height, c, editor.playhead(), shown, 1.0, &luts);
+                }
+                let image = egui::ColorImage::from_rgba_unmultiplied([frame.width as usize, frame.height as usize], &rgba);
                 match self.before.take() {
-                    Some((_, mut tex)) => { tex.set(image, TextureOptions::LINEAR); self.before = Some((frame, tex)); }
-                    None => { let tex = ui.ctx().load_texture("preview-before", image, TextureOptions::LINEAR); self.before = Some((frame, tex)); }
+                    Some((_, _, mut tex)) => { tex.set(image, TextureOptions::LINEAR); self.before = Some((frame, key, tex)); }
+                    None => { let tex = ui.ctx().load_texture("preview-before", image, TextureOptions::LINEAR); self.before = Some((frame, key, tex)); }
                 }
             }
         }
-        let Some((frame, tex)) = &self.before else { return };
+        let Some((frame, _, tex)) = &self.before else { return };
         let full_uv = Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0));
         let picture = egui::vec2(frame.width as f32, frame.height as f32);
         match side {
@@ -498,12 +570,23 @@ impl Preview {
                 view::tag(painter, egui::pos2(area.max.x, area.min.y), "After", false);
             }
             None => {
-                // Split: the left half of the frame shows the clip before, the right half after.
+                // Split: left of the line the clip before, right of it after. The line is dragged sideways.
                 let at = view::fit(picture, area);
-                let half = Rect::from_min_max(area.min, egui::pos2(area.center().x, area.max.y));
-                painter.with_clip_rect(half).rect_filled(half, 0, Color32::BLACK);
-                painter.with_clip_rect(half).image(tex.id(), at, full_uv, Color32::WHITE);
-                painter.vline(area.center().x, area.y_range(), egui::Stroke::new(1.5_f32, Color32::WHITE));
+                let x = view::split_x(area, self.split);
+                let left = Rect::from_min_max(area.min, egui::pos2(x, area.max.y));
+                painter.with_clip_rect(left).rect_filled(left, 0, Color32::BLACK);
+                painter.with_clip_rect(left).image(tex.id(), at, full_uv, Color32::WHITE);
+                let grip = Rect::from_center_size(egui::pos2(x, area.center().y), egui::vec2(14.0, area.height()));
+                let r = ui.interact(grip, ui.id().with("compare-split"), egui::Sense::drag())
+                    .on_hover_cursor(egui::CursorIcon::ResizeHorizontal)
+                    .on_hover_text("Drag to move the line between before and after; double-click to centre it");
+                r.widget_info(|| egui::WidgetInfo::slider(true, self.split.unwrap_or(0.5) as f64, "Before and after split"));
+                if let Some(p) = r.interact_pointer_pos().filter(|_| r.dragged()) { self.split = Some(view::split_share(area, p.x)); }
+                if r.double_clicked() { self.split = None; }
+                let x = view::split_x(area, self.split);
+                let strong = r.hovered() || r.dragged();
+                painter.vline(x, area.y_range(), egui::Stroke::new(if strong { 2.5_f32 } else { 1.5 }, Color32::WHITE));
+                painter.circle(egui::pos2(x, area.center().y), 7.0, Color32::from_black_alpha(170), egui::Stroke::new(1.5_f32, Color32::WHITE));
                 view::tag(painter, area.min, "Before", true);
                 view::tag(painter, egui::pos2(area.max.x, area.min.y), "After", false);
             }
@@ -780,21 +863,21 @@ fn transport_ui(ui: &mut egui::Ui, rect: Rect, editor: &mut Editor) {
     c.spacing_mut().item_spacing.x = fit.gap;
     let has_markers = !editor.project().markers.is_empty();
     let w = fit.button;
-    if transport_button(&mut c, icons::SKIP_BACK, "Go to the start (Home)", true, w, theme::TEXT).clicked() { editor.seek(Time::ZERO); }
-    if transport_button(&mut c, icons::FIRST, "Previous marker", has_markers, w, theme::AMBER).clicked() { editor.go_to_marker(false); }
-    if fit.frame_steps && transport_button(&mut c, icons::LEFT, "Previous frame (Left arrow)", true, w, theme::TEXT).clicked() { editor.step_frames(-1); }
+    if transport_button(&mut c, icons::SKIP_BACK, &super::shortcuts::tip("Go to the start", super::shortcuts::Action::GoToStart), true, w, theme::TEXT).clicked() { editor.seek(Time::ZERO); }
+    if transport_button(&mut c, icons::FIRST, &super::shortcuts::tip("Previous marker", super::shortcuts::Action::PreviousMarker), has_markers, w, theme::AMBER).clicked() { editor.go_to_marker(false); }
+    if fit.frame_steps && transport_button(&mut c, icons::LEFT, &super::shortcuts::tip("Previous frame", super::shortcuts::Action::FrameBack), true, w, theme::TEXT).clicked() { editor.step_frames(-1); }
     if play_button(&mut c, editor.is_playing()).clicked() { editor.toggle_play(); }
-    if fit.frame_steps && transport_button(&mut c, icons::RIGHT, "Next frame (Right arrow)", true, w, theme::TEXT).clicked() { editor.step_frames(1); }
-    if transport_button(&mut c, icons::LAST, "Next marker", has_markers, w, theme::AMBER).clicked() { editor.go_to_marker(true); }
-    if transport_button(&mut c, icons::SKIP_FORWARD, "Go to the end (End)", true, w, theme::TEXT).clicked() { editor.pause(); editor.seek(end); }
+    if fit.frame_steps && transport_button(&mut c, icons::RIGHT, &super::shortcuts::tip("Next frame", super::shortcuts::Action::FrameForward), true, w, theme::TEXT).clicked() { editor.step_frames(1); }
+    if transport_button(&mut c, icons::LAST, &super::shortcuts::tip("Next marker", super::shortcuts::Action::NextMarker), has_markers, w, theme::AMBER).clicked() { editor.go_to_marker(true); }
+    if transport_button(&mut c, icons::SKIP_FORWARD, &super::shortcuts::tip("Go to the end", super::shortcuts::Action::GoToEnd), true, w, theme::TEXT).clicked() { editor.pause(); editor.seek(end); }
 
     let mut right = ui.new_child(egui::UiBuilder::new().max_rect(rect.shrink2(egui::vec2(10.0, 0.0))).layout(egui::Layout::right_to_left(egui::Align::Center)));
     right.spacing_mut().item_spacing.x = fit.gap;
     super::voice_over::meter(&mut right, &editor.meters(), egui::vec2(METER_WIDTH, 22.0));
     right.add_space(6.0);
-    let redo_tip = editor.redo_name().map(|n| format!("Redo {n} (Ctrl+Shift+Z)")).unwrap_or_else(|| "Nothing to redo".into());
+    let redo_tip = editor.redo_name().map(|n| super::shortcuts::tip(&format!("Redo {n}"), super::shortcuts::Action::Redo)).unwrap_or_else(|| "Nothing to redo".into());
     if transport_button(&mut right, icons::REDO, &redo_tip, editor.can_redo(), w, theme::TEXT).clicked() { editor.redo(); }
-    let undo_tip = editor.undo_name().map(|n| format!("Undo {n} (Ctrl+Z)")).unwrap_or_else(|| "Nothing to undo".into());
+    let undo_tip = editor.undo_name().map(|n| super::shortcuts::tip(&format!("Undo {n}"), super::shortcuts::Action::Undo)).unwrap_or_else(|| "Nothing to undo".into());
     if transport_button(&mut right, icons::UNDO, &undo_tip, editor.can_undo(), w, theme::TEXT).clicked() { editor.undo(); }
 }
 
@@ -807,7 +890,7 @@ fn transport_button(ui: &mut egui::Ui, icon: &str, label: &str, enabled: bool, w
 
 /// The round play button.
 fn play_button(ui: &mut egui::Ui, playing: bool) -> egui::Response {
-    let label = if playing { "Pause (Space)" } else { "Play (Space)" };
+    let label = &super::shortcuts::tip(if playing { "Pause" } else { "Play" }, super::shortcuts::Action::PlayPause);
     let (rect, r) = ui.allocate_exact_size(egui::vec2(PLAY_SIZE, PLAY_SIZE), egui::Sense::click());
     // A light-blue disc with a dark symbol: the one button the eye should find first.
     let fill = if r.is_pointer_button_down_on() { Color32::from_rgb(130, 184, 238) } else if r.hovered() { Color32::from_rgb(190, 226, 255) } else { theme::ACCENT_FILL };
@@ -826,6 +909,26 @@ fn play_button(ui: &mut egui::Ui, playing: bool) -> egui::Response {
 /// Two thin bars, left and right, showing how loud the sound is while playing.
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_quality_box_says_what_the_preview_is_doing_and_why() {
+        use editor_core::adaptive_preview::AdaptiveReason as R;
+        let (l, why) = quality_indicator(PreviewQuality::Automatic, 1.0, R::None, false, false, 0);
+        assert_eq!(l, "Automatic");
+        assert!(why.contains("Click to change"));
+        let (l, why) = quality_indicator(PreviewQuality::Automatic, 0.7, R::DroppedFrames, false, true, 0);
+        assert_eq!(l, "Auto 70%");
+        assert!(why.contains("70%") && why.contains("skipped while playing"));
+        let (l, _) = quality_indicator(PreviewQuality::Half, 0.5, R::SlowFrames, true, true, 12);
+        assert_eq!(l, "1/2 · proxy · 12 dropped", "a fixed quality ignores the automatic level");
+        let (_, why) = quality_indicator(PreviewQuality::Quarter, 1.0, R::None, false, true, 1);
+        assert!(why.contains("1 frame was skipped") && why.contains("1/4"));
+        // Drops are only reported while playing.
+        assert_eq!(quality_indicator(PreviewQuality::Full, 1.0, R::None, false, false, 40).0, "Full");
+        let (l, why) = quality_indicator(PreviewQuality::Automatic, 0.5, R::Heat, false, false, 0);
+        assert_eq!(l, "Auto 50%");
+        assert!(why.contains("hot"));
+    }
+
     use super::*;
     use editor_core::{FrameRate, Id, MediaItem, PlaceMode};
 
