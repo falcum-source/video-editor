@@ -10,7 +10,11 @@ struct EffectBrowser: View {
         StudioHeading("Video effects")
         tile(.motionBlur)
         LazyVGrid(columns: [GridItem(.adaptive(minimum: 112), spacing: 5)], spacing: 5) {
-            ForEach(EffectKind.allCases.filter { $0 != .motionBlur && !EffectKind.gaming.contains($0) }, id: \.self) { kind in
+            // Show Crop directly while keeping its entry in the Gaming menu.
+            tile(.crop)
+            ForEach(EffectKind.allCases.filter {
+                $0 != .motionBlur && $0 != .crop && !EffectKind.gaming.contains($0)
+            }, id: \.self) { kind in
                 tile(kind)
             }
         }
@@ -85,6 +89,7 @@ struct EffectBrowser: View {
     private func icon(_ kind: EffectKind) -> (String, Color) {
         switch kind {
         case .motionBlur: return ("wind", Studio.sky)
+        case .crop: return ("crop", Studio.mint)
         case .gaussianBlur: return ("drop", Studio.lilac)
         case .directionalBlur: return ("line.diagonal", Studio.mint)
         case .sharpen: return ("triangle", Studio.sky)
@@ -227,7 +232,9 @@ private struct EffectParameterSlider: View {
         let choices = effect.kind.options(parameter.key)
         let current = effect.value(parameter.key, at: source)
         let value = isQuality ? current.rounded() : current
-        let label = value.formatted(.number.precision(.fractionLength(0...2))) + parameter.unit
+        let label = effect.kind == .crop
+            ? value.formatted(.percent.precision(.fractionLength(0...1)))
+            : value.formatted(.number.precision(.fractionLength(0...2))) + parameter.unit
         let binding = Binding<Double>(get: { value }, set: setValue)
         VStack(spacing: 0) {
             HStack {
