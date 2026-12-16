@@ -80,6 +80,7 @@ extension EditorModel {
     /// is next opened (where `proxyMode` wants them) or with `makeProxies`; waveforms when they are next drawn.
     func clearCaches() {
         mediaManager.deleteProxies()
+        waveforms.trim()
         try? FileManager.default.removeItem(at: EditorModel.waveformFolder(store.folder(rootProject.id)))
     }
 
@@ -100,7 +101,7 @@ extension EditorModel {
     @MainActor
     @discardableResult
     func optimizeMedia(_ mediaID: UUID) async -> Bool {
-        guard let item = project.mediaItem(mediaID), item.kind == .video else { return false }
+        guard ownsSavedSource(), let item = project.mediaItem(mediaID), item.kind == .video else { return false }
         guard let made = await mediaManager.makeOptimized(item) else {
             if project.mediaItem(mediaID) != nil {
                 message = mediaManager.optimizationTrackMismatch(mediaID)
@@ -111,7 +112,8 @@ extension EditorModel {
         }
         // A drag takes every change into its own undo step: this waits for its end.
         while isDragging && !Task.isCancelled { try? await Task.sleep(nanoseconds: 100_000_000) }
-        let changed = !Task.isCancelled && !isGone && project.mediaItem(mediaID) == item && edit("Optimise media") { project in
+        let changed = !Task.isCancelled && !isGone && project.mediaItem(mediaID) == item && ownsSavedSource()
+            && edit("Optimise media") { project in
             guard let i = project.media.firstIndex(where: { $0.id == mediaID }) else { throw EditError.outOfRange }
             try transcripts.useOptimizedCopy(mediaID, from: item.fileName, to: made.fileName)
             project.media[i].fileName = made.fileName

@@ -12,11 +12,11 @@ final class ReplacementPanelTests: XCTestCase {
                                               object: edit)
         XCTAssertEqual(XCTWaiter.wait(for: [ready], timeout: 30), .completed)
         let red = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Red,'")).firstMatch
-        XCTAssertTrue(red.waitForExistence(timeout: 5))
+        XCTAssertTrue(red.appears(within: 5))
         if !red.isSelected { red.tap() }
         edit.tap()
         let replace = app.buttons["clips.replace"]
-        XCTAssertTrue(replace.waitForExistence(timeout: 5))
+        XCTAssertTrue(replace.appears(within: 5))
         if !replace.isHittable { app.scrollViews.containing(.button, identifier: "clips.replace").firstMatch.swipeUp() }
         replace.tap()
         let green = app.buttons["Use Green"]
@@ -24,7 +24,7 @@ final class ReplacementPanelTests: XCTestCase {
         capture("Replacement sources", app)
         green.tap()
         let bulk = app.buttons["replace.all"]
-        XCTAssertTrue(bulk.waitForExistence(timeout: 5))
+        XCTAssertTrue(bulk.appears(within: 5))
         bulk.tap()
         let alert = app.alerts["Replace everywhere?"]
         XCTAssertTrue(alert.waitForExistence(timeout: 5))

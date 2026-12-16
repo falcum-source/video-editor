@@ -305,7 +305,7 @@ enum TimelineTranscriber {
             if presence.mayHaveSpeech || (onDevice && !presence.isSilent), let first = pieces.last?.words {
                 if !first.isEmpty { emptyRetries = 0 }
                 let attempts = SpeechPass.recoveryChunks(duration: chunk.range.duration, words: first,
-                                                         allowQuietBoost: onDevice && !presence.mayHaveSpeech)
+                                                         onDevice: onDevice, firstPassMayHaveSpeech: presence.mayHaveSpeech)
                 if presence.mayHaveSpeech && first.isEmpty && attempts.isEmpty {
                     // A short final chunk cannot be shortened again. Still protect
                     // any existing transcript when speech here was not recognised.

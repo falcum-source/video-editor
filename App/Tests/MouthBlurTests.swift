@@ -129,4 +129,82 @@ final class MouthBlurTests: XCTestCase {
         p.tracks[index].clips[0].freeze = true
         XCTAssertNil(MouthBlur(project: p, word: word))
     }
+
+    func testReverseWarnsAndExplicitRescanKeepsIdentityAndCustomMasks() throws {
+        let rate = FrameRate.fps30
+        var p = Project(name: "Review", settings: ProjectSettings(frameRate: rate))
+        let item = MediaItem(name: "Video", kind: .video, fileName: "scene.mov", duration: Time(seconds: 5),
+                             width: 1920, height: 1080, frameRate: rate, hasAudio: true)
+        p.media = [item]
+        let id = try p.insert(media: item.id, inTrack: p.videoTracks[0].id, at: .zero).id
+        let phrase = TranscriptWord(text: "secret", start: Time(seconds: 1.5), duration: Time(seconds: 1))
+        let files = [item.id: Transcript(mediaID: item.id, locale: "en", words: [phrase])]
+        let cleanup = CaptionCleanup(profanity: .mask, extraProfanity: ["secret"])
+        let word = try XCTUnwrap(p.censorHits(files, cleanup: cleanup).first)
+        let target = try XCTUnwrap(MouthBlur(project: p, word: word))
+        let path = try TrackedPath((45..<75).map { frame in
+            TrackSample(time: rate.time(ofFrame: frame), box: try mouth(frame: frame))
+        })
+        let pcm = WordCensor.encode([0.2, -0.2], reverse: true)
+        var reverseAudio = p
+        try reverseAudio.autoCensor(files, choices: [word.id: .reverse], cleanup: cleanup, pitch: 880, level: 0.5,
+                                    replacements: [word.id: [0: pcm]])
+        XCTAssertTrue(MouthBlur.reversalWarning(in: reverseAudio, clipID: id)?.contains("Mute or Bleep") == true)
+        try p.autoCensor(files, choices: [word.id: .mute], cleanup: cleanup, pitch: 880, level: 0.5)
+        XCTAssertNil(MouthBlur.reversalWarning(in: p, clipID: id))
+        try target.apply(path, to: &p)
+        let mask = try XCTUnwrap(p.clip(id)?.masks.first)
+        try target.apply(path, to: &p)
+        XCTAssertEqual(p.clip(id)?.masks, [mask])
+        var history = History(p)
+        let changes: [(String, (inout Project) throws -> Void)] = [
+            ("Trim", { _ = try $0.trimStart(id, to: Time(seconds: 2)) }),
+            ("Split", { _ = try $0.split(id, at: Time(seconds: 2)) }),
+            ("Speed", { _ = try $0.setSpeed(id, 2) })
+        ]
+        for (label, change) in changes {
+            try history.perform(label, change)
+            var covered = 0
+            for clip in history.project.videoTracks.flatMap(\.clips) {
+                let blur = try XCTUnwrap(clip.masks.first)
+                for i in 0..<150 {
+                    let time = rate.time(ofFrame: Int64(i))
+                    let source = clip.sourceTime(at: time)
+                    guard clip.range.contains(time), phrase.range.contains(source) else { continue }
+                    XCTAssertEqual(blur.value(.opacity, at: source), 1, label)
+                    XCTAssertEqual(blur.value(.centerX, at: source), try mouth(frame: rate.frameIndex(at: source)).centerX, label)
+                    covered += 1
+                }
+            }
+            XCTAssertEqual(covered, label == "Split" ? 30 : 15)
+            XCTAssertTrue(history.undo())
+            XCTAssertEqual(history.project, p)
+        }
+        try history.perform("Reverse") { _ = try $0.setReversed(id, true) }
+        let changed = history.project
+        XCTAssertTrue(MouthBlur.reversalWarning(in: changed, clipID: word.clipID)?.contains("mouth blur") == true)
+        let reversedWord = try XCTUnwrap(changed.censorHits(files, cleanup: cleanup).first)
+        let reversed = try XCTUnwrap(MouthBlur(project: changed, word: reversedWord))
+        try history.perform("Reapply") { try reversed.apply(path, to: &$0) }
+        let video = try XCTUnwrap(history.project.clip(id))
+        XCTAssertEqual(video.masks.map(\.id), [mask.id])
+        let updated = try XCTUnwrap(video.masks.first)
+        for i in 45..<75 {
+            let source = rate.time(ofFrame: Int64(i + 1))
+            XCTAssertEqual(updated.value(.opacity, at: source), 1)
+            XCTAssertEqual(updated.value(.centerX, at: source), try mouth(frame: Int64(i)).centerX)
+        }
+        XCTAssertTrue(history.undo())
+        XCTAssertEqual(history.project, changed)
+        XCTAssertTrue(history.undo())
+        XCTAssertEqual(history.project, p)
+
+        var customized = changed
+        try customized.updateMask(mask.id, in: id) { $0.amount = 1 }
+        let kept = try XCTUnwrap(customized.clip(id)?.masks.first)
+        XCTAssertNotEqual(kept, mask)
+        try reversed.apply(path, to: &customized)
+        XCTAssertEqual(customized.clip(id)?.masks.count, 2)
+        XCTAssertEqual(customized.clip(id)?.masks.first, kept)
+    }
 }

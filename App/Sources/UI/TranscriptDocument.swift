@@ -23,9 +23,11 @@ struct TranscriptDocument: Sendable {
     private(set) var ranges: [NSRange] = []
     private(set) var passages: [ClosedRange<Int>] = []
     private(set) var unlabelled: [ClosedRange<Int>] = []
+    private(set) var detected: [ClosedRange<Int>] = []
     private(set) var headers: [NSRange] = []
 
-    init(timeline: [TimelineWord], source: UUID?, files: [UUID: Transcript], rate: FrameRate) {
+    init(timeline: [TimelineWord], source: UUID?, files: [UUID: Transcript], rate: FrameRate,
+         inferred: [UUID: Set<Int>] = [:]) {
         // Source documents use timeline occurrences for the review count only.
         self.timeline = source == nil ? timeline : []
         var counts: [UUID: [Int: Int]] = [:]
@@ -84,6 +86,32 @@ struct TranscriptDocument: Sendable {
             offset += length
         }
         if !words.isEmpty { addPassage(paragraph...(words.count - 1)) }
+
+        updateDetected(inferred)
+    }
+
+    /// Confirmation preserves the native text view, selection handles and
+    /// existing text offsets. Only the navigation ranges need to change.
+    mutating func updateDetected(_ inferred: [UUID: Set<Int>]) {
+        detected.removeAll()
+        // Review only consecutive guesses within one paragraph. Manual words
+        // with the same speaker stay out of both the selection and confirmation.
+        if !inferred.isEmpty {
+            for run in passages {
+                var first: Int?
+                for i in run {
+                    let word = words[i]
+                    if let speaker = word.speaker, (0..<64).contains(speaker),
+                       inferred[word.mediaID]?.contains(word.index) == true {
+                        if first == nil { first = i }
+                    } else if let start = first {
+                        detected.append(start...(i - 1))
+                        first = nil
+                    }
+                }
+                if let first { detected.append(first...run.upperBound) }
+            }
+        }
     }
 
     struct Scope: Equatable {
@@ -125,11 +153,51 @@ struct TranscriptDocument: Sendable {
         unlabelled.append(run)
     }
 
+    enum ReviewFilter: CaseIterable {
+        case all, unlabelled, detected
+
+        var title: String {
+            switch self {
+            case .all: "All"
+            case .unlabelled: "Unlabelled"
+            case .detected: "Detected"
+            }
+        }
+    }
+
+    func runs(_ filter: ReviewFilter) -> [ClosedRange<Int>] {
+        switch filter {
+        case .all: passages
+        case .unlabelled: unlabelled
+        case .detected: detected
+        }
+    }
+
+    struct Detection {
+        let mediaID: UUID
+        let speaker: Int
+        let indices: Set<Int>
+        let scope: Scope
+    }
+
+    func detection(_ run: ClosedRange<Int>) -> Detection? {
+        var low = 0, high = detected.count
+        while low < high {
+            let mid = (low + high) / 2
+            if detected[mid].upperBound < run.lowerBound { low = mid + 1 } else { high = mid }
+        }
+        guard low < detected.count, detected[low].contains(run.lowerBound), detected[low].contains(run.upperBound),
+              let speaker = words[run.lowerBound].speaker else { return nil }
+        let first = words[run.lowerBound]
+        return Detection(mediaID: first.mediaID, speaker: speaker, indices: Set(words[run].map(\.index)),
+                         scope: scope(of: run))
+    }
+
     /// Keep a manual word selection intact until the editor moves to another passage.
     /// A corrected paragraph may now share a header with the adjacent speaker.
     func speakerPassage(from selection: ClosedRange<Int>?, forward: Bool,
-                        missingOnly: Bool) -> ClosedRange<Int>? {
-        let runs = missingOnly ? unlabelled : passages
+                        filter: ReviewFilter) -> ClosedRange<Int>? {
+        let runs = runs(filter)
         guard let selection else { return forward ? runs.first : runs.last }
         if forward {
             return runs.first { $0.lowerBound > selection.upperBound } ?? runs.first

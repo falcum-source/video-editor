@@ -13,14 +13,14 @@ final class TimelineTests: XCTestCase {
             return
         }
         let timeline = app.scrollViews["editor.timeline"]
-        XCTAssertTrue(timeline.waitForExistence(timeout: 5))
+        XCTAssertTrue(timeline.appears(within: 5))
         let clip = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'editor.clip.' AND label BEGINSWITH 'Red'")).firstMatch
-        XCTAssertTrue(clip.waitForExistence(timeout: 3))
+        XCTAssertTrue(clip.appears(within: 3))
         if !clip.isSelected { clip.tap() }
         XCTAssertTrue(clip.isSelected)
 
         let fade = app.descendants(matching: .any)["timeline.fadeIn"]
-        XCTAssertTrue(fade.waitForExistence(timeout: 3))
+        XCTAssertTrue(fade.appears(within: 3))
         let fadeReading = fade.value as? String
         XCTAssertNotNil(fadeReading)
         let start = fade.frame.midX
@@ -41,7 +41,7 @@ final class TimelineTests: XCTestCase {
         XCTAssertFalse(app.buttons["Undo"].isEnabled)
 
         let handle = app.descendants(matching: .any)["timeline.trimStart"]
-        XCTAssertTrue(handle.waitForExistence(timeout: 3))
+        XCTAssertTrue(handle.appears(within: 3))
         let handleReading = handle.value as? String
         XCTAssertNotNil(handleReading)
         let original = handle.frame.midX
@@ -114,7 +114,7 @@ final class TimelineTests: XCTestCase {
             XCTAssertFalse(app.buttons["Undo"].isEnabled)
         }
         let last = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Blue,'")).firstMatch
-        XCTAssertTrue(last.waitForExistence(timeout: 3))
+        XCTAssertTrue(last.appears(within: 3))
         XCTAssertLessThanOrEqual(last.frame.maxX, timeline.frame.maxX + 1)
         let fit = XCTAttachment(screenshot: app.screenshot())
         fit.name = "Full sequence at the same playhead time"

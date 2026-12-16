@@ -16,11 +16,11 @@ final class GraphicShapeTests: XCTestCase {
         app.buttons["Star"].tap()
         app.buttons["Done"].firstMatch.tap()
         let star = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Star,'")).firstMatch
-        XCTAssertTrue(star.waitForExistence(timeout: 5))
+        XCTAssertTrue(star.appears(within: 5))
         XCTAssertTrue(star.isSelected)
         app.buttons["Effect Controls"].tap()
         let key = app.buttons["Add shape keyframe"]
-        XCTAssertTrue(key.waitForExistence(timeout: 5))
+        XCTAssertTrue(key.appears(within: 5))
         key.tap()
         app.buttons["Shape keyframe options"].tap()
         app.descendants(matching: .any)["Ease in and out"].firstMatch.tap()
@@ -39,9 +39,9 @@ final class GraphicShapeTests: XCTestCase {
         capture(app, "Gradient and outline")
         app.buttons["Apply"].tap()
         app.buttons["Remove shape keyframe"].tap()
-        XCTAssertTrue(key.waitForExistence(timeout: 3))
+        XCTAssertTrue(key.appears(within: 3))
         app.buttons["Undo"].tap()
-        XCTAssertTrue(app.buttons["Remove shape keyframe"].waitForExistence(timeout: 3))
+        XCTAssertTrue(app.buttons["Remove shape keyframe"].appears(within: 3))
     }
 
     @MainActor

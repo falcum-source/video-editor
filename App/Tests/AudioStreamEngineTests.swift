@@ -492,6 +492,46 @@ final class AudioStreamEngineTests: XCTestCase {
     }
 
     @MainActor
+    func testRecycledWaveformSlicesDetachWhileTheSharedReadIsPending() async throws {
+        let (_, library, item) = try await importGame()
+        let cache = WaveformCache(library: library, folder: root.appendingPathComponent("Waveforms"))
+        var clip = Clip(mediaID: item.id, start: .zero, duration: Time(seconds: 2))
+        clip.audioStream = Clip.allAudioStreams
+        let delivered = expectation(description: "Only mounted slices receive the mix")
+        delivered.expectedFulfillmentCount = 2
+        var results: [Waveform] = []
+        let first = try XCTUnwrap(cache.timelineWaveform(for: clip, of: item) { wave in
+            if let wave { results.append(wave) }
+            delivered.fulfill()
+        })
+        // No suspension: even if the decoder finishes on another queue, the
+        // callbacks cannot run on the main actor until these views recycle.
+        for _ in 0..<1_000 {
+            let old = try XCTUnwrap(cache.timelineWaveform(for: clip, of: item) { _ in
+                XCTFail("A stale slice received a result")
+            })
+            old.cancel()
+        }
+        let last = try XCTUnwrap(cache.timelineWaveform(for: clip, of: item) { wave in
+            if let wave { results.append(wave) }
+            delivered.fulfill()
+        })
+        defer { first.cancel(); last.cancel() }
+        await fulfillment(of: [delivered], timeout: 10)
+        XCTAssertEqual(results.count, 2)
+        XCTAssertEqual(results.first, results.last)
+        cache.trim()
+        // The individual streams are on disk. A fresh request after pressure
+        // must still return the exact waveform for this mix.
+        let again: Waveform? = await withCheckedContinuation { done in
+            if let ready = cache.waveform(for: clip, of: item, completion: { done.resume(returning: $0) }) {
+                done.resume(returning: Optional(ready))
+            }
+        }
+        XCTAssertEqual(again, results.first)
+    }
+
+    @MainActor
     func testWaveformPerStream() async throws {
         let (_, library, item) = try await importGame()
         let cache = WaveformCache(library: library, folder: root.appendingPathComponent("Waveforms"))

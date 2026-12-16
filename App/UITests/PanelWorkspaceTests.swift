@@ -17,12 +17,12 @@ final class PanelWorkspaceTests: XCTestCase {
         layout.tap()
         app.buttons["Restore layout"].tap()
         let clip = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Red,'")).firstMatch
-        XCTAssertTrue(clip.waitForExistence(timeout: 5))
+        XCTAssertTrue(clip.appears(within: 5))
         if !clip.isSelected { clip.tap() }
         app.buttons[tab].tap()
         layout.tap()
         app.buttons["Arrange panels"].tap()
-        XCTAssertTrue(app.buttons["Project"].waitForExistence(timeout: 4))
+        XCTAssertTrue(app.buttons["Project"].appears(within: 4))
         return app
     }
 
@@ -31,7 +31,7 @@ final class PanelWorkspaceTests: XCTestCase {
         defer { XCUIDevice.shared.orientation = .portrait }
         let app = try openWorkspace(tab: "Project")
         let grip = app.descendants(matching: .any)["Resize preview"].firstMatch
-        XCTAssertTrue(grip.waitForExistence(timeout: 4))
+        XCTAssertTrue(grip.appears(within: 4))
         let home = app.buttons["Back to projects"]
         let original = home.frame
         let sequence = app.buttons["Sequence panel menu"]
@@ -42,16 +42,16 @@ final class PanelWorkspaceTests: XCTestCase {
         XCTAssertGreaterThan(resized, before + 20)
         XCTAssertEqual(home.frame, original)
         app.buttons["Voice-over"].tap()
-        XCTAssertTrue(app.buttons["Record"].waitForExistence(timeout: 3))
+        XCTAssertTrue(app.buttons["Record"].appears(within: 3))
         XCTAssertTrue(home.isEnabled && home.isHittable)
         app.buttons["Cancel"].tap()
-        XCTAssertTrue(sequence.waitForExistence(timeout: 4))
+        XCTAssertTrue(sequence.appears(within: 4))
         XCTAssertEqual(sequence.frame.minY, resized, accuracy: 1)
         home.tap()
         let demo = app.buttons["Open Demo"]
-        XCTAssertTrue(demo.waitForExistence(timeout: 5))
+        XCTAssertTrue(demo.appears(within: 5))
         demo.tap()
-        XCTAssertTrue(sequence.waitForExistence(timeout: 5))
+        XCTAssertTrue(sequence.appears(within: 5))
         XCTAssertEqual(sequence.frame.minY, resized, accuracy: 1)
         app.buttons["Layout"].tap()
         app.buttons["Restore layout"].tap()
@@ -68,7 +68,7 @@ final class PanelWorkspaceTests: XCTestCase {
         XCTAssertTrue(app.buttons["Timeline"].waitForHittable())
         XCTAssertTrue(effects.isSelected)
         XCTAssertFalse(app.buttons["Effect Controls"].isSelected)
-        XCTAssertTrue(app.buttons["effect.add.motionBlur"].waitForExistence(timeout: 4))
+        XCTAssertTrue(app.buttons["effect.add.motionBlur"].appears(within: 4))
         app.buttons["Layout"].tap()
         app.buttons["Restore layout"].tap()
     }
@@ -98,7 +98,7 @@ final class PanelWorkspaceTests: XCTestCase {
         let program = app.buttons["Program panel menu"]
         let edge = program.frame.minX
         let tile = app.buttons["effect.add.motionBlur"]
-        XCTAssertTrue(tile.waitForExistence(timeout: 4))
+        XCTAssertTrue(tile.appears(within: 4))
         tile.tap()
         XCTAssertTrue(menu.waitForHittable())
         XCTAssertTrue(controls.isSelected)
@@ -108,7 +108,7 @@ final class PanelWorkspaceTests: XCTestCase {
         XCTAssertTrue(timeline.waitForHittable())
         XCTAssertTrue(controls.isSelected)
         XCTAssertFalse(effects.isSelected)
-        XCTAssertTrue(app.sliders["effect.parameter.motionBlur.shutterAngle"].waitForExistence(timeout: 4))
+        XCTAssertTrue(app.sliders["effect.parameter.motionBlur.shutterAngle"].appears(within: 4))
         device.orientation = .landscapeLeft
         XCTAssertTrue(menu.waitForHittable())
         XCTAssertEqual(program.frame.minX, edge, accuracy: 1)
@@ -122,7 +122,7 @@ final class PanelWorkspaceTests: XCTestCase {
         let app = try openWorkspace(tab: "Effects")
         let controls = app.buttons["Effect Controls"]
         let effects = app.buttons["Effects"]
-        XCTAssertTrue(controls.waitForExistence(timeout: 4))
+        XCTAssertTrue(controls.appears(within: 4))
         XCTAssertGreaterThan(controls.frame.minX, effects.frame.maxX)
         app.buttons["Effect Controls panel menu"].tap()
         app.buttons["Move to Left"].tap()
@@ -133,19 +133,26 @@ final class PanelWorkspaceTests: XCTestCase {
             controls.isHittable && menu.exists && controls.frame.maxX <= menu.frame.minX + 1
         }, object: controls)
         XCTAssertEqual(XCTWaiter.wait(for: [revealed], timeout: 4), .completed)
-        // Selecting a fully visible neighbour must leave the scrolled strip in place.
-        if effects.frame.minX >= app.windows.firstMatch.frame.minX && effects.isHittable {
-            let origin = effects.frame.minX
-            effects.tap()
-            XCTAssertTrue(effects.isSelected)
-            XCTAssertEqual(effects.frame.minX, origin, accuracy: 1)
-            controls.tap()
-            XCTAssertTrue(controls.isSelected)
+        // Every tab keeps a full drag target and stays visible without scrolling.
+        let tabs = [app.buttons["Project"], effects, controls]
+        let frames = tabs.map { $0.frame }
+        for tab in tabs {
+            XCTAssertTrue(tab.waitForHittable())
+            assertMinimumTouchTarget(tab)
+            XCTAssertLessThanOrEqual(tab.frame.maxX, menu.frame.minX + 1)
         }
+        XCTAssertLessThanOrEqual(frames[0].maxX, frames[1].minX + 1)
+        XCTAssertLessThanOrEqual(frames[1].maxX, frames[2].minX + 1)
+        effects.tap()
+        XCTAssertTrue(effects.isSelected)
+        XCTAssertEqual(tabs.map { $0.frame }, frames)
+        controls.tap()
+        XCTAssertTrue(controls.isSelected)
+        XCTAssertEqual(tabs.map { $0.frame }, frames)
         menu.tap()
         app.buttons["Float Effect Controls"].tap()
         let dock = app.buttons["Dock Effect Controls"]
-        XCTAssertTrue(dock.waitForExistence(timeout: 3))
+        XCTAssertTrue(dock.appears(within: 3))
         let title = app.descendants(matching: .any)["Move floating Effect Controls"].firstMatch
         let point = title.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
         let originalX = dock.frame.midX
@@ -156,7 +163,7 @@ final class PanelWorkspaceTests: XCTestCase {
         shot.lifetime = .keepAlways
         add(shot)
         dock.tap()
-        XCTAssertTrue(controls.waitForExistence(timeout: 3))
+        XCTAssertTrue(controls.appears(within: 3))
         app.buttons["Effect Controls panel menu"].tap()
         app.buttons["Restore layout"].tap()
         XCTAssertFalse(app.buttons["Project panel menu"].exists)
@@ -187,7 +194,7 @@ final class PanelWorkspaceTests: XCTestCase {
         dragEffects(to: edge.withOffset(CGVector(dx: 1, dy: 100)))
         let project = app.buttons["Project panel menu"]
         let program = app.buttons["Program panel menu"]
-        XCTAssertTrue(project.waitForExistence(timeout: 3))
+        XCTAssertTrue(project.appears(within: 3))
         XCTAssertLessThan(project.frame.maxX, effects.frame.minX)
         XCTAssertLessThan(menu.frame.maxX, program.frame.minX)
         XCTAssertLessThan(program.frame.maxX, controls.frame.minX)
@@ -233,7 +240,7 @@ final class PanelWorkspaceTests: XCTestCase {
         app.buttons["Project panel menu"].tap()
         app.buttons["Float Project"].tap()
         let project = app.buttons["Dock Project"]
-        XCTAssertTrue(project.waitForExistence(timeout: 3))
+        XCTAssertTrue(project.appears(within: 3))
         let original = project.frame
         drag("Move floating Project", dx: 36, dy: 80)
         XCTAssertGreaterThan(project.frame.midY, original.midY + 40)
@@ -246,7 +253,7 @@ final class PanelWorkspaceTests: XCTestCase {
         app.buttons["Effect Controls panel menu"].tap()
         app.buttons["Float Effect Controls"].tap()
         let controls = app.buttons["Dock Effect Controls"]
-        XCTAssertTrue(controls.waitForExistence(timeout: 3))
+        XCTAssertTrue(controls.appears(within: 3))
         let before = controls.frame
         let stationary = project.frame
         drag("Move floating Effect Controls", dx: -44, dy: 66)
@@ -262,7 +269,7 @@ final class PanelWorkspaceTests: XCTestCase {
         project.tap()
         let tab = app.buttons["Effect Controls"]
         let target = app.buttons["Project"]
-        XCTAssertTrue(target.waitForExistence(timeout: 3))
+        XCTAssertTrue(target.appears(within: 3))
         XCTAssertGreaterThan(tab.frame.minX, app.windows.firstMatch.frame.midX)
         tab.coordinate(withNormalizedOffset: centre).press(
             forDuration: 0.1, thenDragTo: target.coordinate(withNormalizedOffset: centre),

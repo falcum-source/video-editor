@@ -19,17 +19,17 @@ final class EditorExchangeTests: XCTestCase {
         app.buttons["Layout"].tap()
         app.buttons["Command palette"].tap()
         let search = app.textFields["commands.search"]
-        XCTAssertTrue(search.waitForExistence(timeout: 5))
+        XCTAssertTrue(search.appears(within: 5))
         search.tap()
         search.typeText("Premiere")
         let command = app.buttons["command.file.exportPremiereXML"]
-        XCTAssertTrue(command.waitForExistence(timeout: 5))
+        XCTAssertTrue(command.appears(within: 5))
         command.tap()
 
         let format = NSPredicate(format: "label CONTAINS %@ OR value == %@", "Premiere Pro (XML)", "Premiere Pro (XML)")
-        XCTAssertTrue(app.descendants(matching: .any).matching(format).firstMatch.waitForExistence(timeout: 5))
+        XCTAssertTrue(app.descendants(matching: .any).matching(format).firstMatch.appears(within: 5))
         let timelineOnly = app.buttons["exchange.none"]
-        XCTAssertTrue(timelineOnly.waitForExistence(timeout: 5))
+        XCTAssertTrue(timelineOnly.appears(within: 5))
         if !timelineOnly.isHittable { app.swipeUp() }
         timelineOnly.tap()
         let choices = XCTAttachment(screenshot: app.screenshot())
@@ -37,7 +37,7 @@ final class EditorExchangeTests: XCTestCase {
         choices.lifetime = .keepAlways
         add(choices)
         let prepare = app.buttons["exchange.prepare"]
-        XCTAssertTrue(prepare.waitForExistence(timeout: 5))
+        XCTAssertTrue(prepare.appears(within: 5))
         if !prepare.isHittable { app.swipeUp() }
         prepare.tap()
         let share = app.buttons["exchange.share"]

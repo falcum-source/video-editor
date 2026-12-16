@@ -17,10 +17,10 @@ final class MarkerTests: XCTestCase {
         addMarker.tap()
         let markers = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'timeline.marker.'"))
         let first = markers.firstMatch
-        XCTAssertTrue(first.waitForExistence(timeout: 5))
+        XCTAssertTrue(first.appears(within: 5))
         first.tap()
         let field = app.textFields["Marker name"]
-        XCTAssertTrue(field.waitForExistence(timeout: 5))
+        XCTAssertTrue(field.appears(within: 5))
         field.tap()
         field.typeText("Beat")
         let picker = app.descendants(matching: .any)["marker.colour"].firstMatch
@@ -33,7 +33,7 @@ final class MarkerTests: XCTestCase {
         add(sheet)
         app.buttons["Done"].firstMatch.tap()
         let renamed = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Beat, orange'")).firstMatch
-        XCTAssertTrue(renamed.waitForExistence(timeout: 5))
+        XCTAssertTrue(renamed.appears(within: 5))
 
         let clock = app.staticTexts["editor.timecode"]
         let start = clock.value as? String
@@ -77,6 +77,6 @@ final class MarkerTests: XCTestCase {
         app.buttons["Delete marker"].tap()
         XCTAssertTrue(renamed.waitForNonExistence(timeout: 4))
         app.buttons["Undo"].tap()
-        XCTAssertTrue(renamed.waitForExistence(timeout: 4))
+        XCTAssertTrue(renamed.appears(within: 4))
     }
 }

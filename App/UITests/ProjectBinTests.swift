@@ -19,10 +19,10 @@ final class ProjectBinTests: XCTestCase {
         app.buttons["Show media browser"].tap()
         app.buttons["Project media"].tap()
         let bins = app.buttons["Bins"]
-        XCTAssertTrue(bins.waitForExistence(timeout: 4))
+        XCTAssertTrue(bins.appears(within: 4))
         bins.tap()
         let blue = app.buttons["Add Blue at playhead"]
-        XCTAssertTrue(blue.waitForExistence(timeout: 4))
+        XCTAssertTrue(blue.appears(within: 4))
         let back = app.buttons["Back to project media"]
         XCTAssertTrue(back.exists)
         let shot = XCTAttachment(screenshot: app.screenshot())
@@ -37,7 +37,7 @@ final class ProjectBinTests: XCTestCase {
         undo.tap()
         XCTAssertFalse(undo.isEnabled)
         back.tap()
-        XCTAssertTrue(bins.waitForExistence(timeout: 4))
+        XCTAssertTrue(bins.appears(within: 4))
         XCTAssertTrue(app.buttons["Add Red at playhead"].exists)
     }
 
@@ -55,7 +55,7 @@ final class ProjectBinTests: XCTestCase {
         app.buttons["Bins"].tap()
         app.buttons["Find project media"].tap()
         let search = app.searchFields.firstMatch
-        XCTAssertTrue(search.waitForExistence(timeout: 4))
+        XCTAssertTrue(search.appears(within: 4))
         search.tap()
         search.typeText("Blue\n")
         let save = app.buttons["Save search"]
@@ -63,7 +63,7 @@ final class ProjectBinTests: XCTestCase {
         save.tap()
         app.alerts["New smart bin"].buttons["Save"].tap()
         let inspect = app.buttons["Manage Blue"]
-        XCTAssertTrue(inspect.waitForExistence(timeout: 5))
+        XCTAssertTrue(inspect.appears(within: 5))
         XCTAssertFalse(app.buttons["Manage Red"].exists)
         inspect.tap()
         XCTAssertTrue(app.buttons["Save name and notes"].waitForExistence(timeout: 4))

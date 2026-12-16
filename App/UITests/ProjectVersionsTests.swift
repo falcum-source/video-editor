@@ -18,21 +18,21 @@ final class ProjectVersionsTests: XCTestCase {
         XCTAssertEqual(XCTWaiter.wait(for: [ready], timeout: 30), .completed)
         app.buttons["Layout"].tap()
         let versions = app.buttons["Versions"]
-        XCTAssertTrue(versions.waitForExistence(timeout: 5))
+        XCTAssertTrue(versions.appears(within: 5))
         versions.tap()
         let save = app.buttons["Save version"]
-        XCTAssertTrue(save.waitForExistence(timeout: 5))
+        XCTAssertTrue(save.appears(within: 5))
         save.tap()
         let dialog = app.alerts["Save version"]
-        XCTAssertTrue(dialog.waitForExistence(timeout: 5))
+        XCTAssertTrue(dialog.appears(within: 5))
         dialog.buttons["Save"].tap()
 
         let options = app.buttons["Options for Version 1"]
-        XCTAssertTrue(options.waitForExistence(timeout: 5))
+        XCTAssertTrue(options.appears(within: 5))
         options.tap()
         app.buttons["Rename"].tap()
         let rename = app.alerts["Rename version"]
-        XCTAssertTrue(rename.waitForExistence(timeout: 5))
+        XCTAssertTrue(rename.appears(within: 5))
         let field = rename.textFields.firstMatch
         field.coordinate(withNormalizedOffset: CGVector(dx: 0.8, dy: 0.5)).tap()
         field.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: "Version 1".count))
@@ -43,7 +43,7 @@ final class ProjectVersionsTests: XCTestCase {
         capture(app, "Saved versions")
 
         renamed.tap()
-        XCTAssertTrue(app.buttons["Restore as copy"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["Restore as copy"].appears(within: 5))
         app.buttons["Restore"].tap()
         let restore = app.alerts["Restore version?"]
         XCTAssertTrue(restore.waitForExistence(timeout: 5))
@@ -52,11 +52,11 @@ final class ProjectVersionsTests: XCTestCase {
         renamed.tap()
         app.buttons["Delete"].tap()
         let delete = app.alerts["Delete version?"]
-        XCTAssertTrue(delete.waitForExistence(timeout: 5))
+        XCTAssertTrue(delete.appears(within: 5))
         delete.buttons["Delete"].tap()
         XCTAssertTrue(renamed.waitForNonExistence(timeout: 5))
         app.buttons["Done"].tap()
-        XCTAssertTrue(app.buttons["editor.play"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["editor.play"].appears(within: 5))
     }
 
     @MainActor

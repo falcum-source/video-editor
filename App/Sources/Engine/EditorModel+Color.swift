@@ -222,42 +222,11 @@ extension EditorModel {
 
     // MARK: Scopes
 
-    /// Shows scopes of the frame on screen in `scopes`, updated at most 10 times a second while playing (and
-    /// for every frame drawn when paused). An empty set stops them (call it when the panel closes): nothing is
-    /// measured then.
+    /// Only the graph subscribes to `$scopes`. Close the panel with an empty set.
     func showScopes(_ kinds: Set<ScopeKind>) {
-        scopeMonitor.tap.onScopes = { [weak self] images in
-            guard let self, !self.scopeMonitor.kinds.isEmpty else { return }
-            self.scopes = images
-        }
-        scopeMonitor.show(kinds, compositor: { [weak self] in
-            self?.player.player.currentItem?.customVideoCompositor as? Compositor
-        }, redraw: { [weak self] in
-            self?.measureStillFrame()
-        })
-        if kinds.isEmpty { scopes = nil }
-    }
-
-    /// Paused, the player draws no new frame for a scope panel that just opened: the frame on screen is drawn
-    /// once more on its own, as the player would, and measured.
-    private func measureStillFrame() {
-        guard !player.isPlaying, let item = player.player.currentItem, let composition = item.videoComposition else { return }
-        let kinds = scopeMonitor.kinds
-        guard !kinds.isEmpty else { return }
-        let generator = AVAssetImageGenerator(asset: item.asset)
-        generator.videoComposition = composition
-        generator.requestedTimeToleranceBefore = .zero
-        generator.requestedTimeToleranceAfter = .zero
-        let frame = Time(composition.frameDuration)
-        let time = max(.zero, min(player.time, player.duration - (frame > .zero ? frame : .zero)))
-        Task { @MainActor [weak self] in
-            guard let picture = try? await generator.image(at: time.cm).image else { return }
-            let images = await Task.detached { () -> ScopeImages? in
-                ScopeTap.shrink(CIImage(cgImage: picture), context: ColorFrames.context,
-                                colorSpace: ColorGradeRenderer.gradeSpace).map { ScopeTap.scopes(of: $0, kinds: kinds) }
-            }.value
-            guard let self, let images, self.scopeMonitor.kinds == kinds else { return }
-            self.scopes = images
+        scopes = nil
+        scopeMonitor.show(kinds, player: player, dragging: { [weak self] in self?.isDragging == true }) {
+            [weak self] images in self?.scopes = images
         }
     }
 }

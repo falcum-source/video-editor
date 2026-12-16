@@ -6,7 +6,7 @@ import Glibc
 #endif
 
 /// In-memory only. Track numbers and URLs can both survive a replacement in Files.
-struct MediaFileIdentity: Equatable, Sendable {
+struct MediaFileIdentity: Hashable, Sendable {
     private let device: dev_t
     private let inode: ino_t
     private let size: off_t
@@ -28,13 +28,21 @@ struct MediaFileIdentity: Equatable, Sendable {
         changedNanos = Int64(changed.tv_nsec)
     }
 
+    /// Deterministic across launches. Only the render plan's SHA-256 digest reaches disk.
+    var renderToken: String {
+        "\(device):\(inode):\(size):\(modifiedSeconds):\(modifiedNanos):\(changedSeconds):\(changedNanos)"
+    }
+
     static func read(_ url: URL) async -> Self? {
+        await Task.detached(priority: Task.currentPriority) { readOnWorker(url) }.value
+    }
+
+    /// For non-main decoding queues. Never called on a warm frame.
+    static func readOnWorker(_ url: URL) -> Self? {
         guard url.isFileURL else { return nil }
-        return await Task.detached(priority: Task.currentPriority) { () -> Self? in
-            var info = stat()
-            guard lstat(url.path, &info) == 0 else { return nil }
-            return Self(info)
-        }.value
+        var info = stat()
+        guard lstat(url.path, &info) == 0 else { return nil }
+        return Self(info)
     }
 
     #if canImport(Darwin)

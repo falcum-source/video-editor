@@ -16,7 +16,7 @@ final class ClipAttributesTests: XCTestCase {
                                               object: app.buttons["editor.play"])
         XCTAssertEqual(XCTWaiter.wait(for: [ready], timeout: 30), .completed)
         let red = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Red,'")).firstMatch
-        XCTAssertTrue(red.waitForExistence(timeout: 5))
+        XCTAssertTrue(red.appears(within: 5))
         if !red.isSelected { red.tap() }
         app.buttons["Effects"].tap()
         app.buttons["Monochrome"].tap()
@@ -39,7 +39,7 @@ final class ClipAttributesTests: XCTestCase {
         app.buttons["Remove Attributes"].tap()
         let colour = app.buttons["attributes.Colour"]
         let apply = app.buttons["attributes.apply"]
-        XCTAssertTrue(colour.waitForExistence(timeout: 4))
+        XCTAssertTrue(colour.appears(within: 4))
         XCTAssertTrue(colour.isSelected)
         XCTAssertFalse(app.buttons["attributes.Motion"].isSelected)
         capture("Remove attributes", app)
@@ -47,19 +47,19 @@ final class ClipAttributesTests: XCTestCase {
         XCTAssertFalse(apply.isEnabled)
         colour.tap()
         apply.tap()
-        XCTAssertTrue(menu.waitForExistence(timeout: 4))
+        XCTAssertTrue(menu.appears(within: 4))
 
         #if targetEnvironment(simulator)
         menu.tap()
         app.buttons["Paste Attributes"].tap()
-        XCTAssertTrue(colour.waitForExistence(timeout: 4))
+        XCTAssertTrue(colour.appears(within: 4))
         XCTAssertTrue(colour.isSelected)
         capture("Paste attributes", app)
         apply.tap()
-        XCTAssertTrue(menu.waitForExistence(timeout: 4))
+        XCTAssertTrue(menu.appears(within: 4))
         menu.tap()
         app.buttons["Remove Attributes"].tap()
-        XCTAssertTrue(colour.waitForExistence(timeout: 4))
+        XCTAssertTrue(colour.appears(within: 4))
         XCTAssertTrue(colour.isSelected)
         app.buttons["Cancel"].tap()
         #endif

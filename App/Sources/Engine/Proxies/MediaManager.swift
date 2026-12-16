@@ -160,7 +160,7 @@ final class MediaManager: ObservableObject {
             Task { @MainActor in
                 guard isCurrent(item), let entry = library.entry(item.id), let track = entry.video,
                       let traits = await ProxyMaker.traits(of: track) else { return }
-                guard isCurrent(item) else { return }
+                guard isCurrent(item), library.entry(item.id)?.asset === entry.asset else { return }
                 self.traits[item.id] = traits
                 checkTiming(item)
                 guard generation == cacheGeneration else { return }
@@ -282,43 +282,32 @@ final class MediaManager: ObservableObject {
             var read = known
             if read == nil { read = await ProxyMaker.traits(of: track) }
             // The name says whether it is an HDR proxy, so it is known only with the traits.
-            guard let traits = read, let finalURL = proxyURL(item, hdr: traits.isHDR),
-                  let (transform, range, formats) = try? await track.load(.preferredTransform, .timeRange, .formatDescriptions) else {
+            guard let traits = read, let finalURL = proxyURL(item, hdr: traits.isHDR) else {
                 finish(id, flag, nil, cancelled: flag.isCancelled)
                 return
             }
-            guard !flag.isCancelled, isCurrent(item) else {
+            guard !flag.isCancelled, isCurrent(item), library.entry(id)?.asset === entry.asset else {
                 finish(id, flag, nil, cancelled: true)
                 return
             }
             if self.traits[id] == nil { self.traits[id] = traits }
-            let hdrColor = ProxyMaker.hdrColorProperties(format: formats.first, transfer: traits.transfer)
             let partialURL = cacheFolder.appendingPathComponent(ProxyCacheKey.partialName(finalURL.lastPathComponent))
             try? FileManager.default.createDirectory(at: cacheFolder, withIntermediateDirectories: true)
-            let lastShown = JobState(0.0)
-            let result: Result<Void, Error> = await withCheckedContinuation { done in
-                DispatchQueue.global(qos: .utility).async {
-                    do {
-                        try ProxyMaker.make(asset: entry.asset, track: track, transform: transform, range: range,
-                                            traits: traits, longSide: ProxyPolicy.longSide, hdrColor: hdrColor,
-                                            to: partialURL, flag: flag) { p in
-                            // At most a hundred updates a proxy.
-                            guard p - lastShown.value >= 0.01 || p >= 1 else { return }
-                            lastShown.value = p
-                            DispatchQueue.main.async { [weak self] in
-                                guard let self, self.running?.flag === flag, !flag.isCancelled else { return }
-                                self.proxyStatuses[id] = .making(progress: p)
-                            }
-                        }
-                        done.resume(returning: .success(()))
-                    } catch {
-                        done.resume(returning: .failure(error))
-                    }
-                }
+            let progress = MediaReadProgress.reporter { [weak self] p in
+                guard let self, !flag.isCancelled, self.running?.flag === flag else { return }
+                self.proxyStatuses[id] = .making(progress: p)
+            }
+            let result: Result<Void, Error>
+            do {
+                try await MediaReadWorker().proxy(entry.asset, id: track.trackID, traits: traits,
+                                                  to: partialURL, flag: flag, progress: progress)
+                result = .success(())
+            } catch {
+                result = .failure(error)
             }
             // Cancellation can land after encoding succeeds but before this task
             // resumes. Leave every finished proxy alone in that case.
-            guard !flag.isCancelled, isCurrent(item) else {
+            guard !flag.isCancelled, isCurrent(item), library.entry(id)?.asset === entry.asset else {
                 try? FileManager.default.removeItem(at: partialURL)
                 finish(id, flag, nil, cancelled: true)
                 return
@@ -332,7 +321,7 @@ final class MediaManager: ObservableObject {
                 }
                 if !flag.isCancelled, (try? FileManager.default.moveItem(at: partialURL, to: finalURL)) != nil {
                     let opened = await openProxy(finalURL, for: id)
-                    finish(id, flag, opened, cancelled: !isCurrent(item))
+                    finish(id, flag, opened, cancelled: !isCurrent(item) || library.entry(id)?.asset !== entry.asset)
                 } else {
                     try? FileManager.default.removeItem(at: partialURL)
                     finish(id, flag, nil, cancelled: flag.isCancelled)
@@ -431,18 +420,17 @@ final class MediaManager: ObservableObject {
     // MARK: Variable frame rate
 
     /// Samples a video's frame times in the background once, and remembers it if they are uneven.
+    @MainActor
     private func checkTiming(_ item: MediaItem) {
         guard item.kind == .video, !timingChecked.contains(item.id), let entry = library.entry(item.id),
               let track = entry.video else { return }
         timingChecked.insert(item.id)
         let id = item.id
-        DispatchQueue.global(qos: .background).async { [weak self] in
-            guard let times = MediaOptimizer.frameTimes(asset: entry.asset, track: track, limit: MediaOptimizer.sampledFrames),
-                  let report = FrameTiming.analyze(times), report.isVariable else { return }
-            DispatchQueue.main.async {
-                guard let self, self.isCurrent(item) else { return }
-                self.variableFrameRate[id] = report.suggestedRate
-            }
+        let asset = entry.asset, videoID = track.trackID
+        Task { @MainActor [weak self] in
+            guard let rate = await MediaReadWorker().timing(asset, id: videoID),
+                  let self, self.isCurrent(item), self.library.entry(id)?.asset === asset else { return }
+            self.variableFrameRate[id] = rate
         }
     }
 
@@ -480,38 +468,31 @@ final class MediaManager: ObservableObject {
         } else if let read = await ProxyMaker.traits(of: video) {
             traits = read
         } else { return nil }
-        guard let (transform, range, videoFormats) = try? await video.load(.preferredTransform, .timeRange, .formatDescriptions)
-        else { return nil }
-        guard let sourceRanges = await MediaOptimizer.audioRanges(entry.streams) else { return nil }
+        guard !flag.isCancelled, !Task.isCancelled,
+              let sourceRanges = await MediaOptimizer.audioRanges(entry.streams) else { return nil }
         let audioEnd = sourceRanges.map(\.end).max() ?? .zero
-        // Every sound track is copied over (a game recording's microphone and voice chat included).
-        var audio: [(track: AVAssetTrack, format: CMFormatDescription?)] = []
-        for track in entry.streams { audio.append((track, (try? await track.load(.formatDescriptions))?.first)) }
-        guard !flag.isCancelled, !Task.isCancelled else { return nil }
         let name = UUID().uuidString + ".mov"
         let url = library.folder.appendingPathComponent(name)
         let id = item.id
-        let ok: Bool = await withCheckedContinuation { done in
-            DispatchQueue.global(qos: .utility).async {
-                do {
-                    try MediaOptimizer.makeConstantRate(asset: entry.asset, video: video, videoFormat: videoFormats.first,
-                                                        audio: audio, trackNames: MediaOptimizer.trackNames(saved), traits: traits,
-                                                        transform: transform, range: range, audioEnd: audioEnd,
-                                                        rate: rate, to: url,
-                                                        flag: flag) { p in
-                        DispatchQueue.main.async { [weak self] in
-                            guard let self, self.optimizing[id] != nil else { return }
-                            if p - (self.optimizing[id] ?? 0) >= 0.01 || p >= 1 { self.optimizing[id] = p }
-                        }
-                    }
-                    done.resume(returning: true)
-                } catch {
-                    proxyLog.error("Optimising failed: \(String(describing: error), privacy: .public)")
-                    done.resume(returning: false)
-                }
-            }
+        let progress = MediaReadProgress.reporter { [weak self] p in
+            guard let self, !flag.isCancelled, self.optimizeFlags[id] === flag else { return }
+            self.optimizing[id] = p
         }
-        guard ok, !flag.isCancelled else {
+        let asset = entry.asset, videoID = video.trackID, audioIDs = entry.streams.map(\.trackID)
+        do {
+            try await withTaskCancellationHandler {
+                try await MediaReadWorker().optimize(asset, id: videoID, audioIDs: audioIDs,
+                                                     names: MediaOptimizer.trackNames(saved), traits: traits,
+                                                     audioEnd: audioEnd, rate: rate, to: url, flag: flag, progress: progress)
+            } onCancel: {
+                flag.cancel()
+            }
+        } catch {
+            if !flag.isCancelled { proxyLog.error("Optimising failed: \(String(describing: error), privacy: .public)") }
+            try? FileManager.default.removeItem(at: url)
+            return nil
+        }
+        guard !flag.isCancelled, !Task.isCancelled else {
             try? FileManager.default.removeItem(at: url)
             return nil
         }

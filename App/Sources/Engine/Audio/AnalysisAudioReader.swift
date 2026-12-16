@@ -18,7 +18,7 @@ enum AnalysisAudioReader {
     static func read(_ asset: AVAsset, track: AVAssetTrack, length: Time, rate: Double = AnalysisSignal.standardRate,
                      range: TimeRange? = nil,
                      cancel: AnalysisCancelFlag, progress: (Double) -> Void) -> AnalysisSignal? {
-        guard let reader = try? AVAssetReader(asset: asset) else { return nil }
+        guard !cancel.isCancelled, let reader = try? AVAssetReader(asset: asset) else { return nil }
         if let range { reader.timeRange = range.cm }
         // Float samples at the analysis rate; the channel count is the file's (averaged here, so a 5.1 or
         // 4-channel file needs no channel layout from us).
@@ -81,10 +81,10 @@ enum AnalysisAudioReader {
             let done = Double(mono.count) / outRate / total
             if done - lastReport >= 0.01 { lastReport = done; progress(min(1, done)) }
         }
-        guard reader.status == .completed, channels > 0 else { return nil }
+        guard !cancel.isCancelled, reader.status == .completed, channels > 0 else { return nil }
         for i in mono.indices where !mono[i].isFinite { mono[i] = 0 }
         progress(1)
-        return AnalysisSignal(sampleRate: outRate, samples: mono)
+        return cancel.isCancelled ? nil : AnalysisSignal(sampleRate: outRate, samples: mono)
     }
 }
 
@@ -93,12 +93,17 @@ enum AnalysisAudioReader {
 /// the media items themselves (`MediaItem.beats`).
 final class AnalysisAudioCache {
     private let library: MediaLibrary
-    private let queue = DispatchQueue(label: "editor.analysis-audio", qos: .utility, attributes: .concurrent)
     private let cache = NSCache<NSString, Box>()
 
     private final class Box {
         let signal: AnalysisSignal
-        init(_ signal: AnalysisSignal) { self.signal = signal }
+        weak var source: AVURLAsset?
+        let trackID: CMPersistentTrackID
+        init(_ signal: AnalysisSignal, source: AVURLAsset, trackID: CMPersistentTrackID) {
+            self.signal = signal
+            self.source = source
+            self.trackID = trackID
+        }
     }
 
     init(library: MediaLibrary) {
@@ -113,28 +118,30 @@ final class AnalysisAudioCache {
     /// unreadable, not open yet, or cancelled (the flag, or the calling task).
     /// `stream`: which of the file's sound tracks (AudioStreams.swift); the first by default.
     func signal(for item: MediaItem, stream: Int = 0, cancel: AnalysisCancelFlag,
-                progress: @escaping (Double) -> Void) async -> AnalysisSignal? {
-        let key = AnalysisAudioCache.key(item.id, stream: stream)
-        if let kept = cache.object(forKey: key) {
-            progress(1)
-            return kept.signal
-        }
-        guard item.hasAudio, item.hasFile, let entry = library.entry(item.id),
+                progress: @escaping @Sendable (Double) -> Void) async -> AnalysisSignal? {
+        guard !Task.isCancelled, !cancel.isCancelled, item.hasAudio, item.hasFile,
+              let entry = library.entry(item.id), entry.asset.url.standardizedFileURL == library.url(item).standardizedFileURL,
               let track = entry.audio(stream: max(0, stream)) else { return nil }
-        let asset = entry.asset, length = entry.length
-        let read: AnalysisSignal? = await withTaskCancellationHandler {
-            await withCheckedContinuation { (done: CheckedContinuation<AnalysisSignal?, Never>) in
-                queue.async {
-                    done.resume(returning: AnalysisAudioReader.read(asset, track: track, length: length, cancel: cancel,
-                                                                      progress: progress))
-                }
-            }
+        let key = AnalysisAudioCache.key(item.id, stream: stream)
+        let asset = entry.asset, length = entry.length, id = track.trackID
+        // Relink and Undo preserve media UUIDs. A late read of the previous source
+        // must neither supply the next edit nor poison its cache.
+        func current() -> Bool {
+            guard !Task.isCancelled, !cancel.isCancelled, let now = library.entry(item.id) else { return false }
+            return now.asset === asset && now.audio(stream: max(0, stream))?.trackID == id
+        }
+        if let kept = cache.object(forKey: key), kept.source === asset, kept.trackID == id {
+            progress(1)
+            return current() ? kept.signal : nil
+        }
+        let read = await withTaskCancellationHandler {
+            await MediaReadWorker().signal(asset, id: id, length: length, cancel: cancel, progress: progress)
         } onCancel: {
             cancel.cancel()
         }
-        if let read {
-            cache.setObject(Box(read), forKey: key, cost: read.samples.count * MemoryLayout<Float>.size)
-        }
+        guard let read, current() else { return nil }
+        cache.setObject(Box(read, source: asset, trackID: id), forKey: key,
+                        cost: read.samples.count * MemoryLayout<Float>.size)
         return read
     }
 

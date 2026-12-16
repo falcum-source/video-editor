@@ -55,6 +55,35 @@ final class CaptionInputsTests: XCTestCase {
         XCTAssertFalse(CaptionInputs.canListen(.tracks([track.id]), in: project))
     }
 
+    func testAutoAndChosenMixVerifyOnlyRoutedRecordingsBeforeListening() throws {
+        var project = Project(name: "Interview")
+        var item = MediaItem(name: "Interview", kind: .audio, fileName: "take.mov",
+                             duration: Time(seconds: 15), hasAudio: true)
+        item.audioStreams = [MediaAudioStream(index: 0, trackID: 11, name: "Game"),
+                             MediaAudioStream(index: 1, trackID: 22, name: "Mic")]
+        project.media = [item]
+        try project.insert(media: item.id, inTrack: project.audioTracks[0].id, at: .zero)
+        let mic = try XCTUnwrap(project.transcribedClips().first { $0.clip.audioStreamIndex == 1 })
+        let backup = MediaItem(name: "Other", kind: .audio, fileName: "other.wav",
+                               duration: item.duration, hasAudio: true)
+        project.media.append(backup)
+        let alternate = Track(kind: .audio, name: "Backup",
+                              clips: [Clip(mediaID: backup.id, start: .zero, duration: backup.duration)], muted: true)
+        project.tracks.append(alternate)
+        for choice in [CaptionAudioChoice.automatic, .tracks([mic.trackID]), .everything] {
+            let listening = project.captionListening(choice)
+            XCTAssertEqual(CaptionInputs.unverifiedRecording(in: listening) {
+                $0.matchesAudioTrackIDs([22, 11])
+            }?.id, item.id)
+            XCTAssertNil(CaptionInputs.unverifiedRecording(in: listening) {
+                $0.id == item.id && $0.matchesAudioTrackIDs([11, 22])
+            })
+        }
+        let chosen = project.captionListening(.tracks([alternate.id]))
+        XCTAssertNil(CaptionInputs.unverifiedRecording(in: chosen) { $0.id == backup.id })
+        XCTAssertEqual(CaptionInputs.unverifiedRecording(in: chosen) { _ in false }?.id, backup.id)
+    }
+
     func testOpeningBinDetailsDuringRecognitionKeepsTheSameRecording() throws {
         var original = Project(name: "Interview")
         let item = MediaItem(name: "Guest", kind: .audio, fileName: "voice.wav",
@@ -69,6 +98,10 @@ final class CaptionInputsTests: XCTestCase {
         var changed = filled
         changed.media[0].audioStreams = filled.media[1].audioStreams
         XCTAssertFalse(CaptionInputs.match(changed, original))
+        XCTAssertTrue(CaptionInputs.match(changed, original, allowingDiscovery: true))
+        let reviewed = changed
+        changed.media[0].audioStreams = [MediaAudioStream(index: 0, trackID: 9)]
+        XCTAssertFalse(CaptionInputs.match(changed, reviewed, allowingDiscovery: true))
         changed = filled
         changed.media[0].fileName = "replacement.wav"
         XCTAssertFalse(CaptionInputs.match(changed, original))

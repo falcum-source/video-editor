@@ -11,17 +11,17 @@ final class SpeedRampPanelTests: XCTestCase {
                                               object: app.buttons["editor.play"])
         XCTAssertEqual(XCTWaiter.wait(for: [ready], timeout: 30), .completed)
         let red = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Red,'")).firstMatch
-        XCTAssertTrue(red.waitForExistence(timeout: 5))
+        XCTAssertTrue(red.appears(within: 5))
         if !red.isSelected { red.tap() }
         app.buttons["Effect Controls"].tap()
         app.buttons["Timing settings"].tap()
         let edit = app.buttons["Edit speed ramp"]
-        XCTAssertTrue(edit.waitForExistence(timeout: 5))
+        XCTAssertTrue(edit.appears(within: 5))
         edit.tap()
         let speed = app.sliders["Key speed"]
-        XCTAssertTrue(speed.waitForExistence(timeout: 5))
+        XCTAssertTrue(speed.appears(within: 5))
         app.buttons["Add key at midpoint"].tap()
-        XCTAssertTrue(app.staticTexts["Key 2 of 3"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["Key 2 of 3"].appears(within: 5))
         speed.adjust(toNormalizedSliderPosition: 0.7)
         let shot = XCTAttachment(screenshot: app.screenshot())
         shot.name = "Speed ramp with a faster middle"
@@ -29,7 +29,7 @@ final class SpeedRampPanelTests: XCTestCase {
         add(shot)
         app.buttons["speed.apply"].tap()
         let steady = app.buttons["Clip speed"]
-        XCTAssertTrue(steady.waitForExistence(timeout: 5))
+        XCTAssertTrue(steady.appears(within: 5))
         XCTAssertEqual(steady.value as? String, "Ramp · 3 keys")
         app.buttons["Undo"].tap()
         XCTAssertNotEqual(steady.value as? String, "Ramp · 3 keys")

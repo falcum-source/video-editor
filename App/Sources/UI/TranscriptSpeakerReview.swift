@@ -6,7 +6,7 @@ struct TranscriptSpeakerReview: View {
     let model: EditorModel
     let document: TranscriptDocument
     @Binding var selection: ClosedRange<Int>?
-    @Binding var missingOnly: Bool
+    @Binding var filter: TranscriptDocument.ReviewFilter
     let source: UUID?
     let close: () -> Void
 
@@ -19,20 +19,34 @@ struct TranscriptSpeakerReview: View {
             } label: {
                 Image(systemName: "chevron.left").frame(width: 44, height: 44)
             }.accessibilityLabel("Close speaker review")
-            Button {
-                missingOnly.toggle()
-                navigate(forward: true, reset: true)
-            } label: {
-                HStack(spacing: 4) {
-                    Image(systemName: missingOnly ? "line.3.horizontal.decrease.circle.fill" : "line.3.horizontal.decrease.circle")
-                    Text("\(count) unlabelled").lineLimit(1).minimumScaleFactor(0.75)
+            if document.detected.isEmpty {
+                Button {
+                    filter = filter == .unlabelled ? .all : .unlabelled
+                    navigate(forward: true, reset: true)
+                } label: {
+                    filterTitle("\(count) unlabelled")
                 }
-                .frame(maxWidth: .infinity, minHeight: 44)
-                .background(Studio.sky.opacity(missingOnly ? 0.18 : 0.06), in: .rect(cornerRadius: 5))
+                .accessibilityLabel(filter == .unlabelled ? "Review all passages" : "Review unlabelled passages")
+                .accessibilityValue("\(count) unlabelled")
+                .disabled(count == 0 && filter != .unlabelled)
+            } else {
+                Menu {
+                    ForEach(TranscriptDocument.ReviewFilter.allCases, id: \.self) { option in
+                        let number = document.runs(option).count
+                        Button {
+                            filter = option
+                            navigate(forward: true, reset: true)
+                        } label: {
+                            let name = option == .detected ? "Detected this session" : option.title
+                            Label("\(name) (\(number))", systemImage: option == filter ? "checkmark" : "circle")
+                        }.disabled(number == 0)
+                    }
+                } label: {
+                    filterTitle("\(document.runs(filter).count) \(filter.title)")
+                }
+                .accessibilityLabel("Filter speaker passages")
+                .accessibilityValue(filter.title)
             }
-            .accessibilityLabel(missingOnly ? "Review all passages" : "Review unlabelled passages")
-            .accessibilityValue("\(count) unlabelled")
-            .disabled(count == 0 && !missingOnly)
             ForEach([false, true], id: \.self) { forward in
                 Button {
                     navigate(forward: forward, reset: false)
@@ -40,7 +54,7 @@ struct TranscriptSpeakerReview: View {
                     Image(systemName: forward ? "chevron.down" : "chevron.up").frame(width: 44, height: 44)
                 }
                 .accessibilityLabel(forward ? "Next speaker passage" : "Previous speaker passage")
-                .disabled(missingOnly && count == 0)
+                .disabled(document.runs(filter).isEmpty)
             }
             PassageButton(audition: model.speakerAudition, enabled: selection != nil) {
                 guard let selection else { return }
@@ -55,9 +69,18 @@ struct TranscriptSpeakerReview: View {
         .onDisappear { model.speakerAudition.stop() }
     }
 
+    private func filterTitle(_ title: String) -> some View {
+        HStack(spacing: 4) {
+            Image(systemName: filter == .all ? "line.3.horizontal.decrease.circle" : "line.3.horizontal.decrease.circle.fill")
+            Text(title).lineLimit(1).minimumScaleFactor(0.75)
+        }
+        .frame(maxWidth: .infinity, minHeight: 44)
+        .background(Studio.sky.opacity(filter == .all ? 0.06 : 0.18), in: .rect(cornerRadius: 5))
+    }
+
     private func navigate(forward: Bool, reset: Bool) {
         model.speakerAudition.stop()
-        selection = document.speakerPassage(from: reset ? nil : selection, forward: forward, missingOnly: missingOnly)
+        selection = document.speakerPassage(from: reset ? nil : selection, forward: forward, filter: filter)
         if source == nil, let selection { model.editorSeek(document.words[selection.lowerBound].start) }
     }
 

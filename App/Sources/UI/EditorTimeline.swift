@@ -77,6 +77,7 @@ final class TimelineSurface: UIView, UIScrollViewDelegate {
     private weak var zoom: TimelineZoom?
     private var scrubbing = false
     private var gesture: TimelineDrag?
+    private var lastEditPreview: TimelineDrag.Preview?
     private weak var activeRecognizer: UIGestureRecognizer? {
         didSet {
             // The trim and fade handles sit outside the scroll view. Keep a second finger
@@ -873,10 +874,13 @@ final class TimelineSurface: UIView, UIScrollViewDelegate {
             guard model.isDragging, model.selection == drag.clip.id else { finishEdit(cancel: true); return }
             let row = Int(floor(sender.location(in: scroll).y / rowHeight))
             let destination = rows.indices.contains(row) ? rows[row] : nil
-            let valid = tool != .select || drag.mode != .move || destination.map(drag.accepts) == true
+            let preview = drag.preview(at: point.x, destination: destination)
+            // Always revalidate the final release, even at an unchanged coordinate.
+            if sender.state == .changed, lastEditPreview == preview { return }
+            lastEditPreview = preview
             var failure: Error?
-            let applied = valid && model.proEdit(drag.name) { project in
-                do { try drag.apply(to: &project, track: destination?.id ?? drag.originalTrack, x: point.x) }
+            let applied = preview.valid && model.proEdit(drag.name) { project in
+                do { try drag.apply(to: &project, track: preview.track, time: preview.time) }
                 catch { failure = error; throw error }
             }
             if sender.state == .ended {
@@ -998,6 +1002,7 @@ final class TimelineSurface: UIView, UIScrollViewDelegate {
 
     private func finishEdit(cancel: Bool) {
         guard let drag = gesture else { return }
+        lastEditPreview = nil
         gesture = nil
         activeRecognizer = nil
         ghost.isHidden = true

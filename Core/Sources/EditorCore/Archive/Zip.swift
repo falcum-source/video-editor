@@ -66,6 +66,18 @@ public struct CRC32: Sendable {
         return c.value
     }
 
+    fileprivate static func checkedChecksum(_ data: Data) throws -> UInt32 {
+        var crc = CRC32()
+        var remaining = data
+        while !remaining.isEmpty {
+            try Task.checkCancellation()
+            let piece = remaining.prefix(ZipWriter.chunk)
+            crc.update(piece)
+            remaining = remaining.dropFirst(piece.count)
+        }
+        return crc.value
+    }
+
     /// Eight tables of 256, one after the other: table k gives the CRC of a byte followed by k zero bytes.
     private static let table: [UInt32] = {
         var t = [UInt32](repeating: 0, count: 8 * 256)
@@ -240,7 +252,10 @@ public final class ZipWriter {
 
     /// Starts a new zip at `url`, replacing what is there.
     public init(url: URL, codec: ZipDeflateCodec? = nil) throws {
-        FileManager.default.createFile(atPath: url.path, contents: nil)
+        try Task.checkCancellation()
+        guard FileManager.default.createFile(atPath: url.path, contents: nil) else {
+            throw CocoaError(.fileWriteUnknown)
+        }
         guard let handle = FileHandle(forWritingAtPath: url.path) else { throw CocoaError(.fileWriteUnknown) }
         try handle.truncate(atOffset: 0)
         self.handle = handle
@@ -261,7 +276,7 @@ public final class ZipWriter {
             method = .deflate
             body = packed
         }
-        let crc = CRC32.checksum(data)
+        let crc = try CRC32.checkedChecksum(data)
         let zip64 = forceZip64 || UInt64(data.count) >= ZipWriter.max32 || UInt64(body.count) >= ZipWriter.max32
         let start = offset
         try write(localHeader(path: path, method: method, crc: crc, compressed: UInt64(body.count),
@@ -272,6 +287,7 @@ public final class ZipWriter {
     }
 
     /// Adds a file from disk as it is (stored, not deflated: media is compressed already), streamed in pieces.
+    /// Cancellation throws between chunks. As for a write error, discard the unfinished archive.
     public func add(path: String, file: URL, modified: Date? = nil) throws {
         try check(path)
         let attributes = try FileManager.default.attributesOfItem(atPath: file.path)
@@ -293,6 +309,7 @@ public final class ZipWriter {
             try write(piece)
             left -= UInt64(piece.count)
             progress?(offset)
+            try Task.checkCancellation()
         }
         // The checksum is known only now: written into the header already on disk (offset 14 in it).
         try handle.seek(toOffset: start + 14)
@@ -318,10 +335,12 @@ public final class ZipWriter {
     /// Writes the central directory and closes the file.
     public func finish() throws {
         guard !finished else { return }
+        try Task.checkCancellation()
         finished = true
         let cdStart = offset
         var cd = ZipBytes()
         for w in entries {
+            try Task.checkCancellation()
             let e = w.entry
             let bigOffset = forceZip64 || e.localHeaderOffset >= ZipWriter.max32
             let bigSizes = w.zip64
@@ -362,7 +381,7 @@ public final class ZipWriter {
         let cdSize = UInt64(cd.data.count)
         let count = UInt64(entries.count)
         var end = ZipBytes()
-        let needs64 = forceZip64 || count > 0xFFFF || cdSize >= ZipWriter.max32 || cdStart >= ZipWriter.max32
+        let needs64 = forceZip64 || count >= 0xFFFF || cdSize >= ZipWriter.max32 || cdStart >= ZipWriter.max32
         if needs64 {
             let record64 = offset
             end.u32(0x0606_4B50)
@@ -396,7 +415,9 @@ public final class ZipWriter {
     // MARK: Helpers
 
     private func check(_ path: String) throws {
+        try Task.checkCancellation()
         guard !finished else { throw ZipError.damaged("written after finish") }
+        guard path.utf8.count <= UInt16.max else { throw ZipError.unsupported("entry name too long") }
         _ = try ZipPath.components(path)
         guard names.insert(path).inserted else { throw ZipError.duplicateEntry(path) }
     }
@@ -436,9 +457,14 @@ public final class ZipWriter {
     }
 
     private func write(_ data: Data) throws {
-        guard !data.isEmpty else { return }
-        try handle.write(contentsOf: data)
-        offset += UInt64(data.count)
+        var remaining = data
+        while !remaining.isEmpty {
+            try Task.checkCancellation()
+            let piece = remaining.prefix(Self.chunk)
+            try handle.write(contentsOf: piece)
+            offset += UInt64(piece.count)
+            remaining = remaining.dropFirst(piece.count)
+        }
     }
 }
 
@@ -448,18 +474,18 @@ public final class ZipWriter {
 public final class ZipReader {
     public let entries: [ZipEntry]
     private let handle: FileHandle
-    private let fileSize: UInt64
+    private let directoryOffset: UInt64
     private let codec: ZipDeflateCodec?
     /// The largest deflated entry read into memory (deflated entries are small: project and side files).
     public var inflateLimit: UInt64 = 512 << 20
 
     public init(url: URL, codec: ZipDeflateCodec? = nil) throws {
+        try Task.checkCancellation()
         guard let handle = FileHandle(forReadingAtPath: url.path) else { throw ZipError.notAZip }
         self.handle = handle
         self.codec = codec
         do {
-            fileSize = try handle.seekToEnd()
-            entries = try ZipReader.readDirectory(handle, size: fileSize)
+            (entries, directoryOffset) = try ZipReader.readDirectory(handle, size: handle.seekToEnd())
         } catch {
             try? handle.close()
             throw error
@@ -473,43 +499,46 @@ public final class ZipReader {
     /// An entry's bytes, in memory. For small entries (the project file, a manifest).
     public func data(_ entry: ZipEntry) throws -> Data {
         let start = try dataStart(entry)
-        guard entry.compressedSize <= inflateLimit, entry.uncompressedSize <= inflateLimit else {
+        guard entry.compressedSize <= inflateLimit, entry.uncompressedSize <= inflateLimit,
+              let byteCount = Int(exactly: entry.uncompressedSize) else {
             throw ZipError.unsupported("entry too large to read into memory: \(entry.path)")
         }
         try handle.seek(toOffset: start)
-        let raw = try handle.read(upToCount: Int(entry.compressedSize)) ?? Data()
-        guard UInt64(raw.count) == entry.compressedSize else { throw ZipError.damaged("cut short: \(entry.path)") }
+        let raw = try Self.read(handle, count: entry.compressedSize)
         let out: Data
         switch entry.method {
         case ZipMethod.store.rawValue: out = raw
         case ZipMethod.deflate.rawValue:
             guard let codec else { throw ZipError.needsCodec(entry.path) }
-            out = try codec.inflate(raw, uncompressedSize: Int(entry.uncompressedSize))
+            out = try codec.inflate(raw, uncompressedSize: byteCount)
         default: throw ZipError.unsupported("compression method \(entry.method)")
         }
+        try Task.checkCancellation()
         guard UInt64(out.count) == entry.uncompressedSize else { throw ZipError.damaged("wrong size: \(entry.path)") }
-        guard CRC32.checksum(out) == entry.crc32 else { throw ZipError.checksumMismatch(entry.path) }
+        guard try CRC32.checkedChecksum(out) == entry.crc32 else { throw ZipError.checksumMismatch(entry.path) }
+        try Task.checkCancellation()
         return out
     }
 
     /// Unpacks an entry into a file (replacing it), streamed for stored entries. `progress` gets bytes done.
     public func extract(_ entry: ZipEntry, to url: URL, progress: ((UInt64) -> Void)? = nil) throws {
+        try Task.checkCancellation()
         let files = FileManager.default
         try files.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
         if entry.method != ZipMethod.store.rawValue {
-            try data(entry).write(to: url, options: .atomic)
+            let bytes = try data(entry)
             progress?(entry.uncompressedSize)
+            try Task.checkCancellation()
+            try bytes.write(to: url, options: .atomic)
             return
         }
         let start = try dataStart(entry)
-        files.createFile(atPath: url.path, contents: nil)
-        guard let out = FileHandle(forWritingAtPath: url.path) else { throw CocoaError(.fileWriteUnknown) }
-        var ok = false
-        defer {
-            try? out.close()
-            if !ok { try? files.removeItem(at: url) }
-        }
-        try out.truncate(atOffset: 0)
+        // Don't truncate an earlier extraction if this one is cancelled or corrupt.
+        let part = url.deletingLastPathComponent().appendingPathComponent(".extract-" + UUID().uuidString)
+        guard files.createFile(atPath: part.path, contents: nil) else { throw CocoaError(.fileWriteUnknown) }
+        defer { try? files.removeItem(at: part) }
+        guard let out = FileHandle(forWritingAtPath: part.path) else { throw CocoaError(.fileWriteUnknown) }
+        defer { try? out.close() }
         try handle.seek(toOffset: start)
         var crc = CRC32()
         var left = entry.compressedSize
@@ -522,28 +551,64 @@ public final class ZipReader {
             left -= UInt64(piece.count)
             done += UInt64(piece.count)
             progress?(done)
+            try Task.checkCancellation()
         }
         guard crc.value == entry.crc32 else { throw ZipError.checksumMismatch(entry.path) }
-        ok = true
+        try out.close()
+        try Task.checkCancellation()
+        // The temporary file is on the destination volume.
+        guard rename(part.path, url.path) == 0 else {
+            throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno))
+        }
+    }
+
+    /// Read bounded in-memory entries and the directory with the same cancellation
+    /// granularity as streamed media. FileHandle can return short reads before EOF.
+    private static func read(_ handle: FileHandle, count: UInt64) throws -> Data {
+        var data = Data()
+        data.reserveCapacity(Int(min(count, 16 << 20)))
+        var left = count
+        while left > 0 {
+            try Task.checkCancellation()
+            let piece = try handle.read(upToCount: Int(min(UInt64(ZipWriter.chunk), left))) ?? Data()
+            guard !piece.isEmpty else { throw ZipError.damaged("cut short") }
+            data.append(piece)
+            left -= UInt64(piece.count)
+        }
+        return data
+    }
+
+    /// Validate before seeking or adding offsets. ZipEntry is mutable, so repeat
+    /// this on access even for a previously validated directory.
+    private static func validate(_ entry: ZipEntry, before limit: UInt64) throws {
+        guard entry.localHeaderOffset <= limit, limit - entry.localHeaderOffset >= 30,
+              entry.compressedSize <= limit - entry.localHeaderOffset - 30,
+              entry.uncompressedSize <= UInt64(Int64.max),
+              entry.method != ZipMethod.store.rawValue || entry.uncompressedSize == entry.compressedSize else {
+            throw ZipError.damaged("bad size or offset: \(entry.path)")
+        }
     }
 
     /// Where an entry's bytes start: after its local header, whose name and extra lengths may differ from the
     /// central directory's.
     private func dataStart(_ entry: ZipEntry) throws -> UInt64 {
         guard entry.flags & 0x1 == 0 else { throw ZipError.unsupported("encrypted entry: \(entry.path)") }
-        guard entry.localHeaderOffset + 30 <= fileSize else { throw ZipError.damaged("bad offset: \(entry.path)") }
+        try Task.checkCancellation()
+        try Self.validate(entry, before: directoryOffset)
         try handle.seek(toOffset: entry.localHeaderOffset)
         var c = ZipCursor(try handle.read(upToCount: 30) ?? Data())
         guard try c.u32() == 0x0403_4B50 else { throw ZipError.damaged("no local header: \(entry.path)") }
         c.at = 26
         let nameLength = UInt64(try c.u16())
         let extraLength = UInt64(try c.u16())
-        let start = entry.localHeaderOffset + 30 + nameLength + extraLength
-        guard start + entry.compressedSize <= fileSize else { throw ZipError.damaged("cut short: \(entry.path)") }
-        return start
+        let header = 30 + nameLength + extraLength
+        guard header <= directoryOffset - entry.localHeaderOffset - entry.compressedSize else {
+            throw ZipError.damaged("cut short: \(entry.path)")
+        }
+        return entry.localHeaderOffset + header
     }
 
-    private static func readDirectory(_ handle: FileHandle, size: UInt64) throws -> [ZipEntry] {
+    private static func readDirectory(_ handle: FileHandle, size: UInt64) throws -> ([ZipEntry], UInt64) {
         guard size >= 22 else { throw ZipError.notAZip }
         let tailLength = min(size, 22 + 0xFFFF)
         try handle.seek(toOffset: size - tailLength)
@@ -567,7 +632,10 @@ public final class ZipReader {
         var cdSize = UInt64(try c.u32())
         var cdStart = UInt64(try c.u32())
         let eocdOffset = size - tailLength + UInt64(eocd)
-        if count == 0xFFFF || cdSize == 0xFFFF_FFFF || cdStart == 0xFFFF_FFFF {
+        var directoryEnd = eocdOffset
+        // Older archives may contain exactly 65,535 files without ZIP64.
+        let directoryTouchesEnd = cdStart <= eocdOffset && cdSize == eocdOffset - cdStart
+        if (count == 0xFFFF && !directoryTouchesEnd) || cdSize == 0xFFFF_FFFF || cdStart == 0xFFFF_FFFF {
             // ZIP64: the locator sits right before the end record.
             guard eocdOffset >= 20 else { throw ZipError.damaged("no ZIP64 locator") }
             try handle.seek(toOffset: eocdOffset - 20)
@@ -575,10 +643,18 @@ public final class ZipReader {
             guard try l.u32() == 0x0706_4B50 else { throw ZipError.damaged("no ZIP64 locator") }
             _ = try l.u32()
             let recordOffset = try l.u64()
-            guard recordOffset + 56 <= size else { throw ZipError.damaged("bad ZIP64 record offset") }
+            let locator = eocdOffset - 20
+            guard recordOffset <= locator, locator - recordOffset >= 56 else {
+                throw ZipError.damaged("bad ZIP64 record offset")
+            }
+            directoryEnd = recordOffset
             try handle.seek(toOffset: recordOffset)
             var r = ZipCursor(try handle.read(upToCount: 56) ?? Data())
             guard try r.u32() == 0x0606_4B50 else { throw ZipError.damaged("no ZIP64 end record") }
+            let length = try r.u64()
+            guard length >= 44, length <= locator - recordOffset - 12 else {
+                throw ZipError.damaged("bad ZIP64 record size")
+            }
             r.at = 16
             let disk64 = try r.u32(), cdDisk64 = try r.u32()
             guard disk64 == 0, cdDisk64 == 0 else { throw ZipError.unsupported("split over several disks") }
@@ -589,14 +665,15 @@ public final class ZipReader {
         } else {
             guard disk == 0, cdDisk == 0 else { throw ZipError.unsupported("split over several disks") }
         }
-        guard cdStart + cdSize <= size, cdSize <= 256 << 20 else { throw ZipError.damaged("bad central directory") }
+        guard cdStart <= directoryEnd, cdSize <= directoryEnd - cdStart,
+              cdSize <= 256 << 20, count <= cdSize / 46 else { throw ZipError.damaged("bad central directory") }
         try handle.seek(toOffset: cdStart)
-        let cd = try handle.read(upToCount: Int(cdSize)) ?? Data()
-        guard UInt64(cd.count) == cdSize else { throw ZipError.damaged("central directory cut short") }
+        let cd = try read(handle, count: cdSize)
         var r = ZipCursor(cd)
         var out: [ZipEntry] = []
         out.reserveCapacity(Int(min(count, 100_000)))
         for _ in 0..<count {
+            try Task.checkCancellation()
             guard try r.u32() == 0x0201_4B50 else { throw ZipError.damaged("bad central directory entry") }
             _ = try r.u16()
             _ = try r.u16()
@@ -626,10 +703,12 @@ public final class ZipReader {
                 if compressed == 0xFFFF_FFFF { compressed = try z.u64() }
                 if local == 0xFFFF_FFFF { local = try z.u64() }
             }
-            out.append(ZipEntry(path: path, method: method, crc32: crc, compressedSize: compressed,
-                                uncompressedSize: uncompressed, localHeaderOffset: local, flags: flags,
-                                modified: DOSTime.decode(time: time, date: date)))
+            let entry = ZipEntry(path: path, method: method, crc32: crc, compressedSize: compressed,
+                                 uncompressedSize: uncompressed, localHeaderOffset: local, flags: flags,
+                                 modified: DOSTime.decode(time: time, date: date))
+            try validate(entry, before: cdStart)
+            out.append(entry)
         }
-        return out
+        return (out, cdStart)
     }
 }

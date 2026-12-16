@@ -128,4 +128,37 @@ final class TranscriptSpeakerOptionsTests: XCTestCase {
         XCTAssertEqual(source.scope(of: 0...1), .init(recordings: 1, sourceWords: 2, timelineWords: 3))
         XCTAssertEqual(source.scope(of: 2...2), .init(recordings: 1, sourceWords: 1, timelineWords: 0))
     }
+
+    func testDetectedReviewIsolatesManualWordsAndRepeatedClips() {
+        let a = transcript([0, 0, 0, 0, 1])
+        let b = transcript([1])
+        let files = [a.mediaID: a, b.mediaID: b]
+        let inferred: [UUID: Set<Int>] = [a.mediaID: [0, 2, 3, 4], b.mediaID: [0]]
+        func occurrence(_ t: Transcript, _ start: Double, _ duration: Double) -> [TimelineWord] {
+            Clip(mediaID: t.mediaID, start: Time(seconds: start), duration: Time(seconds: duration))
+                .timelineWords(t, trackID: UUID())
+        }
+        let timeline = occurrence(a, 0, 5) + occurrence(b, 5, 1) + occurrence(a, 6, 1)
+        let doc = TranscriptDocument(timeline: timeline, source: nil, files: files, rate: .fps30, inferred: inferred)
+        XCTAssertEqual(doc.detected, [0...0, 2...3, 4...4, 5...5, 6...6])
+        XCTAssertNil(doc.detection(0...2)) // Includes a manual word.
+        XCTAssertNil(doc.detection(3...4)) // Two speakers.
+        XCTAssertNil(doc.detection(4...5)) // Same number in different recordings.
+        XCTAssertEqual(doc.detection(0...0)?.scope.timelineWords, 2)
+        XCTAssertEqual(doc.detection(2...3)?.indices, [2, 3])
+        XCTAssertEqual(doc.detection(3...3)?.indices, [3])
+        XCTAssertEqual(doc.detection(6...6)?.indices, [0])
+        XCTAssertEqual(doc.speakerPassage(from: 0...0, forward: true, filter: .detected), 2...3)
+        XCTAssertEqual(doc.speakerPassage(from: 0...0, forward: false, filter: .detected), 6...6)
+        let source = TranscriptDocument(timeline: timeline, source: a.mediaID, files: files, rate: .fps30,
+                                        inferred: inferred)
+        XCTAssertEqual(source.detected, [0...0, 2...3, 4...4])
+        XCTAssertEqual(source.detection(0...0)?.scope.timelineWords, 2)
+        var refreshed = doc
+        refreshed.updateDetected([a.mediaID: [3, 4], b.mediaID: [0]])
+        XCTAssertEqual(refreshed.id, doc.id)
+        XCTAssertEqual(refreshed.detected, [3...3, 4...4, 5...5]) // Both uses of word 0 disappear.
+        refreshed.updateDetected(inferred)
+        XCTAssertEqual(refreshed.detected, doc.detected)
+    }
 }

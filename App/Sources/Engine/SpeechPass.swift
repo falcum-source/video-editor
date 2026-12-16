@@ -13,7 +13,7 @@ struct SpeechPass {
     /// words too, so a word carried over from the previous overlap cannot hide
     /// the remaining audio. The caller checks for speech before any local retry.
     static func recoveryChunks(duration: Time, words: [TranscribedWord],
-                               allowQuietBoost: Bool = false) -> [TranscriptionChunk] {
+                               onDevice: Bool = false, firstPassMayHaveSpeech: Bool = true) -> [TranscriptionChunk] {
         var result: [TranscriptionChunk] = []
         var cursor = Time.zero
         func consider(until end: Time) {
@@ -24,12 +24,14 @@ struct SpeechPass {
                                                           overlap: Time(seconds: 1)) {
                 // A final 4–6 s piece cannot be shortened. The local gate can
                 // still retry it if it is going to change the audio level.
-                guard chunk.range.duration < duration || (allowQuietBoost && words.isEmpty) else { continue }
+                guard chunk.range.duration < duration || (onDevice && !firstPassMayHaveSpeech && words.isEmpty) else { continue }
                 // A 6 s split can leave only 1–4 s at the end of a long
                 // unrecognised stretch. For a quiet local pass, borrow context
                 // from within that same gap to meet the boost gate. Keep the
                 // original ownership boundary and never cross a recognised word.
-                if allowQuietBoost && chunk.range.duration < minimum {
+                // Loud words elsewhere in the first pass say nothing about
+                // the level inside this gap. Test that locally before retrying.
+                if onDevice && chunk.range.duration < minimum {
                     chunk.range = TimeRange(start: chunk.range.end - minimum, duration: minimum)
                 }
                 chunk.range.start += cursor

@@ -37,6 +37,7 @@ enum ArchiveFailure: LocalizedError, Equatable {
     case damaged
     case notEnoughSpace(needed: Int64)
     case nothingToShare
+    case recordingChanged
 
     var errorDescription: String? {
         switch self {
@@ -46,6 +47,7 @@ enum ArchiveFailure: LocalizedError, Equatable {
         case .notEnoughSpace(let needed):
             let size = ByteCountFormatter.string(fromByteCount: needed, countStyle: .file)
             return "There isn't enough free space: about \(size) is needed."
+        case .recordingChanged: return "A recording changed during export. Check the project’s media and try again."
         case .nothingToShare: return "That project is no longer on this device."
         }
     }
@@ -62,23 +64,55 @@ enum ProjectArchiver {
         return "Destinova Studio \(version) (iOS)"
     }
 
+    // ZIP progress arrives for every MiB. Report each displayed percent once
+    // instead of scheduling thousands of main actor tasks for a long recording.
+    // Reserve 100% for the atomic publication at the end of the operation.
+    private static func updates(_ progress: @escaping @Sendable (Double) -> Void) -> (Double) -> Void {
+        var previous = -1
+        return { fraction in
+            let value = min(fraction, 0.999)
+            let percent = Int(value * 100)
+            guard percent > previous, !Task.isCancelled else { return }
+            previous = percent
+            progress(value)
+        }
+    }
+
     // MARK: Export
 
     /// Writes `project` (as saved in `folder`) into a new archive at `url`, replacing what is there. `progress`
     /// gets 0…1, from any thread.
     static func export(_ project: Project, from folder: URL, to url: URL, options: ArchiveOptions,
                        progress: @escaping @Sendable (Double) -> Void = { _ in }) async throws -> ArchiveExport {
+        try Task.checkCancellation()
         let files = FileManager.default
         let mediaFolder = folder.appendingPathComponent(ProjectArchive.mediaFolder, isDirectory: true)
         let scratch = files.temporaryDirectory.appendingPathComponent("Archive-" + UUID().uuidString, isDirectory: true)
         try files.createDirectory(at: scratch, withIntermediateDirectories: true)
         defer { try? files.removeItem(at: scratch) }
         var notes: [String] = []
+        let update = updates(progress)
 
         // 1. Which files, and for a trimmed archive the trimmed copies.
         var archived = project
         var trimmedFiles: [UUID: URL] = [:]
         var trims: [UUID: MediaTrim] = [:]
+        var recordings: [URL: MediaFileIdentity] = [:]
+
+        // A ZIP checksum is valid even for a mixture of bytes from before and
+        // after a replacement in Files. Track each original through publication.
+        func recording(_ name: String) async throws -> URL? {
+            guard ZipPath.isSafe(name), !name.unicodeScalars.contains("/"), !name.hasPrefix(".") else {
+                throw ArchiveFailure.damaged
+            }
+            let url = mediaFolder.appendingPathComponent(name, isDirectory: false)
+            if recordings[url] != nil { return url }
+            guard files.fileExists(atPath: url.path) else { return nil }
+            guard let identity = await MediaFileIdentity.read(url) else { throw ArchiveFailure.damaged }
+            recordings[url] = identity
+            return url
+        }
+
         if options.media == .trimmed {
             let wanted = project.usedMediaRanges(handle: options.handle)
             let used = project.usedMediaRanges(handle: .zero)
@@ -86,10 +120,9 @@ enum ProjectArchiver {
             var done = 0
             for (id, range) in wanted.sorted(by: { $0.key.uuidString < $1.key.uuidString }) {
                 try Task.checkCancellation()
-                defer { done += 1; progress(0.3 * Double(done) / Double(max(1, wanted.count))) }
+                defer { done += 1; update(0.3 * Double(done) / Double(max(1, wanted.count))) }
                 guard let item = project.mediaItem(id), !item.fileName.isEmpty else { continue }
-                let source = mediaFolder.appendingPathComponent(item.fileName)
-                guard files.fileExists(atPath: source.path) else { continue }
+                guard let source = try await recording(item.fileName) else { continue }
                 let reach = (used[id]?.end ?? range.end) - range.start
                 if let cut = try await MediaTrimmer.trim(source, item: item, range: range, mustReach: reach,
                                                          into: scratch, baseName: id.uuidString + "-trim") {
@@ -119,20 +152,26 @@ enum ProjectArchiver {
         // 2. The media files, with their manifest entries.
         var mediaFiles: [(path: String, url: URL)] = []
         var manifestMedia: [ArchivedMedia] = []
+        var included: Set<String> = []
         for item in archived.media where item.hasFile {
+            try Task.checkCancellation()
             var entry = ArchivedMedia(mediaID: item.id, fileName: "",
                                       originalFileName: project.mediaItem(item.id)?.fileName ?? item.fileName,
                                       sourceOffset: trims[item.id]?.range.start ?? .zero, duration: item.duration,
                                       byteCount: 0)
             defer { manifestMedia.append(entry) }
             guard options.media != .none, !item.fileName.isEmpty else { continue }
-            let file = trimmedFiles[item.id] ?? mediaFolder.appendingPathComponent(item.fileName)
-            let path = ProjectArchive.mediaPath(item.fileName)
-            guard ZipPath.isSafe(path), files.fileExists(atPath: file.path),
-                  !mediaFiles.contains(where: { $0.path == path }) else {
-                if !files.fileExists(atPath: file.path) { notes.append("The file of \(item.name) is missing; it is left out.") }
+            let file: URL
+            if let trimmed = trimmedFiles[item.id] {
+                file = trimmed
+            } else if let original = try await recording(item.fileName) {
+                file = original
+            } else {
+                notes.append("The file of \(item.name) is missing; it is left out.")
                 continue
             }
+            let path = ProjectArchive.mediaPath(item.fileName)
+            guard included.insert(path).inserted else { continue }
             entry.fileName = item.fileName
             entry.byteCount = byteCount(of: file)
             mediaFiles.append((path, file))
@@ -155,10 +194,12 @@ enum ProjectArchiver {
         let partial = url.deletingLastPathComponent().appendingPathComponent(".partial-" + UUID().uuidString)
         let start = options.media == .trimmed ? 0.3 : 0
         do {
-            try await Task.detached(priority: .userInitiated) {
+            // This nonisolated async function already runs off the main actor.
+            // Keep the caller's task, including cancellation during the final file.
+            do {
                 let writer = try ZipWriter(url: partial, codec: CompressionZipCodec())
                 writer.progress = { written in
-                    progress(start + (1 - start) * min(1, Double(written) / Double(max(1, total))))
+                    update(start + (1 - start) * min(1, Double(written) / Double(max(1, total))))
                 }
                 try writer.add(path: ProjectArchive.manifestPath, data: manifest.encoded())
                 try writer.add(path: ProjectArchive.projectPath, data: ProjectFile.encode(archived))
@@ -167,18 +208,31 @@ enum ProjectArchiver {
                     if let data = file.data {
                         try writer.add(path: file.path, data: data)
                     } else if let source = file.url {
-                        // Small text files (LUTs, transcripts) deflate well; pictures don't, and it costs nothing to try.
-                        try writer.add(path: file.path, data: Data(contentsOf: source))
+                        // Large LUTs or analysis files can be streamed just like media.
+                        if byteCount(of: source) > (4 << 20) {
+                            try writer.add(path: file.path, file: source)
+                        } else {
+                            try writer.add(path: file.path, data: Data(contentsOf: source))
+                        }
                     }
                 }
                 for file in mediaFiles {
                     try Task.checkCancellation()
                     try writer.add(path: file.path, file: file.url)
                 }
+                try Task.checkCancellation()
                 try writer.finish()
-            }.value
-            try? files.removeItem(at: url)
-            try files.moveItem(at: partial, to: url)
+            }
+            for (source, identity) in recordings {
+                try Task.checkCancellation()
+                guard await MediaFileIdentity.read(source) == identity else { throw ArchiveFailure.recordingChanged }
+            }
+            try Task.checkCancellation()
+            // Both files are siblings. POSIX rename replaces files atomically and
+            // never removes a directory or leaves a gap on a failed replacement.
+            guard rename(partial.path, url.path) == 0 else {
+                throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno))
+            }
         } catch {
             try? files.removeItem(at: partial)
             throw error
@@ -187,14 +241,31 @@ enum ProjectArchiver {
         return ArchiveExport(url: url, manifest: manifest, notes: notes)
     }
 
-    /// A place in the temporary folder for a project's archive, named after it. The folder holds the last one
-    /// only (archives can be large).
-    static func temporaryURL(for projectName: String) throws -> URL {
+    /// The Files picker or another window can still be reading an older export.
+    /// Clear earlier launches once, off the main actor, never an active share.
+    private static let sharingRoot: URL = {
         let files = FileManager.default
-        let folder = files.temporaryDirectory.appendingPathComponent("Archives", isDirectory: true)
-        try? files.removeItem(at: folder)
-        try files.createDirectory(at: folder, withIntermediateDirectories: true)
+        let root = files.temporaryDirectory.appendingPathComponent("Archives", isDirectory: true)
+        try? files.removeItem(at: root)
+        return root
+    }()
+
+    static func temporaryURL(for projectName: String) throws -> URL {
+        let folder = sharingRoot.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         return folder.appendingPathComponent(ProjectArchive.fileName(for: projectName), isDirectory: false)
+    }
+
+    static func forSharing(_ project: Project, from folder: URL, options: ArchiveOptions,
+                           progress: @escaping @Sendable (Double) -> Void) async throws -> ArchiveExport {
+        try Task.checkCancellation()
+        let url = try temporaryURL(for: project.name)
+        do {
+            return try await export(project, from: folder, to: url, options: options, progress: progress)
+        } catch {
+            try? FileManager.default.removeItem(at: url.deletingLastPathComponent())
+            throw error
+        }
     }
 
     private struct SideFile {
@@ -213,6 +284,7 @@ enum ProjectArchiver {
         let keys: [URLResourceKey] = [.isRegularFileKey, .isDirectoryKey]
         guard let walker = files.enumerator(at: folder, includingPropertiesForKeys: keys) else { return [] }
         for case let url as URL in walker {
+            try Task.checkCancellation()
             let full = url.standardizedFileURL.resolvingSymlinksInPath().path
             guard full.hasPrefix(root + "/") else { continue }
             let relative = String(full.dropFirst(root.count + 1))
@@ -275,10 +347,22 @@ enum ProjectArchiver {
 
     // MARK: Import
 
+    private static func checkedReader(_ url: URL) throws -> ZipReader {
+        let reader = try ZipReader(url: url, codec: CompressionZipCodec())
+        var paths: Set<String> = []
+        for entry in reader.entries where !entry.isDirectory {
+            try Task.checkCancellation()
+            // ZipReader validates the byte ranges. A project must also have one
+            // unambiguous entry per destination, including the two JSON files.
+            guard paths.insert(entry.path).inserted else { throw ArchiveFailure.damaged }
+        }
+        return reader
+    }
+
     /// Only the manifest: what an archive holds, without unpacking it.
     static func readManifest(_ url: URL) throws -> ArchiveManifest {
         do {
-            let reader = try ZipReader(url: url, codec: CompressionZipCodec())
+            let reader = try checkedReader(url)
             guard let entry = reader.entry(ProjectArchive.manifestPath) else { throw ArchiveFailure.notAnArchive }
             return try ArchiveManifest.decode(reader.data(entry))
         } catch {
@@ -292,9 +376,11 @@ enum ProjectArchiver {
     static func unpack(_ url: URL, intoProjectsFolder root: URL, newID: UUID = UUID(),
                        progress: @escaping @Sendable (Double) -> Void = { _ in }) throws -> ArchiveImport {
         let files = FileManager.default
-        let making = root.appendingPathComponent(".import-" + newID.uuidString, isDirectory: true)
+        let making = root.appendingPathComponent(".import-" + UUID().uuidString, isDirectory: true)
+        var staged = false
         do {
-            let reader = try ZipReader(url: url, codec: CompressionZipCodec())
+            try Task.checkCancellation()
+            let reader = try checkedReader(url)
             guard let manifestEntry = reader.entry(ProjectArchive.manifestPath),
                   let projectEntry = reader.entry(ProjectArchive.projectPath) else { throw ArchiveFailure.notAnArchive }
             _ = try ArchiveManifest.decode(reader.data(manifestEntry))
@@ -305,23 +391,42 @@ enum ProjectArchiver {
                 if parts.count == 2, parts[0] == ProjectArchive.mediaFolder { return !parts[1].hasPrefix(".") }
                 return ProjectArchive.includes(entry.path)
             }
-            let total = wanted.reduce(UInt64(0)) { $0 + $1.uncompressedSize }
-            try checkSpace(Int64(clamping: total) + (1 << 20), at: root)
+            var total: UInt64 = 0
+            for entry in wanted {
+                guard entry.uncompressedSize <= UInt64(Int64.max) - (1 << 20) - total else {
+                    throw ArchiveFailure.damaged
+                }
+                total += entry.uncompressedSize
+            }
+            try checkSpace(Int64(total) + (1 << 20), at: root)
+            try Task.checkCancellation()
+            try files.createDirectory(at: root, withIntermediateDirectories: true)
+            try files.createDirectory(at: making, withIntermediateDirectories: false)
+            staged = true
             try files.createDirectory(at: making.appendingPathComponent(ProjectArchive.mediaFolder, isDirectory: true),
                                       withIntermediateDirectories: true)
+            let update = updates(progress)
             var done: UInt64 = 0
             var present: Set<String> = []
             for entry in wanted {
+                try Task.checkCancellation()
                 let parts = try ZipPath.components(entry.path)
+                // Use raw separators too. A combining mark can hide a slash
+                // from a split on Swift Characters, but not from the filesystem.
+                guard parts.allSatisfy({ !$0.unicodeScalars.contains("/") }) else { throw ArchiveFailure.damaged }
                 let target = parts.reduce(making) { $0.appendingPathComponent($1) }
-                try reader.extract(entry, to: target) { progress(Double(done + $0) / Double(max(1, total))) }
+                // Check the real volume, including case and Unicode aliases.
+                guard !files.fileExists(atPath: target.path) else { throw ArchiveFailure.damaged }
+                try reader.extract(entry, to: target) { update(Double(done + $0) / Double(max(1, total))) }
                 done += entry.uncompressedSize
                 if parts.count == 2, parts[0] == ProjectArchive.mediaFolder { present.insert(parts[1]) }
             }
+            try Task.checkCancellation()
             let (prepared, unlinked) = ProjectArchive.prepareImport(project, newID: newID, present: present)
             try bindOfflineTranscripts(unlinked, in: making)
             try ProjectStore.write(ProjectFile.encode(prepared),
                                    to: making.appendingPathComponent("project.json", isDirectory: false))
+            try Task.checkCancellation()
             try files.moveItem(at: making, to: root.appendingPathComponent(newID.uuidString, isDirectory: true))
             progress(1)
             var notes: [String] = []
@@ -331,7 +436,7 @@ enum ProjectArchiver {
             }
             return ArchiveImport(projectID: newID, name: prepared.name, unlinked: unlinked, notes: notes)
         } catch {
-            try? files.removeItem(at: making)
+            if staged { try? files.removeItem(at: making) }
             throw failure(error)
         }
     }
@@ -343,6 +448,7 @@ enum ProjectArchiver {
     private static func bindOfflineTranscripts(_ unlinked: [MediaItem], in folder: URL) throws {
         let transcripts = folder.appendingPathComponent("Transcripts", isDirectory: true)
         for item in unlinked {
+            try Task.checkCancellation()
             let url = transcripts.appendingPathComponent(item.id.uuidString + ".json")
             guard FileManager.default.fileExists(atPath: url.path) else { continue }
             let data = try Data(contentsOf: url)
