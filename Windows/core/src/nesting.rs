@@ -394,6 +394,7 @@ impl Project {
     /// audio track, or on a video track when no linked sound clip plays it), moved into this timeline's time:
     /// tracks left out are hidden and muted. Its clips' ids are derived from the compound clip's.
     pub fn expanded_tracks(&self, compound: &Clip, track: &Track, timeline: &[Track]) -> Vec<Track> {
+        if !compound.enabled { return vec![]; }
         let sound_linked = track.kind == TrackKind::Video && compound.link_id.is_some() && timeline.iter().any(|t| {
             t.kind == TrackKind::Audio && t.clips.iter().any(|c| c.link_id == compound.link_id && c.media_id == compound.media_id)
         });

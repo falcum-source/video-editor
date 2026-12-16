@@ -90,6 +90,8 @@ enum Drag {
     /// With several clips selected, `group` holds them all and `from` is where the grabbed clip began.
     Move { clip: Id, grab: Time, length: Time, kind: TrackKind, home: Id, points: Vec<Time>, copy: Option<Clipboard>, group: Vec<Id>, from: Time },
     Trim { clip: Id, part: Part, ripple: bool, points: Vec<Time> },
+    /// Alt on an edge of a linked clip: that clip's edge alone (a J or L cut); the pair is unlinked.
+    SplitEdit { clip: Id, part: Part, points: Vec<Time> },
     /// The cut after `left` (Roll tool).
     Roll { left: Id, points: Vec<Time> },
     /// Slip or slide a clip by how far the pointer moved from `origin`.
@@ -491,7 +493,7 @@ impl Timeline {
             self.drag = Some(self.start_drag(editor, rows, areas, origin, alt, keys));
         }
         // A move or trim given up meanwhile (Escape, or Undo) stays given up until the button is let go.
-        let edits = matches!(self.drag, Some(Drag::Move { .. } | Drag::Trim { .. } | Drag::Fade { .. } | Drag::Key { .. } | Drag::Roll { .. } | Drag::Slip { .. } | Drag::Slide { .. }));
+        let edits = matches!(self.drag, Some(Drag::Move { .. } | Drag::Trim { .. } | Drag::SplitEdit { .. } | Drag::Fade { .. } | Drag::Key { .. } | Drag::Roll { .. } | Drag::Slip { .. } | Drag::Slide { .. }));
         if edits && !editor.is_dragging() {
             self.drag = Some(Drag::Nothing);
             self.snap_line = None;
@@ -507,6 +509,7 @@ impl Timeline {
             match self.drag.take() {
                 Some(Drag::Move { copy, .. }) => editor.end_drag(if copy.is_some() { "Copy" } else { "Move" }),
                 Some(Drag::Trim { ripple, .. }) => editor.end_drag(if ripple { "Ripple trim" } else { "Trim" }),
+                Some(Drag::SplitEdit { .. }) => editor.end_drag("Split edit"),
                 Some(Drag::Roll { .. }) => editor.end_drag("Roll"),
                 Some(Drag::Slip { .. }) => editor.end_drag("Slip"),
                 Some(Drag::Slide { .. }) => editor.end_drag("Slide"),
@@ -590,6 +593,7 @@ impl Timeline {
                         }
                     }
                     (Tool::Ripple, part) => Drag::Trim { clip: id, part, ripple: true, points },
+                    (Tool::Select, part) if alt && clip.link_id.is_some() => Drag::SplitEdit { clip: id, part, points },
                     (_, part) => Drag::Trim { clip: id, part, ripple: alt && part == Part::End, points },
                 };
                 self.trim_base = match &drag {
@@ -671,6 +675,17 @@ impl Timeline {
                     let edge = if *part == Part::Start { c.start } else { c.end() };
                     let what = match (*part == Part::Start, ripple) { (true, true) => "Ripple in", (false, true) => "Ripple out", (true, false) => "In", (false, false) => "Out" };
                     self.readout = Some(format!("{what}  {}", self.edge_readout(rate, edge)));
+                }
+            }
+            Drag::SplitEdit { clip, part, points } => {
+                let s = snapped(points);
+                self.snap_line = s;
+                let t = s.unwrap_or(at).max(Time::ZERO);
+                let (clip, at_start) = (*clip, *part == Part::Start);
+                let _ = editor.drag_update(|p| p.trim_edge_alone(clip, at_start, t).map(|_| ()));
+                if let Some(c) = editor.project().clip(clip) {
+                    let edge = if at_start { c.start } else { c.end() };
+                    self.readout = Some(format!("Split edit {}  {}", if at_start { "in" } else { "out" }, self.edge_readout(rate, edge)));
                 }
             }
             Drag::Roll { left, points } => {
@@ -767,7 +782,7 @@ impl Timeline {
         let dragging = self.drag.as_ref().filter(|_| response.dragged());
         let cursor = match dragging {
             Some(Drag::Move { .. }) => Some(CursorIcon::Grabbing),
-            Some(Drag::Trim { .. } | Drag::Roll { .. } | Drag::Slip { .. } | Drag::Slide { .. }) => Some(CursorIcon::ResizeHorizontal),
+            Some(Drag::Trim { .. } | Drag::SplitEdit { .. } | Drag::Roll { .. } | Drag::Slip { .. } | Drag::Slide { .. }) => Some(CursorIcon::ResizeHorizontal),
             Some(Drag::Resize { .. }) => Some(CursorIcon::ResizeVertical),
             Some(Drag::Fade { .. }) => Some(CursorIcon::Grabbing),
             Some(Drag::Key { .. }) => Some(CursorIcon::ResizeVertical),

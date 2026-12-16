@@ -269,3 +269,37 @@ fn colour_numbers_animate_and_are_read_at_a_frame() {
     assert_eq!(tidy.keyframes[&P::Contrast].iter().map(|k| k.value).collect::<Vec<_>>(), [0.0, 1.5]);
     assert!(!tidy.keyframes.contains_key(&P::Tint));
 }
+
+#[test]
+fn hue_curves_secondary_correction_and_the_eyedropper() {
+    use editor_core::color::{hsv_of, luma, ColorCurves, HslSecondary, HueCurve, LevelCurve, SecondaryPreview};
+    let red = [0.8, 0.2, 0.2];
+    // Old curves are written as before.
+    let plain = serde_json::to_value(ColorCurves::default()).unwrap();
+    assert_eq!(plain.as_object().unwrap().len(), 5);
+    let turn = ColorCurves { hue_vs_hue: HueCurve { points: vec![CurvePoint { x: 0.0, y: 2.0 }] }, ..Default::default() };
+    assert!((hsv_of(turn.apply(red)).0 - 180.0).abs() < 1.0);
+    let darker = ColorCurves { hue_vs_luma: HueCurve { points: vec![CurvePoint { x: 0.0, y: 0.5 }, CurvePoint { x: 0.5, y: 1.0 }] }, ..Default::default() };
+    assert!(luma(darker.apply(red)) < luma(red));
+    let tame = ColorCurves { saturation_vs_saturation: LevelCurve { points: vec![CurvePoint { x: 0.5, y: 1.0 }, CurvePoint { x: 1.0, y: 0.5 }] }, ..Default::default() };
+    assert!(hsv_of(tame.apply([1.0, 0.0, 0.0])).1 < 1.0);
+    // The secondary's correction and previews; newer settings written only when set.
+    let mut s = HslSecondary { hue: 0.0, hue_range: 20.0, hue_softness: 10.0, ..Default::default() };
+    assert!(serde_json::to_value(s).unwrap().get("temperature").is_none());
+    s.temperature = 1.0;
+    assert!(s.apply(red)[0] > red[0]);
+    assert_eq!(s.apply([0.2, 0.2, 0.8]), [0.2, 0.2, 0.8]);
+    s.show_mask = true;
+    s.mask_preview = SecondaryPreview::WhiteOnBlack;
+    assert_eq!(s.apply(red), [1.0; 3]);
+    let read: HslSecondary = serde_json::from_value(json!({"maskPreview": "future", "temperature": 4})).unwrap();
+    assert_eq!(read.mask_preview, SecondaryPreview::ColorOnGray);
+    assert_eq!(read.clamped().temperature, 1.0);
+    // The eyedropper.
+    let skin = [[0.9, 0.6, 0.45], [0.8, 0.5, 0.35], [0.95, 0.7, 0.55]];
+    let picked = HslSecondary { hue: 200.0, ..Default::default() }.picked(&skin).unwrap();
+    assert!((picked.hue - 25.0).abs() < 5.0);
+    for c in skin { assert!(picked.mask(c) > 0.99); }
+    assert_eq!(HslSecondary::default().picked(&[[0.5; 3]]).unwrap().hue_range, 180.0);
+    assert!(HslSecondary::default().picked(&[]).is_none());
+}
