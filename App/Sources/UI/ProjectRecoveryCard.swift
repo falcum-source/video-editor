@@ -5,6 +5,7 @@ struct ProjectRecoveryCard: View {
     let item: ProjectRecovery
     let recover: () -> Void
     let dismiss: () -> Void
+    let delete: (String) -> Void
     @State private var confirming = false
     @Environment(\.dynamicTypeSize) private var typeSize
 
@@ -45,6 +46,12 @@ struct ProjectRecoveryCard: View {
                 }
                 .accessibilityLabel("Dismiss recovery for \(name)")
                 .accessibilityHint("Hides this notice until the next launch.")
+                if item.health == .damaged {
+                    Button(role: .destructive) { delete(name) } label: {
+                        Image(systemName: "trash").frame(minWidth: 44, minHeight: 44)
+                    }
+                    .accessibilityLabel("Delete damaged project \(name)")
+                }
             }
             .font(.subheadline.weight(.medium))
             .buttonStyle(.plain)

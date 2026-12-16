@@ -11,6 +11,26 @@ final class ProjectStore: ObservableObject {
 
     let root: URL
     let exportSources = ExportSourceHolds()
+
+    // A window can still own unsaved edits and recordings while backgrounded.
+    // Keep only weak references so closing a scene never retains its player.
+    private struct OpenEditor { weak var model: EditorModel? }
+    private var editors: [OpenEditor] = []
+
+    @MainActor
+    func opened(_ model: EditorModel) {
+        editors.removeAll { $0.model?.retired != false }
+        editors.append(OpenEditor(model: model))
+    }
+
+    @MainActor
+    func isEditing(_ id: UUID, excluding owner: EditorModel?) -> Bool {
+        editors.contains { entry in
+            guard let model = entry.model, model !== owner, !model.retired else { return false }
+            return model.rootProject.id == id
+        }
+    }
+
     /// Every project that could be read, the most recently saved first. Read from each project's small
     /// `summary.json`, so listing many projects stays quick.
     @Published private(set) var summaries: [ProjectSummary] = []
@@ -265,11 +285,14 @@ final class ProjectStore: ObservableObject {
 
     /// Removes a project and its media for good. Ask the user first. False if it is still there afterwards.
     @discardableResult
-    func delete(_ id: UUID) -> Bool {
-        // Only what is in the list: a project this app couldn't read is never removed.
-        guard contains(id) else { return true }
-        thumbnailer.cancel(id)
+    func delete(_ id: UUID, reviewed: ProjectDeletion? = nil) -> Bool {
+        // An unlisted project is removable only from a reviewed damage notice.
+        guard contains(id) || reviewed?.damaged == true else { return reviewed == nil }
         VersionKeeper.flush(projectFolder: folder(id))
+        if let reviewed {
+            guard reviewed.id == id, MediaFileIdentity.readOnWorker(file(id)) == reviewed.revision else { return false }
+        }
+        thumbnailer.cancel(id)
         try? FileManager.default.removeItem(at: folder(id))
         guard !FileManager.default.fileExists(atPath: file(id).path) else { return false }
         summaries.removeAll { $0.id == id }

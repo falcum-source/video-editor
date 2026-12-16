@@ -11,7 +11,8 @@ struct ProjectsView: View {
     @State private var importRequest: ProjectImportRequest?
     @State private var archiving: ProjectSummary?
     @State private var renaming: ProjectSummary?
-    @State private var deleting: ProjectSummary?
+    @State private var deleting: ProjectDeletion?
+    @State private var deletingDamaged: ProjectDeletion?
     @State private var name = ""
     @State private var problem: String?
     @State private var copying: UUID?
@@ -29,7 +30,8 @@ struct ProjectsView: View {
             ScrollView {
                 ForEach(session.recoveries) { item in
                     ProjectRecoveryCard(item: item, recover: { recovering = item },
-                                        dismiss: { session.dismissRecovery(item) })
+                                        dismiss: { session.dismissRecovery(item) },
+                                        delete: { name in reviewDeletion(item.id, name: name, fromRecovery: true) })
                         .padding(.horizontal)
                 }
                 LazyVGrid(columns: [GridItem(.adaptive(minimum: 154, maximum: 300), spacing: 14)], spacing: 16) {
@@ -130,16 +132,41 @@ struct ProjectsView: View {
             Button("Cancel", role: .cancel) {}
         }
         .alert("Delete project?", isPresented: presented($deleting), presenting: deleting) { project in
-            Button("Delete", role: .destructive) {
-                if !session.deleteProject(project.id) { problem = "Couldn't delete this project." }
+            if project.damaged {
+                Button("Continue") { deletingDamaged = project }
+            } else {
+                Button("Delete", role: .destructive) { delete(project) }
             }
             Button("Cancel", role: .cancel) {}
         } message: { project in
-            Text("“\(project.name)” and its imported copies of your media will be permanently deleted.")
+            if project.damaged {
+                Text("“\(project.name)” is damaged. You may still be able to recover a saved version. Deleting it also erases those versions and its imported media.")
+            } else {
+                Text("“\(project.name)” and its imported copies of your media will be permanently deleted.")
+            }
+        }
+        .alert("Delete damaged project?", isPresented: presented($deletingDamaged), presenting: deletingDamaged) { project in
+            Button("Delete permanently", role: .destructive) { delete(project, confirmDamage: true) }
+            Button("Cancel", role: .cancel) {}
+        } message: { project in
+            Text("Remove “\(project.name)”, all its versions and its media? This can’t be undone.")
         }
         .alert("Projects", isPresented: presented($problem)) {
             Button("OK") {}
         } message: { Text(problem ?? "") }
+    }
+
+    private func reviewDeletion(_ id: UUID, name: String, fromRecovery: Bool = false) {
+        do {
+            let review = try session.reviewDeletion(id, name: name)
+            guard !fromRecovery || review.damaged else { throw ProjectStore.Failure.changed }
+            deleting = review
+        } catch { problem = error.localizedDescription }
+    }
+
+    private func delete(_ reviewed: ProjectDeletion, confirmDamage: Bool = false) {
+        do { try session.deleteProject(reviewed, confirmDamage: confirmDamage) }
+        catch { problem = error.localizedDescription }
     }
 
     private func presented<T>(_ value: Binding<T?>) -> Binding<Bool> {
@@ -206,7 +233,7 @@ struct ProjectsView: View {
                     }
                     Button("Export archive", systemImage: "archivebox") { archiving = project }
                     Button("Duplicate", systemImage: "plus.square.on.square") { copying = project.id }
-                    Button("Delete", systemImage: "trash", role: .destructive) { deleting = project }
+                    Button("Delete", systemImage: "trash", role: .destructive) { reviewDeletion(project.id, name: project.name) }
                 } label: {
                     Image(systemName: "ellipsis").frame(width: 44, height: 44)
                 }
