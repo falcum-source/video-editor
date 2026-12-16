@@ -52,7 +52,7 @@ struct AudioLaneProgram: Sendable {
                   clip.volume == b.volume, clip.keyframes.volume == b.keyframes.volume, boost == next.boost,
                   censors.isEmpty, next.censors.isEmpty,
                   effects.count == next.effects.count,
-                  effects.contains(where: { $0.kind == .enhanceVoice || $0.kind == .denoise || $0.kind == .mood }) else { return false }
+                  effects.contains(where: { [.enhanceVoice, .denoise, .mood, .delay, .reverb, .pitch].contains($0.kind) }) else { return false }
             for (a, effect) in zip(effects, next.effects) {
                 var other = effect
                 other.id = a.id
@@ -179,27 +179,10 @@ final class AudioLaneRenderer {
     init(_ program: AudioLaneProgram, format: AudioFormat) {
         self.program = program
         self.format = format
-        // A lane has only one active piece, even during crossfades (each
-        // side gets a lane). Reuse each mood's delay lines across cuts.
-        // Stacked instances, mixer inserts and other lanes stay independent.
-        var moods: [SoundMood: [SoundMoodAudioProcessor]] = [:]
-        chains = program.pieces.map { piece in
-            var seen: [SoundMood: Int] = [:]
-            return piece.effects.map { effect in
-                guard effect.kind == .mood else { return AudioEffectUnit(effect, format: format) }
-                let mood = effect.mood ?? .behindWall
-                let index = seen[mood, default: 0]
-                seen[mood] = index + 1
-                let processor: SoundMoodAudioProcessor
-                if let pool = moods[mood], index < pool.count {
-                    processor = pool[index]
-                } else {
-                    processor = SoundMoodAudioProcessor(format, mood: mood)
-                    moods[mood, default: []].append(processor)
-                }
-                return AudioEffectUnit(effect, format: format, sharedMood: processor)
-            }
-        }
+        // A crossfade spans different lanes. Keep their buffers separate,
+        // along with every mixer insert that can play across a cut.
+        var pool = AudioEffectUnit.ClipPool(format)
+        chains = program.pieces.map { pool.chain($0.effects) }
         stageChains = program.stages.map { stage in stage.effects.filter(\.needsProcessing).map { AudioEffectUnit($0, format: format) } }
         stagePans = program.stages.map { stage -> (left: Float, right: Float)? in
             guard stage.pan != 0 else { return nil }
@@ -215,9 +198,8 @@ final class AudioLaneRenderer {
     func reset() {
         previousTouch = nil
         activePiece = nil
-        // Shared mood state resets once when entering a piece, including
-        // after a seek. Avoid clearing every echo buffer on every seek.
-        for chain in chains { for unit in chain where unit.kind != .mood { unit.reset() } }
+        // Reset clip effects only when their next piece actually plays.
+        // Scrubbing a long edit should cost the same as seeking a single clip.
         for chain in stageChains { for unit in chain { unit.reset() } }
     }
 
@@ -396,7 +378,7 @@ final class AudioLaneRenderer {
             let boost = pieces[p].boost
             if boost != 1 { for c in 0..<count { VectorOps.scale(stretch[c], boost, n) } }
             if activePiece != p {
-                for unit in chains[p] where unit.kind == .mood { unit.reset() }
+                for unit in chains[p] { unit.reset() }
                 activePiece = p
             }
             for unit in chains[p] { unit.run(at: sourceTime, stretch, count: count, frames: n) }

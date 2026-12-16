@@ -361,12 +361,36 @@ final class Reverb {
     }
 }
 
+/// One fractional position in a circular audio line. A delay just above
+/// an integer can put a read just before zero. Wrap the whole sample
+/// number rather than adding the line length to a tiny negative fraction.
+private struct LineRead {
+    let first: Int
+    let second: Int
+    let blend: Float
+
+    @inline(__always)
+    init(write: Int, delay: Double, length: Int) {
+        let position = Double(write) - delay
+        let sample = Int(position.rounded(.down))
+        first = sample < 0 ? sample + length : sample
+        second = first + 1 == length ? 0 : first + 1
+        blend = Float(position - Double(sample))
+    }
+
+    @inline(__always)
+    func value(in line: UnsafeMutablePointer<Float>) -> Float {
+        let a = line[first]
+        return a + (line[second] - a) * blend
+    }
+}
+
 /// An echo: a delay line per channel with feedback. The time glides to a new setting, so changing it doesn't click.
 final class Delay {
     private let lines: [SampleBuffer<Float>]
     private let length: Int
     private var write = 0
-    private var current = -1.0, target = 0.0
+    private var current = -1.0, target = 1.0
     private let glide: Double
     private let sampleRate: Double
 
@@ -386,23 +410,22 @@ final class Delay {
     func reset() {
         for line in lines { line.zero() }
         write = 0
-        current = target
+        // The next block may start at another keyframe or on another
+        // recording. Take its configured time before resuming the glide.
+        current = -1
     }
 
     func process(_ channels: UnsafePointer<UnsafeMutablePointer<Float>>, count: Int, frames: Int,
                  feedback: Double, mix: Double) {
         let n = min(count, lines.count)
         let fb = Float(feedback), wetGain = Float(mix), dryGain = Float(1 - mix)
-        var w = write, d = current
+        var w = write, d = current < 0 ? target : current
         for i in 0..<frames {
             d += (target - d) * glide
-            var read = Double(w) - d
-            if read < 0 { read += Double(length) }
-            let i0 = Int(read), frac = Float(read - Double(i0))
-            let i1 = i0 + 1 == length ? 0 : i0 + 1
+            let read = LineRead(write: w, delay: d, length: length)
             for c in 0..<n {
                 let line = lines[c].pointer
-                let delayed = line[i0] + (line[i1] - line[i0]) * frac
+                let delayed = read.value(in: line)
                 let x = channels[c][i]
                 var stored = x + delayed * fb
                 if abs(stored) < 1e-20 { stored = 0 }
@@ -454,8 +477,11 @@ final class PitchShifter {
             if !bypass {
                 let q = p + 0.5 < 1 ? p + 0.5 : p - 0.5
                 let g1 = Float(1 - abs(2 * p - 1)), g2 = 1 - g1
+                let first = LineRead(write: w, delay: p * window, length: length)
+                let second = LineRead(write: w, delay: q * window, length: length)
                 for c in 0..<n {
-                    channels[c][i] = read(lines[c].pointer, w, p * window) * g1 + read(lines[c].pointer, w, q * window) * g2
+                    let line = lines[c].pointer
+                    channels[c][i] = first.value(in: line) * g1 + second.value(in: line) * g2
                 }
                 p += step
                 if p >= 1 { p -= 1 } else if p < 0 { p += 1 }
@@ -464,14 +490,5 @@ final class PitchShifter {
         }
         write = w
         phase = p
-    }
-
-    @inline(__always)
-    private func read(_ line: UnsafeMutablePointer<Float>, _ w: Int, _ delay: Double) -> Float {
-        var at = Double(w) - delay
-        if at < 0 { at += Double(length) }
-        let i0 = Int(at), frac = Float(at - Double(i0))
-        let i1 = i0 + 1 == length ? 0 : i0 + 1
-        return line[i0] + (line[i1] - line[i0]) * frac
     }
 }
