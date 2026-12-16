@@ -37,7 +37,6 @@ pub struct DetectPanels {
     scenes: JobSlot<SceneSignal>,
     scenes_for: Option<SceneAsk>,
     silence: Option<SilenceDialog>,
-    pub remix: super::remix::RemixPanel,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -65,7 +64,6 @@ impl DetectPanels {
         self.beats_window = None;
         self.scenes_window = None;
         self.silence = None;
-        self.remix.close();
     }
 
     pub fn can(&self, a: Action, editor: &Editor) -> bool {
@@ -121,7 +119,6 @@ impl DetectPanels {
         let mut add = |name: &str, p: Option<f64>| if let Some(p) = p { parts.push(format!("{name} {:.0}%", p * 100.0)); };
         add("detecting beats", self.beats.progress());
         add("looking for scene cuts", self.scenes.progress());
-        add("fitting the music", self.remix.busy());
         add("finding silences", self.silence.as_ref().and_then(|s| s.job.progress()));
         parts
     }
@@ -138,7 +135,6 @@ impl DetectPanels {
         self.beats_ui(ctx, editor);
         self.scenes_ui(ctx, editor);
         self.silence_ui(ctx, editor, waveforms);
-        self.remix.tick(ctx, editor);
     }
 
     // MARK: Beats

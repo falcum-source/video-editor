@@ -30,7 +30,7 @@ pub struct AnalysisPanels {
 }
 
 /// The actions these panels carry out.
-pub const ACTIONS: [Action; 12] = [Action::FitMusic, Action::DetectBeats, Action::SplitAtScenes, Action::RemoveSilences, Action::AutoCaptions, Action::Stabilize, Action::TrackObject, Action::ReverseClip,
+pub const ACTIONS: [Action; 11] = [Action::DetectBeats, Action::SplitAtScenes, Action::RemoveSilences, Action::AutoCaptions, Action::Stabilize, Action::TrackObject, Action::ReverseClip,
     Action::ImportSubtitles, Action::ExportSubtitles, Action::ShowCaptions, Action::ShowProxies];
 
 impl AnalysisPanels {
@@ -119,7 +119,6 @@ impl AnalysisPanels {
             Action::Stabilize | Action::TrackObject => unlocked && kind == Some(MediaKind::Video),
             Action::ReverseClip => unlocked && matches!(kind, Some(MediaKind::Video | MediaKind::Audio)) && !self.reverse.is_busy(),
             Action::DetectBeats | Action::SplitAtScenes | Action::RemoveSilences => self.detect.can(a, editor),
-            Action::FitMusic => self.detect.remix.can(editor),
             Action::ExportSubtitles => !crate::analysis::captions::caption_tracks(p).is_empty(),
             _ => true,
         }
@@ -140,7 +139,6 @@ impl AnalysisPanels {
             Action::TrackObject => { self.tab = None; self.tracking.start_drawing(); }
             Action::ReverseClip => { self.reverse.toggle_selected(editor); return false; }
             Action::DetectBeats | Action::SplitAtScenes | Action::RemoveSilences => { self.detect.open(a, editor); return false; }
-            Action::FitMusic => { self.detect.remix.open(editor); return false; }
             _ => return false,
         }
         true
