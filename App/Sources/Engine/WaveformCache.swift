@@ -14,9 +14,36 @@ final class WaveformCache {
     /// A subset mixed for analysis must never stand in for the full recording.
     private struct Key: Hashable {
         let id: UUID
-        let fileName: String
+        let url: URL
+        let revision: MediaFileIdentity?
+        let fallback: ObjectIdentifier?
+        let trackIDs: [CMPersistentTrackID]
         let stream: Int
-        var mix: [Int] = []
+        let mix: [Int]
+
+        init(id: UUID, source: MediaLibrary.Loaded, stream: Int, mix: [Int] = []) {
+            self.id = id
+            url = source.asset.url
+            revision = source.fileIdentity
+            fallback = revision == nil ? ObjectIdentifier(source.asset) : nil
+            trackIDs = source.streams.map(\.trackID)
+            self.stream = stream
+            self.mix = mix
+        }
+
+        func matches(_ entry: MediaLibrary.Loaded?) -> Bool {
+            guard let entry else { return false }
+            return self == Key(id: id, source: entry, stream: stream, mix: mix)
+        }
+
+        // A file replaced in Files may have the same URL, and reordered
+        // microphone tracks can have the same stream indexes after a reload.
+        var diskName: String? {
+            guard let revision else { return nil }
+            let token = "\(url.lastPathComponent)/\(revision.renderToken)/\(trackIDs)"
+            let digest = SHA256.hash(data: Data(token.utf8)).prefix(12).map { String(format: "%02x", $0) }.joined()
+            return "\(id)-\(digest)-s\(stream).waveform"
+        }
     }
     // Eight 2-hour streams at 48 kHz need about 53 MiB including array slack.
     private var ready = WaveformMemory<Key>(limit: max(64 << 20, CacheBudget.device.analysisAudio))
@@ -41,11 +68,18 @@ final class WaveformCache {
     /// `stream`: which of the file's sound tracks (AudioStreams.swift); the first by default.
     @discardableResult
     func waveform(for item: MediaItem, stream: Int = 0, completion: @escaping (Waveform?) -> Void) -> Waveform? {
-        guard stream >= 0 else {
+        guard stream >= 0, let source = library.waveformSource(item) else {
             DispatchQueue.main.async { completion(nil) }
             return nil
         }
-        let key = Key(id: item.id, fileName: item.fileName, stream: stream)
+        return waveform(for: item, source: source, stream: stream, completion: completion)
+    }
+
+    // Pin the same recording for every stream of a mix. A concurrent
+    // replacement must not contribute one channel to an older request.
+    private func waveform(for item: MediaItem, source: MediaLibrary.Loaded, stream: Int,
+                          completion: @escaping (Waveform?) -> Void) -> Waveform? {
+        let key = Key(id: item.id, source: source, stream: stream)
         lock.lock()
         if let waveform = ready.get(key) {
             lock.unlock()
@@ -64,20 +98,19 @@ final class WaveformCache {
         waiting[key] = [completion]
         lock.unlock()
 
-        let entry = library.entry(item.id)
-        let expected = library.url(item)
         let folder = self.folder
         queue.async {
-            // Relinking keeps the media ID. Include the backing file so undo restores its own waveform.
-            let source = SHA256.hash(data: Data(key.fileName.utf8)).prefix(12).map { String(format: "%02x", $0) }.joined()
-            let file = folder.appendingPathComponent("\(key.id)-\(source)-s\(key.stream).waveform")
-            if let data = try? Data(contentsOf: file), let saved = Waveform(encoded: data) {
-                self.finish(key, saved, final: true)
+            guard let entry = self.library.entry(item.id), key.matches(entry) else {
+                self.finish(key, nil, final: false)
                 return
             }
-            // Not open yet (the project is still loading): say so now, and let a later ask try again.
-            guard let entry, entry.asset.url.standardizedFileURL == expected.standardizedFileURL else {
+            if let revision = key.revision, MediaFileIdentity.readOnWorker(key.url) != revision {
                 self.finish(key, nil, final: false)
+                return
+            }
+            let file = key.diskName.map { folder.appendingPathComponent($0) }
+            if let file, let data = try? Data(contentsOf: file), let saved = Waveform(encoded: data) {
+                self.finish(key, saved, final: true)
                 return
             }
             guard let track = entry.audio(stream: key.stream) else {
@@ -88,8 +121,14 @@ final class WaveformCache {
                 self.finish(key, nil, final: true)
                 return
             }
-            try? FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
-            try? made.encoded().write(to: file, options: .atomic)
+            if let file {
+                guard MediaFileIdentity.readOnWorker(key.url) == key.revision else {
+                    self.finish(key, nil, final: false)
+                    return
+                }
+                try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+                try? made.encoded().write(to: file, options: .atomic)
+            }
             self.finish(key, made, final: true)
         }
         return nil
@@ -122,7 +161,7 @@ final class WaveformCache {
                           receive: @escaping (Waveform?) -> Void) -> AnyCancellable? {
         guard item.hasFile, !item.fileName.isEmpty else { return nil }
         if let entry = matchingEntry(item) {
-            return listen(item, streams: clip.audioStreams(of: entry.streams.count), receive: receive)
+            return listen(item, source: entry, streams: clip.audioStreams(of: entry.streams.count), receive: receive)
         }
         var listening: AnyCancellable?
         let opening = reopened
@@ -130,7 +169,7 @@ final class WaveformCache {
             .first()
             .sink { [weak self] _ in
                 guard let self, let entry = self.matchingEntry(item) else { return }
-                listening = self.listen(item, streams: clip.audioStreams(of: entry.streams.count), receive: receive)
+                listening = self.listen(item, source: entry, streams: clip.audioStreams(of: entry.streams.count), receive: receive)
             }
         return AnyCancellable { opening.cancel(); listening?.cancel() }
     }
@@ -139,13 +178,14 @@ final class WaveformCache {
     /// finishes decoding. Give the decoder one completion per stream or mix,
     /// and let recycled views detach immediately without restarting the read.
     @MainActor
-    private func listen(_ item: MediaItem, streams: [Int], receive: @escaping (Waveform?) -> Void) -> AnyCancellable? {
+    private func listen(_ item: MediaItem, source: MediaLibrary.Loaded, streams: [Int],
+                        receive: @escaping (Waveform?) -> Void) -> AnyCancellable? {
         guard let first = streams.first else { receive(nil); return nil }
-        let key = Key(id: item.id, fileName: item.fileName, stream: first, mix: streams)
+        let key = Key(id: item.id, source: source, stream: first, mix: streams)
         if let pending = visible[key] { return pending.sink(receiveValue: receive) }
-        if let ready = waveform(for: item, streams: streams, completion: { [weak self] wave in
+        if let ready = waveform(for: item, source: source, streams: streams, completion: { [weak self] wave in
             guard let self, let pending = self.visible.removeValue(forKey: key) else { return }
-            pending.send(self.matchingEntry(item) == nil ? nil : wave)
+            pending.send(key.matches(self.library.entry(item.id)) ? wave : nil)
             pending.send(completion: .finished)
         }) {
             receive(ready)
@@ -162,12 +202,23 @@ final class WaveformCache {
     func waveform(for item: MediaItem, streams: [Int], completion: @escaping (Waveform?) -> Void) -> Waveform? {
         var seen = Set<Int>()
         let streams = streams.filter { seen.insert($0).inserted }.sorted()
+        guard let source = library.waveformSource(item) else {
+            DispatchQueue.main.async { completion(nil) }
+            return nil
+        }
+        return waveform(for: item, source: source, streams: streams, completion: completion)
+    }
+
+    private func waveform(for item: MediaItem, source: MediaLibrary.Loaded, streams: [Int],
+                          completion: @escaping (Waveform?) -> Void) -> Waveform? {
         guard let first = streams.first, first >= 0 else {
             DispatchQueue.main.async { completion(nil) }
             return nil
         }
-        if streams.count == 1 { return waveform(for: item, stream: first, completion: completion) }
-        let key = Key(id: item.id, fileName: item.fileName, stream: Clip.allAudioStreams, mix: streams)
+        if streams.count == 1 {
+            return waveform(for: item, source: source, stream: first, completion: completion)
+        }
+        let key = Key(id: item.id, source: source, stream: Clip.allAudioStreams, mix: streams)
         lock.lock()
         if let made = ready.get(key) {
             lock.unlock()
@@ -191,13 +242,13 @@ final class WaveformCache {
                 inputLock.withLock { found[stream] = wave }
                 group.leave()
             }
-            if let wave = waveform(for: item, stream: stream, completion: collect) { collect(wave) }
+            if let wave = waveform(for: item, source: source, stream: stream, completion: collect) { collect(wave) }
         }
         group.notify(queue: queue) {
             let inputs = inputLock.withLock { streams.compactMap { found[$0] } }
             // Never cache a partial result. A temporarily missing voice track could otherwise be
             // mistaken for silence in analysis, even after its source opens.
-            let combined = inputs.count == streams.count ? Self.outline(inputs) : nil
+            let combined = inputs.count == streams.count && key.matches(self.library.entry(key.id)) ? Self.outline(inputs) : nil
             self.finish(key, combined, final: false)
         }
         return nil
@@ -208,7 +259,10 @@ final class WaveformCache {
         if let waveform { ready.keep(waveform, for: key) } else if final { missing.insert(key) }
         let callbacks = waiting.removeValue(forKey: key) ?? []
         lock.unlock()
-        DispatchQueue.main.async { callbacks.forEach { $0(waveform) } }
+        DispatchQueue.main.async {
+            let current = key.matches(self.library.entry(key.id))
+            callbacks.forEach { $0(current ? waveform : nil) }
+        }
     }
 
     /// Core combines like-rate peak pyramids directly. A recorder may use 44.1 kHz for music

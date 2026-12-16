@@ -105,6 +105,17 @@ final class MediaLibrary {
     /// player rebuilds. Older entries are reopened by MediaManager on demand.
     private var recent: [Loaded] = []
 
+    /// A cached waveform may be queried just before Undo reinstalls the
+    /// source. Only the exact loaded revision can identify the right peaks.
+    func waveformSource(_ item: MediaItem) -> Loaded? {
+        let expected = url(item)
+        let snapshot = lock.withLock { (loaded[item.id], recent) }
+        if let current = snapshot.0, current.asset.url == expected { return current }
+        let path = expected.standardizedFileURL
+        if let current = snapshot.0, current.asset.url.standardizedFileURL == path { return current }
+        return snapshot.1.last { $0.asset.url.standardizedFileURL == path }
+    }
+
     func install(_ entry: Loaded?, for id: UUID) {
         lock.withLock {
             if let previous = loaded[id], previous.asset.url != entry?.asset.url {

@@ -532,6 +532,61 @@ final class AudioStreamEngineTests: XCTestCase {
     }
 
     @MainActor
+    func testWaveformsFollowReloadedTrackOrderInMemoryAndOnDisk() async throws {
+        let (_, library, item) = try await importGame()
+        let cache = WaveformCache(library: library, folder: root.appendingPathComponent("Waveforms"))
+        func wave(_ stream: Int) async throws -> Waveform {
+            let value: Waveform? = await withCheckedContinuation { continuation in
+                if let ready = cache.waveform(for: item, stream: stream, completion: { continuation.resume(returning: $0) }) {
+                    continuation.resume(returning: ready)
+                }
+            }
+            return try XCTUnwrap(value)
+        }
+        let game = try await wave(0), mic = try await wave(1)
+        XCTAssertNotEqual(game, mic)
+        var changed = try XCTUnwrap(library.entry(item.id))
+        changed.audioTracks.reverse()
+        library.install(changed, for: item.id)
+        let warm = try await wave(0)
+        XCTAssertEqual(warm, mic)
+        cache.trim()
+        let cold = try await wave(1)
+        XCTAssertEqual(cold, game)
+    }
+
+    @MainActor
+    func testReplacementWithSameURLAndTrackIDCannotReuseOldPeaks() async throws {
+        let file = root.appendingPathComponent("tone.m4a")
+        try SampleMedia.makeTone(at: file, seconds: 1)
+        let library = MediaLibrary(folder: root.appendingPathComponent("Media", isDirectory: true))
+        var item = try await library.importFile(at: file)
+        let cache = WaveformCache(library: library, folder: root.appendingPathComponent("Waveforms"))
+        func wave(_ item: MediaItem) async throws -> Waveform {
+            let value: Waveform? = await withCheckedContinuation { continuation in
+                if let ready = cache.waveform(for: item, completion: { continuation.resume(returning: $0) }) {
+                    continuation.resume(returning: ready)
+                }
+            }
+            return try XCTUnwrap(value)
+        }
+        let first = try await wave(item)
+        XCTAssertEqual(first.duration.seconds, 1, accuracy: 0.1)
+        for length in [2.0, 3.0] {
+            if length == 3 { cache.trim() }
+            let previous = try XCTUnwrap(library.entry(item.id))
+            try SampleMedia.makeTone(at: library.url(item), seconds: length)
+            item.duration = Time(seconds: length)
+            let reopened = await library.prepare(item)
+            XCTAssertEqual(previous.audio?.trackID, reopened.audio?.trackID)
+            XCTAssertNotEqual(previous.fileIdentity, reopened.fileIdentity)
+            library.install(reopened, for: item.id)
+            let next = try await wave(item)
+            XCTAssertEqual(next.duration.seconds, length, accuracy: 0.1)
+        }
+    }
+
+    @MainActor
     func testWaveformPerStream() async throws {
         let (_, library, item) = try await importGame()
         let cache = WaveformCache(library: library, folder: root.appendingPathComponent("Waveforms"))
