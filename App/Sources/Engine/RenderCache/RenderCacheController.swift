@@ -58,7 +58,7 @@ final class RenderCacheController: ObservableObject {
     static let defaultLimitGB = 5.0
     private static let limitKey = "renderCacheLimitGB"
     /// Changing this throws every file away: raise it whenever the compositor draws differently.
-    static let rendererVersion = "r2"
+    static let rendererVersion = "r3"
 
     private weak var model: EditorModel?
     private let store: RenderCacheStore

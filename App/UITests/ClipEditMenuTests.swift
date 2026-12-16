@@ -65,7 +65,11 @@ final class ClipEditMenuTests: XCTestCase {
         edit.tap()
         XCTAssertTrue(ungroup.waitForExistence(timeout: 5))
         XCTAssertTrue(ungroup.isEnabled)
-        app.buttons["Close clip actions"].tap()
+        let close = app.buttons["Close clip actions"]
+        XCTAssertTrue(close.waitForHittable())
+        assertMinimumTouchTarget(close)
+        XCTAssertGreaterThanOrEqual(close.frame.minY, app.windows.firstMatch.frame.minY)
+        close.tap()
         XCTAssertTrue(ungroup.waitForNonExistence(timeout: 5))
         undo.tap()
         XCTAssertFalse(undo.isEnabled)

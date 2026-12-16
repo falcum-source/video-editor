@@ -42,6 +42,24 @@ final class TranscriptRequestTests: XCTestCase {
         XCTAssertFalse(request.matches(file.id, in: project, transcript: saved, streams: [0]))
     }
 
+    func testUnresolvedGapWouldEraseCorrectedSpeechButNotAnExistingPause() throws {
+        let project = try timeline()
+        let saved = Transcript(mediaID: file.id, locale: "nl-BE", words: [
+            TranscriptWord(text: "Dag", start: .zero, duration: Time(seconds: 0.3)),
+            TranscriptWord(text: "Eva", start: Time(seconds: 4), duration: Time(seconds: 0.4), speaker: 0)
+        ])
+        let request = TranscriptRequest(source: file.id, locale: locale, localOnly: true,
+                                        project: project, files: [file.id: saved], streams: { _ in [1] })
+        let pause = TimeRange(start: Time(seconds: 1), end: Time(seconds: 4))
+        let missed = TimeRange(start: Time(seconds: 4), end: Time(seconds: 6))
+        XCTAssertNil(request.missedSavedWord(file.id, gaps: []))
+        XCTAssertNil(request.missedSavedWord(file.id, gaps: [pause]))
+        XCTAssertEqual(request.missedSavedWord(file.id, gaps: [pause, missed]), Time(seconds: 4))
+        let fresh = TranscriptRequest(source: file.id, locale: locale, localOnly: true,
+                                      project: project, files: [:], streams: { _ in nil })
+        XCTAssertNil(fresh.missedSavedWord(file.id, gaps: [pause, missed]))
+    }
+
     func testRelinkOrTimelineChangesAfterPermissionStopTheRequest() throws {
         var project = try timeline()
         let request = TranscriptRequest(source: nil, locale: locale, localOnly: false,

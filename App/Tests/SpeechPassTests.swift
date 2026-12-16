@@ -76,15 +76,43 @@ final class SpeechPassTests: XCTestCase {
         let answers = [(attempts[0], [word("Start.", 0.3), word("Here.", 5.2)]),
                        (attempts[1], [word("Here.", 0.2)]),
                        (attempts[2], [word("Middle.", 1), word("One", 3.8)])]
-        XCTAssertEqual(SpeechPass.recovered(answers, before: last, duration: duration),
+        XCTAssertEqual(SpeechPass.recovered(answers, retaining: last, duration: duration),
                        [word("Start.", 0.3), word("Here.", 5.2), word("Middle.", 11)] + last)
-        XCTAssertEqual(SpeechPass.recovered([], before: last, duration: duration), last)
+        XCTAssertEqual(SpeechPass.recovered([], retaining: last, duration: duration), last)
     }
 
     func testEmptyRecoveryAndNoRedundantRetry() {
         XCTAssertEqual(SpeechPass.recoveryChunks(duration: Time(seconds: 15), words: []).count, 3)
-        XCTAssertTrue(SpeechPass.recoveryChunks(duration: Time(seconds: 15), words: [word("Hi.", 0.2)]).isEmpty)
+        XCTAssertTrue(SpeechPass.recoveryChunks(duration: Time(seconds: 7), words: [word("Hi.", 3)]).isEmpty)
         XCTAssertTrue(SpeechPass.recoveryChunks(duration: Time(seconds: 5), words: []).isEmpty)
+    }
+
+    func testOverlapWordDoesNotSuppressMissingMiddleAndTail() {
+        let duration = Time(seconds: 15)
+        let heard = [word("Start", 0.2), word("Again", 8)]
+        let attempts = SpeechPass.recoveryChunks(duration: duration, words: heard)
+        XCTAssertEqual(attempts.map { $0.range.start }, [0.5, 5.5, 8.3, 13.3].map { Time(seconds: $0) })
+        XCTAssertEqual(attempts[1].range.end, heard[1].start)
+        XCTAssertEqual(attempts.last?.range.end, duration)
+        let retries = [(attempts[0], [word("Here", 5.2)]),
+                       (attempts[1], [word("Here.", 0.2), word("Again", 2.4)]),
+                       (attempts[2], [word("End", 4)])]
+        let recovered = SpeechPass.recovered(retries, retaining: heard, duration: duration)
+        XCTAssertEqual(recovered, [heard[0], word("Here", 5.7), heard[1], word("End", 12.3)])
+        XCTAssertEqual(SpeechPass.recovered([retries[2]], retaining: heard, duration: duration),
+                       heard + [word("End", 12.3)])
+    }
+
+    func testShortFinalChunkCanRetryASmallerGap() {
+        let duration = Time(seconds: 5)
+        let attempts = SpeechPass.recoveryChunks(duration: duration, words: [word("Hi", 0.2)])
+        XCTAssertEqual(attempts.map(\.range), [TimeRange(start: Time(seconds: 0.5), end: duration)])
+    }
+
+    func testUnresolvedGapsIncludeLaterLossesAfterARecoveredPassage() {
+        let gaps = [1, 3, 5].map { TimeRange(start: Time(seconds: Double($0)), duration: Time(seconds: 2)) }
+        let words = [word("Here", 0.7), word("Again", 3), word("End", 7)]
+        XCTAssertEqual(SpeechPass.unresolvedGaps([gaps[2], gaps[0], gaps[1]], after: words), [gaps[0], gaps[2]])
     }
 
     func testGapBeyondOverlapKeepsItsOwnTime() {
@@ -103,8 +131,8 @@ final class SpeechPassTests: XCTestCase {
         let chunk = SpeechPass.recoveryChunks(duration: duration, words: next)[0]
         var echo = word("One.", 4.9)
         echo.duration = Time(seconds: 0.09)
-        XCTAssertEqual(SpeechPass.recovered([(chunk, [echo])], before: next, duration: duration), next)
-        let joined = SpeechPass.recovered([(chunk, [word("Here", 4.71)])], before: next, duration: duration)
+        XCTAssertEqual(SpeechPass.recovered([(chunk, [echo])], retaining: next, duration: duration), next)
+        let joined = SpeechPass.recovered([(chunk, [word("Here", 4.71)])], retaining: next, duration: duration)
         XCTAssertEqual(joined.map(\.text), ["Here", "One"])
         XCTAssertEqual(joined.first?.end, next[0].start)
     }

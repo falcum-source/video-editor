@@ -8,14 +8,8 @@ final class AnimatedExportTests: XCTestCase {
         XCUIDevice.shared.orientation = .portrait
         app.launchArguments = ["-demo"]
         app.launch()
-        let export = app.buttons["Export video"]
-        let ready = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == true AND enabled == true"),
-                                              object: export)
-        XCTAssertEqual(XCTWaiter.wait(for: [ready], timeout: 30), .completed)
-        export.tap()
-        let animated = app.buttons["Animated image"]
-        XCTAssertTrue(animated.waitForExistence(timeout: 5))
-        animated.tap()
+        openExportSheet(in: app)
+        openExportDestination("Animated image", in: app)
         let estimate = app.descendants(matching: .any)["Animation estimate"]
         XCTAssertTrue(estimate.waitForExistence(timeout: 5))
         let initial = try XCTUnwrap(estimate.value as? String)
