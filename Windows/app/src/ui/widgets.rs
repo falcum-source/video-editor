@@ -190,14 +190,14 @@ pub fn scrub(ui: &mut Ui, drag: egui::DragValue) -> Response {
     }).inner
 }
 
-/// The name at the left of a settings row (Effect Controls, Preferences): grey, in a column of fixed width so the
+/// The name at the left of a settings row (Effect Controls, Preferences), as in the dialogs' grids: in a column of fixed width so the
 /// controls after it line up; cut short with "…" if it doesn't fit.
 pub fn row_name(ui: &mut Ui, name: &str, width: f32) {
     let (cell, _) = ui.allocate_exact_size(egui::vec2(width, theme::ROW), Sense::hover());
-    let mut job = LayoutJob::simple_singleline(name.to_string(), FontId::proportional(theme::LABEL_SIZE), *theme::TEXT_DIM);
+    let mut job = LayoutJob::simple_singleline(name.to_string(), FontId::proportional(theme::LABEL_SIZE), *theme::TEXT);
     job.wrap = egui::text::TextWrapping::truncate_at_width(width - 4.0);
     let g = ui.painter().layout_job(job);
-    ui.painter().galley(egui::pos2(cell.min.x, cell.center().y - g.size().y / 2.0), g, *theme::TEXT_DIM);
+    ui.painter().galley(egui::pos2(cell.min.x, cell.center().y - g.size().y / 2.0), g, *theme::TEXT);
 }
 
 /// Words with room between the letters, as in the panels' small headings and on title clips.

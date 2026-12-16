@@ -333,6 +333,8 @@ impl EditorScreen {
                 crate::prefs::use_for_now(crate::prefs::Prefs { ui_scale: 1.2, high_contrast: true, ..crate::prefs::get() });
                 self.preferences.open_on_appearance();
             }
+            // The first, navy look (Preferences > Appearance > Style).
+            "midnight" => crate::prefs::use_for_now(crate::prefs::Prefs { interface_style: crate::prefs::InterfaceStyle::MidnightBlue, ..crate::prefs::get() }),
             "project-settings" => {
                 let p = self.editor.project().clone();
                 self.project_settings.open(&p);
