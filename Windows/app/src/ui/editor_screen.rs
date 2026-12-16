@@ -66,6 +66,9 @@ pub struct EditorScreen {
     archive: super::archive_dialog::ArchiveDialog,
     versions: super::archive_dialog::VersionsWindow,
     reframe_copy: super::reframe_copy::ReframeCopy,
+    caches: super::caches_dialog::CachesDialog,
+    /// The Voice-over key was pressed: start or stop recording (done where the waveforms are at hand).
+    voice_toggle: bool,
     stills: super::stills_dialog::StillsDialog,
     exchange: super::exchange_dialog::ExchangeDialog,
     ducking: super::ducking_dialog::DuckingDialog,
@@ -139,7 +142,7 @@ impl EditorScreen {
         let saved_workspaces = workspaces.to_json();
         EditorScreen {
             editor, timeline: Timeline::default(), preview: Preview::default(), bin: MediaBin::default(),
-            inspector: Inspector::default(), voice: Default::default(), color: Default::default(), name, picked: None, export: ExportDialog::default(), export_queue: Default::default(), archive: Default::default(), versions: Default::default(), reframe_copy: Default::default(), stills: Default::default(), exchange: Default::default(), ducking: Default::default(), noise: Default::default(), masker: Default::default(), markers_panel: Default::default(), templates: Default::default(), library: Default::default(), title_edit: Default::default(),
+            inspector: Inspector::default(), voice: Default::default(), color: Default::default(), name, picked: None, export: ExportDialog::default(), export_queue: Default::default(), archive: Default::default(), versions: Default::default(), reframe_copy: Default::default(), caches: Default::default(), voice_toggle: false, stills: Default::default(), exchange: Default::default(), ducking: Default::default(), noise: Default::default(), masker: Default::default(), markers_panel: Default::default(), templates: Default::default(), library: Default::default(), title_edit: Default::default(),
             layout, saved_layout: layout, workspaces, saved_workspaces, remember: true, maximized: None, panel_rects: HashMap::new(),
             new_workspace: None, speed: None, show_about: false,
             clipboard: Default::default(), shuttle: 0.0, go: None, analysis: Default::default(), source: Default::default(), clip_tools: Default::default(), relink: Default::default(),
@@ -301,7 +304,7 @@ impl EditorScreen {
             }
         }
         // While the Export window (or another window that takes the keyboard) is open, the project stays as it is.
-        let busy = self.export.is_open() || self.archive.is_open() || self.versions.is_open() || self.reframe_copy.is_open() || self.stills.is_open() || self.exchange.is_open() || self.ducking.is_open() || self.noise.is_running() || self.masker.is_running() || self.speed.is_some() || self.multicam_dialog.open || self.preferences.is_open() || self.palette.is_open() || blocked;
+        let busy = self.export.is_open() || self.archive.is_open() || self.versions.is_open() || self.reframe_copy.is_open() || self.caches.is_open() || self.stills.is_open() || self.exchange.is_open() || self.ducking.is_open() || self.noise.is_running() || self.masker.is_running() || self.speed.is_some() || self.multicam_dialog.open || self.preferences.is_open() || self.palette.is_open() || blocked;
         self.dropped_files(ctx, busy);
         self.shuttle_step(ctx);
         // 1–9 cut between angles while the multicam view shows.
@@ -341,6 +344,7 @@ impl EditorScreen {
             .frame(egui::Frame::new().fill(theme::BG).inner_margin(Margin::symmetric(10, 0)))
             .show(ctx, |ui| self.status(ui));
         self.workspace_area(ctx, frames, waveforms);
+        if std::mem::take(&mut self.voice_toggle) { self.voice.toggle(&mut self.editor, waveforms); }
         for (mode, fit) in std::mem::take(&mut self.source.asks) { self.source_edit(mode, fit); }
         self.clip_tools.windows(ctx, &mut self.editor, &self.clipboard);
         let proxies = &self.analysis.proxies;
@@ -359,6 +363,19 @@ impl EditorScreen {
         self.exchange.ui(ctx, &mut self.editor);
         self.versions.ui(ctx, &mut self.editor);
         if let Some(folder) = self.reframe_copy.ui(ctx, &mut self.editor) { self.go = Some(Go::Open(folder)); }
+        let wanted = self.caches.ui(ctx, &self.editor);
+        if !wanted.is_empty() {
+            use super::caches_dialog::{CachesDialog, Kind};
+            for kind in wanted {
+                match kind {
+                    // These two are held by managers that keep their own lists: they delete their own files.
+                    Kind::Render => { self.render_cache.delete_all(); }
+                    Kind::Proxies => self.analysis.proxies.delete_all(),
+                    _ => { CachesDialog::delete_files(kind, &self.editor); }
+                }
+            }
+            self.caches.done(&self.editor);
+        }
         self.versions.tick(&self.editor);
         self.multicam_dialog.ui(ctx, &mut self.editor);
         match self.preferences.ui(ctx) {
@@ -939,6 +956,8 @@ impl EditorScreen {
             OpenArchive => {}
             Versions => self.versions.open(),
             ReframeSequence => self.reframe_copy.open(),
+            Caches => self.caches.open(&self.editor),
+            VoiceOver => self.voice_toggle = true,
             MatchFrame => self.match_frame(),
             RevealInBin => self.reveal_in_bin(),
             TrimMode => { self.timeline.trim_mode = !self.timeline.trim_mode; if !self.timeline.trim_mode { self.timeline.trim_edit = None; } }
