@@ -75,6 +75,24 @@ pub fn ui(ui: &mut egui::Ui, editor: &mut Editor, clip: &Clip, target: Target, n
             b.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::Button, true, on, format!("{name} graph: {words}")));
             if b.on_hover_text(tip).clicked() { s.mode = mode; }
         }
+        // Copy this value's keyframes (with their curves) and paste them at the playhead, here or on another value.
+        let board_id = Id::new("keyframe-clipboard");
+        let board: Option<crate::editor::looks::KeyframeClipboard> = ui.ctx().data(|d| d.get_temp(board_id));
+        let times: Vec<Time> = keys.iter().filter_map(|k| looks::key_position(k, clip)).collect();
+        let copy = ui.add_enabled(!times.is_empty(), egui::Button::new(RichText::new("Copy").size(theme::SMALL_SIZE)).min_size(vec2(0.0, 18.0)));
+        copy.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, !times.is_empty(), format!("Copy {name} keyframes")));
+        if copy.on_hover_text("Copy this value's keyframes").clicked() {
+            if let Ok(b) = editor.project().copy_keyframes(&target.property(), clip.id, &times) { ui.ctx().data_mut(|d| d.insert_temp(board_id, b)); }
+        }
+        let can_paste = board.as_ref().is_some_and(|b| !b.is_empty());
+        let paste = ui.add_enabled(can_paste, egui::Button::new(RichText::new("Paste").size(theme::SMALL_SIZE)).min_size(vec2(0.0, 18.0)));
+        paste.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, can_paste, format!("Paste keyframes onto {name}")));
+        if paste.on_hover_text("Paste the copied keyframes at the playhead").clicked() {
+            if let Some(b) = board {
+                let at = editor.playhead();
+                editor.edit("Paste keyframes", |p| p.paste_keyframes(&b, &target.property(), clip.id, at).map(|_| ()));
+            }
+        }
         if keys.is_empty() {
             ui.label(RichText::new("Not animated yet: add a keyframe").color(theme::TEXT_DIM).size(theme::SMALL_SIZE));
         }
@@ -259,6 +277,22 @@ mod tests {
         p.media.push(item);
         let clip = p.insert(media, track, Time::ZERO, PlaceMode::NearestFree, false).unwrap().id;
         (p, clip)
+    }
+
+    #[test]
+    fn copied_keyframes_paste_later_with_their_spacing() {
+        let (mut p, id) = project();
+        let s = Time::seconds;
+        let rate = p.settings.frame_rate;
+        let (a, b) = (rate.snap(s(1.0)), rate.snap(s(2.0)));
+        looks::set_keyframe(&mut p, ClipProperty::Scale, id, a, 1.0, Easing::Linear).unwrap();
+        looks::set_keyframe(&mut p, ClipProperty::Scale, id, b, 2.0, Easing::EaseIn).unwrap();
+        let target = Target::Property(ClipProperty::Scale);
+        let times: Vec<Time> = timeline_keys(p.clip(id).unwrap(), target).iter().filter_map(|k| k.0).collect();
+        let board = p.copy_keyframes(&target.property(), id, &times).unwrap();
+        p.paste_keyframes(&board, &target.property(), id, rate.snap(s(5.0))).unwrap();
+        let at: Vec<Time> = timeline_keys(p.clip(id).unwrap(), target).iter().filter_map(|k| k.0).collect();
+        assert_eq!(at, vec![a, b, rate.snap(s(5.0)), rate.snap(s(5.0)) + (b - a)]);
     }
 
     #[test]
