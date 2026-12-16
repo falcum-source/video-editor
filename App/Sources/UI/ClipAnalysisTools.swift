@@ -49,13 +49,16 @@ struct StreamPicker: View {
 }
 
 struct MusicLengthPanel: View {
-    let model: EditorModel
+    @ObservedObject var model: EditorModel
     let clip: Clip
     @ObservedObject var progress: AudioAnalysisProgress
     let close: () -> Void
     @State private var end: MusicRemixEnd? = .videoEnd
     @State private var length = "30"
     @State private var fade = MusicRemixCrossfade.short
+    @State private var reference = 0
+    @State private var task: Task<Void, Never>?
+    @State private var issue: String?
     @State private var running = false
 
     private var target: MusicRemixTarget? {
@@ -66,8 +69,23 @@ struct MusicLengthPanel: View {
 
     var body: some View {
         let range = target.flatMap { try? model.project.musicRemixRange(of: clip.id, target: $0) }
+        let streams = model.audioStreams(of: clip.mediaID)
+        let beatSource = clip.playsAllAudioStreams ? reference : clip.audioStreamIndex
         ScrollView {
             VStack(spacing: 8) {
+                if streams.count > 1 {
+                    if clip.playsAllAudioStreams {
+                        Picker("Find beats in", selection: $reference) {
+                            ForEach(streams, id: \.index) { Text($0.label).tag($0.index) }
+                        }
+                        .pickerStyle(.menu)
+                        .accessibilityIdentifier("remix.reference")
+                        .disabled(running)
+                        Text("All tracks will play together.").font(.footnote)
+                    } else if let stream = streams.first(where: { $0.index == beatSource }) {
+                        Label(stream.label, systemImage: "music.note")
+                    }
+                }
                 Picker("End at", selection: $end) {
                     ForEach(MusicRemixEnd.allCases) { Text($0.title).tag(Optional($0)) }
                     Text("Duration").tag(nil as MusicRemixEnd?)
@@ -77,8 +95,10 @@ struct MusicLengthPanel: View {
                 .accessibilityLabel("End at")
                 .frame(minHeight: 44)
                 .accessibilityIdentifier("remix.end")
+                .disabled(running)
                 if end == nil {
                     TextField("Seconds", text: $length)
+                        .disabled(running)
                         .keyboardType(.decimalPad).textFieldStyle(.roundedBorder)
                         .frame(minHeight: 44).accessibilityLabel("Duration in seconds")
                 }
@@ -89,23 +109,35 @@ struct MusicLengthPanel: View {
                 }
                 .pickerStyle(.segmented)
                 .frame(minHeight: 44)
-                Text("Remix replaces the music with grouped cuts. Keyframes won’t carry over.")
+                .disabled(running)
+                Text("Remix uses the whole recording and replaces the clip with grouped cuts. Keyframes won’t carry over.")
                     .font(.footnote).foregroundStyle(.secondary)
+                if let issue { Text(issue).font(.footnote).foregroundStyle(.orange) }
                 if running {
                     ProgressView("Remixing the music", value: progress.fraction)
-                    Button("Cancel") { model.cancelAudioAnalysis() }.frame(minHeight: 44)
+                    Button("Cancel") { task?.cancel(); model.cancelAudioAnalysis() }.frame(minHeight: 44)
                 } else if let range, let target {
                     Button {
                         running = true
+                        issue = nil
                         let settings = MusicRemixSettings(crossfade: fade)
-                        Task { @MainActor in
-                            let plan = await model.remixMusic(clipID: clip.id, to: target, settings: settings)
-                            running = false
-                            if let plan, plan.withinTolerance {
-                                let count = plan.jumps.count
-                                let duration = plan.duration.seconds.formatted(.number.precision(.fractionLength(1)))
-                                model.message = "Remixed to \(duration) s (\(count) \(count == 1 ? "join" : "joins"))."
+                        let path = model.timelinePath
+                        let initial = model.project.mediaItem(clip.mediaID)
+                        let selected = model.selection
+                        task = Task { @MainActor in
+                            guard !Task.isCancelled, model.timelinePath == path,
+                                  model.project.clip(clip.id) == clip,
+                                  model.selection == selected, model.project.mediaItem(clip.mediaID) == initial,
+                                  (try? model.project.musicRemixRange(of: clip.id, target: target)) == range else {
+                                running = false
+                                if !Task.isCancelled { issue = RemixRequest.Failure.changed.message }
+                                return
                             }
+                            let plan = await model.remixMusic(clipID: clip.id, to: target,
+                                                              reference: beatSource, settings: settings)
+                            running = false
+                            guard !Task.isCancelled else { return }
+                            guard plan != nil else { issue = model.message; return }
                             close()
                         }
                     } label: {
@@ -120,6 +152,7 @@ struct MusicLengthPanel: View {
             }
             .padding(14)
         }
+        .onDisappear { task?.cancel() }
         .navigationTitle("Remix to length")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar(.visible, for: .navigationBar)
