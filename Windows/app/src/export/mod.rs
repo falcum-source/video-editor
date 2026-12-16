@@ -253,7 +253,10 @@ fn run(project: &Project, folder: &Path, output: &Path, settings: ExportSettings
     if std::env::var("DESTINOVA_SMART_RENDER").map_or(true, |v| v != "off") {
         if let Ok(segments) = smart::segments(project, folder, &settings, &options) {
             match windows_smart::run(project, folder, output, &settings, &options, &segments, shared) {
-                Ok(result) => return result,
+                Ok(result) => {
+                    *NOT_COPIED.lock() = None;
+                    return result;
+                }
                 // Not exactly copyable after all (a cut between key frames, …): encoded below.
                 Err(why) => crate::export::log_not_copied(&why),
             }
