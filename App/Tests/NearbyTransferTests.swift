@@ -187,12 +187,20 @@ final class NearbyTransferTests: XCTestCase {
     }
 
     func testDuplicateBasenamesKeepDistinctContentAndResumeInTheSameOrder() async throws {
+        try await checkDuplicates(["a/clip.mov", "b/CLIP.mov"], expected: ["clip.mov", "CLIP 2.mov"])
+    }
+
+    func testUnicodeAliasesResumeWithDistinctReviewedNames() async throws {
+        try await checkDuplicates(["a/Café.mov", "b/CAFE\u{0301}.mov"], expected: ["Café.mov", "CAFÉ 2.mov"])
+    }
+
+    private func checkDuplicates(_ paths: [String], expected: [String]) async throws {
         let manager = FileManager.default
         let root = manager.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? manager.removeItem(at: root) }
         let documents = root.appendingPathComponent("Documents")
         try manager.createDirectory(at: documents, withIntermediateDirectories: true)
-        let urls = ["a/clip.mov", "b/CLIP.mov"].map { root.appendingPathComponent($0) }
+        let urls = paths.map { root.appendingPathComponent($0) }
         let bytes = [Data(repeating: 41, count: TransferPlan.defaultChunkSize + 9), Data([99])]
         for (url, data) in zip(urls, bytes) {
             try manager.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
@@ -214,7 +222,7 @@ final class NearbyTransferTests: XCTestCase {
         try await upload
         XCTAssertTrue(receipt.confirmed)
         XCTAssertLessThan(retry.sent, 10_000)
-        XCTAssertEqual(receipt.files.map(\.lastPathComponent), ["clip.mov", "CLIP 2.mov"])
+        XCTAssertEqual(receipt.files.map(\.lastPathComponent), expected)
         XCTAssertEqual(try receipt.files.map { try Data(contentsOf: $0) }, bytes)
         XCTAssertEqual(receipt.tokens, receipt.files.compactMap { MediaFileIdentity.readOnWorker($0)?.renderToken })
         XCTAssertEqual(try manager.contentsOfDirectory(atPath: documents.path).count, 1)
@@ -576,6 +584,10 @@ final class NearbyTransferTests: XCTestCase {
 
         transfer.busy = true
         transfer.progress = NearbyProgress(bytes: 100, size: 100, checking: true)
+        // Full-prefix rehashing has finished. The final record may already
+        // be buffered even if the socket failure reaches us first.
+        transfer.disconnected()
+        XCTAssertTrue(transfer.busy)
         try transfer.beginFinalization()
         transfer.disconnected()
         XCTAssertTrue(transfer.busy)
@@ -583,6 +595,51 @@ final class NearbyTransferTests: XCTestCase {
         let file = URL(fileURLWithPath: "/Documents/Received/clip.mov")
         transfer.finishReceiving(.init(files: [file], confirmed: false))
         XCTAssertEqual(transfer.received, [file])
+    }
+
+    @MainActor
+    func testDisconnectBeforePendingPromptRejectsPairingAndOffer() async throws {
+        for kind in [NearbyTransfer.Prompt.Kind.code, .offer] {
+            let transfer = NearbyTransfer(applicationState: { .active })
+            transfer.busy = true
+            // The final record reached the worker, but the network failure
+            // reaches the main actor before it can present that record.
+            let pending = Task { try await transfer.ask("Review", kind: kind, timeout: .milliseconds(100)) }
+            transfer.disconnected()
+            XCTAssertFalse(transfer.busy)
+            let message = transfer.status
+            XCTAssertTrue(message.contains("disconnected"))
+            do { try await pending.value; XCTFail("Prompt survived its connection") }
+            catch is CancellationError {}
+            XCTAssertNil(transfer.question)
+            XCTAssertEqual(transfer.status, message)
+        }
+    }
+
+    @MainActor
+    func testDelayedDisconnectPreservesFinalRecordAndBothReceipts() throws {
+        let file = URL(fileURLWithPath: "/Documents/Received/empty.mov")
+        for sending in [true, false] {
+            let transfer = NearbyTransfer(applicationState: { .active })
+            transfer.busy = true
+            transfer.progress = NearbyProgress(bytes: 0, size: 0, checking: false)
+            transfer.disconnected()
+            XCTAssertTrue(transfer.busy)
+            try transfer.beginFinalization()
+            transfer.disconnected()
+            XCTAssertTrue(transfer.busy)
+            if sending {
+                transfer.finishSending(confirmed: false)
+            } else {
+                transfer.finishReceiving(.init(files: [file], confirmed: false))
+            }
+            let result = transfer.status
+            transfer.disconnected()
+            XCTAssertFalse(transfer.busy)
+            XCTAssertEqual(transfer.status, result)
+            XCTAssertEqual(transfer.received, sending ? [] : [file])
+            XCTAssertTrue(result.contains(sending ? "Check the receiving device" : "Saved in Files"))
+        }
     }
 
     @MainActor

@@ -98,6 +98,7 @@ final class NearbyTransfer: ObservableObject {
 
     func ask(_ prompt: String, kind: Prompt.Kind = .offer, timeout: Duration = .seconds(240)) async throws {
         try Task.checkCancellation()
+        guard busy, !finalizing else { throw CancellationError() }
         try await withCheckedThrowingContinuation { reply in
             question = Prompt(text: prompt, kind: kind)
             answer = reply
@@ -201,10 +202,13 @@ final class NearbyTransfer: ObservableObject {
     /// to fail for minutes. Stop local reads on a confirmed connection failure.
     /// After finalization starts only the transfer task knows if a copy was saved.
     func disconnected() {
-        guard !finalizing else { return }
-        if question != nil {
+        guard busy, !finalizing else { return }
+        // A network change can end the connection after the offer arrives
+        // but before its review is presented. Never prompt for a dead link.
+        // Both peers report progress (even for empty files) before done.
+        if question != nil || progress == nil {
             stop("The other device disconnected. Connect again to continue.")
-        } else if progress?.checking == true {
+        } else if let progress, progress.checking, progress.bytes < progress.size {
             stop("Disconnected while checking saved data. Retry the same files in the same order to resume.")
         }
     }
