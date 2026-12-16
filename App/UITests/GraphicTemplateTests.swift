@@ -17,7 +17,7 @@ final class GraphicTemplateTests: XCTestCase {
         capture(app, "Graphic templates")
         app.buttons["Lower third"].tap()
         let together = app.switches["Keep together as one clip"]
-        XCTAssertTrue(app.buttons["Add template"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["Add template"].appears(within: 5))
         let play = app.buttons["template.play"]
         let position = app.sliders["template.position"]
         XCTAssertTrue(play.waitForHittable())
@@ -33,14 +33,14 @@ final class GraphicTemplateTests: XCTestCase {
         XCTAssertNotEqual(position.value as? String, posterTime)
         capture(app, "Scrub the selected template before adding")
         if !together.isHittable { app.swipeUp() }
-        XCTAssertTrue(together.waitForExistence(timeout: 5))
+        XCTAssertTrue(together.appears(within: 5))
         together.tap()
         capture(app, "Lower third settings")
         app.buttons["Add template"].tap()
 
         let added = NSPredicate(format: "identifier BEGINSWITH 'editor.clip.' AND label BEGINSWITH 'Lower third,'")
         let clip = app.buttons.matching(added).firstMatch
-        XCTAssertTrue(clip.waitForExistence(timeout: 5))
+        XCTAssertTrue(clip.appears(within: 5))
         XCTAssertTrue(clip.isSelected)
         app.buttons["Undo"].tap()
         XCTAssertFalse(clip.exists)
@@ -59,16 +59,16 @@ final class GraphicTemplateTests: XCTestCase {
         app.buttons["Add media"].tap()
         app.buttons["Graphic templates"].tap()
         let search = app.textFields["Search templates"]
-        XCTAssertTrue(search.waitForExistence(timeout: 5))
+        XCTAssertTrue(search.appears(within: 5))
         search.tap()
         search.typeText("teams\n")
         let board = app.buttons["Scoreboard"]
-        XCTAssertTrue(board.waitForExistence(timeout: 5))
+        XCTAssertTrue(board.appears(within: 5))
         XCTAssertFalse(app.buttons["Lower third"].exists)
         capture(app, "Scoreboard tag search")
         board.tap()
         let score = app.textFields["template.field.score1"]
-        XCTAssertTrue(score.waitForExistence(timeout: 5))
+        XCTAssertTrue(score.appears(within: 5))
         if !score.isHittable { app.swipeUp() }
         XCTAssertTrue(score.waitForHittable())
         XCTAssertEqual(score.value as? String, "3")

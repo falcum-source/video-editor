@@ -58,7 +58,7 @@ final class RenderCacheController: ObservableObject {
     static let defaultLimitGB = 5.0
     private static let limitKey = "renderCacheLimitGB"
     /// Changing this throws every file away: raise it whenever the compositor draws differently.
-    static let rendererVersion = "r8"
+    static let rendererVersion = "r10"
 
     private weak var model: EditorModel?
     private let store: RenderCacheStore
@@ -73,9 +73,10 @@ final class RenderCacheController: ObservableObject {
     private var requested: Set<String> = []
     private let buildQueue = DispatchQueue(label: "editor.render-cache-build", qos: .utility)
     private var preparing: UUID?
+    private var sizeScan: UUID?
     private var job: (unit: RenderUnit, job: RenderUnitJob, task: Task<Void, Never>)?
     /// The units last worked out (for the builds and for `followed`).
-    private var plan: (project: Project, settings: RenderCacheSettings, units: [RenderUnit])?
+    private var plan: (project: Project, settings: RenderCacheSettings, photos: StillRevisions, units: [RenderUnit])?
     /// At most one passive plan is in flight. A manual render or a player build can
     /// supply the same plan before the worker returns.
     private var planning = PassivePlanning.idle
@@ -102,7 +103,7 @@ final class RenderCacheController: ObservableObject {
     }
 
     /// The project and settings `tick` last took in.
-    private var followed: (project: Project, settings: RenderCacheSettings)?
+    private var followed: (project: Project, settings: RenderCacheSettings, photos: StillRevisions)?
     private var followedUnits: [RenderUnit] = []
     /// The last placements a build made, pinned during a drag (`RenderedUnits.pinned`).
     private var placements: [RenderPlacement] = []
@@ -159,11 +160,16 @@ final class RenderCacheController: ObservableObject {
     func renderedUnits() -> RenderedUnits? {
         guard let model, !files.isEmpty || model.isDragging else { return nil }
         let settings = self.settings(for: model.project)
-        var units = RenderedUnits(settings: settings, files: files,
-                                  plan: { [weak self] project, hashing in
-                                      self?.units(project, settings: settings, hashing: hashing)
-                                          ?? RenderCachePlan.units(project, settings: settings, hashing: hashing)
-                                  })
+        // A player build can run off-main. Capture immutable snapshots so its
+        // planner cannot race the controller's next tick or read a later revision.
+        let photos = model.library.stills
+        let known = plan ?? followed.map { ($0.project, $0.settings, $0.photos, followedUnits) }
+        var units = RenderedUnits(settings: settings, files: files, plan: { project, hashing in
+            if let known, known.photos === photos, known.settings == settings, known.project == project {
+                return known.units
+            }
+            return photos.units(project, settings: settings, hashing: hashing)
+        })
         if model.isDragging {
             units.pinned = placements
         } else {
@@ -193,13 +199,14 @@ final class RenderCacheController: ObservableObject {
     }
 
     /// The units of a project, kept for the last one asked (every build and the bar ask for the same).
-    private func units(_ project: Project, settings: RenderCacheSettings, hashing: ((TimeRange) -> Bool)? = nil) -> [RenderUnit] {
-        if let plan, plan.settings == settings, plan.project == project { return plan.units }
-        if let followed, followed.settings == settings, followed.project == project { return followedUnits }
-        // A few stretches only (a drag): not kept, it changes again in a moment.
-        if let hashing { return RenderCachePlan.units(project, settings: settings, hashing: hashing) }
-        let units = RenderCachePlan.units(project, settings: settings)
-        plan = (project, settings, units)
+    private func units(_ project: Project, settings: RenderCacheSettings) -> [RenderUnit] {
+        let photos = model?.library.stills ?? .empty
+        if let plan, plan.photos === photos, plan.settings == settings, plan.project == project { return plan.units }
+        if let followed, followed.photos === photos, followed.settings == settings, followed.project == project {
+            return followedUnits
+        }
+        let units = photos.units(project, settings: settings)
+        plan = (project, settings, photos, units)
         return units
     }
 
@@ -343,27 +350,28 @@ final class RenderCacheController: ObservableObject {
     /// Takes in a new project (or preview quality): new units, files to open, a job that is no longer wanted.
     private func follow(_ project: Project) -> Bool {
         let settings = self.settings(for: project)
-        if let followed, followed.settings == settings, followed.project == project { return true }
+        let photos = model?.library.stills ?? .empty
+        if let followed, followed.photos === photos, followed.settings == settings, followed.project == project { return true }
         // The first pause may be immediately followed by replay. Keep a cold plan off
         // the main thread even while stopped, and never queue up every intervening edit.
-        guard let plan, plan.settings == settings, plan.project == project else {
+        guard let plan, plan.photos === photos, plan.settings == settings, plan.project == project else {
             guard planning.begin() else { return false }
             buildQueue.async { [weak self] in
-                let units = RenderCachePlan.units(project, settings: settings)
+                let units = photos.units(project, settings: settings)
                 DispatchQueue.main.async { [weak self] in
                     // A discarded plan leaves the next attempt to a normal tick.
                     guard let self, self.planning.finish() else { return }
                     guard let model = self.model, model.isOpen else { return }
-                    if self.settings(for: model.project) == settings, model.project == project {
-                        self.plan = (project, settings, units)
+                    if model.library.stills === photos, self.settings(for: model.project) == settings, model.project == project {
+                        self.plan = (project, settings, photos, units)
                     }
                     self.tick()
                 }
             }
             return false
         }
-        let qualityChanged = followed?.settings != settings
-        followed = (project, settings)
+        let qualityChanged = followed?.settings != settings || followed?.photos !== photos
+        followed = (project, settings, photos)
         followedUnits = plan.units
         let now = ProcessInfo.processInfo.systemUptime
         activity.interacted(at: now)
@@ -393,25 +401,24 @@ final class RenderCacheController: ObservableObject {
         let token = UUID()
         opening[hash] = token
         let store = self.store
-        Task { [weak self] in
+        Task { @MainActor [weak self] in
+            guard self?.opening[hash] == token else { return }
             let file = await store.open(hash)
-            await MainActor.run {
-                guard let self, self.opening[hash] == token else { return }
-                self.opening[hash] = nil
-                defer { self.openPending() }
-                guard self.onDisk.contains(hash) else { return }
-                if let file {
-                    self.files[hash] = file
-                    DispatchQueue.global(qos: .utility).async { store.markUsed([hash]) }
-                    self.activity.filesChanged(at: ProcessInfo.processInfo.systemUptime)
-                } else {
-                    self.onDisk.remove(hash)
-                    store.delete(hash)
-                }
-                // Batch completions into the next tick. Rebuilding the entire player for
-                // every file makes reopening a fully rendered timeline quadratic.
-                self.barNeedsRefresh = true
+            guard let self, self.opening[hash] == token else { return }
+            self.opening[hash] = nil
+            defer { self.openPending() }
+            guard self.onDisk.contains(hash) else { return }
+            if let file {
+                self.files[hash] = file
+                DispatchQueue.global(qos: .utility).async { store.markUsed([hash]) }
+                self.activity.filesChanged(at: ProcessInfo.processInfo.systemUptime)
+            } else {
+                self.onDisk.remove(hash)
+                store.delete(hash)
             }
+            // Batch completions into the next tick. Rebuilding the entire player for
+            // every file makes reopening a fully rendered timeline quadratic.
+            self.barNeedsRefresh = true
         }
     }
 
@@ -431,7 +438,7 @@ final class RenderCacheController: ObservableObject {
             } else {
                 made = nil
             }
-            DispatchQueue.main.async {
+            DispatchQueue.main.async { [weak self] in
                 guard let self, self.preparing == token else { return }
                 self.preparing = nil
                 guard let model = self.model, model.isOpen, !model.isDragging, !model.player.isPlaying,
@@ -452,13 +459,13 @@ final class RenderCacheController: ObservableObject {
     private func run(_ made: RenderUnitJob) {
         let unit = made.unit
         made.onProgress = { [weak self, weak made] value in
-            DispatchQueue.main.async {
+            DispatchQueue.main.async { [weak self, weak made] in
                 guard let self, let made, self.job?.job === made, let current = self.current else { return }
                 // Small steps only: every change redraws whatever shows it.
                 if value - current.progress >= 0.02 || value >= 1 { self.current = (unit.range, value) }
             }
         }
-        let task = Task(priority: .utility) { [weak self] in
+        let task = Task(priority: .utility) { @MainActor [weak self] in
             let outcome: Error?
             do {
                 try await made.run()
@@ -466,7 +473,7 @@ final class RenderCacheController: ObservableObject {
             } catch {
                 outcome = error
             }
-            await MainActor.run { self?.finished(made, error: outcome) }
+            self?.finished(made, error: outcome)
         }
         job = (unit, made, task)
         current = (unit.range, 0)
@@ -484,8 +491,11 @@ final class RenderCacheController: ObservableObject {
                 guard let source = library.entry(item.id), source.video != nil,
                       source.asset.url.standardizedFileURL == library.url(item).standardizedFileURL else { return false }
                 if clip.reversed, !clip.freeze, library.reversed.entry(item.id)?.video == nil { return false }
-                fallthrough
+                return FileManager.default.isReadableFile(atPath: library.url(item).path)
             case .image:
+                if item.animation?.isAnimated != true, !library.stills.matches(library.url(item), named: item.fileName) {
+                    return false
+                }
                 return FileManager.default.isReadableFile(atPath: library.url(item).path)
             case .sequence:
                 return layer.nested?.allSatisfy(ready) == true
@@ -541,11 +551,14 @@ final class RenderCacheController: ObservableObject {
     }
 
     private func refreshBytes() {
-        let store = self.store
+        let store = self.store, token = UUID()
+        sizeScan = token
         DispatchQueue.global(qos: .utility).async { [weak self] in
             let mine = store.bytes, all = store.totalBytes
-            DispatchQueue.main.async {
-                guard let self else { return }
+            DispatchQueue.main.async { [weak self] in
+                // An older scan can finish after a render or a delete.
+                guard let self, self.sizeScan == token else { return }
+                self.sizeScan = nil
                 if self.bytes != mine { self.bytes = mine }
                 if self.totalBytes != all { self.totalBytes = all }
             }

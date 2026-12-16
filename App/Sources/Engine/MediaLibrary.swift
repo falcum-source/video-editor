@@ -45,6 +45,25 @@ final class MediaLibrary {
     let reversed = ReversedMedia()
     private var loaded: [UUID: Loaded] = [:]
     private let lock = NSLock()
+    private var photoFiles: [String: MediaFileIdentity] = [:]
+    private var photos: StillRevisions?
+    var stills: StillRevisions {
+        lock.withLock {
+            if let photos { return photos }
+            let snapshot = StillRevisions(photoFiles)
+            photos = snapshot
+            return snapshot
+        }
+    }
+
+    private func recordPhotos(_ changes: [(String, MediaFileIdentity?)]) {
+        lock.withLock {
+            for (name, revision) in changes where photoFiles[name] != revision {
+                photos = nil
+                photoFiles[name] = revision
+            }
+        }
+    }
 
     init(folder: URL) { self.folder = folder }
 
@@ -58,6 +77,13 @@ final class MediaLibrary {
     /// Opens every video and audio file of the project that isn't open yet, or whose file changed (an optimised
     /// copy took its place, or that was undone).
     func open(_ items: [MediaItem]) async {
+        let names = items.filter { $0.kind == .image && $0.animation?.isAnimated != true }.map(\.fileName)
+        if !names.isEmpty {
+            let found = await Task.detached(priority: Task.currentPriority) { [folder] in
+                names.map { ($0, MediaFileIdentity.readOnWorker(folder.appendingPathComponent($0))) }
+            }.value
+            recordPhotos(found)
+        }
         for item in items where (item.kind == .video || item.kind == .audio)
             && entry(item.id)?.asset.url.standardizedFileURL != url(item).standardizedFileURL {
             let entry = await prepare(item)
@@ -189,16 +215,22 @@ final class MediaLibrary {
     private func describe(_ url: URL, id: UUID, name: String) async throws -> Staged {
         let type = UTType(filenameExtension: url.pathExtension)
         if type?.conforms(to: .image) == true {
-            guard let source = CGImageSourceCreateWithURL(url as CFURL, nil),
-                  let props = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+            guard let source = CGImageSourceCreateWithURL(url as CFURL, nil) else { throw ImportFailure.unreadablePicture }
+            let animation = AnimatedImage.animation(of: source)
+            let index = StillImage.index(source, animated: animation != nil)
+            guard let props = CGImageSourceCopyPropertiesAtIndex(source, index, nil) as? [CFString: Any],
                   var w = props[kCGImagePropertyPixelWidth] as? Int, var h = props[kCGImagePropertyPixelHeight] as? Int
             else { throw ImportFailure.unreadablePicture }
             // Orientations 5–8 are turned a quarter: the picture is shown upright, so its sides swap.
-            if let o = props[kCGImagePropertyOrientation] as? Int, o >= 5 { swap(&w, &h) }
+            if let o = props[kCGImagePropertyOrientation] as? Int, (5...8).contains(o) { swap(&w, &h) }
             var item = MediaItem(id: id, name: name, kind: .image, fileName: url.lastPathComponent, duration: .zero,
                                  width: w, height: h)
             // An animated GIF, APNG or WebP plays its frames by the clip's clock (AnimatedImages.swift).
-            item.animation = AnimatedImage.animation(of: source)
+            item.animation = animation
+            if animation == nil {
+                let revision = MediaFileIdentity.readOnWorker(url)
+                recordPhotos([(item.fileName, revision)])
+            }
             return Staged(item: item, playback: nil)
         }
         let identity = await MediaFileIdentity.read(url)

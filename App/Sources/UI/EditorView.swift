@@ -215,7 +215,6 @@ struct EditorView: View {
         }
         .popover(isPresented: $showCensor) {
             AutoCensorPanel(model: model, store: model.transcripts)
-                .presentationCompactAdaptation(.popover)
         }
         .sheet(isPresented: $reviewCuts) {
             TranscriptCleanup(model: model, language: Locale.current.language.languageCode?.identifier ?? "en")

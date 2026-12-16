@@ -24,21 +24,27 @@ extension EditorModel {
         let progress = captionProgress
         guard progress.begin() else { return false }
         defer { progress.end() }
-        guard CaptionInputs.canListen(choice, in: project) else {
+        let reviewed = project
+        guard CaptionInputs.canListen(choice, in: reviewed) else {
             message = "No enabled audio clips to listen to. Check the clip and track choices."
             return false
         }
-        guard await TimelineTranscriber.requestPermission() else {
+        guard !Task.isCancelled, !isGone else { return false }
+        let allowed = await TimelineTranscriber.requestPermission()
+        guard !progress.isCancelled, !Task.isCancelled, !isGone else { return false }
+        guard allowed else {
             message = TimelineTranscriber.Failure.notAllowed.errorDescription
             return false
         }
         // The media must be open, or the timeline would be silent; and files from before sound tracks were
         // noted are read now, so their microphone track can be found.
         await open()
+        guard !progress.isCancelled, !Task.isCancelled, !isGone else { return false }
         await fillAudioStreams()
-        guard !progress.isCancelled else { return false }
+        guard !progress.isCancelled, !Task.isCancelled, !isGone else { return false }
         let timeline = project
-        guard CaptionInputs.canListen(choice, in: timeline) else {
+        guard CaptionInputs.match(timeline, reviewed, allowingDiscovery: true),
+              CaptionInputs.canListen(choice, in: timeline) else {
             message = "The audio changed. Choose what to listen to again."
             return false
         }
@@ -50,6 +56,17 @@ extension EditorModel {
         var firstGap: Time?
         var failure: Error?
         for (n, listening) in tries.enumerated() {
+            guard !progress.isCancelled, !Task.isCancelled, !isGone else { return false }
+            guard CaptionInputs.match(project, timeline) else {
+                message = "The timeline changed during recognition. Generate captions again."
+                return false
+            }
+            if let changed = CaptionInputs.unverifiedRecording(in: listening, matches: { item in
+                library.entry(item.id)?.matchesCensorTracks(of: item) == true
+            }) {
+                message = "Can’t verify the audio tracks in “\(changed.name)”. Restore the original recording and reopen the project."
+                return false
+            }
             guard let built = CompositionBuilder.build(listening, library: library, filler: nil) else {
                 failure = TimelineTranscriber.Failure.noSound
                 continue
@@ -62,7 +79,11 @@ extension EditorModel {
             }
             progress.attach(job)
             do {
-                let outcome = try await job.value
+                let outcome = try await withTaskCancellationHandler {
+                    try await job.value
+                } onCancel: {
+                    job.cancel()
+                }
                 if style.cleanup.language.isEmpty && !outcome.words.isEmpty {
                     style.cleanup.language = outcome.locale.identifier
                 }

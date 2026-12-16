@@ -2,6 +2,13 @@ import UIKit
 import XCTest
 
 extension XCUIElement {
+    // XCTest waits a polling interval before its first existence check.
+    // Once the preceding action has settled, most controls already exist.
+    @MainActor
+    func appears(within timeout: TimeInterval) -> Bool {
+        exists || waitForExistence(timeout: timeout)
+    }
+
     @MainActor
     func waitForHittable(timeout: TimeInterval = 5, within viewport: CGRect? = nil) -> Bool {
         // Do not ask XCTest for an activation point before a control has a

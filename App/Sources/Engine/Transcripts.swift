@@ -63,7 +63,35 @@ final class TranscriptStore: ObservableObject {
 
     // Session only. Older files contain no evidence of how a number was assigned.
     // Keep source-word indices for the live scan, never voice features or audio.
-    private(set) var inferredSpeakerWords: [UUID: Set<Int>] = [:]
+    @Published private(set) var inferredSpeakerWords: [UUID: Set<Int>] = [:] {
+        didSet { reviewRevision = UUID() }
+    }
+    private var reviewRevision = UUID()
+
+    /// Confirmation changes only this session's evidence for future scans. Never
+    /// rewrite the transcript or its microphone choices to toggle this flag.
+    struct Confirmation {
+        fileprivate let revision: UUID
+        fileprivate let mediaID: UUID
+        fileprivate let words: Set<Int>
+    }
+
+    func confirmSpeaker(_ speaker: Int, in id: UUID, words: Set<Int>) -> Confirmation? {
+        guard (0..<64).contains(speaker), !words.isEmpty, let file = all[id],
+              var pending = inferredSpeakerWords[id], words.isSubset(of: pending),
+              words.allSatisfy({ Guess(file, at: $0)?.speaker == speaker }) else { return nil }
+        pending.subtract(words)
+        inferredSpeakerWords[id] = pending.isEmpty ? nil : pending
+        return Confirmation(revision: reviewRevision, mediaID: id, words: words)
+    }
+
+    /// Any newer review, transcript save or recording swap invalidates this token.
+    func undoConfirmation(_ confirmation: Confirmation) -> Bool {
+        guard reviewRevision == confirmation.revision else { return false }
+        inferredSpeakerWords[confirmation.mediaID, default: []].formUnion(confirmation.words)
+        return true
+    }
+
     private struct Guess: Equatable {
         let range: TimeRange
         let speaker: Int

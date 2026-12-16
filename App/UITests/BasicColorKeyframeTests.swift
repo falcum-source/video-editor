@@ -16,7 +16,7 @@ final class BasicColorKeyframeTests: XCTestCase {
         let red = app.buttons.matching(NSPredicate(
             format: "identifier BEGINSWITH 'editor.clip.' AND label BEGINSWITH 'Red,'"
         )).firstMatch
-        XCTAssertTrue(red.waitForExistence(timeout: 5))
+        XCTAssertTrue(red.appears(within: 5))
         if !red.isSelected { red.tap() }
         app.buttons["Effects"].tap()
         app.buttons["Monochrome"].tap()
@@ -25,11 +25,11 @@ final class BasicColorKeyframeTests: XCTestCase {
         let inspector = app.scrollViews["editor.clipInspector"].firstMatch
         let slider = inspector.sliders["Exposure"]
         let reset = inspector.buttons["Reset Exposure"]
-        XCTAssertTrue(add.waitForExistence(timeout: 5))
+        XCTAssertTrue(add.appears(within: 5))
         assertMinimumTouchTarget(add)
         scrollInspectorTo(add, in: app)
         add.tap()
-        XCTAssertTrue(remove.waitForExistence(timeout: 5))
+        XCTAssertTrue(remove.appears(within: 5))
         XCTAssertTrue(app.buttons["Exposure keyframe options"].exists)
         let initial = slider.value as? String
         XCTAssertNotNil(initial)
@@ -50,7 +50,7 @@ final class BasicColorKeyframeTests: XCTestCase {
         XCTAssertFalse(reset.isEnabled)
         scrollInspectorTo(remove, in: app)
         remove.tap()
-        XCTAssertTrue(add.waitForExistence(timeout: 5))
+        XCTAssertTrue(add.appears(within: 5))
         XCTAssertFalse(app.buttons["Exposure keyframe options"].exists)
     }
 }

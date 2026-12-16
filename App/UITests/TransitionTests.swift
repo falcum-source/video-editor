@@ -18,10 +18,10 @@ final class TransitionTests: XCTestCase {
         start.press(forDuration: 0.1, thenDragTo: start.withOffset(CGVector(dx: -125, dy: 0)),
                     withVelocity: .slow, thenHoldForDuration: 0.3)
         let cut = app.buttons.matching(NSPredicate(format: "label == 'Transition into Green'")).firstMatch
-        XCTAssertTrue(cut.waitForExistence(timeout: 4))
+        XCTAssertTrue(cut.appears(within: 4))
         cut.tap()
         let apply = app.buttons["Apply"]
-        XCTAssertTrue(apply.waitForExistence(timeout: 3))
+        XCTAssertTrue(apply.appears(within: 3))
         let wipe = app.buttons["Wipe left"]
         XCTAssertTrue(wipe.isHittable)
         wipe.tap()
@@ -38,7 +38,7 @@ final class TransitionTests: XCTestCase {
         plot.lifetime = .keepAlways
         add(plot)
         app.buttons["Done"].tap()
-        XCTAssertTrue(curve.waitForExistence(timeout: 3))
+        XCTAssertTrue(curve.appears(within: 3))
         XCTAssertEqual(curve.value as? String, "Ease out")
         let shot = XCTAttachment(screenshot: app.screenshot())
         shot.name = "Transition length and style"
@@ -50,12 +50,12 @@ final class TransitionTests: XCTestCase {
         XCTAssertEqual(XCTWaiter.wait(for: [changed], timeout: 4), .completed)
         cut.tap()
         let remove = app.buttons["Remove transition"]
-        XCTAssertTrue(remove.waitForExistence(timeout: 3))
+        XCTAssertTrue(remove.appears(within: 3))
         XCTAssertTrue(remove.isHittable)
         XCTAssertTrue(wipe.isSelected)
         XCTAssertEqual(curve.value as? String, "Ease out")
         remove.tap()
-        XCTAssertTrue(app.buttons["Undo"].waitForExistence(timeout: 4))
+        XCTAssertTrue(app.buttons["Undo"].appears(within: 4))
         app.buttons["Undo"].tap()
         XCTAssertTrue((cut.value as? String)?.hasPrefix("Wipe left") == true)
     }

@@ -1,4 +1,5 @@
 import AVFoundation
+import Darwin
 import MediaToolbox
 import EditorCore
 
@@ -71,6 +72,7 @@ enum AudioEffectsTap {
 /// needs no lock.
 final class AudioEffectsTapContext {
     let program: AudioLaneProgram
+    private let protectsWords: Bool
     private var renderer: AudioLaneRenderer?
     private var interleaved = false
     /// One block of `maxFrames` samples per channel, for interleaved sound.
@@ -83,6 +85,7 @@ final class AudioEffectsTapContext {
 
     init(_ program: AudioLaneProgram) {
         self.program = program
+        protectsWords = program.pieces.contains { !$0.censors.isEmpty }
         channels = .allocate(capacity: AudioFormat.maxChannels)
     }
 
@@ -93,7 +96,7 @@ final class AudioEffectsTapContext {
 
     func prepare(maxFrames: Int, format: AudioStreamBasicDescription) {
         unprepare()
-        // Only 32-bit float linear PCM (what AVFoundation hands taps); anything else passes through untouched.
+        // Only 32-bit float linear PCM. Unknown formats pass through unless this lane protects speech.
         guard format.mFormatID == kAudioFormatLinearPCM, format.mFormatFlags & kAudioFormatFlagIsFloat != 0,
               format.mBitsPerChannel == 32, format.mSampleRate > 0, maxFrames > 0,
               format.mChannelsPerFrame >= 1, format.mChannelsPerFrame <= UInt32(AudioFormat.maxChannels) else { return }
@@ -122,9 +125,21 @@ final class AudioEffectsTapContext {
 
     func process(_ bufferList: UnsafeMutablePointer<AudioBufferList>, frames: Int, timeRange: CMTimeRange,
                  flags: MTAudioProcessingTapFlags) {
-        guard let renderer, frames > 0 else { return }
+        guard frames > 0 else { return }
+        let buffers = UnsafeMutableAudioBufferListPointer(bufferList)
+        guard let renderer, frames <= renderer.format.maxFrames else { reject(buffers); return }
         let format = renderer.format
-        guard frames <= format.maxFrames else { return }
+        // A format switch may hand us a partial layout. Never run a stereo
+        // meter on just one new pointer and a stale (or uninitialized) second.
+        let stride = interleaved ? format.channels : 1
+        guard buffers.count == (interleaved ? 1 : format.channels) else { reject(buffers); return }
+        for buffer in buffers {
+            guard buffer.mData != nil, Int(buffer.mNumberChannels) == stride,
+                  Int(buffer.mDataByteSize) >= frames * stride * MemoryLayout<Float>.size else {
+                reject(buffers)
+                return
+            }
+        }
 
         // Where this buffer is on the timeline, and how far apart its samples are (not one sample's length at
         // other playback rates).
@@ -146,13 +161,10 @@ final class AudioEffectsTapContext {
         }
         expected = start + Time(flicks: Int64((Double(frames) * flicksPerSample).rounded()))
 
-        let buffers = UnsafeMutableAudioBufferListPointer(bufferList)
+        let count = format.channels
         if interleaved {
-            guard let planar, let buffer = buffers.first, let data = buffer.mData, buffer.mNumberChannels > 0 else { return }
-            let stride = Int(buffer.mNumberChannels)
-            guard Int(buffer.mDataByteSize) >= frames * stride * MemoryLayout<Float>.size else { return }
+            guard let planar, let data = buffers[0].mData else { reject(buffers); return }
             let samples = data.assumingMemoryBound(to: Float.self)
-            let count = min(format.channels, stride)
             for c in 0..<count {
                 channels[c] = planar + c * format.maxFrames
                 VectorOps.gather(samples + c, stride: stride, into: channels[c], frames)
@@ -161,14 +173,22 @@ final class AudioEffectsTapContext {
             finishLane(count: count, frames: frames)
             for c in 0..<count { VectorOps.scatter(channels[c], into: samples + c, stride: stride, frames) }
         } else {
-            var count = 0
-            for buffer in buffers where count < format.channels {
-                guard let data = buffer.mData, Int(buffer.mDataByteSize) >= frames * MemoryLayout<Float>.size else { return }
-                channels[count] = data.assumingMemoryBound(to: Float.self)
-                count += 1
+            for c in 0..<count {
+                guard let data = buffers[c].mData else { reject(buffers); return }
+                channels[c] = data.assumingMemoryBound(to: Float.self)
             }
             renderer.render(channels, count: count, frames: frames, start: start, flicksPerSample: flicksPerSample)
             finishLane(count: count, frames: frames)
+        }
+    }
+
+    /// A skipped buffer breaks continuity. If the lane contains censored
+    /// speech, passing unprocessed audio through could disclose the original.
+    private func reject(_ buffers: UnsafeMutableAudioBufferListPointer) {
+        expected = nil
+        guard protectsWords else { return }
+        for buffer in buffers {
+            if let data = buffer.mData { memset(data, 0, Int(buffer.mDataByteSize)) }
         }
     }
 

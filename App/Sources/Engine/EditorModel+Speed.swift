@@ -36,7 +36,12 @@ extension EditorModel {
     @discardableResult
     func setReversed(_ on: Bool) -> Bool {
         guard let id = selection else { return false }
-        return edit(on ? "Reverse" : "Play forwards") { _ = try $0.setReversed(id, on) }
+        let changed = project.clip(id)?.reversed != on
+        let done = edit(on ? "Reverse" : "Play forwards") { _ = try $0.setReversed(id, on) }
+        if done, changed, let warning = MouthBlur.reversalWarning(in: project, clipID: id) {
+            message = warning
+        }
+        return done
     }
 
     /// Holds the frame under the playhead for `duration` (the selected clip's, else the top video clip there), and

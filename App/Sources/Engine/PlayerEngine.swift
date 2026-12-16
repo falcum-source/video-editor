@@ -35,6 +35,8 @@ final class PlayheadClock: ObservableObject {
 /// a second. Display-rate playhead: `clock` (or `$time`, which sends every change).
 final class PlayerEngine: ObservableObject {
     let player: AVPlayer
+    /// Reattach before a live grade edit seeks the replacement composition.
+    var scopeDrawingChanged: (() -> Void)?
     /// The playhead. While playing it follows the player (about 60 times a second, so the timeline scrolling
     /// under it is as smooth as a 60 fps picture); a seek sets it at once. `$time` sends every change; the
     /// player itself announces it less often while playing (see above).
@@ -182,6 +184,7 @@ final class PlayerEngine: ObservableObject {
             loadedItem = nil
             fullComposition = nil
             player.replaceCurrentItem(with: nil)
+            scopeDrawingChanged?()
             drawingSize = nil
             setPlaying(false)
             duration = .zero
@@ -204,6 +207,7 @@ final class PlayerEngine: ObservableObject {
         loadedLayout = layout
         loadedItem = item
         player.replaceCurrentItem(with: item)
+        scopeDrawingChanged?()
         drawingSize = item.videoComposition?.renderSize
         meter.stop()
 
@@ -231,6 +235,7 @@ final class PlayerEngine: ObservableObject {
         fullComposition = built.videoComposition
         seeks.invalidatePicture()
         item.videoComposition = previewComposition(built.videoComposition, keeping: keepSize ? drawingSize : nil)
+        scopeDrawingChanged?()
         drawingSize = item.videoComposition?.renderSize
         meter.invalidate()
         item.audioMix = built.audioMix
@@ -546,6 +551,7 @@ final class PlayerEngine: ObservableObject {
         previewSizeWaits = false
         seeks.invalidatePicture()
         item.videoComposition = previewComposition(full)
+        scopeDrawingChanged?()
         drawingSize = item.videoComposition?.renderSize
         meter.invalidate()
         if !isPlaying { seek(to: time) }

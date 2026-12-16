@@ -9,7 +9,7 @@ import UIKit
 struct FrameLayer {
     enum Source {
         case track(CMPersistentTrackID, orientation: CGImagePropertyOrientation)
-        case still(URL)
+        case still(URL, ticket: StillTicket = StillTicket())
         case title(TitleContent)
         /// A moving picture (an animated GIF, APNG or WebP): its frame at the clip's own time (AnimatedImages.swift).
         case animated(URL, StillAnimation)
@@ -33,6 +33,8 @@ struct FrameLayer {
     /// For a clip whose motion blur measures the movement in its picture: the track that plays it one media frame
     /// behind, so the movement is measured between two frames of the same request (CompositionBuilder).
     var previous: ShiftedLane? = nil
+    /// Identity of the picture used by Remove Background. Zero disables mask reuse.
+    var maskSource: Int = 0
 
     /// AVFoundation may reuse the last render for repeated input buffers unless we
     /// ask it to draw again. Even a single still photo can change between frames.
@@ -109,6 +111,48 @@ final class FrameInstruction: NSObject, AVVideoCompositionInstructionProtocol, @
     }
 }
 
+/// Both queues are serial. The lock orders submissions against invalidations,
+/// including the handoff from AVFoundation to the drawing queue.
+final class CompositionRequests: @unchecked Sendable {
+    private let drawing = DispatchQueue(label: "editor.compositor", qos: .userInteractive)
+    let finisher = DispatchQueue(label: "editor.compositor.finish", qos: .userInteractive)
+    private let ownQueue = DispatchSpecificKey<Bool>()
+    private let lock = NSLock()
+    private var generation = 0
+
+    init() {
+        drawing.setSpecific(key: ownQueue, value: true)
+        finisher.setSpecific(key: ownQueue, value: true)
+    }
+
+    func submit(_ draw: @escaping @Sendable (Int) -> Void) {
+        lock.withLock {
+            let asked = generation
+            drawing.async { draw(asked) }
+        }
+    }
+
+    func isCurrent(_ asked: Int) -> Bool {
+        lock.withLock { generation == asked }
+    }
+
+    func cancel() {
+        // Finishing a request may synchronously trigger another cancellation.
+        // Neither queue can wait on itself or the other half of the pipeline.
+        let reentrant = DispatchQueue.getSpecific(key: ownQueue) != nil
+        let drained = DispatchSemaphore(value: 0)
+        lock.withLock {
+            generation &+= 1
+            guard !reentrant else { return }
+            // Finish all earlier submissions, without also waiting on a new seek.
+            drawing.async { [finisher] in
+                finisher.async { drained.signal() }
+            }
+        }
+        if !reentrant { drained.wait() }
+    }
+}
+
 /// Draws every frame of the preview and the export: the layers of the frame's instruction, lowest first, on the
 /// graphics chip (Core Image on Metal).
 ///
@@ -161,18 +205,12 @@ class Compositor: NSObject, AVVideoCompositing, @unchecked Sendable {
     /// Hands a frame that needs no drawing (`passthroughFrame`) on as it is. A switch in case a device ever shows
     /// such frames wrongly. Off until checked on a device: the source buffer is 420v/420f while the render context
     /// asks for BGRA, and a wrong guess there would break every plain frame.
-    static var passesFramesThrough = false
+    static let passesFramesThrough = false
     /// Frames drawn at once (encoded and waiting for the graphics chip), so the next frame is prepared while the
     /// chip draws the last one.
     static let framesInFlight = 3
 
-    private static let onQueue = DispatchSpecificKey<Bool>()
-    private let queue: DispatchQueue = {
-        let queue = DispatchQueue(label: "editor.compositor", qos: .userInteractive)
-        // So a call made on the queue itself can tell (see cancelAllPendingVideoCompositionRequests).
-        queue.setSpecific(key: Compositor.onQueue, value: true)
-        return queue
-    }()
+    private let requests = CompositionRequests()
     /// The Core Image contexts every compositor draws with, made once. AVFoundation makes a new compositor for
     /// every video composition it is given, and the preview is given one up to 30 times a second while a slider
     /// is dragged (`PlayerEngine.update`): a context of its own each time cost its setup and threw away Core
@@ -200,14 +238,9 @@ class Compositor: NSObject, AVVideoCompositing, @unchecked Sendable {
         return instruction.finalQuality ? finalContext : previewContext
     }
     private let colorSpace = CGColorSpace(name: CGColorSpace.itur_709) ?? CGColorSpaceCreateDeviceRGB()
-    /// Requests asked for before this many cancels are dropped. Read and written under `lock` (cancels come from
-    /// another thread than the drawing queue).
-    private var cancels = 0
     private let lock = NSLock()
-    /// Optical flow for motion blur (small copies of frames and flows measured lately). Only touched on `queue`.
+    /// Optical flow for motion blur (small copies of frames and flows measured lately). Only touched on the drawing queue.
     private let motion = MotionTracker()
-    /// Waits for frames the graphics chip is drawing and hands them back, so `queue` can prepare the next one.
-    private let finisher = DispatchQueue(label: "editor.compositor.finish", qos: .userInteractive)
     private let inFlight = DispatchSemaphore(value: Compositor.framesInFlight)
     /// Frame times for the playback overlay (`PlayerEngine.stats`).
     let stats = RenderStats()
@@ -218,18 +251,12 @@ class Compositor: NSObject, AVVideoCompositing, @unchecked Sendable {
     }
     private var tap: ScopeTap?
 
-    private var cancelCount: Int {
-        lock.lock(); defer { lock.unlock() }
-        return cancels
-    }
-
     func renderContextChanged(_ newRenderContext: AVVideoCompositionRenderContext) {}
 
     func startRequest(_ request: AVAsynchronousVideoCompositionRequest) {
-        let asked = cancelCount
         let began = ProcessInfo.processInfo.systemUptime
-        queue.async {
-            if self.cancelCount != asked { request.finishCancelledRequest(); return }
+        requests.submit { asked in
+            if !self.requests.isCurrent(asked) { request.finishCancelledRequest(); return }
             guard let instruction = request.videoCompositionInstruction as? FrameInstruction else {
                 request.finish(with: NSError(domain: "Editor.Compositor", code: 1))
                 return
@@ -241,7 +268,8 @@ class Compositor: NSObject, AVVideoCompositing, @unchecked Sendable {
             self.stats.asked(time, frame: instruction.frame)
             if Compositor.passesFramesThrough, pipeline == .sdr, let source = Compositor.passthroughFrame(instruction, request: request, at: time) {
                 // Through the finisher, so frames are handed back in the order they were asked for.
-                self.finisher.async {
+                self.requests.finisher.async {
+                    guard self.requests.isCurrent(asked) else { request.finishCancelledRequest(); return }
                     request.finish(withComposedVideoFrame: source)
                     self.stats.drew(time, seconds: ProcessInfo.processInfo.systemUptime - began)
                     self.scopeTap?.offer(source, context: context)
@@ -250,6 +278,11 @@ class Compositor: NSObject, AVVideoCompositing, @unchecked Sendable {
             }
             // At most a few frames wait for the graphics chip; beyond that, preparing more only uses memory.
             self.inFlight.wait()
+            guard self.requests.isCurrent(asked) else {
+                self.inFlight.signal()
+                request.finishCancelledRequest()
+                return
+            }
             guard let output = request.renderContext.newPixelBuffer() else {
                 self.inFlight.signal()
                 request.finish(with: NSError(domain: "Editor.Compositor", code: 1))
@@ -257,7 +290,7 @@ class Compositor: NSObject, AVVideoCompositing, @unchecked Sendable {
             }
             let frame = CGRect(origin: .zero, size: size)
             let composed = self.compose(instruction, request: request, size: size, at: time, asked: asked, context: context)
-            guard var image = composed else {
+            guard var image = composed, self.requests.isCurrent(asked) else {
                 self.inFlight.signal()
                 request.finishCancelledRequest()
                 return
@@ -277,18 +310,22 @@ class Compositor: NSObject, AVVideoCompositing, @unchecked Sendable {
                 task = try context.startTask(toRender: image.cropped(to: frame), from: frame, to: destination, at: .zero)
             } catch {
                 self.inFlight.signal()
-                request.finish(with: error)
+                if self.requests.isCurrent(asked) { request.finish(with: error) }
+                else { request.finishCancelledRequest() }
                 return
             }
-            self.finisher.async {
+            self.requests.finisher.async {
                 defer { self.inFlight.signal() }
                 do {
+                    // Wait for the GPU to release the destination even after cancellation.
                     _ = try task.waitUntilCompleted()
+                    guard self.requests.isCurrent(asked) else { request.finishCancelledRequest(); return }
                     request.finish(withComposedVideoFrame: output)
                     self.stats.drew(time, seconds: ProcessInfo.processInfo.systemUptime - began)
                     self.scopeTap?.offer(output, context: context)
                 } catch {
-                    request.finish(with: error)
+                    if self.requests.isCurrent(asked) { request.finish(with: error) }
+                    else { request.finishCancelledRequest() }
                 }
             }
         }
@@ -322,7 +359,7 @@ class Compositor: NSObject, AVVideoCompositing, @unchecked Sendable {
         let outputFrame = drawnFrame > .zero ? drawnFrame : instruction.frame
         for layer in layers {
             // Effects can make a frame slow (optical flow): a seek in the meantime drops it sooner.
-            if self.cancelCount != asked { return nil }
+            if !self.requests.isCurrent(asked) { return nil }
             let clip = layer.clip
             var strength = layer.strength(at: time)
             // A dip shows the outgoing clip in its first half and the incoming one in its second.
@@ -348,7 +385,19 @@ class Compositor: NSObject, AVVideoCompositing, @unchecked Sendable {
             }
             guard strength > 0.001 else { continue }
             let found: CIImage?
+            var maskSource = layer.maskSource
             switch layer.source {
+            case .still(let url, let ticket):
+                let side = StillDecode.side(canvas: Int(max(size.width, size.height)), budget: CacheBudget.device.stills,
+                                            finalQuality: instruction.finalQuality)
+                guard let still = StillCache.shared.frame(url, side: side, ticket: ticket) else { continue }
+                found = still.bitmap
+                if maskSource != 0 {
+                    var hasher = Hasher()
+                    hasher.combine(maskSource)
+                    hasher.combine(still.revision)
+                    maskSource = hasher.finalize()
+                }
             case .adjustment:
                 // What is drawn so far is its picture.
                 found = image
@@ -371,12 +420,7 @@ class Compositor: NSObject, AVVideoCompositing, @unchecked Sendable {
                                                                                        original: layer.original),
                                                      sourceTime: sourceTime)
                 context.finalQuality = instruction.finalQuality
-                // An adjustment layer's or compound clip's picture is what is drawn under or inside it, which other
-                // clips change: nothing is kept for those.
-                switch layer.source {
-                case .track, .still: context.cacheKey = Compositor.pictureKey(clip)
-                default: break
-                }
+                context.cacheKey = maskSource
                 if case .track(let id, let orientation) = layer.source, let previous = layer.previous,
                    let quality = EffectRenderer.flowQuality(clip.effects, at: sourceTime) {
                     context.motion = self.motion.field(clip: clip, track: id, previous: previous, orientation: orientation,
@@ -460,12 +504,20 @@ class Compositor: NSObject, AVVideoCompositing, @unchecked Sendable {
         return layer
     }
 
-    /// Tells a clip's picture apart for kept work (Remove background's masks): the clip, its media and how it was
-    /// steadied, which all change what its effects are drawn on.
-    static func pictureKey(_ clip: Clip) -> Int {
+    /// A relink can keep both UUIDs. Bind Vision masks to the file loaded for this lane,
+    /// including its revision when the same path is reopened. No file probes while drawing.
+    static func pictureKey(_ clip: Clip, url: URL, revision: MediaFileIdentity? = nil,
+                           reverseReady: Bool = false, pipeline: ColorPipeline) -> Int {
         var hasher = Hasher()
         hasher.combine(clip.id)
         hasher.combine(clip.mediaID)
+        hasher.combine(url)
+        hasher.combine(revision)
+        hasher.combine(clip.reversed)
+        hasher.combine(reverseReady)
+        hasher.combine(clip.slowMotionQuality)
+        hasher.combine(clip.toneMapping)
+        hasher.combine(pipeline)
         hasher.combine(clip.stabilization)
         return hasher.finalize()
     }
@@ -477,15 +529,7 @@ class Compositor: NSObject, AVVideoCompositing, @unchecked Sendable {
     }
 
     func cancelAllPendingVideoCompositionRequests() {
-        lock.lock(); cancels += 1; lock.unlock()
-        // AVFoundation asks for this to return only once every pending request is answered. They all are once
-        // the queue has run what is on it: each one sees the new count and cancels. Not from the queue itself,
-        // which would wait for itself.
-        // Then the frames that queue sent to the finisher, which are drawn already or nearly.
-        if DispatchQueue.getSpecific(key: Compositor.onQueue) == nil {
-            queue.sync {}
-            finisher.sync {}
-        }
+        requests.cancel()
     }
 
     private func picture(for layer: FrameLayer, request: AVAsynchronousVideoCompositionRequest, fitting size: CGSize,
@@ -506,8 +550,6 @@ class Compositor: NSObject, AVVideoCompositing, @unchecked Sendable {
                 image = HDRRenderer.toneMap(image, layer.clip.toneMapping ?? .automatic)
             }
             return image
-        case .still(let url):
-            return StillCache.shared.image(url, maxSide: max(size.width, size.height) * 2)
         case .title(let content):
             // Its animation runs on the clip's own clock (see `TitleContent.layout`).
             let state = content.layout(at: time - layer.clip.start, clipDuration: layer.clip.duration,
@@ -530,8 +572,8 @@ class Compositor: NSObject, AVVideoCompositing, @unchecked Sendable {
                 }
             }
             return picture
-        case .adjustment, .nested:
-            return nil   // drawn by `draw` from the layers under it or inside it
+        case .still, .adjustment, .nested:
+            return nil   // handled directly by `draw`
         }
     }
 
@@ -624,60 +666,20 @@ class Compositor: NSObject, AVVideoCompositing, @unchecked Sendable {
     }
 }
 
+// These final pipeline variants add no mutable state to the synchronised base class.
 /// An SDR project with HDR clips that use the engine's own tone mapping (`ColorPipeline.sdrToneMapped`).
-final class ToneMappingCompositor: Compositor {
+final class ToneMappingCompositor: Compositor, @unchecked Sendable {
     override class var pipeline: ColorPipeline { .sdrToneMapped }
 }
 
 /// An HDR project, or export, in HLG.
-final class HLGCompositor: Compositor {
+final class HLGCompositor: Compositor, @unchecked Sendable {
     override class var pipeline: ColorPipeline { .hdr(.hlg) }
 }
 
 /// An HDR project, or export, in PQ.
-final class PQCompositor: Compositor {
+final class PQCompositor: Compositor, @unchecked Sendable {
     override class var pipeline: ColorPipeline { .hdr(.pq) }
-}
-
-/// Still pictures decoded once, no larger than needed. Only as many as fit in the device's budget for them are kept
-/// (`CacheBudget.stills`: 64–384 MB; a 12-megapixel photo is about 45 MB decoded); one that was dropped is decoded
-/// again when it comes back.
-final class StillCache {
-    static let shared = StillCache()
-
-    private final class Entry {
-        let image: CIImage
-        /// The longest side it was decoded at.
-        let side: Int
-        init(image: CIImage, side: Int) { self.image = image; self.side = side }
-    }
-
-    // NSCache is safe from several threads and empties itself when the system runs short of memory.
-    private let images = NSCache<NSURL, Entry>()
-
-    init() {
-        images.totalCostLimit = CacheBudget.device.stills
-    }
-
-    func image(_ url: URL, maxSide: CGFloat) -> CIImage? {
-        let side = max(256, Int(maxSide))
-        // Decoded at least this large already: reused (a larger project asks for a larger decode).
-        if let entry = images.object(forKey: url as NSURL), entry.side >= side { return entry.image }
-        let options: [CFString: Any] = [
-            kCGImageSourceCreateThumbnailFromImageAlways: true,
-            kCGImageSourceCreateThumbnailWithTransform: true,
-            kCGImageSourceThumbnailMaxPixelSize: side,
-            // Decoded now, on the compositor's queue, not later in the middle of drawing.
-            kCGImageSourceShouldCacheImmediately: true,
-        ]
-        guard let source = CGImageSourceCreateWithURL(url as CFURL, nil),
-              let cg = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) else { return nil }
-        let image = CIImage(cgImage: cg)
-        images.setObject(Entry(image: image, side: side), forKey: url as NSURL, cost: cg.bytesPerRow * cg.height)
-        return image
-    }
-
-    func clear() { images.removeAllObjects() }
 }
 
 extension UIColor {

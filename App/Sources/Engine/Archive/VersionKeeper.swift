@@ -11,6 +11,10 @@ final class VersionKeeper: ObservableObject {
     /// Newest first.
     @Published private(set) var versions: [ProjectVersion] = []
     private var index: VersionIndex
+    private var indexData: Data?
+    private static let changed = Notification.Name("VersionKeeper.indexChanged")
+    private var observer: NSObjectProtocol?
+
     // A reopened editor and the store must see the previous editor's writes, even after
     // its keeper is released. Retain a serial queue only while this project has work.
     private static let lock = NSLock()
@@ -60,8 +64,23 @@ final class VersionKeeper: ObservableObject {
 
     init(projectFolder: URL) {
         folder = projectFolder.appendingPathComponent(VersionIndex.folderName, isDirectory: true)
-        index = VersionKeeper.readIndex(folder)
+        let saved = Self.loadIndex(folder)
+        index = saved.index
+        indexData = saved.data
         versions = index.versions
+        // Two windows can share one unchanged project.json while independently naming
+        // versions. Publish pending mutations synchronously before the next edit.
+        observer = NotificationCenter.default.addObserver(forName: Self.changed, object: nil, queue: nil) { [weak self] note in
+            guard let self, let peer = note.object as? VersionKeeper, peer !== self,
+                  peer.folder.standardizedFileURL.path == self.folder.standardizedFileURL.path else { return }
+            self.index = peer.index
+            self.indexData = peer.indexData
+            self.versions = peer.index.versions
+        }
+    }
+
+    deinit {
+        if let observer { NotificationCenter.default.removeObserver(observer) }
     }
 
     // MARK: Taking versions
@@ -75,15 +94,13 @@ final class VersionKeeper: ObservableObject {
         if kind != .manual, index.isUnchanged(fingerprint: fingerprint) { return index.newest }
         let version = ProjectVersion(name: name, kind: kind, created: now, project: project, byteCount: data.count,
                                      fingerprint: fingerprint)
-        let pruned = index.add(version, maxAge: VersionKeeper.maxAutomaticAge, now: now)
-        versions = index.versions
-        let list = index, folder = self.folder
-        VersionKeeper.enqueue(in: folder) {
-            try data.write(to: folder.appendingPathComponent(version.fileName), options: .atomic)
-            try list.encoded().write(to: folder.appendingPathComponent(VersionIndex.indexFileName), options: .atomic)
-            for old in pruned { try? FileManager.default.removeItem(at: folder.appendingPathComponent(old.fileName)) }
+        var next = index
+        let pruned = next.add(version, maxAge: VersionKeeper.maxAutomaticAge, now: now)
+        let file = folder.appendingPathComponent(version.fileName)
+        let accepted = writeIndex(next, removing: pruned) {
+            try data.write(to: file, options: .atomic)
         }
-        return version
+        return accepted ? version : nil
     }
 
     /// After each save: an automatic version when the last one is a few minutes old and the project changed.
@@ -97,39 +114,70 @@ final class VersionKeeper: ObservableObject {
     /// A version's project. Waits for files still being written.
     func project(of version: ProjectVersion) throws -> Project {
         flush()
-        return try ProjectFile.decode(Data(contentsOf: folder.appendingPathComponent(version.fileName)))
+        if let indexData {
+            let current = try Data(contentsOf: folder.appendingPathComponent(VersionIndex.indexFileName))
+            guard current == indexData else { throw CocoaError(.fileReadCorruptFile) }
+        }
+        guard let current = index.version(version.id), current.fingerprint == version.fingerprint,
+              current.byteCount == version.byteCount else { throw CocoaError(.fileReadCorruptFile) }
+        let data = try Data(contentsOf: folder.appendingPathComponent(version.fileName))
+        guard data.count == current.byteCount, VersionIndex.fingerprint(data) == current.fingerprint else {
+            throw CocoaError(.fileReadCorruptFile)
+        }
+        return try ProjectFile.decode(data)
     }
 
     func remove(_ id: UUID) {
-        guard let gone = index.remove(id) else { return }
-        versions = index.versions
-        writeIndex(removing: [gone])
+        var next = index
+        guard let gone = next.remove(id) else { return }
+        _ = writeIndex(next, removing: [gone])
     }
 
     /// Renames a version; it then counts as the user's own and is never pruned. False for a blank name.
     @discardableResult
     func rename(_ id: UUID, to name: String) -> Bool {
-        guard index.rename(id, to: name) else { return false }
-        versions = index.versions
-        writeIndex(removing: [])
-        return true
+        var next = index
+        guard next.rename(id, to: name) else { return false }
+        return writeIndex(next, removing: [])
     }
 
-    private func writeIndex(removing gone: [ProjectVersion]) {
-        let list = index, folder = self.folder
-        VersionKeeper.enqueue(in: folder) {
-            try list.encoded().write(to: folder.appendingPathComponent(VersionIndex.indexFileName), options: .atomic)
+    /// The previous write may still be queued. Compare again on the serial writer
+    /// before creating or pruning files, including after an earlier write failed.
+    private func writeIndex(_ next: VersionIndex, removing gone: [ProjectVersion],
+                            saveSnapshot: @escaping () throws -> Void = {}) -> Bool {
+        let folder = self.folder, expected = indexData
+        let url = folder.appendingPathComponent(VersionIndex.indexFileName)
+        func matchesDisk() -> Bool {
+            do { return try Data(contentsOf: url) == expected }
+            catch CocoaError.fileReadNoSuchFile { return expected == nil }
+            catch { return false }
+        }
+        let project = folder.deletingLastPathComponent().appendingPathComponent("project.json")
+        guard FileManager.default.fileExists(atPath: project.path) else { return false }
+        let queued = Self.lock.withLock { Self.pending[folder.standardizedFileURL.path] != nil }
+        guard queued || matchesDisk(), let data = try? next.encoded() else { return false }
+        Self.enqueue(in: folder) {
+            guard matchesDisk() else { throw CocoaError(.fileWriteFileExists) }
+            try saveSnapshot()
+            try data.write(to: url, options: .atomic)
             for old in gone { try? FileManager.default.removeItem(at: folder.appendingPathComponent(old.fileName)) }
         }
+        index = next
+        indexData = data
+        NotificationCenter.default.post(name: Self.changed, object: self)
+        versions = next.versions
+        return true
     }
 
     /// The list in a Versions folder. When `index.json` is missing or can't be read, the version files themselves
     /// are listed (by their dates), so a damaged list never hides the copies. Safe from any thread.
-    static func readIndex(_ folder: URL) -> VersionIndex {
+    static func readIndex(_ folder: URL) -> VersionIndex { loadIndex(folder).index }
+
+    private static func loadIndex(_ folder: URL) -> (index: VersionIndex, data: Data?) {
         drain(folder)
         if let data = try? Data(contentsOf: folder.appendingPathComponent(VersionIndex.indexFileName)),
            let index = try? VersionIndex.decode(data) {
-            return index
+            return (index, data)
         }
         let files = (try? FileManager.default.contentsOfDirectory(at: folder,
                                                                    includingPropertiesForKeys: [.contentModificationDateKey])) ?? []
@@ -142,6 +190,6 @@ final class VersionKeeper: ObservableObject {
                                         project: project, byteCount: data.count,
                                         fingerprint: VersionIndex.fingerprint(data)))
         }
-        return VersionIndex(versions: found)
+        return (VersionIndex(versions: found), nil)
     }
 }

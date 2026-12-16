@@ -55,7 +55,7 @@ final class EditorModel: ObservableObject {
     /// How far pasting or dropping media from other apps has got; see EditorModel+Paste.swift.
     let pasteProgress = GalleryImportProgress()
     /// The colour scopes of the frame on screen, while a scope panel is open (`showScopes`); see EditorModel+Color.swift.
-    @Published var scopes: ScopeImages? = nil
+    @Unannounced var scopes: ScopeImages? = nil
     let scopeMonitor = ScopeMonitor()
 
     /// How far making reversed copies of files for reversed clips has got; see EditorModel+Speed.swift.
@@ -213,6 +213,7 @@ final class EditorModel: ObservableObject {
         performance.onMemoryWarning = { [weak self] in
             guard let self else { return }
             self.thumbnails.trim()
+            self.waveforms.trim()
             self.analysisAudio.removeAll()
             if self.isOpen { self.renderCache.trimMemory() }
         }
@@ -258,6 +259,7 @@ final class EditorModel: ObservableObject {
     /// Pauses and saves now.
     func close() {
         speakerAudition.stop()
+        if audioAnalysis.job == .remix { audioAnalysis.cancel() }
         // A drag that never ended (its screen went away under the finger) didn't happen.
         cancelDrag()
         // A voice-over going on is kept, as if stopped.
@@ -386,12 +388,17 @@ final class EditorModel: ObservableObject {
     }
 
     private func restoreHistory(_ next: History) {
-        if history.project.media != next.project.media, !ownsSavedSource() { return }
-        do {
-            try transcripts.followRelinkHistory(from: history.project, to: next.project)
-        } catch {
-            message = "Couldn’t switch the saved transcript. The recording hasn’t changed."
-            return
+        // Titles and adjustment layers have no recording. A conflict should
+        // not prevent undo of a local edit that cannot switch transcript files.
+        if history.project.media != next.project.media,
+           history.project.media.filter(\.hasFile) != next.project.media.filter(\.hasFile) {
+            guard ownsSavedSource() else { return }
+            do {
+                try transcripts.followRelinkHistory(from: history.project, to: next.project)
+            } catch {
+                message = "Couldn’t switch the saved transcript. The recording hasn’t changed."
+                return
+            }
         }
         dragStart = nil
         history = next
@@ -720,12 +727,10 @@ final class EditorModel: ObservableObject {
         return built
     }
 
-    /// The preview's files as a resolver that may be used off the main thread: the render cache's kept unit plan
-    /// (main-thread state) is left out, the plan worked out afresh instead, and nothing reported back.
+    /// Keep the render plan's immutable snapshot (including photo revisions)
+    /// during drags. Only the placement callback belongs to the main thread.
     private static func detached(_ media: MediaResolver) -> MediaResolver {
         guard var units = media.rendered else { return media }
-        let settings = units.settings
-        units.plan = { project, hashing in RenderCachePlan.units(project, settings: settings, hashing: hashing) }
         units.placed = nil
         return media.rendering(units)
     }
@@ -857,9 +862,11 @@ final class EditorModel: ObservableObject {
     func retire() {
         guard !retired else { return }
         retired = true
+        showScopes([])
         cancelSave()
         player.pause()
         speakerAudition.stop()
+        if audioAnalysis.job == .remix { audioAnalysis.cancel() }
     }
 
     // MARK: Helpers

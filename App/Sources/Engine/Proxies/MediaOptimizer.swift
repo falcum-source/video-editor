@@ -12,7 +12,7 @@ enum MediaOptimizer {
     /// The frame times of a video track (compressed samples only: nothing is decoded), up to `limit` frames, in
     /// presentation order. nil if they can't be read.
     static func frameTimes(asset: AVAsset, track: AVAssetTrack, limit: Int?, flag: JobFlag? = nil) -> [Time]? {
-        guard let reader = try? AVAssetReader(asset: asset) else { return nil }
+        guard flag?.isCancelled != true, let reader = try? AVAssetReader(asset: asset) else { return nil }
         let output = AVAssetReaderTrackOutput(track: track, outputSettings: nil)
         output.alwaysCopiesSampleData = false
         guard reader.canAdd(output) else { return nil }
@@ -32,7 +32,10 @@ enum MediaOptimizer {
                 let t = CMSampleBufferGetPresentationTimeStamp(sample)
                 if t.isNumeric, CMSampleBufferGetNumSamples(sample) > 0 { times.append(Time(t)) }
             }
-            if let limit, times.count >= limit { reader.cancelReading(); break }
+            if let limit, times.count >= limit { reader.cancelReading(); return times.sorted() }
+        }
+        guard reader.status == .completed, flag?.isCancelled != true else {
+            return nil
         }
         return times.sorted()
     }
@@ -104,7 +107,11 @@ enum MediaOptimizer {
         let map = FrameTiming.constantRateMap(sourceTimes: sourceTimes, start: start, duration: Time(range.duration), rate: rate)
         // For each source frame, the copy's frames that show it.
         var shownAt: [Int: [Int]] = [:]
-        for (n, i) in map.enumerated() { shownAt[i, default: []].append(n) }
+        for (n, i) in map.enumerated() {
+            if n.isMultiple(of: 1024), flag.isCancelled { throw ProxyFailure.cancelled }
+            shownAt[i, default: []].append(n)
+        }
+        guard !flag.isCancelled else { throw ProxyFailure.cancelled }
 
         try? FileManager.default.removeItem(at: url)
         let reader: AVAssetReader
@@ -183,8 +190,9 @@ enum MediaOptimizer {
         let total = max(1, map.count)
         videoIn.requestMediaDataWhenReady(on: DispatchQueue(label: "editor.optimise.video", qos: .utility)) {
             while videoIn.isReadyForMoreMediaData {
-                if let (buffer, time) = pending.value.first {
-                    pending.value.removeFirst()
+                // A held frame can cover thousands of output frames. Stop before
+                // draining that backlog and avoid shifting the array on each write.
+                if !hasFailed(), let (buffer, time) = pending.value.popLast() {
                     if !adaptor.append(buffer, withPresentationTime: time) { fail(writer.error ?? ProxyFailure.cantWrite) }
                     continue
                 }
@@ -197,7 +205,7 @@ enum MediaOptimizer {
                 // Frames that no frame of the copy shows are skipped.
                 let index = sourceIndex.value
                 sourceIndex.value += 1
-                for n in shownAt[index] ?? [] {
+                for n in (shownAt[index] ?? []).reversed() {
                     pending.value.append((frame, (start + rate.time(ofFrame: Int64(n))).cm))
                 }
                 if let last = shownAt[index]?.last { progress(Double(last + 1) / Double(total)) }

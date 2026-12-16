@@ -62,6 +62,37 @@ final class ProjectExitTests: XCTestCase {
     }
 
     @MainActor
+    func testRecoveryUsesOriginalWordsAfterAnotherWindowRelinks() async throws {
+        let store = store()
+        var project = try store.create(name: "Interview")
+        let item = MediaItem(name: "Host", kind: .audio, fileName: "a.m4a", duration: Time(seconds: 1))
+        project.media = [item]
+        let folder = store.mediaFolder(project.id)
+        try Data([1]).write(to: folder.appendingPathComponent(item.fileName))
+        try store.save(project)
+        let session = session(store)
+        let model = try session.openProject(project.id)
+        model.renameProject("Local")
+        let words = store.folder(project.id).appendingPathComponent("Transcripts")
+        let transcripts = TranscriptStore(folder: words, media: project.media)
+        let original = Transcript(mediaID: item.id, locale: "en", words: [], speakers: ["Host"])
+        try transcripts.saveDetected([item.id: original], streams: [item.id: [0]], chosen: [item.id])
+        try transcripts.archiveForRelink(item.id, from: item.fileName, restoring: "b.m4a")
+        project.media[0].fileName = "b.m4a"
+        try Data([2]).write(to: folder.appendingPathComponent("b.m4a"))
+        try store.save(project)
+        let replacement = Transcript(mediaID: item.id, locale: "en", words: [], speakers: ["Replacement"])
+        try transcripts.save(replacement, streams: [0])
+        XCTAssertFalse(session.closeProject())
+        let id = try await session.saveCopyAndClose(model)
+        let recovered = TranscriptStore(folder: store.folder(id).appendingPathComponent("Transcripts"))
+        XCTAssertEqual(recovered.transcript(item.id), original)
+        XCTAssertEqual(recovered.confirmedMicrophones[item.id], [0])
+        XCTAssertEqual(TranscriptStore(folder: words).transcript(item.id), replacement)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: store.mediaFolder(id).appendingPathComponent("b.m4a").path))
+    }
+
+    @MainActor
     func testDeletedProjectCanBeLeftOrRecoveredWithMediaOffline() async throws {
         let store = store()
         let session = session(store)
@@ -80,6 +111,30 @@ final class ProjectExitTests: XCTestCase {
         let id = try await session.saveCopyAndClose(model)
         XCTAssertFalse(store.contains(project.id))
         XCTAssertEqual(try store.open(id).media.first?.fileName, "")
+    }
+
+    @MainActor
+    func testFailedSavePreservesHistoryForRetry() throws {
+        let store = store()
+        let session = session(store)
+        let model = try session.newProject(name: "Saved")
+        model.renameProject("Unsaved")
+        let id = model.project.id
+        let files = FileManager.default
+        let backup = store.root.appendingPathComponent("backup")
+        let folder = store.folder(id)
+        try files.moveItem(at: folder, to: backup)
+        try Data([0]).write(to: store.root.appendingPathComponent(id.uuidString))
+        XCTAssertFalse(session.closeProject())
+        XCTAssertTrue(session.current === model)
+        XCTAssertNotNil(model.message)
+        XCTAssertTrue(model.canUndo)
+        try files.removeItem(at: store.root.appendingPathComponent(id.uuidString))
+        try files.moveItem(at: backup, to: folder)
+        XCTAssertEqual(try store.open(id).name, "Saved")
+        model.message = nil
+        XCTAssertTrue(session.closeProject())
+        XCTAssertEqual(try store.open(id).name, "Unsaved")
     }
 
     @MainActor

@@ -10,7 +10,7 @@ final class GradeCurveUITests: XCTestCase {
         XCTAssertTrue(app.buttons["editor.play"].waitForHittable(timeout: 30))
         restoreEditorLayout(app)
         let red = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Red,'")).firstMatch
-        XCTAssertTrue(red.waitForExistence(timeout: 5))
+        XCTAssertTrue(red.appears(within: 5))
         if !red.isSelected { red.tap() }
         app.buttons["Effect Controls"].tap()
         let grading = app.buttons["Colour grading"].firstMatch
@@ -35,11 +35,11 @@ final class GradeCurveUITests: XCTestCase {
         let changed = shift.value as? String
         XCTAssertTrue(changed?.contains("°") == true)
         choose("Hue vs luma")
-        XCTAssertTrue(app.sliders["Luma shift at full saturation"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.sliders["Luma shift at full saturation"].appears(within: 5))
         choose("Luma vs saturation")
-        XCTAssertTrue(app.sliders["Input luma"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.sliders["Input luma"].appears(within: 5))
         choose("Saturation vs saturation")
-        XCTAssertTrue(app.sliders["Input saturation"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.sliders["Input saturation"].appears(within: 5))
         dragInspectorSlider(app.sliders["Saturation scale"], in: app, from: 0.5, to: 0.3)
         let reset = app.buttons["Reset curve"]
         scrollInspectorTo(reset, in: app)

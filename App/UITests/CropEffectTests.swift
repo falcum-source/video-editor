@@ -16,7 +16,7 @@ final class CropEffectTests: XCTestCase {
         let red = app.buttons.matching(NSPredicate(
             format: "identifier BEGINSWITH 'editor.clip.' AND label BEGINSWITH 'Red,'"
         )).firstMatch
-        XCTAssertTrue(red.waitForExistence(timeout: 5))
+        XCTAssertTrue(red.appears(within: 5))
         if !red.isSelected { red.tap() }
         app.buttons["Effects"].tap()
         let crop = app.buttons["effect.add.crop"]
@@ -24,16 +24,16 @@ final class CropEffectTests: XCTestCase {
         assertMinimumTouchTarget(crop)
         crop.tap()
         let inspector = app.scrollViews["editor.clipInspector"].firstMatch
-        XCTAssertTrue(inspector.waitForExistence(timeout: 5))
+        XCTAssertTrue(inspector.appears(within: 5))
         for (key, title) in [("left", "Left"), ("top", "Top"), ("right", "Right"),
                              ("bottom", "Bottom"), ("feather", "Edge feather")] {
             let slider = app.sliders["effect.parameter.crop.\(key)"]
-            XCTAssertTrue(slider.waitForExistence(timeout: 5))
+            XCTAssertTrue(slider.appears(within: 5))
             XCTAssertEqual(slider.value as? String, 0.0.formatted(.percent))
             let diamond = inspector.buttons["Add \(title) keyframe"]
             scrollInspectorTo(diamond, in: app)
             diamond.tap()
-            XCTAssertTrue(app.buttons["Remove \(title) keyframe"].waitForExistence(timeout: 5))
+            XCTAssertTrue(app.buttons["Remove \(title) keyframe"].appears(within: 5))
             XCTAssertTrue(app.buttons["\(title) keyframe options"].exists)
         }
         let feather = app.sliders["effect.parameter.crop.feather"]
@@ -45,7 +45,7 @@ final class CropEffectTests: XCTestCase {
         undoInspectorEdit(app, expecting: "Adjust effect")
         XCTAssertEqual(feather.value as? String, 0.0.formatted(.percent))
         undoInspectorEdit(app, expecting: "Add keyframe")
-        XCTAssertTrue(app.buttons["Add Edge feather keyframe"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["Add Edge feather keyframe"].appears(within: 5))
         XCTAssertTrue(app.buttons["Remove Bottom keyframe"].exists)
     }
 }

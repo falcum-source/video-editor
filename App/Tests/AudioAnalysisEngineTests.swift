@@ -33,13 +33,42 @@ final class AudioAnalysisEngineTests: XCTestCase {
         XCTAssertEqual(signal.duration.seconds, 9, accuracy: 0.2)
         let rms = (signal.samples.reduce(0) { $0 + $1 * $1 } / Float(signal.samples.count)).squareRoot()
         XCTAssertGreaterThan(rms, 0.01)
-        // A cancelled read gives nothing (the kept copy aside).
-        model.analysisAudio.forget(tone.id)
+        // Cancellation must also win over a cache hit.
         let flag = AnalysisCancelFlag()
         flag.cancel()
-        let cancelled = await model.analysisAudio.signal(for: tone, cancel: flag, progress: { _ in })
+        let cancelled = await model.analysisAudio.signal(for: tone, cancel: flag, progress: { _ in XCTFail("Cancelled read reported progress") })
         XCTAssertNil(cancelled)
         await MainActor.run { model.close() }
+    }
+
+    func testAnalysisCacheFollowsRelinkAndUndoAndHonoursLastBufferCancellation() async throws {
+        let library = MediaLibrary(folder: root.appendingPathComponent("Media"))
+        let url = root.appendingPathComponent("tone.m4a")
+        try SampleMedia.makeTone(at: url, seconds: 1)
+        let a = try await library.importFile(at: url)
+        let first = try XCTUnwrap(library.entry(a.id))
+        let other = root.appendingPathComponent("other.m4a")
+        try SampleMedia.makeTone(at: other, seconds: 3)
+        var b = try await library.importFile(at: other)
+        let second = try XCTUnwrap(library.entry(b.id))
+        b.id = a.id
+        let cache = AnalysisAudioCache(library: library)
+        let readA = await cache.signal(for: a, cancel: AnalysisCancelFlag()) { _ in }
+        XCTAssertEqual(try XCTUnwrap(readA).duration.seconds, 1, accuracy: 0.1)
+        library.install(second, for: b.id)
+        let stale = await cache.signal(for: a, cancel: AnalysisCancelFlag()) { _ in }
+        XCTAssertNil(stale)
+        let readB = await cache.signal(for: b, cancel: AnalysisCancelFlag()) { _ in }
+        XCTAssertEqual(try XCTUnwrap(readB).duration.seconds, 3, accuracy: 0.1)
+        library.install(first, for: a.id)
+        let flag = AnalysisCancelFlag()
+        let interrupted = await cache.signal(for: a, cancel: flag) { progress in
+            if progress >= 1 { flag.cancel() }
+        }
+        XCTAssertNil(interrupted)
+        XCTAssertTrue(flag.isCancelled)
+        let undone = await cache.signal(for: a, cancel: AnalysisCancelFlag()) { _ in }
+        XCTAssertEqual(try XCTUnwrap(undone).duration.seconds, 1, accuracy: 0.1)
     }
 
     func testCutToTheBeatSnappingAndUndo() async throws {
