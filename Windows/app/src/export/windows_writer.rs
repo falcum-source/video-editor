@@ -245,9 +245,17 @@ impl Writer {
             // frame's time a frame or two late and writes no edit list to undo it, so players showed the picture
             // about 67 ms behind its sound (the self-test found this).
             let mut params = None;
-            MFCreateAttributes(&mut params, 1).map_err(step("video encoder settings"))?;
+            MFCreateAttributes(&mut params, 4).map_err(step("video encoder settings"))?;
             let params = params.ok_or("Couldn't start the video file.")?;
             params.SetUINT32(&CODECAPI_AVEncMPVDefaultBPictureCount, 0).map_err(step("video encoder settings"))?;
+            // The bitrate asked for is a limit the encoder keeps to: without a rate-control mode Windows' encoder
+            // works to a quality and ignores it (the self-test saw a 1.4 Mbps request come out at 14 Mbps on noise).
+            // Peak-constrained VBR keeps the average at the bitrate, with room for hard scenes, and a simple picture
+            // still comes out smaller.
+            let bitrate = plan.bitrate(a.codec);
+            let _ = params.SetUINT32(&CODECAPI_AVEncCommonRateControlMode, eAVEncCommonRateControlMode_PeakConstrainedVBR.0 as u32);
+            let _ = params.SetUINT32(&CODECAPI_AVEncCommonMeanBitRate, bitrate);
+            let _ = params.SetUINT32(&CODECAPI_AVEncCommonMaxBitRate, bitrate.saturating_add(bitrate / 2));
             sink.SetInputMediaType(video, &input, &params).map_err(step("video encoder"))?;
 
             let audio = match plan.audio_bytes_per_second {
