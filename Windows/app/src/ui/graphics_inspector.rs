@@ -91,6 +91,22 @@ pub fn ui(ui: &mut egui::Ui, editor: &mut Editor, clip: &Clip, state: &mut Graph
             change(editor, "Remove shape", id, |c| { if at < c.shapes.len() { c.shapes.remove(at); } });
         }
     });
+    // Arrange: the later a shape, the nearer the front.
+    ui.horizontal_wrapped(|ui| {
+        let (at, last) = (state.selected, content.shapes.len().saturating_sub(1));
+        let moves: [(&str, &str, usize, bool); 4] = [
+            ("Bring to front", "Draw the chosen shape over all the others", last, at < last),
+            ("Bring forward", "Draw the chosen shape one step nearer the front", (at + 1).min(last), at < last),
+            ("Send backward", "Draw the chosen shape one step further back", at.saturating_sub(1), at > 0),
+            ("Send to back", "Draw the chosen shape behind all the others", 0, at > 0),
+        ];
+        for (label, hint, to, can) in moves {
+            if widgets::plain_button(ui, label, hint, can).clicked() {
+                change(editor, label, id, |c| { if at < c.shapes.len() { let s = c.shapes.remove(at); c.shapes.insert(to.min(c.shapes.len()), s); } });
+                state.selected = to;
+            }
+        }
+    });
     if let Some(shape) = content.shapes.get(state.selected).cloned() {
         ui.add_space(2.0);
         let sid = shape.id;

@@ -51,6 +51,15 @@ pub fn clip_colour(kind: MediaKind, audio_index: usize) -> Color32 {
     }
 }
 
+/// Whether a clip carries anything beyond its media: effects, a colour grade, masks or sound effects (the "fx" badge).
+pub fn has_effects(clip: &Clip) -> bool {
+    static IDENTITY: std::sync::OnceLock<serde_json::Value> = std::sync::OnceLock::new();
+    if !clip.effects.is_empty() || !clip.masks.is_empty() || !clip.audio_effects.is_empty() { return true; }
+    // Comparing with the untouched grade's value first spares reading the grade for nearly every clip.
+    clip.color != *IDENTITY.get_or_init(|| editor_core::ColorAdjustment::default().to_value())
+        && !editor_core::ColorAdjustment::read(&clip.color).is_identity()
+}
+
 /// The lighter colour a sound clip's waveform is drawn in.
 fn wave_colour(audio_index: usize) -> Color32 {
     if audio_index.is_multiple_of(2) { Color32::from_rgb(110, 230, 196) } else { Color32::from_rgb(140, 232, 150) }
@@ -82,6 +91,9 @@ pub fn paint(painter: &Painter, ctx: &egui::Context, s: &Scene, thumbs: &mut Thu
     let linked: Vec<editor_core::Id> = selected.map(|id| project.linked_clips(id).iter().map(|c| c.id).collect()).unwrap_or_default();
     // Each clip's media item, looked up once per frame instead of searching the list for every clip.
     let items: std::collections::HashMap<editor_core::Id, &MediaItem> = project.media.iter().map(|m| (m.id, m)).collect();
+    // Each media item's label colour (Project panel), looked up once per frame.
+    let labels: std::collections::HashMap<editor_core::Id, editor_core::bins::MediaLabel> = project.panel_store.as_ref()
+        .map(|panel| panel.entries.iter().filter_map(|e| Some((e.id, e.label?))).collect()).unwrap_or_default();
     let lanes = painter.with_clip_rect(a.lanes);
     let headers = painter.with_clip_rect(a.headers);
     for row in s.rows {
@@ -109,7 +121,7 @@ pub fn paint(painter: &Painter, ctx: &egui::Context, s: &Scene, thumbs: &mut Thu
             let rect = Rect::from_min_max(egui::pos2(x0 + 0.5, top + 3.0), egui::pos2((x1 - 0.5).max(x0 + 1.5), top + row.height - 3.0));
             let state = if selected == Some(clip.id) || picked.contains(&clip.id) { Pick::Selected } else if linked.contains(&clip.id) { Pick::Linked } else { Pick::None };
             let item = items.get(&clip.media_id).copied();
-            draw_clip(&lanes, ctx, s, project, track, audio, clip, item, rect, state, thumbs, files);
+            draw_clip(&lanes, ctx, s, project, track, audio, clip, item, labels.get(&clip.media_id).copied(), rect, state, thumbs, files);
             if let Some(item) = item { clip_markers(&lanes, s, item, clip, rect); }
         }
         // Transitions and the selected clip's fade handles go over the clips beside them.
@@ -181,10 +193,15 @@ enum Pick { None, Selected, Linked }
 
 #[allow(clippy::too_many_arguments)]
 fn draw_clip(p: &Painter, ctx: &egui::Context, s: &Scene, project: &Project, track: &Track, audio: usize, clip: &Clip,
-    item: Option<&MediaItem>, rect: Rect, pick: Pick, thumbs: &mut Thumbs, files: &mut widgets::FileCheck) {
+    item: Option<&MediaItem>, label: Option<editor_core::bins::MediaLabel>, rect: Rect, pick: Pick, thumbs: &mut Thumbs, files: &mut widgets::FileCheck) {
     let kind = item.map(|i| i.kind).unwrap_or(MediaKind::Video);
     let shown_kind = if track.kind == TrackKind::Audio { MediaKind::Audio } else { kind };
     let mut base = clip_colour(shown_kind, audio);
+    // Its media's label colour (Project panel), taken down to the depth of the kinds' colours so text stays readable.
+    if let Some(label) = label.filter(|_| s.look.label_colours) {
+        let [r, g, b] = label.rgb();
+        base = Color32::from_rgb(r, g, b).lerp_to_gamma(Color32::BLACK, 0.42);
+    }
     // Hidden, muted, or not heard because another track is soloed.
     let dim = (track.hidden && track.kind == TrackKind::Video) || track.muted || (track.kind == TrackKind::Audio && !project.is_audible(track))
         || (clip.muted && track.kind == TrackKind::Audio);
@@ -287,7 +304,18 @@ fn draw_clip(p: &Painter, ctx: &egui::Context, s: &Scene, project: &Project, tra
     }
 
     // The name, and the speed when it isn't normal.
-    if !narrow && kind != MediaKind::Title {
+    let mut name_end = rect.max.x;
+    if s.look.badges && !narrow && rect.width() > 70.0 && has_effects(clip) {
+        // "fx": the clip has effects, a grade, masks or sound effects.
+        // Clear of the fade handle in the top corner of the selected clip.
+        let right = if pick == Pick::Selected { 22.0 } else { 0.0 };
+        let chip = Rect::from_min_size(egui::pos2(rect.max.x - 24.0 - right, rect.min.y + 2.5), egui::vec2(19.0, strip - 5.0));
+        inner.rect_filled(chip, 3, Color32::from_rgb(150, 92, 210).gamma_multiply(if dim { 0.5 } else { 1.0 }));
+        inner.text(chip.center(), Align2::CENTER_CENTER, "fx", theme::bold(9.5), Color32::WHITE);
+        name_end = chip.min.x - 3.0;
+    }
+    if !narrow && kind != MediaKind::Title && s.look.names {
+        let inner = inner.with_clip_rect(inner.clip_rect().intersect(Rect::from_x_y_ranges(rect.min.x..=name_end, rect.y_range())));
         let name = item.map(|i| i.name.clone()).unwrap_or_else(|| "Missing media".into());
         // The name stays in sight when the clip starts left of the view.
         let mut x = rect.min.x.max(s.areas.lanes.min.x) + 6.0;

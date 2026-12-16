@@ -77,6 +77,9 @@ impl Clip {
             for p in MASK_PARAMETERS { if let Some(k) = m.get_mut(p).and_then(|a| a.get_mut("keyframes")) { move_keys(k, map); } }
         }
         if let Some(k) = self.color.get_mut("lut").and_then(|l| l.get_mut("intensityKeyframes")) { move_keys(k, map); }
+        if let Some(all) = self.color.get_mut("keyframes").and_then(|k| k.as_object_mut()) {
+            for k in all.values_mut() { move_keys(k, map); }
+        }
     }
 }
 

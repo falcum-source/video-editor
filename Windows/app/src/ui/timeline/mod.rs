@@ -167,6 +167,9 @@ pub struct Timeline {
     pub targets: super::source_monitor::Targets,
     /// Folded tracks and the armed sound track (track_headers.rs).
     pub header_state: super::track_headers::HeaderState,
+    /// The small level meters on sound track headers, and whether they show made-up levels (the build's screenshot).
+    header_meters: super::track_headers::HeaderMeters,
+    meters_demo: bool,
     /// A clip was double-clicked: its Effect Controls should show.
     pub wants_controls: bool,
     /// "Show clip keyframes": a line over each clip for one value (key_lines.rs).
@@ -186,7 +189,7 @@ impl Default for Timeline {
             view: View::default(), scroll_y: 0.0, drag: None, tool: Tool::Select, follow: geometry::Follow::Page, heights: HashMap::new(), snap_line: None, readout: None, trim_base: Time::ZERO, trim_mode: false, snap_beats: false, trim_edit: None,
             menu: None, marker_name: String::new(), thumbs: Default::default(), look: crate::prefs::get().timeline_look, files: Default::default(),
             last_view: (0.0, 0.0, 0.0), last_playhead: Time::ZERO, fitted: false, tab_views: HashMap::new(), fit_zoom: 60.0, markers: Default::default(), last_areas: None,
-            last_rows: vec![], asks: vec![], targets: Default::default(), header_state: Default::default(), wants_controls: false, key_lines: false, cut_preview: vec![], key_property: ClipProperty::Opacity,
+            last_rows: vec![], asks: vec![], targets: Default::default(), header_state: Default::default(), header_meters: Default::default(), meters_demo: false, wants_controls: false, key_lines: false, cut_preview: vec![], key_property: ClipProperty::Opacity,
             profile: profile::Profile::from_env(), render_bar: vec![],
         }
     }
@@ -291,6 +294,10 @@ impl Timeline {
             }
         }
         self.last_playhead = editor.playhead();
+        if !self.meters_demo {
+            self.header_meters.feed(&editor.meters().tracks, editor.project());
+            if self.header_meters.moving() { ui.ctx().request_repaint(); }
+        }
 
         self.pointer(ui, &response, editor, &rows, areas);
         self.drop_target(ui, &response, editor, &rows, areas);
@@ -437,6 +444,13 @@ impl Timeline {
         let rate = editor.project().settings.frame_rate;
         if response.double_clicked_by(egui::PointerButton::Primary) {
             let pos = response.interact_pointer_pos().unwrap_or_default();
+            if let Some(row) = self.row_edge(rows, areas, pos) {
+                // A double-click on a track's bottom edge gives it back its usual height.
+                let id = editor.project().tracks[row.track].id;
+                self.heights.remove(&id);
+                self.header_state.resized(id);
+                return;
+            }
             if let Hit::Clip { id, .. } = self.hit(editor.project(), rows, areas, pos) {
                 if super::nesting::open_on_double_click(editor, id) { return; }
                 multi_select::keep_or_select(editor, id);
@@ -965,6 +979,11 @@ impl Timeline {
                 if widgets::menu_item(ui, "Move up", "", true) { editor.move_track(id, if video { 1 } else { -1 }); }
                 if widgets::menu_item(ui, "Move down", "", true) { editor.move_track(id, if video { -1 } else { 1 }); }
                 if widgets::menu_item(ui, "Reset height", "", self.heights.contains_key(&id)) { self.heights.remove(&id); self.header_state.resized(id); }
+                let same = same_kind(editor.project(), track.kind);
+                let all = self.header_state.all_folded(&same);
+                let what = if video { "video" } else { "sound" };
+                let text = if all { format!("Unfold all {what} tracks") } else { format!("Fold all {what} tracks") };
+                if widgets::menu_item(ui, &text, "Alt+click ▾", true) { self.header_state.fold_all(&mut self.heights, &same, geometry::MIN_ROW); }
                 super::track_headers::label_menu(ui, editor, &track);
                 ui.separator();
                 let last = editor.project().tracks.iter().filter(|t| t.kind == track.kind).count() <= 1;
@@ -1006,7 +1025,15 @@ impl Timeline {
                 .frame_when_inactive(false).min_size(egui::vec2(14.0, 18.0)));
             let fold_label = if folded { format!("Unfold {}", track.name) } else { format!("Fold {} to a thin row", track.name) };
             fold.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, fold_label.clone()));
-            if fold.on_hover_text(fold_label).clicked() { self.header_state.toggle_fold(&mut self.heights, track.id, geometry::MIN_ROW); }
+            let what = if track.kind == TrackKind::Video { "video" } else { "sound" };
+            if fold.on_hover_text(format!("{fold_label}\nAlt+click: fold or unfold all {what} tracks")).clicked() {
+                if child.input(|i| i.modifiers.alt) {
+                    let same = same_kind(editor.project(), track.kind);
+                    self.header_state.fold_all(&mut self.heights, &same, geometry::MIN_ROW);
+                } else {
+                    self.header_state.toggle_fold(&mut self.heights, track.id, geometry::MIN_ROW);
+                }
+            }
             // Targeting: Lift and Extract take from the tracks whose badge is lit.
             let targeted = self.targets.is_targeted(track.id);
             let colour = super::track_headers::track_colour(&track, draw::badge_colour(track.kind, audio));
@@ -1017,27 +1044,33 @@ impl Timeline {
             let patched = self.targets.patched(editor.project(), track.kind) == Some(track.id);
             let icon = if track.kind == TrackKind::Video { icons::FILM } else { icons::WAVEFORM };
             let label = if patched { format!("The source goes on {}: click to turn it off", track.name) } else { format!("Put the source on {}", track.name) };
-            if widgets::toggle(&mut child, icon, &label, patched, 18.0).clicked() { self.targets.toggle_patch(editor.project(), track.id); }
+            if header_button(&mut child, Glyph::Icon(icon), &label, patched, theme::ACCENT).clicked() { self.targets.toggle_patch(editor.project(), track.id); }
+            // Every toggle the same size and shape, in the same order on every track (right to left: lock, then
+            // hide or mute, solo, record), lit amber when on (record red).
             child.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.spacing_mut().item_spacing.x = 2.0;
-                let size = 20.0;
-                let (icon, label) = if track.locked { (icons::LOCK, format!("Unlock {}", track.name)) } else { (icons::UNLOCK, format!("Lock {}", track.name)) };
-                if widgets::toggle(ui, icon, &label, track.locked, size).clicked() {
+                let (icon, label) = if track.locked { (icons::LOCK, format!("Unlock {}: its clips can be changed again", track.name)) } else { (icons::UNLOCK, format!("Lock {}: its clips can't be changed", track.name)) };
+                if header_button(ui, Glyph::Icon(icon), &label, track.locked, theme::AMBER).clicked() {
                     editor.change_track(track.id, |t| t.locked = !t.locked);
                 }
                 if track.kind == TrackKind::Video {
-                    let (icon, label) = if track.hidden { (icons::EYE_OFF, format!("Show {}", track.name)) } else { (icons::EYE, format!("Hide {}", track.name)) };
-                    if widgets::toggle(ui, icon, &label, track.hidden, size).clicked() { editor.change_track(track.id, |t| t.hidden = !t.hidden); }
+                    let (icon, label) = if track.hidden { (icons::EYE_OFF, format!("Show {}: it is hidden from the picture", track.name)) } else { (icons::EYE, format!("Hide {} from the picture", track.name)) };
+                    if header_button(ui, Glyph::Icon(icon), &label, track.hidden, theme::AMBER).clicked() { editor.change_track(track.id, |t| t.hidden = !t.hidden); }
                 } else {
-                    let (icon, label) = if track.muted { (icons::MUTED, format!("Unmute {}", track.name)) } else { (icons::VOLUME, format!("Mute {}", track.name)) };
-                    if widgets::toggle(ui, icon, &label, track.muted, size).clicked() { editor.change_track(track.id, |t| t.muted = !t.muted); }
+                    let (icon, label) = if track.muted { (icons::MUTED, format!("Unmute {}: it is silent", track.name)) } else { (icons::VOLUME, format!("Mute {}", track.name)) };
+                    if header_button(ui, Glyph::Icon(icon), &label, track.muted, theme::AMBER).clicked() { editor.change_track(track.id, |t| t.muted = !t.muted); }
                     let label = if track.solo { format!("Stop soloing {}", track.name) } else { format!("Solo {}: hear only the soloed tracks", track.name) };
-                    if letter_toggle(ui, "S", &label, track.solo, 18.0).clicked() { editor.change_track(track.id, |t| t.solo = !t.solo); }
+                    if header_button(ui, Glyph::Letter("S"), &label, track.solo, theme::AMBER).clicked() { editor.change_track(track.id, |t| t.solo = !t.solo); }
                     let armed = self.header_state.is_armed(editor.project(), track.id);
                     let label = if armed { format!("{}: a voice-over goes here. Click to stop", track.name) } else { format!("Record voice-overs onto {}", track.name) };
-                    if record_toggle(ui, &label, armed, 18.0).clicked() { self.header_state.toggle_armed(track.id); }
+                    if header_button(ui, Glyph::Dot, &label, armed, theme::DANGER).clicked() { self.header_state.toggle_armed(track.id); }
                 }
             });
+            // A sound track's level while playing: a thin stereo meter along the bottom of its header.
+            if track.kind == TrackKind::Audio && row.height >= 34.0 {
+                let m = Rect::from_min_max(egui::pos2(rect.min.x + 14.0, rect.max.y - 9.0), egui::pos2(rect.max.x - 10.0, rect.max.y - 4.0));
+                super::track_headers::paint_meter(&ui.painter().with_clip_rect(clip), m, self.header_meters.level(track.id));
+            }
         }
     }
 }
@@ -1062,6 +1095,26 @@ impl Timeline {
             self.header_state.toggle_armed(a1);
             editor.change_track(a1, |t| t.solo = true);
         }
+        // The first file's clips take its label colour; the second clip on V1 is graded, so it shows the fx badge.
+        editor.edit("Demo", |p| {
+            if let Some(first) = p.media.first().map(|m| m.id) { let _ = p.set_label(Some(editor_core::bins::MediaLabel::Forest), &[first]); }
+            if let Some(clip) = p.tracks.iter_mut().find(|t| t.kind == TrackKind::Video).and_then(|t| t.clips.get_mut(1)) {
+                let mut grade = editor_core::ColorAdjustment::of(clip);
+                grade.exposure = 0.4;
+                clip.color = grade.to_value();
+            }
+            Ok(())
+        });
+        // Made-up levels on the sound tracks, as if playing.
+        let p = editor.project();
+        let mut n = 0;
+        let levels: Vec<[f64; 2]> = p.tracks.iter().map(|t| {
+            if t.kind != TrackKind::Audio { return [-90.0; 2]; }
+            n += 1;
+            if n == 1 { [-8.0, -2.0] } else { [-20.0, -24.0] }
+        }).collect();
+        self.header_meters.feed(&levels, p);
+        self.meters_demo = true;
     }
 }
 
@@ -1083,22 +1136,30 @@ fn add_track_beside(editor: &mut Editor, beside: Id, above: bool) {
     });
 }
 
-/// The record button of a sound track's header: a red dot, lit when armed.
-fn record_toggle(ui: &mut egui::Ui, label: &str, on: bool, size: f32) -> egui::Response {
-    let (rect, r) = ui.allocate_exact_size(egui::vec2(size, size), Sense::click());
-    let p = ui.painter();
-    if on || r.hovered() { p.rect_filled(rect, theme::RADIUS, if on { egui::Color32::from_rgb(70, 30, 30) } else { theme::HOVER }); }
-    p.circle_filled(rect.center(), 4.5, if on { theme::DANGER } else { theme::TEXT_DIM });
-    r.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::Checkbox, true, on, label));
-    r.on_hover_text(label)
-}
+/// The tracks of one kind, for folding them all.
+fn same_kind(p: &Project, kind: TrackKind) -> Vec<Id> { p.tracks.iter().filter(|t| t.kind == kind).map(|t| t.id).collect() }
 
-/// A small lettered on/off button of exactly `size` (Solo), lit amber when on.
-fn letter_toggle(ui: &mut egui::Ui, letter: &str, label: &str, on: bool, size: f32) -> egui::Response {
-    let (rect, r) = ui.allocate_exact_size(egui::vec2(size, size), Sense::click());
+/// What a header button shows.
+enum Glyph { Icon(&'static str), Letter(&'static str), Dot }
+
+/// One header toggle. All are the same size and shape: dim when off, a tinted square with the glyph lit in `lit`
+/// when on, so lock, hide, mute, solo and record read alike.
+fn header_button(ui: &mut egui::Ui, glyph: Glyph, label: &str, on: bool, lit: egui::Color32) -> egui::Response {
+    const SIZE: f32 = 18.0;
+    let (rect, r) = ui.allocate_exact_size(egui::vec2(SIZE, SIZE), Sense::click());
     let p = ui.painter();
-    if on { p.rect_filled(rect, theme::RADIUS, egui::Color32::from_rgb(58, 46, 24)); } else if r.hovered() { p.rect_filled(rect, theme::RADIUS, theme::HOVER); }
-    p.text(rect.center(), egui::Align2::CENTER_CENTER, letter, theme::bold(11.0), if on { theme::AMBER } else { theme::TEXT_DIM });
+    if on {
+        p.rect_filled(rect, theme::RADIUS, lit.gamma_multiply(0.2));
+        p.rect_stroke(rect, theme::RADIUS, egui::Stroke::new(1.0_f32, lit.gamma_multiply(0.45)), egui::StrokeKind::Inside);
+    } else if r.hovered() {
+        p.rect_filled(rect, theme::RADIUS, theme::HOVER);
+    }
+    let colour = if on { lit } else if r.hovered() { theme::TEXT } else { theme::TEXT_DIM };
+    match glyph {
+        Glyph::Icon(icon) => { p.text(rect.center(), egui::Align2::CENTER_CENTER, icon, egui::FontId::proportional(theme::LABEL_SIZE - 1.0), colour); }
+        Glyph::Letter(letter) => { p.text(rect.center(), egui::Align2::CENTER_CENTER, letter, theme::bold(11.0), colour); }
+        Glyph::Dot => { p.circle_filled(rect.center(), 4.5, colour); }
+    }
     r.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::Checkbox, true, on, label));
     r.on_hover_text(label)
 }

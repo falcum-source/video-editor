@@ -120,12 +120,12 @@ impl ColorPanel {
     fn clip_ui(&mut self, ui: &mut egui::Ui, editor: &mut Editor, clip: &Clip, title: bool) {
         let color = ColorAdjustment::of(clip);
         fold(ui, "Basic correction", true, |ui| {
-            basic(ui, editor, clip.id, &color);
-            lumetri::tone(ui, editor, clip.id, &color);
+            basic(ui, editor, clip, &color);
+            lumetri::tone(ui, editor, clip, &color);
         });
         fold(ui, "Creative", true, |ui| {
             self.luts.ui(ui, editor, clip, &color);
-            lumetri::creative(ui, editor, clip.id, &color);
+            lumetri::creative(ui, editor, clip, &color);
         });
         fold(ui, "Curves", true, |ui| {
             lumetri::switch(ui, editor, clip.id, &color, GradeSection::Curves, "curves");
@@ -150,7 +150,7 @@ impl ColorPanel {
             hsl::ui(ui, editor, clip.id, &color);
         });
         fold(ui, "Vignette", false, |ui| {
-            lumetri::vignette(ui, editor, clip.id, &color);
+            lumetri::vignette(ui, editor, clip, &color);
             // The vignette effect stays here too: it is the one that can be animated.
             ui.add_space(6.0);
             ui.label(RichText::new("Animated vignette (effect)").font(theme::bold(12.5)).color(theme::TEXT_DIM));
@@ -293,14 +293,15 @@ fn measured_frame(editor: &Editor, frames: &FrameServer, grader: &mut scopes_vie
     Some(if color.is_null() { small } else { grader.grade(&editor.folder, &small, color, source) })
 }
 
-fn basic(ui: &mut egui::Ui, editor: &mut Editor, id: Id, color: &ColorAdjustment) {
-    let stops = |v: f64| format!("{v:+.2}");
+fn basic(ui: &mut egui::Ui, editor: &mut Editor, clip: &Clip, color: &ColorAdjustment) {
+    use editor_core::color_keyframes::ColorParameter as P;
+    let id = clip.id;
     let plain = |v: f64| format!("{v:.2}");
-    slider(ui, editor, id, color, "Exposure", color.exposure, -3.0..=3.0, 0.0, stops, |c, v| c.exposure = v);
-    slider(ui, editor, id, color, "Contrast", color.contrast, 0.0..=2.0, 1.0, plain, |c, v| c.contrast = v);
-    slider(ui, editor, id, color, "Saturation", color.saturation, 0.0..=2.0, 1.0, plain, |c, v| c.saturation = v);
-    slider(ui, editor, id, color, "Temperature", color.temperature, -1.0..=1.0, 0.0, stops, |c, v| c.temperature = v);
-    slider(ui, editor, id, color, "Tint", color.tint, -1.0..=1.0, 0.0, stops, |c, v| c.tint = v);
+    lumetri::animated(ui, editor, clip, P::Exposure, "Exposure", lumetri::signed);
+    lumetri::animated(ui, editor, clip, P::Contrast, "Contrast", plain);
+    lumetri::animated(ui, editor, clip, P::Saturation, "Saturation", plain);
+    lumetri::animated(ui, editor, clip, P::Temperature, "Temperature", lumetri::signed);
+    lumetri::animated(ui, editor, clip, P::Tint, "Tint", lumetri::signed);
     ui.horizontal_wrapped(|ui| {
         ui.label(RichText::new("Presets").color(theme::TEXT_DIM).size(12.0));
         // The iPad's colour presets: they set the basic correction and keep the look and the grade.
@@ -348,13 +349,30 @@ pub(super) fn percent(v: f64) -> String { format!("{:.0}%", v * 100.0) }
 #[allow(clippy::too_many_arguments)]
 pub(super) fn slider(ui: &mut egui::Ui, editor: &mut Editor, id: Id, color: &ColorAdjustment, name: &str, value: f64,
     range: std::ops::RangeInclusive<f64>, default: f64, show: impl Fn(f64) -> String + Copy, set: impl Fn(&mut ColorAdjustment, f64) + Copy) {
+    let write = |editor: &mut Editor, v: f64| {
+        let mut next = color.clone();
+        set(&mut next, v);
+        commit(editor, id, name, &next);
+    };
+    value_row(ui, editor, name, value, range, default, true, show, write, |_, _| {});
+}
+
+/// The row of `slider`, writing through `write` (once per change; a drag is one undo step), with `keys` drawn after
+/// the name (keyframe controls). Not `enabled`: shown but can't be changed.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn value_row(ui: &mut egui::Ui, editor: &mut Editor, name: &str, value: f64, range: std::ops::RangeInclusive<f64>,
+    default: f64, enabled: bool, show: impl Fn(f64) -> String + Copy, write: impl Fn(&mut Editor, f64),
+    keys: impl FnOnce(&mut egui::Ui, &mut Editor)) {
     let mut typed = value;
     let mut slid = value;
     let mut reset = false;
     let number = ui.horizontal(|ui| {
-        ui.label(name);
+        // The names take one width, so keyframe controls after them line up.
+        let width = ui.label(name).rect.width();
+        ui.add_space((86.0 - width).max(0.0));
+        ui.scope(|ui| keys(ui, editor));
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            let changed = (value - default).abs() > 1e-9;
+            let changed = enabled && (value - default).abs() > 1e-9;
             let r = ui.add_enabled(changed, egui::Button::new(RichText::new(icons::RESET).size(13.0)).frame_when_inactive(false).min_size(egui::vec2(24.0, 22.0)));
             r.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, changed, format!("Reset {name}")));
             reset = r.on_hover_text(format!("Reset {name}")).clicked();
@@ -364,20 +382,15 @@ pub(super) fn slider(ui: &mut egui::Ui, editor: &mut Editor, id: Id, color: &Col
                 s.visuals.override_text_color = Some(theme::ACCENT);
                 s.visuals.widgets.inactive.weak_bg_fill = egui::Color32::TRANSPARENT;
                 s.visuals.widgets.inactive.bg_stroke = egui::Stroke::NONE;
-                let r = ui.add(egui::DragValue::new(&mut typed).range(range.clone()).custom_formatter(move |v, _| show(v))
+                let r = ui.add_enabled(enabled, egui::DragValue::new(&mut typed).range(range.clone()).custom_formatter(move |v, _| show(v))
                     .speed((range.end() - range.start()) / 400.0));
                 r.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::DragValue, true, name));
                 r
             }).inner
         }).inner
     }).inner;
-    let bar = super::widgets::slider(ui, true, &mut slid, range.clone());
-    bar.widget_info(|| egui::WidgetInfo::slider(true, slid, name));
-    let write = |editor: &mut Editor, v: f64| {
-        let mut next = color.clone();
-        set(&mut next, v);
-        commit(editor, id, name, &next);
-    };
+    let bar = super::widgets::slider(ui, enabled, &mut slid, range.clone());
+    bar.widget_info(|| egui::WidgetInfo::slider(enabled, slid, name));
     if reset { write(editor, default); }
     for (r, v) in [(&number, typed), (&bar, slid)] {
         dragging(editor, r, name, |editor| if r.changed() { write(editor, v) });
