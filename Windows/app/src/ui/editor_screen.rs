@@ -960,10 +960,10 @@ impl EditorScreen {
                 let label = if on { "Hide clip keyframes" } else { "Show clip keyframes: a line over each clip to edit its keyframes (right-click a clip to choose the value)" };
                 if widgets::toggle(ui, icons::DIAMOND, label, on, theme::CONTROL).clicked() { self.timeline.key_lines = !on; }
                 widgets::tool_divider(ui);
-                // A group of its exact size, centred in the row: a framed group laid out right to left otherwise
-                // sits at the row's top and runs into the zoom figure beside it.
+                // A group of its exact size (the three buttons, nothing round them), centred in the row: laid out right to
+                // left otherwise it sits at the row's top and runs into the zoom figure beside it.
                 let button = theme::CONTROL.max(theme::ICON_SIZE + 2.0 * ui.spacing().button_padding.x);
-                let size = egui::vec2(3.0 * button + 2.0 + 4.0, theme::CONTROL + 4.0);
+                let size = egui::vec2(3.0 * button + 2.0 * 2.0, theme::CONTROL);
                 ui.allocate_ui_with_layout(size, egui::Layout::left_to_right(egui::Align::Center), |ui| {
                     widgets::tool_group(ui, |ui| {
                         for (action, icon) in [(Action::ZoomOut, icons::ZOOM_OUT), (Action::ZoomFit, icons::FIT), (Action::ZoomIn, icons::ZOOM_IN)] {
