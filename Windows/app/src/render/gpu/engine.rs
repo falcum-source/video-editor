@@ -73,6 +73,8 @@ pub struct Engine {
     layout: wgpu::BindGroupLayout,
     pipeline_layout: wgpu::PipelineLayout,
     out_module: wgpu::ShaderModule,
+    /// The scopes' counting (shaders/scopes.wgsl), made the first time scopes are asked for.
+    scope_module: Option<wgpu::ShaderModule>,
     out_layout: wgpu::BindGroupLayout,
     out_pipeline_layout: wgpu::PipelineLayout,
     pipelines: HashMap<&'static str, wgpu::ComputePipeline>,
@@ -186,7 +188,7 @@ impl Engine {
             label: Some("render placeholder"), size: 16, usage: wgpu::BufferUsages::STORAGE, mapped_at_creation: false,
         });
         let mut engine = Engine {
-            device, queue, module, layout, pipeline_layout, out_module, out_layout, out_pipeline_layout,
+            device, queue, module, layout, pipeline_layout, out_module, scope_module: None, out_layout, out_pipeline_layout,
             pipelines: HashMap::new(), compiled: None, slots: vec![], luts: vec![], lut_ids: HashMap::new(), dummy2d, dummy3d, dummy8,
             dummy_words, nv12_words: None, fast: false, staging: vec![], ops: vec![], params: vec![], data: vec![], params_buf: None, data_buf: None,
         };
@@ -219,8 +221,17 @@ impl Engine {
     }
 
     fn pipeline(&mut self, entry: &'static str) -> &wgpu::ComputePipeline {
+        if entry == "scopes" && self.scope_module.is_none() {
+            self.scope_module = Some(self.device.create_shader_module(wgpu::ShaderModuleDescriptor {
+                label: Some("render scopes"), source: wgpu::ShaderSource::Wgsl(include_str!("shaders/scopes.wgsl").into()),
+            }));
+        }
         let output = matches!(entry, "encode" | "nv12" | "p010" | "nv12_pitched");
-        let (module, layout) = if output { (&self.out_module, &self.out_pipeline_layout) } else { (&self.module, &self.pipeline_layout) };
+        let (module, layout) = match (entry, &self.scope_module) {
+            ("scopes", Some(m)) => (m, &self.out_pipeline_layout),
+            _ if output => (&self.out_module, &self.out_pipeline_layout),
+            _ => (&self.module, &self.pipeline_layout),
+        };
         if let Some(compiled) = &self.compiled {
             for (name, p) in compiled.try_iter() { self.pipelines.entry(name).or_insert(p); }
         }
@@ -638,6 +649,18 @@ impl Engine {
         let read = self.read_buffer(&buffer, size);
         out.clear();
         out.extend(read.as_chunks::<2>().0.iter().take(values).map(|b| u16::from_le_bytes(*b)));
+    }
+
+    /// Counts in a buffer of their own by a pass over `frame` (`GpuRenderer::scopes`); the counts, read back.
+    pub fn count(&mut self, entry: &'static str, frame: &wgpu::Texture, words: u64, params: Params, groups: (u32, u32)) -> Vec<u32> {
+        let size = (words.max(1)) * 4;
+        // New buffers start at zero.
+        let buffer = self.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("render counts"), size, usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC, mapped_at_creation: false,
+        });
+        self.output_pass(entry, frame.create_view(&Default::default()), None, Some(&buffer), params, groups);
+        let bytes = self.read_buffer(&buffer, size);
+        bytes.as_chunks::<4>().0.iter().map(|b| u32::from_le_bytes(*b)).collect()
     }
 
     #[cfg(test)]
