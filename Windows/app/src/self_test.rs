@@ -537,6 +537,18 @@ mod win {
     /// Four seconds of solid colour, a different one each second, with the tone: hard cuts at 1, 2 and 3 s.
     pub(super) unsafe fn write_cuts_mp4(path: &Path) -> windows::core::Result<()> { write_video(path, 0.0, &cut_nv12) }
 
+    /// Four seconds of random noise in every frame, with the tone: as hard to compress as video gets, so an encoder's
+    /// bitrate limit is what decides the file's size.
+    pub(super) unsafe fn write_noise_mp4(path: &Path) -> windows::core::Result<()> {
+        write_video(path, 0.0, &|n| {
+            let mut seed = 0x9E37_79B9_7F4A_7C15u64 ^ (n as u64 + 1).wrapping_mul(0x2545_F491_4F6C_DD1D);
+            let len = SRC_W as usize * SRC_H as usize * 3 / 2;
+            let mut out = Vec::with_capacity(len);
+            for _ in 0..len { seed ^= seed << 13; seed ^= seed >> 7; seed ^= seed << 17; out.push(16 + (seed >> 56) as u8 % 220); }
+            out
+        })
+    }
+
     unsafe fn write_video(path: &Path, silent_until: f64, frame: &dyn Fn(u32) -> Vec<u8>) -> windows::core::Result<()> {
         let _ = std::fs::remove_file(path);
         let mut attributes = None;

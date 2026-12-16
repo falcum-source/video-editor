@@ -1888,7 +1888,18 @@ fn size_target_check(r: &mut Report, folder: &Path, made: &Made) -> Result<(), S
     use crate::export::{EncodeOptions, VideoBitrate};
     use editor_core::export_settings::{ExportAudio, ExportCodec};
     use editor_core::export_size::ExportSizeTarget;
-    let project = &made.project;
+    // Noise in every frame: simple pictures come out small whatever the limit, which is what a ceiling means.
+    let path = made.media.join("noise.mp4");
+    // SAFETY: Media Foundation calls on objects made there; started by the first part of the self-test.
+    unsafe { super::win::write_noise_mp4(&path) }.map_err(|e| e.message())?;
+    let probe = media::probe(&path)?;
+    let mut project = Project::new("Size");
+    project.settings = made.project.settings.clone();
+    let item = super::win::item("noise", &path, &probe);
+    let id = item.id;
+    project.media.push(item);
+    let v1 = project.tracks[0].id;
+    project.insert(id, v1, Time::ZERO, PlaceMode::NearestFree, true).map_err(|e| format!("place: {e:?}"))?;
     let duration = project.duration();
     for mb in [0.8f64, 1.5] {
         let target = ExportSizeTarget::megabytes(mb, false);
@@ -1896,10 +1907,10 @@ fn size_target_check(r: &mut Report, folder: &Path, made: &Made) -> Result<(), S
             .map_err(|e| format!("{e:?}"))?;
         let out = folder.join(format!("export-size-{mb}.mp4"));
         let options = EncodeOptions { bitrate: VideoBitrate::Mbps(plan.video_bits_per_second as f64 / 1e6), hardware: false, ..Default::default() };
-        run_export(r, &format!("{mb} MB export"), ExportJob::start_with(project.clone(), made.media.clone(), out.clone(), ExportSettings::for_project(project), options))?;
+        run_export(r, &format!("{mb} MB export"), ExportJob::start_with(project.clone(), made.media.clone(), out.clone(), ExportSettings::for_project(&project), options))?;
         let size = std::fs::metadata(&out).map(|m| m.len()).unwrap_or(0) as f64;
         let aimed = mb * 1e6;
-        r.check(&format!("size target {mb} MB: the file lands within 10% below it"), size <= aimed && size >= aimed * 0.9, format!("{:.0} bytes = {:.1}% of the target (plan estimated {:.1}%)", size, size / aimed * 100.0, plan.estimated_bytes as f64 / aimed * 100.0));
+        r.check(&format!("size target {mb} MB: the file lands within 10% below it"), size <= aimed && size >= aimed * 0.9, format!("{size:.0} bytes = {:.1}% of the target (plan estimated {:.1}%), {:.2} Mbps asked", size / aimed * 100.0, plan.estimated_bytes as f64 / aimed * 100.0, plan.video_bits_per_second as f64 / 1e6));
     }
     Ok(())
 }
