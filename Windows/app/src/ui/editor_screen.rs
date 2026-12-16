@@ -62,6 +62,7 @@ pub struct EditorScreen {
     /// A file dialog's answer, which runs on a thread of its own so the window keeps drawing.
     picked: Option<Receiver<Picked>>,
     export: ExportDialog,
+    export_queue: super::export_queue::ExportQueue,
     archive: super::archive_dialog::ArchiveDialog,
     versions: super::archive_dialog::VersionsWindow,
     reframe_copy: super::reframe_copy::ReframeCopy,
@@ -138,7 +139,7 @@ impl EditorScreen {
         let saved_workspaces = workspaces.to_json();
         EditorScreen {
             editor, timeline: Timeline::default(), preview: Preview::default(), bin: MediaBin::default(),
-            inspector: Inspector::default(), voice: Default::default(), color: Default::default(), name, picked: None, export: ExportDialog::default(), archive: Default::default(), versions: Default::default(), reframe_copy: Default::default(), stills: Default::default(), exchange: Default::default(), ducking: Default::default(), noise: Default::default(), masker: Default::default(), markers_panel: Default::default(), templates: Default::default(), library: Default::default(), title_edit: Default::default(),
+            inspector: Inspector::default(), voice: Default::default(), color: Default::default(), name, picked: None, export: ExportDialog::default(), export_queue: Default::default(), archive: Default::default(), versions: Default::default(), reframe_copy: Default::default(), stills: Default::default(), exchange: Default::default(), ducking: Default::default(), noise: Default::default(), masker: Default::default(), markers_panel: Default::default(), templates: Default::default(), library: Default::default(), title_edit: Default::default(),
             layout, saved_layout: layout, workspaces, saved_workspaces, remember: true, maximized: None, panel_rects: HashMap::new(),
             new_workspace: None, speed: None, show_about: false,
             clipboard: Default::default(), shuttle: 0.0, go: None, analysis: Default::default(), source: Default::default(), clip_tools: Default::default(), relink: Default::default(),
@@ -173,6 +174,7 @@ impl EditorScreen {
         let scene = super::demo_scene::apply(&mut self.editor);
         if scene.effects_tab { self.workspaces.focus(Panel::Effects); }
         if scene.name == "markers" { self.workspaces.focus(Panel::Markers); }
+        if scene.name == "export-queue" { self.export_queue.set_up_demo(self.editor.project()); }
         if scene.name == "library" { self.workspaces.focus(Panel::Library); }
         if scene.name == "templates" { self.workspaces.focus(Panel::Templates); }
         if scene.name == "transcript" { self.workspaces.focus(Panel::Transcript); }
@@ -342,6 +344,14 @@ impl EditorScreen {
         let proxies = &self.analysis.proxies;
         self.relink.ui(ctx, &mut self.editor, |id| proxies.is_offline(id));
         self.export.ui(ctx, &mut self.editor);
+        let added = self.export.take_queued();
+        if !added.is_empty() {
+            self.export_queue.add(added);
+            self.export_queue.open = true;
+            self.editor.show_message("Added to the export queue: it runs in the background.");
+        }
+        self.export_queue.tick(ctx);
+        self.export_queue.ui(ctx);
         self.archive.ui(ctx, &mut self.editor);
         self.stills.ui(ctx, &mut self.editor);
         self.exchange.ui(ctx, &mut self.editor);
@@ -669,6 +679,10 @@ impl EditorScreen {
                 ui.spinner();
                 ui.label(RichText::new(format!("Lining up by sound {:.0}%", p * 100.0)).size(theme::SMALL_SIZE));
             }
+            if let Some(work) = self.export_queue.status() {
+                ui.spinner();
+                ui.label(RichText::new(work).size(theme::SMALL_SIZE));
+            }
             if let Some(work) = self.analysis.busy() {
                 ui.spinner();
                 ui.label(RichText::new(work).size(theme::SMALL_SIZE));
@@ -906,6 +920,7 @@ impl EditorScreen {
             ImportProject => self.go = Some(Go::ImportProject),
             Export => self.open_export(),
             ArchiveProject => self.archive.open(),
+            ExportQueue => self.export_queue.open = !self.export_queue.open,
             ExportFrame => self.stills.open_frame(),
             ExportGif => self.stills.open_gif(&self.editor),
             ExportForEditors => self.exchange.open_editors(),
