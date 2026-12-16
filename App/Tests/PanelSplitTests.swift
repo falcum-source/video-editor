@@ -2,6 +2,37 @@ import XCTest
 @testable import Editor
 
 final class PanelSplitTests: XCTestCase {
+    func testDraggedMiddleRowStaysStableAcrossShortWindowBoundary() throws {
+        for first in [false, true] {
+            let panels = PanelArrangement()
+            func layout(_ height: CGFloat) -> PanelLayout {
+                PanelLayout(size: CGSize(width: 1024, height: height), rowFraction: 0.5,
+                            sideFraction: 0.25, timelineFirst: first)
+            }
+            let map = layout(740).dropMap(.effects, in: panels, standardWidth: nil)
+            let plan = try XCTUnwrap(map.insertions.first { $0.result.active(.middle) == .effects })
+            let line = try XCTUnwrap(plan.divider)
+            let dropped = try XCTUnwrap(map.landing(at: CGPoint(x: line.midX, y: line.midY)))
+            XCTAssertEqual(dropped.result, plan.result)
+            let grouped = dropped.result
+            // 136 for Program, 89 for Effects, 216 for Sequence and two 3-point gutters.
+            let normal = layout(447).frames(grouped)
+            let shorter = layout(446).frames(grouped)
+            for dock in [PanelDock.centre, .middle, .bottom] {
+                let old = try XCTUnwrap(normal[dock])
+                let new = try XCTUnwrap(shorter[dock])
+                XCTAssertEqual(new.height, old.height, accuracy: 1)
+                XCTAssertEqual(new.minY, old.minY, accuracy: 1)
+            }
+            for height: CGFloat in [240, 267, 300, 390, 446, 447, 620] {
+                let frames = layout(height).frames(grouped)
+                let rows = try [PanelDock.centre, .middle, .bottom].map { try XCTUnwrap(frames[$0]) }
+                XCTAssertEqual(rows.reduce(6) { $0 + $1.height }, height, accuracy: 0.001)
+                XCTAssertTrue(rows.allSatisfy { $0.height >= min(89, (height - 6) / 3) })
+            }
+        }
+    }
+
     func testRowsFollowActualFrameAcrossClampedDockSizesAndOrder() throws {
         for first in [false, true] {
             for height: CGFloat in [300, 410, 540, 800] {

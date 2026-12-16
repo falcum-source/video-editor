@@ -233,9 +233,19 @@ impl EditorScreen {
             // A panel floating in a window of its own over the Editing workspace.
             "floating" => self.workspaces.focus(Panel::Scopes),
             "maximised" => self.maximized = Some(Panel::Timeline),
+            "timeline-large" => self.timeline.look = super::TimelineLook { size: super::timeline::look::TrackSize::Large, pictures: super::timeline::look::ClipPictures::First,
+                wave: super::timeline::look::WaveStyle::Rectified },
+            "timeline-small" => self.timeline.look = super::TimelineLook { size: super::timeline::look::TrackSize::Small, pictures: super::timeline::look::ClipPictures::None, ..Default::default() },
             "project-list" => { self.maximized = Some(Panel::Project); self.bin.set_up_demo(true); }
             "project-icons" => { self.maximized = Some(Panel::Project); self.bin.set_up_demo(false); }
             "command-palette" => self.palette.set_up_demo("panel"),
+            // Safe margins and guides over the program, side by side with the selected clip before its look.
+            "monitor-view" => {
+                self.layout.safe_margins = true;
+                self.layout.guides = true;
+                self.preview.compare = super::monitor_view::Compare::SideBySide;
+            }
+            "monitor-zoom" => self.preview.zoom = Some(1.5),
             // The program full screen on the (only) display.
             "program-output" => self.output.toggle(),
             "sequences" => {
@@ -340,6 +350,7 @@ impl EditorScreen {
                 match chosen {
                     Some(Chosen::Action(a)) => self.run(a, ctx),
                     Some(Chosen::Quality(q)) => self.layout.preview_quality = q,
+                    Some(Chosen::Look(change)) => self.timeline.choose_look(change),
                     Some(Chosen::Workspace(i)) => { self.workspaces.switch(i); self.maximized = None; }
                     None => {}
                 }
@@ -594,6 +605,8 @@ impl EditorScreen {
         let stats = &mut self.layout.playback_stats;
         let multicam = &mut self.multicam_view;
         let proxies = &mut self.analysis.proxies;
+        let preview = &mut self.preview;
+        let (safe, guides) = (&mut self.layout.safe_margins, &mut self.layout.guides);
         widgets::panel_header(ui, &[], 0, |ui| {
             let on = proxies.use_for_preview();
             let label = "Proxies: play the small copies of heavy videos where they are ready (export always uses the originals)";
@@ -602,15 +615,40 @@ impl EditorScreen {
             if widgets::tool_toggle(ui, icons::GRID, label, *multicam).clicked() { *multicam = !*multicam; }
             let on = *stats;
             if widgets::tool_toggle(ui, icons::GAUGE, "Playback statistics: frames a second and dropped frames", on).clicked() { *stats = !on; }
-            let combo = egui::ComboBox::from_id_salt("preview-quality").selected_text(format!("Quality: {}", quality.title())).width(108.0)
+            // The monitor's view: zoom, before/after, safe margins and guides.
+            let view = egui::Button::new(RichText::new(format!("{} View", icons::SEARCH)).size(theme::TEXT_SIZE)).frame_when_inactive(false)
+                .min_size(egui::vec2(0.0, theme::CONTROL));
+            let (r, _) = egui::containers::menu::MenuButton::from_button(view).ui(ui, |ui| {
+                ui.set_min_width(220.0);
+                ui.label(RichText::new("Zoom").color(theme::TEXT_DIM).size(theme::SMALL_SIZE));
+                if widgets::menu_check(ui, "Fit", "", preview.zoom.is_none()) { preview.zoom = None; ui.close(); }
+                for z in super::monitor_view::ZOOMS {
+                    let text = format!("{:.0}%", z * 100.0);
+                    if widgets::menu_check(ui, &text, "", preview.zoom == Some(z)) { preview.zoom = Some(z); ui.close(); }
+                }
+                ui.separator();
+                ui.label(RichText::new("Compare the selected clip").color(theme::TEXT_DIM).size(theme::SMALL_SIZE));
+                for c in super::monitor_view::Compare::ALL {
+                    if widgets::menu_check(ui, c.title(), "", preview.compare == c) { preview.compare = c; ui.close(); }
+                }
+                ui.separator();
+                if widgets::menu_check(ui, "Safe margins (title and action)", "", *safe) { *safe = !*safe; ui.close(); }
+                if widgets::menu_check(ui, "Guides (thirds)", "", *guides) { *guides = !*guides; ui.close(); }
+            });
+            r.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, "Monitor view: zoom, compare, safe margins, guides"));
+            r.on_hover_text("Zoom (middle-drag pans when zoomed in), before and after for the selected clip, safe margins and guides");
+            if let Some(z) = preview.zoom { ui.label(RichText::new(format!("{:.0}%", z * 100.0)).size(theme::SMALL_SIZE).color(theme::ACCENT)); }
+            let combo = egui::ComboBox::from_id_salt("preview-quality").selected_text(format!("Resolution: {}", quality.title())).width(124.0)
                 .show_ui(ui, |ui| {
                     for q in PreviewQuality::ALL { ui.selectable_value(quality, q, q.title()); }
                 });
-            combo.response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::ComboBox, true, "Preview quality"));
-            combo.response.on_hover_text("How sharp the preview is drawn: lower plays more smoothly on slow computers. Exports are always full quality.");
+            combo.response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::ComboBox, true, "Playback resolution"));
+            combo.response.on_hover_text("Playback resolution: Full, 1/2 or 1/4 of the project's size decode and draw fewer pixels, so heavy timelines play smoothly. Exports are always full quality.");
         });
         self.preview.quality = self.layout.preview_quality;
         self.preview.show_stats = self.layout.playback_stats;
+        self.preview.safe_margins = self.layout.safe_margins;
+        self.preview.guides = self.layout.guides;
         // The monitor reaches the panel's sides.
         let mut rect = ui.available_rect_before_wrap();
         rect.min.x -= pad as f32;
@@ -957,6 +995,7 @@ impl EditorScreen {
         if let Some(n) = self.editor.undo_name().filter(|n| !n.is_empty()) { s.labels.insert(Action::Undo, format!("Undo {n}")); }
         if let Some(n) = self.editor.redo_name().filter(|n| !n.is_empty()) { s.labels.insert(Action::Redo, format!("Redo {n}")); }
         s.quality = Some(self.layout.preview_quality);
+        s.look = Some(self.timeline.look);
         s
     }
 

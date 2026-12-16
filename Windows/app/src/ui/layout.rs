@@ -42,11 +42,14 @@ impl PreviewQuality {
 pub struct Layout {
     pub preview_quality: PreviewQuality,
     pub playback_stats: bool,
+    /// The Program monitor's title and action safe margins, and its guides.
+    pub safe_margins: bool,
+    pub guides: bool,
 }
 
 impl Default for Layout {
     fn default() -> Self {
-        Layout { preview_quality: crate::prefs::get().preview_quality, playback_stats: false }
+        Layout { preview_quality: crate::prefs::get().preview_quality, playback_stats: false, safe_margins: false, guides: false }
     }
 }
 
@@ -72,12 +75,12 @@ mod tests {
 
     #[test]
     fn a_saved_layout_reads_back_and_old_files_still_read() {
-        let l = Layout { preview_quality: PreviewQuality::Half, playback_stats: true };
+        let l = Layout { preview_quality: PreviewQuality::Half, playback_stats: true, safe_margins: true, guides: false };
         let text = serde_json::to_string(&l).unwrap();
         assert_eq!(serde_json::from_str::<Layout>(&text).unwrap(), l);
         // Files from before the docking workspace kept the panels' sizes too.
         let old: Layout = serde_json::from_str(r#"{"left_width": 300, "right_open": false, "preview_quality": "Quarter"}"#).unwrap();
-        assert_eq!(old, Layout { preview_quality: PreviewQuality::Quarter, playback_stats: false });
+        assert_eq!(old, Layout { preview_quality: PreviewQuality::Quarter, playback_stats: false, safe_margins: false, guides: false });
     }
 
     #[test]

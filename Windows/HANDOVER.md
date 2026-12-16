@@ -40,7 +40,7 @@ Done: 1 detection screens; 2, 9, 17 (win-screens); 3, 5, 12, 13, 16 (win-analysi
 - win-parity: audio stream split/merge UI on clips (core ops now on main), and Auto censor UI (censors from captions, bleep or mute, list of hits).
 - win-screens: fill MediaDetails.video_codec in the Windows import probe; then timeline display options (thumbnails: none/head/filmstrip; waveform: rectified/log; track height presets S/M/L).
 - win-analysis-ui: 16 done; a titler with motion presets, then background rendering of in-to-out while idle.
-- win-docking: Program monitor view options: zoom (fit, 25–400%), playback resolution (full, 1/2, 1/4), before/after comparison view, guides and title/action safe overlays.
+- win-docking: timeline navigation polish (check what exists): zoom to sequence (\\), previous/next edit (Up/Down), nudge clips Alt+arrows, close gaps, J/K/L shuttle steps, timeline scroll follows playhead options (page / smooth / none).
 - win-core-analysis: Swift Core ports: caption tracks/rules, keyframe graph (with win-curves), MusicRemix; then connect Remove background to Windows/cutout (SAM 2.1 + BEN2).
 - win-design: a consistency pass over every window (no new features).
 - win-gpu-decode: smooth reverse and speed-ramp playback; smart rendering (copy untouched segments on export).

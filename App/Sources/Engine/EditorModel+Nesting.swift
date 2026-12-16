@@ -157,6 +157,31 @@ extension EditorModel {
         return createMulticam(mediaIDs, sync: .offsets(offsets), name: name)
     }
 
+    /// Keep the take under the playhead, even when existing clips fill the current track.
+    /// The normal nearest-free placement would put it after those clips, outside the switcher.
+    @discardableResult
+    func placeMulticamAtPlayhead(_ id: UUID) -> Bool {
+        let start = project.settings.frameRate.floor(player.time)
+        var inserted: UUID?
+        let done = edit("Place multicam") { project in
+            guard let item = project.mediaItem(id), project.nestedSequence(id)?.multicam != nil else {
+                throw EditError.noSuchMedia
+            }
+            let span = TimeRange(start: start, duration: item.duration)
+            let trackID: UUID
+            if let top = project.videoTracks.last, !top.locked, !top.hidden,
+               !top.clips.contains(where: { $0.range.overlaps(span) }) {
+                trackID = top.id
+            } else {
+                trackID = project.addTrack(.video)
+            }
+            inserted = try project.insert(media: id, inTrack: trackID, at: start).id
+        }
+        if done, let inserted { selection = inserted }
+        if !done { message = "The multicam sequence was created but couldn’t be placed here." }
+        return done
+    }
+
     /// The multicam clip that switching angles works on: the selected clip if it is multicam and under the
     /// playhead, else the multicam clip under the playhead on the highest video track.
     var multicamClipAtPlayhead: Clip? {

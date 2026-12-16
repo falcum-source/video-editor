@@ -95,11 +95,7 @@ final class PlayerEngine: ObservableObject {
     private var lastAnnounced: TimeInterval = 0
     private var announcing = false
 
-    // The chased seek: one seek in flight, and the newest target that came in meanwhile.
-    private var seekInFlight = false
-    private var pendingSeek: CMTime?
-    /// The pending seek came from `scrub`: it may land near its target rather than on it.
-    private var pendingIsScrub = false
+    private var seeks = PreviewSeekQueue()
     /// How far a scrub's in-between seek may land from its target, either way: room to show a frame the decoder
     /// can reach quickly (near a key frame) instead of decoding up to the exact one.
     static let scrubTolerance = CMTime(value: 1, timescale: 4)
@@ -204,6 +200,7 @@ final class PlayerEngine: ObservableObject {
         // An inspector edit can refresh the drawing during a deferred size change.
         let keepSize = isPlaying && previewSizeWaits && built.videoComposition.renderSize == fullComposition?.renderSize
         fullComposition = built.videoComposition
+        seeks.invalidatePicture()
         item.videoComposition = previewComposition(built.videoComposition, keeping: keepSize ? drawingSize : nil)
         drawingSize = item.videoComposition?.renderSize
         meter.invalidate()
@@ -238,17 +235,15 @@ final class PlayerEngine: ObservableObject {
     // Buffering is transient. Only a genuine pause should tear down the display link
     // and release queued preview rebuilds. Check the latest status after a seek, too.
     private func reconcilePause() {
-        guard isPlaying, !seekInFlight, reverseStepper == nil, player.rate == 0,
+        guard isPlaying, !seeks.inFlight, reverseStepper == nil, player.rate == 0,
               player.timeControlStatus == .paused, let item = player.currentItem else { return }
         if !finishPlayback(item) { setPlaying(false) }
     }
 
     private func discardSeeks() {
         seekGeneration += 1
-        if seekInFlight { player.currentItem?.cancelPendingSeeks() }
-        seekInFlight = false
-        pendingSeek = nil
-        pendingIsScrub = false
+        if seeks.inFlight { player.currentItem?.cancelPendingSeeks() }
+        seeks = PreviewSeekQueue()
         playWhenSeekLands = false
     }
 
@@ -256,7 +251,7 @@ final class PlayerEngine: ObservableObject {
     /// A delayed end notification from before a restart must never stop the new run.
     @discardableResult
     private func finishPlayback(_ item: AVPlayerItem) -> Bool {
-        guard isPlaying, !seekInFlight, reverseStepper == nil, player.rate == 0 else { return false }
+        guard isPlaying, !seeks.inFlight, reverseStepper == nil, player.rate == 0 else { return false }
         let now = item.currentTime()
         guard now.isNumeric else { return false }
         if shuttleRate < 0 {
@@ -270,7 +265,7 @@ final class PlayerEngine: ObservableObject {
         setTime(duration)
         setPlaying(false)
         // Applying a deferred preview resize may already have requested this frame.
-        if !seekInFlight { seek(to: duration) }
+        if !seeks.inFlight { seek(to: duration) }
         return true
     }
 
@@ -278,15 +273,16 @@ final class PlayerEngine: ObservableObject {
     private func startForward() {
         setPlaying(true)
         if time >= duration {
-            discardSeeks()
+            // A quick second replay can arrive while the first rewind is still decoding.
+            if seeks.exactTarget != .zero { discardSeeks() }
             playWhenSeekLands = true
             seek(to: .zero)
-        } else if let latest = pendingSeek {
+        } else if let latest = seeks.pending {
             // Play during a fast scrub. Skip decoding the obsolete intermediate picture.
             discardSeeks()
             playWhenSeekLands = true
-            chase(latest)
-        } else if seekInFlight {
+            chase(latest.target)
+        } else if seeks.inFlight {
             playWhenSeekLands = true
         } else {
             resumeAtShuttleRate()
@@ -333,7 +329,7 @@ final class PlayerEngine: ObservableObject {
             pause()
         }
         let last = Self.lastFrameStart(duration: duration, frame: frame)
-        chase(min(target, last).cm, scrubbing: scrubbing && target < last)
+        chase(min(target, last), scrubbing: scrubbing && target < last)
     }
 
     static func lastFrameStart(duration: Time, frame: Time) -> Time {
@@ -347,28 +343,22 @@ final class PlayerEngine: ObservableObject {
         seek(to: from + Time(flicks: Int64(frames) * frameRate.frame.flicks))
     }
 
-    private func chase(_ target: CMTime, scrubbing: Bool = false, near: Bool = false, retry: Bool = true) {
-        if seekInFlight {
-            pendingSeek = target
-            pendingIsScrub = scrubbing
-            return
-        }
-        seekInFlight = true
+    private func chase(_ target: Time, scrubbing: Bool = false, near: Bool = false, retry: Bool = true) {
+        guard seeks.begin(target, scrubbing: scrubbing, near: near) else { return }
+        // With the transport already running the playhead can advance between the
+        // decoder landing and the main queue receiving its completion.
+        if isPlaying && !playWhenSeekLands && reverseStepper == nil { seeks.invalidatePicture() }
         let generation = seekGeneration
         let tolerance = near ? PlayerEngine.scrubTolerance : .zero
         // Never allow a tolerant scrub to land in the empty interval at duration.
-        let remaining = Self.lastFrameStart(duration: duration, frame: frame) - Time(target)
+        let remaining = Self.lastFrameStart(duration: duration, frame: frame) - target
         let after = min(tolerance, max(.zero, remaining).cm)
-        player.seek(to: target, toleranceBefore: tolerance, toleranceAfter: after) { [weak self] finished in
+        player.seek(to: target.cm, toleranceBefore: tolerance, toleranceAfter: after) { [weak self] finished in
             DispatchQueue.main.async {
                 guard let self = self, generation == self.seekGeneration else { return }
-                self.seekInFlight = false
-                if let next = self.pendingSeek {
+                if let next = self.seeks.complete() {
                     // A scrub that had to wait: the finger is moving faster than exact frames come.
-                    let scrubbing = self.pendingIsScrub
-                    self.pendingSeek = nil
-                    self.pendingIsScrub = false
-                    self.chase(next, near: scrubbing && !self.playWhenSeekLands)
+                    self.chase(next.target, near: next.scrubbing && !self.playWhenSeekLands)
                 } else if !finished {
                     if retry, self.player.currentItem?.status != .failed {
                         self.chase(target, retry: false)
@@ -416,7 +406,7 @@ final class PlayerEngine: ObservableObject {
         playWhenSeekLands = false
         if rate >= -1 ? item.canPlayReverse : item.canPlayFastReverse {
             setPlaying(true)
-            if seekInFlight { playWhenSeekLands = true }
+            if seeks.inFlight { playWhenSeekLands = true }
             else { resumeAtShuttleRate() }
         } else {
             // The stepper is set first: the player's rate going to 0 must not count as stopping.
@@ -505,6 +495,7 @@ final class PlayerEngine: ObservableObject {
             return
         }
         previewSizeWaits = false
+        seeks.invalidatePicture()
         item.videoComposition = previewComposition(full)
         drawingSize = item.videoComposition?.renderSize
         meter.invalidate()
@@ -569,7 +560,7 @@ final class PlayerEngine: ObservableObject {
     private func follow(_ now: CMTime) {
         // Paused, the playhead is what the last seek asked for; during a seek the player still reports the time
         // it is leaving.
-        guard isPlaying, !seekInFlight, reverseStepper == nil, now.isNumeric else { return }
+        guard isPlaying, !seeks.inFlight, reverseStepper == nil, now.isNumeric else { return }
         setTime(Time(now).clamped(.zero, duration))
         refreshStats()
     }

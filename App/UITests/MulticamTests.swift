@@ -27,15 +27,17 @@ final class MulticamTests: XCTestCase {
         }
         let place = app.switches["Place at playhead"]
         if !place.isHittable { app.scrollViews.containing(.switch, identifier: "Place at playhead").firstMatch.swipeUp() }
-        place.tap()
+        XCTAssertTrue(place.waitForHittable())
+        place.coordinate(withNormalizedOffset: CGVector(dx: 0.93, dy: 0.5)).tap()
+        XCTAssertEqual(place.value as? String, "1")
         capture("Two cameras and a recorder", app)
         create.tap()
         XCTAssertTrue(create.waitForNonExistence(timeout: 5))
         let cameras = app.buttons["Switch cameras"]
-        XCTAssertTrue(cameras.waitForExistence(timeout: 5))
+        XCTAssertTrue(cameras.waitForHittable())
         cameras.tap()
         let angle = app.buttons["multicam.angle.1"]
-        XCTAssertTrue(angle.waitForExistence(timeout: 5))
+        XCTAssertTrue(angle.waitForHittable())
         angle.tap()
         XCTAssertEqual(angle.value as? String, "On air")
         XCTAssertFalse(app.buttons["multicam.angle.2"].exists)

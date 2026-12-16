@@ -4,6 +4,7 @@ import XCTest
 final class CreativeLookTests: XCTestCase {
     @MainActor
     func testChooseAnimateSwapAndRemoveLook() {
+        continueAfterFailure = false
         let app = XCUIApplication()
         XCUIDevice.shared.orientation = .portrait
         app.launchArguments = ["-demo"]
@@ -30,7 +31,7 @@ final class CreativeLookTests: XCTestCase {
         let slider = app.sliders["Look intensity"].firstMatch
         XCTAssertTrue(slider.waitForExistence(timeout: 5))
         let initialValue = slider.value as? String
-        slider.adjust(toNormalizedSliderPosition: 0.4)
+        dragInspectorSlider(slider, in: app, from: 1, to: 0.4)
         let reduced = slider.value as? String
         XCTAssertNotEqual(initialValue, reduced)
         app.buttons["Add Look intensity keyframe"].firstMatch.tap()
@@ -47,8 +48,10 @@ final class CreativeLookTests: XCTestCase {
         XCTAssertTrue(removeKey.waitForExistence(timeout: 5))
         XCTAssertEqual(slider.value as? String, reduced)
         app.buttons["Remove look"].firstMatch.tap()
-        XCTAssertFalse(slider.exists)
-        app.buttons["Undo"].tap()
+        XCTAssertTrue(slider.waitForNonExistence(timeout: 4))
+        undoInspectorEdit(app)
+        XCTAssertTrue(slider.waitForExistence(timeout: 4))
+        XCTAssertEqual(browse.value as? String, "Cool night")
         XCTAssertTrue(removeKey.waitForExistence(timeout: 3))
         XCTAssertEqual(slider.value as? String, reduced)
     }

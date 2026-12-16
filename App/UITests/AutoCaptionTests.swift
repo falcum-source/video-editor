@@ -73,6 +73,7 @@ final class AutoCaptionTests: XCTestCase {
         let detectAndGenerate = app.buttons["Detect & generate captions"]
         XCTAssertTrue(detectAndGenerate.waitForExistence(timeout: 5))
         XCTAssertTrue(detectAndGenerate.isEnabled)
+        XCTAssertTrue(detectAndGenerate.waitForHittable())
         XCTAssertGreaterThanOrEqual(detectAndGenerate.frame.height, 44)
         let guidance = app.staticTexts["captions.guidance"].label
         XCTAssertTrue(guidance.contains("Experimental"))
@@ -117,6 +118,7 @@ final class AutoCaptionTests: XCTestCase {
         app.buttons["Detect speakers"].tap()
         XCTAssertTrue(microphones.waitForExistence(timeout: 5))
         XCTAssertEqual(microphones.value as? String, "Automatic")
+        XCTAssertTrue(microphones.waitForHittable())
         XCTAssertGreaterThanOrEqual(microphones.frame.height, 44)
         microphones.tap()
         let guest = app.buttons["2 · Guest mic"]
@@ -194,6 +196,7 @@ final class AutoCaptionTests: XCTestCase {
         let app = openDemoCaptions()
         let generate = app.buttons["Generate captions"]
         XCTAssertTrue(app.buttons["Clean"].isSelected)
+        XCTAssertTrue(generate.waitForHittable())
         XCTAssertGreaterThanOrEqual(generate.frame.height, 44)
         let close = app.buttons["Close"].firstMatch
         XCTAssertLessThan(generate.frame.maxY - close.frame.minY, 460)
