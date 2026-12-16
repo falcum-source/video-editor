@@ -79,6 +79,7 @@ struct EditorView: View {
     @State private var compactSearchWidth: CGFloat?
     @State private var showPlaybackStats = false
     @State private var programGuides: Set<ProgramGuide> = []
+    @State private var programInspection = ProgramInspection()
 
     private var coversSource: Bool {
         blocksSequenceCommands || showVoiceOver || showCaptions || commandSheet != nil
@@ -240,6 +241,9 @@ struct EditorView: View {
             }
         }
         .onChange(of: coversSource) { _, covered in if covered { sourceSession.playback.stop() } }
+        .onChange(of: model.timelinePath) { _, _ in programInspection.choose(nil) }
+        .onChange(of: model.project.isEmpty) { _, empty in if empty { programInspection.choose(nil) } }
+        .onChange(of: activeMask) { _, mask in if mask != nil { programInspection.choose(nil) } }
         .onChange(of: homeRequest) { _, _ in
             sourceSession.playback.stop()
             showWorkspaces = false
@@ -416,12 +420,7 @@ struct EditorView: View {
             case .program:
                 VStack(spacing: 0) {
                     PanelToolbar(pane: .program, originalHeader: arrangement.usesOriginalHeader(.program)) { available in
-                        let compact = available < 120 || typeSize.isAccessibilitySize
-                        PreviewQualityMenu(model: model, showStats: $showPlaybackStats, guides: $programGuides,
-                                           resolution: compact ? nil : resolution)
-                            .labelStyle(.iconOnly)
-                            .font(.system(size: 16))
-                            .lineLimit(1)
+                        programTools(available: available)
                             .frame(width: available, alignment: .trailing)
                     }
                     .background { WorkspaceStrip() }
@@ -520,11 +519,7 @@ struct EditorView: View {
             // Side-by-side phones omit the Program header. Keep its quality control
             // directly reachable during playback instead of burying it in Layout.
             if viewport == .phoneColumns {
-                PreviewQualityMenu(model: model, showStats: $showPlaybackStats, guides: $programGuides,
-                                   resolution: typeSize.isAccessibilitySize ? nil : resolution)
-                    .labelStyle(.iconOnly)
-                    .font(.system(size: 17))
-                    .lineLimit(1)
+                programTools(available: max(44, width - 345))
                 Divider().frame(height: 18)
             }
             // One permanent anchor, even when the originating palette, dock
@@ -542,6 +537,22 @@ struct EditorView: View {
         .overlay(alignment: .bottom) { Divider() }
     }
 
+    private func programTools(available: CGFloat) -> some View {
+        let nested = available < 112
+        let compact = available < 232 || typeSize.isAccessibilitySize
+        return HStack(spacing: 4) {
+            if !nested {
+                ProgramZoomMenu(view: programInspection)
+                    .disabled(!model.isOpen || model.project.isEmpty || model.isDragging)
+            }
+            PreviewQualityMenu(model: model, showStats: $showPlaybackStats, guides: $programGuides,
+                               resolution: compact ? nil : resolution, inspection: programInspection, zoomInMenu: nested)
+                .labelStyle(.iconOnly)
+                .font(.system(size: 16))
+        }
+        .lineLimit(1)
+    }
+
     private func panelHeader(_ title: String, note: String, panel: Panel) -> some View {
         let pane: EditorPane = panel == .monitor ? .program : .sequence
         return HStack(spacing: 4) {
@@ -550,11 +561,14 @@ struct EditorView: View {
                 .accessibilityLabel("Move \(title)")
                 .accessibilityHint("Drag onto another panel or use the Layout menu.")
                 .accessibilityAddTraits(.isHeader)
-            Spacer(minLength: 4)
             if panel == .monitor {
-                PreviewQualityMenu(model: model, showStats: $showPlaybackStats, guides: $programGuides, resolution: note)
-                    .layoutPriority(1)
+                GeometryReader { area in
+                    programTools(available: area.size.width)
+                        .frame(width: area.size.width, alignment: .trailing)
+                }
+                .frame(minWidth: 44, maxHeight: 44)
             } else {
+                Spacer(minLength: 4)
                 Text(note).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
             }
         }
@@ -913,7 +927,8 @@ struct EditorView: View {
             PictureFitMenu(title: "Fit for new clips", fit: model.project.settings.defaultFit,
                            select: model.setDefaultFit)
             if viewport == .rows && showBrowser {
-                PreviewQualityMenu(model: model, showStats: $showPlaybackStats, guides: $programGuides, resolution: nil)
+                PreviewQualityMenu(model: model, showStats: $showPlaybackStats, guides: $programGuides,
+                                   resolution: nil, inspection: programInspection, zoomInMenu: true)
             }
             Picker("Preview size", selection: monitorSize) {
                 if ![40, 50, 60].contains(monitorPercent) {
@@ -989,37 +1004,24 @@ struct EditorView: View {
     private var preview: some View {
         ZStack {
             // Keep the area outside the exported frame distinct from black in the picture.
-            Color(red: 0.145, green: 0.165, blue: 0.20)
+            Color(red: 0.034, green: 0.041, blue: 0.055)
             if !model.isOpen {
                 ProgressView("Opening project…")
             } else if model.project.isEmpty {
                 Label("Add media to begin", systemImage: "film")
                     .foregroundStyle(.secondary)
             } else {
-                ProgramSurface(model: model)
-                    .equatable()
-                    .aspectRatio(CGFloat(model.project.settings.width) /
-                                 CGFloat(model.project.settings.height), contentMode: .fit)
-                    .background(Color.black)
-                    .accessibilityLabel("Video preview")
-                    .overlay {
-                        if !programGuides.isEmpty { ProgramGuideOverlay(guides: programGuides).equatable() }
+                let settings = model.project.settings
+                ProgramPicture(view: programInspection, pixels: CGSize(width: settings.width, height: settings.height),
+                               guides: programGuides) {
+                    ProgramSurface(model: model).equatable()
+                } handles: {
+                    if let activeMask {
+                        MaskOverlay(model: model, player: model.player, maskID: activeMask)
+                    } else {
+                        MotionOverlay(model: model, player: model.player)
                     }
-                    .overlay {
-                        if let activeMask {
-                            MaskOverlay(model: model, player: model.player, maskID: activeMask)
-                        } else {
-                            MotionOverlay(model: model, player: model.player)
-                        }
-                    }
-                    .overlay {
-                        Rectangle()
-                            .strokeBorder(Color(red: 0.62, green: 0.68, blue: 0.76), lineWidth: 1)
-                            .padding(-1)
-                            .allowsHitTesting(false)
-                            .accessibilityHidden(true)
-                    }
-                    .padding(6)
+                }
             }
         }
         .modifier(MediaDropTarget(model: model))

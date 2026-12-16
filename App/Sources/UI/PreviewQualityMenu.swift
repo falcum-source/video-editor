@@ -1,4 +1,5 @@
 import Combine
+import EditorCore
 import SwiftUI
 
 struct PreviewQualityMenu: View {
@@ -6,11 +7,17 @@ struct PreviewQualityMenu: View {
     @Binding var showStats: Bool
     @Binding var guides: Set<ProgramGuide>
     let resolution: String?
+    let inspection: ProgramInspection
+    var zoomInMenu = false
+
+    private var vertical: Bool { model.project.settings.height > model.project.settings.width }
+    private var site: SocialPlatform? { vertical ? inspection.platform : nil }
 
     private var summary: String {
-        guard !guides.isEmpty else { return model.previewQuality.title }
-        return ([model.previewQuality.title] + ProgramGuide.allCases.filter(guides.contains).map(\.rawValue))
-            .joined(separator: ", ")
+        var items = [model.previewQuality.title] + ProgramGuide.allCases.filter(guides.contains).map(\.rawValue)
+        if let site { items.append(site.title) }
+        if zoomInMenu, let zoom = inspection.zoom { items.append(ProgramPosition(zoom: zoom).title) }
+        return items.joined(separator: ", ")
     }
 
     private func enabled(_ guide: ProgramGuide) -> Binding<Bool> {
@@ -32,13 +39,38 @@ struct PreviewQualityMenu: View {
             }
             Section {
                 Toggle("Show playback stats", isOn: $showStats)
+                if zoomInMenu {
+                    ProgramZoomMenu(view: inspection, nested: true)
+                        .disabled(!model.isOpen || model.project.isEmpty || model.isDragging)
+                }
                 Menu("View guides", systemImage: "viewfinder") {
                     ForEach(ProgramGuide.allCases, id: \.self) { guide in
                         Toggle(guide.rawValue, isOn: enabled(guide))
                     }
+                    if vertical {
+                        Menu("Social safe zones", systemImage: "rectangle.portrait") {
+                            Section {
+                                Picker("Social safe zones", selection: Binding(
+                                    get: { inspection.platform },
+                                    set: { inspection.platform = $0 }
+                                )) {
+                                    Text("None").tag(nil as SocialPlatform?)
+                                    ForEach(SocialPlatform.allCases.filter(\.isVertical)) { platform in
+                                        Text(platform.title).tag(Optional(platform))
+                                    }
+                                }
+                                .pickerStyle(.inline)
+                            } footer: {
+                                Text("Orange estimates where the app covers a vertical video.")
+                            }
+                        }
+                    }
                     Divider()
-                    Button("Hide all guides") { guides.removeAll() }
-                        .disabled(guides.isEmpty)
+                    Button("Hide all guides") {
+                        guides.removeAll()
+                        inspection.platform = nil
+                    }
+                    .disabled(guides.isEmpty && inspection.platform == nil)
                 }
                 .menuOrder(.fixed)
             } header: {
@@ -54,14 +86,20 @@ struct PreviewQualityMenu: View {
                         Color.clear.frame(width: 0, height: 0)
                     }
                     Text(model.previewQuality == .auto ? "Auto" : model.previewQuality.title)
-                    Image(systemName: guides.isEmpty ? "chevron.down" : "viewfinder")
+                    Image(systemName: guides.isEmpty && site == nil ? "chevron.down" : "viewfinder")
                 }
                 .font(.caption.monospacedDigit())
                 .frame(minWidth: 44, minHeight: 44)
                 .contentShape(Rectangle())
             } else {
-                Label("Preview quality", systemImage: guides.isEmpty ? "play.rectangle" : "viewfinder")
-                    .frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
+                if zoomInMenu, let zoom = inspection.zoom {
+                    Text(verbatim: ProgramPosition(zoom: zoom).title)
+                        .font(.system(size: 12, weight: .semibold).monospacedDigit())
+                        .frame(width: 44, height: 44).contentShape(Rectangle())
+                } else {
+                    Label("Preview quality", systemImage: guides.isEmpty && site == nil ? "play.rectangle" : "viewfinder")
+                        .frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
+                }
             }
         }
         .accessibilityLabel("Preview quality")
