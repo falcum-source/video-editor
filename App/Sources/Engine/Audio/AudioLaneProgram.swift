@@ -152,16 +152,19 @@ struct AudioLaneProgram: Sendable {
     /// Both sides of a crossfade can play the same recording. After a split
     /// a newly reviewed word belongs to just one side, but the opposite
     /// lane can also play it in the handle outside its visible cut.
-    mutating func add(_ clip: Clip, boost: Double, stream: Int, into: PlayedTransition?, outOf: PlayedTransition?) {
+    mutating func add(_ clip: Clip, boost: Double, stream: Int, into: PlayedTransition?, outOf: PlayedTransition?,
+                      envelope: [LoudnessPoint]? = nil) {
         add(clip, before: into.map { clip.start - $0.window.start } ?? .zero,
             after: outOf.map { $0.window.end - clip.end } ?? .zero, boost: boost, stream: stream,
-            rise: into?.window, fall: outOf?.window, previous: into?.outgoing, next: outOf?.incoming)
+            rise: into?.window, fall: outOf?.window, previous: into?.outgoing, next: outOf?.incoming,
+            envelope: envelope)
     }
 
     /// Adds a clip placed on the lane, if it has audio effects that are on. `before` and `after` are how far it
     /// sounds past its start and end for transitions.
     mutating func add(_ clip: Clip, before: Time = .zero, after: Time = .zero, boost: Double = 1, stream: Int = 0,
-                      rise: TimeRange? = nil, fall: TimeRange? = nil, previous: Clip? = nil, next: Clip? = nil) {
+                      rise: TimeRange? = nil, fall: TimeRange? = nil, previous: Clip? = nil, next: Clip? = nil,
+                      envelope: [LoudnessPoint]? = nil) {
         let effects = clip.audioEffects.filter(\.needsProcessing)
         let boost = boost.isFinite ? Float(max(boost, 0)) : 1
         let range = TimeRange(start: clip.start - before, end: clip.end + after)
@@ -198,7 +201,7 @@ struct AudioLaneProgram: Sendable {
         guard !effects.isEmpty || boost != 1 || !censors.isEmpty else { return }
         let ordered = censors.indices.dropFirst().allSatisfy { censors[$0 - 1].range.end <= censors[$0].range.end }
         let piece = Piece(range: range, stream: stream, clip: clip, effects: effects, boost: boost,
-                          envelope: censors.isEmpty ? [] : clip.loudness(rise: rise, fall: fall),
+                          envelope: censors.isEmpty ? [] : (envelope ?? clip.loudness(rise: rise, fall: fall)),
                           censors: censors, censorEndsOrdered: ordered)
         if let last = pieces.indices.last, pieces[last].continues(with: piece) {
             pieces[last].range.duration += clip.duration

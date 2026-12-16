@@ -75,10 +75,16 @@ final class CensorTransitionTests: XCTestCase {
                          cleanup: cleanup, pitch: 880, level: 0.5, sourceStreams: routes)
         try p.setTransition(split.right, Transition(kind: .crossDissolve, duration: seconds(1)))
         let join = try XCTUnwrap(p.playedTransitions(trackIndex: 1).first)
+        let leftRamp = join.outgoing.loudness(fall: join.window)
+        let rightRamp = join.incoming.loudness(rise: join.window)
         for stream in [0, 1] {
             var left = AudioLaneProgram(), right = AudioLaneProgram()
-            left.add(join.outgoing, boost: 1, stream: stream, into: nil, outOf: join)
-            right.add(join.incoming, boost: 1, stream: stream, into: join, outOf: nil)
+            left.add(join.outgoing, boost: 1, stream: stream, into: nil, outOf: join, envelope: leftRamp)
+            right.add(join.incoming, boost: 1, stream: stream, into: join, outOf: nil, envelope: rightRamp)
+            if stream == 1 {
+                XCTAssertEqual(left.pieces.first?.envelope, leftRamp)
+                XCTAssertEqual(right.pieces.first?.envelope, rightRamp)
+            }
             for lane in [left, right] {
                 for time in [1.8, 2.2] {
                     let samples = render(lane, from: seconds(time), frames: 480)
