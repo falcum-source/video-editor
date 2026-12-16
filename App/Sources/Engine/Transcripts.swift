@@ -5,7 +5,7 @@ import Foundation
 
 /// Keep the recognition route with the words in one atomic file. Older readers ignore
 /// this optional key. A transcript without a recorded route keeps automatic selection.
-private struct StoredTranscript: Codable {
+struct StoredTranscript: Codable {
     let value: Transcript
     let streams: [Int]?
     let confirmed: Bool
