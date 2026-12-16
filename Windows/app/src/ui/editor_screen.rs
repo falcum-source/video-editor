@@ -256,7 +256,15 @@ impl EditorScreen {
                 wave: super::timeline::look::WaveStyle::Rectified, ..Default::default() },
             "timeline-small" => self.timeline.look = super::TimelineLook { size: super::timeline::look::TrackSize::Small, pictures: super::timeline::look::ClipPictures::None, ..Default::default() },
             "captions" => self.maximized = Some(Panel::Captions),
-            "project-list" => { self.maximized = Some(Panel::Project); self.bin.set_up_demo(true); }
+            "project-list" => {
+                self.maximized = Some(Panel::Project);
+                self.bin.set_up_demo(true);
+                // Two items carry labels, so the colour chips show.
+                let ids: Vec<editor_core::Id> = self.editor.project().panel_items().iter().map(|i| i.id).take(2).collect();
+                for (id, l) in ids.into_iter().zip([editor_core::bins::MediaLabel::ALL[0], editor_core::bins::MediaLabel::ALL[3]]) {
+                    self.editor.apply_change("Demo label", |p| p.set_label(Some(l), &[id]).map_err(|e| e.to_string()));
+                }
+            }
             "project-icons" => { self.maximized = Some(Panel::Project); self.bin.set_up_demo(false); }
             "command-palette" => self.palette.set_up_demo("panel"),
             // A sound file in the Source monitor: its waveform (the demo's file is missing, so it says it is reading).
