@@ -88,6 +88,10 @@ final class ExportQueueRecoveryTests: XCTestCase {
         XCTAssertTrue(runner.queue.items.isEmpty)
         XCTAssertTrue(f.launched.isEmpty)
         let current = try XCTUnwrap(MediaFileIdentity.readOnWorker(f.take))
+        XCTAssertThrowsError(try runner.add(project: f.project, settings: .init(), title: "Unreviewed") { _ in current })
+        let reviews = f.store.recordingReviews(f.project.id)
+        try reviews.confirm(.init(item, .audio), revision: current, in: f.store.mediaFolder(f.project.id),
+                            expected: reviews.read())
         var checked: [UUID] = []
         _ = try runner.add(project: f.project, settings: .init(), title: "Reviewed") { source in
             checked.append(source.id)

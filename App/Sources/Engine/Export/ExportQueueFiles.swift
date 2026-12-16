@@ -39,6 +39,13 @@ struct ExportQueueFiles: Codable {
         }
     }
 
+    func checkReviews(_ reviews: RecordingReviews, project: Project, settings: ExportSettings) throws {
+        let output = try settings.resolved(for: project)
+        let drawn = settings.includeCaptions ? project : project.hidingCaptions()
+        let required = RecordingReviews.required(drawn, range: output.range, video: true, audio: output.audio != .none)
+        try reviews.require(required) { sources[$0.name] }
+    }
+
     func problem(in folder: URL) -> String? {
         for (name, saved) in sources {
             guard !saved.isEmpty, Self.token(in: folder, name: name) == saved else {

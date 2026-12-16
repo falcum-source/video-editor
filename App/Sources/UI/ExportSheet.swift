@@ -12,6 +12,8 @@ struct ExportSheet: View {
     @State private var platform: PlatformPreset?
     @State private var showQueue = false
     @State private var queueError: String?
+    @State private var recordingReviews: [RecordingReview] = []
+    @Environment(\.scenePhase) private var phase
     @State private var job: ExportJob?
     @State private var burnIn = true
     @State private var embedSubtitles = false
@@ -29,6 +31,9 @@ struct ExportSheet: View {
         } else {
             NavigationStack {
                 Form {
+                    if !recordingReviews.isEmpty {
+                        ExportRecordingReview(model: model, reviews: $recordingReviews)
+                    }
                     Section(model.rootProject.name) {
                         Picker("Export type", selection: $audioOnly) {
                             Text("Video").tag(false)
@@ -62,6 +67,13 @@ struct ExportSheet: View {
                     summary
                 }
                 .safeAreaInset(edge: .bottom, spacing: 0) { exportBar }
+                .task {
+                    await model.open()
+                    if !Task.isCancelled { recordingReviews = model.pendingRecordingReviews() }
+                }
+                .onChange(of: phase) { _, phase in
+                    if phase == .active { recordingReviews = model.pendingRecordingReviews() }
+                }
                 .scrollDismissesKeyboard(.interactively)
                 .navigationDestination(isPresented: $showQueue) {
                     ExportQueueScreen(runner: model.exportQueue)

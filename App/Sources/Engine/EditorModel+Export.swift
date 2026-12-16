@@ -151,6 +151,12 @@ extension EditorModel {
                 try sources.include(clip, item: item, source: source, reverse: copy)
             }
         }
+        let required = RecordingReviews.required(project, range: range, video: video, audio: audio)
+        try store.recordingReviews(rootProject.id).require(required) { source in
+            guard let loaded = library.entry(source.media)?.fileIdentity,
+                  source.current(in: library.folder) == loaded else { return nil }
+            return loaded.renderToken
+        }
         return sources
     }
 }

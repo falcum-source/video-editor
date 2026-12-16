@@ -88,6 +88,9 @@ extension EditorModel {
             library.install(previous, for: mediaID)
             return nil
         }
+        if !notes.isEmpty {
+            rememberRecordingChecks(previous: before, audio: [mediaID], pictures: [mediaID])
+        }
         if reviewMotion, chosenRevision == nil || chosenRevision != previous?.fileIdentity {
             notes.append("Check stabilisation and masks on \(wanted.name). They still use the previous recording’s settings.")
         }

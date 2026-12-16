@@ -158,8 +158,10 @@ final class ExportQueueRunner: ObservableObject {
         startIfNeeded()
         if unreadableQueue { throw ExportError.failed(persistenceWarning ?? "Couldn’t open the saved queue.") }
         let item = try ExportQueueItem(project: project, settings: settings, title: title, presetID: presetID)
-        bindings[item.id] = try ExportQueueFiles(project: project, settings: settings, folder: store.mediaFolder(project.id),
-                                                 openedRevision: openedRevision)
+        let files = try ExportQueueFiles(project: project, settings: settings, folder: store.mediaFolder(project.id),
+                                         openedRevision: openedRevision)
+        try files.checkReviews(store.recordingReviews(project.id), project: project, settings: settings)
+        bindings[item.id] = files
         queue.add(item)
         save()
         if store === ProjectStore.shared { Task { await ExportNotifications.askIfNeeded() } }
@@ -331,6 +333,11 @@ final class ExportQueueRunner: ObservableObject {
         }
         if let problem = bindings[item.id]?.problem(in: folder) {
             return finishRun(item.id, failure: problem)
+        }
+        do {
+            try bindings[item.id]?.checkReviews(store.recordingReviews(project.id), project: project, settings: item.settings)
+        } catch {
+            return finishRun(item.id, failure: ExportError.message(for: error))
         }
         let url = stagingURL(for: item)
         let model = EditorModel(project: project, store: store, exportOnly: true)

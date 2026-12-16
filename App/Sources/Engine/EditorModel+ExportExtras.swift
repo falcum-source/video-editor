@@ -25,7 +25,7 @@ extension EditorModel {
         // On a frame, and inside the timeline (the frame at the very end is the last one).
         let last = max(.zero, project.duration - rate.frame)
         let at = rate.floor(time ?? player.time).clamped(.zero, last)
-        try validateExportSources(project, range: TimeRange(start: at, duration: rate.frame), video: true, audio: false)
+        let reviewed = try validateExportSources(project, range: TimeRange(start: at, duration: rate.frame), video: true, audio: false)
         guard let built = CompositionBuilder.build(project, library: library, filler: filler) else {
             throw Failure.nothingToExport
         }
@@ -36,6 +36,7 @@ extension EditorModel {
         let url = output.folder.appendingPathComponent(EditorModel.fileName(for: project.name) + " " + EditorModel.stamp(at, rate: rate))
             .appendingPathExtension(settings.format.fileExtension)
         try StillRenderer.write(image, format: settings.format, quality: settings.clampedQuality, to: url)
+        try await reviewed.verify()
         exporter.lastStill = output
         return url
     }
@@ -52,7 +53,7 @@ extension EditorModel {
         let project = self.project.withoutGradePreviews()
         let times = settings.times(in: project)
         guard !times.isEmpty, let range = settings.range.resolve(in: project) else { throw StillExportError.nothingInRange }
-        try validateExportSources(project, range: range, video: true, audio: false)
+        let reviewed = try validateExportSources(project, range: range, video: true, audio: false)
         guard let built = CompositionBuilder.build(project, library: library, filler: filler) else {
             throw Failure.nothingToExport
         }
@@ -81,6 +82,7 @@ extension EditorModel {
             urls.append(url)
         }
         try Task.checkCancellation()
+        try await reviewed.verify()
         exporter.lastFrames = output
         progress?(1)
         return urls
@@ -132,7 +134,7 @@ extension EditorModel {
             await self.waitForReversedMedia()
             let project = self.rootProject.withoutGradePreviews()
             guard let range = settings.range.resolve(in: project) else { throw StillExportError.nothingInRange }
-            try self.validateExportSources(project, range: range, video: true, audio: false)
+            let reviewed = try self.validateExportSources(project, range: range, video: true, audio: false)
             guard let built = CompositionBuilder.build(project, library: self.library, filler: self.filler) else {
                 throw Failure.nothingToExport
             }
@@ -140,6 +142,7 @@ extension EditorModel {
             let url = try job.temporaryURL(for: project.name, fileExtension: settings.format.fileExtension)
             return ExportJob.PreparedWork(url: url, estimatedBytes: settings.estimatedFileSize(project: project)) { progress in
                 try await AnimatedRenderer.run(built, project: project, settings: settings, to: url, progress: progress)
+                try await reviewed.verify()
             }
         })
         return job
