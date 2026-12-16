@@ -311,10 +311,16 @@ struct EditorView: View {
                 mediaList
             case .program:
                 VStack(spacing: 0) {
-                    panelHeader("Program", note: resolution, panel: .monitor, arranged: true)
-                        .modifier(PanelToolbar(scroll: true))
-                        .padding(.trailing, arrangement.usesOriginalHeader(.program) ? 44 : 0)
-                        .background { WorkspaceStrip() }
+                    PanelToolbar(pane: .program, originalHeader: arrangement.usesOriginalHeader(.program)) { available in
+                        let compact = available < 120 || typeSize.isAccessibilitySize
+                        PreviewQualityMenu(model: model, showStats: $showPlaybackStats,
+                                           resolution: compact ? nil : resolution)
+                            .labelStyle(.iconOnly)
+                            .font(.system(size: 16))
+                            .lineLimit(1)
+                            .frame(width: available, alignment: .trailing)
+                    }
+                    .background { WorkspaceStrip() }
                     preview
                     EditorTransport(model: model, player: model.player).frame(height: 48)
                 }
@@ -412,18 +418,14 @@ struct EditorView: View {
         .overlay(alignment: .bottom) { Divider() }
     }
 
-    private func panelHeader(_ title: String, note: String, panel: Panel, arranged: Bool = false) -> some View {
+    private func panelHeader(_ title: String, note: String, panel: Panel) -> some View {
         let pane: EditorPane = panel == .monitor ? .program : .sequence
-        // Sequence only uses this header in the docked layout. Program also appears on phones.
-        let movable = savedPanels.custom == nil || (panel == .monitor && !arranged) || arrangement.usesOriginalHeader(pane)
         return HStack(spacing: 4) {
-            if movable {
-                WorkspaceTab(title: title, selected: true)
-                    .modifier(PanelTabDrag(pane: pane, fallback: panel.rawValue))
-                    .accessibilityLabel("Move \(title)")
-                    .accessibilityHint("Drag onto another panel or use the Layout menu.")
-                    .accessibilityAddTraits(.isHeader)
-            }
+            WorkspaceTab(title: title, selected: true, adaptivePane: pane)
+                .modifier(PanelTabDrag(pane: pane, fallback: panel.rawValue))
+                .accessibilityLabel("Move \(title)")
+                .accessibilityHint("Drag onto another panel or use the Layout menu.")
+                .accessibilityAddTraits(.isHeader)
             Spacer(minLength: 4)
             if panel == .monitor {
                 PreviewQualityMenu(model: model, showStats: $showPlaybackStats, resolution: note)
@@ -574,6 +576,58 @@ struct EditorView: View {
     }
 
     private func sequenceHeader(docked: Bool) -> some View {
+        Group {
+            if docked && savedPanels.custom != nil {
+                PanelToolbar(pane: .sequence, originalHeader: arrangement.usesOriginalHeader(.sequence)) { width in
+                    HStack(spacing: 0) {
+                        let room = max(44, width - 44)
+                        ViewThatFits(in: .horizontal) {
+                            if !typeSize.isAccessibilitySize {
+                                HStack(spacing: 4) {
+                                    sequenceDuration
+                                    TimelineZoomButtons(zoom: timelineZoom)
+                                }
+                            }
+                            HStack(spacing: 4) {
+                                sequenceDuration
+                                compactZoom
+                            }
+                            compactZoom
+                        }
+                        .frame(width: room, alignment: .trailing)
+                        linkAction(reserve: width >= 88)
+                    }
+                }
+            } else {
+                standardSequenceHeader(docked: docked)
+            }
+        }
+        .disabled(model.isDragging)
+        .background { WorkspaceStrip() }
+    }
+
+    private var sequenceDuration: some View {
+        Text(timecode(model.project.duration))
+            .font(.caption.monospacedDigit())
+            .foregroundStyle(.secondary)
+            .fixedSize()
+            .accessibilityLabel("Sequence duration")
+            .accessibilityValue(timecode(model.project.duration))
+    }
+
+    private var compactZoom: some View {
+        Menu {
+            Section("Duration " + timecode(model.project.duration)) { zoomActions }
+        } label: {
+            Image(systemName: "plus.magnifyingglass")
+                .font(.system(size: 16))
+                .frame(width: 44, height: 44)
+                .contentShape(Rectangle())
+        }
+        .accessibilityLabel("Timeline zoom")
+    }
+
+    private func standardSequenceHeader(docked: Bool) -> some View {
         HStack(spacing: 0) {
             if docked {
                 panelHeader("Sequence", note: timecode(model.project.duration), panel: .sequence)
@@ -604,18 +658,18 @@ struct EditorView: View {
                 }
                 .accessibilityLabel(showBrowser ? "Show preview" : "Show media browser")
             }
-            if let clip = model.selectedClip, let location = model.project.locate(clip.id),
-               !model.project.tracks[location.track].locked {
-                ClipLinkAction(model: model, clip: clip, compact: true)
-            } else if !docked {
-                // The appearance of Link must not collapse tab titles into icons.
-                Color.clear.frame(width: 44, height: 44).allowsHitTesting(false)
-            }
+            linkAction(reserve: !docked)
         }
-        .disabled(model.isDragging)
-        .modifier(PanelToolbar(scroll: docked && savedPanels.custom != nil))
-        .padding(.trailing, docked && savedPanels.custom != nil && arrangement.usesOriginalHeader(.sequence) ? 44 : 0)
-        .background { WorkspaceStrip() }
+    }
+
+    @ViewBuilder private func linkAction(reserve: Bool) -> some View {
+        if let clip = model.selectedClip, let location = model.project.locate(clip.id),
+           !model.project.tracks[location.track].locked {
+            ClipLinkAction(model: model, clip: clip, compact: true)
+        } else if reserve {
+            // Keep neighbouring buttons still when a clip is selected.
+            Color.clear.frame(width: 44, height: 44).allowsHitTesting(false)
+        }
     }
 
     @State private var selectionModeProject: UUID?
@@ -639,11 +693,15 @@ struct EditorView: View {
         .accessibilityIdentifier("timeline.multiselect")
     }
 
+    @ViewBuilder private var zoomActions: some View {
+        Button("Zoom in timeline", systemImage: "plus") { timelineZoom.surface?.changeZoom(.wider) }
+        Button("Zoom out timeline", systemImage: "minus") { timelineZoom.surface?.changeZoom(.narrower) }
+        Button("Fit sequence", systemImage: "arrow.left.and.right") { timelineZoom.surface?.changeZoom(.fit) }
+    }
+
     private var zoomMenu: some View {
         Menu {
-            Button("Zoom in timeline", systemImage: "plus") { timelineZoom.surface?.changeZoom(.wider) }
-            Button("Zoom out timeline", systemImage: "minus") { timelineZoom.surface?.changeZoom(.narrower) }
-            Button("Fit sequence", systemImage: "arrow.left.and.right") { timelineZoom.surface?.changeZoom(.fit) }
+            zoomActions
         } label: {
             Label("Timeline zoom", systemImage: "plus.magnifyingglass").frame(minHeight: 44)
         }

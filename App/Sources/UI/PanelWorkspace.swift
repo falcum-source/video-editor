@@ -163,19 +163,35 @@ struct PanelWorkspace<Content: View>: View {
     }
 }
 
-struct PanelToolbar: ViewModifier {
-    let scroll: Bool
+/// Keep a grip out of the native scroll recognizer. Otherwise revealing a tool
+/// by swiping the title can also drop the panel on the neighbouring tab.
+struct PanelToolbar<Tools: View>: View {
+    let pane: EditorPane
+    let originalHeader: Bool
+    @ViewBuilder let tools: (CGFloat) -> Tools
 
-    func body(content: Content) -> some View {
-        if scroll {
+    var body: some View {
+        HStack(spacing: 0) {
+            if originalHeader {
+                WorkspaceTab(title: pane.rawValue, selected: true, adaptivePane: pane)
+                    .modifier(PanelTabDrag(pane: pane))
+                    .accessibilityLabel("Move \(pane.rawValue)")
+                    .accessibilityHint("Drag onto another panel or use the Layout menu.")
+                    .accessibilityAddTraits(.isHeader)
+                    .help(pane.rawValue)
+                    .layoutPriority(1)
+            }
             GeometryReader { area in
                 ScrollView(.horizontal, showsIndicators: false) {
-                    content.frame(minWidth: area.size.width)
+                    tools(area.size.width)
+                        .frame(minWidth: area.size.width, minHeight: 44, alignment: .trailing)
                 }
+                .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
+                .accessibilityIdentifier("panel.tools." + pane.rawValue)
             }
-            .frame(height: 44)
-        } else {
-            content
+            .frame(minWidth: 44)
         }
+        .frame(height: 44)
+        .padding(.trailing, originalHeader ? 44 : 0)
     }
 }

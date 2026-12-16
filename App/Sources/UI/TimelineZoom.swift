@@ -25,8 +25,9 @@ struct TimelineZoomButtons: View {
         Button {
             zoom.surface?.changeZoom(step)
         } label: {
-            Group {
-                if step == .fit { Text("Fit") } else { Image(systemName: symbol) }
+            ViewThatFits {
+                if step == .fit { Text("Fit").fixedSize() }
+                Image(systemName: symbol).font(.system(size: 16, weight: .medium))
             }
             .frame(width: 44, height: 44)
             .contentShape(Rectangle())
