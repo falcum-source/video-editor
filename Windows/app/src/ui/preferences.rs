@@ -324,6 +324,19 @@ impl PreferencesWindow {
             let (low, high) = Prefs::TRANSITION_SECONDS;
             ui.add(egui::DragValue::new(&mut d.transition_seconds).range(low..=high).speed(0.02).suffix(" s").max_decimals(2));
             ui.end_row();
+            ui.label("Default video transition");
+            egui::ComboBox::from_id_salt("prefs default transition")
+                .selected_text(editor_core::TransitionKind::from_raw(&d.default_transition).map(|k| k.title()).unwrap_or("Cross dissolve"))
+                .show_ui(ui, |ui| {
+                    for k in editor_core::TransitionKind::ALL {
+                        if ui.selectable_label(d.default_transition == k.raw(), k.title()).clicked() { d.default_transition = k.raw().to_string(); }
+                    }
+                });
+            ui.end_row();
+            ui.label("Audio crossfade length");
+            let (low, high) = Prefs::TRANSITION_SECONDS;
+            ui.add(egui::DragValue::new(&mut d.audio_crossfade_seconds).range(low..=high).speed(0.02).suffix(" s").max_decimals(2));
+            ui.end_row();
             ui.label("Still image length");
             let (low, high) = Prefs::STILL_SECONDS;
             ui.add(egui::DragValue::new(&mut d.still_seconds).range(low..=high).speed(0.05).suffix(" s").max_decimals(2));

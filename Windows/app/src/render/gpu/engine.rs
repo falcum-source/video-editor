@@ -89,6 +89,8 @@ pub struct Engine {
     /// The NV12 pass's output, kept for the next frame of the same size (the queue runs in order, so the next
     /// frame's pass writes it only after this one's copy has read it).
     nv12_words: Option<wgpu::Buffer>,
+    /// The preview's shortcuts (`GpuRenderer::shrink_before_effects`): large blurs on a smaller picture.
+    pub fast: bool,
     /// Read-back buffers no longer waited on, for reuse.
     staging: Vec<wgpu::Buffer>,
     ops: Vec<Op>,
@@ -104,17 +106,17 @@ const IDLE_BUDGET: u64 = 512 << 20;
 fn slot_bytes(s: &Slot) -> u64 {
     let per = match s.format {
         wgpu::TextureFormat::Rgba16Float | wgpu::TextureFormat::Rgba16Unorm => 8, wgpu::TextureFormat::Rgba32Float => 16,
-        wgpu::TextureFormat::R8Unorm => 1, wgpu::TextureFormat::Rg8Unorm => 2, _ => 4,
+        wgpu::TextureFormat::R8Unorm => 1, wgpu::TextureFormat::Rg8Unorm | wgpu::TextureFormat::R16Unorm => 2, _ => 4,
     };
     s.size.0 as u64 * s.size.1 as u64 * per
 }
 
 /// Every pass, for `warm_up` and the background compile.
-const ENTRIES: [&str; 53] = [
+const ENTRIES: [&str; 54] = [
     "in_rgba8", "in_rgba16", "in_nv12", "copy", "scale", "gauss", "box_blur", "comb_line", "comb_zoom", "spin", "grow", "bloom", "sharpen",
     "vignette", "chroma_key", "grain", "pixelate", "warp", "rgb_split", "glitch", "rgb_apart", "vhs", "flash", "whiten",
     "mirror", "kaleidoscope", "lens", "posterize", "invert", "letterbox", "crop", "pad", "colourise", "outline_under",
-    "outline_over", "hdr_in", "colour", "mask_cut", "mask_redact", "subject_stretch", "subject_mix", "grade_vignette", "grade_detail", "halve", "place", "light_leak", "luma_fade", "finish",
+    "outline_over", "hdr_in", "colour", "mask_cut", "mask_redact", "subject_stretch", "subject_mix", "grade_vignette", "grade_detail", "enlarge", "halve", "place", "light_leak", "luma_fade", "finish",
     "blend", "fill", "encode", "nv12", "p010",
 ];
 
@@ -186,7 +188,7 @@ impl Engine {
         let mut engine = Engine {
             device, queue, module, layout, pipeline_layout, out_module, out_layout, out_pipeline_layout,
             pipelines: HashMap::new(), compiled: None, slots: vec![], luts: vec![], lut_ids: HashMap::new(), dummy2d, dummy3d, dummy8,
-            dummy_words, nv12_words: None, staging: vec![], ops: vec![], params: vec![], data: vec![], params_buf: None, data_buf: None,
+            dummy_words, nv12_words: None, fast: false, staging: vec![], ops: vec![], params: vec![], data: vec![], params_buf: None, data_buf: None,
         };
         // The passes every frame uses, made now so a card that can't run them is found out here.
         for entry in ["in_rgba8", "copy", "colour", "place", "blend", "fill", "finish"] { engine.pipeline(entry); }

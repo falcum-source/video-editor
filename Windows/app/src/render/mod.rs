@@ -94,9 +94,12 @@ pub fn adjust_keeping(img: &mut Image, c: &look::ColorAdjustment, source_time: T
     let basic = Basic::new(c);
     let grade = GradeOps::new(c, source_time, luts);
     let sharpen = c.grade.creative.sharpen as f32;
-    if sharpen.is_finite() && sharpen != 0.0 {
+    let sharpen = if sharpen.is_finite() { sharpen.clamp(-1.0, 1.0) } else { 0.0 };
+    let key_blur = c.grade.secondary.map_or(0.0, |s| s.blur_px(img.height));
+    if sharpen != 0.0 || key_blur >= 0.3 {
         // Sharpen works on the picture between the creative section and the curves, on display values, as the
-        // iPad's ColorGradeRenderer does: the grade in two halves around it.
+        // iPad's ColorGradeRenderer does: the grade in two halves around it. A secondary whose key is blurred
+        // needs the key of the whole picture before it is mixed: a third step.
         let above: Option<Vec<[f32; 3]>> = keep_highlights.then(|| img.px.iter().map(|p| {
             if p[3] <= 0.0 { return [0.0; 3]; }
             let mut rgb = [p[0] / p[3], p[1] / p[3], p[2] / p[3]];
@@ -109,13 +112,29 @@ pub fn adjust_keeping(img: &mut Image, c: &look::ColorAdjustment, source_time: T
             let shown = rgb.map(to_display_fast);
             grade.as_ref().map_or(shown, |g| g.before_sharpen(shown))
         });
-        grade_detail(img, sharpen.clamp(-1.0, 1.0));
+        if sharpen != 0.0 { grade_detail(img, sharpen); }
         let w = img.width;
+        let secondary = grade.as_ref().and_then(|g| g.secondary());
+        let key = match secondary.filter(|_| key_blur >= 0.3) {
+            Some(s) => {
+                img.map_colour(|shown| grade.as_ref().map_or(shown, |g| g.curves_and_wheels(shown)));
+                let keyed = Image::generate(img.width, img.height, |x, y| {
+                    let p = img.px[y * w + x];
+                    let m = if p[3] > 0.0 { s.mask([p[0] / p[3], p[1] / p[3], p[2] / p[3]]) } else { 0.0 };
+                    [m, m, m, m]
+                });
+                Some(blur::gaussian(&keyed, key_blur))
+            }
+            None => None,
+        };
         img.map(|x, y, p| {
             let a = p[3];
             if a <= 0.0 { return p; }
             let shown = [p[0] / a, p[1] / a, p[2] / a];
-            let shown = grade.as_ref().map_or(shown, |g| g.after_sharpen(shown));
+            let shown = match (&key, secondary) {
+                (Some(k), Some(s)) => s.apply_with(shown, k.px[y * w + x][0].clamp(0.0, 1.0)),
+                _ => grade.as_ref().map_or(shown, |g| g.after_sharpen(shown)),
+            };
             let up = above.as_ref().map_or([0.0; 3], |v| v[y * w + x]);
             let rgb: [f32; 3] = std::array::from_fn(|i| to_linear_fast(shown[i]) + up[i]);
             [rgb[0] * a, rgb[1] * a, rgb[2] * a, a]

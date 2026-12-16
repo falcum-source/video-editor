@@ -209,6 +209,9 @@ extension ExportQueueEngineTests {
         XCTAssertThrowsError(try model.validateExportSources(snapshot, range: first.range, video: true, audio: false))
         XCTAssertNoThrow(try model.validateExportSources(snapshot, range: last.range, video: true, audio: false))
         XCTAssertNoThrow(try model.validateExportSources(snapshot, range: first.range, video: false, audio: true))
+        try snapshot.setClipEnabled(first.id, to: false)
+        XCTAssertNoThrow(try model.validateExportSources(snapshot, range: first.range, video: true, audio: true))
+        try snapshot.setClipEnabled(first.id, to: true)
         // A readable replacement without the matching track loaded must fail too.
         snapshot.media[index].fileName = try XCTUnwrap(project.mediaItem(last.mediaID)).fileName
         XCTAssertThrowsError(try model.validateExportSources(snapshot, range: first.range, video: true, audio: false))

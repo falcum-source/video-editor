@@ -133,7 +133,10 @@ type Pictures = HashMap<PathBuf, BTreeMap<i64, Arc<Pic>>>;
 /// A layer's picture as the export's drawer takes it: bytes, or a picture left on the graphics card (then the
 /// bytes are empty and only the card renderer can draw it).
 struct Pic {
-    picture: Picture,
+    /// The decoded frame (none for a picture on the card): the card renderer reads it as it is.
+    frame: Option<Arc<Frame>>,
+    /// The export's premultiplied BGRA of it, made only when the processor draws (`picture`).
+    converted: std::sync::OnceLock<Picture>,
     card: Option<crate::media::CardFrame>,
 }
 
@@ -142,11 +145,19 @@ fn collect_pictures(layers: &[LayerInput], out: &mut Pictures) {
         if let (Some(path), Some(f)) = (&l.path, &l.picture) {
             let at = if l.kind == MediaKind::Image { 0 } else { l.clip.source_time(l.time).0 };
             out.entry(path.clone()).or_default().entry(at).or_insert_with(|| Arc::new(match &f.card {
-                Some(card) => Pic { picture: Picture { width: f.width, height: f.height, bgra: vec![], deep: None }, card: Some(card.clone()) },
-                None => Pic { picture: to_picture(f), card: None },
+                Some(card) => Pic { frame: None, converted: Default::default(), card: Some(card.clone()) },
+                None => Pic { frame: Some(f.clone()), converted: Default::default(), card: None },
             }));
         }
         collect_pictures(&l.nested, out);
+    }
+}
+
+impl Pic {
+    /// The export's picture of the frame, converted the first time it is asked for. None on the card.
+    fn picture(&self) -> Option<&Picture> {
+        let f = self.frame.as_ref()?;
+        Some(self.converted.get_or_init(|| to_picture(f)))
     }
 }
 
@@ -159,6 +170,87 @@ pub fn to_picture(f: &Frame) -> Picture {
         *d = [m(s[2]), m(s[1]), m(s[0]), s[3]];
     }
     Picture { width: f.width, height: f.height, bgra, deep: f.deep.as_ref().map(|d| d.to_vec()) }
+}
+
+/// Program frame times, for the self-test and `program_frame_times`: what one frame of `size` costs with one
+/// full-frame video clip carrying `effects` effects (a blur, a vignette, film grain, in that order) and, with
+/// `grade`, a Lumetri grade (tone, creative, curves, wheels, vignette). Each frame is a newly decoded picture, as
+/// when playing. On the card when `gpu` is given (waited for, not read back, as the window's own card shows it),
+/// else on the processor. Milliseconds: the mean, the 95th percentile, the share of frames over 1/30 s, and the
+/// mean of the processor's part before the card draws (collecting and converting the pictures).
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) fn measure_frame_times(gpu: Option<&mut crate::render::gpu::GpuRenderer>, size: (u32, u32), effects: usize, grade: bool,
+                                  frames: usize) -> (f64, f64, f64, f64) {
+    use editor_core::{Clip, MediaItem};
+    let mut p = Project::new("Frame times");
+    (p.settings.width, p.settings.height) = (size.0 as i64, size.1 as i64);
+    let mut item = MediaItem::new("clip", MediaKind::Video, "clip.mp4", Time::seconds(60.0));
+    (item.width, item.height) = (size.0 as i64, size.1 as i64);
+    let mut clip = Clip::new(item.id, Time::ZERO, Time::seconds(60.0));
+    let key = |v: f64| serde_json::json!({"value": v, "keyframes": []});
+    let all = [
+        serde_json::json!({"kind": "gaussianBlur", "enabled": true, "parameters": {"radius": key(8.0)}}),
+        serde_json::json!({"kind": "vignette", "enabled": true, "parameters": {"intensity": key(0.8), "radius": key(1.0)}}),
+        serde_json::json!({"kind": "filmGrain", "enabled": true, "parameters": {"amount": key(0.4), "size": key(1.5)}}),
+    ];
+    clip.effects = all.iter().take(effects).cloned().collect();
+    if grade {
+        clip.color = serde_json::json!({"exposure": 0.2, "lut": {"id": "builtin.tealOrange", "name": "Teal", "intensity": 0.6},
+            "grade": {"tone": {"shadows": 0.3, "highlights": -0.2}, "creative": {"vibrance": 0.4, "sharpen": 0.3},
+                      "curves": {"luma": {"points": [{"x": 0, "y": 0}, {"x": 0.4, "y": 0.35}, {"x": 1, "y": 1}]}},
+                      "gain": {"red": 0.05, "green": 0, "blue": -0.03, "luma": 0}, "vignette": {"amount": -0.4}}});
+    }
+    p.tracks[0].clips.push(clip);
+    p.media.push(item);
+    let (project, timeline) = (Arc::new(p.clone()), Arc::new(Timeline::new(&p)));
+    let luts = Arc::new(LutLibrary::new(None));
+    // Two pictures with detail, a new copy of one for each frame (made before the clock starts).
+    let n = size.0 as usize * size.1 as usize;
+    let base: [Vec<u8>; 2] = std::array::from_fn(|k| (0..n).flat_map(|i| {
+        let v = ((i + k * 37) % 251) as u8;
+        [v, 255 - v, (i / size.0 as usize % 255) as u8, 255]
+    }).collect());
+    let mut gpu = gpu;
+    let mut titles = Titles::default();
+    let (mut times, mut prep) = (vec![], vec![]);
+    for i in 0..frames + 1 {
+        let t = Time::seconds(i as f64 / 30.0);
+        let frame = Arc::new(Frame { width: size.0, height: size.1, rgba: base[i % 2].clone(), card: None, deep: None, time: t });
+        let mut fetch = |_: &Path, _: Time, _: MediaKind| Some(frame.clone());
+        let layers = build_layers(&project, &timeline, t, Path::new("media"), true, &mut fetch);
+        let scene = Scene { project: project.clone(), timeline: timeline.clone(), folder: "media".into(), layers,
+                            canvas: Canvas { width: size.0, height: size.1, frame: project.frame() }, time: t, read_back: false };
+        let started = std::time::Instant::now();
+        let prepared;
+        match gpu.as_deref_mut() {
+            Some(g) => {
+                let mut pictures = Pictures::new();
+                collect_pictures(&scene.layers, &mut pictures);
+                prepared = started.elapsed();
+                let mut kept = std::mem::take(&mut titles.kept);
+                let mut media = LayerMedia { pictures: Arc::new(pictures), titles: &mut titles };
+                let _ = export::draw_frame_gpu(g, &scene.project, &scene.timeline, &scene.folder, luts.clone(), size.0, size.1,
+                                               scene.canvas.frame, t, &mut media, &mut kept);
+                titles.kept = kept;
+                g.wait();
+            }
+            None => {
+                prepared = std::time::Duration::ZERO;
+                let _ = draw_cpu(&scene, &luts, &mut titles);
+            }
+        }
+        // The first frame makes the pipelines and pictures: not counted.
+        if i > 0 {
+            times.push(started.elapsed().as_secs_f64() * 1000.0);
+            prep.push(prepared.as_secs_f64() * 1000.0);
+        }
+    }
+    let mean = |v: &[f64]| v.iter().sum::<f64>() / v.len().max(1) as f64;
+    let mut sorted = times.clone();
+    sorted.sort_by(f64::total_cmp);
+    let p95 = sorted.get(((sorted.len() as f64 * 0.95).ceil() as usize).saturating_sub(1)).copied().unwrap_or(0.0);
+    let late = times.iter().filter(|&&t| t > 1000.0 / 30.0).count() as f64 / times.len().max(1) as f64;
+    (mean(&times), p95, late, mean(&prep))
 }
 
 /// The nearest picture there is of a file to a media time.
@@ -183,7 +275,8 @@ impl VideoSource for LayerVideo {
         self.current = self.pictures.get(&self.path).and_then(|p| nearest(p, source_time.0));
     }
     /// None for a picture on the card: the card renderer takes `card` instead.
-    fn picture(&self) -> Option<&Picture> { self.current.as_deref().filter(|p| p.card.is_none()).map(|p| &p.picture) }
+    fn picture(&self) -> Option<&Picture> { self.current.as_deref().and_then(Pic::picture) }
+    fn frame(&self) -> Option<&Frame> { self.current.as_deref().and_then(|p| p.frame.as_deref()) }
     fn card(&self) -> Option<&crate::media::CardFrame> { self.current.as_deref().and_then(|p| p.card.as_ref()) }
 }
 
@@ -211,7 +304,7 @@ impl Media for LayerMedia<'_> {
     }
 
     fn still(&mut self, path: &Path, _: u32) -> Result<Picture, String> {
-        self.pictures.get(path).and_then(|p| nearest(p, 0)).filter(|p| p.card.is_none()).map(|p| p.picture.clone())
+        self.pictures.get(path).and_then(|p| nearest(p, 0)).and_then(|p| p.picture().cloned())
             .ok_or_else(|| "not decoded yet".into())
     }
 
@@ -872,6 +965,23 @@ mod tests {
                 let mut gpu = Gpu::Headless(g);
                 let mut titles = Titles::default();
                 time(&format!("full frame on the card, read back ({w}×{h})"), 10, Box::new(|| { render(&scene, &luts, &mut titles, &mut gpu); }));
+            }
+        }
+    }
+
+    /// `cargo test -p destinova-studio --release program_frame_times -- --ignored --nocapture`: the Program
+    /// monitor's frame times (here on whatever card wgpu finds, a software one on a machine without).
+    #[test]
+    #[ignore]
+    fn program_frame_times() {
+        let Ok(mut g) = crate::render::gpu::headless(true) else { return };
+        g.shrink_before_effects = true;
+        for size in [(1920u32, 1080u32), (3840, 2160)] {
+            for (effects, grade) in [(0, false), (1, false), (3, false), (3, true)] {
+                let frames = if size.0 > 2000 { 4 } else { 8 };
+                let (mean, p95, late, prep) = measure_frame_times(Some(&mut g), size, effects, grade, frames);
+                eprintln!("card {}×{}, {effects} effects{}: mean {mean:.1} ms, 95th {p95:.1} ms, {:.0}% over 33 ms, processor part {prep:.1} ms",
+                          size.0, size.1, if grade { " + grade" } else { "" }, late * 100.0);
             }
         }
     }

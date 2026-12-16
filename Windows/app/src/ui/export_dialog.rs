@@ -430,7 +430,7 @@ fn choosing(ui: &mut egui::Ui, ctx: &egui::Context, editor: &Editor, choice: &mu
     let asked = choice.settings(p, range);
     let seconds = asked.resolved_range(p).map_or(0.0, |r| r.duration.as_seconds());
     let (settings, options, fit) = fitted(choice, asked, seconds);
-    ui.label(RichText::new("Export").font(theme::bold(theme::HEADING_SIZE)).color(Color32::WHITE));
+    super::widgets::dialog_title(ui, "Export", true);
     ui.label(RichText::new(format!("“{}”, {}", p.name, duration_text(seconds))).color(theme::TEXT_DIM).size(theme::SMALL_SIZE));
     ui.add_space(6.0);
     let base = ExportSettings::for_project(p);
@@ -566,7 +566,8 @@ fn video_rows(ui: &mut egui::Ui, p: &Project, base: &ExportSettings, settings: &
         if save.clicked() { ui.memory_mut(|m| m.data.insert_temp(id, Some(String::new()))); }
         if let Some(Some(mut name)) = ui.memory(|m| m.data.get_temp::<Option<String>>(id)) {
             let mut close = false;
-            egui::Window::new("Save preset").collapsible(false).resizable(false).anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0]).show(ui.ctx(), |ui| {
+            let mut x_open = true;
+            egui::Window::new("Save preset").open(&mut x_open).collapsible(false).resizable(false).anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0]).show(ui.ctx(), |ui| {
                 ui.label("Name for this preset");
                 let r = ui.text_edit_singleline(&mut name);
                 if !r.has_focus() && name.is_empty() { r.request_focus(); }
@@ -580,6 +581,8 @@ fn video_rows(ui: &mut egui::Ui, p: &Project, base: &ExportSettings, settings: &
                     if ui.button("Cancel").clicked() { close = true; }
                 });
             });
+            // The title bar's close button does what Cancel does.
+            if !x_open { close = true; }
             ui.memory_mut(|m| m.data.insert_temp(id, if close { None } else { Some(name) }));
         }
     });
@@ -836,7 +839,7 @@ fn launch(q: Queued) -> Stage {
 fn progress(ui: &mut egui::Ui, editor: &Editor, job: &ExportJob, output: &Path, started: Instant, cancelling: &mut bool, waiting: usize) {
     let p = job.progress();
     ui.set_width(WIDTH);
-    ui.label(RichText::new(format!("Exporting “{}”", editor.root_project().name)).font(theme::bold(theme::HEADING_SIZE)).color(Color32::WHITE));
+    super::widgets::dialog_title(ui, &format!("Exporting “{}”", editor.root_project().name), false);
     ui.label(RichText::new(output.display().to_string()).color(theme::TEXT_DIM).size(12.0));
     if waiting > 0 { ui.label(RichText::new(format!("{waiting} more waiting in the queue; Cancel stops them all")).color(theme::AMBER).size(theme::SMALL_SIZE)); }
     if let Some(encoder) = job.encoder() {
@@ -879,6 +882,7 @@ fn done(ui: &mut egui::Ui, output: &Path, missing: &[String], encoder: Option<&s
         };
     }
     if !earlier.is_empty() { ui.add_space(6.0); }
+    super::widgets::dialog_title(ui, "Export", true);
     ui.label(RichText::new(format!("{}  Saved", icons::CHECK)).font(theme::bold(theme::HEADING_SIZE)).color(Color32::from_rgb(110, 210, 130)));
     ui.label(RichText::new(output.display().to_string()).color(theme::TEXT_DIM).size(12.0));
     if let Some(encoder) = encoder {
@@ -903,6 +907,7 @@ fn done(ui: &mut egui::Ui, output: &Path, missing: &[String], encoder: Option<&s
 
 fn failed(ui: &mut egui::Ui, message: &str) -> Option<Option<Stage>> {
     let mut next = None;
+    super::widgets::dialog_title(ui, "Export", true);
     ui.label(RichText::new(format!("{}  The export didn't finish", icons::ALERT)).font(theme::bold(theme::HEADING_SIZE)).color(theme::DANGER));
     ui.add_space(4.0);
     ui.label(message);

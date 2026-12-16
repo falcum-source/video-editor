@@ -184,8 +184,32 @@ pub fn slider(ui: &mut Ui, enabled: bool, value: &mut f64, range: std::ops::Rang
 /// shadow.
 pub fn dialog_frame(ctx: &egui::Context) -> egui::Frame {
     egui::Frame::popup(&ctx.style()).fill(theme::PANEL).stroke(egui::Stroke::new(1.0_f32, theme::LINE_STRONG))
-        .inner_margin(18).corner_radius(theme::PANEL_RADIUS + 2)
+        .inner_margin(DIALOG_MARGIN).corner_radius(theme::PANEL_RADIUS + 2)
 }
+
+/// The title bar of a dialog, matching the windows' own: the name centred in bold, a close button at the right
+/// (when `closable`) and a hairline under it across the whole dialog. The close button closes the dialog the way
+/// Esc does (egui's `ui.close()`, which the dialog's `should_close` reports). For dialogs in `dialog_frame`.
+pub fn dialog_title(ui: &mut Ui, title: &str, closable: bool) {
+    let margin = DIALOG_MARGIN as f32;
+    let width = ui.available_width();
+    let (bar, _) = ui.allocate_exact_size(egui::vec2(width, theme::CONTROL + 4.0), Sense::hover());
+    let p = ui.painter();
+    p.text(bar.center(), egui::Align2::CENTER_CENTER, title, theme::bold(theme::HEADING_SIZE), Color32::WHITE);
+    p.hline(egui::Rangef::new(bar.min.x - margin, bar.max.x + margin), bar.max.y + margin / 2.0, egui::Stroke::new(1.0_f32, theme::LINE));
+    if closable {
+        let x = egui::Rect::from_center_size(egui::pos2(bar.max.x - theme::CONTROL / 2.0 + 4.0, bar.center().y), egui::vec2(theme::CONTROL, theme::CONTROL));
+        let r = ui.interact(x, ui.id().with(("dialog-close", title)), Sense::click());
+        if r.hovered() { ui.painter().rect_filled(x, theme::RADIUS, theme::HOVER); }
+        ui.painter().text(x.center(), egui::Align2::CENTER_CENTER, icons::CLOSE, FontId::proportional(theme::ICON_SIZE), if r.hovered() { Color32::WHITE } else { theme::TEXT_DIM });
+        r.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, "Close"));
+        if r.on_hover_text("Close (Esc)").clicked() { ui.close(); }
+    }
+    ui.add_space(margin);
+}
+
+/// The room inside a dialog's frame.
+pub const DIALOG_MARGIN: i8 = 18;
 
 /// A card inside a panel: a slightly lighter box with a hairline edge and rounded corners.
 pub fn card() -> egui::Frame {
@@ -261,8 +285,12 @@ pub fn tab(ui: &mut Ui, icon: &str, name: &str, on: bool, clickable: bool) -> Re
 
 /// An empty state: a large faint icon in a soft circle, a heading and a line of help, centred in the space left.
 pub fn empty_state(ui: &mut Ui, icon: &str, heading: &str, help: &str) {
-    ui.vertical_centered(|ui| {
-        ui.add_space((ui.available_height() * 0.25).clamp(12.0, 80.0));
+    // A column at most 340 points wide in the middle, so the help wraps into an even block.
+    let avail = ui.available_rect_before_wrap();
+    let w = avail.width().min(340.0);
+    let column = egui::Rect::from_min_size(egui::pos2(avail.center().x - w / 2.0, avail.min.y), egui::vec2(w, avail.height()));
+    let r = ui.scope_builder(egui::UiBuilder::new().max_rect(column).layout(egui::Layout::top_down(egui::Align::Center)), |ui| {
+        ui.add_space((avail.height() * 0.2).clamp(12.0, 80.0));
         let (rect, _) = ui.allocate_exact_size(egui::vec2(56.0, 56.0), Sense::hover());
         ui.painter().circle_filled(rect.center(), 28.0, theme::SURFACE);
         ui.painter().circle_stroke(rect.center(), 28.0, egui::Stroke::new(1.0_f32, theme::LINE));
@@ -270,8 +298,9 @@ pub fn empty_state(ui: &mut Ui, icon: &str, heading: &str, help: &str) {
         ui.add_space(10.0);
         ui.label(RichText::new(heading).font(theme::bold(theme::HEADING_SIZE - 1.0)).color(theme::TEXT));
         ui.add_space(2.0);
-        ui.label(RichText::new(help).size(theme::LABEL_SIZE).color(theme::TEXT_DIM));
+        ui.add(egui::Label::new(RichText::new(help).size(theme::LABEL_SIZE).color(theme::TEXT_DIM)).halign(egui::Align::Center));
     });
+    ui.advance_cursor_after_rect(egui::Rect::from_min_max(avail.min, egui::pos2(avail.max.x, r.response.rect.max.y)));
 }
 
 /// Whether media files are there, asked of the disk at most every few seconds per file rather than on every

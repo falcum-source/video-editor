@@ -14,6 +14,7 @@ struct EditorTools: View {
     @State private var stickersOnly = false
     @State private var showExport = false
     @State private var showTitle = false
+    @State private var showSequences = false
     @State private var showTemplates = false
     @State private var soundReview = false
 
@@ -81,6 +82,12 @@ struct EditorTools: View {
                     model.player.pause()
                     showTemplates = true
                 }
+                Button("Sequences", systemImage: "rectangle.stack") {
+                    model.player.pause()
+                    showSequences = true
+                }
+                .disabled(!model.canManageSequences)
+                .accessibilityHint("Create, open or duplicate a sequence from Main.")
                 Button("Adjustment layer", systemImage: "square.3.layers.3d") {
                     model.player.pause()
                     model.addAdjustmentLayer()
@@ -95,6 +102,9 @@ struct EditorTools: View {
             }
             .accessibilityLabel("Add media")
             .disabled(model.isImporting)
+            .popover(isPresented: $showSequences) {
+                SequenceBrowser(model: model)
+            }
             .sheet(isPresented: $showTemplates) {
                 GraphicTemplateBrowser(model: model)
             }

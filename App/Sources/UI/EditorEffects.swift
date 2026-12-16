@@ -24,7 +24,7 @@ struct EditorEffects: View {
                     if controls || track.kind == .audio {
                         let words = clip.title?.text ?? ""
                         let name = model.project.mediaItem(clip.mediaID)?.name ?? "Clip"
-                        Text(words.isEmpty ? name : words)
+                        Text(clip.name ?? (words.isEmpty ? name : words))
                             .font(.footnote.weight(.semibold)).lineLimit(1)
                     }
                     if controls, model.selectedClipIsHDR {
@@ -250,6 +250,7 @@ struct EditorEffects: View {
 
     @ViewBuilder
     private func clipActions(_ clip: Clip) -> some View {
+        ClipAppearanceControls(model: model, clip: clip).id(clip.id)
         ClipLinkAction(model: model, clip: clip, compact: false).buttonStyle(.bordered)
         SceneDetectionButton(model: model, clip: clip)
         action("Duplicate clip", id: clip.id, detach: false)

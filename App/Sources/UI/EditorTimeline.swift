@@ -299,6 +299,14 @@ final class TimelineSurface: UIView, UIScrollViewDelegate {
                 self.duckingTrack?.wrappedValue = current
             })
         }
+        let trackID = track.id
+        let close = UIAction(title: "Close gaps on \(track.name)", image: UIImage(systemName: "arrow.left.to.line"),
+                             attributes: track.locked || track.timelineGapCount == 0 ? .disabled : []) { [weak self] _ in
+            guard let model = self?.model, model.isOpen else { return }
+            model.closeGaps(on: trackID)
+        }
+        close.subtitle = "Includes the leading gap. Linked tracks shift too."
+        actions.append(close)
         let sameKind = rows.filter { $0.kind == track.kind }
         if let index = sameKind.firstIndex(where: { $0.id == track.id }) {
             // Video tracks are displayed topmost first. Audio tracks use project order.

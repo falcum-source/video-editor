@@ -380,7 +380,8 @@ extension Project {
         let rate = settings.frameRate
         var out: [PlayedTransition] = []
         for i in clips.indices.dropFirst() {
-            guard let transition = clips[i].transitionIn, clips[i - 1].end == clips[i].start else { continue }
+            guard clips[i].isEnabled, clips[i - 1].isEnabled, let transition = clips[i].transitionIn,
+                  clips[i - 1].end == clips[i].start else { continue }
             // Never reaching back into the transition before (a short clip between two long transitions):
             // the half before the cut fits between that one's end and the cut.
             let free = clips[i].start - max(clips[i - 1].start, out.last?.window.end ?? .zero)

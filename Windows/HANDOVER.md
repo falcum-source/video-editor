@@ -59,6 +59,17 @@ Done: 1 detection screens; 2, 9, 17 (win-screens); 3, 5, 12, 13, 16 (win-analysi
   reference.png (before/after in Windows/design/after/); win-curves transform handles and mask editing on Program,
   graph editor and motion path; win-screens caption panel options once captions are on main.
 
+- Dec 16 early-morning jobs: win-core-edits clipboard fix (pasted compound clip keeps colliding ids) and render-time
+  adaptive preview; win-looks-core Auto colour (both cores) and before/after view; win-design one dialog title style;
+  win-parity gap audit to Windows/PARITY.md, then the top three; win-docking source patching and track targeting
+  (slots 121|122); win-screens Project panel (hover scrub, columns, search, filters); win-core-analysis optical-flow
+  slow motion on the card; win-mixer-nesting-ui the Remix screen.
+
+- Dec 16 04:30 jobs: win-mixer-nesting-ui automation lines on the timeline, then a Remix toggle on dragging a music
+  clip's end; win-gpu-render export speed on the card into the hardware encoder; win-docking timeline speed with
+  2,000 clips; win-screens title/graphic style presets; win-design 125%/150% scaling, shortcuts in tooltips, Start
+  page; win-parity drops its duplicate remix screen, then speaker labels.
+
 Still unassigned (ask the lead first): ideas welcome.
 
 ## Rules that still hold
