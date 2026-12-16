@@ -29,6 +29,7 @@ pub mod smoke;
 mod smart;
 mod sound;
 mod title;
+mod tween;
 
 #[cfg(windows)]
 mod windows_media;

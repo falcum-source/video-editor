@@ -156,6 +156,12 @@ struct ClipEditMenu: View {
             .background(Color.white.opacity(0.04))
             Divider()
             ScrollView {
+                if model.selectedClipIDs.count == 1, let clip = model.selectedClip {
+                    ClipAppearanceControls(model: model, clip: clip)
+                        .id(clip.id)
+                        .padding(.horizontal, 14)
+                        .padding(.top, 10)
+                }
                 LazyVGrid(columns: columns, spacing: 8) {
                     ForEach(menu.commands) { action in
                         let enabled = menu.enabled.contains(action.id)

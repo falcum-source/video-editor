@@ -108,6 +108,45 @@ final class SpeakerCaptureTests: XCTestCase {
         XCTAssertEqual(result?.microphone?.stream, 5)
     }
 
+    func testQuietSyllablesRequireRepeatedEvidenceFromTwoIsolatedMics() throws {
+        let gap = [Float](repeating: 0, count: 4_800)
+        let voice = gap + tone(120, gain: 0.017) + gap
+        let silence = [Float](repeating: 0, count: voice.count)
+        let bleed = [Float](repeating: 0, count: 240) + voice.dropLast(240).map { $0 * 0.06 }
+        let file = UUID()
+        XCTAssertNil(SpeakerReading.measure(voice[...]))
+        XCTAssertNil(captured(voice, silence).resolve(mediaID: file, microphoneCount: nil))
+        XCTAssertNil(captured(voice, silence).resolve(mediaID: file, microphoneCount: 3))
+        let a = try XCTUnwrap(captured(voice, bleed).resolve(mediaID: file, microphoneCount: 2))
+        let b = try XCTUnwrap(captured(bleed, voice).resolve(mediaID: file, microphoneCount: 2))
+        XCTAssertEqual(a.microphone?.stream, 2)
+        XCTAssertEqual(b.microphone?.stream, 5)
+        XCTAssertLessThan(a.level, -50)
+        let solo = [(a, 7 as Int?), (a, nil), (a, nil), (a, nil)]
+        XCTAssertEqual(SpeakerReading.labels(solo, reserved: []), [7, nil, nil, nil])
+        let both = [a, a, b, b, a, b].map { ($0, nil as Int?) }
+        XCTAssertEqual(SpeakerReading.labels(both, reserved: []), [0, 0, 1, 1, 0, 1])
+    }
+
+    func testQuietMicRejectsHumNoiseAndCompetingSpeech() {
+        let gap = [Float](repeating: 0, count: 4_800)
+        let voice = gap + tone(120, gain: 0.017) + gap
+        let silence = [Float](repeating: 0, count: voice.count)
+        let other = tone(212, gain: 0.001) + gap + gap
+        let buzz = tone(120, gain: 0.017)
+        var seed: UInt32 = 314
+        let noise = voice.map { _ -> Float in
+            seed = seed &* 1_664_525 &+ 1_013_904_223
+            return (Float(seed) / Float(UInt32.max) - 0.5) * 0.008
+        }
+        let overlap = zip(voice, gap + tone(212, gain: 0.008) + gap).map(+)
+        XCTAssertTrue(SpeechOverlap.likely(overlap[...], quietMic: true))
+        for pair in [(voice, other), (other, voice), (buzz, Array(silence.prefix(buzz.count))),
+                     (noise, silence), (overlap, silence), (voice.map { $0 * 0.1 }, silence)] {
+            XCTAssertNil(captured(pair.0, pair.1).resolve(mediaID: UUID(), microphoneCount: 2))
+        }
+    }
+
     func testCorruptedSecondTrackIsNotSilence() {
         var other = [Float](repeating: 0, count: 12000)
         other[4800] = .nan

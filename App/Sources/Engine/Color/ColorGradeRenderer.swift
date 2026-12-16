@@ -16,7 +16,7 @@ enum ColorGradeRenderer {
         let grade = color.at(sourceTime).grade.active
         guard color.lut != nil || !grade.isIdentity else { return image }
         if keepHighlights {
-            return HDRRenderer.gradeKeepingHighlights(image) {
+            return HDRRenderer.gradeKeepingHighlights(image, showingMask: grade.secondary?.showMask == true) {
                 draw($0, grade: grade, lut: color.lut, sourceTime: sourceTime)
             }
         }
@@ -65,18 +65,7 @@ enum ColorGradeRenderer {
             }
             out = kernel.apply(extent: out.extent, arguments: [out, v(grade.lift), v(grade.gamma), v(grade.gain)]) ?? out
         }
-        if let s = grade.secondary, !s.isIdentity, let kernel = secondaryKernel {
-            let turn = s.hueShift * .pi / 180
-            out = kernel.apply(extent: out.extent, arguments: [
-                out,
-                CIVector(x: CGFloat(s.hue), y: CGFloat(s.hueRange), z: CGFloat(s.hueSoftness)),
-                CIVector(x: CGFloat(s.saturationLow), y: CGFloat(s.saturationHigh), z: CGFloat(s.saturationSoftness)),
-                CIVector(x: CGFloat(s.lumaLow), y: CGFloat(s.lumaHigh), z: CGFloat(s.lumaSoftness)),
-                CIVector(x: CGFloat(cos(turn)), y: CGFloat(sin(turn))),
-                CIVector(x: CGFloat(s.saturation), y: CGFloat(s.brightness)),
-                CIVector(x: s.invert ? 1 : 0, y: s.showMask ? 1 : 0),
-            ]) ?? out
-        }
+        if let s = grade.secondary, !s.isIdentity { out = HSLSecondaryRenderer.apply(out, s) }
         if look.sharpen.isFinite, look.sharpen != 0, let kernel = detailKernel {
             let amount = min(max(look.sharpen, -1), 1)
             out = kernel.apply(extent: extent, roiCallback: { _, rect in rect.insetBy(dx: -1, dy: -1) },
@@ -120,9 +109,6 @@ enum ColorGradeRenderer {
     private static let curvesKernel: CIKernel? = EffectRenderer.library.flatMap {
         try? CIKernel(functionName: "gradeCurves", fromMetalLibraryData: $0)
     }
-    private static let secondaryKernel: CIColorKernel? = EffectRenderer.library.flatMap {
-        try? CIColorKernel(functionName: "gradeSecondary", fromMetalLibraryData: $0)
-    }
     private static let mixKernel: CIColorKernel? = EffectRenderer.library.flatMap {
         try? CIColorKernel(functionName: "gradeMix", fromMetalLibraryData: $0)
     }
@@ -135,12 +121,15 @@ enum ColorGradeRenderer {
     private static func curves(_ image: CIImage, _ curves: ColorCurves) -> CIImage {
         guard let kernel = curvesKernel else { return image }
         let tables = CurveTables.shared.tables(for: curves)
-        let table = CGRect(x: 0, y: 0, width: CurveTables.entries, height: 1)
-        let on = CIVector(x: curves.luma.isIdentity ? 0 : 1,
-                          y: curves.red.isIdentity && curves.green.isIdentity && curves.blue.isIdentity ? 0 : 1,
-                          z: curves.hueVsSaturation.isIdentity ? 0 : 1)
-        return kernel.apply(extent: image.extent, roiCallback: { index, rect in index == 0 ? rect : table },
-                            arguments: [image, tables.tone, tables.extra, on]) ?? image
+        let channels = CIVector(x: curves.luma.isIdentity ? 0 : 1, y: curves.red.isIdentity ? 0 : 1,
+                                z: curves.green.isIdentity ? 0 : 1, w: curves.blue.isIdentity ? 0 : 1)
+        let hasHue = !curves.hueVsSaturation.isIdentity || !curves.hueVsHue.isIdentity || !curves.hueVsLuma.isIdentity
+        let on = CIVector(x: hasHue ? 1 : 0, y: curves.lumaVsSaturation.isIdentity ? 0 : 1,
+                          z: curves.saturationVsSaturation.isIdentity ? 0 : 1)
+        let table = tables.tone.extent, ring = tables.hue.extent
+        return kernel.apply(extent: image.extent, roiCallback: { index, rect in
+            index == 0 ? rect : (index == 3 ? ring : table)
+        }, arguments: [image, tables.tone, tables.levels, tables.hue, channels, on]) ?? image
     }
 }
 
@@ -259,31 +248,34 @@ final class CubeCache: @unchecked Sendable {
     }
 }
 
-/// The curves baked into two small tables (see ColorKernels.metal's gradeCurves).
+/// The curves baked into three small tables (see ColorKernels.metal's gradeCurves).
 final class CurveTables: @unchecked Sendable {
     static let shared = CurveTables()
     static let entries = 256
-    struct Tables { let tone: CIImage; let extra: CIImage }
+    struct Tables { let tone: CIImage; let levels: CIImage; let hue: CIImage }
     private let lock = NSLock()
     private var made: [ColorCurves: Tables] = [:]
 
     func tables(for curves: ColorCurves) -> Tables {
         if let found = lock.withLock({ made[curves] }) { return found }
         let n = CurveTables.entries
-        let r = curves.red.baked(count: n), g = curves.green.baked(count: n), b = curves.blue.baked(count: n)
-        let luma = curves.luma.baked(count: n), hue = curves.hueVsSaturation.baked(count: n)
-        var tone = [Float](), extra = [Float]()
-        tone.reserveCapacity(n * 4); extra.reserveCapacity(n * 4)
-        for i in 0..<n {
-            tone += [Float(r[i]), Float(g[i]), Float(b[i]), 1]
-            extra += [Float(luma[i]), Float(hue[i]), 0, 1]
-        }
-        func image(_ values: [Float]) -> CIImage {
+        func image(_ red: [Double], _ green: [Double], _ blue: [Double], wrapping: Bool = false) -> CIImage {
+            let width = wrapping ? n + 1 : n
+            let values = (0..<width).map { column -> SIMD4<Float> in
+                let i = column == n ? 0 : column
+                return SIMD4(Float(red[i]), Float(green[i]), Float(blue[i]), 1)
+            }
             // No colour space: the numbers are read as they are.
-            CIImage(bitmapData: values.withUnsafeBufferPointer { Data(buffer: $0) }, bytesPerRow: n * 16,
-                    size: CGSize(width: n, height: 1), format: .RGBAf, colorSpace: nil)
+            return CIImage(bitmapData: values.withUnsafeBufferPointer { Data(buffer: $0) }, bytesPerRow: width * 16,
+                           size: CGSize(width: width, height: 1), format: .RGBAf, colorSpace: nil)
         }
-        let tables = Tables(tone: image(tone), extra: image(extra))
+        let tables = Tables(
+            tone: image(curves.red.baked(count: n), curves.green.baked(count: n), curves.blue.baked(count: n)),
+            levels: image(curves.luma.baked(count: n), curves.lumaVsSaturation.baked(count: n),
+                          curves.saturationVsSaturation.baked(count: n)),
+            hue: image(curves.hueVsSaturation.baked(count: n), curves.hueVsHue.baked(count: n),
+                       curves.hueVsLuma.baked(count: n), wrapping: true)
+        )
         lock.withLock {
             if made.count >= 32 { made.removeAll() }
             made[curves] = tables
