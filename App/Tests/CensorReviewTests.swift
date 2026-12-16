@@ -141,6 +141,27 @@ final class CensorReviewTests: XCTestCase {
         XCTAssertTrue(found.labels.isEmpty)
     }
 
+    func testBatchWarningsKeepTimeForEveryOccurrenceAndRespectExceptions() throws {
+        var p = Project(name: "Batch review")
+        let mic = MediaItem(name: "Mic", kind: .audio, fileName: "mic.wav", duration: Time(seconds: 8), hasAudio: true)
+        p.media = [mic]
+        _ = try p.insert(media: mic.id, inTrack: p.audioTracks[0].id, at: .zero)
+        let words = ["my SECRET!", "our code", "your secret", "my secret code", "their code", "my document"]
+            .enumerated().map {
+                TranscriptWord(text: $1, start: Time(seconds: Double($0)), duration: Time(seconds: 0.4))
+            }
+        let files = [mic.id: Transcript(mediaID: mic.id, locale: "en", words: words)]
+        var result = CensorReview()
+        let terms = ["secret", "code", "secret code"]
+        for (allowed, expected) in [([], [0, 1, 2, 3, 4]), (["your secret", "code"], [0, 3]),
+                                    (["code", "secret"], [])] {
+            result.checkCoverage(in: p, files: files,
+                                 rules: CaptionCleanup(profanity: .off, extraProfanity: terms, allowedWords: allowed),
+                                 sourceStreams: [:])
+            XCTAssertEqual(result.gaps.map(\.start), expected.map { Time(seconds: Double($0)) })
+        }
+    }
+
     func testOneReviewCoversOnlyIdenticalSourceSegmentsInThatClip() throws {
         var p = Project(name: "Repeated source")
         let mic = MediaItem(name: "Mic", kind: .audio, fileName: "mic.wav", duration: Time(seconds: 4), hasAudio: true)

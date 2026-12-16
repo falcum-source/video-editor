@@ -40,20 +40,26 @@ struct CensorReview: Sendable {
                                 sourceStreams: [UUID: [Int]]) {
         labels = [:]
         gaps = []
-        var seen: Set<Gap> = []
+        var pending: [String: [Gap]] = [:]
+        var uncovered: Set<Gap> = []
         let allowed = Set(rules.allowedWords.map(TranscriptSearch.token))
-        let phrases = rules.extraProfanity.map(TranscriptSearch.tokens).filter {
-            $0.count > 1 && !allowed.contains($0.joined())
-        }
-        func missedPhrase(_ text: String) -> Bool {
+        let phrases = Dictionary(grouping: rules.extraProfanity.map(TranscriptSearch.tokens).filter {
+            $0.count > 1 && !allowed.contains($0.joined()) && !$0.allSatisfy(allowed.contains)
+        }, by: { $0[0] })
+        func queue(_ gap: Gap, text: String, clipped: Bool) {
             let tokens = TranscriptSearch.tokens(text)
-            guard tokens.count > 1, !allowed.contains(tokens.joined()) else { return false }
-            if tokens.contains(where: rules.isProfane) { return true }
-            // Keep a user phrase contiguous and inside one timed segment.
-            for phrase in phrases where phrase.count <= tokens.count {
-                for i in 0...(tokens.count - phrase.count) where tokens[i...].starts(with: phrase) { return true }
+            guard !tokens.isEmpty, clipped || tokens.count > 1 else { return }
+            let whole = tokens.joined()
+            guard !allowed.contains(whole), !tokens.allSatisfy(allowed.contains) else { return }
+            for i in tokens.indices {
+                // Keep a user phrase contiguous and inside one timed segment.
+                if let choices = phrases[tokens[i]], choices.contains(where: { tokens[i...].starts(with: $0) }) {
+                    uncovered.insert(gap)
+                    return
+                }
+                if !allowed.contains(tokens[i]) { pending[tokens[i], default: []].append(gap) }
             }
-            return false
+            if clipped, tokens.count > 1 { pending[whole, default: []].append(gap) }
         }
 
         let byClip = Dictionary(grouping: hits, by: \.clipID)
@@ -87,7 +93,6 @@ struct CensorReview: Sendable {
                     continue
                 }
                 guard audible.contains(trackID), !covered.contains(Segment(range: word.range, text: word.text)),
-                      (clipped && rules.isProfane(word.text)) || missedPhrase(word.text),
                       streams.contains(where: { stream in
                           !(clip.censors ?? []).contains {
                               $0.stream == stream && $0.source.start <= from && $0.source.end >= to
@@ -98,10 +103,22 @@ struct CensorReview: Sendable {
                 let b = clip.timelineTime(atSource: to).clamped(clip.start, clip.end)
                 guard a != b else { continue }
                 let gap = Gap(clipID: clip.id, track: track.name, start: min(a, b), end: max(a, b))
-                if seen.insert(gap).inserted { gaps.append(gap) }
+                queue(gap, text: word.text, clipped: clipped)
             }
         }
-        gaps.sort { $0.start < $1.start }
+        // Ask Core once for all distinct tokens. The local one-flick slots
+        // are lookup indices only, never clip times or proposed audio edits.
+        if !pending.isEmpty {
+            let probes = pending.keys.enumerated().map { index, token in
+                TranscribedWord(text: token, start: Time(flicks: Int64(index)), duration: Time(flicks: 1))
+            }
+            for match in Project.profanityRanges(probes, cleanup: rules) {
+                let index = Int(match.start.flicks)
+                guard probes.indices.contains(index), let affected = pending[probes[index].text] else { continue }
+                uncovered.formUnion(affected)
+            }
+        }
+        gaps = uncovered.sorted { ($0.start, $0.track, $0.end) < ($1.start, $1.track, $1.end) }
     }
 }
 
