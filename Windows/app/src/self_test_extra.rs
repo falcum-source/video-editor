@@ -113,6 +113,9 @@ pub fn run_checks(folder: &Path, report: &mut Report, made: &Made) {
     report.step("split edit", |r| split_edit_check(r, folder, made));
     report.step("music remix", |r| music_remix_check(r, folder, made));
 
+    report.group("deleting a caption track");
+    report.step("delete caption track", |r| delete_caption_track_check(r, folder, made));
+
     report.group("Lumetri Auto");
     report.step("auto tone", |r| auto_tone_check(r, folder, made));
 
@@ -2218,5 +2221,53 @@ fn auto_tone_check(r: &mut Report, folder: &Path, made: &Made) -> Result<(), Str
     let after = exact_frame(&server, &after_path, 0.5, SRC_W, SRC_FPS)?;
     let (mb, ma) = (median_luma(&before), median_luma(&after));
     r.check("auto tone: the picture is brighter and nearer the middle", ma > mb + 0.05 && (ma - 0.42).abs() < (mb - 0.42).abs(), format!("median luma {mb:.3} → {ma:.3} (aim 0.42)"));
+    Ok(())
+}
+
+// MARK: Deleting a caption track
+
+/// The owner's crash, on the engine side: a captions track deleted through the editor (as the track menu does), the
+/// export without it, undo, and the export with the captions back. (The screen's part is a unit test in
+/// ui/timeline/mod.rs, which drives the real menu.)
+fn delete_caption_track_check(r: &mut Report, folder: &Path, made: &Made) -> Result<(), String> {
+    use crate::editor::Editor;
+    use analysis::captions::{add_captions, caption_tracks, CaptionStyle, TimedCaption};
+    let mut p = Project::new("Delete captions");
+    p.settings = made.project.settings.clone();
+    let video = super::win::item("pattern", &made.files.video, &made.video);
+    let vid = video.id;
+    p.media.push(video);
+    let v1 = p.tracks[0].id;
+    let c = p.insert(vid, v1, Time::ZERO, PlaceMode::NearestFree, false).map_err(|e| format!("place: {e:?}"))?.id;
+    p.trim_end(c, secs(3.0), false).map_err(|e| format!("trim: {e:?}"))?;
+    let lines = vec![TimedCaption::new("Hello there", TimeRange::new(secs(0.5), secs(1.0))), TimedCaption::new("Second line", TimeRange::new(secs(1.8), secs(1.0)))];
+    add_captions(&mut p, &lines, &CaptionStyle::default()).map_err(|e| format!("{e:?}"))?;
+    let track = *caption_tracks(&p).first().ok_or("no captions track")?;
+    let folder_project = folder.join("delete-captions-project");
+    let _ = std::fs::remove_dir_all(&folder_project);
+    std::fs::create_dir_all(crate::store::media_folder(&folder_project)).map_err(|e| e.to_string())?;
+    let mut editor = Editor::new(folder_project, p, media::AudioPlayer::new(), Arc::new(|| {}));
+    editor.seek(secs(0.7));
+    let server = FrameServer::new();
+    let changed = |path: &Path, t: f64| -> Result<usize, String> {
+        let (got, src) = (exact_frame(&server, path, t, SRC_W, SRC_FPS)?, exact_frame(&server, &made.files.video, t, SRC_W, SRC_FPS)?);
+        Ok(got.rgba.chunks_exact(4).zip(src.rgba.chunks_exact(4)).filter(|(a, b)| (0..3).map(|k| (a[k] as i32 - b[k] as i32).abs()).sum::<i32>() > 120).count())
+    };
+    let export = |r: &mut Report, name: &str, project: &Project| -> Result<PathBuf, String> {
+        let out = folder.join(format!("export-delete-captions-{}.mp4", name.replace(' ', "-")));
+        run_export(r, &format!("captions {name} export"), ExportJob::start(project.clone(), made.media.clone(), out.clone(), ExportSettings::for_project(project)))?;
+        Ok(out)
+    };
+    editor.remove_track(track);
+    r.check("delete caption track: the track is gone and the project is whole", editor.project().track(track).is_none() && editor.project().problems().is_empty(), format!("{:?}", editor.project().problems()));
+    let without = export(r, "without", editor.project())?;
+    r.check("delete caption track: the export has no captions", changed(&without, 0.8)? < 100, format!("{} pixels changed from the source", changed(&without, 0.8)?));
+    editor.undo();
+    r.check("delete caption track: undo brings the track and its captions back", editor.project().track(track).is_some_and(|t| t.clips.len() == 2) && editor.project().problems().is_empty(), "");
+    let with = export(r, "with", editor.project())?;
+    r.check("delete caption track: the export shows the captions again", changed(&with, 0.8)? > 300, format!("{} pixels changed from the source", changed(&with, 0.8)?));
+    editor.redo();
+    r.check("delete caption track: redo deletes it again", editor.project().track(track).is_none(), "");
+    editor.close();
     Ok(())
 }

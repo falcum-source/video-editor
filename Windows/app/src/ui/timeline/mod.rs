@@ -18,7 +18,7 @@ mod key_lines;
 mod track_keys;
 pub use draw::marker_colour;
 pub mod geometry;
-mod profile;
+pub(crate) mod profile;
 pub mod readouts;
 pub use profile::note_whole_frame;
 pub(super) mod thumbs;
@@ -298,7 +298,7 @@ impl Timeline {
             self.fitted = true;
         }
         let heights = &self.heights;
-        let (rows, total) = geometry::sized_rows(editor.project(), self.look.size.scale(), |id| heights.get(&id).copied());
+        let (mut rows, total) = geometry::sized_rows(editor.project(), self.look.size.scale(), |id| heights.get(&id).copied());
         let max_scroll = (total + 24.0 - areas.tracks.height()).max(0.0);
 
         self.wheel(ui, &response, max_scroll);
@@ -337,7 +337,15 @@ impl Timeline {
                 _ => MenuFor::Empty,
             } });
         }
+        // The menu can change the tracks themselves (Delete track, Add track above): the rows made above point at tracks
+        // that may be gone or moved, so they are made again before anything draws or reads them. (Deleting a track from
+        // its menu crashed the app: the drawing still went through the old rows.)
+        let tracks_before = editor.project().tracks.iter().map(|t| t.id).collect::<Vec<_>>();
         response.context_menu(|ui| self.menu_ui(ui, editor));
+        if editor.project().tracks.iter().map(|t| t.id).ne(tracks_before.iter().copied()) {
+            let heights = &self.heights;
+            rows = geometry::sized_rows(editor.project(), self.look.size.scale(), |id| heights.get(&id).copied()).0;
+        }
 
         if let Some(p) = &self.profile { p.move_view(&mut self.view); ui.ctx().request_repaint(); }
         let drawing = std::time::Instant::now();
@@ -1486,6 +1494,63 @@ mod tests {
     fn every_tool_has_its_own_key() {
         let keys: Vec<String> = Tool::ALL.iter().map(|t| shortcuts::text(t.action())).collect();
         assert_eq!(keys, vec!["V", "C", "B", "N", "Y", "U"]);
+    }
+    /// The owner's crash: Delete track in a track's menu. The menu removes the track in the middle of the frame, and
+    /// the rows made before it must not be used again. Drives the real menu: a right click on the Captions track's
+    /// header, then a click on "Delete track"; then undo and redo.
+    #[test]
+    fn deleting_a_track_from_its_menu_does_not_crash() {
+        use crate::analysis::captions::{add_captions, caption_tracks, CaptionStyle, TimedCaption};
+        use crate::media::{waveform::Waveforms, AudioPlayer};
+        let s = Time::seconds;
+        let mut project = crate::store::demo_project().unwrap();
+        let lines = vec![TimedCaption::new("Hello there", editor_core::TimeRange::new(s(0.5), s(1.0)))];
+        add_captions(&mut project, &lines, &crate::analysis::captions::CaptionStyle::default()).unwrap();
+        let _ = CaptionStyle::default();
+        let mut editor = Editor::new(std::env::temp_dir().join("destinova-delete-track"), project, AudioPlayer::new(), std::sync::Arc::new(|| {}));
+        let caption = *caption_tracks(editor.project()).first().expect("a captions track");
+        let (frames, waveforms) = (FrameServer::new(), Waveforms::new());
+        let mut tl = Timeline::default();
+        let ctx = egui::Context::default();
+        theme::apply(&ctx);
+        ctx.enable_accesskit();
+        let screen = egui::Rect::from_min_size(Pos2::ZERO, egui::vec2(1600.0, 900.0));
+        let mut run = |tl: &mut Timeline, editor: &mut Editor, events: Vec<egui::Event>| {
+            let input = egui::RawInput { screen_rect: Some(screen), events, ..Default::default() };
+            ctx.run(input, |ctx| { egui::CentralPanel::default().show(ctx, |ui| tl.ui(ui, editor, &frames, &waveforms)); })
+        };
+        for _ in 0..3 { run(&mut tl, &mut editor, vec![]); }
+        // The header of the Captions track.
+        let (areas, rows) = (tl.last_areas.expect("drawn"), tl.last_rows.clone());
+        let row = rows.iter().find(|r| editor.project().tracks[r.track].id == caption).expect("a row for it");
+        let at = Pos2::new(areas.headers.center().x, areas.tracks.min.y + row.top - tl.scroll_y + row.height / 2.0);
+        let button = |pressed| egui::Event::PointerButton { pos: at, button: egui::PointerButton::Secondary, pressed, modifiers: Default::default() };
+        run(&mut tl, &mut editor, vec![egui::Event::PointerMoved(at)]);
+        run(&mut tl, &mut editor, vec![button(true)]);
+        run(&mut tl, &mut editor, vec![button(false)]);
+        let mut menu_at = None;
+        for _ in 0..4 {
+            let out = run(&mut tl, &mut editor, vec![]);
+            if let Some(update) = &out.platform_output.accesskit_update {
+                for (_, node) in &update.nodes {
+                    if node.label() == Some("Delete track") { if let Some(b) = node.bounds() { menu_at = Some(Pos2::new(((b.x0 + b.x1) / 2.0) as f32, ((b.y0 + b.y1) / 2.0) as f32)); } }
+                }
+            }
+            if menu_at.is_some() { break; }
+        }
+        let menu_at = menu_at.expect("the track menu shows Delete track");
+        let click = |pressed| egui::Event::PointerButton { pos: menu_at, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
+        run(&mut tl, &mut editor, vec![egui::Event::PointerMoved(menu_at)]);
+        run(&mut tl, &mut editor, vec![click(true)]);
+        run(&mut tl, &mut editor, vec![click(false)]);
+        for _ in 0..4 { run(&mut tl, &mut editor, vec![]); }
+        assert!(editor.project().track(caption).is_none(), "the menu deleted the track");
+        editor.undo();
+        for _ in 0..3 { run(&mut tl, &mut editor, vec![]); }
+        assert!(editor.project().track(caption).is_some(), "undo brings it back");
+        editor.redo();
+        for _ in 0..3 { run(&mut tl, &mut editor, vec![]); }
+        assert!(editor.project().problems().is_empty());
     }
 }
 

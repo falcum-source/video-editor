@@ -101,7 +101,8 @@ pub fn paint(painter: &Painter, ctx: &egui::Context, s: &Scene, thumbs: &mut Thu
         let top = a.tracks.min.y + row.top - s.scroll_y;
         let lane = Rect::from_min_max(egui::pos2(a.lanes.min.x, top), egui::pos2(a.lanes.max.x, top + row.height));
         if !lane.intersects(a.tracks) { continue; }
-        let track = &project.tracks[row.track];
+        // Rows older than the project (a track just deleted) are skipped, never indexed.
+        let Some(track) = project.tracks.get(row.track) else { continue };
         let audio = audio_index(project, row.track);
         // Lanes: sound tracks a shade apart from picture tracks, a hairline between tracks.
         if track.kind == TrackKind::Audio { lanes.rect_filled(lane, 0, LANE_AUDIO); }
