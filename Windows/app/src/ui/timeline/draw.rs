@@ -110,6 +110,7 @@ pub fn paint(painter: &Painter, ctx: &egui::Context, s: &Scene, thumbs: &mut Thu
             let state = if selected == Some(clip.id) || picked.contains(&clip.id) { Pick::Selected } else if linked.contains(&clip.id) { Pick::Linked } else { Pick::None };
             let item = items.get(&clip.media_id).copied();
             draw_clip(&lanes, ctx, s, project, track, audio, clip, item, rect, state, thumbs, files);
+            if let Some(item) = item { clip_markers(&lanes, s, item, clip, rect); }
         }
         // Transitions and the selected clip's fade handles go over the clips beside them.
         for clip in &track.clips[geometry::visible_clips(&track.clips, s.view.start(), s.view.end())] {
@@ -475,10 +476,17 @@ fn ruler(painter: &Painter, s: &Scene, project: &Project) {
     p.line_segment([egui::pos2(end, r.min.y + 4.0), egui::pos2(end, r.max.y)], Stroke::new(1.0_f32, Color32::from_white_alpha(50)));
     // Markers: a pin under the labels in its colour, its name beside it, and a faint line down through the tracks.
     let lanes = painter.with_clip_rect(s.areas.lanes);
-    for m in project.markers.iter().filter(|m| m.time >= s.view.start() && m.time <= s.view.end()) {
+    for m in project.markers.iter().filter(|m| m.time + crate::ui::marker_extras::duration_of(m) >= s.view.start() && m.time <= s.view.end()) {
         let (colour, _) = marker_colour(m.color);
         let x = s.view.x(m.time);
         let top = r.max.y - 15.0;
+        // A range marker: a band along the ruler to its end, and a faint wash over the tracks.
+        let length = crate::ui::marker_extras::duration_of(m);
+        if length > Time::ZERO {
+            let end = s.view.x(m.time + length);
+            p.rect_filled(Rect::from_min_max(egui::pos2(x, top + 2.0), egui::pos2(end, top + 8.0)), 2, colour.gamma_multiply(0.55));
+            lanes.rect_filled(Rect::from_min_max(egui::pos2(x, s.areas.lanes.min.y), egui::pos2(end, s.areas.lanes.max.y)), 0, colour.gamma_multiply(0.06));
+        }
         let pin = vec![egui::pos2(x - 5.0, top), egui::pos2(x + 5.0, top), egui::pos2(x + 5.0, top + 8.0),
             egui::pos2(x, top + 13.0), egui::pos2(x - 5.0, top + 8.0)];
         p.add(egui::Shape::convex_polygon(pin, colour, Stroke::new(1.0_f32, Color32::from_black_alpha(120))));
@@ -491,6 +499,18 @@ fn ruler(painter: &Painter, s: &Scene, project: &Project) {
             p.galley(tag.min + egui::vec2(4.0, 1.0), g, colour);
         }
         lanes.line_segment([egui::pos2(x, s.areas.lanes.min.y), egui::pos2(x, s.areas.lanes.max.y)], Stroke::new(1.0_f32, colour.gamma_multiply(0.22)));
+    }
+}
+
+/// A file's clip markers on one of its clips: a small pin at the top of the clip in the marker's colour.
+fn clip_markers(p: &Painter, s: &Scene, item: &MediaItem, clip: &Clip, rect: Rect) {
+    if rect.width() < 12.0 || !item.extra.contains_key("markers") { return; }
+    for (t, m) in crate::ui::marker_extras::markers_in_clip(item, clip) {
+        let x = s.view.x(t);
+        let (colour, _) = marker_colour(m.color);
+        let top = rect.min.y + 1.0;
+        let pin = vec![egui::pos2(x - 4.0, top), egui::pos2(x + 4.0, top), egui::pos2(x + 4.0, top + 6.0), egui::pos2(x, top + 10.0), egui::pos2(x - 4.0, top + 6.0)];
+        p.add(egui::Shape::convex_polygon(pin, colour, Stroke::new(1.0_f32, Color32::from_black_alpha(140))));
     }
 }
 
