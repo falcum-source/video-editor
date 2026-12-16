@@ -1572,16 +1572,25 @@ public var lut: LUTReference?         // the creative look; nil for none
 public var grade: ColorGrade          // .identity: nothing
 public var isBasicOnly: Bool          // no look and no grade
 ```
-Order of drawing (after the clip's effects, before its masks), all on display colours (Rec. 709 encoded):
-1. Basic: exposure, contrast, saturation, temperature, tint (as before).
-2. Colour match (`grade.match`, from "Match to").
-3. Creative look (`lut`, mixed in by its intensity).
-4. Curves: luma curve, then red, green, blue curves, then hue vs saturation.
-5. Colour wheels: gain, then lift, then gamma.
-6. HSL secondary.
+Preview and export apply colour after the clip’s effects and before its masks. The grade operates in
+Rec. 709 display space. The renderer uses `grade.active` so sections in `grade.off` keep their stored
+values when bypassed. The six switches control tone, creative adjustments, curves, wheels, HSL secondary
+and vignette. Bypassing creative adjustments leaves the separate LUT in place.
 
-The maths of 2–6 is in the core (`ColorAdjustment.applyGrade(_:lut:intensity:)`, tested on Linux); the engine's
-Metal kernels (`Color/ColorKernels.metal`) do the same on the graphics chip.
+1. Basic exposure, contrast, saturation, temperature and tint
+2. Tone adjustments for highlights, shadows, whites and blacks
+3. Colour match
+4. LUT mixed by intensity at the clip’s source time
+5. Creative vibrance, faded film and split tints
+6. Luma, red, green, blue and hue vs saturation curves
+7. Gain, lift and gamma wheels
+8. HSL secondary
+9. Creative sharpening or softening
+10. Vignette
+
+`ColorAdjustment.applyGrade(_:lut:intensity:)` supplies the reference for steps 2–8. The renderer
+applies detail and vignette to the picture because they depend on neighbouring pixels or position.
+The Metal kernels live in `Color/ColorKernels.metal`.
 
 ### Looks (LUTs)
 ```swift
@@ -3129,6 +3138,11 @@ voice analysis. Speaker recognition runs on device. It uses short-lived acoustic
 voiceprints. An existing transcript keeps its corrected words and source tracks. If no voice can be
 distinguished, newly recognized words remain available for review without generating a caption track.
 Correcting a selection across recordings checks all affected files before publishing the changes.
+A number assigned in two recordings cannot seed new labels, even if one recording is outside the edit.
+For separate microphones the detector compares peak and average power. When a quiet second input
+rises and falls independently of the louder voice, the detector can leave that word unlabelled.
+See [recorded digit checks](../App/Tools/SpeakerEvaluation/README.md) and
+[meeting checks](../App/Tools/MeetingEvaluation/README.md) for the limits of these estimates.
 
 The optional keys `sourceAudioStreams` and `microphoneChoiceConfirmed` in the transcript JSON record the
 recognition route and whether the editor explicitly chose it. Older transcripts use Automatic. Preserve

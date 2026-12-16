@@ -28,17 +28,10 @@ screens. The owner is not a programmer: explain things to them in plain words.
   whose rules are already in `Core/` but have no engine yet (check `Core/Sources/EditorCore` against
   `App/Sources/Engine`).
 
-## Waiting in `Core/` for the iPad renderer
-- **Lumetri tone, creative section, vignette and section switches** (`Core/Sources/EditorCore/LumetriTone.swift`,
-  `ColorGrade.swift`). They're new fields on `clip.color.grade`: `tone` (highlights, shadows, whites, blacks),
-  `creative` (vibrance, faded film, sharpen, shadow and highlight tints, tint balance), `vignette` (amount,
-  midpoint, roundness, feather), and `off` (sections switched off). The compositor doesn't draw them yet. Draw
-  `grade.active` (the grade with the switched-off sections reset), in this order: `tone.apply` first, then the match
-  and the look, then `creative.apply`, curves, wheels, secondary, which is `ColorAdjustment.applyGrade`. Then do
-  sharpen (`creative.sharpen`, on the picture) and the vignette last (`vignette.apply` with `vignette.strength` at
-  each pixel; x and y are measured from the frame's centre, in frame widths and heights). These functions are the reference: a
-  Core Image kernel should give the same numbers. All of them default to doing nothing, so old projects look the
-  same.
+## iPad grading status
+Tone, creative adjustments, vignette and the six section switches are implemented in the inspector and
+renderer. Preview and export use `grade.active` and follow the [drawing order](../effects-and-keyframes.md#looks-luts)
+described above the LUT reference. The simulator pixel tests and device HDR comparison still need verification.
 
 ## When the owner says "stop" (or "Claude is back")
 1. Commit and push what you have, even if it's unfinished (say so in the commit message).

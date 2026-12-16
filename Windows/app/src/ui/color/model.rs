@@ -6,8 +6,8 @@
 use editor_core::{Easing, EditError, Id, Project, Time};
 
 pub use editor_core::color::{
-    BuiltInLook, ColorAdjustment, ColorGrade, ColorMatch, ColorWheel, CurvePoint, GradeSection,
-    GradeVignette, HslSecondary, HueCurve, LutReference, ToneCurve, MAX_CURVE_POINTS as MAX_POINTS,
+    BuiltInLook, ColorAdjustment, ColorGrade, ColorMatch, GradeSection, ColorWheel, CurvePoint, HslSecondary, HueCurve,
+    LutReference, ToneCurve, MAX_CURVE_POINTS as MAX_POINTS,
 };
 
 type EditResult<T> = Result<T, EditError>;

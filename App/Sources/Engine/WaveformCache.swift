@@ -1,4 +1,5 @@
 import AVFoundation
+import Combine
 import CryptoKit
 import EditorCore
 
@@ -7,6 +8,7 @@ import EditorCore
 final class WaveformCache {
     private let library: MediaLibrary
     private let folder: URL
+    private let reopened = PassthroughSubject<MediaItem, Never>()
     private let queue = DispatchQueue(label: "editor.waveforms", qos: .utility)
     private let lock = NSLock()
     /// A subset mixed for analysis must never stand in for the full recording.
@@ -92,8 +94,42 @@ final class WaveformCache {
     /// else given to `completion` later on the main queue.
     @discardableResult
     func waveform(for clip: Clip, of item: MediaItem, completion: @escaping (Waveform?) -> Void) -> Waveform? {
-        let count = library.entry(item.id)?.streams.count ?? item.audioStreamCount
+        let count = matchingEntry(item)?.streams.count ?? item.audioStreamCount
         return waveform(for: item, streams: clip.audioStreams(of: count), completion: completion)
+    }
+
+    private func matchingEntry(_ item: MediaItem) -> MediaLibrary.Loaded? {
+        guard let entry = library.entry(item.id) else { return nil }
+        let actual = entry.asset.url, expected = library.url(item)
+        guard actual == expected || actual.standardizedFileURL == expected.standardizedFileURL else { return nil }
+        return entry
+    }
+
+    /// An Undo outside the recent-source cache changes the project before the file reopens.
+    /// The timeline won't get another project edit when the file is ready.
+    @MainActor
+    func sourceReopened(_ item: MediaItem) { reopened.send(item) }
+
+    /// A recycled view cancels its wait. Match both keys because relinking preserves the media ID.
+    @MainActor
+    func timelineWaveform(for clip: Clip, of item: MediaItem,
+                          receive: @escaping (Waveform?) -> Void) -> AnyCancellable? {
+        guard item.hasFile, !item.fileName.isEmpty else { return nil }
+        func request(_ cache: WaveformCache, _ count: Int) {
+            if let ready = cache.waveform(for: item, streams: clip.audioStreams(of: count), completion: receive) {
+                receive(ready)
+            }
+        }
+        if let entry = matchingEntry(item) {
+            request(self, entry.streams.count)
+            return nil
+        }
+        return reopened
+            .filter { $0.id == item.id && $0.fileName == item.fileName }
+            .first()
+            .sink { [weak self] _ in
+                if let self, let entry = self.matchingEntry(item) { request(self, entry.streams.count) }
+            }
     }
 
     /// Several streams of a file drawn as one (`Waveform.combined`), kept once made.

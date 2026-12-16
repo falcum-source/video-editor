@@ -33,7 +33,10 @@ extension EditorModel {
             }
             // Freeze the same tracks for recognition and speaker measurement. A relink or
             // another window changing a transcript must never redirect a scan in progress.
-            let recorded = Set(missing).union(snapshot.timelineWords(original).map(\.mediaID))
+            // A word spanning several short cuts can belong to no single clip. Use the
+            // caption mapping for both source validation and measurement.
+            let savedWords = CaptionTranscript.words(snapshot, files: original)
+            let recorded = Set(missing).union(savedWords.map(\.mediaID))
             let saved = Dictionary(uniqueKeysWithValues: recorded.compactMap { id in
                 transcripts.sourceStreams(id).map { (id, $0) }
             })
@@ -78,7 +81,7 @@ extension EditorModel {
                 }
             }
             let start = missing.isEmpty ? 0.0 : 0.6
-            let timeline = snapshot.timelineWords(working)
+            let timeline = missing.isEmpty ? savedWords : CaptionTranscript.words(snapshot, files: working)
             let grouped = Dictionary(grouping: timeline, by: \.mediaID)
             var seen = Set<UUID>()
             let ids = timeline.map(\.mediaID).filter { seen.insert($0).inserted }
@@ -198,15 +201,21 @@ extension EditorModel {
 
     static func reservedSpeakerIDs(in files: [UUID: Transcript], observed: Set<Int>) -> Set<Int> {
         var reserved = Set<Int>()
+        var previousFiles = Set<Int>()
         for file in files.values {
             for (id, raw) in file.speakers.prefix(64).enumerated() {
                 let name = raw.trimmingCharacters(in: .whitespacesAndNewlines)
                 if !name.isEmpty, name != "Speaker \(id + 1)" { reserved.insert(id) }
             }
-            // Measured, unnamed speakers can anchor a returning voice. Other assigned numbers stay taken.
+            // A shared number is ambiguous even if only one of its recordings
+            // has a measurable word in this edit. Preserve both manual assignments.
+            var assigned = Set<Int>()
             for word in file.words {
-                if let id = word.speaker, !observed.contains(id) { reserved.insert(id) }
+                if let id = word.speaker { assigned.insert(id) }
             }
+            reserved.formUnion(assigned.subtracting(observed))
+            reserved.formUnion(assigned.intersection(previousFiles))
+            previousFiles.formUnion(assigned)
         }
         return reserved
     }

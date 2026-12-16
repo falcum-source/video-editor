@@ -12,6 +12,27 @@ use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 use std::sync::RwLock;
 
+/// How times are shown.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub enum TimeDisplay {
+    /// Hours:minutes:seconds:frames.
+    #[default]
+    Timecode,
+    /// The number of the frame, from 0.
+    Frames,
+}
+
+impl TimeDisplay {
+    pub const ALL: [TimeDisplay; 2] = [TimeDisplay::Timecode, TimeDisplay::Frames];
+    pub fn title(self) -> &'static str { match self { TimeDisplay::Timecode => "Timecode (00:00:03:12)", TimeDisplay::Frames => "Frames (108)" } }
+}
+
+/// True while times are shown as frame numbers; read by every clock, so it is an atomic, not the whole preferences.
+static FRAMES: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub fn frames_display() -> bool { get(); FRAMES.load(std::sync::atomic::Ordering::Relaxed) }
+
 /// What draws the preview.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
@@ -63,6 +84,13 @@ pub struct Prefs {
     /// Windows' id of the microphone voice-overs are recorded from; None: Windows' default.
     pub microphone: Option<String>,
     /// View > Timeline: the pictures on clips, the waveform style and the track size.
+    /// "Play around" starts this long before the playhead and stops this long after it, seconds.
+    pub pre_roll_seconds: f64,
+    pub post_roll_seconds: f64,
+    /// How times are written: 00:00:03:12, or the frame's number.
+    pub time_display: TimeDisplay,
+    /// Windows' id of the speakers or headphones the sound plays on; None: Windows' default.
+    pub audio_output: Option<String>,
     pub timeline_look: crate::ui::TimelineLook,
 }
 
@@ -71,7 +99,7 @@ impl Default for Prefs {
         Prefs {
             autosave_minutes: 5, autosave_keep: 10, preview_quality: Default::default(), renderer: Renderer::Auto,
             cache_folder: None, cache_limit_gb: crate::render_cache::store::DEFAULT_LIMIT as f64 / 1e9, transition_seconds: 1.0,
-            still_seconds: 5.0, snap: true, check_updates: true, ui_scale: 1.0, high_contrast: false, microphone: None, library_folder: None, timeline_look: Default::default(),
+            still_seconds: 5.0, snap: true, check_updates: true, ui_scale: 1.0, high_contrast: false, microphone: None, library_folder: None, timeline_look: Default::default(), pre_roll_seconds: 2.0, post_roll_seconds: 2.0, time_display: TimeDisplay::Timecode, audio_output: None,
         }
     }
 }
@@ -83,6 +111,7 @@ impl Prefs {
     pub const TRANSITION_SECONDS: (f64, f64) = (0.1, 10.0);
     pub const STILL_SECONDS: (f64, f64) = (0.5, 60.0);
     pub const UI_SCALE: (f64, f64) = (0.9, 1.5);
+    pub const ROLL_SECONDS: (f64, f64) = (0.0, 30.0);
 
     /// Every value within its range (a hand-edited file can hold anything).
     pub fn tidied(mut self) -> Prefs {
@@ -94,6 +123,9 @@ impl Prefs {
         self.transition_seconds = fit(self.transition_seconds, Self::TRANSITION_SECONDS, d.transition_seconds);
         self.still_seconds = fit(self.still_seconds, Self::STILL_SECONDS, d.still_seconds);
         self.ui_scale = fit(self.ui_scale, Self::UI_SCALE, d.ui_scale);
+        self.pre_roll_seconds = fit(self.pre_roll_seconds, Self::ROLL_SECONDS, d.pre_roll_seconds);
+        self.post_roll_seconds = fit(self.post_roll_seconds, Self::ROLL_SECONDS, d.post_roll_seconds);
+        if self.audio_output.as_ref().is_some_and(|f| f.is_empty()) { self.audio_output = None; }
         if self.cache_folder.as_ref().is_some_and(|f| f.as_os_str().is_empty()) { self.cache_folder = None; }
         if self.library_folder.as_ref().is_some_and(|f| f.as_os_str().is_empty()) { self.library_folder = None; }
         self
@@ -125,12 +157,14 @@ pub fn get() -> Prefs {
     if let Some(p) = CURRENT.read().ok().and_then(|c| c.clone()) { return p; }
     // Tests never read this PC's file.
     let loaded = if cfg!(test) { Prefs::default() } else { Prefs::load() };
+    FRAMES.store(loaded.time_display == TimeDisplay::Frames, std::sync::atomic::Ordering::Relaxed);
     if let Ok(mut c) = CURRENT.write() { c.get_or_insert(loaded).clone() } else { loaded }
 }
 
 /// Uses these from now on and keeps them in the file.
 pub fn set(prefs: Prefs) -> Result<(), String> {
     let prefs = prefs.tidied();
+    FRAMES.store(prefs.time_display == TimeDisplay::Frames, std::sync::atomic::Ordering::Relaxed);
     if let Ok(mut c) = CURRENT.write() { *c = Some(prefs.clone()); }
     if cfg!(test) { return Ok(()); }
     prefs.save()
@@ -183,6 +217,15 @@ pub fn cache_limit() -> u64 { (get().cache_limit_gb * 1e9) as u64 }
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_new_playback_and_time_preferences_have_defaults_and_limits() {
+        let p: Prefs = serde_json::from_str(r#"{"autosaveMinutes": 3}"#).unwrap();
+        assert_eq!((p.pre_roll_seconds, p.post_roll_seconds, p.time_display, p.audio_output.clone()), (2.0, 2.0, TimeDisplay::Timecode, None));
+        let wild: Prefs = serde_json::from_str(r#"{"preRollSeconds": 900, "postRollSeconds": -4, "timeDisplay": "frames", "audioOutput": ""}"#).unwrap();
+        let wild = wild.tidied();
+        assert_eq!((wild.pre_roll_seconds, wild.post_roll_seconds, wild.time_display, wild.audio_output), (30.0, 0.0, TimeDisplay::Frames, None));
+    }
+
     use super::*;
 
     #[test]

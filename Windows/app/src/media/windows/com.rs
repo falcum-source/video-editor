@@ -166,6 +166,52 @@ pub fn open_reader(path: &Path, video: bool, gpu: Option<&IMFDXGIDeviceManager>)
     }
 }
 
+/// One sound track of a file as the reader knows it.
+pub struct AudioTrack {
+    /// Its stream number in the reader.
+    pub stream: u32,
+    pub channels: usize,
+    /// The name the file gives it ("Mic", "Game"), when it gives one.
+    pub name: Option<String>,
+    pub language: Option<String>,
+}
+
+/// A text attribute of a stream (its name, its language) as the file states it.
+fn stream_text(reader: &IMFSourceReader, stream: u32, key: &GUID) -> Option<String> {
+    use windows::Win32::System::Com::{CoTaskMemFree, StructuredStorage::PropVariantToStringAlloc};
+    // SAFETY: the attribute is read into a variant that is cleared when dropped; the string it gives is freed once read.
+    unsafe {
+        let value = Variant(reader.GetPresentationAttribute(stream, key).ok()?);
+        let text = PropVariantToStringAlloc(&value.0).ok()?;
+        let s = text.to_string().ok();
+        CoTaskMemFree(Some(text.0 as *const _));
+        s.map(|s| s.trim().to_string()).filter(|s| !s.is_empty())
+    }
+}
+
+/// A file's sound tracks in order. A file with one sound track gives one; a file without sound, none. (Track 0 is
+/// what `MF_SOURCE_READER_FIRST_AUDIO_STREAM` reads.)
+pub fn audio_tracks(reader: &IMFSourceReader) -> Vec<AudioTrack> {
+    use windows::Win32::Media::MediaFoundation::{MFMediaType_Audio, MF_MT_AUDIO_NUM_CHANNELS, MF_MT_MAJOR_TYPE, MF_SD_LANGUAGE, MF_SD_STREAM_NAME};
+    let mut out = vec![];
+    for stream in 0..64u32 {
+        // SAFETY: plain getters on a reader we hold; an error means there is no such stream.
+        let Ok(t) = (unsafe { reader.GetNativeMediaType(stream, 0) }) else { break };
+        let is_audio = unsafe { t.GetGUID(&MF_MT_MAJOR_TYPE) }.is_ok_and(|g| g == MFMediaType_Audio);
+        if is_audio {
+            let channels = unsafe { t.GetUINT32(&MF_MT_AUDIO_NUM_CHANNELS) }.unwrap_or(0) as usize;
+            out.push(AudioTrack { stream, channels, name: stream_text(reader, stream, &MF_SD_STREAM_NAME), language: stream_text(reader, stream, &MF_SD_LANGUAGE) });
+        }
+    }
+    out
+}
+
+/// The reader's stream number of the file's `ordinal`-th sound track (0: the first).
+pub fn audio_stream_number(reader: &IMFSourceReader, ordinal: usize) -> Option<u32> {
+    if ordinal == 0 { return Some(windows::Win32::Media::MediaFoundation::MF_SOURCE_READER_FIRST_AUDIO_STREAM.0 as u32); }
+    audio_tracks(reader).get(ordinal).map(|t| t.stream)
+}
+
 /// Seeks a reader to `hns` (100 ns units).
 pub fn seek(reader: &IMFSourceReader, hns: i64) -> windows::core::Result<()> {
     let pos = Variant::i64(hns.max(0));
