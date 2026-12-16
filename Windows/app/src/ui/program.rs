@@ -516,23 +516,32 @@ pub struct Drawn {
     pub scopes: Option<Measured>,
 }
 
-/// Copies the renderer's frame (reused for the next one) into a texture of its own that egui shows. It is made
-/// sRGB, so egui reads the Rec. 709 values as they are meant to be shown.
+/// Copies the renderer's frame (reused for the next one) into a texture of its own that egui shows.
 fn keep_on_card(state: &eframe::egui_wgpu::RenderState, frame: &wgpu::Texture) -> CardFrame {
+    let (id, texture) = shown_on_card(&state.device, &state.queue, &mut state.renderer.write(), frame);
+    CardFrame { id, _texture: texture, state: state.clone() }
+}
+
+/// The renderer's frame copied into a texture registered with egui. egui's renderer reads a texture's values as
+/// they are to be shown (its shader samples them as display values) and wants `Rgba8Unorm`: the Rec. 709 bytes
+/// go in as they are. An sRGB texture would have them turned into light when sampled, which egui then shows as
+/// if they were display values: everything far too dark.
+fn shown_on_card(device: &wgpu::Device, queue: &wgpu::Queue, renderer: &mut eframe::egui_wgpu::Renderer,
+                 frame: &wgpu::Texture) -> (egui::TextureId, wgpu::Texture) {
     let size = frame.size();
-    let texture = state.device.create_texture(&wgpu::TextureDescriptor {
+    let texture = device.create_texture(&wgpu::TextureDescriptor {
         label: Some("program monitor frame"),
         size, mip_level_count: 1, sample_count: 1, dimension: wgpu::TextureDimension::D2,
-        format: wgpu::TextureFormat::Rgba8UnormSrgb,
+        format: wgpu::TextureFormat::Rgba8Unorm,
         usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
         view_formats: &[],
     });
-    let mut encoder = state.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("program monitor copy") });
+    let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("program monitor copy") });
     encoder.copy_texture_to_texture(frame.as_image_copy(), texture.as_image_copy(), size);
-    state.queue.submit([encoder.finish()]);
+    queue.submit([encoder.finish()]);
     let view = texture.create_view(&Default::default());
-    let id = state.renderer.write().register_native_texture(&state.device, &view, wgpu::FilterMode::Linear);
-    CardFrame { id, _texture: texture, state: state.clone() }
+    let id = renderer.register_native_texture(device, &view, wgpu::FilterMode::Linear);
+    (id, texture)
 }
 
 fn has_neighbours(layers: &[LayerInput]) -> bool {
@@ -839,6 +848,62 @@ mod tests {
     use super::*;
     use editor_core::{MediaItem, TrackKind, Transition, TransitionKind};
     use std::time::Duration;
+
+    /// The card's frame shows on screen with the values it has: a grey ramp copied as the Program monitor copies
+    /// it, drawn by egui's own renderer into a display-valued target like the window's, comes back unchanged (an
+    /// sRGB texture made it far too dark: 50% grey showed at about 21%).
+    #[test]
+    fn the_card_frame_shows_with_its_own_values() {
+        use eframe::egui_wgpu::{Renderer, RendererOptions, ScreenDescriptor};
+        let Some((_turn, gpu)) = crate::render::gpu::test_renderer() else { return };
+        let (device, queue) = (gpu.device(), gpu.queue());
+        let (w, h) = (256u32, 4u32);
+        let ramp: Vec<u8> = (0..w * h).flat_map(|i| { let v = (i % w) as u8; [v, v, v, 255] }).collect();
+        let size = wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 };
+        let texture = |usage| device.create_texture(&wgpu::TextureDescriptor {
+            label: None, size, mip_level_count: 1, sample_count: 1, dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba8Unorm, usage, view_formats: &[],
+        });
+        // The renderer's frame (Rec. 709 values, `Rgba8Unorm`).
+        let frame = texture(wgpu::TextureUsages::COPY_SRC | wgpu::TextureUsages::COPY_DST);
+        queue.write_texture(frame.as_image_copy(), &ramp,
+                            wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(w * 4), rows_per_image: Some(h) }, size);
+        let mut egui = Renderer::new(device, wgpu::TextureFormat::Rgba8Unorm, RendererOptions { dithering: false, ..Default::default() });
+        let (id, _kept) = shown_on_card(device, queue, &mut egui, &frame);
+        // Drawn over the whole of a window-like target, a pixel of the frame to a pixel of the screen.
+        let target = texture(wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC);
+        let mut mesh = egui::Mesh::with_texture(id);
+        let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(w as f32, h as f32));
+        mesh.add_rect_with_uv(rect, egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)), egui::Color32::WHITE);
+        let jobs = [egui::ClippedPrimitive { clip_rect: rect, primitive: egui::epaint::Primitive::Mesh(mesh) }];
+        let screen = ScreenDescriptor { size_in_pixels: [w, h], pixels_per_point: 1.0 };
+        let mut encoder = device.create_command_encoder(&Default::default());
+        let extra = egui.update_buffers(device, queue, &mut encoder, &jobs, &screen);
+        {
+            let view = target.create_view(&Default::default());
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: None,
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &view, resolve_target: None, depth_slice: None,
+                    ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::BLACK), store: wgpu::StoreOp::Store },
+                })],
+                ..Default::default()
+            }).forget_lifetime();
+            egui.render(&mut pass, &jobs, &screen);
+        }
+        let read = device.create_buffer(&wgpu::BufferDescriptor {
+            label: None, size: (w * h * 4) as u64, usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ, mapped_at_creation: false,
+        });
+        encoder.copy_texture_to_buffer(target.as_image_copy(),
+            wgpu::TexelCopyBufferInfo { buffer: &read, layout: wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(w * 4), rows_per_image: Some(h) } },
+            size);
+        queue.submit(extra.into_iter().chain([encoder.finish()]));
+        read.slice(..).map_async(wgpu::MapMode::Read, |_| {});
+        let _ = device.poll(wgpu::PollType::wait_indefinitely());
+        let shown = read.slice(..).get_mapped_range().to_vec();
+        let worst = shown.iter().zip(&ramp).map(|(a, b)| (*a as i32 - *b as i32).abs()).max().unwrap();
+        assert!(worst <= 1, "the frame shows changed by up to {worst}: 128 shows as {}", shown[(128 + w) as usize * 4]);
+    }
 
     fn s(x: f64) -> Time { Time::seconds(x) }
 
