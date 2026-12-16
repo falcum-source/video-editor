@@ -17,8 +17,8 @@ pub struct StagePlan {
     pub effects: Vec<AudioEffect>,
     pub gain: f32,
     pub pan: f64,
-    /// The sound after this stage is what the track's meter shows.
-    pub track_meter: bool,
+    /// The meter that shows the sound after this stage (`TrackPeaks`' slot: a track's, or a submix's).
+    pub meter: Option<usize>,
 }
 
 /// A heard track's lane and the paths it takes.
@@ -41,13 +41,13 @@ struct Stage {
     chain: EffectChain,
     gain: f32,
     pan: (f32, f32),
-    track_meter: bool,
+    meter: Option<usize>,
 }
 
 impl Stage {
     fn new(plan: &StagePlan, rate: u32, ch: usize) -> Stage {
         let (l, r) = super::mix::pan_gains(plan.pan);
-        Stage { chain: EffectChain::new(&plan.effects, rate, ch), gain: plan.gain, pan: (l as f32, r as f32), track_meter: plan.track_meter }
+        Stage { chain: EffectChain::new(&plan.effects, rate, ch), gain: plan.gain, pan: (l as f32, r as f32), meter: plan.meter }
     }
 
     /// Takes new settings for the same effects; false when the effects themselves differ.
@@ -56,7 +56,7 @@ impl Stage {
         let (l, r) = super::mix::pan_gains(plan.pan);
         self.gain = plan.gain;
         self.pan = (l as f32, r as f32);
-        self.track_meter = plan.track_meter;
+        self.meter = plan.meter;
         true
     }
 }
@@ -159,8 +159,8 @@ impl LaneMixer {
                             }
                         }
                     }
-                    if stage.track_meter {
-                        if let Some(slot) = peaks.as_deref_mut().and_then(|p| p.0.get_mut(lane.meter)) {
+                    if let Some(meter) = stage.meter {
+                        if let Some(slot) = peaks.as_deref_mut().and_then(|p| p.0.get_mut(meter)) {
                             for frame in self.work.chunks_exact(ch) {
                                 slot[0] = slot[0].max(frame[0].abs());
                                 slot[1] = slot[1].max(frame[if ch >= 2 { 1 } else { 0 }].abs());
@@ -179,7 +179,7 @@ mod tests {
     use super::*;
     use crate::media::audio_fx::AudioEffectKind;
 
-    fn stage(gain: f32, pan: f64) -> StagePlan { StagePlan { effects: vec![], gain, pan, track_meter: false } }
+    fn stage(gain: f32, pan: f64) -> StagePlan { StagePlan { effects: vec![], gain, pan, meter: None } }
 
     #[test]
     fn each_path_is_added_with_its_gains_and_pans() {
@@ -208,7 +208,7 @@ mod tests {
     #[test]
     fn the_track_meter_reads_after_its_own_stage_and_retune_keeps_the_shape() {
         let mut own = stage(0.5, 0.0);
-        own.track_meter = true;
+        own.meter = Some(0);
         let plan = Arc::new(RoutingPlan { lanes: vec![LanePlan { track: 0, meter: 0, paths: vec![vec![own.clone(), stage(0.5, 0.0)]] }] });
         let mut m = LaneMixer::new(plan.clone(), 48_000, 2, 16);
         m.begin(2);
