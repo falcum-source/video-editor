@@ -1034,6 +1034,35 @@ fn random_graph_request(rng: &mut Rng) -> (Value, Vec<(&'static str, Target)>) {
     }
 }
 
+/// A pass of fader or pan automation on a strip (mostly the master or the first tracks, so passes overlap): 1–8
+/// points at frames in the timeline, now and then two on one frame, a straight ramp (which thins to its ends) or
+/// values in and a little out of range, and rarely one that isn't a number or a parameter that isn't there.
+fn automation_request(rng: &mut Rng, op: &str) -> (Value, Vec<(&'static str, Target)>) {
+    let parameter = if rng.chance(3) { "nope" } else if rng.chance(55) { "volume" } else { "pan" };
+    let mut request = json!({"op": op, "parameter": parameter});
+    let targets = match rng.below(5) {
+        0 | 1 => { request["strip"] = json!("master"); vec![] }
+        2 | 3 => { request["strip"] = json!("track"); vec![("trackID", Target::Track(rng.below(3)))] }
+        _ => { request["strip"] = json!("submix"); vec![("submixID", Target::Submix(rng.below(4)))] }
+    };
+    if op == "setMixAutomation" {
+        let (low, high) = if parameter == "pan" { (-1.0, 1.0) } else { (0.0, 4.0) };
+        let frame = Time::PER_SECOND / 30;
+        let mut times: Vec<i64> = (0..1 + rng.below(8)).map(|_| rng.below(600) as i64 * frame).collect();
+        if times.len() > 1 && rng.chance(20) { times[1] = times[0] + rng.below(3) as i64; }
+        let ramp = rng.chance(30);
+        if ramp { times.sort(); }
+        let (from, to) = (around(rng, low, high), around(rng, low, high));
+        let (first, span) = (times[0], (times[times.len() - 1] - times[0]).max(1) as f64);
+        let points: Vec<Value> = times.iter().map(|&t| {
+            let value = if ramp { from + (to - from) * (t - first) as f64 / span } else { around(rng, low, high) };
+            json!({"time": t, "value": if rng.chance(2) { f64::NAN } else { value }})
+        }).collect();
+        request["points"] = json!(points);
+    }
+    (request, targets)
+}
+
 /// Requests for groups, the clipboard, bins, transcript edits, scene cuts and graphics.
 fn random_newer_request(rng: &mut Rng) -> (Value, Vec<(&'static str, Target)>) {
     let clip = Target::Clip(rng.below(50));
@@ -1172,7 +1201,15 @@ fn random_newer_request(rng: &mut Rng) -> (Value, Vec<(&'static str, Target)>) {
         39 | 42 => {
             let effect = vec![("mixEffect", Target::MixEffect(rng.below(10), rng.below(6)))];
             let time = json!(rng.time(30));
-            match rng.below(10) {
+            // Fader and pan automation (a recorded pass, or clearing one) takes the place of some of these, drawn
+            // from a second stream: the main one goes on as before, so the edits a seed made before still come in
+            // the same order and an old failure's seed still finds it.
+            let mut side = Rng(rng.0.rotate_left(23) ^ 0x5DEE_CE66_D1CE_4E5B | 1);
+            let automation = if side.chance(30) {
+                let op = if side.chance(80) { "setMixAutomation" } else { "clearMixAutomation" };
+                Some(automation_request(&mut side, op))
+            } else { None };
+            let request = match rng.below(10) {
                 0 | 1 => {
                     let kinds: Vec<&str> = editor_core::audio_effects::AUDIO_EFFECTS.iter().map(|k| k.raw).chain(["nope"]).collect();
                     let mut request = json!({"op": "addMixEffect", "effectKind": rng.pick(&kinds)});
@@ -1198,7 +1235,8 @@ fn random_newer_request(rng: &mut Rng) -> (Value, Vec<(&'static str, Target)>) {
                     _ => (json!({"op": "setMixVoiceMic", "voiceMic": rng.pick(&["general", "headset", "deskMic", "laptop", "phone"])}), effect),
                 },
                 _ => (json!({"op": "setTrackSolo", "solo": rng.chance(60), "exclusive": rng.chance(50)}), vec![("trackID", Target::Track(rng.below(8)))]),
-            }
+            };
+            automation.unwrap_or(request)
         }
         // Replace with clip.
         30 => {

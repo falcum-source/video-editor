@@ -6,7 +6,7 @@
 //! export's codec, so a check that fails leaves the usual export.
 //!
 //! Joined streams that were encoded differently (an encoded stretch between copied ones, two cameras) are one
-//! H.264 stream in the file: each key frame from a stream other than the first carries its own parameter sets, as
+//! H.264 or HEVC stream in the file: each key frame from a stream other than the first carries its own parameter sets, as
 //! a camera's stream does when it changes settings, so players decode it with the right ones.
 
 use super::audio_only::{self, AudioExportSettings, AudioFormat, AudioSink};
@@ -209,21 +209,14 @@ pub(super) fn run(project: &Project, folder: &Path, output: &Path, settings: &Ex
     })?;
     // The copied streams: all the export's codec. The first one's description is the file's.
     let mut stream: Option<(IMFMediaType, Vec<u8>)> = None;
-    let mut joined = false;
     for part in &parts {
-        let Part::Copy(s) = part else { joined = true; continue };
+        let Part::Copy(s) = part else { continue };
         let p = Packets::open(&s.path).map_err(|e| format!("can't read {} as it is ({})", s.path.display(), e.message()))?;
         let (subtype, header) = p.signature().ok_or("a file's stream has no description")?;
         if subtype != want { return Err("a file isn't in the export's codec".into()); }
-        match &stream {
-            None => stream = Some((p.native.clone(), header)),
-            Some((_, first)) if *first != header => joined = true,
-            _ => {}
-        }
+        if stream.is_none() { stream = Some((p.native.clone(), header)); }
     }
     let Some((native, header)) = stream else { return Err("nothing to copy".into()) };
-    // Joining streams that were encoded differently is done for H.264 only (checked by the self-test).
-    if joined && settings.codec != Codec::H264 { return Err("only H.264 is copied in part".into()); }
     for part in &parts {
         if let Part::Copy(s) = part { check(s, frame)?; }
     }
@@ -287,7 +280,7 @@ pub(super) fn run(project: &Project, folder: &Path, output: &Path, settings: &Ex
             };
             // A stream other than the file's: its parameter sets before each of its key frames.
             let own = p.signature().map(|s| s.1).unwrap_or_default();
-            let units: Vec<&[u8]> = if own != header { smart::parameter_sets(&own) } else { vec![] };
+            let units: Vec<&[u8]> = if own != header { smart::parameter_sets(&own, settings.codec == Codec::Hevc) } else { vec![] };
             while let Some((sample, t, key)) = p.next().map_err(fail)? {
                 if shared.is_cancelled() { return Err(CANCELLED.to_string()); }
                 // A copy ends on the key frame at its end; an encoded stretch's file ends with it.

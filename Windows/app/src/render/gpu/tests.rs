@@ -609,6 +609,12 @@ fn unused_sizes_are_let_go() {
     assert!(!kinds(r).contains("64x48"), "{}", kinds(r));
     r.trim();
     assert_eq!(r.engine.slots_alive(), 1, "only the last frame's canvas is kept: {}", kinds(r));
+    // A budget for idle pictures: the longest unused go first, what is in use stays.
+    for _ in 0..2 { r.render_frame(&[layer(&big, &look, &luts, (64, 48))], (64, 48)); }
+    let (before, _) = r.engine.pool_bytes();
+    r.engine.keep_within(0);
+    let (after, count) = r.engine.pool_bytes();
+    assert!(after < before && count == 1, "{before} → {after} bytes, {count} left: {}", kinds(r));
 }
 
 /// Remove background with made masks: see-through, a blurred copy and a colour behind, feathered or not.

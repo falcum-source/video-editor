@@ -61,6 +61,31 @@ Basic presets and resets preserve grading animation and the LUT. Auto keys an an
 the measured frame. Section resets clear only that section’s keys. Trimmed archives shift source-time
 animation and censor intervals with the media. Run the encoded frame comparison and UI tests on a Mac.
 
+## Mixer automation: an engine job waiting for you
+The rules now keep **fader and pan automation** (written by the Windows mixer's Write, Touch and Latch modes, and
+to be written by the iPad's later). The iPad engine doesn't play it yet: until it does, an automated project
+sounds at the faders' fixed values on the iPad.
+
+Where the data is (all in `Core/Sources/EditorCore/MixRouting.swift`, timeline times, linear easing):
+- `TrackMix.volumeKeyframes` / `panKeyframes`, `Submix.volumeKeyframes` / `panKeyframes`, and
+  `MixRouting.masterVolumeKeyframes`. Volume values are linear gains (0…4, like the faders), pan −1…1.
+- `Project.mixPaths(for:)` already puts them on each `MixStage` as `gainKeyframes` and `panKeyframes`. When
+  those are not empty they replace the stage's `gain` / `pan` over time. Pre-fader sends carry none.
+- `MixPath.hasAutomation` says a path has any; `foldingGains()` never folds such a path.
+
+What `AudioLaneProgram` / `AudioEffectsTap` must do:
+1. `AudioPath` in `CompositionBuilder.swift`: a path with `hasAutomation` must go through the tap (like a path
+   with effects), not be folded into the clips' volume ramps.
+2. `AudioLaneProgram.Stage`: take the stage's `gainKeyframes` and `panKeyframes` as well as `gain` and `pan`.
+3. In the tap, per stage, after its effects: for each block, the gain and pan at the block's timeline time from
+   the keyframes (`Keyframe.value(_:at:fallback:)`, fallback the static value), ramped across the block so a
+   moving fader doesn't step (the Windows app takes the value per block of up to 256 frames the same way it does
+   for strip effects; a linear ramp between the block's start and end values is better). The meters read after
+   that, as now.
+4. A test in `App/Tests` that a lane with a volume keyframe ramp from 1 to 0 gets quieter across the stretch.
+
+The Windows app's lanes (`Windows/app/src/media/lanes.rs`) do the same and can be read as a reference.
+
 ## When the owner says "stop" (or "Claude is back")
 1. Commit and push what you have, even if it's unfinished (say so in the commit message).
 2. Update each pull request's description: what is done, what is half done, and what you would do next.

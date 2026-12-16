@@ -425,3 +425,164 @@ final class MixRoutingSilenceTests: XCTestCase {
         XCTAssertEqual(p.mixPaths(for: p.track(a1)!), [])
     }
 }
+
+/// Fader and pan automation on tracks, submixes and the master.
+final class MixAutomationTests: XCTestCase {
+    /// The frame `n` of the project, as a timeline time.
+    private func frame(_ p: Project, _ n: Int) -> Time { p.settings.frameRate.time(ofFrame: Int64(n)) }
+
+    func testAutomationWritesSnapsClampsAndKeepsTheLastOnAFrame() throws {
+        var (p, _, _, _, _, a1) = makeProject()
+        let f = p.settings.frameRate.frame
+        // Off the frame (snapped), out of range (clamped), two on frame 10 (the last wins), not in order.
+        try p.setMixAutomation([(frame(p, 20), 5), (frame(p, 10) + Time(flicks: f.flicks / 4), 0.2),
+                                (frame(p, 10), 0.4), (frame(p, 0), -1)], parameter: .volume, strip: .track(a1))
+        XCTAssertEqual(p.mixAutomation(.volume, of: .track(a1)).map(\.time), [frame(p, 0), frame(p, 10), frame(p, 20)])
+        XCTAssertEqual(p.mixAutomation(.volume, of: .track(a1)).map(\.value), [0, 0.4, 4])
+        XCTAssertEqual(p.mixAutomation(.pan, of: .track(a1)), [])
+        XCTAssertEqual(p.mixAutomationValue(.volume, strip: .track(a1), at: frame(p, 5)) ?? -1, 0.2, accuracy: 1e-12)
+        XCTAssertNil(p.mixAutomationValue(.pan, strip: .track(a1), at: frame(p, 5)))
+        XCTAssertEqual(p.problems(), [])
+        // A locked track can still have its fader automated, as it can be moved.
+        p.tracks[1].locked = true
+        try p.setMixAutomation([(frame(p, 30), -3)], parameter: .pan, strip: .track(a1))
+        XCTAssertEqual(p.mixAutomation(.pan, of: .track(a1)).map(\.value), [-1])
+    }
+
+    func testAutomationPassReplacesOnlyWhatItCovers() throws {
+        var (p, _, _, _, _, _) = makeProject()
+        let bus = p.addSubmix()
+        try p.setMixAutomation([(frame(p, 0), 1), (frame(p, 10), 0), (frame(p, 20), 1), (frame(p, 30), 0), (frame(p, 40), 1)],
+                               parameter: .pan, strip: .submix(bus.id))
+        // A second pass over frames 10…30 (both ends included) takes the place of what was there.
+        try p.setMixAutomation([(frame(p, 30), -0.5), (frame(p, 10), 0.2)], parameter: .pan, strip: .submix(bus.id))
+        let keys = p.mixAutomation(.pan, of: .submix(bus.id))
+        XCTAssertEqual(keys.map(\.time), [frame(p, 0), frame(p, 10), frame(p, 30), frame(p, 40)])
+        XCTAssertEqual(keys.map(\.value), [1, 0.2, -0.5, 1])
+        XCTAssertTrue(keys.allSatisfy { $0.easing == .linear })
+        XCTAssertEqual(p.problems(), [])
+    }
+
+    func testAutomationIsThinned() throws {
+        var (p, _, _, _, _, _) = makeProject()
+        // A steady fade recorded on every frame keeps only its two ends.
+        let ramp = (0...60).map { (time: frame(p, $0), value: 1 - Double($0) / 60) }
+        try p.setMixAutomation(ramp, parameter: .volume, strip: .master)
+        XCTAssertEqual(p.mixAutomation(.volume, of: .master).map(\.time), [frame(p, 0), frame(p, 60)])
+        // A bend keeps its corner; a wobble under the tolerance is smoothed away, one over it is kept.
+        try p.clearMixAutomation(parameter: .volume, strip: .master)
+        let bend = (0...20).map { n -> (time: Time, value: Double) in
+            let line: Double = Double(n <= 10 ? n : 20 - n) / 10
+            let wobble: Double = n == 5 ? 0.009 : n == 15 ? 0.02 : 0
+            return (frame(p, n), line + wobble)
+        }
+        try p.setMixAutomation(bend, parameter: .volume, strip: .master)
+        XCTAssertEqual(p.mixAutomation(.volume, of: .master).map(\.time), [0, 10, 14, 15, 16, 20].map { frame(p, $0) })
+        // The pan's tolerance is finer.
+        XCTAssertEqual(Project.thinned([0, 1, 2].map { Keyframe(time: frame(p, $0), value: [0, 0.007, 0][$0]) },
+                                       tolerance: MixAutomationParameter.pan.thinningTolerance).count, 3)
+        XCTAssertEqual(Project.thinned([0, 1, 2].map { Keyframe(time: frame(p, $0), value: [0, 0.007, 0][$0]) },
+                                       tolerance: MixAutomationParameter.volume.thinningTolerance).count, 2)
+    }
+
+    func testAutomationRefusalsAndClear() throws {
+        var (p, _, _, _, _, a1) = makeProject()
+        let before = p
+        let refusals: [(EditError, () throws -> Void)] = [
+            (.outOfRange, { try p.setMixAutomation([], parameter: .volume, strip: .master) }),
+            (.outOfRange, { try p.setMixAutomation([(.zero, .nan)], parameter: .volume, strip: .track(a1)) }),
+            (.outOfRange, { try p.setMixAutomation([(.zero, 0)], parameter: .pan, strip: .master) }),
+            (.outOfRange, { try p.setMixAutomation([(s(-1), 1)], parameter: .volume, strip: .master) }),
+            (.outOfRange, { try p.clearMixAutomation(parameter: .pan, strip: .master) }),
+            (.noSuchTrack, { try p.setMixAutomation([(.zero, 1)], parameter: .volume, strip: .track(UUID())) }),
+            (.noSuchTrack, { try p.setMixAutomation([(.zero, 1)], parameter: .volume, strip: .submix(UUID())) }),
+            (.noSuchTrack, { try p.clearMixAutomation(parameter: .volume, strip: .submix(UUID())) }),
+        ]
+        for (error, edit) in refusals { XCTAssertThrowsError(try edit()) { XCTAssertEqual($0 as? EditError, error) } }
+        XCTAssertEqual(p, before)
+        // Clearing what isn't there is fine; clearing the only thing set leaves no entry and no "mix".
+        try p.clearMixAutomation(parameter: .pan, strip: .track(a1))
+        try p.setMixAutomation([(.zero, 0.5), (s(1), 1)], parameter: .volume, strip: .track(a1))
+        XCTAssertFalse(p.mix.isEmpty)
+        try p.clearMixAutomation(parameter: .volume, strip: .track(a1))
+        XCTAssertNil(p.mixStore)
+        XCTAssertEqual(p, before)
+    }
+
+    func testPathsCarryAutomationButNotOnPreFaderSends() throws {
+        var (p, _, _, _, _, a1) = makeProject()
+        let bus = p.addSubmix(), verb = p.addSubmix()
+        try p.setTrackOutput(a1, to: bus.id)
+        let post = try p.addSend(from: a1, to: verb.id, level: 0.5)
+        let pre = try p.addSend(from: a1, to: verb.id, level: 0.5, preFader: true)
+        try p.setMixAutomation([(.zero, 0.5), (s(1), 1)], parameter: .volume, strip: .track(a1))
+        try p.setMixAutomation([(.zero, -1), (s(1), 1)], parameter: .pan, strip: .track(a1))
+        try p.setMixAutomation([(.zero, 2), (s(2), 0)], parameter: .volume, strip: .submix(bus.id))
+        try p.setMixAutomation([(.zero, 0.25)], parameter: .pan, strip: .submix(bus.id))
+        try p.setMixAutomation([(s(3), 0.75), (s(4), 1)], parameter: .volume, strip: .master)
+        let track = p.mixAutomation(.volume, of: .track(a1)), trackPan = p.mixAutomation(.pan, of: .track(a1))
+        let master = p.mixAutomation(.volume, of: .master)
+
+        let paths = p.mixPaths(for: p.track(a1)!)
+        XCTAssertEqual(paths.map(\.send), [nil, post.id, pre.id])
+        XCTAssertTrue(paths.allSatisfy(\.hasAutomation))
+        let main = paths[0]
+        XCTAssertEqual(main.stages.map(\.gainKeyframes), [track, p.mixAutomation(.volume, of: .submix(bus.id)), master])
+        XCTAssertEqual(main.stages.map(\.panKeyframes), [trackPan, p.mixAutomation(.pan, of: .submix(bus.id)), []])
+        // The static fader values stay as they were.
+        XCTAssertEqual(main.stages.map(\.gain), [1, 1, 1])
+        // Post-fader: the track's automation, then none on the send's level. Pre-fader: none before the level.
+        XCTAssertEqual(paths[1].stages.map(\.gainKeyframes), [track, [], [], master])
+        XCTAssertEqual(paths[1].stages[0].panKeyframes, trackPan)
+        XCTAssertEqual(paths[2].stages.map(\.gainKeyframes), [[], [], [], master])
+        XCTAssertEqual(paths[2].stages[0].panKeyframes, [])
+        // A gain that moves can't be folded into the clips' volume.
+        XCTAssertEqual(main.foldingGains().gain, 1)
+        XCTAssertEqual(main.foldingGains().path, main)
+    }
+
+    func testAutomationKeepsAPathWithItsFaderDown() throws {
+        var (p, _, _, _, _, a1) = makeProject()
+        try p.setTrackVolume(a1, to: 0)
+        XCTAssertEqual(p.mixPaths(for: p.track(a1)!), [])
+        // The fader is at 0 but its automation opens it: heard.
+        try p.setMixAutomation([(.zero, 0), (s(1), 1)], parameter: .volume, strip: .track(a1))
+        XCTAssertEqual(p.mixPaths(for: p.track(a1)!).count, 1)
+        // Automation that never opens it: still left out.
+        try p.setMixAutomation([(.zero, 0), (s(1), 0)], parameter: .volume, strip: .track(a1))
+        XCTAssertEqual(p.mixPaths(for: p.track(a1)!), [])
+        // Automation on one strip doesn't bring back a path whose other fader is down.
+        try p.setMixAutomation([(.zero, 1)], parameter: .volume, strip: .track(a1))
+        try p.setMasterVolume(0)
+        XCTAssertEqual(p.mixPaths(for: p.track(a1)!), [])
+    }
+
+    func testAutomationSavesOnlyWhenSetAndOpensAgain() throws {
+        var (p, _, _, _, _, a1) = makeProject()
+        let bus = p.addSubmix(name: "Bus")
+        try p.setTrackOutput(a1, to: bus.id)
+        let plain = try ProjectFile.encode(p)
+        XCTAssertFalse(String(decoding: plain, as: UTF8.self).contains("Keyframes\""))
+        try p.setMixAutomation([(.zero, 0.5), (s(1), 1)], parameter: .volume, strip: .track(a1))
+        try p.setMixAutomation([(.zero, -1), (s(1), 1)], parameter: .pan, strip: .submix(bus.id))
+        try p.setMixAutomation([(.zero, 2)], parameter: .volume, strip: .master)
+        let text = String(decoding: try ProjectFile.encode(p), as: UTF8.self)
+        for key in ["volumeKeyframes", "panKeyframes", "masterVolumeKeyframes"] { XCTAssertTrue(text.contains(key), key) }
+        XCTAssertEqual(try ProjectFile.decode(ProjectFile.encode(p)), p)
+        // Taken away again, the file is byte for byte what it was.
+        try p.clearMixAutomation(parameter: .volume, strip: .track(a1))
+        try p.clearMixAutomation(parameter: .pan, strip: .submix(bus.id))
+        try p.clearMixAutomation(parameter: .volume, strip: .master)
+        XCTAssertEqual(try ProjectFile.encode(p), plain)
+    }
+
+    func testAutomationOutOfOrderIsAProblem() throws {
+        var (p, _, _, _, _, a1) = makeProject()
+        try p.setMixAutomation([(.zero, 0.5), (s(1), 1)], parameter: .volume, strip: .track(a1))
+        var routing = p.mix
+        routing.tracks[0].volumeKeyframes.reverse()
+        routing.masterVolumeKeyframes = [Keyframe(time: .zero, value: 5)]
+        p.mix = routing
+        XCTAssertEqual(p.problems().filter { $0.hasPrefix("automation") }.count, 2)
+    }
+}
