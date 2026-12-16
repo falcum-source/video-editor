@@ -1,3 +1,4 @@
+import AVFoundation
 import CoreVideo
 import EditorCore
 import XCTest
@@ -140,5 +141,59 @@ final class HighlightEngineTests: XCTestCase {
             model.selection = nil
             XCTAssertFalse(model.canPerform(actionID: "sequence.assembleHighlights"))
         }
+    }
+
+    func testDelayedMicrophoneStartsAtItsPresentationTimestamp() async throws {
+        let file = root.appendingPathComponent("voice.m4a")
+        try SampleMedia.makeTone(at: file, seconds: 2, frequency: 220)
+        let asset = AVURLAsset(url: file)
+        let tracks = try await asset.loadTracks(withMediaType: .audio)
+        let original = try XCTUnwrap(tracks.first)
+        let range = try await original.load(.timeRange)
+        let composition = AVMutableComposition()
+        let microphone = try XCTUnwrap(composition.addMutableTrack(withMediaType: .audio,
+                                                                   preferredTrackID: kCMPersistentTrackID_Invalid))
+        try microphone.insertTimeRange(range, of: original, at: CMTime(seconds: 2, preferredTimescale: 600))
+        let voice = try XCTUnwrap(HighlightAnalysis.sound(composition, track: microphone, length: Time(seconds: 4),
+                                                          tracksPitch: true, cancel: AnalysisCancelFlag(), progress: { _ in }))
+        XCTAssertEqual(voice.loudness.count, 4)
+        XCTAssertLessThan(try XCTUnwrap(voice.loudness.first), -80)
+        XCTAssertGreaterThan(try XCTUnwrap(voice.loudness.last), -20)
+    }
+
+    @MainActor
+    func testCacheRejectsOldSourceAndUnboundSignalsAfterReopen() async throws {
+        let id = UUID()
+        let found = HighlightSignals(mediaID: id, duration: Time(seconds: 9), voiceStream: 1)
+        let cache = HighlightLibrary()
+        try cache.save(found, in: root)
+        let unbound = await cache.load(id, in: root, source: "first")
+        XCTAssertNil(unbound)
+        await cache.keep(found, in: root, source: "first")
+        let reopened = HighlightLibrary()
+        let other = await reopened.load(id, in: root, source: "replacement")
+        XCTAssertNil(other)
+        let valid = await reopened.load(id, in: root, source: "first")
+        XCTAssertEqual(valid, found)
+        XCTAssertNil(reopened.signals(for: id, in: root, source: "replacement"))
+        let stored = try Data(contentsOf: root.appendingPathComponent(HighlightLibrary.fileName(id)))
+        XCTAssertEqual(try JSONDecoder().decode(HighlightSignals.self, from: stored), found)
+    }
+
+    @MainActor
+    func testCancelledScanCannotApplyMarkersOrLeaveProgressRunning() async throws {
+        let model = try await openDemo()
+        defer { model.close() }
+        let clip = try XCTUnwrap(model.project.videoTracks.first?.clips.first)
+        let markers = model.project.markers
+        let task = Task { @MainActor in
+            await model.markHighlights(inClip: clip.id, options: HighlightOptions(readPicture: true))
+        }
+        task.cancel()
+        let applied = await task.value
+        XCTAssertFalse(applied)
+        XCTAssertEqual(model.project.markers, markers)
+        XCTAssertFalse(model.highlightProgress.isRunning)
+        XCTAssertTrue(model.highlightProgress.isCancelled)
     }
 }
