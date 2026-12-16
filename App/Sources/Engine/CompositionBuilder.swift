@@ -275,7 +275,7 @@ enum CompositionBuilder {
                     }
                 }
             case .title:
-                guard let title = clip.title else { return nil }
+                guard let title = CaptionTimelineBounds.drawingTitle(for: clip, frame: frame) else { return nil }
                 source = clip.graphic.map { FrameLayer.Source.graphic($0, title) } ?? .title(title)
             case .video:
                 guard let (id, orientation) = laneOf[clip.id] else { return nil }
