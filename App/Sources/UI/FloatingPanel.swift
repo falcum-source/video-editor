@@ -26,10 +26,15 @@ struct FloatingPanel<Content: View>: View {
             }
             menu(snapshot)
             Button { perform(from: snapshot) { arrangement.dock(pane) } } label: {
-                Text("Dock").font(.caption.bold()).lineLimit(1).minimumScaleFactor(0.4)
+                Color.clear
                     .frame(width: 50, height: 44)
+                    .overlay { Text("Dock").font(.caption.bold()).lineLimit(1).minimumScaleFactor(0.4) }
+                    .contentShape(Rectangle())
+                    .accessibilityElement(children: .ignore)
             }
+            .buttonStyle(.plain)
             .accessibilityLabel("Dock \(pane.rawValue)")
+            .accessibilityIdentifier("panel.dock.\(pane.rawValue)")
         }
     }
 
@@ -105,6 +110,8 @@ private struct FloatingSurface<Content: View, Controls: View>: View {
                 controls
             }
             .foregroundStyle(front ? sky : Color.secondary)
+            .frame(height: 44)
+            .layoutPriority(1)
             .background { WorkspaceStrip() }
             if pane == .sequence || pane == .program {
                 // A UIKit timeline inside a SwiftUI scroll view needs its actual
@@ -117,8 +124,9 @@ private struct FloatingSurface<Content: View, Controls: View>: View {
                 resizeHandle.frame(maxWidth: .infinity, alignment: .trailing)
             } else {
                 content
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .frame(minWidth: 0, maxWidth: .infinity, minHeight: 0, maxHeight: .infinity)
                     .safeAreaInset(edge: .bottom, alignment: .trailing, spacing: 0) { resizeHandle }
+                    .clipped()
             }
         }
         .frame(width: frame.width, height: frame.height)
@@ -139,6 +147,9 @@ private struct FloatingSurface<Content: View, Controls: View>: View {
         }
         .contentShape(Rectangle())
         .simultaneousGesture(TapGesture().onEnded { bringForward() })
+        // The entire window can gain focus, but the grip and its buttons
+        // must remain separate controls in the accessibility tree.
+        .accessibilityElement(children: .contain)
         .overlay(alignment: .topLeading) {
             if active?.resizing == true {
                 Rectangle()

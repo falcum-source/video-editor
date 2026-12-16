@@ -36,8 +36,7 @@ struct ReverseVideoFormat: Sendable {
     /// Some HEVC descriptions omit bit depth. A contradictory tag or a
     /// different transfer must never turn into a warm cache hit.
     func accepts(_ output: MediaColorInfo) -> Bool {
-        guard output.transfer == color.transfer else { return false }
-        return !color.isHDR || (output.primaries == color.primaries && (output.bitDepth ?? 10) >= 10)
+        color.acceptsVideoCopy(output)
     }
 
     func valid(_ file: URL) async -> Bool {

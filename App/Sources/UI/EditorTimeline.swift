@@ -41,6 +41,16 @@ final class TimelineSurface: UIView, UIScrollViewDelegate {
     private let scroll = TimelineScroll()
     private let headers = UIView()
     private let dropGuide = TimelineDropGuide()
+    private var effectHover: (point: CGPoint, selection: UUID?, target: TimelineEffectTarget?)?
+    private lazy var effectOutline: UIView = {
+        let view = UIView()
+        view.isUserInteractionEnabled = false
+        let sky = UIColor(red: 0.49, green: 0.75, blue: 1, alpha: 1)
+        view.layer.borderColor = sky.cgColor
+        view.layer.borderWidth = 2
+        view.backgroundColor = sky.withAlphaComponent(0.18)
+        return view
+    }()
     private var dropKind: TrackKind?
     private var dropCount = 0
     private var droppingProjectItem = false
@@ -232,6 +242,7 @@ final class TimelineSurface: UIView, UIScrollViewDelegate {
         let refreshed = changed || project != model.project || opened != model.isOpen
         // The primary clip can stay the same while other clips enter or leave the selection.
         if refreshed || selection != model.selection || explicitSelection != model.selectedClipIDs {
+            if selection != model.selection { clearEffectHover() }
             selection = model.selection
             // A scroll tick must not look up the same clip across the whole project.
             handleClip = model.selectedClip
@@ -244,6 +255,7 @@ final class TimelineSurface: UIView, UIScrollViewDelegate {
             }
         }
         if refreshed {
+            clearEffectHover()
             dismissMarquee()
             project = model.project
             opened = model.isOpen
@@ -453,6 +465,7 @@ final class TimelineSurface: UIView, UIScrollViewDelegate {
         case .began:
             model?.player.pause()
             scrubbing = false
+            clearEffectHover()
             zoomStart = scale.pointsPerSecond
             // During the gesture only existing views stretch. A zoom-out can reveal
             // thousands of edits which are not mounted until the final full paint.
@@ -500,7 +513,10 @@ final class TimelineSurface: UIView, UIScrollViewDelegate {
         renderStrip.update(scale, left: left)
         markers.update(project?.markers ?? model.project.markers, scale: scale, left: left)
         // UIKit scrolls existing clip views. Handles and cut buttons still follow every offset.
-        defer { positionHandles() }
+        defer {
+            positionHandles()
+            if let point = effectHover?.point { updateEffectHover(at: point) }
+        }
         let window = TimelineClipWindow(bounds: scroll.bounds, rowHeight: rowHeight,
                                         rowCount: rows.count, pointsPerSecond: scale.pointsPerSecond,
                                         previous: clipWindow)
@@ -1098,6 +1114,7 @@ final class TimelineSurface: UIView, UIScrollViewDelegate {
     }
 
     private func cancelTimelineTouches() {
+        clearEffectHover()
         finishFade(cancel: true)
         finishEdit(cancel: true)
         dismissMarquee()
@@ -1290,7 +1307,66 @@ extension TimelineSurface: UIDropInteractionDelegate {
         return ProjectItemTransfer.kind(types: provider.registeredTypeIdentifiers, session: zoom.mediaSession)
     }
 
+    private func hasEffect(_ session: UIDropSession) -> Bool {
+        session.items.contains { $0.itemProvider.registeredTypeIdentifiers.contains(where: EffectDragSnapshot.isEffectType) }
+    }
+
+    private func effectType(_ session: UIDropSession) -> String? {
+        guard let model, let zoom, zoom.surface === self, session.localDragSession != nil,
+              session.items.count == 1, let provider = session.items.first?.itemProvider else { return nil }
+        let expected = EffectDragSnapshot.type(session: zoom.mediaSession, selection: model.selection)
+        return provider.registeredTypeIdentifiers == [expected] ? expected : nil
+    }
+
+    private func effectTarget(at point: CGPoint) -> TimelineEffectTarget? {
+        guard let model, zoom?.surface === self, zoomStart == nil, ProjectItemTransfer.ready(model),
+              let hover = effectHover, hover.selection == model.selection,
+              let target = TimelineEffectTarget(point: point, viewport: scroll.frame, offset: scroll.contentOffset,
+                                                rowHeight: rowHeight, rows: rows, scale: scale),
+              visible[target.clip] != nil else { return nil }
+        return target
+    }
+
+    // Re-evaluate under a stationary pointer if the timeline scrolls. The
+    // overlay never selects a clip or invalidates the SwiftUI inspector.
+    private func updateEffectHover(at point: CGPoint) {
+        let target = effectTarget(at: point)
+        effectHover?.point = point
+        guard target != effectHover?.target else { return }
+        effectHover?.target = target
+        guard let target else { effectOutline.removeFromSuperview(); return }
+        if effectOutline.superview == nil { addSubview(effectOutline) }
+        effectOutline.frame = target.outline
+    }
+
+    private func clearEffectHover() {
+        guard effectHover != nil else { return }
+        effectHover = nil
+        dropCount = 0
+        effectOutline.removeFromSuperview()
+    }
+
+    private func dropEffect(_ session: UIDropSession) {
+        defer { clearEffectHover() }
+        guard let model, let zoom, let type = effectType(session), let provider = session.items.first?.itemProvider,
+              let last = effectHover?.target, let target = effectTarget(at: session.location(in: self)),
+              last.clip == target.clip, last.track == target.track, project == model.project else { return }
+        let snapshot = EffectDragSnapshot(model)
+        provider.loadDataRepresentation(forTypeIdentifier: type) { [weak self, weak model] data, _ in
+            guard let data, let kind = EffectKind(rawValue: String(decoding: data, as: UTF8.self)),
+                  kind != .unsupported else { return }
+            Task { @MainActor in
+                guard let self, let model, self.model === model, self.zoom === zoom, zoom.surface === self,
+                      self.window?.windowScene?.activationState == .foregroundActive, snapshot.ready(model),
+                      target.accepts(model.project) else { return }
+                model.player.pause()
+                model.edit("Add effect") { _ = try $0.addEffect(kind, to: target.clip) }
+            }
+        }
+    }
+
     func dropInteraction(_ interaction: UIDropInteraction, canHandle session: UIDropSession) -> Bool {
+        if hasEffect(session) { return effectType(session) != nil }
         if hasProjectItems(session) { return projectKind(session) != nil }
         return localPhotos(session) || session.hasItemsConforming(toTypeIdentifiers: EditorModel.pasteableTypeIdentifiers)
     }
@@ -1321,18 +1397,30 @@ extension TimelineSurface: UIDropInteractionDelegate {
     }
 
     func dropInteraction(_ interaction: UIDropInteraction, sessionDidEnter session: UIDropSession) {
+        clearEffectHover()
         dropCount = 0
     }
 
     func dropInteraction(_ interaction: UIDropInteraction, sessionDidUpdate session: UIDropSession) -> UIDropProposal {
+        if dropCount != session.items.count {
+            clearEffectHover()
+            dropGuide.removeFromSuperview()
+            if hasEffect(session) {
+                guard effectType(session) != nil else { return UIDropProposal(operation: .cancel) }
+                effectHover = (session.location(in: self), model?.selection, nil)
+            } else {
+                droppingProjectItem = hasProjectItems(session)
+                dropKind = droppingProjectItem ? projectKind(session) : preferredKind(session)
+            }
+            dropCount = session.items.count
+        }
+        if effectHover != nil {
+            updateEffectHover(at: session.location(in: self))
+            return UIDropProposal(operation: effectHover?.target == nil ? .cancel : .copy)
+        }
         guard let target = destination(session) else {
             dropGuide.removeFromSuperview()
             return UIDropProposal(operation: .cancel)
-        }
-        if dropCount != session.items.count {
-            droppingProjectItem = hasProjectItems(session)
-            dropKind = droppingProjectItem ? projectKind(session) : preferredKind(session)
-            dropCount = session.items.count
         }
         let track = target.row.map { rows[$0] }
         if droppingProjectItem {
@@ -1350,15 +1438,21 @@ extension TimelineSurface: UIDropInteractionDelegate {
     }
 
     func dropInteraction(_ interaction: UIDropInteraction, sessionDidExit session: UIDropSession) {
+        clearEffectHover()
         dropGuide.removeFromSuperview()
     }
 
     func dropInteraction(_ interaction: UIDropInteraction, sessionDidEnd session: UIDropSession) {
+        clearEffectHover()
         dropGuide.removeFromSuperview()
     }
 
     func dropInteraction(_ interaction: UIDropInteraction, performDrop session: UIDropSession) {
         dropGuide.removeFromSuperview()
+        if effectHover != nil || hasEffect(session) {
+            dropEffect(session)
+            return
+        }
         guard let model, let target = destination(session) else { return }
         // The user can scroll or reorder tracks while Photos loads the selection.
         let track = target.row.map { rows[$0].id }

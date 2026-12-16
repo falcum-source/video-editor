@@ -139,8 +139,8 @@ struct EffectBrowser: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .help(browsing ? "Preview \(title)" : (session == nil
-              ? "Add \(title) · Hold for a larger preview" : "Add \(title) or drag to Effect Controls"))
+        .help(session == nil ? (browsing ? "Preview \(title)" : "Add \(title) · Hold for a larger preview")
+              : "Drag \(title) onto a visible video clip or into Effect Controls.")
         .accessibilityLabel(browsing ? "Preview \(title)" : "Add \(title)")
         .accessibilityHint(browsing ? "Shows a larger sample." : "Adds this effect and opens Effect Controls.")
         .accessibilityIdentifier((browsing ? "effect.preview." : "effect.add.") + kind.rawValue)
@@ -152,9 +152,9 @@ struct EffectBrowser: View {
             if let sample = preview, sample.kind == kind { sampleView(sample, title: title) }
         }
 
-        if let session, let target {
+        if let session {
             button.onDrag {
-                target.provider(kind, model: model, session: session)
+                EffectDragSnapshot.provider(kind, source: target, model: model, session: session)
             } preview: {
                 Image(kind.previewAsset).resizable().frame(width: 144, height: 81)
             }
@@ -411,22 +411,35 @@ private struct EffectParameterSlider: View {
             .disabled(outside || model.isDragging || value == parameter.defaultValue)
         } input: {
             if let choices {
-                Picker(parameter.title, selection: Binding(
-                    get: { Int(value.rounded()) },
-                    set: {
-                        guard !model.isDragging else { return }
-                        player.pause()
-                        setValue(Double($0))
+                let index = Int(value.rounded())
+                let choice = choices.indices.contains(index) ? choices[index] : parameter.title
+                Menu {
+                    Picker(parameter.title, selection: Binding(
+                        get: { index },
+                        set: {
+                            guard !model.isDragging, model.selection == clip.id else { return }
+                            player.pause()
+                            setValue(Double($0))
+                        }
+                    )) {
+                        ForEach(choices.indices, id: \.self) { option in
+                            Text(choices[option]).tag(option)
+                        }
                     }
-                )) {
-                    ForEach(choices.indices, id: \.self) { index in
-                        Text(choices[index]).tag(index)
+                    .pickerStyle(.inline)
+                } label: {
+                    HStack(spacing: 4) {
+                        Text(choice).fixedSize(horizontal: false, vertical: true)
+                        Image(systemName: "chevron.down").font(.system(size: 11))
                     }
+                    .frame(minWidth: 44, maxWidth: .infinity, minHeight: 44)
+                    .contentShape(Rectangle())
                 }
-                .pickerStyle(.menu)
-                .labelsHidden()
-                .frame(minWidth: 44, minHeight: 44)
+                .buttonStyle(.plain)
+                .foregroundStyle(Studio.sky)
                 .accessibilityLabel(parameter.title)
+                .accessibilityValue(choice)
+                .accessibilityIdentifier("effect.parameter.\(effect.kind.rawValue).\(parameter.key)")
                 .disabled(outside || model.isDragging)
             } else {
                 InspectorSlider(model: model, label: parameter.title, reading: label, value: binding,

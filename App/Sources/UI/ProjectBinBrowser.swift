@@ -1,7 +1,9 @@
 import EditorCore
 import SwiftUI
 
-struct ProjectSearchActive: PreferenceKey {
+/// A compact browser owns both its inline field and the sheets it presents.
+/// Changing its parent layout while the keyboard opens tears down the sheet.
+struct ProjectInputActive: PreferenceKey {
     static let defaultValue = false
     static func reduce(value: inout Bool, nextValue: () -> Bool) { value = value || nextValue() }
 }
@@ -83,7 +85,9 @@ struct ProjectBinBrowser<Grid: View>: View {
             }
         }
         .tint(sky)
-        .preference(key: ProjectSearchActive.self, value: finding)
+        .transformPreference(ProjectInputActive.self) { active in
+            active = active || finding || search || newBin || multicam
+        }
         .sheet(isPresented: $multicam) {
             MulticamSetup(model: model, progress: model.audioAnalysis)
                 .presentationDetents([.height(430), .large])
@@ -345,6 +349,7 @@ private struct BinList: View {
         }
         .scrollDismissesKeyboard(.immediately)
         .disabled(!model.isOpen || model.isDragging || page?.project != model.rootProject)
+        .preference(key: ProjectInputActive.self, value: editing != nil || renameID != nil)
         .sheet(item: $editing) { item in
             MediaInspector(model: model, item: item).presentationDetents([.medium, .large])
         }

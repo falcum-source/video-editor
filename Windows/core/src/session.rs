@@ -196,6 +196,8 @@ struct Request {
     /// (in the order of `clipIDs`) with their language (`name`).
     caption_words: Option<Vec<crate::captions::TranscribedWord>>,
     caption_style: Option<crate::captions::CaptionStyle>,
+    /// A ready-made caption look by its id, when `caption_style` isn't given.
+    caption_preset: Option<String>,
     keep_looks: Option<bool>,
     speaker: Option<i64>,
     translations: Option<Vec<String>>,
@@ -1402,7 +1404,8 @@ fn caption_request(h: &mut History, open: Option<Id>, r: &Request) -> Result<(),
     match r.op.as_str() {
         "addCaptions" => {
             let words = need(r.caption_words.clone())?;
-            let style = style();
+            let style = r.caption_style.clone()
+                .or_else(|| r.caption_preset.as_deref().and_then(captions::preset).map(|p| p.style)).unwrap_or_default();
             let name = r.name.clone().unwrap_or_else(|| "Captions".into());
             perform_any(h, open, "Add captions", |p| -> Result<(), CaptionError> {
                 let lines = captions::timed_caption_lines(&words, &style, p.settings.frame_rate);

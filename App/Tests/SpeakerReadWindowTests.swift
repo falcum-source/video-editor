@@ -76,6 +76,28 @@ final class SpeakerReadWindowTests: XCTestCase {
         XCTAssertTrue(decoded.contains(integersIn: 0..<12))
     }
 
+    func testConversionTailNeedsRealCoverageAtBothMicRates() {
+        for rate in [16_000, 44_100] {
+            var native = [Float](repeating: 0, count: rate / 4)
+            native[native.count - 1] = 0.25
+            var pcm = [Float](repeating: 0, count: 192_000)
+            var decoded = IndexSet(integersIn: 0..<191_936)
+            decoded.remove(140)
+            let initial = decoded
+            for missing in [Array(native.dropLast()), native + [0], [Float.nan] + Array(native.dropFirst())] {
+                SpeakerReadWindow.recoverTail(Array(missing), rate: rate, into: &pcm, decoded: &decoded)
+                XCTAssertEqual(decoded, initial)
+            }
+            SpeakerReadWindow.recoverTail(native, rate: rate, into: &pcm, decoded: &decoded)
+            XCTAssertEqual(pcm.last, 0.25)
+            XCTAssertTrue(decoded.contains(integersIn: 168_000..<192_000))
+            XCTAssertFalse(decoded.contains(140))
+            XCTAssertNil(SpeakerReadWindow.missingTail(frames: pcm.count, decoded: decoded))
+        }
+        XCTAssertNil(SpeakerReadWindow.missingTail(frames: 24_000, decoded: IndexSet()))
+        XCTAssertNil(SpeakerReadWindow.missingTail(frames: 24_000, decoded: IndexSet(integersIn: 0..<6000)))
+    }
+
     func testLateBuffersAndPrerollStayAtTheirSourceTimes() {
         var pcm = [Float](repeating: 0, count: 8)
         SpeakerReadWindow.place([1, 2, 3], at: -1, into: &pcm)

@@ -39,9 +39,15 @@ enum PreviewQuality: String, CaseIterable, Identifiable, Codable, Sendable {
         case .half: scale = 0.5
         case .quarter: scale = 0.25
         case .auto:
-            guard let view = viewPixels, view.width >= 1, view.height >= 1 else { return project }
-            // The picture is fitted inside the view (`resizeAspect`), so the side that touches decides.
-            let fitted = min(view.width / project.width, view.height / project.height)
+            // Even before the first view measurement, respect pressure
+            // from the system or another open editor. Otherwise the new
+            // player first allocates full-resolution buffers under load.
+            let fitted: CGFloat
+            if let view = viewPixels, view.width >= 1, view.height >= 1 {
+                fitted = min(view.width / project.width, view.height / project.height)
+            } else {
+                fitted = 1
+            }
             // Nearly the project's size: drawing it whole costs little more and saves scaling it twice.
             let usual = fitted >= 0.9 ? 1 : fitted
             guard adaptive < 1, adaptive > 0 else { scale = usual; break }
@@ -177,10 +183,10 @@ final class RenderStats: @unchecked Sendable {
     }
 
     /// The numbers since the last call (frames per second, average time) and in all (dropped, drawn).
-    func take(now: TimeInterval = ProcessInfo.processInfo.systemUptime) -> PlaybackStats {
+    func take(now: TimeInterval = ProcessInfo.processInfo.systemUptime, excludingWait: TimeInterval = 0) -> PlaybackStats {
         lock.lock(); defer { lock.unlock() }
         missing = 0 // Published drop totals must remain monotonic.
-        let span = now - windowStart
+        let span = now - windowStart - excludingWait
         var out = PlaybackStats(droppedFrames: dropped, framesDrawn: drawn, slowestRenderMilliseconds: windowSlowest * 1000)
         if span > 0 { out.framesPerSecond = Double(windowFrames) / span }
         if windowFrames > 0 { out.averageRenderMilliseconds = windowSeconds / Double(windowFrames) * 1000 }
@@ -199,7 +205,25 @@ final class PlaybackMeter {
     private var nextSample = -TimeInterval.infinity
     private var needsLookup = true
     private var rate = 1.0
+    private var waitingSince: TimeInterval?
+    private var excludedWait: TimeInterval = 0
     private(set) var startedAt: TimeInterval?
+
+    /// AVPlayer can keep playback intent while the decoder buffers.
+    /// Count one second of actual playback per window. A frozen clock
+    /// is neither evidence of a slow compositor nor a quiet second
+    /// during which we can afford larger buffers.
+    func setWaiting(_ waiting: Bool, at now: TimeInterval) {
+        if waiting {
+            if waitingSince == nil { waitingSince = now }
+        } else if let since = waitingSince {
+            waitingSince = nil
+            guard active != nil else { return }
+            let wait = max(0, now - since)
+            excludedWait += wait
+            nextSample += wait
+        }
+    }
 
     /// Changing speed doesn't necessarily change isPlaying. End the old
     /// measurement before the player issues requests at the new rate.
@@ -215,12 +239,13 @@ final class PlaybackMeter {
     func stop() {
         active?.setPlaying(false)
         active = nil
+        excludedWait = 0
         startedAt = nil
         invalidate()
     }
 
     func sample(at now: TimeInterval, from source: @autoclosure () -> RenderStats?) -> PlaybackStats? {
-        guard needsLookup || now >= nextSample else { return nil }
+        guard waitingSince == nil, needsLookup || now >= nextSample else { return nil }
         needsLookup = false
         guard let counter = source() else {
             stop()
@@ -232,12 +257,14 @@ final class PlaybackMeter {
             nextSample = now + 1
             active?.setPlaying(false)
             active = counter
+            excludedWait = 0
             startedAt = now
             counter.setPlaying(true, now: now, countingDrops: rate == 1)
             return nil
         }
         guard now >= nextSample else { return nil }
         nextSample = now + 1
-        return counter.take(now: now)
+        defer { excludedWait = 0 }
+        return counter.take(now: now, excludingWait: excludedWait)
     }
 }

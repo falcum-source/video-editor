@@ -60,7 +60,12 @@ struct MouthBlur: Sendable {
         /// an undecodable stretch, a second person or a lost landmark.
         mutating func record(frame: TimeRange, mouths: [PictureBox?]) -> Bool {
             guard frame.overlaps(target.source) else { return true }
-            guard !frame.isEmpty, frame.start <= through + Time(seconds: 0.001), mouths.count == 1,
+            // TrackedPath keeps the last box at a timestamp. A repeated or
+            // regressing picture could silently replace the intended face.
+            let tolerance = Time(seconds: 0.001)
+            let advances = samples.last.map { frame.start > $0.time && frame.start + tolerance >= through } ?? true
+            guard !failed, !frame.isEmpty, advances, frame.end > through,
+                  frame.start <= through + tolerance, mouths.count == 1,
                   let box = mouths[0], box.width > 0, box.height > 0,
                   box.centerX.isFinite, box.centerY.isFinite, box.width.isFinite, box.height.isFinite else {
                 failed = true

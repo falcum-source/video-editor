@@ -140,8 +140,8 @@ final class PerformanceMonitor: ObservableObject {
         center.publisher(for: Notification.Name.NSProcessInfoPowerStateDidChange).sink { [weak self] _ in
             DispatchQueue.main.async { self?.conditionsChanged() }
         }.store(in: &watching)
-        center.publisher(for: UIApplication.didReceiveMemoryWarningNotification).sink { [weak self] _ in
-            self?.memoryWarning()
+        Self.pressure.$latest.compactMap { $0 }.sink { [weak self] warning in
+            self?.memoryWarning(at: warning)
         }.store(in: &watching)
         conditionsChanged()
     }
@@ -196,17 +196,29 @@ final class PerformanceMonitor: ObservableObject {
         BackgroundWork.shared.setPaused(policy.pausesBackgroundWork)
     }
 
-    private func memoryWarning() {
+    private static let pressure = PreviewPressure(
+        NotificationCenter.default.publisher(for: UIApplication.didReceiveMemoryWarningNotification)
+            .map { _ in PerformanceMonitor.now }
+            .receive(on: DispatchQueue.main)
+            .eraseToAnyPublisher()
+    ) {
         performanceLog.info("Memory warning: emptying caches")
-        // The process-wide caches (they refill as frames are drawn).
+        // Once per warning regardless of the number of open windows.
         RenderCachePlan.discardCachedHashes()
         StillCache.shared.clear()
         AnimatedFrameCache.shared.clear()
         TitleRenderer.shared.clear()
         GraphicRenderer.shared.clear()
         MaskCache.shared.removeAll()
+    }
+
+    private func memoryWarning(at warning: TimeInterval) {
+        // Opening another window during an existing hold must neither
+        // forget it nor start the entire hold over again.
+        let remaining = warning + policy.settings.memoryHold - Self.now
+        guard remaining > 0 else { return }
         onMemoryWarning?()
-        if policy.memoryWarning(at: Self.now) { apply() }
+        if policy.memoryWarning(at: warning) { apply() }
         // Lets the hold run out even while nothing plays.
         memoryTimer?.cancel()
         let work = DispatchWorkItem { [weak self] in
@@ -214,7 +226,7 @@ final class PerformanceMonitor: ObservableObject {
             if self.policy.tick(at: Self.now) { self.apply() }
         }
         memoryTimer = work
-        DispatchQueue.main.asyncAfter(deadline: .now() + policy.settings.memoryHold + 0.1, execute: work)
+        DispatchQueue.main.asyncAfter(deadline: .now() + remaining + 0.1, execute: work)
     }
 
     private func apply() {
@@ -241,5 +253,17 @@ final class PerformanceMonitor: ObservableObject {
         new.lowPowerMode = policy.lowPower
         new.backgroundWorkPaused = policy.pausesBackgroundWork
         if new != state { state = new }
+    }
+}
+
+/// One subscription to UIKit per process. Published replays the timestamp
+/// to new windows without running the shared purge for them again.
+final class PreviewPressure {
+    @Published private(set) var latest: TimeInterval?
+
+    init(_ warnings: AnyPublisher<TimeInterval, Never>, purge: @escaping () -> Void) {
+        warnings.handleEvents(receiveOutput: { _ in purge() })
+            .map { Optional($0) }
+            .assign(to: &$latest)
     }
 }

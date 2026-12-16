@@ -22,12 +22,28 @@ extension NearbyLink {
 
     typealias Update = (TransferFileInfo, NearbyProgress) async -> Void
 
-    private struct Source: Equatable {
+    fileprivate struct Source: Equatable, Sendable {
         let file: TransferFileInfo
         let identity: MediaFileIdentity
     }
 
-    private func metadata(_ url: URL, index: Int) throws -> Source {
+    /// Bind the picker result before discovery. A file provider can replace
+    /// a recording while the user chooses a peer or compares pairing codes.
+    struct Selection: Sendable {
+        fileprivate let urls: [URL]
+        fileprivate let sources: [Source]
+
+        init(_ urls: [URL]) throws {
+            guard (1...TransferBatch.limit).contains(urls.count) else { throw TransferPlan.Failure.invalid }
+            self.urls = urls
+            sources = try urls.indices.map {
+                try Task.checkCancellation()
+                return try NearbyLink.metadata(urls[$0], index: $0)
+            }
+        }
+    }
+
+    private static func metadata(_ url: URL, index: Int) throws -> Source {
         let scoped = url.startAccessingSecurityScopedResource()
         defer { if scoped { url.stopAccessingSecurityScopedResource() } }
         var fresh = url
@@ -88,9 +104,15 @@ extension NearbyLink {
         }
     }
 
-    func upload(_ urls: [URL], progress: Update) async throws {
+    func upload(_ selection: Selection, progress: Update) async throws {
+        let urls = selection.urls
+        let sources = selection.sources
         guard supportsBatch || urls.count == 1 else { throw NearbyError.singleOnly }
-        let sources = try urls.indices.map { try metadata(urls[$0], index: $0) }
+        // Check the entire selection before disclosing even the first name.
+        for i in urls.indices {
+            try Task.checkCancellation()
+            guard (try? Self.metadata(urls[i], index: i)) == sources[i] else { throw NearbyError.sourceChanged }
+        }
         // Local identities never enter the wire manifest or change a retry ID.
         let files = try Self.outgoingFiles(sources.map(\.file))
         let encoder = JSONEncoder()
@@ -154,7 +176,7 @@ extension NearbyLink {
             if let sample = meter.sample(chunk.offset + Int64(chunk.length)) { await progress(plan.file, sample) }
         }
         try Task.checkCancellation()
-        guard (try? metadata(url, index: plan.file.i)) == source else {
+        guard (try? Self.metadata(url, index: plan.file.i)) == source else {
             throw NearbyError.sourceChanged
         }
         return TransferEncoding.hex(Array(hashes.finalize()))

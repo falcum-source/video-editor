@@ -37,6 +37,34 @@ struct SpeakerReadWindow {
         return windows
     }
 
+    /// A converter can withhold its last output frames. Retry only a short
+    /// suffix at native rate. Never infer silence from the preallocated zeros.
+    static func missingTail(frames: Int, decoded: IndexSet) -> Range<Int>? {
+        guard frames > 0, let last = decoded.last, last < frames - 1,
+              frames - last - 1 <= 12_000 else { return nil }
+        return (last + 1)..<frames
+    }
+
+    /// Samples cover [timestamp, timestamp + one native sample). Supply only
+    /// the missing end of the 48 kHz window. Require continuous native samples
+    /// through its last instant, even on the *other* microphone.
+    static func recoverTail(_ native: [Float], rate: Int, into pcm: inout [Float],
+                            decoded: inout IndexSet) {
+        guard let missing = missingTail(frames: pcm.count, decoded: decoded),
+              (8_000...48_000).contains(rate), native.count <= rate / 4,
+              native.count * 48_000 == min(pcm.count, 12_000) * rate,
+              native.allSatisfy(\.isFinite) else { return }
+        let start = max(0, pcm.count - 12_000)
+        for frame in missing {
+            let position = (frame - start) * rate
+            let i = position / 48_000
+            let fraction = Float(position % 48_000) / 48_000
+            let next = native[min(i + 1, native.count - 1)]
+            pcm[frame] = native[i] * (1 - fraction) + next * fraction
+        }
+        decoded.insert(integersIn: missing)
+    }
+
     /// Keep a late start or missing buffer from shifting another voice onto an earlier word.
     @discardableResult
     static func place(_ samples: [Float], at offset: Int, into pcm: inout [Float]) -> Range<Int> {

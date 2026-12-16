@@ -116,7 +116,7 @@ enum MediaOptimizer {
         try? FileManager.default.removeItem(at: url)
         let reader: AVAssetReader
         do { reader = try AVAssetReader(asset: asset) } catch { throw ProxyFailure.cantRead }
-        let tenBit = traits.bitsPerComponent > 8
+        let tenBit = traits.isHDR || traits.bitsPerComponent > 8
         let format = tenBit ? kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange : kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange
         let videoOut = AVAssetReaderTrackOutput(track: video, outputSettings: [kCVPixelBufferPixelFormatTypeKey as String: format])
         videoOut.alwaysCopiesSampleData = false
@@ -147,7 +147,9 @@ enum MediaOptimizer {
             AVVideoHeightKey: traits.height,
             AVVideoCompressionPropertiesKey: compression,
         ]
-        if let videoFormat, let colour = colourProperties(of: videoFormat) { settings[AVVideoColorPropertiesKey] = colour }
+        if let colour = colourProperties(of: videoFormat, transfer: traits.transfer) {
+            settings[AVVideoColorPropertiesKey] = colour
+        }
         let videoIn = AVAssetWriterInput(mediaType: .video, outputSettings: settings)
         videoIn.expectsMediaDataInRealTime = false
         videoIn.transform = transform
@@ -241,12 +243,14 @@ enum MediaOptimizer {
         progress(1)
     }
 
-    /// The source's colour tags as the writer's colour properties, where AVFoundation knows all three.
-    private static func colourProperties(of format: CMFormatDescription) -> [String: Any]? {
-        guard let primaries = CMFormatDescriptionGetExtension(format, extensionKey: kCMFormatDescriptionExtension_ColorPrimaries) as? String,
-              let transfer = CMFormatDescriptionGetExtension(format, extensionKey: kCMFormatDescriptionExtension_TransferFunction) as? String,
+    /// A missing matrix or primaries tag must not discard a known HLG
+    /// or PQ transfer. Use the same defaults as reverse and proxy writing.
+    static func colourProperties(of format: CMFormatDescription?, transfer: TransferFunction?) -> [String: Any]? {
+        if let hdr = ProxyMaker.hdrColorProperties(format: format, transfer: transfer) { return hdr }
+        guard let format, let primaries = CMFormatDescriptionGetExtension(format, extensionKey: kCMFormatDescriptionExtension_ColorPrimaries) as? String,
+              let transferTag = CMFormatDescriptionGetExtension(format, extensionKey: kCMFormatDescriptionExtension_TransferFunction) as? String,
               let matrix = CMFormatDescriptionGetExtension(format, extensionKey: kCMFormatDescriptionExtension_YCbCrMatrix) as? String
         else { return nil }
-        return [AVVideoColorPrimariesKey: primaries, AVVideoTransferFunctionKey: transfer, AVVideoYCbCrMatrixKey: matrix]
+        return [AVVideoColorPrimariesKey: primaries, AVVideoTransferFunctionKey: transferTag, AVVideoYCbCrMatrixKey: matrix]
     }
 }

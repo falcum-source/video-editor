@@ -58,7 +58,7 @@ final class RenderCacheController: ObservableObject {
     static let defaultLimitGB = 5.0
     private static let limitKey = "renderCacheLimitGB"
     /// Changing this throws every file away: raise it whenever the compositor draws differently.
-    static let rendererVersion = "r16-dialogue"
+    static let rendererVersion = "r17-dialogue"
 
     private weak var model: EditorModel?
     private let store: RenderCacheStore
@@ -442,21 +442,32 @@ final class RenderCacheController: ObservableObject {
     }
 
     private func open(_ hash: String) {
+        guard let expected = followed?.project.settings.dynamicRange else { return }
         let token = UUID()
         opening[hash] = token
         let store = self.store
         Task { @MainActor [weak self] in
             guard self?.opening[hash] == token else { return }
             let file = await store.open(hash)
+            var compatible = true
+            if let file {
+                compatible = expected.acceptsRender(await MediaLibrary.colorInfo(of: file.video))
+            }
             guard let self, self.opening[hash] == token else { return }
             self.opening[hash] = nil
             defer { self.openPending() }
             guard self.onDisk.contains(hash) else { return }
-            if let file {
+            if let file, compatible {
                 self.files[hash] = file
                 DispatchQueue.global(qos: .utility).async { store.markUsed([hash]) }
                 self.activity.filesChanged(at: ProcessInfo.processInfo.systemUptime)
             } else {
+                if !compatible {
+                    // A writer can accept settings but drop the HDR tags.
+                    // Play the live picture and avoid an idle retry loop.
+                    renderCacheLog.error("Rendered preview did not preserve project colour")
+                    self.failed.insert(hash)
+                }
                 self.onDisk.remove(hash)
                 store.delete(hash)
             }

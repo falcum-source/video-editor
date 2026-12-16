@@ -330,6 +330,19 @@ struct HighlightPanel: View {
     }
     @State private var scan: Task<Void, Never>?
     @State private var applying: Task<Void, Never>?
+    private enum Destination { case markers, subclips, sequence }
+    private struct PickRequest {
+        let destination: Destination
+        let result: HighlightReview
+        let excluded: Set<Time>
+        let options: HighlightOptions
+        let fade: Double
+    }
+    private struct OriginalDecision {
+        let request: PickRequest
+        let review: HighlightOriginalReview
+    }
+    @State private var confirmOriginal: OriginalDecision?
     @State private var context: HighlightContext?
     @State private var identity: MediaFileIdentity?
     @State private var ranking: HighlightRanking?
@@ -354,10 +367,9 @@ struct HighlightPanel: View {
                         results(review).disabled(scored != options)
                     } else { ProgressView("Ranking moments") }
                 } else {
-                    if options.readPicture || options.region != nil {
-                        Text("Scans the whole video for motion. Only moments inside this clip are shown.")
-                            .font(.caption).foregroundStyle(.secondary)
-                    }
+                    let rate = model.project.settings.frameRate
+                    Text("Scans the whole recording. Picks only in source \(rate.timecode(clip.sourceRange.start))–\(rate.timecode(clip.sourceRange.end)).")
+                        .font(.caption).foregroundStyle(.secondary)
                     Button { analyse() } label: {
                         Text("Analyse clip").frame(maxWidth: .infinity, minHeight: 44)
                     }
@@ -368,6 +380,14 @@ struct HighlightPanel: View {
             .padding(14)
         }
         .navigationTitle("Find highlights")
+        .confirmationDialog("Use the unedited recording?", isPresented: Binding(
+            get: { confirmOriginal != nil }, set: { if !$0 { confirmOriginal = nil } }
+        ), titleVisibility: .visible, presenting: confirmOriginal) { decision in
+            Button("Use original recording", role: .destructive) { confirm(decision) }
+            Button("Cancel", role: .cancel) {}
+        } message: { _ in
+            Text("This recording has censored sound or tracked masks. New subclips and sequences can reveal the original sound or picture. Add markers to keep the current edit.")
+        }
         .navigationBarTitleDisplayMode(.inline)
         .toolbar(.visible, for: .navigationBar)
         .navigationBarBackButtonHidden(running)
@@ -441,18 +461,57 @@ struct HighlightPanel: View {
         }
     }
 
-    private func apply(_ result: HighlightReview, _ edit: @escaping () -> Void) {
-        guard applying == nil, let entry = model.library.entry(clip.mediaID) else { return }
-        let excluded = omitted
+    private func accepts(_ request: PickRequest) -> Bool {
+        current && model.selection == clip.id && request.excluded == omitted && review?.id == request.result.id
+            && scored == options && request.options == options && request.fade == fade
+    }
+
+    private func confirm(_ decision: OriginalDecision) {
+        guard applying == nil else { return }
         applying = Task { @MainActor in
             defer { applying = nil }
+            let made = await model.confirmHighlightOriginal(decision.review) { accepts(decision.request) }
+            if made { close() }
+            else if !Task.isCancelled { error = "The recording or picks changed. Review them again." }
+        }
+    }
+
+    private func apply(_ request: PickRequest) {
+        guard applying == nil, let entry = model.library.entry(clip.mediaID) else { return }
+        applying = Task { @MainActor in
+            defer { applying = nil }
+            if context?.transcript != nil {
+                do { try await model.transcripts.checkForAudition(clip.mediaID) }
+                catch {
+                    if !Task.isCancelled { error = "The saved words changed or could not be checked. Reopen the project." }
+                    return
+                }
+            }
             let file = await MediaFileIdentity.read(entry.asset.url)
             guard !Task.isCancelled else { return }
-            guard current, file == identity, excluded == omitted, review?.id == result.id, scored == options else {
+            guard file == identity, accepts(request) else {
                 error = "The clip or picks changed. Review them again."
                 return
             }
-            edit()
+            let picks = request.result.items.filter { !request.excluded.contains($0.peak) }
+            if request.destination != .markers, model.highlightSourceNeedsReview(clip.mediaID) {
+                let destination: HighlightOriginalReview.Destination = request.destination == .sequence
+                    ? .sequence(crossfade: Time(seconds: request.fade)) : .subclips
+                guard let context, let review = model.reviewHighlightOriginal(picks, in: context, destination: destination) else {
+                    error = "The clip or picks changed. Review them again."
+                    return
+                }
+                confirmOriginal = OriginalDecision(request: request, review: review)
+                return
+            }
+            switch request.destination {
+            case .markers:
+                model.addHighlightMarkers(picks, mediaID: clip.mediaID, clipID: clip.id)
+            case .subclips:
+                model.makeHighlightSubclips(picks, mediaID: clip.mediaID)
+            case .sequence:
+                model.assembleHighlights(picks, mediaID: clip.mediaID, crossfade: Time(seconds: request.fade), open: true)
+            }
             close()
         }
     }
@@ -492,6 +551,11 @@ struct HighlightPanel: View {
             }
             .accessibilityLabel("Voice track")
             .accessibilityValue(chosen)
+            if let item = model.project.mediaItem(clip.mediaID),
+               let route = HighlightRoute(item: item, count: streams.count, requested: options.voiceStream ?? auto) {
+                Text("Action uses track \(route.action + 1). Voice track affects scoring only.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
         }
         let settings = options.settings
         slider("Count", Double(settings.maxCount ?? 10), 1...50) { options.settings.maxCount = Int($0) }
@@ -506,6 +570,8 @@ struct HighlightPanel: View {
                     .font(.caption).foregroundStyle(.secondary)
             }
             if model.transcript(of: clip.mediaID) != nil {
+                Text(HighlightRoute.phraseSource(model.transcripts.sourceStreams(clip.mediaID), count: streams.count))
+                    .font(.caption).foregroundStyle(.secondary)
                 TextField("Extra phrases, separated by commas", text: $phrases)
                     .textFieldStyle(.roundedBorder)
                     .onChange(of: phrases) { _, value in options.setPhrases(value) }
@@ -563,8 +629,8 @@ struct HighlightPanel: View {
         } else if result.items.isEmpty {
             Text("No highlights. Lower the threshold to try again.")
         } else {
-            if clip.reversed || clip.speed != 1 || clip.speedRamp != nil {
-                Text("Jumps and markers follow this edit. Subclips and sequences use the original recording in source order.")
+            if clip.reversed || clip.speed != 1 || clip.speedRamp != nil || model.audioStreams(of: clip.mediaID).count > 1 {
+                Text("Tap a moment to jump in this edit. Subclips and sequences use the original recording in source order, including its audio tracks.")
                     .font(.caption).foregroundStyle(.secondary)
             }
             Picker("Sequence crossfade", selection: $fade) {
@@ -572,16 +638,14 @@ struct HighlightPanel: View {
                 Text("0.5 s").tag(0.5)
                 Text("1 s").tag(1.0)
             }.pickerStyle(.segmented).frame(minHeight: 44)
+            let request = { (destination: Destination) in
+                PickRequest(destination: destination, result: result, excluded: omitted, options: options, fade: fade)
+            }
+            let markers = request(.markers), subclips = request(.subclips), sequence = request(.sequence)
             Menu {
-                Button("Add markers") {
-                    apply(result) { model.addHighlightMarkers(items, mediaID: clip.mediaID, clipID: clip.id) }
-                }
-                Button("Make subclips") {
-                    apply(result) { model.makeHighlightSubclips(items, mediaID: clip.mediaID) }
-                }
-                Button("Assemble new sequence") {
-                    apply(result) { model.assembleHighlights(items, mediaID: clip.mediaID, crossfade: Time(seconds: fade), open: true) }
-                }
+                Button("Add markers") { apply(markers) }
+                Button("Make subclips") { apply(subclips) }
+                Button("Assemble new sequence") { apply(sequence) }
             } label: {
                 Label("Use \(items.count) highlights", systemImage: "chevron.down")
                     .frame(maxWidth: .infinity, minHeight: 44)

@@ -163,7 +163,7 @@ final class RemixRequestTests: XCTestCase {
                 var history = History(before)
                 let result = try history.perform("Remix music") { p in
                     let ids = try p.applyMusicRemix(plan, to: clip.id, at: request.range.start)
-                    return try request.placed(plan, pieces: ids, in: p, settings: .init())
+                    return try request.finishPlacement(plan, pieces: ids, in: &p, settings: .init()).plan
                 }
                 let after = history.project
                 let pieces = after.audioTracks[0].clips
@@ -184,11 +184,69 @@ final class RemixRequestTests: XCTestCase {
                 XCTAssertThrowsError(try history.perform("Incomplete remix") { p in
                     try p.setBeatGrid(grid, for: clip.mediaID)
                     let ids = try p.applyMusicRemix(plan, to: clip.id)
-                    return try request.placed(plan, pieces: ids + [UUID()], in: p, settings: .init())
+                    return try request.finishPlacement(plan, pieces: ids + [UUID()], in: &p, settings: .init())
                 })
                 XCTAssertEqual(history.project, before)
                 XCTAssertTrue(history.redo())
                 XCTAssertEqual(history.project, after)
+            }
+        }
+    }
+
+    func testLoopsUseLongestPlayableCrossfadeWithoutMovingEitherBeat() throws {
+        let grid = BeatGrid(bpm: 120, beats: (0..<48).map { Time(seconds: Double($0) / 2) })
+        let options = MusicRemixSettings(keepIntroBars: 0, keepOutroBars: 0, crossfade: .beat)
+        let original = try MusicRemixer.plan(Self.song(), grid: grid, target: Time(seconds: 36), settings: options)
+        let rates = [FrameRate.ntsc24, .ntsc30, .ntsc60, .fps24, .fps25, .fps30, .fps50, .fps60, FrameRate(120)]
+        for rate in rates {
+            let (before, clip) = timeline(rate)
+            let end = rate.floor(original.songRange.end)
+            // The outgoing half gets the extra frame on an odd length.
+            for (head, tail) in [(0, 100), (1, 100), (100, 1), (100, 100), (0, 0)] {
+                let from = end - rate.time(ofFrame: Int64(tail))
+                let to = rate.time(ofFrame: Int64(head))
+                var plan = original
+                plan.segments = [.init(sourceStart: .zero, sourceEnd: from), .init(sourceStart: to, sourceEnd: end)]
+                var jump = try XCTUnwrap(original.jumps.first)
+                jump.from = from
+                jump.to = to
+                plan.jumps = [jump]
+                plan.duration = from + (end - to)
+                plan.target = plan.duration
+                let request = try RemixRequest(before, clipID: clip.id, target: .duration(plan.target))
+                var history = History(before)
+                func apply(_ fade: MusicRemixCrossfade) throws -> (plan: MusicRemixPlan, shorterFade: Bool) {
+                    try history.perform("Remix music") { p in
+                        let ids = try p.applyMusicRemix(plan, to: clip.id, crossfade: fade)
+                        return try request.finishPlacement(plan, pieces: ids, in: &p, settings: .init(crossfade: fade))
+                    }
+                }
+                if tail == 0 {
+                    XCTAssertThrowsError(try apply(.beat)) { XCTAssertEqual($0 as? RemixRequest.Failure, .handles) }
+                    XCTAssertEqual(history.project, before)
+                    XCTAssertFalse(history.canUndo)
+                    XCTAssertFalse(try apply(.none).shorterFade)
+                    XCTAssertTrue(history.project.playedTransitions(trackIndex: 1).isEmpty)
+                } else {
+                    let result = try apply(.beat)
+                    XCTAssertEqual(result.plan.segments, plan.segments)
+                    XCTAssertEqual(result.plan.jumps, plan.jumps)
+                    XCTAssertEqual(result.plan.duration, plan.duration)
+                    XCTAssertTrue(result.plan.withinTolerance)
+                    let join = try XCTUnwrap(history.project.playedTransitions(trackIndex: 1).first)
+                    let full = rate.floor(plan.beat)
+                    let longest = min(full, rate.time(ofFrame: Int64(min(2 * head + 1, 2 * tail))))
+                    XCTAssertEqual(join.window.duration, longest)
+                    XCTAssertEqual(result.shorterFade, longest < full)
+                    XCTAssertGreaterThanOrEqual(to, join.incoming.start - join.window.start)
+                    XCTAssertGreaterThanOrEqual(end - from, join.window.end - join.outgoing.end)
+                    XCTAssertEqual(join.incoming.loudness(rise: join.window).first?.gain, 0)
+                    XCTAssertEqual(join.outgoing.loudness(fall: join.window).last?.gain, 0)
+                }
+                XCTAssertTrue(history.project.problems().isEmpty)
+                XCTAssertTrue(history.undo())
+                XCTAssertEqual(history.project, before)
+                XCTAssertFalse(history.canUndo)
             }
         }
     }

@@ -18,6 +18,18 @@ final class AutoCaptionTests: XCTestCase {
     }
 
     @MainActor
+    private func clearLanguageSearch(in app: XCUIApplication) {
+        // The results list rebuilds after typing while the keyboard is settling.
+        // Resolve the header action by its own ID, independent of system clear icons.
+        let clear = app.buttons["captions.clearLanguageSearch"].firstMatch
+        XCTAssertTrue(clear.waitForHittable(timeout: 12))
+        XCTAssertEqual(clear.label, "Clear language search")
+        assertMinimumTouchTarget(clear)
+        clear.tap()
+        XCTAssertTrue(clear.waitForNonExistence(timeout: 10))
+    }
+
+    @MainActor
     func testReviewPossibleGapsAndReturnToListeningSettingsWithoutRecording() {
         let app = openDemoCaptions(["-demoCaptionGaps"])
         let review = app.buttons["captions.reviewGaps"]
@@ -116,9 +128,7 @@ final class AutoCaptionTests: XCTestCase {
         XCTAssertTrue(search.waitForHittable())
         search.tap()
         search.typeText("zzzz")
-        let clear = app.buttons["Clear language search"]
-        XCTAssertTrue(clear.waitForHittable())
-        clear.tap()
+        clearLanguageSearch(in: app)
         capture("Spoken language search", in: app)
         let back = app.buttons["Back to auto captions"]
         XCTAssertTrue(back.waitForHittable())
@@ -184,10 +194,7 @@ final class AutoCaptionTests: XCTestCase {
         XCTAssertTrue(server.appears(within: 5))
         XCTAssertFalse(server.isEnabled)
         XCTAssertFalse(local.exists)
-        let clear = app.buttons["Clear language search"]
-        XCTAssertTrue(clear.waitForHittable())
-        assertMinimumTouchTarget(clear)
-        clear.tap()
+        clearLanguageSearch(in: app)
         search.tap()
         search.typeText("fr_fr\n")
         XCTAssertTrue(server.waitForNonExistence(timeout: 5))

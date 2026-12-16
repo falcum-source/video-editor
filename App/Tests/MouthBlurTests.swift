@@ -146,6 +146,29 @@ final class MouthBlurTests: XCTestCase {
         XCTAssertEqual(path.samples.map(\.time), [target.source.start, late])
     }
 
+    func testConflictingPicturesCannotReplaceAnAlreadyObservedFace() throws {
+        let (project, word) = try fixture()
+        let target = try XCTUnwrap(MouthBlur(project: project, word: word))
+        let start = target.source.start, step = target.nominalFrame
+        let first = try mouth(frame: 0), other = try mouth(frame: 1)
+        for next in [start, start - step, start + step.scaled(by: 0.5)] {
+            var observations = MouthBlur.Observations(target)
+            XCTAssertTrue(observations.record(frame: TimeRange(start: start, duration: step), mouths: [first]))
+            XCTAssertFalse(observations.record(frame: TimeRange(start: next, end: target.source.end), mouths: [other]))
+            XCTAssertNil(observations.path)
+        }
+
+        // Permit rounding at a real sample seam. A second box for the
+        // final sample must still invalidate the entire completed path.
+        var seam = MouthBlur.Observations(target)
+        let second = TimeRange(start: start + step - Time(seconds: 0.0005), end: target.source.end)
+        XCTAssertTrue(seam.record(frame: TimeRange(start: start, duration: step), mouths: [first]))
+        XCTAssertTrue(seam.record(frame: second, mouths: [other]))
+        XCTAssertNotNil(seam.path)
+        XCTAssertFalse(seam.record(frame: second, mouths: [first]))
+        XCTAssertNil(seam.path)
+    }
+
     func testIncompleteOrAmbiguousObservationsCannotProduceAMask() throws {
         let (project, word) = try fixture()
         let target = try XCTUnwrap(MouthBlur(project: project, word: word))

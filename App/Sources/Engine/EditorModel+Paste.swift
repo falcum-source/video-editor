@@ -130,8 +130,10 @@ extension EditorModel {
                              pngFallback: MediaTransfer.PasteboardPNG?) async -> [UUID] {
         imports += 1
         defer { imports -= 1 }
+        let destination = time ?? player.time, path = timelinePath
         let progress = pasteProgress
         progress.begin(providers.count)
+        let generation = progress.generation
         defer { progress.end() }
         var used = Set(rootProject.media.map(\.name))
         var staged: [MediaLibrary.Staged] = []
@@ -149,7 +151,7 @@ extension EditorModel {
             do {
                 file = try await MediaTransfer.load(provider, pngFallback: pngFallback,
                                                     name: { chosen[$0] ?? verb.namePrefix }) { part in
-                    Task { @MainActor in progress.within(index, part) }
+                    Task { @MainActor in progress.within(index, part, generation: generation) }
                 }
             } catch {
                 let types = provider.registeredTypeIdentifiers.joined(separator: ", ")
@@ -166,7 +168,7 @@ extension EditorModel {
             }
         }
         if !failures.isEmpty { message = EditorModel.transferMessage(failures, of: providers.count, verb: verb) }
-        return await commitImports(staged, at: time, track: track)
+        return await commitImports(staged, at: destination, track: track, path: path)
     }
 
     /// "Pasted GIF 1", or the next number not taken.

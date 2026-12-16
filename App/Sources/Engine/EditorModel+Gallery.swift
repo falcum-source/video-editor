@@ -17,6 +17,14 @@ final class GalleryImportProgress: ObservableObject {
     @Published private(set) var current = 0
     @Published private(set) var total = 0
 
+    private(set) var isFiles = false
+    /// Coordination and volume clones do not report byte counts. Animate
+    /// while waiting for the provider instead of showing a stuck zero bar.
+    var displayedFraction: Double? {
+        let completed = Double(max(0, current - 1)) / Double(max(1, total))
+        return isFiles && fraction <= completed ? nil : fraction
+    }
+
     @Published private(set) var canCancel = false
     private var job: Task<Void, Never>?
     private(set) var generation = UUID()
@@ -32,11 +40,13 @@ final class GalleryImportProgress: ObservableObject {
     }
 
     func finishCopying() {
+        generation = UUID()
         job = nil
         canCancel = false
     }
 
-    func begin(_ count: Int) {
+    func begin(_ count: Int, files: Bool = false) {
+        isFiles = files
         generation = UUID()
         total = count; current = 0; fraction = 0; isRunning = true
     }
@@ -85,13 +95,8 @@ extension EditorModel {
 
     @MainActor
     func importFromGallery(_ ids: [String], at time: Time? = nil, track: UUID? = nil) async {
-        guard !ids.isEmpty else { return }
-        let assets = PhotoGallery.assets(ids)
-        if assets.count < ids.count {
-            message = "Some items are unavailable. Check Photos access and whether they’re still in your library."
-        }
-        await importPhotos(count: assets.count, at: time, track: track) { index, report in
-            try await GalleryFetch.file(for: assets[index], progress: report)
+        await importPhotos(count: ids.count, at: time, track: track) { index, report in
+            try await GalleryFetch.file(for: ids[index], progress: report)
         }
     }
 
@@ -103,10 +108,10 @@ extension EditorModel {
         guard count > 0, !isGone else { return }
         let progress = galleryImport
         guard !progress.isRunning else {
-            message = "Wait for the current Photos import to finish or cancel it first."
+            message = "Wait for the current import to finish or cancel it first."
             return
         }
-        let destination = time ?? player.time
+        let destination = time ?? player.time, path = timelinePath
         imports += 1
         progress.begin(count)
         let generation = progress.generation
@@ -144,7 +149,7 @@ extension EditorModel {
                 return
             }
             if let summary = report.message(added: staged.count, total: count) { self.message = summary }
-            await self.commitImports(staged, at: destination, track: track)
+            await self.commitImports(staged, at: destination, track: track, path: path)
         }
         progress.attach(job)
         await job.value

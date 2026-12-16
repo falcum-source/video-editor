@@ -198,14 +198,6 @@ final class PhotoGallery: NSObject, ObservableObject {
         return GalleryItems(result: fetch(album.kind, in: album.collection))
     }
 
-    /// Items by their identifiers (the order of `ids`); those no longer in the library are left out.
-    nonisolated static func assets(_ ids: [String]) -> [PHAsset] {
-        let found = PHAsset.fetchAssets(withLocalIdentifiers: ids, options: nil)
-        var byID: [String: PHAsset] = [:]
-        found.enumerateObjects { asset, _, _ in byID[asset.localIdentifier] = asset }
-        return ids.compactMap { byID[$0] }
-    }
-
     private func reload() {
         guard authorization.canRead else { return }
         albums = loadAlbums()

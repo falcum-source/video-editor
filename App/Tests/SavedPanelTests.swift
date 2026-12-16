@@ -79,6 +79,39 @@ final class SavedPanelTests: XCTestCase {
         }
     }
 
+    func testActivePanelCanFloatFromTheLeftMenuAndDockAfterRelaunch() throws {
+        let reader = SavedPanelReader()
+        let layout = PanelLayout(size: CGSize(width: 1376, height: 944), rowFraction: 0.5,
+                                 sideFraction: 0.25, timelineFirst: false)
+        for pane in [EditorPane.project, .controls] {
+            var panels = PanelArrangement()
+            let cache = PanelMenuCache()
+            if pane == .controls {
+                panels.move(.controls, to: .left)
+                panels.reveal(.effects)
+                _ = cache.plans(for: .effects, layout: layout, panels: panels)
+            }
+            panels.reveal(pane)
+            XCTAssertEqual(panels.active(.left), pane)
+            let menu = cache.plans(for: pane, layout: layout, panels: panels)
+            for other in EditorPane.allCases where panels.isVisible(other) {
+                _ = cache.plans(for: other, layout: layout, panels: panels)
+            }
+            XCTAssertTrue(cache.isCurrent(menu, for: pane, panels: panels))
+            panels.float(pane)
+            let data = try JSONEncoder().encode(panels)
+            var restored = try XCTUnwrap(reader.read(data).custom)
+            XCTAssertEqual(restored.windows, [pane])
+            XCTAssertFalse(cache.isCurrent(menu, for: pane, panels: restored))
+            XCTAssertTrue(restored.acceptsWindowAction(pane, from: panels))
+            XCTAssertTrue(CGRect(origin: .zero, size: layout.size).contains(restored.frame(for: pane, in: layout.size)))
+            restored.dock(pane)
+            XCTAssertTrue(restored.windows.isEmpty)
+            XCTAssertEqual(restored.active(.left), pane)
+            XCTAssertTrue(restored.containsEachPanelOnce)
+        }
+    }
+
     func testReopenCustomTabsAndFloatingPanels() throws {
         let reader = SavedPanelReader()
         var custom = PanelArrangement()

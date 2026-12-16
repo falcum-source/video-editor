@@ -163,6 +163,13 @@ struct PanelWorkspace<Content: View>: View {
                     perform { focus = nil; arrangement.closeTool(pane) }
                 }
             }
+            // These are also the escape routes from a cramped or badly placed
+            // panel. Keep them ahead of the variable-length destination list.
+            Button("Float \(pane.rawValue)", systemImage: "rectangle.on.rectangle") {
+                perform { arrangement.float(pane) }
+            }
+            Button("Restore layout") { perform(restore) }
+            Divider()
             if !plans.insertions.isEmpty {
                 Menu("Insert") {
                     ForEach(plans.insertions, id: \.label) { plan in
@@ -188,10 +195,6 @@ struct PanelWorkspace<Content: View>: View {
                 }
             }
             .disabled(PanelDock.allCases.allSatisfy { $0 == dock || panels.active($0) == nil })
-            Divider()
-            Button("Float \(pane.rawValue)", systemImage: "rectangle.on.rectangle") {
-                perform { arrangement.float(pane) }
-            }
             if !panels.windows.isEmpty {
                 Menu("Bring to front") {
                     ForEach(panels.windows, id: \.self) { window in
@@ -199,7 +202,6 @@ struct PanelWorkspace<Content: View>: View {
                     }
                 }
             }
-            Button("Restore layout") { perform(restore) }
         } label: {
             if hidden.isEmpty {
                 WorkspaceIcon(symbol: "ellipsis").foregroundStyle(sky)
