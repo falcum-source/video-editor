@@ -29,6 +29,18 @@ struct Shared {
     keep: Arc<()>,
     /// When it was last handed out, so the longest unused goes first when the pool is over its budget.
     used: std::time::Instant,
+    /// Since when nothing has held it (None while held).
+    free_since: Option<std::time::Instant>,
+}
+
+/// A picture let go is reused for another only after this long: the frame drawn from it may still be on its way
+/// through the graphics card (its drawing submitted, not yet done), and the decoders' device, on a queue of its
+/// own, would otherwise copy a newer picture into it first, so that frame showed another moment.
+const SETTLE: std::time::Duration = std::time::Duration::from_millis(100);
+
+/// Whether a pool picture can take a new one: nothing holds it, and nothing has for `SETTLE`.
+fn reusable(held: bool, free_since: Option<std::time::Instant>, now: std::time::Instant) -> bool {
+    !held && free_since.is_some_and(|f| now.saturating_duration_since(f) >= SETTLE)
 }
 
 impl Shared {
@@ -197,8 +209,14 @@ impl CardShare {
     /// A free shared texture of this size: reused from the pool, or made.
     fn target(&self, size: (u32, u32)) -> Option<(ID3D11Texture2D, wgpu::Texture, Arc<()>)> {
         let mut pool = self.pool.lock();
-        if let Some(s) = pool.iter_mut().find(|s| s.size == size && Arc::strong_count(&s.keep) == 1) {
-            s.used = std::time::Instant::now();
+        let now = std::time::Instant::now();
+        for s in pool.iter_mut() {
+            let held = Arc::strong_count(&s.keep) > 1;
+            if held { s.free_since = None; } else if s.free_since.is_none() { s.free_since = Some(now); }
+        }
+        if let Some(s) = pool.iter_mut().find(|s| s.size == size && reusable(Arc::strong_count(&s.keep) > 1, s.free_since, now)) {
+            s.used = now;
+            s.free_since = None;
             return Some((s.d11.clone(), s.texture.clone(), s.keep.clone()));
         }
         // Too much held: let go of free ones (of other sizes) first.
@@ -242,7 +260,7 @@ impl CardShare {
                 dimension: wgpu::TextureDimension::D2, format: wgpu::TextureFormat::NV12,
                 usage: wgpu::TextureUsages::TEXTURE_BINDING, view_formats: &[],
             });
-            Some(Shared { d11, texture, size, keep: Arc::new(()), used: std::time::Instant::now() })
+            Some(Shared { d11, texture, size, keep: Arc::new(()), used: std::time::Instant::now(), free_since: None })
         }
     }
 }
@@ -321,5 +339,23 @@ pub fn video_memory() -> Option<(u64, u64)> {
         let mut info = DXGI_QUERY_VIDEO_MEMORY_INFO::default();
         adapter.QueryVideoMemoryInfo(0, DXGI_MEMORY_SEGMENT_GROUP_LOCAL, &mut info).ok()?;
         Some((info.CurrentUsage, info.Budget))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::{Duration, Instant};
+
+    #[test]
+    fn a_picture_let_go_is_reused_only_once_its_drawing_is_surely_done() {
+        let now = Instant::now();
+        assert!(!reusable(true, None, now));
+        // Let go just now: its frame may still be drawing.
+        assert!(!reusable(false, Some(now), now));
+        assert!(!reusable(false, Some(now - Duration::from_millis(30)), now));
+        assert!(reusable(false, Some(now - SETTLE), now));
+        // Not yet seen free.
+        assert!(!reusable(false, None, now));
     }
 }

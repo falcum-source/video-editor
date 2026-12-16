@@ -443,10 +443,12 @@ impl Mask {
 // MARK: Titles
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum TitleIn { None, Fade, Pop, ScaleUp, SlideUp, Bounce, Typewriter, WordPop, Karaoke, Punch }
+pub enum TitleIn { None, Fade, Pop, ScaleUp, SlideUp, Bounce, Typewriter, WordPop, Karaoke, Punch, Snap, WordSnap }
 
 impl TitleIn {
-    pub fn is_per_word(self) -> bool { matches!(self, TitleIn::Typewriter | TitleIn::WordPop | TitleIn::Karaoke | TitleIn::Punch) }
+    pub fn is_per_word(self) -> bool {
+        matches!(self, TitleIn::Typewriter | TitleIn::WordPop | TitleIn::Karaoke | TitleIn::Punch | TitleIn::WordSnap)
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -474,6 +476,7 @@ impl TitleAnimation {
             In::None => TitleIn::None, In::Fade => TitleIn::Fade, In::Pop => TitleIn::Pop, In::ScaleUp => TitleIn::ScaleUp,
             In::SlideUp => TitleIn::SlideUp, In::Bounce => TitleIn::Bounce, In::Typewriter => TitleIn::Typewriter,
             In::WordPop => TitleIn::WordPop, In::Karaoke => TitleIn::Karaoke, In::Punch => TitleIn::Punch,
+            In::Snap => TitleIn::Snap, In::WordSnap => TitleIn::WordSnap,
         };
         let out_style = match a.out_style {
             Out::None => TitleOut::None, Out::Fade => TitleOut::Fade, Out::Pop => TitleOut::Pop, Out::SlideDown => TitleOut::SlideDown,

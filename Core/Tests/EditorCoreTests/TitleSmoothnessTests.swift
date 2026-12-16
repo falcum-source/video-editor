@@ -105,7 +105,9 @@ final class TitleSmoothnessTests: XCTestCase {
     }
 
     func testEveryInStyleMovesWithoutJumps() {
-        for (n, style) in TextAnimationStyle.allCases.enumerated() {
+        // Word snap cuts each word in at full strength on purpose (the owner's reference style); its words' snap is
+        // checked in CaptionReferenceStyleTests.
+        for (n, style) in TextAnimationStyle.allCases.enumerated() where style != .wordSnap {
             for out in [TextOutStyle.allCases[n % TextOutStyle.allCases.count]] {
                 var t = TitleContent(text: Self.timing.map(\.0).joined(separator: " "),
                                      animation: TitleAnimation(inStyle: style, outStyle: out,

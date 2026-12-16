@@ -31,6 +31,7 @@ pub mod ease {
         if length <= Time::ZERO { return if elapsed >= Time::ZERO { 1.0 } else { 0.0 }; }
         (elapsed.0 as f64 / length.0 as f64).clamp(0.0, 1.0)
     }
+    pub fn out_cubic(t: f64) -> f64 { 1.0 - (1.0 - t).powi(3) }
     pub fn in_out(t: f64) -> f64 { if t < 0.5 { 4.0 * t * t * t } else { 1.0 - (-2.0 * t + 2.0).powi(3) / 2.0 } }
     pub fn out_back(t: f64) -> f64 {
         let (c1, c3) = (1.70158, 2.70158);
@@ -94,6 +95,8 @@ pub fn state(a: &TitleAnimation, time: Time, clip_duration: Time, words: usize) 
                 s.opacity = (p * 4.0).min(1.0);
                 s.offset_y = -1.5 * (1.0 - ease::out_bounce(p));
             }
+            // Full strength at once, 5 % larger, settling (its motion blur isn't drawn here yet).
+            TitleIn::Snap => s.scale = 1.0 + 0.05 * (1.0 - ease::out_cubic(p)),
             _ => {}
         }
     }
@@ -181,6 +184,14 @@ mod tests {
         // Word-by-word styles leave the whole title alone.
         assert!(state(&anim(TitleIn::Karaoke, TitleOut::None), Time::ZERO, d, 0).is_at_rest());
         assert!(state(&anim(TitleIn::Typewriter, TitleOut::None), Time::ZERO, d, 3).is_at_rest());
+    }
+
+    #[test]
+    fn snap_starts_five_percent_larger_and_settles() {
+        let a = TitleAnimation { in_duration: s(0.04), ..anim(TitleIn::Snap, TitleOut::None) };
+        assert!((state(&a, Time::ZERO, s(2.0), 0).scale - 1.05).abs() < 1e-12);
+        assert_eq!(state(&a, s(0.04), s(2.0), 0), TitleState::REST);
+        assert!(TitleIn::WordSnap.is_per_word() && !TitleIn::Snap.is_per_word());
     }
 
     #[test]

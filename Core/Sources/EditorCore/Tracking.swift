@@ -134,6 +134,33 @@ public struct TrackedPath: Hashable, Sendable {
     public var sampleGap: Time { Time(seconds: Stabilizer.frameSeconds(samples.map(\.time))) }
 }
 
+// Written in files as {"time", "box", "confidence"} and {"samples": [...]} (a caption speaker's `followPath`).
+extension TrackSample: Codable {
+    private enum CodingKeys: String, CodingKey { case time, box, confidence }
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.init(time: try c.decode(Time.self, forKey: .time), box: try c.decode(PictureBox.self, forKey: .box),
+                  confidence: try c.decodeIfPresent(Double.self, forKey: .confidence) ?? 1)
+    }
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(time, forKey: .time); try c.encode(box, forKey: .box); try c.encode(confidence, forKey: .confidence)
+    }
+}
+
+extension TrackedPath: Codable {
+    private enum CodingKeys: String, CodingKey { case samples }
+    /// Read as made (sorted, one per time, boxes that aren't numbers dropped).
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.init(try c.decodeIfPresent([TrackSample].self, forKey: .samples) ?? [])
+    }
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(samples, forKey: .samples)
+    }
+}
+
 // MARK: - Fewer keyframes
 
 public enum KeyframeReducer {

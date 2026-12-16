@@ -199,13 +199,24 @@ public struct TitleContent: Hashable, Codable, Sendable {
     /// When each word is said, for word-by-word styles and the highlight. Optional: when empty, or when the text no
     /// longer has as many words (it was edited), the words are spread evenly over the clip.
     public var words: [TitleWord]
+    /// A solid offset copy of the letters behind them, which makes them look thick and 3D; nil for none.
+    public var extrude: RGBA?
+    /// How far the extrusion falls, as fractions of the letters' size (−1…1), right and down.
+    public var extrudeOffsetX: Double
+    public var extrudeOffsetY: Double
+    /// A soft glow around the letters (and their outline); nil for none.
+    public var glow: RGBA?
+    /// How far the glow spreads, as a fraction of the letters' size (0…2).
+    public var glowRadius: Double
 
     public init(text: String = "Title", fontName: String = "HelveticaNeue-Bold", size: Double = 0.08,
                 color: RGBA = .white, alignment: TextAlignment = .center, background: RGBA = .clear,
                 backgroundStyle: TitleBackgroundStyle = .box, outline: RGBA? = nil, outlineWidth: Double = 0.08,
                 shadow: RGBA? = nil, shadowRadius: Double = 0.15, shadowOffsetX: Double = 0,
                 shadowOffsetY: Double = 0.06, uppercase: Bool = false, highlight: RGBA? = nil,
-                highlightBackground: RGBA? = nil, emphasisColor: RGBA? = nil, animation: TitleAnimation = .none, words: [TitleWord] = []) {
+                highlightBackground: RGBA? = nil, emphasisColor: RGBA? = nil, animation: TitleAnimation = .none, words: [TitleWord] = [],
+                extrude: RGBA? = nil, extrudeOffsetX: Double = 0.05, extrudeOffsetY: Double = 0.05, glow: RGBA? = nil,
+                glowRadius: Double = 0.25) {
         self.text = text; self.fontName = fontName; self.size = size; self.color = color
         self.alignment = alignment; self.background = background; self.backgroundStyle = backgroundStyle
         self.outline = outline; self.outlineWidth = outlineWidth
@@ -214,6 +225,8 @@ public struct TitleContent: Hashable, Codable, Sendable {
         self.uppercase = uppercase; self.highlight = highlight; self.highlightBackground = highlightBackground
         self.emphasisColor = emphasisColor
         self.animation = animation; self.words = words
+        self.extrude = extrude; self.extrudeOffsetX = extrudeOffsetX; self.extrudeOffsetY = extrudeOffsetY
+        self.glow = glow; self.glowRadius = glowRadius
     }
 
     // Titles saved before styles and animation open looking as they did.
@@ -221,6 +234,7 @@ public struct TitleContent: Hashable, Codable, Sendable {
         case text, fontName, size, color, alignment, background
         case backgroundStyle, outline, outlineWidth, shadow, shadowRadius, shadowOffsetX, shadowOffsetY
         case uppercase, highlight, highlightBackground, emphasisColor, animation, words
+        case extrude, extrudeOffsetX, extrudeOffsetY, glow, glowRadius
     }
 
     public init(from decoder: Decoder) throws {
@@ -245,6 +259,11 @@ public struct TitleContent: Hashable, Codable, Sendable {
         emphasisColor = try c.decodeIfPresent(RGBA.self, forKey: .emphasisColor)
         animation = try c.decodeIfPresent(TitleAnimation.self, forKey: .animation) ?? .none
         words = try c.decodeIfPresent([TitleWord].self, forKey: .words) ?? []
+        extrude = try c.decodeIfPresent(RGBA.self, forKey: .extrude)
+        extrudeOffsetX = try c.decodeIfPresent(Double.self, forKey: .extrudeOffsetX) ?? d.extrudeOffsetX
+        extrudeOffsetY = try c.decodeIfPresent(Double.self, forKey: .extrudeOffsetY) ?? d.extrudeOffsetY
+        glow = try c.decodeIfPresent(RGBA.self, forKey: .glow)
+        glowRadius = try c.decodeIfPresent(Double.self, forKey: .glowRadius) ?? d.glowRadius
     }
 
     /// The text as drawn: in capitals when `uppercase` is on.
@@ -275,6 +294,11 @@ public struct TitleContent: Hashable, Codable, Sendable {
         t.highlight = highlight?.clamped()
         t.highlightBackground = highlightBackground?.clamped()
         t.emphasisColor = emphasisColor?.clamped()
+        t.extrude = extrude?.clamped()
+        t.extrudeOffsetX = c(extrudeOffsetX, -1, 1, 0.05)
+        t.extrudeOffsetY = c(extrudeOffsetY, -1, 1, 0.05)
+        t.glow = glow?.clamped()
+        t.glowRadius = c(glowRadius, 0, 2, 0.25)
         t.animation = animation.clamped()
         t.words = words.map { w in
             TitleWord(text: w.text, start: max(.zero, w.start), duration: max(.zero, w.duration), emphasis: w.emphasis,
