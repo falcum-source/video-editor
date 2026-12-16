@@ -153,11 +153,13 @@ final class ExportQueueRunner: ObservableObject {
 
     /// Queues an export of a project as it is now. Throws `ExportSettingsError` when it can't be exported.
     @discardableResult
-    func add(project: Project, settings: ExportSettings, title: String, presetID: String? = nil) throws -> ExportQueueItem {
+    func add(project: Project, settings: ExportSettings, title: String, presetID: String? = nil,
+             openedRevision: ((MediaItem) -> MediaFileIdentity?)? = nil) throws -> ExportQueueItem {
         startIfNeeded()
         if unreadableQueue { throw ExportError.failed(persistenceWarning ?? "Couldn’t open the saved queue.") }
         let item = try ExportQueueItem(project: project, settings: settings, title: title, presetID: presetID)
-        bindings[item.id] = try ExportQueueFiles(project: project, settings: settings, folder: store.mediaFolder(project.id))
+        bindings[item.id] = try ExportQueueFiles(project: project, settings: settings, folder: store.mediaFolder(project.id),
+                                                 openedRevision: openedRevision)
         queue.add(item)
         save()
         if store === ProjectStore.shared { Task { await ExportNotifications.askIfNeeded() } }
