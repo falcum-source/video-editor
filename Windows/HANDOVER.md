@@ -38,9 +38,9 @@ piece done, merge origin/main into your branch so it merges cleanly; the lead on
 Done: 1 detection screens; 2, 9, 17 (win-screens); 3, 5, 12, 13, 16 (win-analysis-ui); 6 (win-core-analysis); 7, 20
 (win-docking); 14, 15 (win-parity); 18 (win-gpu-render); 22 (win-design); 24 (win-e2e).
 - win-parity: Premiere's Morph Cut-like 'smooth jump cut' is out of scope; instead: Paste attributes (Ctrl+Alt+V, pick which: motion, opacity, effects, colour, speed, audio) and Remove attributes.
-- win-screens: startup time (cold start to start page under 1 s on CI; open a 100-clip project), self-test numbers.
+- win-screens: keyboard and screen-reader pass: Tab/Shift+Tab through every panel and dialog, visible focus ring, AccessKit labels on every control, Esc closes every dialog, Enter confirms; a self-test that every dialog has a labelled default button.
 - win-analysis-ui: 16 done; a titler with motion presets, then background rendering of in-to-out while idle.
-- win-docking: Source monitor polish: subclip from In/Out (Ctrl+U), audio waveform view for sound files with scrub, timecode entry to jump (type in the clock), safe margins and zoom shared with Program.
+- win-docking: Timeline panel polish: track header height drag, audio track meters in headers, show/hide video/audio track groups, solo/mute/lock/sync-lock icons consistent, clip name/label colour display options.
 - win-core-analysis: Swift Core ports: caption tracks/rules, keyframe graph (with win-curves), MusicRemix; then connect Remove background to Windows/cutout (SAM 2.1 + BEN2).
 - win-design: a consistency pass over every window (no new features).
 - win-gpu-decode: hardware (D3D11) decode for preview with no CPU copy where possible, CPU and late-frame numbers for 4K; then HEVC joining in smart rendering.

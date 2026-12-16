@@ -40,14 +40,14 @@ pub enum Action {
     // Captions, proxies, stabilising, tracking and reversing (analysis_panels.rs)
     AutoCaptions, Stabilize, TrackObject, ReverseClip, ImportSubtitles, ExportSubtitles, ShowCaptions, ShowProxies, ShowTranscript, ShowTemplates, ShowLibrary,
     // The Source monitor's edits and their opposites on the timeline (source_monitor.rs)
-    InsertSource, OverwriteSource,
+    InsertSource, OverwriteSource, MakeSubclip,
     // Clip tools with a window, and groups (clip_tools.rs); media whose file is missing (relink.rs)
     PipLayout, Group, Ungroup, PasteAttributes, RemoveAttributes, ReplaceClip, RelinkMedia,
 }
 
 impl Action {
     /// Every action, in menu order.
-    pub const ALL: [Action; 166] = {
+    pub const ALL: [Action; 167] = {
         use Action::*;
         [NewProject, NewSequence, OpenProject, Save, Import, ImportProject, Export, CloseProject, Exit,
          ArchiveProject, Versions, OpenArchive, ExportQueue, ProjectSettings, PlayAround, Caches, ExportFrame, ExportGif, ExportForEditors, ExportChapters,
@@ -66,7 +66,7 @@ impl Action {
          WorkspaceEffects, SaveWorkspace, CommandPalette,
          Shortcuts, CheckUpdates, About, GettingStarted,
          AutoCaptions, Stabilize, TrackObject, ReverseClip, ImportSubtitles, ExportSubtitles, ShowCaptions, ShowProxies, ShowTranscript, ShowTemplates, ShowLibrary,
-         InsertSource, OverwriteSource,
+         InsertSource, OverwriteSource, MakeSubclip,
          PipLayout, Group, Ungroup, PasteAttributes, RemoveAttributes, ReplaceClip, RelinkMedia]
     };
 
@@ -112,7 +112,7 @@ impl Action {
             AutoCaptions => "Auto captions…", Stabilize => "Stabilise…", TrackObject => "Track an object…",
             ReverseClip => "Reverse clip", ImportSubtitles => "Import subtitles…", ExportSubtitles => "Export subtitles…",
             ShowCaptions => "Captions", ShowProxies => "Proxies", ShowTranscript => "Transcript", ShowTemplates => "Templates", ShowLibrary => "Library",
-            InsertSource => "Insert from source", OverwriteSource => "Overwrite from source",
+            InsertSource => "Insert from source", OverwriteSource => "Overwrite from source", MakeSubclip => "Make subclip from source in to out",
             PipLayout => "Picture in picture…", Group => "Group", Ungroup => "Ungroup", PasteAttributes => "Paste attributes…",
             RemoveAttributes => "Remove attributes…", ReplaceClip => "Replace with clip…", RelinkMedia => "Relink media…",
         }
@@ -143,7 +143,7 @@ impl Action {
             ImportSubtitles | ExportSubtitles => "File",
             AutoCaptions | Stabilize | TrackObject | ReverseClip => "Clip",
             ShowCaptions | ShowProxies | ShowTranscript | ShowTemplates | ShowLibrary => "Window",
-            InsertSource | OverwriteSource => "Clip",
+            InsertSource | OverwriteSource | MakeSubclip => "Clip",
             PipLayout | Group | Ungroup | ReplaceClip => "Clip",
             PasteAttributes | RemoveAttributes => "Edit",
             RelinkMedia => "File",
@@ -295,6 +295,8 @@ pub const PREMIERE: &[Binding] = &[
     k(Action::NudgeClipForward, ALT, Key::ArrowRight),
     k(Action::NudgeClipBackFive, ALT_SHIFT, Key::ArrowLeft),
     k(Action::NudgeClipForwardFive, ALT_SHIFT, Key::ArrowRight),
+    // Premiere: Ctrl+U makes a subclip of the Source monitor's marked part.
+    k(Action::MakeSubclip, CTRL, Key::U),
     k(Action::NudgeBackFive, SHIFT, Key::Comma),
     k(Action::NudgeForwardFive, SHIFT, Key::Period),
     k(Action::InsertSource, NONE, Key::Comma),

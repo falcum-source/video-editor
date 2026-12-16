@@ -245,6 +245,10 @@ impl EditorScreen {
             "project-list" => { self.maximized = Some(Panel::Project); self.bin.set_up_demo(true); }
             "project-icons" => { self.maximized = Some(Panel::Project); self.bin.set_up_demo(false); }
             "command-palette" => self.palette.set_up_demo("panel"),
+            // A sound file in the Source monitor: its waveform (the demo's file is missing, so it says it is reading).
+            "source-sound" => {
+                if let Some(m) = self.editor.project().media.iter().find(|m| m.kind == editor_core::MediaKind::Audio).map(|m| m.id) { self.open_source(m); }
+            }
             "command-palette-edit" => self.palette.set_up_demo("edit"),
             // A range marker over 6–10 s and clip markers on the first video file, with the Markers panel.
             "range-markers" => {
@@ -1014,6 +1018,7 @@ impl EditorScreen {
             NextGap => super::gaps::next_gap(p, self.editor.playhead()).is_some(),
             PreviousGap => super::gaps::previous_gap(p, self.editor.playhead()).is_some(),
             AddRangeMarker => p.marked_range().is_some(),
+            MakeSubclip => self.source.media().is_some_and(|m| p.source_marks_of(m).is_some() && p.media_item(m).is_some_and(|i| matches!(i.kind, editor_core::MediaKind::Video | editor_core::MediaKind::Audio | editor_core::MediaKind::Sequence))),
             _ => true,
         }
     }
@@ -1313,6 +1318,20 @@ impl EditorScreen {
             About => self.show_about = true,
             DetectBeats | SplitAtScenes | RemoveSilences | AutoCaptions | Stabilize | TrackObject | ReverseClip | ImportSubtitles | ExportSubtitles => {
                 if self.analysis.run(a, &mut self.editor, ctx) { self.focus_analysis_tab(); }
+            }
+            MakeSubclip => {
+                // The Source monitor's marked part as a subclip in the Project panel, in its file's bin.
+                if let Some(m) = self.source.media() {
+                    if let Some(range) = self.editor.project().source_range_of(m) {
+                        let mut made = None;
+                        self.editor.edit("Make subclip", |p: &mut Project| {
+                            let bin = p.bin_of(m);
+                            made = Some(p.make_subclip(m, Some(range), "", bin, None).map_err(|_| editor_core::EditError::NoSuchMedia)?);
+                            Ok(())
+                        });
+                        if made.is_some() { self.editor.show_message("Made a subclip of the marked part: it is in the Project panel."); }
+                    }
+                }
             }
             InsertSource => self.source_edit(editor_core::SourceEditMode::Insert, false),
             OverwriteSource => self.source_edit(editor_core::SourceEditMode::Overwrite, false),
@@ -1712,7 +1731,7 @@ impl egui_dock::TabViewer for Viewer<'_> {
                     let rect = ui.available_rect_before_wrap();
                     let rect = egui::Rect::from_min_max(egui::pos2(rect.min.x - theme::PANEL_PAD as f32, rect.min.y), egui::pos2(rect.max.x + theme::PANEL_PAD as f32, rect.max.y));
                     let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect));
-                    s.source.ui(&mut child, rect, &mut s.editor, frames, &s.preview.proxies);
+                    s.source.ui(&mut child, rect, &mut s.editor, frames, &s.preview.proxies, waveforms);
                     ui.advance_cursor_after_rect(rect);
                 } else {
                     ui.add_space(24.0);
