@@ -32,7 +32,7 @@ final class TranscriptSpeakerCorrectionTests: XCTestCase {
     @MainActor
     func testStaleRecordingRejectsNamesAssignmentsAndClearsTogether() throws {
         let model = try twoRecordings()
-        defer { model.close() }
+        defer { model.close(); model.versionKeeper.flush() }
         let before = model.transcripts.all
         let other = TranscriptStore(folder: model.transcripts.folder)
         var corrected = try XCTUnwrap(other.all[model.project.media[1].id])
@@ -53,7 +53,7 @@ final class TranscriptSpeakerCorrectionTests: XCTestCase {
     @MainActor
     func testClearingAndReassigningBothRecordingsRetainsSavedAudio() throws {
         let model = try twoRecordings()
-        defer { model.close() }
+        defer { model.close(); model.versionKeeper.flush() }
         XCTAssertTrue(model.assignTimelineSpeaker(0...1, speaker: nil))
         XCTAssertTrue(model.transcripts.all.values.allSatisfy {
             $0.words[0].speaker == nil && $0.words[0].speakerCleared == true
