@@ -3,6 +3,15 @@ import XCTest
 @testable import Editor
 
 final class PictureRevisionTests: XCTestCase {
+    func testCacheEncodingNeverConvertsHDRToAnSDRFallback() {
+        for hevc in [true, false] {
+            XCTAssertEqual(ColorPipeline.sdr.cacheRange(hevc: hevc), .sdr)
+            XCTAssertEqual(ColorPipeline.sdrToneMapped.cacheRange(hevc: hevc), .sdr)
+            XCTAssertEqual(ColorPipeline.hdr(.hlg).cacheRange(hevc: hevc), hevc ? .hlg : nil)
+            XCTAssertEqual(ColorPipeline.hdr(.pq).cacheRange(hevc: hevc), hevc ? .pq : nil)
+        }
+    }
+
     func testInPlaceReplacementInvalidatesOnlyTheAffectedVideoUnitsAcrossPipelines() throws {
         let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".mov")
         defer { try? FileManager.default.removeItem(at: url) }

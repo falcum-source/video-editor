@@ -194,8 +194,10 @@ final class RenderCacheController: ObservableObject {
         let size = RenderCacheSettings.fileSize(projectWidth: project.settings.width, projectHeight: project.settings.height,
                                                 scale: scale)
         let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "0"
+        // Older devices could have cached an SDR fallback in an HDR project.
+        let profile = project.settings.dynamicRange.isHDR ? "-main10" : ""
         return RenderCacheSettings(width: size.width, height: size.height,
-                                   salt: "\(RenderCacheController.rendererVersion)-\(build)")
+                                   salt: "\(RenderCacheController.rendererVersion)-\(build)\(profile)")
     }
 
     /// The units of a project, kept for the last one asked (every build and the bar ask for the same).
@@ -432,7 +434,8 @@ final class RenderCacheController: ObservableObject {
         preparing = token
         buildQueue.async { [weak self] in
             let made: RenderUnitJob?
-            if Self.sourcesReady(project, range: unit.range, library: library),
+            if (!project.settings.dynamicRange.isHDR || RenderUnitJob.canWriteHEVC),
+               Self.sourcesReady(project, range: unit.range, library: library),
                let built = CompositionBuilder.build(project, library: library, filler: filler) {
                 made = try? RenderUnitJob(unit: unit, built: built, settings: settings,
                                           frameRate: project.settings.frameRate, store: store)
