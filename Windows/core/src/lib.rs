@@ -2,16 +2,18 @@
 //! the same by tests/agrees_with_swift.rs. The rules that place, cut, time, nest and mix clips are here, and those of a
 //! clip's look: effects, keyframes, masks, colour and titles. Stabilising is kept as read (the iPad does it).
 
+pub mod actions;
 pub mod archive;
 pub mod attributes;
 pub mod audio_effects;
+pub mod audio_streams;
 pub mod audio_sync;
 pub mod beats;
 pub mod bins;
+pub mod censor;
 pub mod chapters;
 pub mod clipboard;
 pub mod color;
-pub mod audio_streams;
 pub mod ducking;
 pub mod easing;
 pub mod edits;
@@ -31,6 +33,7 @@ pub mod keyframes;
 pub mod layouts;
 pub mod marks;
 pub mod masks;
+pub mod mix;
 pub mod mixer;
 pub mod model;
 pub mod multicam;

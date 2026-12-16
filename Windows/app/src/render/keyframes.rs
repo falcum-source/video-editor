@@ -18,13 +18,11 @@ pub use editor_core::Keyframe;
 pub fn read_keys(v: Option<&Value>) -> Vec<Keyframe> {
     let Some(list) = v.and_then(Value::as_array) else { return vec![] };
     let mut keys: Vec<Keyframe> = list.iter().filter_map(|k| {
+        // As the core reads it (handles and all); one it can't read whole keeps its time, value and easing.
+        if let Ok(key) = serde_json::from_value::<Keyframe>(k.clone()) { return key.value.is_finite().then_some(key); }
         let time = Time(k.get("time")?.as_i64()?);
         let value = k.get("value")?.as_f64().filter(|v| v.is_finite())?;
-        Some(Keyframe {
-                            temporal: k.get("temporal").and_then(|t| serde_json::from_value(t.clone()).ok()),
-                            spatial: k.get("spatial").and_then(|t| serde_json::from_value(t.clone()).ok()),
-                            ..Keyframe::new(time, value, Easing::from_json(k.get("easing")))
-                        })
+        Some(Keyframe::new(time, value, Easing::from_json(k.get("easing"))))
     }).collect();
     // Stable: of two keys at the same time the later one in the file wins, as the edits keep them.
     keys.sort_by_key(|k| k.time);
@@ -72,8 +70,6 @@ pub struct ClipKeys {
     pub x: Vec<Keyframe>,
     pub y: Vec<Keyframe>,
     pub rotation: Vec<Keyframe>,
-    /// The position follows a motion path through the X and Y keyframes (keyframe_graph.rs).
-    pub motion_path: Option<editor_core::keyframe_graph::MotionPathSettings>,
 }
 
 impl ClipKeys {
@@ -85,7 +81,6 @@ impl ClipKeys {
             x: read_keys(k.get("x")),
             y: read_keys(k.get("y")),
             rotation: read_keys(k.get("rotation")),
-            motion_path: k.get("motionPath").and_then(|v| serde_json::from_value(v.clone()).ok()),
         }
     }
 
@@ -110,14 +105,9 @@ impl ClipKeys {
 
     /// The clip's place in the frame at a timeline time.
     pub fn transform(&self, clip: &Clip, t: Time) -> ClipTransform {
-        // Along a motion path, as the core's `Clip::value_of` works it out.
-        let on_path = self.motion_path.and_then(|m| {
-            let keys = editor_core::keyframes::ClipKeyframes { x: self.x.clone(), y: self.y.clone(), motion_path: Some(m), ..Default::default() };
-            keys.motion_path_position(clip.source_time(t))
-        });
         ClipTransform {
-            x: on_path.map_or_else(|| Self::value(&self.x, clip, t, ClipProperty::X), |p| ClipProperty::X.clamp(p.x)),
-            y: on_path.map_or_else(|| Self::value(&self.y, clip, t, ClipProperty::Y), |p| ClipProperty::Y.clamp(p.y)),
+            x: Self::value(&self.x, clip, t, ClipProperty::X),
+            y: Self::value(&self.y, clip, t, ClipProperty::Y),
             scale: Self::value(&self.scale, clip, t, ClipProperty::Scale),
             rotation: Self::value(&self.rotation, clip, t, ClipProperty::Rotation),
             fit: clip.transform.fit,

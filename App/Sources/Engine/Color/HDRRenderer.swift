@@ -42,24 +42,22 @@ enum HDRRenderer {
         guard let linear = kernel.apply(extent: raw.extent, arguments: [raw, code(transfer)]) else {
             return CIImage(cvPixelBuffer: buffer)
         }
-        return linear.applyingFilter("CIColorSpaceToWorkingSpace", parameters: ["inputColorSpace": linear2020])
+        return linear
     }
 
     /// An HDR clip's picture brought down to SDR (0…1) by its method (`HDRToneMapping.curve`).
     static func toneMap(_ image: CIImage, _ method: HDRToneMapping) -> CIImage {
         guard let kernel = toneMapKernel else { return image }
         let extent = image.extent
-        let linear = image.applyingFilter("CIWorkingSpaceToColorSpace", parameters: ["inputColorSpace": linear2020])
-        guard let mapped = kernel.apply(extent: extent, arguments: [linear, method.drawn.knee]) else { return image }
-        return mapped.applyingFilter("CIColorSpaceToWorkingSpace", parameters: ["inputColorSpace": linear2020])
+        // Both HDR contexts already work in linear BT.2020. Preserve values above white.
+        return kernel.apply(extent: extent, arguments: [image, NSNumber(value: method.drawn.knee)]) ?? image
     }
 
     /// The finished frame as HLG or PQ values, to render with no colour space (`CIRenderDestination.colorSpace`
     /// nil) into an HDR pipeline's buffer.
     static func encode(_ image: CIImage, _ transfer: TransferFunction) -> CIImage {
         guard transfer != .sdr, let kernel = encodeKernel else { return image }
-        let linear = image.applyingFilter("CIWorkingSpaceToColorSpace", parameters: ["inputColorSpace": linear2020])
-        return kernel.apply(extent: image.extent, arguments: [linear, code(transfer)]) ?? image
+        return kernel.apply(extent: image.extent, arguments: [image, code(transfer)]) ?? image
     }
 
     /// Grading in an HDR project (`HDRMath.gradeKeepingHighlights`): `grade` gets the picture up to reference
@@ -97,7 +95,7 @@ enum HDRRenderer {
         }
     }
 
-    private static func code(_ transfer: TransferFunction) -> Double { transfer == .pq ? 2 : 1 }
+    private static func code(_ transfer: TransferFunction) -> NSNumber { NSNumber(value: transfer == .pq ? 2.0 : 1.0) }
 
     // MARK: Kernels
 

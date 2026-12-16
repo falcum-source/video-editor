@@ -293,12 +293,6 @@ impl Project {
             let Some(trim) = trims.get(&item.id) else { continue };
             item.file_name = trim.file_name.clone();
             item.duration = trim.range.duration;
-            if let Some(streams) = item.audio_streams() {
-                item.set_audio_streams(Some(streams.into_iter().map(|mut st| {
-                    st.duration = (st.duration - trim.range.start).max(Time::ZERO).min(trim.range.duration);
-                    st
-                }).collect()));
-            }
         }
         let shift = |clip: &mut Clip| {
             let Some(trim) = trims.get(&clip.media_id) else { return };

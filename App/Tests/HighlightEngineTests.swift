@@ -65,6 +65,23 @@ final class HighlightEngineTests: XCTestCase {
         XCTAssertEqual(streams, 1)
     }
 
+    func testMetadataDiscoveryKeepsTheScanButReplacingTheFileInvalidatesIt() {
+        let item = MediaItem(name: "Gameplay", kind: .video, fileName: "gameplay.mp4", duration: Time(seconds: 3))
+        var discovered = item
+        discovered.audioStreams = []
+        discovered.frameRate = .fps30
+        discovered.width = 640
+        discovered.height = 360
+        XCTAssertTrue(EditorModel.sameHighlightSource(item, discovered))
+        var replaced = discovered
+        replaced.fileName = "replacement.mp4"
+        XCTAssertFalse(EditorModel.sameHighlightSource(item, replaced))
+        replaced = discovered
+        replaced.duration = Time(seconds: 4)
+        XCTAssertFalse(EditorModel.sameHighlightSource(item, replaced))
+        XCTAssertFalse(EditorModel.sameHighlightSource(item, nil))
+    }
+
     func testThePictureIsReadWithARegion() async throws {
         let model = try await openDemo()
         let red = await MainActor.run { model.project.videoTracks[0].clips[0] }

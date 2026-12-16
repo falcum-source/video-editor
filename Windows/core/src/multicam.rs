@@ -87,7 +87,7 @@ impl Project {
                 let mut clip = Clip::new(item.id, starts[i], length);
                 clip.link_id = link;
                 // One audio track per angle: a file with several sound tracks plays them all there.
-                if item.audio_stream_count() > 1 { clip.set_audio_stream_value(Some(crate::audio_streams::ALL_AUDIO_STREAMS)); }
+                if item.audio_stream_count() > 1 { clip.audio_stream = Some(Clip::ALL_AUDIO_STREAMS); }
                 let mut track = Track::new(TrackKind::Audio, name);
                 track.clips = vec![clip];
                 angle.audio_track_id = Some(track.id);

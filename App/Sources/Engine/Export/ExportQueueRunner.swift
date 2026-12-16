@@ -21,6 +21,7 @@ final class ExportQueueRunner: ObservableObject {
     @Published private(set) var job: ExportJob?
 
     @Published private(set) var persistenceWarning: String?
+    @Published private(set) var destinationWarning: String?
     let store: ProjectStore
     /// Where the queue's file is kept.
     let folder: URL
@@ -81,7 +82,9 @@ final class ExportQueueRunner: ObservableObject {
             var saved = try ExportQueue.decode(data)
             // Older versions could persist the previous successful filename while retrying. Never
             // remove a published file on recovery. Only our private, ID-based work files are disposable.
-            for item in saved.items { try? FileManager.default.removeItem(at: stagingURL(for: item)) }
+            if isDirectory(renderingFolder) {
+                for item in saved.items { try? FileManager.default.removeItem(at: stagingURL(for: item)) }
+            }
             saved.recoverAfterLaunch()
             queue = saved
             save()
@@ -113,6 +116,7 @@ final class ExportQueueRunner: ObservableObject {
     func cancel(_ id: UUID) {
         let wasRunning = runningID == id
         queue.cancel(id)
+        if !queue.hasPending { destinationWarning = nil }
         save()
         if wasRunning { job?.cancel() }
     }
@@ -127,6 +131,7 @@ final class ExportQueueRunner: ObservableObject {
         if deleteFile, let file = fileURL(for: item) { try? FileManager.default.removeItem(at: file) }
         // A running one is taken out once it has stopped (`finishRun`).
         if !queue.remove(id) { pendingRemovals.insert(id) }
+        if !queue.hasPending { destinationWarning = nil }
         save()
     }
 
@@ -170,7 +175,7 @@ final class ExportQueueRunner: ObservableObject {
     /// The finished file of an export, if it is still there.
     func fileURL(for item: ExportQueueItem) -> URL? {
         guard case .finished(let name) = item.status, !name.isEmpty, !name.contains("/"),
-              name != ".", name != ".." else { return nil }
+              name != ".", name != "..", isDirectory(outputFolder) else { return nil }
         let url = outputFolder.appendingPathComponent(name, isDirectory: false)
         guard let values = try? url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey]),
               values.isRegularFile == true, values.isSymbolicLink != true else { return nil }
@@ -186,6 +191,21 @@ final class ExportQueueRunner: ObservableObject {
     /// unless the system lets the app draw there (`ExportJob.rendersInBackground`).
     private func pump() {
         guard loaded, runningID == nil else { return }
+        // Both folders serve the whole batch. A file named “Exports” in Files must
+        // not cost every job a full render, a discarded movie and a failed attempt.
+        if queue.hasPending {
+            do {
+                try prepareDirectory(outputFolder)
+                try prepareDirectory(renderingFolder)
+                destinationWarning = nil
+            } catch {
+                queue.isPaused = true
+                save()
+                destinationWarning = "Can’t prepare export folders. Check storage and move any file named Exports out of the Studio folder in Files, then resume."
+                background.end(success: false)
+                return
+            }
+        }
         guard let item = queue.next else {
             background.end(success: true)
             return
@@ -214,14 +234,7 @@ final class ExportQueueRunner: ObservableObject {
             finishRun(item.id, failure: "The project “\(item.projectName)” was deleted.")
             return
         }
-        let url: URL
-        do {
-            url = stagingURL(for: item)
-            try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-        } catch {
-            finishRun(item.id, failure: ExportError.message(for: error))
-            return
-        }
+        let url = stagingURL(for: item)
         let model = EditorModel(project: project, store: store, exportOnly: true)
         runningURL = url
         runningModel = model
@@ -308,7 +321,9 @@ final class ExportQueueRunner: ObservableObject {
         runningID = nil
         stoppedBySystem = false
         save()
-        pump()
+        // A whole batch can reference a deleted project. Yield between synchronous
+        // failures instead of recursively running the rest on the main stack.
+        Task { @MainActor [weak self] in self?.pump() }
     }
 
     /// The system ended the background time it gave: the export stops now and starts again when the app is back.
@@ -333,10 +348,26 @@ final class ExportQueueRunner: ObservableObject {
         }
     }
 
+    private var renderingFolder: URL { folder.appendingPathComponent("Rendering", isDirectory: true) }
+
+    private func isDirectory(_ url: URL) -> Bool {
+        // Do not follow a replacement symlink when cleaning up or publishing.
+        let attributes = try? FileManager.default.attributesOfItem(atPath: url.path)
+        return attributes?[.type] as? FileAttributeType == .typeDirectory
+    }
+
+    private func prepareDirectory(_ url: URL) throws {
+        let files = FileManager.default
+        try files.createDirectory(at: url, withIntermediateDirectories: true)
+        guard isDirectory(url), files.isWritableFile(atPath: url.path) else {
+            throw CocoaError(.fileWriteNoPermission)
+        }
+    }
+
     /// "<project> - <title>.mp4" in the Exports folder, numbered when taken.
     private func freshOutputURL(for item: ExportQueueItem) throws -> URL {
         let files = FileManager.default
-        try files.createDirectory(at: outputFolder, withIntermediateDirectories: true)
+        try prepareDirectory(outputFolder)
         let ext = item.settings.effectiveFileType.fileExtension
         let stem = EditorModel.fileName(for: "\(item.projectName) - \(item.title)")
         var url = outputFolder.appendingPathComponent(stem).appendingPathExtension(ext)
@@ -350,8 +381,7 @@ final class ExportQueueRunner: ObservableObject {
 
     /// Keep a partial render out of Files until the writer has closed it, including size correction.
     private func stagingURL(for item: ExportQueueItem) -> URL {
-        folder.appendingPathComponent("Rendering", isDirectory: true)
-            .appendingPathComponent(item.id.uuidString)
+        renderingFolder.appendingPathComponent(item.id.uuidString)
             .appendingPathExtension(item.settings.effectiveFileType.fileExtension)
     }
 

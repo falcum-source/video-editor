@@ -14,7 +14,7 @@ use std::sync::{OnceLock, RwLock};
 pub enum Action {
     // File
     NewProject, NewSequence, OpenProject, Save, Import, ImportProject, Export, CloseProject, Exit,
-    ArchiveProject, Versions, OpenArchive, ExportQueue, ExportFrame, ExportGif, ExportForEditors, ExportChapters,
+    ArchiveProject, Versions, OpenArchive, ExportQueue, Caches, ExportFrame, ExportGif, ExportForEditors, ExportChapters,
     // Edit
     Undo, Redo, Cut, Copy, Paste, Delete, RippleDelete, SelectAll, Deselect, Preferences,
     // Clip
@@ -23,7 +23,7 @@ pub enum Action {
     DetectBeats, SplitAtScenes, RemoveSilences, AutoDuck, ReduceNoise, PrepareRemoveBackground,
     // Sequence
     AddVideoTrack, AddAudioTrack, AddMarker, NextEdit, PreviousEdit, NextMarker, PreviousMarker,
-    MarkIn, MarkOut, MarkClip, ClearInOut, ReframeSequence, MatchFrame, RevealInBin, TrimMode, NudgeBackFive, NudgeForwardFive, Lift, Extract, ZoomIn, ZoomOut, ZoomFit, CloseCompound, RenderInToOut, RenderAll, DeleteRenderFiles, ToggleSnap,
+    MarkIn, MarkOut, MarkClip, ClearInOut, GoToIn, GoToOut, ClearIn, ClearOut, RemoveMarker, SelectClipAtPlayhead, ReframeSequence, VoiceOver, MatchFrame, RevealInBin, TrimMode, NudgeBackFive, NudgeForwardFive, Lift, Extract, ZoomIn, ZoomOut, ZoomFit, CloseCompound, RenderInToOut, RenderAll, DeleteRenderFiles, ToggleSnap, SnapToBeats, ClearBeats,
     // Playback
     PlayPause, ShuttleBack, Stop, ShuttleForward, FrameBack, FrameForward, FiveFramesBack, FiveFramesForward,
     GoToStart, GoToEnd,
@@ -32,7 +32,7 @@ pub enum Action {
     // View
     ToggleProjectPanel, ToggleControlsPanel, TogglePlaybackStats, ResetLayout, FullScreen,
     // Window
-    ToggleMixer, ToggleMulticamView, ToggleEffectsPanel, ToggleProgramPanel, ToggleTimelinePanel, ToggleColorPanel,
+    ToggleMixer, ToggleMulticamView, ProgramOutput, ToggleEffectsPanel, ToggleProgramPanel, ToggleTimelinePanel, ToggleColorPanel,
     ToggleScopesPanel, ToggleMarkersPanel, ToggleSourcePanel, ToggleHistoryPanel, MaximizePanel, WorkspaceEditing, WorkspaceColor, WorkspaceAudio,
     WorkspaceEffects, SaveWorkspace, CommandPalette,
     // Help
@@ -47,21 +47,21 @@ pub enum Action {
 
 impl Action {
     /// Every action, in menu order.
-    pub const ALL: [Action; 138] = {
+    pub const ALL: [Action; 149] = {
         use Action::*;
         [NewProject, NewSequence, OpenProject, Save, Import, ImportProject, Export, CloseProject, Exit,
-         ArchiveProject, Versions, OpenArchive, ExportQueue, ExportFrame, ExportGif, ExportForEditors, ExportChapters,
+         ArchiveProject, Versions, OpenArchive, ExportQueue, Caches, ExportFrame, ExportGif, ExportForEditors, ExportChapters,
          Undo, Redo, Cut, Copy, Paste, Delete, RippleDelete, SelectAll, Deselect, Preferences,
          Split, SplitAll, RippleTrimPrevious, RippleTrimNext, Speed, DetachAudio, Unlink, Duplicate, AddTransition,
          AddAudioTransition, AddTitle, Nest, Unnest, OpenCompound, AddAdjustmentLayer, CreateMulticam,
          DetectBeats, SplitAtScenes, RemoveSilences, AutoDuck, ReduceNoise, PrepareRemoveBackground,
          AddVideoTrack, AddAudioTrack, AddMarker, NextEdit, PreviousEdit, NextMarker, PreviousMarker,
-         MarkIn, MarkOut, MarkClip, ClearInOut, ReframeSequence, MatchFrame, RevealInBin, TrimMode, NudgeBackFive, NudgeForwardFive, Lift, Extract, ZoomIn, ZoomOut, ZoomFit, CloseCompound, RenderInToOut, RenderAll, DeleteRenderFiles, ToggleSnap,
+         MarkIn, MarkOut, MarkClip, ClearInOut, GoToIn, GoToOut, ClearIn, ClearOut, RemoveMarker, SelectClipAtPlayhead, ReframeSequence, VoiceOver, MatchFrame, RevealInBin, TrimMode, NudgeBackFive, NudgeForwardFive, Lift, Extract, ZoomIn, ZoomOut, ZoomFit, CloseCompound, RenderInToOut, RenderAll, DeleteRenderFiles, ToggleSnap, SnapToBeats, ClearBeats,
          PlayPause, ShuttleBack, Stop, ShuttleForward, FrameBack, FrameForward, FiveFramesBack, FiveFramesForward,
          GoToStart, GoToEnd,
          ToolSelect, ToolRazor, ToolRipple, ToolRoll, ToolSlip, ToolSlide,
          ToggleProjectPanel, ToggleControlsPanel, TogglePlaybackStats, ResetLayout, FullScreen,
-         ToggleMixer, ToggleMulticamView, ToggleEffectsPanel, ToggleProgramPanel, ToggleTimelinePanel, ToggleColorPanel,
+         ToggleMixer, ToggleMulticamView, ProgramOutput, ToggleEffectsPanel, ToggleProgramPanel, ToggleTimelinePanel, ToggleColorPanel,
          ToggleScopesPanel, ToggleMarkersPanel, ToggleSourcePanel, ToggleHistoryPanel, MaximizePanel, WorkspaceEditing, WorkspaceColor, WorkspaceAudio,
          WorkspaceEffects, SaveWorkspace, CommandPalette,
          Shortcuts, CheckUpdates, About, GettingStarted,
@@ -76,7 +76,7 @@ impl Action {
         match self {
             NewProject => "New project", NewSequence => "New sequence", OpenProject => "Open project…", Save => "Save", Import => "Import media…",
             ImportProject => "Import project…", Export => "Export…", CloseProject => "Close project", Exit => "Exit",
-            ArchiveProject => "Archive project…", Versions => "Versions…", OpenArchive => "Open archive…",
+            ArchiveProject => "Archive project…", Versions => "Versions…", Caches => "Caches…", OpenArchive => "Open archive…",
             ExportFrame => "Export frame…", ExportGif => "Export GIF…",
             ExportQueue => "Export queue…", ExportForEditors => "Export for other editors…", ExportChapters => "Export chapters…",
             Undo => "Undo", Redo => "Redo", Cut => "Cut", Copy => "Copy", Paste => "Paste", Delete => "Delete",
@@ -87,15 +87,16 @@ impl Action {
             AddAudioTransition => "Apply audio transition", AddTitle => "Add title", Nest => "Nest",
             Unnest => "Unnest", OpenCompound => "Open compound clip", AddAdjustmentLayer => "Add adjustment layer",
             CreateMulticam => "Create multicam…", DetectBeats => "Detect beats…", SplitAtScenes => "Split at scene cuts…",
-            RemoveSilences => "Remove silences…", AutoDuck => "Auto duck…", ReduceNoise => "Reduce noise…", PrepareRemoveBackground => "Prepare Remove background", CloseCompound => "Back to the outer timeline", Preferences => "Preferences…", ToggleSnap => "Snap",
-            ToggleMixer => "Audio Track Mixer", ToggleMulticamView => "Multi-camera view",
+            RemoveSilences => "Remove silences…", AutoDuck => "Auto duck…", ReduceNoise => "Reduce noise…", PrepareRemoveBackground => "Prepare Remove background", CloseCompound => "Back to the outer timeline", Preferences => "Preferences…", ToggleSnap => "Snap", SnapToBeats => "Snap to beats", ClearBeats => "Clear beats",
+            ToggleMixer => "Audio Track Mixer", ToggleMulticamView => "Multi-camera view", ProgramOutput => "Show program on second display…",
             ToggleEffectsPanel => "Effects", ToggleProgramPanel => "Program monitor", ToggleTimelinePanel => "Timeline",
             ToggleColorPanel => "Color", ToggleScopesPanel => "Scopes", ToggleMarkersPanel => "Markers", ToggleSourcePanel => "Source monitor", ToggleHistoryPanel => "History", CommandPalette => "Find a command…", MaximizePanel => "Maximise panel under the mouse",
             WorkspaceEditing => "Editing", WorkspaceColor => "Color", WorkspaceAudio => "Audio", WorkspaceEffects => "Effects",
             SaveWorkspace => "Save as new workspace…",
             AddVideoTrack => "Add video track", AddAudioTrack => "Add audio track", AddMarker => "Add marker",
             NextEdit => "Go to next edit", PreviousEdit => "Go to previous edit", NextMarker => "Go to next marker",
-            PreviousMarker => "Go to previous marker", MarkIn => "Mark in", MarkOut => "Mark out", MarkClip => "Mark clip", ReframeSequence => "Auto reframe sequence…", MatchFrame => "Match frame", RevealInBin => "Reveal in Project panel", TrimMode => "Trim mode", NudgeBackFive => "Nudge edit back five frames", NudgeForwardFive => "Nudge edit forward five frames", Lift => "Lift", Extract => "Extract", ClearInOut => "Clear in and out",
+            PreviousMarker => "Go to previous marker", MarkIn => "Mark in", MarkOut => "Mark out", MarkClip => "Mark clip", ReframeSequence => "Auto reframe sequence…", VoiceOver => "Record voice-over", MatchFrame => "Match frame", RevealInBin => "Reveal in Project panel", TrimMode => "Trim mode", NudgeBackFive => "Nudge edit back five frames", NudgeForwardFive => "Nudge edit forward five frames", Lift => "Lift", Extract => "Extract", ClearInOut => "Clear in and out", GoToIn => "Go to in", GoToOut => "Go to out", ClearIn => "Clear in", ClearOut => "Clear out",
+            RemoveMarker => "Delete marker at playhead", SelectClipAtPlayhead => "Select clip at playhead",
             ZoomIn => "Zoom in", ZoomOut => "Zoom out", ZoomFit => "Zoom to sequence",
             RenderInToOut => "Render in to out", RenderAll => "Render all", DeleteRenderFiles => "Delete render files",
             PlayPause => "Play / stop", ShuttleBack => "Shuttle left", Stop => "Shuttle stop", ShuttleForward => "Shuttle right",
@@ -120,19 +121,19 @@ impl Action {
         use Action::*;
         match self {
             NewProject | NewSequence | OpenProject | Save | Import | ImportProject | Export | CloseProject | Exit | ArchiveProject
-            | Versions | OpenArchive | ExportQueue | ExportFrame | ExportGif | ExportForEditors | ExportChapters => "File",
+            | Versions | Caches | OpenArchive | ExportQueue | ExportFrame | ExportGif | ExportForEditors | ExportChapters => "File",
             Undo | Redo | Cut | Copy | Paste | Delete | RippleDelete | SelectAll | Deselect | Preferences => "Edit",
             Split | SplitAll | RippleTrimPrevious | RippleTrimNext | Speed | DetachAudio | Unlink | Duplicate
             | AddTransition | AddAudioTransition | AddTitle | Nest | Unnest | OpenCompound | AddAdjustmentLayer
             | CreateMulticam | DetectBeats | SplitAtScenes | RemoveSilences | AutoDuck | ReduceNoise | PrepareRemoveBackground => "Clip",
             AddVideoTrack | AddAudioTrack | AddMarker | NextEdit | PreviousEdit | NextMarker | PreviousMarker | MarkIn
-            | MarkOut | MarkClip | Lift | Extract | ClearInOut | ZoomIn | ZoomOut | ZoomFit | CloseCompound | RenderInToOut | RenderAll
-            | DeleteRenderFiles | ToggleSnap | ReframeSequence | MatchFrame | RevealInBin | TrimMode | NudgeBackFive | NudgeForwardFive => "Sequence",
+            | MarkOut | MarkClip | Lift | Extract | ClearInOut | GoToIn | GoToOut | ClearIn | ClearOut | RemoveMarker | SelectClipAtPlayhead | ZoomIn | ZoomOut | ZoomFit | CloseCompound | RenderInToOut | RenderAll
+            | DeleteRenderFiles | ToggleSnap | SnapToBeats | ClearBeats | ReframeSequence | VoiceOver | MatchFrame | RevealInBin | TrimMode | NudgeBackFive | NudgeForwardFive => "Sequence",
             PlayPause | ShuttleBack | Stop | ShuttleForward | FrameBack | FrameForward | FiveFramesBack | FiveFramesForward
             | GoToStart | GoToEnd => "Playback",
             ToolSelect | ToolRazor | ToolRipple | ToolRoll | ToolSlip | ToolSlide => "Tools",
             TogglePlaybackStats | FullScreen => "View",
-            ToggleProjectPanel | ToggleControlsPanel | ResetLayout | ToggleMixer | ToggleMulticamView | ToggleEffectsPanel
+            ToggleProjectPanel | ToggleControlsPanel | ResetLayout | ToggleMixer | ToggleMulticamView | ProgramOutput | ToggleEffectsPanel
             | ToggleProgramPanel | ToggleTimelinePanel | ToggleColorPanel | ToggleScopesPanel | ToggleMarkersPanel | ToggleSourcePanel | ToggleHistoryPanel | CommandPalette | MaximizePanel
             | WorkspaceEditing | WorkspaceColor | WorkspaceAudio | WorkspaceEffects | SaveWorkspace => "Window",
             Shortcuts | CheckUpdates | About | GettingStarted => "Help",
@@ -270,7 +271,15 @@ pub const PREMIERE: &[Binding] = &[
     k(Action::MarkIn, NONE, Key::I),
     k(Action::MarkOut, NONE, Key::O),
     k(Action::ClearInOut, CTRL_SHIFT, Key::X),
+    k(Action::GoToIn, SHIFT, Key::I),
+    k(Action::GoToOut, SHIFT, Key::O),
+    k(Action::ClearIn, CTRL_SHIFT, Key::I),
+    k(Action::ClearOut, CTRL_SHIFT, Key::O),
+    k(Action::RemoveMarker, ALT, Key::M),
+    k(Action::SelectClipAtPlayhead, NONE, Key::D),
     k(Action::TrimMode, NONE, Key::T),
+    k(Action::VoiceOver, SHIFT, Key::R),
+    k(Action::Duplicate, CTRL_ALT, Key::D),
     k(Action::MatchFrame, NONE, Key::F),
     k(Action::NudgeBackFive, SHIFT, Key::Comma),
     k(Action::NudgeForwardFive, SHIFT, Key::Period),
@@ -648,8 +657,8 @@ mod tests {
         assert_eq!(all_text(Action::Redo), "Ctrl+Shift+Z, Ctrl+Y");
         assert_eq!(text(Action::FiveFramesBack), "Shift+Left");
         assert_eq!(text(Action::Exit), "Ctrl+Q");
-        assert_eq!(text(Action::Duplicate), "");
+        assert_eq!(text(Action::Duplicate), "Ctrl+Alt+D");
         assert_eq!(tip("Split", Action::Split), "Split (Ctrl+K)");
-        assert_eq!(tip("Duplicate", Action::Duplicate), "Duplicate");
+        assert_eq!(tip("Duplicate", Action::Duplicate), "Duplicate (Ctrl+Alt+D)");
     }
 }

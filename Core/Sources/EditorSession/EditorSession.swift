@@ -163,23 +163,28 @@ public final class EditorSession {
         /// the linked sound follows.
         var alignment: String?
         var linkedSound: Bool?
-        /// For `setAudioStream` (nil: the first, -1: all of them) and `place` (how several sound tracks go down).
-        var stream: Int?
-        var streams: AudioStreamLayout?
-        /// The keyframe graph (KeyframeGraphEdits.swift): which keyframed number ("effect", "audioEffect", "mask",
-        /// "shape", "lut"; none: the clip's own `property`), an interpolation or spatial interpolation by name, a
-        /// handle's side, where it is dragged to, its influence, whether handles break, and a point of the frame.
-        var keyframed: String?
-        var interpolation: String?
-        var spatial: String?
-        var side: KeyframeHandleSide?
-        var handleTime: Time?
-        var influence: Double?
-        var breakHandles: Bool?
-        var pointX: Double?
-        var pointY: Double?
         /// For `pasteAttributes` and `removeAttributes` (`ClipAttributes`' bits).
         var attributes: ClipAttributes?
+        /// Files with several sound tracks: how to place them (`place`), and the stream a clip plays.
+        var streams: AudioStreamLayout?
+        var audioStream: Int?
+        /// The mixer's routing (MixRouting.swift): a submix, where something goes (nil: the master), a send, its
+        /// level and pre-fader switch, and a strip ("master", "track" with `trackID`, "submix" with `submixID`).
+        var submixID: UUID?
+        var output: UUID?
+        var sendID: UUID?
+        var level: Double?
+        var preFader: Bool?
+        var strip: String?
+        /// `autoCensor` (AutoCensor.swift): a transcript used for every media file, the clean-up rules, the sound
+        /// for every swear word found, the bleep's pitch, the replacement's samples (for reverse and custom), and
+        /// whether the censors whose word is gone are removed too.
+        var transcript: Transcript?
+        var cleanup: CaptionCleanup?
+        var censorSound: WordCensor.Sound?
+        var pitch: Double?
+        var samples: [Double]?
+        var removePrevious: Bool?
         /// For `addTemplate`.
         var template: GraphicTemplate?
         var options: TemplateOptions?
@@ -205,12 +210,57 @@ public final class EditorSession {
         var lut: LUTReference?
         var grade: ColorGrade?
         var colorMatch: ColorMatch?
+        /// The keyframe graph (KeyframeGraphEdits.swift): which keyframed number, the keyframes' timeline times, how
+        /// far to move them, the interpolation menu item, a handle's side and end or its speed and influence, a
+        /// point of the motion path, its spatial interpolation, and keyframes to copy (`times`) and paste (`target`).
+        var keyframed: KeyframedRequest?
+        var target: KeyframedRequest?
+        var interpolation: String?
+        var side: KeyframeHandleSide?
+        var handleTime: Time?
+        var influence: Double?
+        var breakHandles: Bool?
+        var point: PointRequest?
+        var spatial: SpatialInterpolation?
+        /// For `lumetri`: a colour (three numbers 0…1) and the frame's width over its height (with `point`, the place
+        /// in the frame from its centre).
+        var rgb: [Double]?
+        var aspect: Double?
         /// For `changeSettings`: the frame's new size (both or neither); the new rate is `frameRate`.
         var width: Int?
         var height: Int?
         /// For `analyze` (Analysis.swift): an analysis to run on the numbers sent.
         var analysis: AnalysisRequest?
     }
+
+    /// A keyframed number of a clip: `{"kind": "clip", "property": "x"}`, `{"kind": "effect", "id", "parameter"}`,
+    /// `{"kind": "mask", "id", "parameter"}` or `{"kind": "lutIntensity"}`.
+    struct KeyframedRequest: Decodable {
+        var kind: String
+        var property: String?
+        var id: UUID?
+        var parameter: String?
+
+        func resolved() throws -> KeyframedProperty {
+            switch kind {
+            case "clip":
+                guard let p = property.flatMap(ClipProperty.init(rawValue:)) else { throw Unknown.missing }
+                return .clip(p)
+            case "effect":
+                guard let id, let parameter else { throw Unknown.missing }
+                return .effect(id, parameter: parameter)
+            case "mask":
+                guard let id, let p = parameter.flatMap(MaskParameter.init(rawValue:)) else { throw Unknown.missing }
+                return .mask(id, p)
+            case "lutIntensity":
+                return .lutIntensity
+            default:
+                throw Unknown.op("keyframed \(kind)")
+            }
+        }
+    }
+
+    struct PointRequest: Decodable { var x: Double; var y: Double }
 
     struct State: Encodable {
         var project: Project
@@ -232,6 +282,8 @@ public final class EditorSession {
         var clipID: UUID?
         /// A nested sequence made (`createMulticam`).
         var sequenceID: UUID?
+        /// Numbers worked out (`lumetri`).
+        var values: [Double]?
         /// An effect or a mask added.
         var effectID: UUID?
         var maskID: UUID?
@@ -247,6 +299,8 @@ public final class EditorSession {
         var ranges: [TimeRange]?
         /// What `analyze` found.
         var analysis: AnalysisAnswer?
+        /// What `actions` gives: every action of the editor (ActionList.swift), for the Windows app's copy.
+        var actions: ActionCatalog?
 
         init(id: Int? = nil, ok: Bool = true, error: String? = nil) { self.id = id; self.ok = ok; self.error = error }
     }
@@ -316,12 +370,6 @@ public final class EditorSession {
             out.clipID = try perform("Detach audio") { try $0.detachAudio(try need(r.clipID)).id }
         case "unlink":
             try perform("Unlink") { try $0.unlink(try need(r.clipID)) }
-        case "setAudioStream":
-            try perform("Audio track") { try $0.setAudioStream(try need(r.clipID), to: r.stream) }
-        case "mergeAudioStreams":
-            out.clipID = try perform("Merge audio tracks") { try $0.mergeAudioStreams(try need(r.clipID)).id }
-        case "separateAudioStreams":
-            try perform("Separate audio tracks") { _ = try $0.separateAudioStreams(try need(r.clipID)) }
         case "setSpeed":
             let speed = try need(r.speed)
             guard speed.isFinite else { throw EditError.outOfRange }
@@ -563,54 +611,6 @@ public final class EditorSession {
         case "clearKeyframes":
             let id = try need(r.clipID), property = try clipProperty(r.property)
             try perform("Clear keyframes") { try $0.clearKeyframes(property, of: id) }
-        case "moveKeyframes":
-            let id = try need(r.clipID), property = try keyframedProperty(r)
-            let times = try need(r.times), offset = r.offset ?? .zero
-            try perform("Move keyframes") { _ = try $0.moveKeyframes(property, of: id, at: times, by: offset, valueBy: r.value ?? 0) }
-        case "setKeyframeInterpolation":
-            let id = try need(r.clipID), property = try keyframedProperty(r), times = try need(r.times)
-            let name = try need(r.interpolation)
-            guard let kind = KeyframeInterpolation(rawValue: name) else { throw Unknown.op("interpolation \(name)") }
-            try perform("Keyframe interpolation") { try $0.setKeyframeInterpolation(kind, property, of: id, at: times) }
-        case "dragKeyframeHandle":
-            let id = try need(r.clipID), property = try keyframedProperty(r), time = try need(r.time)
-            let side = try need(r.side), to = try need(r.handleTime), value = try need(r.value)
-            try perform("Keyframe handle") {
-                try $0.setKeyframeHandle(property, of: id, at: time, side: side, toTime: to, value: value,
-                                         breakHandles: r.breakHandles ?? false)
-            }
-        case "setKeyframeHandle":
-            let id = try need(r.clipID), property = try keyframedProperty(r), time = try need(r.time)
-            let side = try need(r.side), speed = try need(r.speed), influence = try need(r.influence)
-            try perform("Keyframe handle") {
-                try $0.setKeyframeHandle(property, of: id, at: time, side: side, speed: speed, influence: influence,
-                                         breakHandles: r.breakHandles ?? false)
-            }
-        case "copyPasteKeyframes":
-            // Copied from `times` and pasted with the first at `time`, into the same keyframed number.
-            let id = try need(r.clipID), property = try keyframedProperty(r), times = try need(r.times), time = try need(r.time)
-            let board = try view.copyKeyframes(property, of: id, at: times)
-            try perform("Paste keyframes") { _ = try $0.pasteKeyframes(board, into: property, of: id, at: time) }
-        case "setMotionPath":
-            let id = try need(r.clipID), on = try need(r.on)
-            try perform("Motion path") { try $0.setMotionPath(on, of: id) }
-        case "setSpatialInterpolation":
-            let id = try need(r.clipID), times = try need(r.times), name = try need(r.spatial)
-            guard let kind = SpatialInterpolation(rawValue: name) else { throw Unknown.op("spatial \(name)") }
-            try perform("Spatial interpolation") { try $0.setSpatialInterpolation(kind, of: id, at: times) }
-        case "setMotionPathTangent":
-            let id = try need(r.clipID), time = try need(r.time), side = try need(r.side)
-            let point = PathPoint(x: try need(r.pointX), y: try need(r.pointY))
-            try perform("Motion path") {
-                try $0.setMotionPathTangent(of: id, at: time, side: side, to: point, breakTangents: r.breakHandles ?? false)
-            }
-        case "moveMotionPathPoint":
-            let id = try need(r.clipID), time = try need(r.time)
-            let point = PathPoint(x: try need(r.pointX), y: try need(r.pointY))
-            try perform("Motion path") { try $0.moveMotionPathPoint(of: id, at: time, to: point) }
-        case "setMotionPathRoving":
-            let id = try need(r.clipID), on = try need(r.on)
-            try perform("Roving") { try $0.setMotionPathRoving(on, of: id, at: r.times) }
 
         // Blend modes and masks (Masks.swift).
         case "setBlendMode":
@@ -686,6 +686,68 @@ public final class EditorSession {
         case "link":
             let ids = try need(r.clipIDs)
             try perform("Link") { _ = try $0.link(ids) }
+
+        // The keyframe graph and the motion path (KeyframeGraphEdits.swift).
+        case "moveKeyframes":
+            let id = try need(r.clipID), property = try need(r.keyframed).resolved(), times = try need(r.times)
+            let offset = r.offset ?? .zero, delta = r.value ?? 0
+            try perform("Move keyframes") { _ = try $0.moveKeyframes(property, of: id, at: times, by: offset, valueBy: delta) }
+        case "setKeyframeInterpolation":
+            let id = try need(r.clipID), property = try need(r.keyframed).resolved(), times = try need(r.times)
+            guard let kind = KeyframeInterpolation(rawValue: try need(r.interpolation)) else { throw EditError.outOfRange }
+            try perform("Keyframe interpolation") { try $0.setKeyframeInterpolation(kind, property, of: id, at: times) }
+        case "setKeyframeHandle":
+            let id = try need(r.clipID), property = try need(r.keyframed).resolved(), time = try need(r.time)
+            let side = try need(r.side), breaking = r.breakHandles ?? false
+            if let handleTime = r.handleTime {
+                let value = try need(r.value)
+                try perform("Keyframe handle") {
+                    try $0.setKeyframeHandle(property, of: id, at: time, side: side, toTime: handleTime, value: value, breakHandles: breaking)
+                }
+            } else {
+                let speed = try need(r.speed), influence = try need(r.influence)
+                try perform("Keyframe handle") {
+                    try $0.setKeyframeHandle(property, of: id, at: time, side: side, speed: speed, influence: influence, breakHandles: breaking)
+                }
+            }
+        case "copyPasteKeyframes":
+            let id = try need(r.clipID), property = try need(r.keyframed).resolved(), times = try need(r.times)
+            let target = try (r.target ?? need(r.keyframed)).resolved(), time = try need(r.time)
+            try perform("Paste keyframes") { p in
+                let board = try p.copyKeyframes(property, of: id, at: times)
+                _ = try p.pasteKeyframes(board, into: target, of: id, at: time)
+            }
+        case "setMotionPath":
+            let id = try need(r.clipID), on = try need(r.on)
+            try perform(on ? "Motion path" : "Remove motion path") { try $0.setMotionPath(on, of: id) }
+        case "setSpatialInterpolation":
+            let id = try need(r.clipID), kind = try need(r.spatial), times = try need(r.times)
+            try perform("Spatial interpolation") { try $0.setSpatialInterpolation(kind, of: id, at: times) }
+        case "setMotionPathTangent":
+            let id = try need(r.clipID), time = try need(r.time), side = try need(r.side), point = try need(r.point)
+            try perform("Motion path tangent") {
+                try $0.setMotionPathTangent(of: id, at: time, side: side, to: PathPoint(x: point.x, y: point.y),
+                                            breakTangents: r.breakHandles ?? false)
+            }
+        case "moveMotionPathPoint":
+            let id = try need(r.clipID), time = try need(r.time), point = try need(r.point)
+            try perform("Move path point") { try $0.moveMotionPathPoint(of: id, at: time, to: PathPoint(x: point.x, y: point.y)) }
+        case "setMotionPathRoving":
+            let id = try need(r.clipID), on = try need(r.on)
+            try perform("Roving") { try $0.setMotionPathRoving(on, of: id, at: r.times) }
+
+        // The Lumetri tone, creative section and vignette on one colour (LumetriTone.swift), for checks.
+        case "lumetri":
+            let grade = try need(r.grade).active, rgb = try need(r.rgb), point = try need(r.point)
+            guard rgb.count == 3 else { throw EditError.outOfRange }
+            let c = SIMD3(rgb[0], rgb[1], rgb[2])
+            let toned = grade.tone.apply(c), creative = grade.creative.apply(toned)
+            let aspect = r.aspect ?? 16.0 / 9
+            let strength = grade.vignette.strength(x: point.x, y: point.y, aspect: aspect)
+            let vignetted = grade.vignette.apply(creative, x: point.x, y: point.y, aspect: aspect)
+            out.values = [toned.x, toned.y, toned.z, creative.x, creative.y, creative.z, strength,
+                          vignetted.x, vignetted.y, vignetted.z]
+            changes = false
 
         // The mixer (Mixer.swift).
         case "setTrackVolume":
@@ -882,6 +944,117 @@ public final class EditorSession {
             out.itemIDs = report.skipped
 
         // MARK: Graphics (Graphics.swift)
+        // MARK: Sound tracks of a file (AudioStreams.swift)
+        case "setAudioStream":
+            let id = try need(r.clipID)
+            try perform("Audio track") { try $0.setAudioStream(id, to: r.audioStream) }
+        case "mergeAudioStreams":
+            let id = try need(r.clipID)
+            out.clipID = try perform("Merge audio tracks") { try $0.mergeAudioStreams(id).id }
+        case "separateAudioStreams":
+            let id = try need(r.clipID)
+            out.clipIDs = try perform("Separate audio tracks") { try $0.separateAudioStreams(id).map(\.id) }
+
+        // MARK: Submixes, sends and strip effects (MixRouting.swift)
+        case "addSubmix":
+            out.itemID = try perform("Add submix") { $0.addSubmix(name: r.name).id }
+        case "removeSubmix":
+            let id = try need(r.submixID)
+            try perform("Remove submix") { try $0.removeSubmix(id) }
+        case "renameSubmix":
+            let id = try need(r.submixID), name = try need(r.name)
+            try perform("Rename submix") { try $0.renameSubmix(id, to: name) }
+        case "moveSubmix":
+            let id = try need(r.submixID), index = try need(r.index)
+            try perform("Move submix") { try $0.moveSubmix(id, to: index) }
+        case "setSubmixVolume":
+            let id = try need(r.submixID), volume = try need(r.volume)
+            try perform("Submix volume") { try $0.setSubmixVolume(id, to: volume) }
+        case "setSubmixPan":
+            let id = try need(r.submixID), pan = try need(r.pan)
+            try perform("Submix pan") { try $0.setSubmixPan(id, to: pan) }
+        case "setSubmixMuted":
+            let id = try need(r.submixID), muted = try need(r.muted)
+            try perform(muted ? "Mute submix" : "Unmute submix") { try $0.setSubmixMuted(id, muted) }
+        case "setSubmixSolo":
+            let id = try need(r.submixID), solo = try need(r.solo)
+            try perform(solo ? "Solo submix" : "Unsolo submix") { try $0.setSubmixSolo(id, solo, exclusive: r.exclusive ?? false) }
+        case "setSubmixOutput":
+            let id = try need(r.submixID)
+            try perform("Submix output") { try $0.setSubmixOutput(id, to: r.output) }
+        case "setTrackOutput":
+            let id = try need(r.trackID)
+            try perform("Track output") { try $0.setTrackOutput(id, to: r.output) }
+        case "addSend":
+            let track = try need(r.trackID), submix = try need(r.submixID)
+            out.itemID = try perform("Add send") {
+                try $0.addSend(from: track, to: submix, level: r.level ?? 1, preFader: r.preFader ?? false).id
+            }
+        case "removeSend":
+            let send = try need(r.sendID), track = try need(r.trackID)
+            try perform("Remove send") { try $0.removeSend(send, from: track) }
+        case "setSendLevel":
+            let send = try need(r.sendID), track = try need(r.trackID), level = try need(r.level)
+            try perform("Send level") { try $0.setSendLevel(send, of: track, to: level) }
+        case "setSendPreFader":
+            let send = try need(r.sendID), track = try need(r.trackID), pre = try need(r.preFader)
+            try perform("Send pre-fader") { try $0.setSendPreFader(send, of: track, pre) }
+        case "addMixEffect":
+            let strip = try mixStrip(r)
+            guard let kind = AudioEffectKind(rawValue: try need(r.effectKind)) else { throw EditError.outOfRange }
+            out.effectID = try perform("Add mix effect") { try $0.addMixEffect(kind, to: strip).id }
+        case "removeMixEffect":
+            let strip = try mixStrip(r), effect = try need(r.effectID)
+            try perform("Remove mix effect") { try $0.removeMixEffect(effect, from: strip) }
+        case "moveMixEffect":
+            let strip = try mixStrip(r), effect = try need(r.effectID), index = try need(r.index)
+            try perform("Move mix effect") { try $0.moveMixEffect(effect, in: strip, to: index) }
+        case "setMixEffectEnabled":
+            let strip = try mixStrip(r), effect = try need(r.effectID), on = try need(r.enabled)
+            try perform(on ? "Turn on mix effect" : "Turn off mix effect") { try $0.setMixEffectEnabled(effect, in: strip, on) }
+        case "setMixEffectParameter":
+            let strip = try mixStrip(r), effect = try need(r.effectID), key = try need(r.key), value = try need(r.value)
+            try perform("Mix effect setting") {
+                try $0.setMixEffectParameter(key, of: effect, in: strip, to: value, at: r.time)
+            }
+        case "setMixEffectKeyframing":
+            let strip = try mixStrip(r), effect = try need(r.effectID), key = try need(r.key)
+            let on = try need(r.on), time = try need(r.time)
+            try perform(on ? "Animate mix effect" : "Stop animating mix effect") {
+                try $0.setMixEffectKeyframing(on, parameter: key, of: effect, in: strip, at: time)
+            }
+        case "setMixEffectKeyframeEasing":
+            let strip = try mixStrip(r), effect = try need(r.effectID), key = try need(r.key)
+            let easing = try need(r.easing), time = try need(r.time)
+            try perform("Mix keyframe easing") {
+                try $0.setMixEffectKeyframeEasing(easing, parameter: key, of: effect, in: strip, at: time)
+            }
+        case "removeMixEffectKeyframe":
+            let strip = try mixStrip(r), effect = try need(r.effectID), key = try need(r.key), time = try need(r.time)
+            try perform("Remove mix keyframe") { try $0.removeMixEffectKeyframe(parameter: key, of: effect, in: strip, at: time) }
+        case "setMixVoiceMic":
+            let strip = try mixStrip(r), effect = try need(r.effectID)
+            guard let mic = VoiceMic(rawValue: try need(r.voiceMic)) else { throw EditError.outOfRange }
+            try perform("Microphone") { try $0.setMixVoiceMic(mic, of: effect, in: strip) }
+
+        case "autoCensor":
+            let template = try need(r.transcript), sound = try need(r.censorSound), cleanup = r.cleanup ?? CaptionCleanup()
+            try perform("Censor words") { p in
+                var transcripts: [UUID: Transcript] = [:]
+                for item in p.media { var t = template; t.mediaID = item.id; transcripts[item.id] = t }
+                var choices: [String: WordCensor.Sound] = [:], replacements: [String: [Int: Data]] = [:]
+                for hit in p.censorHits(transcripts, cleanup: cleanup) {
+                    choices[hit.id] = sound
+                    if let samples = r.samples {
+                        let data = WordCensor.encode(samples.map { Float($0) }, reverse: sound == .reverse)
+                        replacements[hit.id] = Dictionary(uniqueKeysWithValues: (0..<8).map { ($0, data) })
+                    }
+                }
+                let removing = r.removePrevious == true ? Set(p.previousCensors(transcripts, cleanup: cleanup)) : []
+                try p.autoCensor(transcripts, choices: choices, cleanup: cleanup, pitch: r.pitch ?? 1000, level: r.level ?? 1,
+                                 replacements: replacements, removing: removing)
+            }
+
         case "addTemplate":
             let template = try need(r.template), time = try need(r.time)
             out.clipIDs = try perform("Add \(template.title.lowercased())") {
@@ -935,6 +1108,9 @@ public final class EditorSession {
             changes = false
         case "analyze":
             out.analysis = try analysis(try need(r.analysis))
+            changes = false
+        case "actions":
+            out.actions = .standard
             changes = false
         case "problems":
             // For checks: what the core finds wrong with the project, in `error`; ok when nothing.
@@ -991,23 +1167,20 @@ public final class EditorSession {
         return value
     }
 
+    /// The mixer strip a request names.
+    private func mixStrip(_ r: Request) throws -> MixStrip {
+        switch r.strip {
+        case "master": return .master
+        case "track": return .track(try need(r.trackID))
+        case "submix": return .submix(try need(r.submixID))
+        default: throw Unknown.missing
+        }
+    }
+
     private func clipProperty(_ name: String?) throws -> ClipProperty {
         let name = try need(name)
         guard let property = ClipProperty(rawValue: name) else { throw Unknown.op("property \(name)") }
         return property
-    }
-
-    /// The keyframed number a keyframe graph request is about.
-    private func keyframedProperty(_ r: Request) throws -> KeyframedProperty {
-        switch r.keyframed {
-        case nil: return .clip(try clipProperty(r.property))
-        case "effect": return .effect(try need(r.effectID), parameter: try need(r.key))
-        case "audioEffect": return .audioEffect(try need(r.effectID), parameter: try need(r.key))
-        case "mask": return .mask(try need(r.maskID), try maskParameter(r.parameter))
-        case "shape": return .shape(try need(r.shapeID), try need(r.shapeParameter))
-        case "lut": return .lutIntensity
-        case let other?: throw Unknown.op("keyframed \(other)")
-        }
     }
 
     private func maskParameter(_ name: String?) throws -> MaskParameter {

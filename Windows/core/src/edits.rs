@@ -2,7 +2,6 @@
 //! Looks.swift for fades, transitions and markers. Keep them the same as the Swift ones:
 //! core/tests/agrees_with_swift.rs runs random edits through both and compares.
 
-use crate::audio_streams::AudioStreamLayout;
 use crate::model::*;
 use crate::time::{FrameRate, Time, TimeRange};
 use std::collections::{BTreeSet, HashMap, HashSet};
@@ -322,11 +321,12 @@ impl Project {
         self.insert_streams(media_id, track_id, start, mode, link_sound, None)
     }
 
-    /// `insert`, with how a file with several sound tracks is placed (None: the project's `audio_stream_layout`;
-    /// audio_streams.rs): one linked sound clip per stream on as many audio tracks, or one that plays them all. Put
-    /// on an audio track, its streams go on that track and the ones below it.
+    /// As `insert`, for a file with several sound tracks: one linked sound clip per stream on as many audio tracks,
+    /// or one that plays them all mixed, as `streams` says (None: the project's `audio_stream_layout`); put on an
+    /// audio track, its streams go on that track and the ones below it.
     pub fn insert_streams(&mut self, media_id: Id, track_id: Id, start: Time, mode: PlaceMode, link_sound: bool,
-                          streams: Option<AudioStreamLayout>) -> EditResult<Clip> {
+                          streams: Option<crate::audio_streams::AudioStreamLayout>) -> EditResult<Clip> {
+        use crate::audio_streams::AudioStreamLayout;
         let item = self.media_item(media_id).ok_or(EditError::NoSuchMedia)?.clone();
         let t = self.track_index(track_id)?;
         if !Project::fits(&item, self.tracks[t].kind) { return Err(EditError::WrongTrackKind); }
@@ -348,7 +348,7 @@ impl Project {
         if !(link_sound && self.tracks[t].kind == TrackKind::Video && sounding) {
             // A picture playing its own sound, or sound alone kept in one clip: every stream, mixed.
             if many_streams && (self.tracks[t].kind == TrackKind::Video || layout == AudioStreamLayout::Merged || !link_sound) {
-                clip.set_audio_stream_value(Some(crate::audio_streams::ALL_AUDIO_STREAMS));
+                clip.audio_stream = Some(Clip::ALL_AUDIO_STREAMS);
             } else if many_streams {
                 // Sound alone, one clip per stream, linked: on this track and the ones below it.
                 clip.link_id = Some(Id::new());
@@ -359,8 +359,7 @@ impl Project {
                     }
                     // The first stream finds its place; the others go where it went, on tracks free there.
                     let first = p.place_together(vec![(clip, t)], mode)?.remove(0);
-                    let range = first.range();
-                    let rest = p.stream_sound_clips(first.clone(), &item, AudioStreamLayout::Separate, Some(t), Some(range));
+                    let rest = p.stream_sound_clips(first.clone(), &item, AudioStreamLayout::Separate, Some(t), Some(first.range()));
                     p.place_together(rest.into_iter().skip(1).collect(), PlaceMode::NearestFree)?;
                     Ok(first)
                 });
@@ -373,6 +372,7 @@ impl Project {
             let mut sound = Clip::new(media_id, start, duration);
             sound.link_id = Some(link);
             if mode == PlaceMode::NearestFree {
+                // The picture finds its place first; the sound goes where it went.
                 let picture = p.place_together(vec![(clip, t)], mode)?.remove(0);
                 sound.start = picture.start;
                 let sounds = p.stream_sound_clips(sound, &item, layout, None, Some(picture.range()));
@@ -380,9 +380,9 @@ impl Project {
                 return Ok(picture);
             }
             let sounds = p.stream_sound_clips(sound, &item, layout, None, None);
-            let mut all = vec![(clip, t)];
-            all.extend(sounds);
-            Ok(p.place_together(all, mode)?.remove(0))
+            let mut items = vec![(clip, t)];
+            items.extend(sounds);
+            Ok(p.place_together(items, mode)?.remove(0))
         })
     }
 
@@ -802,9 +802,10 @@ impl Project {
     // MARK: First video
 
     /// Makes an empty project match the first video put in it: its frame rate and, while the size is the default
-    /// nobody picked, its size. True if anything changed.
+    /// nobody picked, its size. Not inside a nested sequence: the main timeline, not in that view, would stay on
+    /// the old frames. True if anything changed.
     pub fn match_first_video(&mut self, item: &MediaItem) -> bool {
-        if !self.is_empty() || item.kind != MediaKind::Video { return false; }
+        if !self.is_empty() || self.focused_sequence.is_some() || item.kind != MediaKind::Video { return false; }
         let mut next = self.settings;
         if let Some(rate) = item.frame_rate { next.frame_rate = FrameRate::nearest_standard(rate.per_second()); }
         if !next.size_chosen && next.width == ProjectSettings::DEFAULT_WIDTH && next.height == ProjectSettings::DEFAULT_HEIGHT
@@ -906,6 +907,7 @@ impl Project {
         }
         if self.markers.windows(2).any(|w| w[0].time > w[1].time) { out.push("markers out of order".into()) }
         out.extend(self.mixer_problems());
+        out.extend(self.mix_routing_problems());
         if let (Some(i), Some(o)) = (self.in_point, self.out_point) { if o <= i { out.push("out mark at or before the in mark".into()) } }
         out.extend(self.nested_problems());
         out.extend(self.graphic_problems());

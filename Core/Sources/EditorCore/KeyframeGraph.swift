@@ -351,7 +351,11 @@ extension Array where Element == Keyframe {
     static func easing(of s: CurveSegment) -> Easing {
         if s.hold { return .hold }
         let d = s.v1 - s.v0
-        guard d != 0, d.isFinite else { return named(EasingControlPoints(x1: s.x1, y1: 0, x2: s.x2, y2: 1)) }
+        // No change worth the name (rounding noise, e.g. two path points in the same place): its shape would be
+        // noise divided by noise.
+        guard d.isFinite, abs(d) > 1e-9 * Swift.max(1, abs(s.v0), abs(s.v1)) else {
+            return named(EasingControlPoints(x1: s.x1, y1: 0, x2: s.x2, y2: 1))
+        }
         let p = EasingControlPoints(x1: s.x1, y1: (s.c1 - s.v0) / d, x2: s.x2, y2: (s.c2 - s.v0) / d)
         return named(p)
     }
@@ -551,12 +555,8 @@ struct PathGeometry {
         return (dx * dx + dy * dy).squareRoot()
     }
 
-    /// The length run so far at each of `steps` + 1 even steps of the stretch's parameter. A stretch whose ends and
-    /// tangents are all at one place has none (summed, the curve's rounding would give it a length of about 1e-15,
-    /// which the timing along the path then divides by).
+    /// The length run so far at each of `steps` + 1 even steps of the stretch's parameter.
     func lengths(_ i: Int) -> [Double] {
-        let (p0, p1, p2, p3) = controls(i)
-        if p0 == p1, p0 == p2, p0 == p3 { return [Double](repeating: 0, count: Self.steps + 1) }
         var out = [0.0]
         out.reserveCapacity(Self.steps + 1)
         var last = point(i, 0)

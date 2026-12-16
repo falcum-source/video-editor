@@ -9,42 +9,87 @@ struct SpeechPass {
         Project.transcriptionChunks(duration: duration, maxLength: Time(seconds: 15), overlap: Time(seconds: 2))
     }
 
-    /// A recognition task may only report the last phrase. Retry earlier unrecognised
-    /// audio in shorter local requests, retaining every word of the original response.
+    /// Even a successful task can omit whole phrases. Check the spaces between
+    /// words too, so a word carried over from the previous overlap cannot hide
+    /// the remaining audio. The caller checks for speech before any local retry.
     static func recoveryChunks(duration: Time, words: [TranscribedWord]) -> [TranscriptionChunk] {
-        let missing = min(words.first?.start ?? duration, duration)
-        guard duration > Time(seconds: 6), missing >= Time(seconds: 4) else { return [] }
-        return Project.transcriptionChunks(duration: missing, maxLength: Time(seconds: 6),
-                                           overlap: Time(seconds: 1)).filter { $0.range.duration < duration }
+        var result: [TranscriptionChunk] = []
+        var cursor = Time.zero
+        func consider(until end: Time) {
+            let length = min(end, duration) - cursor
+            guard length >= Time(seconds: 4) else { return }
+            for var chunk in Project.transcriptionChunks(duration: length, maxLength: Time(seconds: 6),
+                                                          overlap: Time(seconds: 1)) {
+                guard chunk.range.duration < duration else { continue }
+                chunk.range.start += cursor
+                chunk.owned.start += cursor
+                result.append(chunk)
+            }
+        }
+        for word in words {
+            consider(until: word.start)
+            cursor = max(cursor, word.end)
+        }
+        consider(until: duration)
+        return result
     }
 
     /// Keep a lone word from an adjacent chunk's overlap from masking a longer gap.
     static func possibleGaps(_ samples: [Float], sampleRate: Double, offset: Time) -> [TimeRange] {
         let half = samples.count / 2
         let spans = samples.count >= Int(sampleRate * 4) ? [0..<half, half..<samples.count] : [0..<samples.count]
-        return spans.compactMap { span in
+        let detected: [TimeRange] = spans.compactMap { span in
             guard SpeechPresence.analyze(Array(samples[span]), sampleRate: sampleRate).mayHaveSpeech else { return nil }
             return TimeRange(start: offset + Time(seconds: Double(span.lowerBound) / sampleRate),
                              duration: Time(seconds: Double(span.count) / sampleRate))
         }
+        // A short utterance can straddle the split and fall under the one-second
+        // speech threshold on both sides.
+        if detected.isEmpty, spans.count > 1, SpeechPresence.analyze(samples, sampleRate: sampleRate).mayHaveSpeech {
+            return [TimeRange(start: offset, duration: Time(seconds: Double(samples.count) / sampleRate))]
+        }
+        return detected
+    }
+
+    /// Wait until adjacent chunks and local retries are merged before judging
+    /// which gaps remain. Preserve all of them for checking against saved words.
+    static func unresolvedGaps(_ gaps: [TimeRange], after words: [TranscribedWord]) -> [TimeRange] {
+        var cursor = 0
+        return gaps.sorted { $0.start < $1.start }.filter { range in
+            while cursor < words.count && words[cursor].end <= range.start { cursor += 1 }
+            return cursor == words.count || words[cursor].start >= range.end
+        }
     }
 
     static func recovered(_ pieces: [(chunk: TranscriptionChunk, words: [TranscribedWord])],
-                          before original: [TranscribedWord], duration: Time) -> [TranscribedWord] {
-        let limit = min(original.first?.start ?? duration, duration)
-        let prefix: [TranscribedWord] = join(pieces).compactMap { candidate in
-            var word = candidate
-            guard word.start >= .zero, word.start < limit else { return nil }
-            if let next = original.first, next.start - word.start <= Time(seconds: 0.15),
-               token(next) == token(word) { return nil }
+                          retaining original: [TranscribedWord], duration: Time) -> [TranscribedWord] {
+        guard !pieces.isEmpty else { return original }
+        let jitter = Time(seconds: 0.15)
+        var index = 0
+        var previousEnd = Time.zero
+        var additions: [TranscribedWord] = []
+        for var word in join(pieces) {
+            while index < original.count, original[index].start <= word.start {
+                previousEnd = max(previousEnd, original[index].end)
+                index += 1
+            }
+            guard word.start >= previousEnd, word.start < duration else { continue }
+            if index > 0, word.start - original[index - 1].start <= jitter,
+               token(original[index - 1]) == token(word) { continue }
+            var limit = duration
+            if index < original.count {
+                let next = original[index]
+                if next.start - word.start <= jitter, token(next) == token(word) { continue }
+                limit = min(next.start, limit)
+            }
             if word.end > limit {
-                guard word.end - limit <= Time(seconds: 0.15),
-                      word.duration.scaled(by: 0.5) <= limit - word.start else { return nil }
+                guard word.end - limit <= jitter,
+                      word.duration.scaled(by: 0.5) <= limit - word.start else { continue }
                 word.duration = limit - word.start
             }
-            return word
+            additions.append(word)
         }
-        return prefix + original
+        return (original + additions).sorted { $0.start < $1.start }
     }
 
     private(set) var words: [TranscribedWord] = []

@@ -93,6 +93,17 @@ final class ColorGradeTests: XCTestCase {
         XCTAssertEqual(LUTLibrary.shared.list(in: folder), [])
     }
 
+    func testLegacyLookIndexKeepsTheNamedEntry() throws {
+        let folder = root.appendingPathComponent("LUTs")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let id = UUID()
+        let placeholder = LUTLibrary.Imported(id: id, name: "Look", size: 0, is3D: true)
+        let named = LUTLibrary.Imported(id: id, name: "Sunset", size: 17, is3D: true)
+        try Data().write(to: folder.appendingPathComponent(id.uuidString + ".cube"))
+        try JSONEncoder().encode([placeholder, named]).write(to: folder.appendingPathComponent("index.json"))
+        XCTAssertEqual(LUTLibrary.shared.list(in: folder), [named])
+    }
+
     func testBadCubeFileSaysWhy() throws {
         let cube = root.appendingPathComponent("Bad.cube")
         try "LUT_3D_SIZE 2\n0 0 0\n".write(to: cube, atomically: true, encoding: .utf8)
@@ -182,6 +193,25 @@ final class ColorGradeTests: XCTestCase {
 }
 
 extension ColorGradeTests {
+    func testDraggingMatchStrengthKeepsTheOtherLayerCached() throws {
+        let a = LabStats(mean: [49, 18, -12], deviation: [25, 16, 11])
+        let b = LabStats(mean: [67, -4, 20], deviation: [17, 26, 13])
+        let fixed = ColorMatch(source: a, target: b)
+        var moving = ColorMatch(source: b, target: a)
+        let cache = CubeCache()
+        let fixedCube = try XCTUnwrap(cache.cube(for: fixed))
+        let initial = try XCTUnwrap(cache.cube(for: moving))
+        for frame in 1...80 {
+            moving.strength = Double(frame) / 81
+            XCTAssertNotNil(cache.cube(for: moving))
+            XCTAssertTrue(cache.cube(for: fixed) === fixedCube)
+        }
+        moving.strength = 1
+        let reloaded = try XCTUnwrap(cache.cube(for: moving))
+        XCTAssertFalse(reloaded === initial, "Cold entries should still be evicted")
+        XCTAssertEqual(reloaded.data, initial.data)
+    }
+
     func testMatchStrengthGridPreservesReferenceCube() {
         var match = ColorMatch(source: LabStats(mean: [49, 18, -12], deviation: [25, 16, 11]),
                                target: LabStats(mean: [67, -4, 20], deviation: [17, 26, 13]))
@@ -195,5 +225,132 @@ extension ColorGradeTests {
                 XCTAssertEqual(grid.data(strength: strength), data)
             }
         }
+    }
+}
+
+extension ColorGradeTests {
+    private func displayPixel(_ image: CIImage, x: Int, y: Int) -> SIMD4<Float> {
+        var pixel = SIMD4<Float>.zero
+        Compositor.finalContext.render(image, toBitmap: &pixel, rowBytes: 16,
+                                       bounds: CGRect(x: x, y: y, width: 1, height: 1),
+                                       format: .RGBAf, colorSpace: ColorGradeRenderer.gradeSpace)
+        return pixel
+    }
+
+    private func patch(_ rgb: SIMD3<Double>, in rect: CGRect, alpha: CGFloat = 1) throws -> CIImage {
+        let color = try XCTUnwrap(CIColor(red: rgb.x, green: rgb.y, blue: rgb.z, alpha: alpha,
+                                          colorSpace: ColorGradeRenderer.gradeSpace))
+        return CIImage(color: color).cropped(to: rect)
+    }
+
+    func testToneAndCreativeAcrossLookMatchCore() throws {
+        let tone = ColorTone(highlights: -0.6, shadows: 0.7, whites: -0.3, blacks: 0.4)
+        let creative = CreativeLook(vibrance: 0.7, fadedFilm: 0.3, shadowTintHue: 32, shadowTintAmount: 0.8,
+                                    highlightTintHue: 231, highlightTintAmount: 0.6, tintBalance: -0.2)
+        let grade = ColorGrade(tone: tone, creative: creative)
+        let table = BuiltInLook.blackAndWhite.cube()
+        let colors = [SIMD3(0.08, 0.1, 0.14), SIMD3(0.55, 0.5, 0.32), SIMD3(0.95, 0.87, 0.72)]
+        for rgb in colors {
+            let input = try patch(rgb, in: CGRect(x: 0, y: 0, width: 8, height: 8))
+            for k in [0.0, 0.45, 1.0] {
+                let color = ColorAdjustment(lut: .builtIn(.blackAndWhite, intensity: k), grade: grade)
+                let drawn = ColorGradeRenderer.apply(input, color, sourceTime: .zero)
+                let actual = displayPixel(drawn, x: 4, y: 4)
+                let expected = color.applyGrade(rgb, lut: table)
+                for i in 0..<3 { XCTAssertEqual(Double(actual[i]), expected[i], accuracy: 0.01) }
+            }
+        }
+    }
+
+    func testVignetteUsesTranslatedExtentAndPreservesAlpha() throws {
+        let rect = CGRect(x: -15, y: 20, width: 100, height: 60)
+        let rgb = SIMD3(0.3, 0.4, 0.5)
+        let input = try patch(rgb, in: rect, alpha: 0.5)
+        for roundness in [-1.0, 0, 1] {
+            for amount in [-0.8, 0.7] {
+                let vignette = GradeVignette(amount: amount, midpoint: 0.4, roundness: roundness, feather: 0.7)
+                let color = ColorAdjustment(grade: ColorGrade(vignette: vignette))
+                let output = ColorGradeRenderer.apply(input, color, sourceTime: .zero)
+                XCTAssertEqual(output.extent, rect)
+                for (x, y) in [(35, 50), (54, 62), (80, 70)] {
+                    let actual = displayPixel(output, x: x, y: y)
+                    let expected = vignette.apply(rgb, x: (Double(x) + 0.5 - 35) / 100,
+                                                  y: (Double(y) + 0.5 - 50) / 60, aspect: 100.0 / 60)
+                    XCTAssertEqual(actual.w, 0.5, accuracy: 0.005)
+                    for i in 0..<3 { XCTAssertEqual(Double(actual[i]), expected[i] * 0.5, accuracy: 0.01) }
+                }
+            }
+        }
+    }
+
+    func testCreativeDetailSharpensOrSoftensWithoutChangingFrameBorders() throws {
+        let rect = CGRect(x: 0, y: 0, width: 16, height: 8)
+        let left = try patch(SIMD3(repeating: 0.3), in: rect)
+        let right = try patch(SIMD3(repeating: 0.7), in: CGRect(x: 8, y: 0, width: 8, height: 8))
+        let input = right.composited(over: left)
+        for amount in [-1.0, 1.0] {
+            let color = ColorAdjustment(grade: ColorGrade(creative: CreativeLook(sharpen: amount)))
+            let output = ColorGradeRenderer.apply(input, color, sourceTime: .zero)
+            XCTAssertEqual(output.extent, rect)
+            XCTAssertEqual(displayPixel(output, x: 7, y: 4).x, Float(0.3 - amount * 0.05), accuracy: 0.01)
+            XCTAssertEqual(displayPixel(output, x: 8, y: 4).x, Float(0.7 + amount * 0.05), accuracy: 0.01)
+            XCTAssertEqual(displayPixel(output, x: 0, y: 0).x, 0.3, accuracy: 0.01)
+        }
+    }
+
+    func testLUTCacheIgnoresCaseAndIntensityAndEvictsOnRemoval() throws {
+        let library = LUTLibrary()
+        library.projectsRoot = nil
+        let folder = root.appendingPathComponent("LUTs")
+        let file = root.appendingPathComponent("green.cube")
+        try ("LUT_3D_SIZE 2\n" + String(repeating: "0 1 0\n", count: 8)).write(to: file, atomically: true, encoding: .utf8)
+        let item = try library.importFile(at: file, into: folder)
+        let alias = LUTReference(id: item.id.uuidString.lowercased(), name: "Other", intensity: 0.25)
+        let cube = try XCTUnwrap(library.cube(for: item.reference))
+        XCTAssertTrue(cube === library.cube(for: alias))
+        try library.remove(item.id, from: folder)
+        XCTAssertNil(library.cube(for: alias))
+    }
+}
+
+extension ColorGradeTests {
+    func testDisabledSectionsLeaveThePictureAndIndependentLookAlone() throws {
+        let input = try patch(SIMD3(0.15, 0.55, 0.35), in: CGRect(x: 0, y: 0, width: 16, height: 8))
+        var grade = ColorGrade(gain: ColorWheel(luma: -1), secondary: HSLSecondary(hue: 140),
+                               tone: ColorTone(shadows: 1), creative: CreativeLook(fadedFilm: 1, sharpen: 1),
+                               vignette: GradeVignette(amount: -1), off: GradeSection.allCases)
+        grade.curves.red = ToneCurve(points: [CurvePoint(0, 1), CurvePoint(1, 1)])
+        grade.secondary?.brightness = 0.3
+        var color = ColorAdjustment(grade: grade)
+        for hdr in [false, true] {
+            XCTAssertTrue(ColorGradeRenderer.apply(input, color, sourceTime: .zero, keepHighlights: hdr) === input)
+        }
+        color.lut = .builtIn(.blackAndWhite)
+        let rendered = ColorGradeRenderer.apply(input, color, sourceTime: .zero)
+        let expected = ColorGradeRenderer.apply(input, ColorAdjustment(lut: color.lut), sourceTime: .zero)
+        let pixel = displayPixel(rendered, x: 0, y: 0)
+        XCTAssertEqual(pixel, displayPixel(expected, x: 0, y: 0))
+        XCTAssertGreaterThan(pixel.x, 0.25)
+        XCTAssertEqual(pixel.x, pixel.y, accuracy: 0.01)
+        XCTAssertEqual(color.grade.gain.luma, -1)
+    }
+
+    func testDetailFollowsGammaAndPrecedesVignette() throws {
+        let left = try patch(SIMD3(repeating: 0.3), in: CGRect(x: 0, y: 0, width: 16, height: 8))
+        let right = try patch(SIMD3(repeating: 0.7), in: CGRect(x: 8, y: 0, width: 8, height: 8))
+        let input = right.composited(over: left)
+        var color = ColorAdjustment(grade: ColorGrade(gamma: ColorWheel(luma: -1), creative: CreativeLook(sharpen: 1)))
+        // Squaring then sharpening gives 0.09 + (0.09 - 0.49)/8. The reverse gives 0.0625.
+        let detail = ColorGradeRenderer.apply(input, color, sourceTime: .zero)
+        XCTAssertEqual(displayPixel(detail, x: 7, y: 4).x, 0.04, accuracy: 0.008)
+        color.grade.off = [.creative]
+        let squared = ColorGradeRenderer.apply(input, color, sourceTime: .zero)
+        XCTAssertEqual(displayPixel(squared, x: 7, y: 4).x, 0.09, accuracy: 0.008)
+        color.grade.off = []
+        let vignette = GradeVignette(amount: 0.8, midpoint: 0, roundness: 1, feather: 0.5)
+        color.grade.vignette = vignette
+        let drawn = ColorGradeRenderer.apply(input, color, sourceTime: .zero)
+        let expected = vignette.apply(SIMD3(repeating: 0.04), x: -0.5 / 16, y: 0.5 / 8, aspect: 2)
+        XCTAssertEqual(Double(displayPixel(drawn, x: 7, y: 4).x), expected.x, accuracy: 0.009)
     }
 }

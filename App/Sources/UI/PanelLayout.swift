@@ -28,10 +28,17 @@ struct PanelLayout: Equatable {
                 Self.contentHeight(pane) + (panels.usesOriginalHeader(pane) ? 0 : 45)
             }.max() ?? 0
         }
-        let count = minima.filter { $0 > 0 }.count
         if minima.reduce(0, +) > available {
-            // In a short multitasking window each panel can scroll to expose its controls.
-            return minima.map { $0 == 0 ? 0 : available / CGFloat(count) }
+            // Cap the tallest rows first. Switching straight to equal thirds at the
+            // threshold can move the Sequence header by 70 points in one resize tick.
+            var remaining = available
+            var result = minima
+            for (offset, index) in minima.indices.sorted(by: { minima[$0] < minima[$1] }).enumerated() {
+                let share = remaining / CGFloat(minima.count - offset)
+                result[index] = min(minima[index], share)
+                remaining -= result[index]
+            }
+            return result
         }
         let surplus = zip(requested, minima).map { max(0, $0 - $1) }
         let extra = surplus.reduce(0, +)
@@ -158,7 +165,10 @@ struct PanelLayout: Equatable {
             var next = initial
             next.move(pane, to: target)
             if !next.columns.isEmpty, !hasBottom || next.active(.bottom) != nil, let frame = frames(next)[target] {
-                let edge = hasBottom ? (timelineFirst ? row.minY : row.maxY) : (timelineFirst ? 0 : size.height)
+                // Centre the guide in the gutter. The next header owns its first pixel
+                // for grouping, so a guide on row.minY would drop into the wrong panel.
+                let gutter = timelineFirst ? row.minY - 1.5 : row.maxY + 1.5
+                let edge = hasBottom ? gutter : (timelineFirst ? 0 : size.height)
                 let line = CGRect(x: 0, y: max(0, min(size.height - 4, edge - 2)), width: size.width, height: 4)
                 plans.append(Landing(label: hasBottom ? "Insert middle row" : "Insert row", frame: frame,
                                      result: next, divider: line))

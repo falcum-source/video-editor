@@ -30,6 +30,7 @@ pub struct TranscriptPanel {
     fillers: Option<FillerSettings>,
     /// What "Remove fillers" would cut, while its section is open.
     cuts: Vec<TranscriptCut>,
+    censor: super::censor_section::CensorSection,
 }
 
 impl TranscriptPanel {
@@ -125,6 +126,7 @@ impl TranscriptPanel {
         }
         self.edit_bar(ui, editor);
         self.fillers_section(ui, editor);
+        self.censor.ui(ui, editor, &self.transcripts);
         ui.add_space(2.0);
         let playhead = editor.playhead();
         let lines = n.div_ceil(WORDS_PER_LINE);

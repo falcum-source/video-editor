@@ -7,10 +7,11 @@ use windows::core::Result;
 use windows::Win32::Foundation::E_FAIL;
 use windows::Win32::Media::MediaFoundation::*;
 
-const AUDIO: u32 = MF_SOURCE_READER_FIRST_AUDIO_STREAM.0 as u32;
 
 pub struct SoundFile {
     reader: IMFSourceReader,
+    /// The reader's number for the sound track played.
+    stream: u32,
     pub rate: u32,
     pub channels: usize,
 }
@@ -30,11 +31,14 @@ impl SoundFile {
     pub fn open_native(path: &Path) -> Result<SoundFile> { Self::open_as(path, None) }
 
     fn open_as(path: &Path, wanted: Option<(u32, usize)>) -> Result<SoundFile> {
-        let reader = com::open_reader(path, false, None)?;
+        // "file?stream=2" is that file's third sound track (media::maths::stream_path).
+        let (path, ordinal) = maths::split_stream_path(path);
+        let reader = com::open_reader(&path, false, None)?;
+        let audio = com::audio_stream_number(&reader, ordinal).ok_or_else(|| windows::core::Error::from(E_FAIL))?;
         // SAFETY: plain calls on a reader we own; results checked.
         unsafe {
             reader.SetStreamSelection(MF_SOURCE_READER_ALL_STREAMS.0 as u32, false)?;
-            reader.SetStreamSelection(AUDIO, true)?;
+            reader.SetStreamSelection(audio, true)?;
             let exact = (|| -> Result<()> {
                 let Some((rate, channels)) = wanted else { return Err(E_FAIL.into()) };
                 let t = MFCreateMediaType()?;
@@ -45,20 +49,20 @@ impl SoundFile {
                 t.SetUINT32(&MF_MT_AUDIO_BITS_PER_SAMPLE, 32)?;
                 t.SetUINT32(&MF_MT_AUDIO_BLOCK_ALIGNMENT, channels as u32 * 4)?;
                 t.SetUINT32(&MF_MT_AUDIO_AVG_BYTES_PER_SECOND, rate * channels as u32 * 4)?;
-                reader.SetCurrentMediaType(AUDIO, None, &t)
+                reader.SetCurrentMediaType(audio, None, &t)
             })();
             if exact.is_err() {
                 let t = MFCreateMediaType()?;
                 t.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Audio)?;
                 t.SetGUID(&MF_MT_SUBTYPE, &MFAudioFormat_Float)?;
-                reader.SetCurrentMediaType(AUDIO, None, &t)?;
+                reader.SetCurrentMediaType(audio, None, &t)?;
             }
-            let cur = reader.GetCurrentMediaType(AUDIO)?;
+            let cur = reader.GetCurrentMediaType(audio)?;
             if cur.GetGUID(&MF_MT_SUBTYPE)? != MFAudioFormat_Float { return Err(E_FAIL.into()); }
             let rate = cur.GetUINT32(&MF_MT_AUDIO_SAMPLES_PER_SECOND)?;
             let channels = cur.GetUINT32(&MF_MT_AUDIO_NUM_CHANNELS)? as usize;
             if rate == 0 || channels == 0 || channels > 32 { return Err(E_FAIL.into()); }
-            Ok(SoundFile { reader, rate, channels })
+            Ok(SoundFile { reader, stream: audio, rate, channels })
         }
     }
 
@@ -73,12 +77,12 @@ impl SoundFile {
             let mut stamp = 0i64;
             let mut sample: Option<IMFSample> = None;
             // SAFETY: every out-pointer points at a live local.
-            unsafe { self.reader.ReadSample(AUDIO, 0, None, Some(&mut flags), Some(&mut stamp), Some(&mut sample))? };
+            unsafe { self.reader.ReadSample(self.stream, 0, None, Some(&mut flags), Some(&mut stamp), Some(&mut sample))? };
             if flags & MF_SOURCE_READERF_ERROR.0 as u32 != 0 { return Err(E_FAIL.into()); }
             if flags & MF_SOURCE_READERF_CURRENTMEDIATYPECHANGED.0 as u32 != 0 {
                 // SAFETY: plain getters.
                 unsafe {
-                    let cur = self.reader.GetCurrentMediaType(AUDIO)?;
+                    let cur = self.reader.GetCurrentMediaType(self.stream)?;
                     self.rate = cur.GetUINT32(&MF_MT_AUDIO_SAMPLES_PER_SECOND)?.max(1);
                     self.channels = (cur.GetUINT32(&MF_MT_AUDIO_NUM_CHANNELS)? as usize).clamp(1, 32);
                 }

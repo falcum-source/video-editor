@@ -131,6 +131,9 @@ extension Project {
         }
         let latest = clip.freeze ? max(.zero, item.duration - frame) : max(.zero, item.duration - need)
         start = start.clamped(.zero, latest)
+        // A nested sequence's time is on the project's frames: a compound clip starts in it on one (or unnesting it
+        // would cut its content between frames).
+        if item.kind == .sequence { start = max(.zero, settings.frameRate.floor(start)) }
         out.sourceStart = start
         out.shiftSourceKeyframes(by: start - clip.sourceStart)
         return out

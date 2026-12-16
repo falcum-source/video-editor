@@ -21,11 +21,11 @@ pub struct Keyframe {
     /// How the value goes from here to the next keyframe (without `temporal`).
     pub easing: Easing,
     /// Interpolation and Bézier handles in time (graph editing, keyframe_graph.rs). None in files from before:
-    /// `easing` alone counts. A stretch follows the handles only when both of its keyframes have them.
+    /// `easing` alone counts. A stretch follows the handles only when both its keyframes have them.
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub temporal: Option<KeyframeTemporal>,
-    /// Tangents of the motion path through this point: only on Position X keyframes while the position follows
-    /// a motion path.
+    /// Tangents of the motion path through this point: only on a clip's Position X keyframes while its position
+    /// follows a motion path.
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub spatial: Option<SpatialTangents>,
 }
@@ -40,14 +40,14 @@ impl Keyframe {
 pub(crate) fn segment_index(keys: &[Keyframe], time: Time) -> usize {
     let (mut low, mut high) = (0usize, keys.len() - 1);
     while low < high {
-        let mid = (low + high).div_ceil(2);
+        let mid = (low + high + 1) / 2;
         if keys[mid].time <= time { low = mid } else { high = mid - 1 }
     }
-    low.min(keys.len() - 2)
+    low.min(keys.len().saturating_sub(2))
 }
 
 /// The value at a source time: before the first keyframe its value, after the last its value, in between by the
-/// earlier one's easing; `fallback` when there are none.
+/// earlier one's easing (or both keyframes' handles); `fallback` when there are none.
 pub fn keyframe_value(keys: &[Keyframe], time: Time, fallback: f64) -> f64 {
     let (Some(first), Some(last)) = (keys.first(), keys.last()) else { return fallback };
     if time <= first.time { return first.value; }
@@ -78,25 +78,26 @@ pub trait KeyframeList {
 impl KeyframeList for Vec<Keyframe> {
     fn is_sound(&self, low: f64, high: f64) -> bool {
         if self.windows(2).any(|w| w[0].time >= w[1].time) { return false; }
-        self.iter().all(|k| k.value.is_finite() && k.value >= low && k.value <= high && k.easing == k.easing.normalized()
-            && k.temporal.is_none_or(|t| t.is_sound()) && k.spatial.is_none_or(|s| s.is_sound()))
+        self.iter().all(|k| {
+            k.value.is_finite() && k.value >= low && k.value <= high && k.easing == k.easing.normalized()
+                && k.temporal.is_none_or(|t| t.is_sound()) && k.spatial.is_none_or(|s| s.is_sound())
+        })
     }
     fn set_key(&mut self, time: Time, value: f64, easing: Option<Easing>, tolerance: Time) {
         let easing = easing.map(|e| e.normalized());
+        let handles = self.uses_handles();
         if let Some(i) = self.iter().position(|k| near(k.time, time, tolerance)) {
             self[i].value = value;
             if let Some(e) = easing {
                 self[i].easing = e;
-                if self.uses_handles() { self.apply_easing_to_handles(i); }
+                if handles { self.apply_easing_to_handles(i); }
             }
         } else {
             self.push(Keyframe::new(time, value, easing.unwrap_or(Easing::Linear)));
             self.sort_by_key(|k| k.time);
-            if self.uses_handles() {
-                if let Some(i) = self.iter().position(|k| k.time == time) { self.give_handles(i); }
-            }
+            if handles { if let Some(i) = self.iter().position(|k| k.time == time) { self.give_handles(i); } }
         }
-        if self.uses_handles() { self.resolve_handles(); }
+        if handles { self.resolve_handles(); }
     }
     fn set_key_easing(&mut self, easing: Easing, time: Time, tolerance: Time) -> bool {
         let Some(i) = self.iter().position(|k| near(k.time, time, tolerance)) else { return false };
@@ -163,6 +164,8 @@ impl ClipProperty {
     pub fn clamp(self, v: f64) -> f64 { let (a, b) = self.range(); clamp(v, a, b) }
     /// Volume is the only one a sound clip has.
     pub fn is_picture(self) -> bool { self != ClipProperty::Volume }
+    /// Position X or Y (which a motion path ties together).
+    pub fn is_position(self) -> bool { self == ClipProperty::X || self == ClipProperty::Y }
 }
 
 /// Animation of a clip's own settings. An empty list means that setting isn't animated.
@@ -175,10 +178,16 @@ pub struct ClipKeyframes {
     pub x: Vec<Keyframe>,
     pub y: Vec<Keyframe>,
     pub rotation: Vec<Keyframe>,
-    /// None: Position X and Y animate on their own. Set: the position follows a motion path through the
-    /// keyframes, curved by their `spatial` tangents (kept on the X keyframes); keyframe_graph.rs.
-    #[serde(skip_serializing_if = "Option::is_none")]
+    /// None: Position X and Y animate on their own. Set: the position follows a motion path through the keyframes,
+    /// curved by their `spatial` tangents (kept on the X keyframes); see keyframe_graph.rs.
+    #[serde(skip_serializing_if = "Option::is_none", deserialize_with = "lenient_path")]
     pub motion_path: Option<MotionPathSettings>,
+}
+
+// Settings that can't be read open as no motion path, as Swift's `try?` does.
+fn lenient_path<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<MotionPathSettings>, D::Error> {
+    let v = serde_json::Value::deserialize(d)?;
+    Ok(serde_json::from_value(v).ok())
 }
 
 impl ClipKeyframes {
@@ -240,7 +249,7 @@ impl Clip {
 
     /// A setting at a TIMELINE time, with its animation applied. A curve that overshoots stays inside the range.
     pub fn value_of(&self, property: ClipProperty, time: Time) -> f64 {
-        if matches!(property, ClipProperty::X | ClipProperty::Y) && self.keyframes.get("motionPath").is_some_and(|m| !m.is_null()) {
+        if property == ClipProperty::X || property == ClipProperty::Y {
             if let Some(p) = self.clip_keyframes().motion_path_position(self.source_time(time)) {
                 return property.clamp(if property == ClipProperty::X { p.x } else { p.y });
             }
@@ -344,7 +353,7 @@ impl Project {
         let at = self.keyframe_time(&clip, time)?;
         let tolerance = self.tolerance_for(&clip);
         self.tracks[t].clips[c].change_keys(property, |keys| keys.set_key(at, property.clamp(value), Some(easing), tolerance));
-        if matches!(property, ClipProperty::X | ClipProperty::Y) { self.tracks[t].clips[c].sync_motion_path(); }
+        if property.is_position() { self.tracks[t].clips[c].sync_motion_path(); }
         Ok(())
     }
 
@@ -355,11 +364,11 @@ impl Project {
         let clip = self.tracks[t].clips[c].clone();
         let at = clip.source_time(self.settings.frame_rate.snap(time));
         let tolerance = self.tolerance_for(&clip);
-        let on_path = clip.clip_keyframes().motion_path.is_some();
         // On a motion path the position's timing is Position X's (along the path).
-        let timed = if property == ClipProperty::Y && on_path { ClipProperty::X } else { property };
+        let path = clip.clip_keyframes().motion_path.is_some();
+        let timed = if property == ClipProperty::Y && path { ClipProperty::X } else { property };
         self.tracks[t].clips[c].change_keys(timed, |keys| keys.set_key_easing(easing, at, tolerance));
-        if matches!(property, ClipProperty::X | ClipProperty::Y) { self.tracks[t].clips[c].sync_motion_path(); }
+        if property.is_position() { self.tracks[t].clips[c].sync_motion_path(); }
         Ok(())
     }
 
@@ -371,7 +380,7 @@ impl Project {
         let tolerance = self.tolerance_for(&clip);
         self.tracks[t].clips[c].change_keys(property, |keys| keys.remove_key(at, tolerance));
         // On a motion path a point is both: it goes from Position X and Y.
-        if matches!(property, ClipProperty::X | ClipProperty::Y) && clip.clip_keyframes().motion_path.is_some() {
+        if property.is_position() && clip.clip_keyframes().motion_path.is_some() {
             let other = if property == ClipProperty::X { ClipProperty::Y } else { ClipProperty::X };
             self.tracks[t].clips[c].change_keys(other, |keys| keys.remove_key(at, tolerance));
             self.tracks[t].clips[c].sync_motion_path();
@@ -384,7 +393,7 @@ impl Project {
         let (t, c) = self.unlocked(clip_id)?;
         self.tracks[t].clips[c].change_keys(property, |keys| keys.clear());
         // A motion path is the two together.
-        if matches!(property, ClipProperty::X | ClipProperty::Y) && self.tracks[t].clips[c].clip_keyframes().motion_path.is_some() {
+        if property.is_position() && self.tracks[t].clips[c].clip_keyframes().motion_path.is_some() {
             let other = if property == ClipProperty::X { ClipProperty::Y } else { ClipProperty::X };
             self.tracks[t].clips[c].change_keys(other, |keys| keys.clear());
         }

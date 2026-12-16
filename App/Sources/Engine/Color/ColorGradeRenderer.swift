@@ -2,29 +2,59 @@ import CoreImage
 import EditorCore
 import Foundation
 
-/// Draws everything in a clip's colour after the basic correction: colour match, creative look (mixed by its
-/// intensity), curves, colour wheels and HSL secondary, in that order (ColorGrade.swift has the reference maths).
+/// After basic correction, follow ColorAdjustment.applyGrade in display space. Apply
+/// spatial detail after the secondary and finish with the vignette.
 /// Safe from any thread.
 enum ColorGradeRenderer {
     /// The space the grade works in: display colours, as colourists' tools and `.cube` files expect.
     static let gradeSpace = CGColorSpace(name: CGColorSpace.itur_709) ?? CGColorSpaceCreateDeviceRGB()
 
-    static func apply(_ image: CIImage, _ color: ColorAdjustment, sourceTime: Time) -> CIImage {
-        guard !color.isBasicOnly else { return image }
-        let extent = image.extent
-        guard extent.width > 0, extent.height > 0 else { return image }
-        let grade = color.grade
-        var out = image.applyingFilter("CIWorkingSpaceToColorSpace", parameters: ["inputColorSpace": gradeSpace])
+    static func apply(_ image: CIImage, _ color: ColorAdjustment, sourceTime: Time,
+                      keepHighlights: Bool = false) -> CIImage {
+        let grade = color.grade.active
+        guard color.lut != nil || !grade.isIdentity else { return image }
+        if keepHighlights {
+            return HDRRenderer.gradeKeepingHighlights(image) {
+                draw($0, grade: grade, lut: color.lut, sourceTime: sourceTime)
+            }
+        }
+        return draw(image, grade: grade, lut: color.lut, sourceTime: sourceTime)
+    }
 
+    private static func draw(_ image: CIImage, grade: ColorGrade, lut: LUTReference?, sourceTime: Time) -> CIImage {
+        let extent = image.extent
+        guard extent.width > 0, extent.height > 0, !extent.isInfinite else { return image }
+        var out = image.matchedFromWorkingSpace(to: gradeSpace) ?? image
+
+        let tone = grade.tone
+        if !tone.isIdentity, let kernel = toneKernel {
+            let weights = CIVector(x: tone.highlights * 0.25, y: tone.shadows * 0.25,
+                                   z: tone.whites * 0.15, w: tone.blacks * 0.15)
+            out = kernel.apply(extent: extent, arguments: [out, weights]) ?? out
+        }
         if let match = grade.match, let cube = CubeCache.shared.cube(for: match) {
             out = cube.apply(to: out)
         }
-        if let lut = color.lut {
+        if let lut {
             let k = lut.intensity(at: sourceTime)
-            if k > 0.001, let cube = LUTLibrary.shared.cube(for: lut) {
+            if k > 0, let cube = LUTLibrary.shared.cube(for: lut) {
                 let looked = cube.apply(to: out)
-                out = k >= 0.999 ? looked : mix(out, looked, k)
+                out = k >= 1 ? looked : mix(out, looked, k)
             }
+        }
+        let look = grade.creative
+        if look.vibrance != 0 || look.fadedFilm != 0 || look.shadowTintAmount != 0 || look.highlightTintAmount != 0,
+           let kernel = creativeKernel {
+            func tint(_ hue: Double, _ amount: Double) -> CIVector {
+                // ColorWheel's chroma scale is 0.5, Creative's is 0.3.
+                let rgb = ColorWheel(hue: hue, strength: amount).offsets * 0.6
+                return CIVector(x: rgb.x, y: rgb.y, z: rgb.z)
+            }
+            let controls = CIVector(x: look.vibrance, y: look.fadedFilm, z: 1 + 0.5 * look.tintBalance)
+            out = kernel.apply(extent: extent, arguments: [
+                out, controls, tint(look.shadowTintHue, look.shadowTintAmount),
+                tint(look.highlightTintHue, look.highlightTintAmount),
+            ]) ?? out
         }
         if !grade.curves.isIdentity { out = curves(out, grade.curves) }
         if !grade.wheelsAreNeutral, let kernel = wheelsKernel {
@@ -45,12 +75,43 @@ enum ColorGradeRenderer {
                 CIVector(x: s.invert ? 1 : 0, y: s.showMask ? 1 : 0),
             ]) ?? out
         }
-        out = out.applyingFilter("CIColorSpaceToWorkingSpace", parameters: ["inputColorSpace": gradeSpace])
+        if look.sharpen.isFinite, look.sharpen != 0, let kernel = detailKernel {
+            let amount = min(max(look.sharpen, -1), 1)
+            out = kernel.apply(extent: extent, roiCallback: { _, rect in rect.insetBy(dx: -1, dy: -1) },
+                               arguments: [out.clampedToExtent(), amount]) ?? out
+        }
+        let vignette = grade.vignette
+        if !vignette.isIdentity, let kernel = vignetteKernel {
+            let roundness = min(max(vignette.roundness, -1), 1)
+            let aspect = Double(extent.width / extent.height)
+            let scale = 1 + (aspect - 1) * max(roundness, 0)
+            let geometry = CIVector(x: extent.midX, y: extent.midY, z: 2 * CGFloat(scale) / extent.width,
+                                    w: 2 / extent.height)
+            let radius = 0.3 + 0.7 * vignette.midpoint
+            let soft = max(0.01, vignette.feather) * 0.5
+            let shape = CIVector(x: 2 * pow(4.0, max(-roundness, 0)), y: radius - soft,
+                                 z: radius + soft, w: vignette.amount)
+            out = kernel.apply(extent: extent, roiCallback: { _, rect in rect },
+                               arguments: [out, geometry, shape]) ?? out
+        }
+        out = out.matchedToWorkingSpace(from: gradeSpace) ?? out
         return out.cropped(to: extent)
     }
 
     // MARK: Kernels
 
+    private static let toneKernel = EffectRenderer.kernel("gradeTone") {
+        try CIColorKernel(functionName: $0, fromMetalLibraryData: $1)
+    }
+    private static let creativeKernel = EffectRenderer.kernel("gradeCreative") {
+        try CIColorKernel(functionName: $0, fromMetalLibraryData: $1)
+    }
+    private static let detailKernel = EffectRenderer.kernel("gradeDetail") {
+        try CIKernel(functionName: $0, fromMetalLibraryData: $1)
+    }
+    private static let vignetteKernel = EffectRenderer.kernel("gradeVignette") {
+        try CIKernel(functionName: $0, fromMetalLibraryData: $1)
+    }
     private static let wheelsKernel: CIColorKernel? = EffectRenderer.library.flatMap {
         try? CIColorKernel(functionName: "gradeWheels", fromMetalLibraryData: $0)
     }
@@ -163,21 +224,34 @@ struct ColorMatchGrid {
 final class CubeCache: @unchecked Sendable {
     static let shared = CubeCache()
     private let lock = NSLock()
-    private var cubes: [ColorMatch: ColorCube] = [:]
+    private var cubes: [ColorMatch: (cube: ColorCube, used: UInt64)] = [:]
+    private var tick: UInt64 = 0
     private var lastGrid: (key: ColorMatch, grid: ColorMatchGrid)?
 
+    // Called under lock. Keep a second layer's table hot while a strength drag on the
+    // first layer generates dozens of cubes. Flushing all 16 also evicted its Lab grid.
+    private func touch(_ match: ColorMatch) -> ColorCube? {
+        guard let index = cubes.index(forKey: match) else { return nil }
+        tick &+= 1
+        cubes.values[index].used = tick
+        return cubes.values[index].cube
+    }
+
     func cube(for match: ColorMatch) -> ColorCube? {
-        if let found = lock.withLock({ cubes[match] }) { return found }
+        if let found = lock.withLock({ touch(match) }) { return found }
         var key = match
         key.strength = 1
         let cached = lock.withLock { lastGrid?.key == key ? lastGrid?.grid : nil }
         let grid = cached ?? ColorMatchGrid(key)
         let cube = ColorCube(side: ColorMatchGrid.side, data: grid.data(strength: match.strength))
         return lock.withLock {
-            if let found = cubes[match] { return found }
+            if let found = touch(match) { return found }
             lastGrid = (key, grid)
-            if cubes.count >= 16 { cubes.removeAll() }
-            cubes[match] = cube
+            if cubes.count >= 16, let oldest = cubes.min(by: { $0.value.used < $1.value.used }) {
+                cubes.removeValue(forKey: oldest.key)
+            }
+            tick &+= 1
+            cubes[match] = (cube, tick)
             return cube
         }
     }

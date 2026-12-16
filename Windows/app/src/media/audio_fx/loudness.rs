@@ -1,7 +1,7 @@
 //! How loud a clip is over the timeline, as `Clip.loudness` in Core/Sources/EditorCore/Loudness.swift: its volume
 //! (or its volume keyframes), times its fade or transition in and out.
 
-use super::keyframes::{Easing, Keyframe, KeyframeRead};
+use super::keyframes::{Easing, Keyframe};
 use editor_core::{Clip, Time, TimeRange};
 
 /// The loudest a clip's volume goes (`ClipProperty.volume.range`).

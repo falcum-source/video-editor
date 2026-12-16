@@ -18,11 +18,11 @@ final class TrimToolTests: XCTestCase {
         if !red.isSelected { red.tap() }
         let menu = app.buttons["Trim tool"]
         menu.tap()
-        let ripple = app.buttons["Ripple"].firstMatch
+        let ripple = app.trimCommand("Ripple")
         XCTAssertTrue(ripple.waitForExistence(timeout: 4))
-        XCTAssertTrue(app.buttons["Roll"].exists)
-        XCTAssertTrue(app.buttons["Slip"].exists)
-        XCTAssertTrue(app.buttons["Slide"].exists)
+        XCTAssertTrue(app.trimCommand("Roll").exists)
+        XCTAssertTrue(app.trimCommand("Slip").exists)
+        XCTAssertTrue(app.trimCommand("Slide").exists)
         capture("Trim tool menu", app)
         ripple.tap()
         let start = app.descendants(matching: .any)["timeline.trimStart"]
@@ -37,7 +37,7 @@ final class TrimToolTests: XCTestCase {
         capture("Ripple start", app)
 
         menu.tap()
-        app.buttons["Slip"].tap()
+        app.trimCommand("Slip").tap()
         let grip = app.descendants(matching: .any)["timeline.bodyTrim"]
         XCTAssertTrue(grip.waitForExistence(timeout: 4))
         let source = grip.value as? String
@@ -52,7 +52,7 @@ final class TrimToolTests: XCTestCase {
         XCTAssertEqual(red.frame, original)
         XCTAssertFalse(app.buttons["Undo"].isEnabled)
         menu.tap()
-        app.buttons["Select"].tap()
+        app.trimCommand("Select").tap()
         XCTAssertTrue(app.descendants(matching: .any)["timeline.fadeIn"].waitForExistence(timeout: 4))
     }
 

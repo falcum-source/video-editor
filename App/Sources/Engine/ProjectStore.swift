@@ -206,6 +206,7 @@ final class ProjectStore: ObservableObject {
         // Made in a hidden folder and then given its name: a copy that failed half-way is never listed.
         let making = root.appendingPathComponent(".duplicate-" + newID.uuidString, isDirectory: true)
         do {
+            VersionKeeper.flush(projectFolder: folder(id))
             try files.copyItem(at: folder(id), to: making)
             let projectFile = making.appendingPathComponent("project.json", isDirectory: false)
             var project = try ProjectFile.decode(Data(contentsOf: projectFile))
@@ -234,6 +235,7 @@ final class ProjectStore: ObservableObject {
         // Only what is in the list: a project this app couldn't read is never removed.
         guard contains(id) else { return true }
         thumbnailer.cancel(id)
+        VersionKeeper.flush(projectFolder: folder(id))
         try? FileManager.default.removeItem(at: folder(id))
         guard !FileManager.default.fileExists(atPath: file(id).path) else { return false }
         summaries.removeAll { $0.id == id }

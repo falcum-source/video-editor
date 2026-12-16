@@ -186,7 +186,8 @@ pub struct Clip {
     /// Clips with the same group id are one group (groups.rs); None: not grouped.
     #[serde(rename = "groupID", skip_serializing_if = "Option::is_none", default)]
     pub group_id: Option<Id>,
-    /// The sound track of its media it plays (audio_streams.rs): None the first, -1 all of them mixed.
+    /// Which sound track of its media it plays, for media with several (audio_streams.rs): None the first,
+    /// `Clip::ALL_AUDIO_STREAMS` all of them mixed.
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub audio_stream: Option<i64>,
     /// Fields this app doesn't know yet (newer iPad features): kept as read and written back unchanged.
@@ -403,7 +404,7 @@ pub struct ProjectSettings {
     /// False until the user picks the dynamic range; written only when set.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub dynamic_range_chosen: bool,
-    /// How a file with several sound tracks is placed (audio_streams.rs); written only when not `Separate`.
+    /// How a file with several sound tracks is placed (audio_streams.rs); written only when not the default.
     #[serde(skip_serializing_if = "crate::audio_streams::AudioStreamLayout::is_separate")]
     pub audio_stream_layout: crate::audio_streams::AudioStreamLayout,
 }
@@ -419,8 +420,7 @@ impl ProjectSettings {
 impl Default for ProjectSettings {
     fn default() -> Self {
         ProjectSettings { width: 1920, height: 1080, frame_rate: FrameRate::FPS30, size_chosen: false, default_fit: FitMode::Fit,
-                          dynamic_range: DynamicRange::Sdr, dynamic_range_chosen: false,
-                          audio_stream_layout: Default::default() }
+                          dynamic_range: DynamicRange::Sdr, dynamic_range_chosen: false, audio_stream_layout: Default::default() }
     }
 }
 impl<'de> Deserialize<'de> for ProjectSettings {
@@ -468,6 +468,10 @@ pub struct Project {
     /// while there is none. Read and change it through `panel()` and `set_panel`.
     #[serde(rename = "panel", skip_serializing_if = "Option::is_none", default)]
     pub panel_store: Option<crate::bins::ProjectPanel>,
+    /// Submixes, sends and the strips' effects (mix.rs); None, and not saved, while nothing is set. Read and
+    /// change it through `mix()` and `set_mix`.
+    #[serde(rename = "mix", skip_serializing_if = "Option::is_none", default)]
+    pub mix_store: Option<crate::mix::MixRouting>,
     /// Set (and never saved) on a project made by `focused`: `tracks` are then this nested sequence's tracks.
     #[serde(skip)]
     pub focused_sequence: Option<Id>,
@@ -483,7 +487,7 @@ impl Project {
         Project {
             format: Self::CURRENT_FORMAT, id: Id::new(), name: name.into(), settings: ProjectSettings::default(),
             media: vec![], markers: vec![], in_point: None, out_point: None, source_marks: vec![], nested: vec![],
-            master_volume: 1.0, focused_sequence: None, panel_store: None, extra: Default::default(),
+            master_volume: 1.0, focused_sequence: None, panel_store: None, mix_store: None, extra: Default::default(),
             tracks: vec![Track::new(TrackKind::Video, "V1".into()), Track::new(TrackKind::Audio, "A1".into())],
         }
     }
