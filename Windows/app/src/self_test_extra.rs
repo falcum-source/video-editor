@@ -1375,11 +1375,12 @@ fn reframe_check(r: &mut Report, folder: &Path, made: &Made) -> Result<(), Strin
     let mut off = vec![];
     for t in [0.5, 1.5, 2.5, 3.5] {
         let f = exact_frame(&server, &out, t, 360, SRC_FPS)?;
-        let (mut sum, mut n) = (0.0, 0.0);
-        for y in 0..f.height { for x in 0..f.width { let q = pixel(&f, x, y); if q[0] > 240 && q[1] > 240 && q[2] > 240 && y > f.height / 2 { sum += x as f64; n += 1.0; } } }
+        let (mut sum, mut n, mut rows) = (0.0, 0.0, (u32::MAX, 0u32));
+        for y in 0..f.height { for x in 0..f.width { let q = pixel(&f, x, y); if q[0] > 235 && q[1] > 235 && q[2] > 235 { sum += x as f64; n += 1.0; rows = (rows.0.min(y), rows.1.max(y)); } } }
+        log(&format!("note: reframe at {t} s: {n} bright pixels, rows {rows:?}, mean x {:.1} of {}", if n > 0.0 { sum / n } else { -1.0 }, f.width));
         off.push(if n > 20.0 { (sum / n) / f.width as f64 - 0.5 } else { f64::NAN });
     }
-    r.check("reframe: the followed square stays near the middle", off.iter().all(|o| o.is_finite() && o.abs() < 0.3), format!("{off:?} (frame widths from the middle)"));
+    r.check("reframe: the followed square stays near the middle", off.iter().all(|o| o.is_finite() && o.abs() < 0.3), format!("{off:?} (frame widths from the middle; keys on X: {keys})"));
     Ok(())
 }
 
@@ -1430,7 +1431,10 @@ fn multicam_export_check(r: &mut Report, folder: &Path, made: &Made) -> Result<(
     let (ida, idb) = (a.id, b.id);
     p.media.extend([a, b]);
     let seq = p.create_multicam(&[ida, idb], &MulticamSync::Timecode(vec![Time::ZERO, secs(1.0)]), None).map_err(|e| format!("{e:?}"))?;
-    r.check("multicam: made with two angles", p.problems().is_empty() && p.clip(seq).is_some(), format!("{:?}", p.problems()));
+    // The sequence is a new media item; it goes on the timeline like any clip.
+    let v1 = p.tracks[0].id;
+    p.insert(seq, v1, Time::ZERO, PlaceMode::NearestFree, false).map_err(|e| format!("place: {e:?}"))?;
+    r.check("multicam: made with two angles and placed", p.problems().is_empty() && p.duration() > Time::ZERO, format!("{:?}, {:.2} s", p.problems(), p.duration().as_seconds()));
     let out = folder.join("export-multicam.mp4");
     run_export(r, "multicam export", ExportJob::start(p.clone(), made.media.clone(), out.clone(), ExportSettings::for_project(&p)))?;
     let server = FrameServer::new();
