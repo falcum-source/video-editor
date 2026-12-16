@@ -420,6 +420,16 @@ final class RenderCacheEngineTests: XCTestCase {
         XCTAssertTrue(model.player.player.currentItem === item)
         XCTAssertEqual(cache.bar.first?.status, .rendered, "Only plan the new resolution after playback stops")
         model.player.pause()
+        cache.tick()
+        // Pause only enqueues a cold plan. Replay can start before the main queue
+        // accepts it, and its completion cannot change the running player's item.
+        XCTAssertEqual(cache.bar.first?.status, .rendered)
+        model.player.play()
+        try await Task.sleep(for: .milliseconds(250))
+        cache.tick()
+        XCTAssertTrue(model.player.player.currentItem === item)
+        XCTAssertEqual(cache.bar.first?.status, .rendered)
+        model.player.pause()
         let original = try XCTUnwrap(project.videoTracks.first?.clips.first?.mediaID)
         try await waitForSource(original)
         XCTAssertNotEqual(cache.bar.first?.status, .rendered)
@@ -429,22 +439,31 @@ final class RenderCacheEngineTests: XCTestCase {
         XCTAssertEqual(cache.bar.first?.status, .rendered)
     }
 
+    @MainActor
     func testRenderBarFollowsTheModel() async throws {
         let store = ProjectStore(root: root.appendingPathComponent("Projects", isDirectory: true))
-        var project = try await SampleMedia.makeDemoProject(in: store)
+        let project = try await SampleMedia.makeDemoProject(in: store)
         let red = project.videoTracks[0].clips[0].id
-        _ = try project.addEffect(.removeBackground, to: red)
-        try store.save(project)
-        let model = await MainActor.run { EditorModel(project: project, store: store) }
+        let model = EditorModel(project: project, store: store)
         await model.open()
-        let cache = await MainActor.run { RenderCacheController(model: model, root: self.root.appendingPathComponent("Render")) }
-        await MainActor.run {
-            cache.tick()
-            // The red clip (0–3 s) is heavy; the rest plays live.
-            XCTAssertEqual(cache.bar.first?.status, .unrendered)
-            XCTAssertEqual(cache.bar.first?.range, TimeRange(start: .zero, end: Time(seconds: 3)))
-            XCTAssertEqual(cache.bar.last?.status, RenderStatus.none)
-            XCTAssertEqual(cache.bar.last?.range.end, Time(seconds: 9))
+        defer {
+            model.close()
+            model.versionKeeper.flush()
+            store.thumbnailer.cancel(project.id)
         }
+        let cache = RenderCacheController(model: model, root: root.appendingPathComponent("Render"))
+        cache.tick()
+        XCTAssertTrue(cache.bar.isEmpty, "A cold plan must leave the main thread before publishing")
+        // The first worker saw a light clip. Its result must not be published after this edit.
+        XCTAssertTrue(model.edit("Remove background") { _ = try $0.addEffect(.removeBackground, to: red) })
+        for _ in 0..<100 {
+            if !cache.bar.isEmpty { break }
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        // The red clip (0–3 s) is heavy; the rest plays live.
+        XCTAssertEqual(cache.bar.first?.status, .unrendered)
+        XCTAssertEqual(cache.bar.first?.range, TimeRange(start: .zero, end: Time(seconds: 3)))
+        XCTAssertEqual(cache.bar.last?.status, RenderStatus.none)
+        XCTAssertEqual(cache.bar.last?.range.end, Time(seconds: 9))
     }
 }
