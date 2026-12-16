@@ -50,6 +50,23 @@ final class CaptionMicrophoneChoicesTests: XCTestCase {
         XCTAssertEqual(choices.resolved(in: project, missing: [interview.id]), [:])
     }
 
+    func testReviewDistinguishesAutomaticFromExplicitConsentForTheSameStereoTrack() throws {
+        var item = recording()
+        item.audioStreams?[0].channels = 2
+        var project = Project(name: "Podcast")
+        project.media = [item]
+        var choices = CaptionMicrophoneChoices()
+        let automatic: Set<Int> = [0]
+        let reviewed = try XCTUnwrap(choices.resolved(in: project, missing: [item.id]))
+        choices.toggle(1, for: item, automatic: automatic)
+        choices.toggle(1, for: item, automatic: automatic)
+        let current = try XCTUnwrap(choices.resolved(in: project, missing: [item.id]))
+        XCTAssertEqual(reviewed[item.id] ?? automatic, current[item.id])
+        XCTAssertNotEqual(reviewed, current)
+        choices.reset(item.id)
+        XCTAssertEqual(reviewed, choices.resolved(in: project, missing: [item.id]))
+    }
+
     func testRelinkDoesNotRedirectMicSelection() {
         let interview = recording()
         var project = Project(name: "Podcast")

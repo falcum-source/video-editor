@@ -78,6 +78,7 @@ struct AutoCaptionSheet: View {
         let files: [UUID: Transcript]?
         let localOnly: Bool
         let listening: CaptionAudioChoice
+        let microphones: [UUID: Set<Int>]?
         let stereo: Set<CaptionStereoInput>
 
         var summary: String {
@@ -412,7 +413,7 @@ struct AutoCaptionSheet: View {
                     }
                     .accessibilityIdentifier("captions.splitStereo")
                 }
-                Text("Uses left and right channels for speaker labels only. Words and audio stay unchanged.")
+                Text("Use only when each mic has its own channel. Leave off for regular stereo. Only speaker labels change.")
                     .font(.caption).foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
                     .padding(.horizontal, 10).padding(.bottom, 6)
@@ -654,10 +655,14 @@ struct AutoCaptionSheet: View {
             error = warning
             return
         }
+        // Explicit selection and Automatic can resolve to the same physical
+        // track, but only the explicit choice confirms a microphone for censoring.
+        let microphones = detecting ? microphoneChoices.resolved(in: model.project,
+                                                                   missing: Set(model.untranscribedMedia)) : nil
         let checked = GenerationReview(project: model.project, tracks: visible, warning: warning,
                                        files: saved ? model.transcripts.all : nil,
                                        localOnly: privateSpeech || CaptionSpeechPrivacy.localOnly(), listening: listen,
-                                       stereo: detecting ? stereoChoices : [])
+                                       microphones: microphones, stereo: detecting ? stereoChoices : [])
         if !visible.isEmpty || warning != nil { review = checked }
         else { submit(checked) }
     }
@@ -739,8 +744,9 @@ struct AutoCaptionSheet: View {
                 guard CaptionInputs.match(model.project, checked.project), checked.files == model.transcripts.all,
                       checked.stereo == stereoChoices,
                       checked.stereo.isEmpty || checked.stereo.isSubset(of: stereoInputs),
-                      let microphones = microphoneChoices.resolved(in: model.project,
-                                                                   missing: Set(model.untranscribedMedia)) else {
+                      let microphones = checked.microphones,
+                      microphones == microphoneChoices.resolved(in: model.project,
+                                                                 missing: Set(model.untranscribedMedia)) else {
                     microphoneChoices = CaptionMicrophoneChoices()
                     stereoChoices.removeAll()
                     error = "A recording or transcript changed. Check the microphone choices again."

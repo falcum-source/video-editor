@@ -47,6 +47,11 @@ extension EditorModel {
                 if microphones.keys.contains(where: { original[$0] != nil }) { throw SpeakerMicrophones.Failure.savedTranscript }
                 throw SpeakerMicrophones.Failure.changed
             }
+            // A chosen index was reviewed against these specific track IDs.
+            // Opening may fill legacy metadata for Automatic, never remap a pick.
+            guard microphones.keys.allSatisfy({ requested.mediaItem($0)?.audioStreams == snapshot.mediaItem($0)?.audioStreams }) else {
+                throw SpeakerMicrophones.Failure.changed
+            }
             // Freeze the same tracks for recognition and speaker measurement. A relink or
             // another window changing a transcript must never redirect a scan in progress.
             // A word spanning several short cuts can belong to no single clip. Use the
