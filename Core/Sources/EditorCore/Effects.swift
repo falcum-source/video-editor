@@ -20,7 +20,7 @@ public enum EffectKind: String, Codable, CaseIterable, Sendable {
     case motionBlur, gaussianBlur, directionalBlur, sharpen, vignette, glow, chromaKey, filmGrain, pixelate
     // Gaming and short-form effects (their names and settings: GamingEffects.swift).
     case cameraShake, rgbSplit, glitch, zoomPunch, flash, vhs, radialBlur, mirror, kaleidoscope, outlineGlow
-    case lensDistortion, posterize, invert, letterbox
+    case lensDistortion, posterize, invert, letterbox, crop
     /// Cuts people (or any subject) out of the picture (BackgroundRemoval.swift).
     case removeBackground
     /// An effect this version doesn't know (saved by a newer one). It changes nothing and is kept as it was saved;
@@ -31,7 +31,7 @@ public enum EffectKind: String, Codable, CaseIterable, Sendable {
     public static let allCases: [EffectKind] = [
         .motionBlur, .gaussianBlur, .directionalBlur, .sharpen, .vignette, .glow, .chromaKey, .filmGrain, .pixelate,
         .cameraShake, .rgbSplit, .glitch, .zoomPunch, .flash, .vhs, .radialBlur, .mirror, .kaleidoscope,
-        .outlineGlow, .lensDistortion, .posterize, .invert, .letterbox, .removeBackground,
+        .outlineGlow, .lensDistortion, .posterize, .invert, .letterbox, .crop, .removeBackground,
     ]
 
     // A name this version doesn't know opens as `unsupported` instead of making the whole project unreadable.

@@ -240,7 +240,7 @@ impl EditorScreen {
             "floating" => self.workspaces.focus(Panel::Scopes),
             "maximised" => self.maximized = Some(Panel::Timeline),
             "timeline-large" => self.timeline.look = super::TimelineLook { size: super::timeline::look::TrackSize::Large, pictures: super::timeline::look::ClipPictures::First,
-                wave: super::timeline::look::WaveStyle::Rectified },
+                wave: super::timeline::look::WaveStyle::Rectified, ..Default::default() },
             "timeline-small" => self.timeline.look = super::TimelineLook { size: super::timeline::look::TrackSize::Small, pictures: super::timeline::look::ClipPictures::None, ..Default::default() },
             "project-list" => { self.maximized = Some(Panel::Project); self.bin.set_up_demo(true); }
             "project-icons" => { self.maximized = Some(Panel::Project); self.bin.set_up_demo(false); }
@@ -971,7 +971,7 @@ impl EditorScreen {
             Delete | RippleDelete | Duplicate | Speed | Cut => unlocked,
             Copy | Deselect => clip.is_some(),
             SelectAll => !p.is_empty(),
-            Paste => !self.clipboard.is_empty(),
+            Paste | PasteInsert => !self.clipboard.is_empty(),
             PrepareRemoveBackground => !self.masker.is_running() && self.editor.selection.is_some_and(|c| super::subject_masker::SubjectMasker::can_prepare(&self.editor, c)),
             ReduceNoise => !self.noise.is_running() && self.editor.selection.is_some_and(|c| super::ducking_dialog::NoiseLearner::can_learn(&self.editor, c)),
             AutoDuck => p.tracks.iter().filter(|t| t.kind == TrackKind::Audio && !t.clips.is_empty()).count() >= 2,
@@ -1013,6 +1013,10 @@ impl EditorScreen {
             CreateMulticam => super::multicam::can_create_multicam(&self.editor),
             NudgeClipBack | NudgeClipForward | NudgeClipBackFive | NudgeClipForwardFive => unlocked,
             CloseGaps => !p.is_empty(),
+            ClearAllMarkers => !p.markers.is_empty(),
+            MarkSelection | ExtendEdit => !self.editor.selected_ids().is_empty(),
+            NextGap => super::gaps::next_gap(p, self.editor.playhead()).is_some(),
+            PreviousGap => super::gaps::previous_gap(p, self.editor.playhead()).is_some(),
             AddRangeMarker => p.marked_range().is_some(),
             MakeSubclip => self.source.media().is_some_and(|m| p.source_marks_of(m).is_some() && p.media_item(m).is_some_and(|i| matches!(i.kind, editor_core::MediaKind::Video | editor_core::MediaKind::Audio | editor_core::MediaKind::Sequence))),
             _ => true,
@@ -1105,10 +1109,11 @@ impl EditorScreen {
                     if a == Cut { super::multi_select::delete(e, false); }
                 }
             }
-            Paste => {
+            Paste | PasteInsert => {
                 let board = self.clipboard.clone();
                 let mut pasted = vec![];
-                if e.edit("Paste", |p: &mut Project| board.paste_many(p, playhead, None).map(|ids| pasted = ids)) {
+                let (name, mode) = if a == PasteInsert { ("Paste insert", editor_core::PlaceMode::Ripple) } else { ("Paste", editor_core::PlaceMode::Overwrite) };
+                if e.edit(name, |p: &mut Project| board.paste_with(p, playhead, None, mode).map(|ids| pasted = ids)) {
                     // As in Premiere, the playhead moves to the end of what was pasted.
                     let end = pasted.iter().filter_map(|&id| e.project().clip(id)).map(|c| c.end()).max();
                     super::multi_select::select(e, pasted);
@@ -1189,6 +1194,34 @@ impl EditorScreen {
             SelectClipAtPlayhead => {
                 let found = e.project().tracks.iter().rev().find_map(|t| t.clip_at(playhead)).map(|c| c.id);
                 if let Some(id) = found { super::multi_select::select_only(e, id); }
+            }
+            ClearAllMarkers => { e.edit("Clear all markers", |p: &mut Project| { p.markers.clear(); Ok::<_, editor_core::EditError>(()) }); }
+            MarkSelection => {
+                let ids = e.selected_ids();
+                let span = ids.iter().filter_map(|&id| e.project().clip(id)).fold(None, |s: Option<(Time, Time)>, c| {
+                    Some(s.map_or((c.start, c.end()), |(a, b)| (a.min(c.start), b.max(c.end()))))
+                });
+                if let Some((a, b)) = span {
+                    e.edit("Mark selection", |p: &mut Project| { p.set_in_point(Some(a)); p.set_out_point(Some(b)); Ok::<_, editor_core::EditError>(()) });
+                }
+            }
+            NextGap | PreviousGap => {
+                let at = if a == NextGap { super::gaps::next_gap(e.project(), playhead) } else { super::gaps::previous_gap(e.project(), playhead) };
+                if let Some(t) = at { e.seek(t); }
+            }
+            ExtendEdit => {
+                // As in Premiere: the edge of each selected clip nearest the playhead moves to it, without rippling.
+                let ids = e.selected_ids();
+                e.edit("Extend edit to playhead", |p: &mut Project| {
+                    let at = p.settings.frame_rate.snap(playhead);
+                    for id in ids {
+                        let Some(c) = p.clip(id).cloned() else { continue };
+                        if at == c.start || at == c.end() { continue; }
+                        let near_start = (at.0 - c.start.0).abs() < (at.0 - c.end().0).abs();
+                        if near_start { p.trim_start(id, at)?; } else { p.trim_end(id, at, false)?; }
+                    }
+                    Ok(())
+                });
             }
             MarkClip => { if let Some(id) = e.selection { e.edit("Mark clip", |p: &mut Project| p.mark_clip(id)); } }
             ClearInOut => {
