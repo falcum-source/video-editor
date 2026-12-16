@@ -37,14 +37,7 @@ struct GraphicTemplateBrowser: View {
             searching = false
             collection = choice
         } label: {
-            Text(title)
-                .font(.footnote.weight(.semibold))
-                .foregroundStyle(active ? Color.white : Color(red: 0.66, green: 0.71, blue: 0.80))
-                .padding(.horizontal, 10)
-                .frame(minWidth: 44, minHeight: 44)
-                .background(active ? Color(red: 0.13, green: 0.23, blue: 0.34) : Color.clear,
-                            in: .rect(cornerRadius: 5))
-                .contentShape(Rectangle())
+            WorkspaceTab(title: title, selected: active)
         }
         .buttonStyle(.plain)
         .accessibilityAddTraits(active ? .isSelected : [])
@@ -53,7 +46,7 @@ struct GraphicTemplateBrowser: View {
     private var filters: some View {
         VStack(spacing: 6) {
             ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 4) {
+                HStack(spacing: 0) {
                     tab("All", .all)
                     tab("Creators", .creators)
                     ForEach(EditorModel.templateCategories, id: \.self) { category in
@@ -61,6 +54,7 @@ struct GraphicTemplateBrowser: View {
                     }
                 }
             }
+            .background { WorkspaceStrip() }
             HStack(spacing: 6) {
                 Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
                 TextField("Search templates", text: $query)
@@ -123,7 +117,7 @@ struct GraphicTemplateBrowser: View {
                 .id(collection)
                 .scrollDismissesKeyboard(.interactively)
             }
-            .background(Color(red: 0.106, green: 0.118, blue: 0.149))
+            .background(WorkspaceStrip.surface)
             .navigationTitle("Graphic templates")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -145,8 +139,8 @@ struct GraphicTemplateBrowser: View {
             .padding(10)
         }
         .background(Color(red: 0.137, green: 0.153, blue: 0.196))
-        .clipShape(.rect(cornerRadius: 6))
-        .overlay { RoundedRectangle(cornerRadius: 6).strokeBorder(.white.opacity(0.1)) }
+        .clipped()
+        .overlay { Rectangle().strokeBorder(WorkspaceStrip.edge) }
     }
 }
 
@@ -175,9 +169,9 @@ private struct TemplateSettings: View {
         let aspect = CGFloat(settings.width) / CGFloat(max(1, settings.height))
         Form {
             Section {
-                TemplateSample(model: model, template: template, options: options, duration: duration, cropped: false)
-                    .aspectRatio(aspect, contentMode: .fit)
-                    .frame(maxWidth: .infinity, maxHeight: 240)
+                let length = TemplatePlayback.duration(duration, rate: settings.frameRate, at: model.player.time,
+                                                       end: model.project.duration)
+                TemplateMonitor(model: model, template: template, options: options, duration: length, aspect: aspect)
                     .listRowInsets(EdgeInsets())
             }
             Section {
@@ -280,5 +274,73 @@ private struct TemplateSettings: View {
             return
         }
         close()
+    }
+}
+
+/// Only this view advances during preview. The form, project and gallery remain at rest.
+private struct TemplateMonitor: View {
+    let model: EditorModel
+    let template: GraphicTemplate
+    let options: TemplateOptions
+    let duration: EditorCore.Time
+    let aspect: CGFloat
+
+    @Environment(\.scenePhase) private var scenePhase
+    @State private var playback = TemplatePlayback()
+
+    var body: some View {
+        VStack(spacing: 0) {
+            TemplateSample(model: model, template: template, options: options, duration: duration, cropped: false,
+                           progress: playback.progress)
+                .aspectRatio(aspect, contentMode: .fit)
+                .frame(maxWidth: .infinity, maxHeight: 208)
+                .background(Color.black)
+            HStack(spacing: 6) {
+                Button { playback.toggle() } label: {
+                    Image(systemName: playback.playing ? "pause.fill" : "play.fill")
+                        .font(.caption.weight(.bold))
+                        .foregroundStyle(WorkspaceStrip.surface)
+                        .frame(width: 30, height: 30)
+                        .background(Studio.sky, in: Circle())
+                        .frame(width: 44, height: 44)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(playback.playing ? "Pause template preview" : "Play template preview")
+                .accessibilityIdentifier("template.play")
+                Slider(value: Binding(get: { playback.progress }, set: { playback.scrub($0) }), in: 0...1)
+                    .frame(minHeight: 44)
+                    .accessibilityLabel("Template preview position")
+                    .accessibilityValue(timecode)
+                    .accessibilityIdentifier("template.position")
+                Text(timecode).font(.caption.monospacedDigit()).foregroundStyle(Studio.sky)
+                    .minimumScaleFactor(0.65).lineLimit(1)
+                    .accessibilityHidden(true)
+            }
+            .padding(.trailing, 10)
+            .background(WorkspaceStrip.surface)
+        }
+        .onChange(of: duration) { _, _ in playback = TemplatePlayback() }
+        .onChange(of: scenePhase) { _, phase in
+            if phase != .active, playback.playing { playback.toggle() }
+        }
+        .onDisappear { if playback.playing { playback.toggle() } }
+        .task(id: playback.playing) {
+            guard playback.playing else { return }
+            let start = playback.progress
+            let began = ProcessInfo.processInfo.systemUptime
+            while playback.playing && !Task.isCancelled {
+                do { try await Task.sleep(nanoseconds: 66_666_667) } catch { return }
+                guard !Task.isCancelled, scenePhase == .active else { return }
+                playback.advance(from: start, elapsed: ProcessInfo.processInfo.systemUptime - began,
+                                 length: duration.seconds)
+            }
+        }
+    }
+
+    private var timecode: String {
+        let rate = model.project.settings.frameRate
+        let position = min(duration - rate.frame, rate.floor(duration.scaled(by: playback.progress)))
+        return rate.timecode(position)
     }
 }
