@@ -194,8 +194,9 @@ pub fn render_bar(painter: &Painter, view: &View, ruler: Rect, bar: &[crate::ren
     for seg in bar {
         let colour = match seg.status {
             RenderStatus::None => continue,
+            RenderStatus::Light => Color32::from_rgb(226, 196, 60),
             RenderStatus::Unrendered => Color32::from_rgb(214, 64, 64),
-            RenderStatus::Rendering => theme::AMBER,
+            RenderStatus::Rendering => theme::ACCENT,
             RenderStatus::Rendered => Color32::from_rgb(70, 190, 100),
         };
         let (x0, x1) = (view.x(seg.range.start), view.x(seg.range.end()));

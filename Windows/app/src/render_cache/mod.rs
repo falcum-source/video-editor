@@ -19,7 +19,7 @@ pub mod renderer;
 pub mod store;
 
 #[allow(unused_imports)] // RenderStatus: for the timeline's bar colours
-pub use plan::{BarSegment, CacheSettings, RenderStatus, Unit};
+pub use plan::{BarSegment, CacheSettings, RenderStatus, Unit, Which};
 pub use renderer::{Progress, Renderer};
 pub use store::CacheStore;
 
@@ -96,10 +96,10 @@ impl RenderCache {
     /// Starts rendering what needs it (`all`: every stretch with a picture), only within `within` when given (in to
     /// out), nearest the playhead first. Stops a render already going. How many units were queued.
     pub fn render(&mut self, project: &Project, media_folder: PathBuf, units: &[Unit], playhead: Time,
-                  within: Option<TimeRange>, all: bool) -> usize {
+                  within: Option<TimeRange>, which: plan::Which) -> usize {
         self.cancel();
         let rendered = self.store.rendered();
-        let queue = plan::queue(units, playhead, &rendered, within, all);
+        let queue = plan::queue(units, playhead, &rendered, within, which);
         let n = queue.len();
         if n > 0 {
             // Room for the new files: the least used others go first, never this project's.
@@ -163,7 +163,7 @@ mod tests {
         let bar = cache.bar(&units);
         assert_eq!(bar.iter().map(|b| b.status).collect::<Vec<_>>(), vec![RenderStatus::None, RenderStatus::Rendered, RenderStatus::None]);
         // A plain video needs no render: nothing is queued unless asked for all.
-        assert_eq!(cache.render(&p, dir.clone(), &units, Time::ZERO, None, false), 0);
+        assert_eq!(cache.render(&p, dir.clone(), &units, Time::ZERO, None, plan::Which::Heavy), 0);
         assert!(cache.progress().is_none());
         assert_eq!(cache.delete_all(), 1);
         assert_eq!(cache.cached_at(&units, Time::seconds(6.0)), None);

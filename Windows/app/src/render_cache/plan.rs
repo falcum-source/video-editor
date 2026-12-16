@@ -20,6 +20,8 @@ use std::time::SystemTime;
 pub enum RenderStatus {
     /// Light enough to draw live: no bar.
     None,
+    /// Effects that should play live but may not on a slower PC (yellow, as Premiere's).
+    Light,
     /// Heavy and not rendered: the preview may stutter here (red).
     Unrendered,
     /// Being rendered right now.
@@ -120,6 +122,21 @@ pub struct Unit {
 /// Units at or above this cost are worth rendering. One plain video is 1; background removal, motion blur at its
 /// higher qualities, optical-flow slow motion, stabilisation over a picture, or four layers reach it.
 pub const RENDER_THRESHOLD: f64 = 4.0;
+/// Units at or above this cost (and under `RENDER_THRESHOLD`) show yellow: a video with an effect or two, or two
+/// layers with a look.
+pub const LIGHT_THRESHOLD: f64 = 2.0;
+
+/// Which units a render takes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Which {
+    /// Only the heavy (red) ones: what is rendered while the app is idle.
+    Heavy,
+    /// The heavy and the yellow ones: "Render in to out" and "Render selection", as Premiere's.
+    Effects,
+    /// Every unit with a picture: "Render all".
+    All,
+}
+
 /// Raised whenever what goes into a hash changes, so files named the old way are never played.
 const VERSION: u32 = 1;
 
@@ -129,7 +146,9 @@ impl Unit {
     pub fn status(&self, rendered: &HashSet<String>, rendering: &HashSet<String>) -> RenderStatus {
         if rendered.contains(&self.hash) { return RenderStatus::Rendered; }
         if rendering.contains(&self.hash) { return RenderStatus::Rendering; }
-        if self.needs_render() { RenderStatus::Unrendered } else { RenderStatus::None }
+        if self.needs_render() { RenderStatus::Unrendered }
+        else if self.cost >= LIGHT_THRESHOLD { RenderStatus::Light }
+        else { RenderStatus::None }
     }
 }
 
@@ -178,15 +197,19 @@ pub fn bar(units: &[Unit], rendered: &HashSet<String>, rendering: &HashSet<Strin
 }
 
 /// The units still to render, the most wanted first: the one under the playhead, then those ahead of it by how
-/// near they are, then those behind it. Only units that need rendering (`all`: every unit with a picture), none
-/// already rendered, each hash once. `within`: only these.
-pub fn queue(units: &[Unit], playhead: Time, rendered: &HashSet<String>, within: Option<TimeRange>, all: bool) -> Vec<Unit> {
+/// near they are, then those behind it. Only the units `which` takes, none already rendered, each hash once.
+/// `within`: only these.
+pub fn queue(units: &[Unit], playhead: Time, rendered: &HashSet<String>, within: Option<TimeRange>, which: Which) -> Vec<Unit> {
     let priority = |u: &Unit| if u.range.end() > playhead { (0, (u.range.start - playhead).0.max(0)) } else { (1, (playhead - u.range.end()).0) };
     let mut ordered: Vec<&Unit> = units.iter().collect();
     ordered.sort_by_key(|u| priority(u));
     let mut seen = rendered.clone();
     ordered.into_iter()
-        .filter(|u| if all { !u.empty } else { u.needs_render() })
+        .filter(|u| match which {
+            Which::All => !u.empty,
+            Which::Effects => u.cost >= LIGHT_THRESHOLD,
+            Which::Heavy => u.needs_render(),
+        })
         .filter(|u| within.is_none_or(|w| u.range.overlaps(&w)))
         .filter(|u| !u.hash.is_empty() && seen.insert(u.hash.clone()))
         .cloned()
@@ -613,11 +636,11 @@ mod tests {
                    vec![RenderStatus::Unrendered, RenderStatus::Rendered, RenderStatus::Rendering, RenderStatus::None]);
         assert_eq!(bar(&u, &HashSet::new(), &HashSet::new())[0].range, TimeRange::new(s(0.0), s(12.0)));
         // From the playhead at 7 s: the unit under it first, then ahead, then behind; rendered ones left out.
-        let q = queue(&u, s(7.0), &HashSet::new(), None, false);
+        let q = queue(&u, s(7.0), &HashSet::new(), None, Which::Heavy);
         assert_eq!(q.iter().map(|u| u.range.start.as_seconds()).collect::<Vec<_>>(), vec![5.0, 10.0, 0.0]);
-        assert_eq!(queue(&u, s(7.0), &rendered, None, false).len(), 2);
-        assert_eq!(queue(&u, s(0.0), &HashSet::new(), Some(TimeRange::new(s(11.0), s(1.0))), false).len(), 1);
-        assert_eq!(queue(&u, s(0.0), &HashSet::new(), None, true).len(), 4);
+        assert_eq!(queue(&u, s(7.0), &rendered, None, Which::Heavy).len(), 2);
+        assert_eq!(queue(&u, s(0.0), &HashSet::new(), Some(TimeRange::new(s(11.0), s(1.0))), Which::Heavy).len(), 1);
+        assert_eq!(queue(&u, s(0.0), &HashSet::new(), None, Which::All).len(), 4);
         assert_eq!(overlapping(&u, TimeRange::new(s(4.0), s(2.0))).len(), 2);
 
         let t = |secs: u64| SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(secs);
@@ -626,6 +649,24 @@ mod tests {
         assert!(evictions(&files, 150, &HashSet::new()).is_empty());
         assert_eq!(evictions(&files, 100, &HashSet::new()), vec!["b"]);
         assert_eq!(evictions(&files, 0, &["c".to_string()].into()), vec!["b", "a"]);
+    }
+
+    /// Yellow between plain and heavy (as Premiere's bar), and which units each kind of render takes: heavy ones
+    /// while idle, heavy and yellow ones for in to out, every one with a picture for "Render all".
+    #[test]
+    fn yellow_units_and_what_each_render_takes() {
+        let unit = |start: f64, cost: f64, empty: bool| Unit { range: TimeRange::new(s(start), s(1.0)), hash: format!("h{start}"), cost, empty };
+        let u = vec![unit(0.0, 1.0, false), unit(1.0, 2.5, false), unit(2.0, 5.0, false), unit(3.0, 0.0, true)];
+        let none = HashSet::new();
+        let statuses: Vec<RenderStatus> = u.iter().map(|x| x.status(&none, &none)).collect();
+        assert_eq!(statuses, vec![RenderStatus::None, RenderStatus::Light, RenderStatus::Unrendered, RenderStatus::None]);
+        let starts = |w: Which| queue(&u, s(0.0), &none, None, w).iter().map(|x| x.range.start).collect::<Vec<_>>();
+        assert_eq!(starts(Which::Heavy), vec![s(2.0)]);
+        assert_eq!(starts(Which::Effects), vec![s(1.0), s(2.0)]);
+        assert_eq!(starts(Which::All), vec![s(0.0), s(1.0), s(2.0)]);
+        // The bar joins neighbours of one colour only.
+        assert_eq!(bar(&u, &none, &none).iter().map(|b| b.status).collect::<Vec<_>>(),
+                   vec![RenderStatus::None, RenderStatus::Light, RenderStatus::Unrendered, RenderStatus::None]);
     }
 
     #[test]
