@@ -70,12 +70,17 @@ extension Project {
     public func previousCensors(_ transcripts: [UUID: Transcript], cleanup: CaptionCleanup,
                                 clipID: UUID? = nil, sourceStreams: [UUID: [Int]] = [:]) -> [PreviousCensor] {
         var result: [PreviousCensor] = []
+        let list = CaptionCleanup.ProfanityList(cleanup)
+        var ranges: [UUID: Set<TimeRange>] = [:]
         for (clip, _) in transcribedClips() {
             guard clipID == nil || clip.id == clipID, let edits = clip.censors,
                   let file = transcripts[clip.mediaID], !file.words.isEmpty else { continue }
             let streams = censorStreams(clip, sourceStreams: sourceStreams)
             guard !streams.isEmpty else { continue }
-            let current = Set(file.words.compactMap { cleanup.isProfane($0.text) ? $0.range : nil })
+            if ranges[clip.mediaID] == nil {
+                ranges[clip.mediaID] = Set(file.words.compactMap { list.flaggedParts(in: $0.text).isEmpty ? nil : $0.range })
+            }
+            guard let current = ranges[clip.mediaID] else { continue }
             for edit in edits where streams.contains(edit.stream) && !current.contains(edit.source) {
                 guard let interval = edit.interval(in: clip), !interval.isEmpty else { continue }
                 result.append(PreviousCensor(clipID: clip.id, stream: edit.stream, source: edit.source,
@@ -107,8 +112,20 @@ extension Project {
                   !censorStreams(pair.clip, sourceStreams: sourceStreams).isEmpty else { return nil }
             return pair.clip.id
         })
-        return timelineWords(transcripts, audibleOnly: false, includeFragments: true).filter {
-            eligible.contains($0.clipID) && !$0.range.isEmpty && cleanup.isProfane($0.text)
+        struct Occurrence: Hashable {
+            let clip: UUID
+            let source: TimeRange
+            let text: String
+        }
+        let list = CaptionCleanup.ProfanityList(cleanup)
+        var seen = Set<Occurrence>()
+        return timelineWords(transcripts, audibleOnly: false, includeFragments: true).filter { word in
+            guard eligible.contains(word.clipID), !word.range.isEmpty,
+                  !list.flaggedParts(in: word.text).isEmpty,
+                  let source = transcripts[word.mediaID]?.words[word.index].range else { return false }
+            // A recogniser can repeat the very same segment. Offer one
+            // decision per placement, preserving the original index.
+            return seen.insert(Occurrence(clip: word.clipID, source: source, text: word.text)).inserted
         }
     }
 
@@ -124,6 +141,18 @@ extension Project {
         else { throw EditError.outOfRange }
         let removals = Dictionary(grouping: removing, by: \.clipID)
         let groups = Dictionary(grouping: hits, by: \.clipID)
+        // A single reviewed sound can cover multiple words. Keep the
+        // recogniser's range for audio and mask only matching caption words.
+        var flagged: [String: [TimeRange]] = [:]
+        if cleanup.profanity != .off {
+            let list = CaptionCleanup.ProfanityList(cleanup)
+            for hit in hits {
+                for part in list.flaggedParts(in: hit.text) {
+                    let token = TranscriptSearch.token(String(hit.text[part]))
+                    flagged[token, default: []].append(hit.range)
+                }
+            }
+        }
         var updated = self
         for t in tracks.indices {
             for c in tracks[t].clips.indices {
@@ -166,9 +195,7 @@ extension Project {
                     let word = title.words[i]
                     let span = TimeRange(start: clip.timelineTime(atSource: word.start),
                                          end: clip.timelineTime(atSource: word.end))
-                    guard cleanup.isProfane(token), hits.contains(where: {
-                        $0.range.overlaps(span) && $0.text.filter(\.isLetter).lowercased() == token.filter(\.isLetter).lowercased()
-                    }) else { continue }
+                    guard flagged[TranscriptSearch.token(token)]?.contains(where: { $0.overlaps(span) }) == true else { continue }
                     guard !tracks[t].locked else { throw EditError.trackLocked }
                     let masked = cleanup.masked(token)
                     text.replaceSubrange(tokens[i], with: masked)

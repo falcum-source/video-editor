@@ -4,6 +4,88 @@ import XCTest
 final class AutoCensorTests: XCTestCase {
     let rules = CaptionCleanup(profanity: .mask, extraProfanity: ["secret", "pass"], allowedWords: ["pass"])
 
+    func testOneSegmentReviewsTheHeardRangeAndOnlyMasksSelectedTokens() throws {
+        var (p, video, _, _, _, _) = makeProject()
+        let clip = Clip(mediaID: video, start: .zero, duration: s(3))
+        p.tracks[0].clips = [clip]
+        var files = [video: everySecond(video, ["My sécret!", "pass SECRET secret...", "secret"])]
+        let hits = p.censorHits(files, cleanup: rules)
+        XCTAssertEqual(hits.map(\.index), [0, 1, 2])
+        guard hits.count == 3 else { return }
+        let words = Project.captionWords(p.timelineWords(files))
+        XCTAssertEqual(Project.profanityRanges(words, cleanup: rules), hits.map(\.range))
+        let fresh = Project.cleanedCaptionWords(words, cleanup: rules)
+        XCTAssertEqual(fresh.map(\.text), ["My s*****!", "pass S***** s*****...", "s*****"])
+        let lines = Project.timedCaptionLines(words, frameRate: p.settings.frameRate)
+        let id = try p.addCaptions(timed: lines)
+        try p.autoCensor(files, choices: [hits[0].id: .mute, hits[1].id: .bleep], cleanup: rules, pitch: 880, level: 1)
+        let edits = try XCTUnwrap(p.clip(clip.id)?.censors)
+        XCTAssertEqual(edits.count, 2)
+        XCTAssertEqual(Set(edits.map(\.source)), Set(hits.prefix(2).map(\.range)))
+        let track = try XCTUnwrap(p.track(id))
+        let expected = ["My", "s*****!", "pass", "S*****", "s*****...", "secret"]
+        XCTAssertEqual(track.clips.compactMap(\.title).flatMap(\.words).map(\.text), expected)
+        XCTAssertEqual(track.clips.compactMap(\.title).flatMap { $0.text.split(whereSeparator: \.isWhitespace).map(String.init) },
+                       expected)
+        XCTAssertTrue(p.previousCensors(files, cleanup: rules).isEmpty)
+        files[video]?.words[0].text = "My pass!"
+        XCTAssertEqual(p.previousCensors(files, cleanup: rules).map(\.source), [hits[0].range])
+        XCTAssertEqual(p.clip(clip.id)?.censors?.count, 2)
+        XCTAssertTrue(p.problems().isEmpty)
+    }
+
+    func testWordExceptionsAndFullPhraseRulesRemainSeparate() {
+        let words = ["Pass secret!", "Our pass", "Public\tkey", "No pass", "a ss", "call １２３",
+                     "my public key!", "public house key", "A public — key today"].enumerated().map {
+            TranscribedWord(text: $1, start: s(Double($0)), duration: s(0.5))
+        }
+        let cleanup = CaptionCleanup(profanity: .hide, extraProfanity: ["pass", "secret", "public key", "123"],
+                                     allowedWords: ["pass", "pass secret"])
+        XCTAssertEqual(Project.cleanedCaptionWords(words, cleanup: cleanup).map(\.text),
+                       ["Pass secret!", "Our pass", "******\t***", "No pass", "a ss", "call ***",
+                        "my ****** ***!", "public house key", "A ****** — *** today"])
+        XCTAssertEqual(Project.profanityRanges(words, cleanup: cleanup).map(\.start), [s(2), s(5), s(6), s(8)])
+    }
+
+    func testRepeatedRecogniserSegmentsCollapsePerPlacementIncludingReverse() throws {
+        var (p, video, _, _, _, _) = makeProject()
+        let first = Clip(mediaID: video, start: .zero, duration: s(3))
+        var second = Clip(mediaID: video, start: s(3), duration: s(3))
+        second.reversed = true
+        p.tracks[0].clips = [first, second]
+        let word = TranscriptWord(text: "My secret", start: s(1), duration: s(0.6))
+        let files = [video: Transcript(mediaID: video, locale: "en", words: [word, word])]
+        let hits = p.censorHits(files, cleanup: rules)
+        XCTAssertEqual(hits.map(\.index), [0, 0])
+        XCTAssertEqual(hits.map(\.clipID), [first.id, second.id])
+        XCTAssertEqual(hits.map(\.start), [s(1), s(4.4)])
+        let choices = Dictionary(uniqueKeysWithValues: hits.map { ($0.id, WordCensor.Sound.mute) })
+        try p.autoCensor(files, choices: choices, cleanup: rules, pitch: 880, level: 1)
+        for clip in [first, second] {
+            XCTAssertEqual(p.clip(clip.id)?.censors?.map(\.source), [word.range])
+        }
+    }
+
+    func testPhraseSplitAcrossClipsKeepsOneChoicePerFragmentAndAudioOnlyMode() throws {
+        var (p, video, _, _, v1, _) = makeProject()
+        let picture = try p.insert(media: video, inTrack: v1, at: .zero)
+        let segment = TranscriptWord(text: "my secret!", start: s(0.8), duration: s(0.2))
+        let files = [video: Transcript(mediaID: video, locale: "en", words: [segment])]
+        let cleanup = CaptionCleanup(profanity: .off, extraProfanity: ["secret"])
+        let before = try XCTUnwrap(p.censorHits(files, cleanup: cleanup).first)
+        XCTAssertEqual(before.range, segment.range)
+        _ = try p.split(picture.id, at: s(0.93))
+        let hits = p.censorHits(files, cleanup: cleanup)
+        XCTAssertEqual(hits.count, 2)
+        XCTAssertEqual(hits.reduce(Time.zero) { $0 + $1.range.duration }, segment.duration)
+        let id = try p.addCaptions(timed: [TimedCaption(text: segment.text, range: TimeRange(start: .zero, duration: s(2)),
+            words: [TranscribedWord(text: segment.text, start: segment.start, duration: segment.duration)])])
+        let choices = Dictionary(uniqueKeysWithValues: hits.map { ($0.id, WordCensor.Sound.mute) })
+        try p.autoCensor(files, choices: choices, cleanup: cleanup, pitch: 880, level: 1)
+        XCTAssertEqual(p.track(id)?.clips.first?.title?.text, segment.text)
+        XCTAssertEqual(hits.compactMap { p.clip($0.clipID)?.censors?.first?.source }, [segment.range, segment.range])
+    }
+
     func testCensorAllFragmentsOfOneWordWithoutChangingTranscriptEdits() throws {
         var (p, video, _, _, v1, _) = makeProject()
         p.settings.frameRate = .fps30

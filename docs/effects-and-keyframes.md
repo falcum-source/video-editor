@@ -3220,6 +3220,11 @@ sequence to catch both sides of the cut. A selected-clip review affects only tha
 editing still requires at least half the word. Reopen Auto censor on older projects to pick up short
 fragments that an earlier review may have missed. Existing edits remain in place.
 
+One recogniser segment can include several words with one audio range. Review covers that whole
+range once if any word matches. Only matching caption tokens get stars. A custom phrase matches
+consecutive words in that segment, and allowed words stay readable. Repeated identical segments with the same
+source range produce a single choice per clip. Separate placements still have independent choices.
+
 Pass the same confirmed stream map to `censorStreams`, `previousCensors` and `autoCensor`. A confirmed route
 limits edits to the chosen tracks that the clip plays. An empty, repeated or out-of-range index list skips
 the entire route. Without confirmation, multi-stream files use likely voice tracks and skip uncertain layouts.
