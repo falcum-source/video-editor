@@ -350,12 +350,16 @@ final class AudioLaneRenderer {
                              start: Time, flicksPerSample: Double) {
         if let automation = stage.gainAutomation {
             var curve = MixCursor(automation)
-            // The tap clock also accounts for playback rate and seeks. Evaluate
-            // each sample so a fade never steps at audio buffer boundaries.
-            for i in 0..<frames {
-                let flicks = start.flicks + Int64((Double(i) * flicksPerSample).rounded())
-                let gain = Float(curve.value(at: flicks))
-                for c in 0..<count { channels[c][i] *= gain }
+            if let value = curve.constant(from: start, frames: frames, step: flicksPerSample) {
+                if value != 1 { for c in 0..<count { VectorOps.scale(channels[c], Float(value), frames) } }
+            } else {
+                // The tap clock also accounts for playback rate and seeks. Evaluate
+                // each sample so a fade never steps at audio buffer boundaries.
+                for i in 0..<frames {
+                    let flicks = start.flicks + Int64((Double(i) * flicksPerSample).rounded())
+                    let gain = Float(curve.value(at: flicks))
+                    for c in 0..<count { channels[c][i] *= gain }
+                }
             }
         } else if stage.gain != 1 {
             for c in 0..<count { VectorOps.scale(channels[c], stage.gain, frames) }
@@ -363,11 +367,17 @@ final class AudioLaneRenderer {
         if count >= 2 {
             if let automation = stage.panAutomation {
                 var curve = MixCursor(automation)
-                for i in 0..<frames {
-                    let flicks = start.flicks + Int64((Double(i) * flicksPerSample).rounded())
-                    let pan = Mixer.panGains(curve.value(at: flicks))
-                    channels[0][i] *= Float(pan.left)
-                    channels[1][i] *= Float(pan.right)
+                if let value = curve.constant(from: start, frames: frames, step: flicksPerSample) {
+                    let pan = Mixer.panGains(value)
+                    if pan.left != 1 { VectorOps.scale(channels[0], Float(pan.left), frames) }
+                    if pan.right != 1 { VectorOps.scale(channels[1], Float(pan.right), frames) }
+                } else {
+                    for i in 0..<frames {
+                        let flicks = start.flicks + Int64((Double(i) * flicksPerSample).rounded())
+                        let pan = Mixer.panGains(curve.value(at: flicks))
+                        channels[0][i] *= Float(pan.left)
+                        channels[1][i] *= Float(pan.right)
+                    }
                 }
             } else if let pan {
                 VectorOps.scale(channels[0], pan.left, frames)
@@ -476,6 +486,15 @@ private struct MixCursor {
 
     init(_ curve: Animatable) { self.curve = curve }
 
+    /// Before or after a recorded move, or on a hold, apply one gain for
+    /// the block. The last sample must be strictly before any next key.
+    mutating func constant(from start: Time, frames: Int, step: Double) -> Double? {
+        locate(start)
+        guard !custom, width == 0,
+              start.flicks + Int64((Double(frames - 1) * step).rounded()) < end else { return nil }
+        return base
+    }
+
     mutating func value(at flicks: Int64) -> Double {
         if flicks >= end { locate(Time(flicks: flicks)) }
         if custom { return curve.value(at: Time(flicks: flicks)) }
@@ -504,12 +523,15 @@ private struct MixCursor {
             return
         }
         let a = keys[low - 1]
-        // Recorded moves are linear. Leave other easing and graph handles to Core.
-        guard a.easing == .linear, a.temporal == nil || b.temporal == nil else {
-            custom = true
+        base = a.value
+        // Handles can curve away from equal endpoint values. Keep their
+        // interpolation in Core, except for an explicit outgoing hold.
+        if let temporal = a.temporal, b.temporal != nil {
+            custom = temporal.outgoing != .hold
             return
         }
-        base = a.value
+        if a.easing == .hold || a.value == b.value { return }
+        guard a.easing == .linear else { custom = true; return }
         change = b.value - a.value
         origin = a.time.flicks
         width = Double((b.time - a.time).flicks)
