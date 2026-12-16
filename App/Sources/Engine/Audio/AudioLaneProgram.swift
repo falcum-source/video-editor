@@ -17,7 +17,10 @@ struct AudioLaneProgram: Sendable {
         /// its track's fader and the master (`CompositionBuilder`). 1 for none.
         var boost: Float = 1
         var envelope: [LoudnessPoint] = []
-        var censors: [(range: TimeRange, edit: WordCensor, samples: [Float])] = []
+        /// Only `range` plays on this lane. Keep the entire word's clock so a
+        /// split or trim inside it cannot fade the original speech back in or
+        /// restart the replacement from its first sample.
+        var censors: [(range: TimeRange, word: TimeRange, edit: WordCensor, samples: [Float])] = []
 
         /// The clip's source time at a timeline time (keyframes are in source time).
         func sourceTime(at time: Time) -> Time { clip.sourceTime(at: time) }
@@ -64,15 +67,16 @@ struct AudioLaneProgram: Sendable {
         let boost = boost.isFinite ? Float(max(boost, 0)) : 1
         let range = TimeRange(start: clip.start - before, end: clip.end + after)
         guard !range.isEmpty else { return }
-        let censors = (clip.censors ?? []).compactMap { edit -> (TimeRange, WordCensor, [Float])? in
+        let censors = (clip.censors ?? []).compactMap { edit -> (TimeRange, TimeRange, WordCensor, [Float])? in
             guard edit.stream == stream, !clip.freeze else { return nil }
             // Crossfades play extra source audio outside the cut. Clip the stored
             // word to the full lane interval so its edges cannot leak there.
             let a = clip.timelineTime(atSource: edit.source.start)
             let b = clip.timelineTime(atSource: edit.source.end)
-            let span = TimeRange(start: max(range.start, min(a, b)), end: min(range.end, max(a, b)))
+            let word = TimeRange(start: min(a, b), end: max(a, b))
+            let span = TimeRange(start: max(range.start, word.start), end: min(range.end, word.end))
             guard !span.isEmpty else { return nil }
-            return (span, edit, edit.decoded())
+            return (span, word, edit, edit.decoded())
         }.sorted { $0.0.start < $1.0.start }
         guard !effects.isEmpty || boost != 1 || !censors.isEmpty else { return }
         pieces.append(Piece(range: range, clip: clip, effects: effects, boost: boost,
@@ -191,7 +195,7 @@ final class AudioLaneRenderer {
             let sourceTime = pieces[p].sourceTime(at: t)
             // Replace samples before delay and reverb can echo the original word.
             let step = flicksPerSample / Double(Time.perSecond)
-            for (range, edit, replacement) in pieces[p].censors {
+            for (range, word, edit, replacement) in pieces[p].censors {
                 if range.end <= t { continue }
                 if (range.start - t).seconds >= Double(n) * step { break }
                 let lo = max(0, samples(from: t, to: range.start, flicksPerSample))
@@ -201,8 +205,8 @@ final class AudioLaneRenderer {
                 let envelope = pieces[p].envelope
                 var point = 0
                 for j in lo..<hi {
-                    let elapsed = (t - range.start).seconds + Double(j) * step
-                    let gains = edit.gains(elapsed: elapsed, duration: range.duration.seconds, samples: replacement)
+                    let elapsed = (t - word.start).seconds + Double(j) * step
+                    let gains = edit.gains(elapsed: elapsed, duration: word.duration.seconds, samples: replacement)
                     var tone = gains.tone
                     if tone != 0, !envelope.isEmpty {
                         let time = Double(j) * step
