@@ -928,7 +928,10 @@ impl EditorScreen {
         let p = self.editor.project();
         let at = self.editor.playhead();
         if let Some(c) = self.editor.selected_clip().filter(|c| anywhere || c.range().contains(at)) { return Some(c.clone()); }
-        p.tracks.iter().rev().filter(|t| t.kind == TrackKind::Video).find_map(|t| t.clip_at(at)).cloned()
+        // The top targeted video track with a clip there (any targeted track when only sound ones have one).
+        let tracks = self.timeline.targets.looked_at(p);
+        tracks.iter().rev().filter(|t| t.kind == TrackKind::Video).find_map(|t| t.clip_at(at))
+            .or_else(|| tracks.iter().filter(|t| t.kind == TrackKind::Audio).find_map(|t| t.clip_at(at))).cloned()
     }
 
     /// Match frame (F): the clip under the playhead's file in the Source monitor, on the frame the timeline shows.
@@ -1201,7 +1204,9 @@ impl EditorScreen {
                 let board = self.clipboard.clone();
                 let mut pasted = vec![];
                 let (name, mode) = if a == PasteInsert { ("Paste insert", editor_core::PlaceMode::Ripple) } else { ("Paste", editor_core::PlaceMode::Overwrite) };
-                if e.edit(name, |p: &mut Project| board.paste_with(p, playhead, None, mode).map(|ids| pasted = ids)) {
+                // Onto the targeted tracks (the track headers' name badges), as in Premiere.
+                let (video, audio) = self.timeline.targets.paste_tracks(e.project());
+                if e.edit(name, |p: &mut Project| board.paste_on(p, playhead, video, audio, mode).map(|ids| pasted = ids)) {
                     // As in Premiere, the playhead moves to the end of what was pasted.
                     let end = pasted.iter().filter_map(|&id| e.project().clip(id)).map(|c| c.end()).max();
                     super::multi_select::select(e, pasted);
@@ -1276,7 +1281,8 @@ impl EditorScreen {
             }
             NextEdit | PreviousEdit => {
                 let direction = if a == NextEdit { EditDirection::Next } else { EditDirection::Previous };
-                if let Some(t) = e.project().edit_point(direction, playhead) { e.pause(); e.seek(t); }
+                // Cuts on the targeted tracks only (all of them when none is targeted), as in Premiere.
+                if let Some(t) = self.timeline.targets.edit_point(e.project(), direction, playhead) { e.pause(); e.seek(t); }
             }
             NextMarker => e.go_to_marker(true),
             PreviousMarker => e.go_to_marker(false),
