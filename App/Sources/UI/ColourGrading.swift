@@ -263,6 +263,7 @@ struct GradeSlider: View {
                     model.beginDrag()
                 } else if !active { finish() }
             }
+            .modifier(InspectorSliderRelease(finish: finish))
             .frame(minHeight: 44)
             .accessibilityLabel(label)
             .accessibilityValue(reading)

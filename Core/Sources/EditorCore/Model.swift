@@ -164,6 +164,13 @@ public struct Clip: Identifiable, Hashable, Codable, Sendable {
     /// before streams existed), `Clip.allAudioStreams` all of them mixed.
     public var audioStream: Int? = nil
     public var censors: [WordCensor]? = nil
+    /// Switched off (Premiere's Disable Clip, Shift+E): it stays where it is, with its length, but isn't drawn, heard
+    /// or exported (ClipAppearance.swift).
+    public var isEnabled: Bool = true
+    /// A name of its own to show on the timeline instead of its media's name; nil: the media's.
+    public var name: String? = nil
+    /// A colour to tell clips apart on the timeline (Premiere's label); nil: none.
+    public var label: ClipLabel? = nil
 
     public init(id: UUID = UUID(), mediaID: UUID, start: Time, duration: Time, sourceStart: Time = .zero,
                 speed: Double = 1, volume: Double = 1, muted: Bool = false, opacity: Double = 1,
@@ -194,6 +201,7 @@ public struct Clip: Identifiable, Hashable, Codable, Sendable {
         case toneMapping
         case groupID
         case audioStream, censors
+        case isEnabled = "enabled", name, label
     }
 
     public init(from decoder: Decoder) throws {
@@ -230,6 +238,10 @@ public struct Clip: Identifiable, Hashable, Codable, Sendable {
         groupID = try c.decodeIfPresent(UUID.self, forKey: .groupID)
         audioStream = try c.decodeIfPresent(Int.self, forKey: .audioStream)
         censors = try c.decodeIfPresent([WordCensor].self, forKey: .censors)
+        isEnabled = try c.decodeIfPresent(Bool.self, forKey: .isEnabled) ?? true
+        name = try c.decodeIfPresent(String.self, forKey: .name)
+        // A label this version doesn't know is dropped rather than making the project unreadable.
+        label = (try? c.decodeIfPresent(String.self, forKey: .label)).flatMap(ClipLabel.init(rawValue:))
     }
 
     public var end: Time { start + duration }

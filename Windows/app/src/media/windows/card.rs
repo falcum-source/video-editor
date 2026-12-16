@@ -48,34 +48,68 @@ pub struct CardShare {
 unsafe impl Send for CardShare {}
 unsafe impl Sync for CardShare {}
 
-/// Pictures kept on the card at most (each a decoded picture held by the cache or being drawn).
-const MOST: usize = 48;
+/// Card memory the shared pictures may take at most: as much as the decoded-picture cache holds (each picture it
+/// keeps is one of these) and some more for those being drawn. Counted in bytes like the cache, so the pool never
+/// runs out before the cache is full: a picture that can't be shared fails, and its file then decodes on the
+/// processor.
+fn most_bytes() -> usize { crate::media::scheduler::budget() + (96 << 20) }
+
+fn bytes(size: (u32, u32)) -> usize { size.0 as usize * size.1 as usize * 3 / 2 }
 /// Bytes of free (unheld) pictures kept for reuse at most: about 20 4K pictures. Held ones (in the frame cache,
 /// which has its own budget, or being drawn) aren't counted against it.
 const FREE_BUDGET: u64 = 256 << 20;
 
 impl CardShare {
     /// For `device` when it is Direct3D 12 on the same graphics chip as the decoders and takes NV12 textures.
-    pub fn new(device: &wgpu::Device) -> Option<CardShare> {
-        if !device.features().contains(wgpu::Features::TEXTURE_FORMAT_NV12) { return None; }
-        let d11 = super::com::gpu_device()?;
+    pub fn new(device: &wgpu::Device) -> Option<CardShare> { Self::try_new(device).ok() }
+
+    /// As `new`, with why not in words (for the self-test and the readout).
+    pub fn try_new(device: &wgpu::Device) -> Result<CardShare, String> {
+        if !device.features().contains(wgpu::Features::TEXTURE_FORMAT_NV12) { return Err("the graphics device has no NV12 textures".into()); }
         // SAFETY: the hal device lives while `hal` does; its D3D12 device is AddRef'd (cloned) before use.
         let d12 = unsafe {
-            let hal = device.as_hal::<wgpu::hal::api::Dx12>()?;
+            let hal = device.as_hal::<wgpu::hal::api::Dx12>().ok_or("the graphics device isn't Direct3D 12")?;
             // The same COM pointer under the app's version of the interface; not released here (ManuallyDrop),
             // the clone holds its own reference.
             let borrowed: ManuallyDrop<ID3D12Device> = ManuallyDrop::new(std::mem::transmute_copy(hal.raw_device()));
             (*borrowed).clone()
         };
+        // The decoders on the drawing device's graphics chip.
+        // SAFETY: a plain query on a live device.
+        let luid = unsafe { d12.GetAdapterLuid() };
+        let d11 = super::com::gpu_device_on(luid).ok_or("no Direct3D 11 video device on the drawing device's graphics chip")?;
         // SAFETY: plain queries on live devices.
         unsafe {
-            let adapter = d11.cast::<IDXGIDevice>().ok()?.GetAdapter().ok()?;
-            let a = adapter.GetDesc().ok()?.AdapterLuid;
+            let adapter = d11.cast::<IDXGIDevice>().and_then(|d| d.GetAdapter()).map_err(|e| e.message())?;
+            let desc = adapter.GetDesc().map_err(|e| e.message())?;
+            let a = desc.AdapterLuid;
             let b = d12.GetAdapterLuid();
-            if (a.LowPart, a.HighPart) != (b.LowPart, b.HighPart) { return None; }
-            let context = d11.GetImmediateContext().ok()?;
-            Some(CardShare { d11, context, d12, device: device.clone(), pool: Mutex::new(vec![]) })
+            if (a.LowPart, a.HighPart) != (b.LowPart, b.HighPart) {
+                let name = String::from_utf16_lossy(&desc.Description).trim_end_matches('\0').to_string();
+                return Err(format!("the decoders are on another graphics chip ({name})"));
+            }
+            let context = d11.GetImmediateContext().map_err(|e| e.message())?;
+            Ok(CardShare { d11, context, d12, device: device.clone(), pool: Mutex::new(vec![]) })
         }
+    }
+
+    /// A Direct3D 12 drawing device with NV12 textures on the decoders' graphics chip, as a window there would have
+    /// (for the self-test: on a machine whose drawing device is a chip that can't decode video).
+    pub fn device_on_decoders_chip() -> Result<wgpu::Device, String> {
+        let d11 = super::com::gpu_device().ok_or("no Direct3D 11 video device")?;
+        let want = super::com::luid_of(&d11).ok_or("the decoders' chip has no LUID")?;
+        let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor { backends: wgpu::Backends::DX12, ..Default::default() });
+        let mut seen = vec![];
+        for adapter in instance.enumerate_adapters(wgpu::Backends::DX12) {
+            seen.push(adapter.get_info().name);
+            if adapter_luid(&adapter).is_none_or(|l| (l.LowPart, l.HighPart) != (want.LowPart, want.HighPart)) { continue; }
+            let nv12 = wgpu::Features::TEXTURE_FORMAT_NV12;
+            if !adapter.features().contains(nv12) { return Err("the decoders' chip has no NV12 textures in Direct3D 12".into()); }
+            let desc = wgpu::DeviceDescriptor { label: Some("decoders' chip"), required_features: nv12, required_limits: adapter.limits(), ..Default::default() };
+            let (device, _queue) = crate::render::gpu::pollster_free_wait(adapter.request_device(&desc)).map_err(|e| e.to_string())?;
+            return Ok(device);
+        }
+        Err(format!("Direct3D 12 doesn't list the decoders' chip (it lists {})", seen.join(", ")))
     }
 
     /// A source reader for `path` decoding its video on the decoders' graphics chip into NV12 at the file's size,
@@ -110,6 +144,8 @@ impl CardShare {
             dxgi.GetResource(&ID3D11Texture2D::IID, &mut raw).ok()?;
             if raw.is_null() { return None; }
             let source = ID3D11Texture2D::from_raw(raw);
+            // Decoded on another device (a decoder opened before the decoders moved to this chip): not shareable.
+            if source.GetDevice().ok().is_none_or(|d| d.as_raw() != self.d11.as_raw()) { return None; }
             let index = dxgi.GetSubresourceIndex().ok()?;
             let target = self.target((w, h))?;
             let area = D3D11_BOX { left: crop.x & !1, top: crop.y & !1, front: 0, right: (crop.x & !1) + w,
@@ -140,9 +176,10 @@ impl CardShare {
             s.used = std::time::Instant::now();
             return Some((s.d11.clone(), s.texture.clone(), s.keep.clone()));
         }
-        // Too many held: let go of free ones of other sizes first.
-        if pool.len() >= MOST { pool.retain(|s| Arc::strong_count(&s.keep) > 1); }
-        if pool.len() >= MOST { return None; }
+        // Too much held: let go of free ones (of other sizes) first.
+        let held = |pool: &Vec<Shared>| pool.iter().map(|s| bytes(s.size)).sum::<usize>() + bytes(size);
+        if held(&pool) > most_bytes() { pool.retain(|s| Arc::strong_count(&s.keep) > 1); }
+        if held(&pool) > most_bytes() { return None; }
         let made = self.make(size)?;
         let out = (made.d11.clone(), made.texture.clone(), made.keep.clone());
         pool.push(made);
@@ -182,6 +219,19 @@ impl CardShare {
             });
             Some(Shared { d11, texture, size, keep: Arc::new(()), used: std::time::Instant::now() })
         }
+    }
+}
+
+/// The graphics chip (LUID) a wgpu adapter on Direct3D 12 is.
+fn adapter_luid(adapter: &wgpu::Adapter) -> Option<windows::Win32::Foundation::LUID> {
+    use windows::Win32::Graphics::Dxgi::IDXGIAdapter3;
+    // SAFETY: the hal adapter lives while `hal` does; its DXGI adapter is read through the app's version of the
+    // interface (the same COM pointer), never released here.
+    unsafe {
+        let hal = adapter.as_hal::<wgpu::hal::api::Dx12>()?;
+        let raw = &**hal.raw_adapter();
+        let mine: ManuallyDrop<IDXGIAdapter3> = ManuallyDrop::new(std::mem::transmute_copy(raw));
+        Some(mine.GetDesc().ok()?.AdapterLuid)
     }
 }
 

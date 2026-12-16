@@ -79,7 +79,7 @@ extension EditorModel {
     }
 
     /// The tracks with sound, for a "listen to" picker before making captions (`generateCaptions(listenTo:)`).
-    var captionAudioSources: [CaptionAudioSource] { project.captionAudioSources() }
+    var captionAudioSources: [CaptionAudioSource] { CaptionInputs.audioSources(in: project) }
 
     /// Notes the sound tracks of media brought in before they were noted (no undo step): so captions can find a
     /// game recording's microphone track, and its clips can be split into streams. Playback doesn't change: their

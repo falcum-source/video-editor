@@ -105,7 +105,7 @@ private struct MixerAutomation: View {
 }
 
 // Only the frame counter and scrubber follow the display clock during playback.
-private struct MixerPlayhead: View {
+struct MixerPlayhead: View {
     let model: EditorModel
     @ObservedObject var clock: PlayheadClock
     let rate: FrameRate

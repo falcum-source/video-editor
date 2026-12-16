@@ -60,7 +60,7 @@ enum CompositionBuilder {
             let played = flat.playedTransitions(trackIndex: trackIndex)
             let incoming = Dictionary(played.map { ($0.incoming.id, $0) }, uniquingKeysWith: { a, _ in a })
             let outgoing = Dictionary(played.map { ($0.outgoing.id, $0) }, uniquingKeysWith: { a, _ in a })
-            for clip in track.clips {
+            for clip in track.clips where clip.isEnabled {
                 let into = incoming[clip.id], outOf = outgoing[clip.id]
                 if into != nil { lane ^= 1 }
                 guard let item = project.mediaItem(clip.mediaID), item.kind == .video || item.kind == .audio,
@@ -226,11 +226,11 @@ enum CompositionBuilder {
     }
 }
 
-/// One of a track's mix paths as the composition plays it. With no effects anywhere on a path or on the track's clips,
+/// One of a track's mix paths as the composition plays it. With no automation or effects on the path or clips,
 /// and no strip meters to feed, the order of gains doesn't matter: the path's gains go into the clips' volume
 /// curves (`rampGain`) and its lanes may need no tap at all. Otherwise the gains stay in the tap, after the clips'
 /// effects, as in Premiere (clip effects work on the sound before the track's fader).
-private struct AudioPath {
+struct AudioPath {
     let path: MixPath
     /// Multiplies the clips' volume curves.
     let rampGain: Double
@@ -250,7 +250,15 @@ private struct AudioPath {
         path.stages.map { stage -> AudioLaneProgram.Stage in
             var slot: Int? = nil
             if let meters, stage.metered, let strip = stage.strip, strip != .master { slot = meters.slot(for: strip) }
-            return AudioLaneProgram.Stage(effects: stage.effects, gain: Float(stage.gain), pan: stage.pan, meterSlot: slot)
+            // One point replaces the static setting everywhere. Keep it on the
+            // vectorized path, reserving per-sample work for moving controls.
+            let gain = stage.gainKeyframes.first?.value ?? stage.gain
+            let pan = stage.panKeyframes.first?.value ?? stage.pan
+            return AudioLaneProgram.Stage(
+                effects: stage.effects, gain: Float(gain), pan: pan, meterSlot: slot,
+                gainAutomation: stage.gainKeyframes.count > 1 ? Animatable(value: gain, keyframes: stage.gainKeyframes) : nil,
+                panAutomation: stage.panKeyframes.count > 1 ? Animatable(value: pan, keyframes: stage.panKeyframes) : nil
+            )
         }
     }
 }

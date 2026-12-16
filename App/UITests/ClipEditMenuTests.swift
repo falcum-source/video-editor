@@ -67,6 +67,13 @@ final class ClipEditMenuTests: XCTestCase {
         XCTAssertTrue(ungroup.isEnabled)
         let close = app.buttons["Close clip actions"]
         XCTAssertTrue(close.waitForHittable())
+        // Compact sheets can report a hittable button during the scale-in
+        // animation. Keep the full 44-point requirement once it settles.
+        let presented = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            let bounds = close.frame
+            return min(bounds.width, bounds.height) >= 44 - CGFloat(2048).ulp
+        }, object: close)
+        XCTAssertEqual(XCTWaiter.wait(for: [presented], timeout: 5), .completed)
         assertMinimumTouchTarget(close)
         XCTAssertGreaterThanOrEqual(close.frame.minY, app.windows.firstMatch.frame.minY)
         close.tap()
