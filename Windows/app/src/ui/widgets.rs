@@ -164,6 +164,24 @@ pub fn submenu<R>(ui: &mut Ui, text: &str, add: impl FnOnce(&mut Ui) -> R) -> Op
     }).inner
 }
 
+/// Makes the plain buttons that follow in a menu look like its rows: words at the rows' gutter, the rows' height,
+/// the blue band under the pointer (for items a library adds after ours).
+pub fn menu_button_style(ui: &mut Ui) {
+    let s = ui.style_mut();
+    s.spacing.button_padding = egui::vec2(MENU_GUTTER, (MENU_ROW - theme::TEXT_SIZE) / 2.0 - 1.0);
+    s.visuals.override_text_color = None;
+    let w = &mut s.visuals.widgets;
+    w.inactive.weak_bg_fill = Color32::TRANSPARENT;
+    w.inactive.bg_stroke = egui::Stroke::NONE;
+    w.inactive.fg_stroke.color = *theme::TEXT;
+    for state in [&mut w.hovered, &mut w.active] {
+        state.weak_bg_fill = *theme::HIGHLIGHT;
+        state.bg_stroke = egui::Stroke::NONE;
+        state.fg_stroke.color = Color32::WHITE;
+        state.corner_radius = egui::CornerRadius::same(theme::RADIUS - 1);
+    }
+}
+
 /// A small grey heading inside a menu, over a group of choices (View > Timeline), lined up with the rows' words.
 pub fn menu_heading(ui: &mut Ui, text: &str) {
     ui.horizontal(|ui| {

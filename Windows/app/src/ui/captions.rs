@@ -331,17 +331,19 @@ pub fn ui(ui: &mut egui::Ui, editor: &mut Editor, state: &mut CaptionsPanel) {
     state.poll(editor);
     let project_empty = editor.project().is_empty();
 
+    // The one thing most people come here for, first: the button, then the speech's language.
     widgets::section(ui, "Auto captions");
-    language_picker(ui);
-    hint(ui, &format!("Turns the timeline's speech into editable captions on a new Captions track, heard offline by {}.",
-                      crate::analysis::speech::recognizer_name()));
     if state.job.is_running() {
         state.job.progress_ui(ui);
     } else {
-        let r = widgets::accent_button(ui, "Generate captions", "Generate captions from the timeline's speech", !project_empty)
+        let r = widgets::accent_button(ui, &format!("{}  Generate captions", icons::SPARKLES), "Generate captions from the timeline's speech", !project_empty)
             .on_disabled_hover_text("Put something with speech on the timeline first");
         if r.clicked() { state.start_auto_captions(editor); }
     }
+    ui.add_space(4.0);
+    language_picker(ui, state);
+    hint(ui, &format!("Turns the timeline's speech into editable captions on a new Captions track, heard offline by {}.",
+                      crate::analysis::speech::recognizer_name()));
     if let Some(problem) = &state.problem {
         ui.label(RichText::new(format!("{} {problem}", icons::ALERT)).size(theme::SMALL_SIZE).color(theme::AMBER));
     }
@@ -1139,8 +1141,24 @@ fn import_shifted(p: &mut Project, text: &str, style: &CaptionStyle, offset: Tim
 }
 
 /// "Language": detect it from the sound, or one of Whisper's languages; kept in the preferences.
-fn language_picker(ui: &mut egui::Ui) {
-    if crate::analysis::whisper::find().is_none() { return; }
+/// The speech's language, always shown: with Whisper it can be chosen (or detected); without it the choice is
+/// greyed, with a Download button for the speech model (Windows' own recogniser uses Windows' language).
+fn language_picker(ui: &mut egui::Ui, state: &mut CaptionsPanel) {
+    if crate::analysis::whisper::find().is_none() {
+        widgets::dialog_row(ui, "Language", |ui| {
+            ui.add_enabled_ui(false, |ui| {
+                egui::ComboBox::from_id_salt("captions-language-off").selected_text("Windows' speech language").width(180.0).show_ui(ui, |_| {});
+            }).response.on_disabled_hover_text("Download Whisper to choose a language");
+        });
+        ui.horizontal(|ui| {
+            ui.label(RichText::new("Download Whisper to choose a language").size(theme::SMALL_SIZE).color(*theme::TEXT_DIM));
+            if crate::analysis::model_download::OFFERED
+                && widgets::plain_button(ui, &format!("{} Download", icons::DOWNLOAD), "Download the Whisper speech model", true).clicked() {
+                state.offer_speech_model = true;
+            }
+        });
+        return;
+    }
     let mut prefs = crate::prefs::get();
     let languages = crate::analysis::whisper::languages();
     let shown = prefs.caption_language.as_deref().and_then(|c| languages.iter().find(|l| l.0 == c)).map_or("Detect automatically", |l| l.1);
