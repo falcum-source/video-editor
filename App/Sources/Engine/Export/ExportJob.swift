@@ -212,17 +212,7 @@ final class ExportJob: ObservableObject, Identifiable {
                 state = .exporting
                 started = ProcessInfo.processInfo.systemUptime
                 try await renderer.run()
-                if cancelAsked || Task.isCancelled {
-                    try? FileManager.default.removeItem(at: prepared.request.url)
-                    throw CancellationError()
-                }
-                endBackgroundProtection()
-                outputURL = prepared.request.url
-                progress = 1
-                secondsLeft = 0
-                state = .finished
-                let waiting = waiters; waiters = []
-                waiting.forEach { $0.resume(returning: prepared.request.url) }
+                try await finish(prepared.request.url)
             } catch {
                 end(error)
             }
@@ -251,16 +241,7 @@ final class ExportJob: ObservableObject, Identifiable {
                 try await prepared.run { [weak self] value in
                     Task { @MainActor in self?.update(value) }
                 }
-                if cancelAsked || Task.isCancelled {
-                    try? FileManager.default.removeItem(at: prepared.url)
-                    throw CancellationError()
-                }
-                outputURL = prepared.url
-                progress = 1
-                secondsLeft = 0
-                state = .finished
-                let waiting = waiters; waiters = []
-                waiting.forEach { $0.resume(returning: prepared.url) }
+                try await finish(prepared.url)
             } catch {
                 end(error)
             }
@@ -298,6 +279,10 @@ final class ExportJob: ObservableObject, Identifiable {
         guard kind != .audio else { throw ExportError.photosNeedVideo }
         let status = await PHPhotoLibrary.requestAuthorization(for: .addOnly)
         guard status == .authorized || status == .limited else { throw ExportError.photosDenied }
+        // Authorization may have suspended the app after the sheet checked the file.
+        if let temporaryExport, await temporaryExport.verified(url) == nil {
+            throw ExportError.failed("This temporary file is no longer available. Export again to save a copy.")
+        }
         if kind == .video {
             guard UIVideoAtPathIsCompatibleWithSavedPhotosAlbum(url.path) else { throw ExportError.photosCantTake }
         }
@@ -328,6 +313,23 @@ final class ExportJob: ObservableObject, Identifiable {
         let left = active * (1 - value) / value
         // Smoothed, so the number doesn't jump with every slow or fast frame.
         secondsLeft = secondsLeft.map { $0 * 0.8 + left * 0.2 } ?? left
+    }
+
+    private func finish(_ url: URL) async throws {
+        endBackgroundProtection()
+        // Release the composition, reader and writer while the last export stays available.
+        renderer = nil
+        if let temporaryExport, await temporaryExport.verified(url, finishing: true) == nil {
+            throw ExportError.failed("Couldn’t verify the finished export. Export again to save a copy.")
+        }
+        // The temporary owner or the queue cleans its own work after cancellation.
+        if cancelAsked || Task.isCancelled { throw CancellationError() }
+        outputURL = url
+        progress = 1
+        secondsLeft = 0
+        state = .finished
+        let waiting = waiters; waiters = []
+        waiting.forEach { $0.resume(returning: url) }
     }
 
     private func end(_ error: Error) {
