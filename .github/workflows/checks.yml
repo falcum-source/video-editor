@@ -58,7 +58,7 @@ jobs:
   app:
     name: App build and simulator tests (Mac)
     needs: core
-    runs-on: macos-26
+    runs-on: macos-latest
     # Older Intel runners can take over an hour to finish the UI suite.
     timeout-minutes: 210
     steps:
