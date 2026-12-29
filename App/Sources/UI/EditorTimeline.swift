@@ -281,7 +281,10 @@ final class TimelineSurface: UIView, UIScrollViewDelegate {
             }
         }
         if remount || project != current {
-            clearMediaHover()
+            if let mediaHover, remount || zoom?.projectDrag?.token != mediaHover.token ||
+                zoom?.projectDrag?.source.project != model.rootProject {
+                clearMediaHover()
+            }
             clearEffectHover()
             dismissMarquee()
             project = current
