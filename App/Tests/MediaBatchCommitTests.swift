@@ -138,14 +138,17 @@ final class MediaBatchCommitTests: XCTestCase {
         project.media = [item]
         try project.append(media: item.id, toTrack: project.audioTracks[0].id)
         try store.save(project)
-        let model = EditorModel(project: project, store: store)
-        defer { finish(model) }
-        let drag = try XCTUnwrap(TimelineDragSession(model))
-        await model.fillMediaDetails(for: [item])
-        XCTAssertEqual(model.project, project)
-        XCTAssertFalse(drag.finish(model, action: "Move"))
-        XCTAssertEqual(model.project.panel.entry(item.id)?.details?.audioCodec, "AAC")
-        XCTAssertFalse(model.canUndo)
+        // Launch scans all existing media. A completed import scans only its batch.
+        for batch: [MediaItem]? in [nil, [item]] {
+            let model = EditorModel(project: project, store: store)
+            defer { finish(model) }
+            let drag = try XCTUnwrap(TimelineDragSession(model))
+            await model.fillMediaDetails(for: batch)
+            XCTAssertEqual(model.project, project)
+            XCTAssertFalse(drag.finish(model, action: "Move"))
+            XCTAssertEqual(model.project.panel.entry(item.id)?.details?.audioCodec, "AAC")
+            XCTAssertFalse(model.canUndo)
+        }
     }
 
     @MainActor
