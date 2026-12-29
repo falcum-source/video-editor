@@ -82,7 +82,9 @@ extension EditorModel {
             if let unavailable, message == nil { message = "Check the tracks in “\(unavailable.name)” or relink it in Project media." }
             return before.id
         }
-        try await versionKeeper.saveBeforeRestoring(before, target: version)
+        try await versionKeeper.saveBeforeRestoring(before, target: version) {
+            try await self.library.verifyRestoreSources(checks)
+        }
         guard !isGone, !isDragging, rootProject == before, ownsSavedSource(),
               checks.allSatisfy({ library.entry($0.item.id)?.loadID == $0.previous }) else {
             throw AppSession.SessionError.unsaved

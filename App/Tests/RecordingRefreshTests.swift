@@ -1,4 +1,5 @@
 import AVFoundation
+import Combine
 import EditorCore
 import XCTest
 @testable import Editor
@@ -95,6 +96,35 @@ final class RecordingRefreshTests: XCTestCase {
         await library.open([item])
         XCTAssertNil(library.entry(item.id))
         XCTAssertNil(library.waveformSource(item))
+    }
+
+    @MainActor
+    func testReplacingACachedRecordingDuringTheSafetyCopyCancelsRestore() async throws {
+        let (store, project, item) = try await recording()
+        let editor = EditorModel(project: project, store: store)
+        defer { editor.retire(); editor.versionKeeper.flush() }
+        await editor.library.open([item])
+        let target = try XCTUnwrap(editor.saveVersion(name: "Before"))
+        XCTAssertTrue(editor.renameProject("Newer edit"))
+        let pending = editor.rootProject
+        let path = editor.library.url(item)
+        let bytes = try Data(contentsOf: path)
+        var replaced = false
+        let observation = editor.versionKeeper.$versions.sink { versions in
+            guard !replaced, versions.first?.kind == .beforeOperation else { return }
+            replaced = true
+            do { try bytes.write(to: path, options: .atomic) }
+            catch { XCTFail(error.localizedDescription) }
+        }
+        defer { observation.cancel() }
+        do {
+            try await editor.restoreVersion(target, asCopy: false)
+            XCTFail("Restored a recording checked before the safety copy")
+        } catch is MediaImportStorage.Changed {}
+        XCTAssertTrue(replaced)
+        XCTAssertEqual(editor.rootProject, pending)
+        editor.undo()
+        XCTAssertEqual(editor.rootProject, project)
     }
 
     @MainActor
