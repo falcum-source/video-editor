@@ -1,4 +1,5 @@
 import AVFoundation
+import Combine
 import EditorCore
 import XCTest
 @testable import Editor
@@ -25,6 +26,47 @@ final class RecordingRefreshTests: XCTestCase {
         _ = try project.insert(media: item.id, inTrack: project.audioTracks[0].id, at: .zero)
         try store.save(project)
         return (store, project, item)
+    }
+
+    func testOpeningSeveralRecordingsPreservesOrderAndRejectsAnEarlyReplacement() async throws {
+        let (store, project, first) = try await recording()
+        let folder = store.mediaFolder(project.id)
+        let writer = MediaLibrary(folder: folder)
+        var items = [first]
+        for index in 1...4 {
+            let file = root.appendingPathComponent("source-\(index).m4a")
+            try SampleMedia.makeTone(at: file, seconds: 0.25, frequency: Double(220 + index * 100))
+            items.append(try await writer.importFile(at: file))
+        }
+        let library = MediaLibrary(folder: folder)
+        await library.open([first])
+        let cached = try XCTUnwrap(library.entry(first.id))
+        let checks = await library.checkSources(items, restoring: false)
+        XCTAssertEqual(checks.map(\.item), items)
+        XCTAssertFalse(checks[0].changed)
+        for check in checks.dropFirst() {
+            XCTAssertTrue(check.changed)
+            XCTAssertNil(library.entry(check.item.id))
+            let loaded = try XCTUnwrap(check.next)
+            XCTAssertEqual(loaded.asset.url, library.url(check.item))
+            XCTAssertTrue(loaded.matchesCensorTracks(of: check.item))
+        }
+        // While a later probe is pending, Files may atomically replace this
+        // earlier recording without changing its name or byte count.
+        let url = library.url(first)
+        try Data(contentsOf: url).write(to: url, options: .atomic)
+        let revision = await MediaFileIdentity.read(url)
+        XCTAssertNotNil(revision)
+        XCTAssertNotEqual(revision, cached.fileIdentity)
+        let stale = MediaLibrary.SourceCheck(item: first, current: cached, samePath: true, candidate: cached,
+                                            revision: revision, restoring: true)
+        XCTAssertNil(stale.next)
+        XCTAssertTrue(stale.replacedFile)
+        XCTAssertTrue(stale.changed)
+        await library.open(items)
+        XCTAssertFalse(library.publish(stale))
+        XCTAssertEqual(library.entry(first.id)?.fileIdentity, revision)
+        for check in checks.dropFirst() { XCTAssertNotNil(library.entry(check.item.id)) }
     }
 
     func testOpeningSkipsUnchangedRecordingButRejectsStaleCompletionAndMissingFile() async throws {
@@ -54,6 +96,35 @@ final class RecordingRefreshTests: XCTestCase {
         await library.open([item])
         XCTAssertNil(library.entry(item.id))
         XCTAssertNil(library.waveformSource(item))
+    }
+
+    @MainActor
+    func testReplacingACachedRecordingDuringTheSafetyCopyCancelsRestore() async throws {
+        let (store, project, item) = try await recording()
+        let editor = EditorModel(project: project, store: store)
+        defer { editor.retire(); editor.versionKeeper.flush() }
+        await editor.library.open([item])
+        let target = try XCTUnwrap(editor.saveVersion(name: "Before"))
+        XCTAssertTrue(editor.renameProject("Newer edit"))
+        let pending = editor.rootProject
+        let path = editor.library.url(item)
+        let bytes = try Data(contentsOf: path)
+        var replaced = false
+        let observation = editor.versionKeeper.$versions.sink { versions in
+            guard !replaced, versions.first?.kind == .beforeOperation else { return }
+            replaced = true
+            do { try bytes.write(to: path, options: .atomic) }
+            catch { XCTFail(error.localizedDescription) }
+        }
+        defer { observation.cancel() }
+        do {
+            try await editor.restoreVersion(target, asCopy: false)
+            XCTFail("Restored a recording checked before the safety copy")
+        } catch is MediaImportStorage.Changed {}
+        XCTAssertTrue(replaced)
+        XCTAssertEqual(editor.rootProject, pending)
+        editor.undo()
+        XCTAssertEqual(editor.rootProject, project)
     }
 
     @MainActor
