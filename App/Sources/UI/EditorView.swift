@@ -46,6 +46,7 @@ struct EditorView: View {
     }
     @State private var showVersions = false
     @State private var showMixer = false
+    @State private var splitHint: SplitHint?
     @State private var cut: TransitionCut?
     @State private var duckingTrack: Track?
     // Older versions saved the compact split separately. A pre-existing phone or portrait
@@ -143,13 +144,13 @@ struct EditorView: View {
                                 } else {
                                     VStack(spacing: 0) {
                                         if !docked && showBrowser {
-                                            mediaList
+                                            mediaList.overlay(alignment: .top) { splitNotice }
                                         } else {
                                             if !sideBySide {
                                                 panelHeader("Program", note: resolution, panel: .monitor)
                                                     .background { WorkspaceStrip() }
                                             }
-                                            preview
+                                            preview.overlay(alignment: .top) { splitNotice }
                                         }
                                         EditorTransport(model: model, player: model.player)
                                             .frame(height: sideBySide ? 44 : 48)
@@ -176,7 +177,8 @@ struct EditorView: View {
             let arranged = docked && savedPanels.custom != nil
             Group {
                 if arranged {
-                    workspace(canvas)
+                    // A custom workspace can hide Program entirely.
+                    workspace(canvas).overlay { splitNotice }
                 } else {
                     standard
                 }
@@ -722,7 +724,8 @@ struct EditorView: View {
                     }
                     multiSelectButton
                     EditorTools(model: model, showsTitles: !compact && !typeSize.isAccessibilitySize,
-                                desktopZoom: joined ? timelineZoom : nil, openVoiceOver: { showVoiceOver = true })
+                                desktopZoom: joined ? timelineZoom : nil, openVoiceOver: { showVoiceOver = true },
+                                splitHint: $splitHint)
                 }
                 .frame(height: compact || joined ? 44 : 56)
                 // A gesture reapplies its original tracks, overwriting any second-finger edit.
@@ -1010,6 +1013,10 @@ struct EditorView: View {
         }
 
         var body: some View { model.editorPreview }
+    }
+
+    private var splitNotice: some View {
+        SplitHintBanner(model: model, hint: $splitHint)
     }
 
     private var preview: some View {

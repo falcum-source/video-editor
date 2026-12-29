@@ -1,3 +1,5 @@
+import Accessibility
+import Combine
 import EditorCore
 import PhotosUI
 import SwiftUI
@@ -8,6 +10,7 @@ struct EditorTools: View {
     let showsTitles: Bool
     let desktopZoom: TimelineZoom?
     let openVoiceOver: () -> Void
+    @Binding var splitHint: SplitHint?
 
     @EnvironmentObject private var zoom: TimelineZoom
     @Environment(\.dynamicTypeSize) private var typeSize
@@ -139,12 +142,14 @@ struct EditorTools: View {
             }
             .accessibilityLabel("Add title")
 
-            Button(action: model.splitAtPlayhead) {
+            Button {
+                splitHint = SplitHint.split(in: model)
+            } label: {
                 tool("Split", "rectangle.split.2x1", wide: wide, iconOnly: desktop)
             }
             .accessibilityLabel("Split at playhead")
-            .accessibilityHint("Divides the clip in two and keeps both parts.")
-            .disabled(model.project.isEmpty)
+            .accessibilityHint("Splits the selected clip if it crosses the playhead, or all clips crossing it.")
+            .disabled(!model.keyboardReady || model.project.isEmpty)
 
             ClipEditMenu(model: model, inline: inline, wide: wide, showsTitles: showsTitles,
                          compactActions: desktop)
@@ -242,6 +247,65 @@ struct EditorTools: View {
         .frame(minWidth: 44, minHeight: 44)
         .contentShape(Rectangle())
         .help(title)
+    }
+}
+
+struct SplitHint {
+    let id = UUID()
+    let text: String
+
+    @MainActor
+    static func split(in model: EditorModel) -> SplitHint? {
+        guard model.keyboardReady, !model.project.isEmpty,
+              !model.perform(actionID: "edit.split"), model.message == nil else { return nil }
+
+        // The command can still split other tracks when the selected clip is elsewhere.
+        // Only look up a reason if nothing changed.
+        let cut = model.snappedPlayhead
+        let crossing = model.clips(at: cut).filter { $0.start < cut }
+        guard let clip = crossing.first(where: { $0.id == model.selection }) ?? crossing.first else {
+            return SplitHint(text: "Drag the timeline until the playhead is inside a clip.")
+        }
+        let project = model.project
+        for member in model.linkedClips(of: clip.id) {
+            if let at = project.locate(member.id), project.tracks[at.track].locked {
+                let name = project.tracks[at.track].name
+                let target = (1...24).contains(name.count) ? name : "the track"
+                return SplitHint(text: "Unlock \(target) to split here.")
+            }
+        }
+        return SplitHint(text: "Couldn’t split here. Try another frame.")
+    }
+}
+
+// Keep the hint outside the scrolling tool strip so it can wrap on narrow phones.
+struct SplitHintBanner: View {
+    let model: EditorModel
+    @Binding var hint: SplitHint?
+
+    var body: some View {
+        if let hint {
+            Text(hint.text)
+                .font(.footnote.weight(.medium))
+                .multilineTextAlignment(.center)
+                .fixedSize(horizontal: false, vertical: true)
+                .foregroundStyle(.white)
+                .padding(.horizontal, 8).padding(.vertical, 4)
+                .background(.black.opacity(0.8), in: .rect(cornerRadius: 5))
+                .padding(6)
+                .allowsHitTesting(false)
+                .accessibilityIdentifier("editor.splitHint")
+                .onReceive(model.editorTimelineChanges) { _ in self.hint = nil }
+                .onReceive(model.$selection.removeDuplicates().dropFirst()) { _ in self.hint = nil }
+                .onReceive(model.player.$time.removeDuplicates().dropFirst()) { _ in
+                    if !model.player.isPlaying { self.hint = nil }
+                }
+                .task(id: hint.id) {
+                    AccessibilityNotification.Announcement(hint.text).post()
+                    try? await Task.sleep(for: .seconds(5))
+                    if !Task.isCancelled { self.hint = nil }
+                }
+        }
     }
 }
 

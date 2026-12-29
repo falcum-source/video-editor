@@ -108,6 +108,18 @@ final class TransportRangeTests: XCTestCase {
                                           timeout: 5), .completed)
         }
         app.buttons["Go to start"].tap()
+        let splitButton = app.buttons["Split at playhead"]
+        XCTAssertTrue(splitButton.waitForHittable())
+        splitButton.tap()
+        let boundary = app.staticTexts.matching(NSPredicate(
+            format: "identifier == 'editor.splitHint' AND label CONTAINS 'inside a clip'"
+        )).firstMatch
+        XCTAssertTrue(boundary.appears(within: 4))
+        let guidance = XCTAttachment(screenshot: app.editorScreenshot())
+        guidance.name = "Split guidance at the first frame"
+        guidance.lifetime = .keepAlways
+        add(guidance)
+        XCTAssertFalse(app.buttons["editor.undo"].isEnabled)
         open()
         field.tap()
         field.typeText("99")
@@ -159,11 +171,30 @@ final class TransportRangeTests: XCTestCase {
         forward.tap()
         expect("00:00:01:00")
         XCTAssertFalse(undo.isEnabled)
-        app.buttons["Split at playhead"].tap()
         let red = app.buttons.matching(NSPredicate(
             format: "identifier BEGINSWITH 'editor.clip.' AND label BEGINSWITH 'Red,'"
         ))
+        let first = red.firstMatch
+        XCTAssertTrue(first.waitForHittable())
+        if !first.isSelected { first.tap() }
+        XCTAssertTrue(first.isSelected)
+        let track = app.buttons["V1 track controls"]
+        track.tap()
+        let lock = app.trimCommand("Lock")
+        XCTAssertTrue(lock.waitForHittable())
+        lock.tap()
+        XCTAssertTrue(splitButton.waitForHittable())
+        splitButton.tap()
+        let locked = app.staticTexts.matching(NSPredicate(
+            format: "identifier == 'editor.splitHint' AND label CONTAINS 'Unlock V1'"
+        )).firstMatch
+        XCTAssertTrue(locked.appears(within: 4))
+        undoInspectorEdit(app, expecting: "Lock")
+        XCTAssertFalse(undo.isEnabled)
+
+        splitButton.tap()
         XCTAssertTrue(red.element(boundBy: 1).appears(within: 5))
+        XCTAssertFalse(app.staticTexts["editor.splitHint"].exists)
         let split = XCTAttachment(screenshot: app.editorScreenshot())
         split.name = "iPhone frame controls and split at one second"
         split.lifetime = .keepAlways
