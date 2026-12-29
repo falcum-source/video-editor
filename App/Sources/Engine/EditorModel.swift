@@ -737,11 +737,18 @@ final class EditorModel: ObservableObject {
             if let first = items.first(where: { $0.kind == .video }), EditorModel.track(for: .video, in: project) != nil {
                 project.matchFirstVideo(first)
             }
+            // On a fresh timeline Core can append in picker order. Its track tails
+            // already include any linked sound, including additional streams.
+            let append = project.isEmpty && playhead == .zero
             // Per track, where the clip that was placed last ends.
             var ends: [UUID: Time] = [:]
             for item in items {
                 guard let trackID = EditorModel.track(for: item.kind, in: project, preferring: wanted) else {
                     locked = item.kind
+                    continue
+                }
+                if append {
+                    _ = try? project.append(media: item.id, toTrack: trackID)
                     continue
                 }
                 // The first one as near to the playhead as there is room; each next one after the one before

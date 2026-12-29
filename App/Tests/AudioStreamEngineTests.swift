@@ -164,6 +164,51 @@ final class AudioStreamEngineTests: XCTestCase {
         }
     }
 
+    @MainActor
+    func testFirstBatchHonoursTargetLaneAndSkipsLockedSoundTracks() async throws {
+        let store = ProjectStore(root: root.appendingPathComponent("Projects"))
+        var project = try store.create(name: "New sequence")
+        let overlay = project.addTrack(.video)
+        let first = try XCTUnwrap(project.audioTracks.first?.id)
+        let locked = project.addTrack(.audio)
+        project.tracks[try XCTUnwrap(project.tracks.firstIndex { $0.id == locked })].locked = true
+        try store.save(project)
+        let model = try EditorModel(opening: project, store: store)
+        defer {
+            store.thumbnailer.cancel(project.id)
+            model.release()
+            model.versionKeeper.flush()
+        }
+        let photo = root.appendingPathComponent("Intro.png")
+        let movie = try await gameRecording()
+        let voice = root.appendingPathComponent("Outro.m4a")
+        try SampleMedia.makeImage(at: photo, width: 160, height: 90, color: SampleMedia.demoBlue)
+        try SampleMedia.makeTone(at: voice, seconds: 1)
+        var batch: [MediaLibrary.Staged] = []
+        for url in [photo, movie, voice] { batch.append(try await model.library.stageImport(at: url)) }
+        await model.commitImports(batch, at: .zero, track: overlay)
+
+        let saved = try ProjectStore(root: store.root).open(project.id)
+        XCTAssertEqual(saved.media.map(\.id), batch.map { $0.item.id })
+        XCTAssertEqual(saved.videoTracks.first?.clips, [])
+        let clips = try XCTUnwrap(saved.track(overlay)?.clips)
+        XCTAssertEqual(clips.map(\.mediaID), [batch[0].item.id, batch[1].item.id])
+        let picture = try XCTUnwrap(clips.last)
+        XCTAssertEqual(picture.start, clips.first?.end)
+        XCTAssertEqual(saved.track(locked)?.clips, [])
+        let linked = saved.linkedClips(of: picture.id)
+        XCTAssertEqual(linked.dropFirst().map(\.audioStreamIndex), [0, 1])
+        XCTAssertTrue(linked.allSatisfy { $0.range == picture.range })
+        // Leave the silent intro alone, even though the last recording fits in it.
+        let outro = try XCTUnwrap(saved.track(first)?.clips.last)
+        XCTAssertEqual(outro.mediaID, batch[2].item.id)
+        XCTAssertEqual(outro.start, picture.end)
+        XCTAssertTrue(saved.problems().isEmpty)
+        model.undo()
+        XCTAssertEqual(model.rootProject, project)
+        XCTAssertFalse(model.canUndo)
+    }
+
     func testImportNotesEverySoundTrack() async throws {
         let (_, library, item) = try await importGame()
         XCTAssertEqual(item.kind, .video)

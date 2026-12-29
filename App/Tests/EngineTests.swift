@@ -85,6 +85,84 @@ final class EngineTests: XCTestCase {
 
     // MARK: Tests
 
+    @MainActor
+    func testStartingFromHomeRespectsCancellationAndAnAlreadyOpenEditor() async throws {
+        let store = makeStore()
+        let key = UUID().uuidString
+        let session = AppSession(store: store, defaults: try XCTUnwrap(UserDefaults(suiteName: key)))
+        defer { UserDefaults.standard.removePersistentDomain(forName: key) }
+        try await ProjectStartMedia.files([]).start(in: session)
+        try await ProjectStartMedia.photos([]).start(in: session)
+        XCTAssertNil(session.current)
+        XCTAssertTrue(store.summaries.isEmpty)
+
+        let current = try session.newProject(name: "Keep editing")
+        defer { current.release() }
+        try await ProjectStartMedia.files([root.appendingPathComponent("late.mp4")]).start(in: session)
+        XCTAssertTrue(session.current === current)
+        XCTAssertNil(current.message)
+        XCTAssertEqual(store.summaries.map(\.name), ["Keep editing"])
+    }
+
+    @MainActor
+    func testStartWithPortraitVideoCutUndoReopenAndExport() async throws {
+        let store = makeStore()
+        let key = UUID().uuidString
+        let session = AppSession(store: store, defaults: try XCTUnwrap(UserDefaults(suiteName: key)))
+        defer { UserDefaults.standard.removePersistentDomain(forName: key) }
+        try store.create(name: "Untitled")
+        try store.create(name: "untitled 2")
+        let portrait = root.appendingPathComponent("Z.mp4")
+        let wide = root.appendingPathComponent("A.mp4")
+        try await SampleMedia.makeVideo(at: portrait, width: 360, height: 640, seconds: 1, fps: 25,
+                                        color: SampleMedia.demoBlue, marker: false)
+        try await SampleMedia.makeVideo(at: wide, width: 640, height: 360, seconds: 1,
+                                        color: SampleMedia.demoGreen, marker: false)
+        try await ProjectStartMedia.files([portrait, wide]).start(in: session)
+        let model = try XCTUnwrap(session.current)
+        defer { model.release() }
+        XCTAssertNil(model.message)
+        XCTAssertTrue(model.isOpen)
+        XCTAssertFalse(model.isImporting)
+        XCTAssertEqual(model.project.name, "Untitled 3")
+        XCTAssertEqual(model.project.settings.width, 360)
+        XCTAssertEqual(model.project.settings.height, 640)
+        XCTAssertEqual(model.project.settings.frameRate, .fps25)
+        XCTAssertEqual(model.project.media.map(\.name), ["Z", "A"])
+        let id = model.project.id
+        let saved = try ProjectStore(root: store.root).open(id)
+        XCTAssertEqual(saved.videoTracks.flatMap(\.clips).map(\.mediaID), model.project.media.map(\.id))
+        model.undo()
+        XCTAssertTrue(model.project.isEmpty)
+        XCTAssertFalse(model.canUndo)
+        model.redo()
+        model.editorSeek(FrameRate.fps25.time(ofFrame: 10))
+        model.splitAtPlayhead()
+        let clips = model.project.videoTracks.flatMap(\.clips)
+        XCTAssertEqual(clips.count, 3)
+        model.select(try XCTUnwrap(clips.first).id)
+        model.deleteSelection(ripple: true)
+        XCTAssertTrue(model.saveNow())
+
+        let fresh = ProjectStore(root: store.root)
+        let edit = try fresh.open(id)
+        XCTAssertTrue(edit.problems().isEmpty)
+        XCTAssertEqual(edit.duration, FrameRate.fps25.time(ofFrame: 40))
+        let reopened = EditorModel(project: edit, store: fresh, exportOnly: true)
+        defer { reopened.release() }
+        let job = reopened.export(settings: ExportSettings(audio: .none), to: root.appendingPathComponent("cut.mp4"))
+        let url = try await job.finished()
+        let movie = AVAssetImageGenerator(asset: AVURLAsset(url: url))
+        movie.requestedTimeToleranceBefore = .zero
+        movie.requestedTimeToleranceAfter = .zero
+        for (frame, expected) in [(Int64(14), SampleMedia.demoBlue), (15, SampleMedia.demoGreen)] {
+            let image = try await movie.image(at: FrameRate.fps25.time(ofFrame: frame).cm).image
+            XCTAssertEqual(image.width, 360)
+            XCTAssertEqual(image.height, 640)
+            try assertColor(image, x: 0.5, y: 0.5, near: expected, "frame \(frame) across the cut")
+        }
+    }
+
     func testDemoProjectBuilds() async throws {
         let store = makeStore()
         let project = try await SampleMedia.makeDemoProject(in: store)

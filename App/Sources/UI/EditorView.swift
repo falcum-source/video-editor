@@ -242,7 +242,14 @@ struct EditorView: View {
         }
         .onChange(of: coversSource) { _, covered in if covered { sourceSession.playback.stop() } }
         .onChange(of: model.timelinePath) { _, _ in programInspection.choose(nil) }
-        .onChange(of: model.project.isEmpty) { _, empty in if empty { programInspection.choose(nil) } }
+        .onChange(of: model.project.isEmpty) { _, empty in
+            if empty {
+                programInspection.choose(nil)
+            } else {
+                // Bin inserts and quick imports can finish before SwiftUI redraws.
+                compactBrowser = nil
+            }
+        }
         .onChange(of: activeMask) { _, mask in if mask != nil { programInspection.choose(nil) } }
         .onChange(of: homeRequest) { _, _ in
             sourceSession.playback.stop()
@@ -251,7 +258,11 @@ struct EditorView: View {
         .onReceive(model.player.$isPlaying) { playing in
             if playing { compactBrowser = false }
         }
-        .onAppear { if sessionTab == nil { sessionTab = tab } }
+        .onAppear {
+            // A remembered inspector has nothing to edit in a new project.
+            // Keep the user's saved tab for projects which already have clips.
+            if sessionTab == nil { sessionTab = model.project.isEmpty && model.project.media.isEmpty ? .project : tab }
+        }
         .background(controlAnchor.frame(width: 0, height: 0))
         .onDisappear { controlWindows.disconnect(controlWindowID) }
         .onChange(of: ObjectIdentifier(model)) { _, _ in
@@ -1019,8 +1030,13 @@ struct EditorView: View {
             if !model.isOpen {
                 ProgressView("Opening project…")
             } else if model.project.isEmpty {
-                Label("Add media to begin", systemImage: "film")
-                    .foregroundStyle(.secondary)
+                Button { selectPane(.project) } label: {
+                    Label("Add media to begin", systemImage: "plus.rectangle.on.rectangle")
+                        .font(.subheadline.weight(.medium))
+                        .frame(minHeight: 44)
+                }
+                .accessibilityHint("Show the media browser.")
+                .disabled(model.isImporting || model.isDragging)
             } else {
                 let settings = model.project.settings
                 ProgramMonitor(model: model, view: programInspection, pixels: CGSize(width: settings.width, height: settings.height),
