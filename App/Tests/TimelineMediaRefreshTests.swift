@@ -85,4 +85,60 @@ final class TimelineMediaRefreshTests: XCTestCase {
         surface.layoutIfNeeded()
         XCTAssertNotEqual(current.accessibilityLabel, "mounted")
     }
+
+    @MainActor
+    func testSplitKeepsUnaffectedClipsMountedAndRefreshesTheChangedCut() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let duration = Time(seconds: 1)
+        let item = MediaItem(name: "Scene", kind: .video, fileName: "scene.mov", duration: duration,
+                             width: 1280, height: 720, hasAudio: false)
+        var project = Project(name: "Split")
+        project.media = [item]
+        let track = project.videoTracks[0].id
+        let first = try project.append(media: item.id, toTrack: track)
+        let middle = try project.append(media: item.id, toTrack: track)
+        let last = try project.append(media: item.id, toTrack: track)
+        let model = EditorModel(project: project, store: ProjectStore(root: root), exportOnly: true)
+        defer { model.release() }
+        let surface = TimelineSurface(frame: CGRect(x: 0, y: 0, width: 900, height: 360))
+        func redraw() {
+            surface.update(model)
+            surface.layoutIfNeeded()
+        }
+        redraw()
+        let scroll = try XCTUnwrap(surface.subviews.compactMap { $0 as? UIScrollView }.first)
+        func view(_ clip: Clip) throws -> TimelineClip {
+            try XCTUnwrap(scroll.subviews.compactMap { $0 as? TimelineClip }
+                .first { $0.accessibilityIdentifier == "editor.clip.\(clip.id)" })
+        }
+        // display() sets the label when it restarts thumbnail and waveform requests.
+        for clip in [first, middle, last] { try view(clip).accessibilityLabel = "mounted" }
+        XCTAssertTrue(model.edit("Split") { _ = try $0.split(middle.id, at: Time(seconds: 1.8)) })
+        model.select(last.id)
+        redraw()
+        XCTAssertTrue(try view(last).isSelected)
+        XCTAssertNotEqual(try view(middle).accessibilityLabel, "mounted")
+        for clip in [first, last] { XCTAssertEqual(try view(clip).accessibilityLabel, "mounted") }
+        model.select(nil)
+        redraw()
+        let buttons = scroll.subviews.compactMap { $0 as? UIButton }.filter { !$0.isHidden }
+        XCTAssertEqual(buttons.count, 3)
+        // The two cuts around the final six frames are closer than a button width.
+        for button in buttons {
+            let point = scroll.convert(button.center, to: surface)
+            XCTAssertTrue(surface.hitTest(point, with: nil) === button)
+        }
+        model.undo()
+        redraw()
+        for clip in [first, last] { XCTAssertEqual(try view(clip).accessibilityLabel, "mounted") }
+
+        let button = "timeline.cut.\(last.id)"
+        XCTAssertTrue(scroll.subviews.contains { $0.accessibilityIdentifier == button })
+        XCTAssertTrue(model.edit("Trim") { _ = try $0.trimEnd(middle.id, to: Time(seconds: 1.8)) })
+        redraw()
+        XCTAssertFalse(scroll.subviews.contains { $0.accessibilityIdentifier == button })
+        XCTAssertNotEqual(try view(last).accessibilityLabel, "mounted")
+        XCTAssertEqual(try view(first).accessibilityLabel, "mounted")
+    }
 }
