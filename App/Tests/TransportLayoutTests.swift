@@ -20,6 +20,29 @@ final class TransportLayoutTests: XCTestCase {
         }
     }
 
+    func testLandscapePhoneFitsHistoryWithoutClippingMarks() throws {
+        for markers in [false, true] {
+            for multicam in [false, true] {
+                let extras: CGFloat = (markers ? 88 : 0) + (multicam ? 44 : 0)
+                let first = 280 + extras
+                func layout(_ width: CGFloat) -> TransportLayout {
+                    TransportLayout(width: width, markers: markers, multicam: multicam)
+                }
+                XCTAssertFalse(layout(first - 0.5).pinPairs)
+                XCTAssertNil(layout(first - 0.5).compactClockWidth)
+                for width in stride(from: first, to: first + 32, by: 0.5) {
+                    let row = layout(width)
+                    XCTAssertTrue(row.pinPairs)
+                    let clock = try XCTUnwrap(row.compactClockWidth)
+                    XCTAssertGreaterThanOrEqual(clock, 60)
+                    XCTAssertEqual(5 * 44 + extras + clock, width)
+                    XCTAssertNil(row.phoneStepClockWidth)
+                }
+                XCTAssertNil(layout(first + 32).compactClockWidth)
+            }
+        }
+    }
+
     func testCompactTransportKeepsEachFixedButtonAndOneScrollingTarget() {
         for width: CGFloat in [141.6, 176, 220, 267, 268, 280, 320, 356, 375, 390, 400, 430] {
             for markers in [true, false] {
