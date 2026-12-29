@@ -224,13 +224,13 @@ extension EditorModel {
     /// videos from before those were read) and keeps them in the project, with no undo step. Runs after opening and
     /// importing. The files are read off the main thread (`MediaDetailsReader.read` isn't main-actor isolated).
     @MainActor
-    func fillMediaDetails() async {
-        let missing = rootProject.media.filter { item in
+    func fillMediaDetails(for batch: [MediaItem]? = nil) async {
+        let missing = (batch ?? rootProject.media).filter { item in
             item.hasFile && !item.fileName.isEmpty
                 && (rootProject.panel.entry(item.id)?.details == nil || (item.kind == .video && item.color == nil))
         }
         guard !missing.isEmpty else { return }
-        var found: [(id: UUID, fileName: String, result: MediaDetailsReader.Result)] = []
+        var found: [ScannedDetail] = []
         for item in missing {
             if isGone { return }
             if let result = await MediaDetailsReader.read(item, at: library.url(item)) {
@@ -238,7 +238,26 @@ extension EditorModel {
             }
         }
         guard !found.isEmpty, !isGone else { return }
+        // A linked move checks its starting snapshot again on release.
+        // Leave that snapshot intact until the gesture ends or is cancelled.
+        if batch != nil, isDragging {
+            waitingDetails += found
+            return
+        }
+        applyMediaDetails(found)
+    }
+
+    func applyMediaDetails(_ found: [ScannedDetail]) {
+        // Edits made while the scan ran usually share their media and bins.
+        // Reuse only an exact match within this one history amendment.
+        var last: (media: [MediaItem], panel: ProjectPanel, updated: [MediaItem], details: ProjectPanel)?
         amendWithoutUndo { project in
+            if let last, project.media == last.media, project.panel == last.panel {
+                project.media = last.updated
+                if last.panel != last.details { project.panel = last.details }
+                return
+            }
+            let media = project.media, panel = project.panel
             for entry in found {
                 // Only where the item is still the same file (an undo can't bring back another one by this id).
                 guard let m = project.media.firstIndex(where: { $0.id == entry.id && $0.fileName == entry.fileName }) else { continue }
@@ -251,6 +270,7 @@ extension EditorModel {
                 if project.media[m].frameRate == nil, let rate = entry.result.frameRate { project.media[m].frameRate = rate }
                 if project.media[m].color == nil, let color = entry.result.color { project.media[m].color = color }
             }
+            last = (media, panel, project.media, project.panel)
         }
     }
 
