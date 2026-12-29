@@ -21,8 +21,7 @@ struct GradeScopes: View {
             Picker("Scope", selection: $kind) {
                 ForEach(ScopeKind.allCases, id: \.self) { Text($0.title).tag($0) }
             }
-            .pickerStyle(.menu)
-            .frame(minHeight: 44)
+            .gradingMenu(Text(kind.title))
             .accessibilityLabel("Scope type")
             .accessibilityIdentifier("grade.scopeType")
             ZStack {

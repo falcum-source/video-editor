@@ -18,7 +18,9 @@ final class GradeCurveUITests: XCTestCase {
         grading.tap()
         let tool = app.descendants(matching: .any)["grade.tool"].firstMatch
         scrollInspectorTo(tool, in: app)
-        tool.tap()
+        assertMinimumTouchTarget(app.buttons["Auto colour"])
+        assertMinimumTouchTarget(tool)
+        tool.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.9)).tap()
         app.buttons["Curves"].tap()
         let channels = app.buttons["grade.curves.channel"]
         @MainActor func choose(_ title: String) {
@@ -43,7 +45,10 @@ final class GradeCurveUITests: XCTestCase {
         dragInspectorSlider(app.sliders["Saturation scale"], in: app, from: 0.5, to: 0.3)
         let reset = app.buttons["Reset curve"]
         scrollInspectorTo(reset, in: app)
-        reset.tap()
+        assertMinimumTouchTarget(app.buttons["grade.curves.point"])
+        assertMinimumTouchTarget(reset)
+        reset.coordinate(withNormalizedOffset: CGVector(dx: 0.15, dy: 0.9)).tap()
+        XCTAssertFalse(reset.isEnabled)
         choose("Hue vs hue")
         XCTAssertEqual(shift.value as? String, changed)
     }

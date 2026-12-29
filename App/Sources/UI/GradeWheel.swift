@@ -29,8 +29,8 @@ struct GradeWheel: View {
         Picker("Wheel", selection: $band) {
             ForEach(Band.allCases, id: \.self) { Text($0.rawValue).tag($0) }
         }
-        .pickerStyle(.menu)
-        .frame(minHeight: 44)
+        .gradingMenu(Text(band.rawValue))
+        .accessibilityLabel("Wheel")
         GeometryReader { area in
             let side = min(area.size.width, area.size.height)
             let radius = side / 2
@@ -64,8 +64,8 @@ struct GradeWheel: View {
             get: { puck.strength }, set: { push(hue: hue, strength: $0) }
         ))
         GradeSlider(model: model, label: "Luma", value: wheel.luma, limits: -1...1)
-        Button("Reset \(band.rawValue)") { wheel.wrappedValue = .neutral }
-            .frame(minHeight: 44).disabled(wheel.wrappedValue.isNeutral)
+        GradeAction(title: "Reset \(band.rawValue)") { wheel.wrappedValue = .neutral }
+            .disabled(wheel.wrappedValue.isNeutral)
     }
 
     private func push(hue: Double, strength: Double) {
