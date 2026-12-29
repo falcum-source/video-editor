@@ -319,7 +319,7 @@ private struct TemplateSettings: View {
                     .fixedSize(horizontal: false, vertical: true)
                     .accessibilityHidden(true)
                 HStack(spacing: 4) {
-                    TextField(field.title, text: value, axis: field.multiline ? .vertical : .horizontal)
+                    TextField(field.title, text: value, prompt: Text("Add text"), axis: field.multiline ? .vertical : .horizontal)
                         .focused($editingField, equals: field.id)
                         .multilineTextAlignment(stacked ? .leading : .trailing)
                         .lineLimit(field.multiline ? 1...6 : 1...1)
