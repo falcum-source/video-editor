@@ -51,20 +51,21 @@ final class ClipMotionTests: XCTestCase {
 
     @MainActor
     func testScaleEntryInLandscape() {
-        scaleEntryInLandscape(split: false)
+        checkScaleEntry(split: false)
     }
 
     @MainActor
     func testScaleEntryWithBothEffectsPanels() {
-        scaleEntryInLandscape(split: true)
+        checkScaleEntry(split: true)
     }
 
     @MainActor
-    private func scaleEntryInLandscape(split: Bool) {
+    private func checkScaleEntry(split: Bool) {
         continueAfterFailure = false
         let orientation = XCUIDevice.shared.orientation
         defer { XCUIDevice.shared.orientation = orientation }
-        XCUIDevice.shared.orientation = .landscapeLeft
+        // A full-width landscape iPad uses its independent desktop split.
+        XCUIDevice.shared.orientation = split && UIDevice.current.userInterfaceIdiom == .pad ? .portrait : .landscapeLeft
         let app = XCUIApplication()
         app.launchArguments = ["-demo", "-workspace.splitEffects", split ? "YES" : "NO"]
         app.launch()
