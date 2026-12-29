@@ -147,6 +147,35 @@ final class TimelinePlacementTests: XCTestCase {
         XCTAssertEqual(left.delta, .zero)
     }
 
+    func testPreviewFollowsViewportWhileOffscreenPartnerCanRejectTheDrop() throws {
+        let (project, first, second) = try fixture()
+        let rate = project.settings.frameRate
+        let scale = TimelineScale(rate: rate, duration: project.duration, pointsPerSecond: 1000)
+        var drag = try XCTUnwrap(TimelineDrag(mode: .move, id: first.id, origin: .zero, project: project,
+                                              scale: scale, playhead: .zero))
+        let ids = project.selectionClosure([first.id, second.id])
+        let members = drag.prepare(in: project, selected: ids, playhead: .zero, beats: false)
+        let rows = Array(project.videoTracks.reversed()) + project.audioTracks
+        let placement = try XCTUnwrap(TimelinePlacement(drag: drag, ids: Array(members), rows: rows, copying: false))
+        for offset: Int64 in [60, 61] {
+            let shift = rate.time(ofFrame: offset)
+            let drop = placement.landing(drag: drag, x: scale.x(shift), row: 1, rows: rows)
+            XCTAssertEqual(drop.valid, offset == 60)
+            let a = TimeRange(start: first.start + shift, duration: first.duration)
+            let b = TimeRange(start: second.start + shift, duration: second.duration)
+            // The fixed playhead sits halfway across the viewport. At the cut both clips show.
+            for (row, centre, expected) in [(1, a.start, [a]), (2, b.start, [a, b]), (2, b.end, [b])] {
+                let bounds = CGRect(x: scale.x(centre), y: CGFloat(row) * 92 + 2, width: 180, height: 88)
+                var drawn: [TimeRange] = []
+                placement.preview(drop, in: bounds, scale: scale, rowHeight: 92) { span, destination in
+                    XCTAssertEqual(destination, row)
+                    drawn.append(span)
+                }
+                XCTAssertEqual(drawn, expected)
+            }
+        }
+    }
+
     func testGroupedMoveFromSecondMemberPreservesAudioAndOffsets() throws {
         var (p, a, b) = try fixture()
         _ = try p.group([a.id, b.id])
