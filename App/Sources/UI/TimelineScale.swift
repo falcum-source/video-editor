@@ -26,17 +26,28 @@ struct TimelineScale {
         return min(2048, width / 2 / CGFloat(longest.seconds))
     }
 
-    // Clips on each track are sorted and never overlap.
+    // Use the real clip interval to exclude gaps and enlarged hit areas.
+    // Longer neighbours and the wrong side of a displaced grip keep their usual behaviour.
+    func coveredClip(in clips: [Clip], at point: CGFloat, under grip: Range<CGFloat>,
+                     beside selected: Clip, start: Bool, padding: CGFloat = 0) -> Clip? {
+        guard grip.contains(point), let target = visible(clips, in: point..<point.nextUp, padding: padding).first,
+              start ? target.end <= selected.start : target.start >= selected.end,
+              padding + x(target.start) >= grip.lowerBound, padding + x(target.end) <= grip.upperBound else { return nil }
+        return target
+    }
+
+    // Clips on each track are sorted and never overlap. For direct touches,
+    // add padding here so subtracting it cannot round a tap into the prior clip.
     func visible(_ clips: [Clip], in window: Range<CGFloat>,
-                 limitingTo mounted: Range<Int>? = nil) -> ArraySlice<Clip> {
+                 limitingTo mounted: Range<Int>? = nil, padding: CGFloat = 0) -> ArraySlice<Clip> {
         let candidates = mounted?.clamped(to: clips.indices) ?? clips.indices
         var low = candidates.lowerBound, high = candidates.upperBound
         while low < high {
             let mid = low + (high - low) / 2
-            if x(clips[mid].end) <= window.lowerBound { low = mid + 1 } else { high = mid }
+            if padding + x(clips[mid].end) <= window.lowerBound { low = mid + 1 } else { high = mid }
         }
         var end = low
-        while end < candidates.upperBound && x(clips[end].start) < window.upperBound { end += 1 }
+        while end < candidates.upperBound && padding + x(clips[end].start) < window.upperBound { end += 1 }
         return clips[low..<end]
     }
 }

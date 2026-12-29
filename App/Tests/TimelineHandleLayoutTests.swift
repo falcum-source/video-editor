@@ -1,7 +1,64 @@
+import EditorCore
 import XCTest
 @testable import Editor
 
 final class TimelineHandleLayoutTests: XCTestCase {
+    func testCoveredNeighboursUseRealEdgesAndCurrentZoom() {
+        for rate in FrameRate.standard {
+            let item = UUID()
+            let left = Clip(mediaID: item, start: rate.time(ofFrame: 59), duration: rate.frame)
+            let selected = Clip(mediaID: item, start: left.end, duration: rate.time(ofFrame: 90))
+            let right = Clip(mediaID: item, start: selected.end, duration: rate.frame)
+            let long = Clip(mediaID: item, start: right.end, duration: selected.duration)
+            let clips = [left, selected, right, long]
+            for zoom: CGFloat in [4, 72, 2048] {
+                let scale = TimelineScale(rate: rate, duration: long.end, pointsPerSecond: zoom)
+                for start in [false, true] {
+                    let neighbour = start ? left : right
+                    let cut = scale.x(start ? selected.start : selected.end)
+                    let grip = (cut - 22)..<(cut + 22)
+                    let middle = (scale.x(neighbour.start) + scale.x(neighbour.end)) / 2
+                    let expected = zoom == 2048 ? nil : neighbour.id
+                    XCTAssertEqual(scale.coveredClip(in: clips, at: middle, under: grip,
+                                                      beside: selected, start: start)?.id, expected)
+                    XCTAssertNil(scale.coveredClip(in: clips, at: middle, under: grip,
+                                                   beside: selected, start: !start))
+                    XCTAssertNil(scale.coveredClip(in: clips, at: cut + (start ? 0.01 : -0.01), under: grip,
+                                                   beside: selected, start: start))
+                    XCTAssertNil(scale.coveredClip(in: [selected], at: middle, under: grip,
+                                                   beside: selected, start: start))
+                }
+            }
+            let scale = TimelineScale(rate: rate, duration: long.end)
+            let cut = scale.x(right.start)
+            let grip = (cut - 22)..<(cut + 22)
+            XCTAssertEqual(scale.coveredClip(in: clips, at: cut, under: grip, beside: selected, start: false)?.id,
+                           right.id)
+            XCTAssertNil(scale.coveredClip(in: clips, at: scale.x(right.end), under: grip,
+                                           beside: selected, start: false))
+        }
+    }
+
+    func testCoveredClipUsesTheExactPlayheadAtBothEdges() {
+        let rate = FrameRate.ntsc24
+        let item = UUID()
+        let left = Clip(mediaID: item, start: .zero, duration: rate.frame)
+        let selected = Clip(mediaID: item, start: left.end, duration: rate.time(ofFrame: 16))
+        let right = Clip(mediaID: item, start: selected.end, duration: rate.frame)
+        let scale = TimelineScale(rate: rate, duration: right.end)
+        let padding: CGFloat = 151 // Half the scrolling width on a phone.
+        func hit(_ x: CGFloat, start: Bool) -> UUID? {
+            scale.coveredClip(in: [left, selected, right], at: x, under: (x - 22)..<(x + 22),
+                              beside: selected, start: start, padding: padding)?.id
+        }
+        let first = padding + scale.x(selected.start)
+        let last = padding + scale.x(selected.end)
+        XCTAssertEqual(hit(first.nextDown, start: true), left.id)
+        XCTAssertNil(hit(first, start: true))
+        XCTAssertNil(hit(last.nextDown, start: false))
+        XCTAssertEqual(hit(last, start: false), right.id)
+    }
+
     func testHeaderAndBothHandleRowsStayReachableAtSequenceMinimum() throws {
         let height = PanelLayout.contentHeight(.sequence) - 44 - 56 - 44
         for gutter: CGFloat in [88, 94] {

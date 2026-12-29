@@ -48,9 +48,29 @@ extension EditorModel {
     /// what copy, cut, delete, duplicate, group, nest and paste attributes act on. The timeline shows them all as
     /// selected.
     var selectedIDs: [UUID] {
-        var chosen = Array(selectedClipIDs)
-        if let selection, !selectedClipIDs.contains(selection) { chosen.append(selection) }
-        return project.selectionClosure(chosen)
+        var chosen = selectedClipIDs
+        if let selection, !chosen.contains(selection) { chosen.insert(selection) }
+        guard !chosen.isEmpty else { return [] }
+        let timeline = project
+        // Avoid indexing every link and group when the selection cannot expand.
+        if chosen.count == 1, let id = chosen.first {
+            guard let at = timeline.locate(id) else { return [] }
+            let clip = timeline.tracks[at.track].clips[at.clip]
+            if clip.groupID == nil {
+                if clip.linkID == nil { return [id] }
+                // A recording often has just one linked sound clip. Core gives the tapped
+                // member first, while timeline operations expect the earlier track first.
+                let linked = timeline.linkedClips(of: id)
+                if linked.count == 2, linked[1].groupID == nil, let other = timeline.locate(linked[1].id) {
+                    return at < other ? [id, linked[1].id] : [linked[1].id, id]
+                }
+            }
+        } else if chosen.count == timeline.tracks.reduce(0, { $0 + $1.clips.count }) {
+            let all = timeline.tracks.flatMap { $0.clips.map(\.id) }
+            // Undo can exchange one clip for another without changing the count.
+            if all.allSatisfy(chosen.contains) { return all }
+        }
+        return timeline.selectionClosure(Array(chosen))
     }
 
     /// The selected ids with the inspector's clip first (where Copy takes Paste Attributes' settings from).
@@ -90,15 +110,44 @@ extension EditorModel {
 
     /// Selects these clips (a marquee drawn over the timeline); the first becomes `selection`.
     func select(_ clipIDs: [UUID]) {
-        let present = clipIDs.filter { project.clip($0) != nil }
-        selectedClipIDs = Set(present)
-        selection = present.first
+        let present = existingIDs(Set(clipIDs), in: project)
+        selectedClipIDs = present
+        selection = clipIDs.first(where: present.contains)
     }
 
     /// Selects every clip of the timeline being edited.
     func selectAll() {
-        let all = project.tracks.flatMap(\.clips).map(\.id)
-        select(all)
+        let all = project.tracks.flatMap { $0.clips.map(\.id) }
+        selectedClipIDs = Set(all)
+        selection = all.first
+    }
+
+    /// Dropping the inspector's clip clears the selection. Losing only secondary clips keeps the rest.
+    func reconcileSelection() {
+        let chosen = selectedClipIDs
+        guard !chosen.isEmpty || selection != nil else { return }
+        let timeline = project
+        if let id = selection {
+            guard timeline.locate(id) != nil else { selection = nil; return }
+            if chosen.count == 1 && chosen.contains(id) { return }
+        }
+        let present = existingIDs(chosen, in: timeline)
+        if present.count != chosen.count { selectedClipIDs = present }
+    }
+
+    private func existingIDs(_ ids: Set<UUID>, in timeline: Project) -> Set<UUID> {
+        // A few direct lookups cost less than hashing every clip. Larger requests
+        // need only one walk of the active timeline, even after a large delete.
+        if ids.count <= 4 { return ids.filter { timeline.locate($0) != nil } }
+        var found = Set<UUID>()
+        found.reserveCapacity(ids.count)
+        for track in timeline.tracks {
+            for clip in track.clips where ids.contains(clip.id) {
+                found.insert(clip.id)
+                if found.count == ids.count { return found }
+            }
+        }
+        return found
     }
 
     /// Called when `selection` changes: a clip that isn't among the chosen ones is chosen alone.

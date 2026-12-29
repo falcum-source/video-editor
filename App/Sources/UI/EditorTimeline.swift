@@ -131,6 +131,7 @@ final class TimelineSurface: UIView, UIScrollViewDelegate {
     private var tool = TimelineTool.select
     private var copyOnDrag = false
     private var placement: TimelinePlacement?
+    private var placementPreview: TimelinePlacement.Preview?
     private lazy var optionPress = UILongPressGestureRecognizer(target: self, action: #selector(editGesture(_:)))
     private lazy var bodyHandle = makeHandle(false, body: true)
 
@@ -260,36 +261,49 @@ final class TimelineSurface: UIView, UIScrollViewDelegate {
                 if self.zoom?.hasRequests == true || !self.changedMedia.isEmpty { self.setNeedsLayout() }
             }
         }
-        let refreshed = changed || project != model.project || opened != model.isOpen
+        let current = model.project
+        let sameMedia = !changed && opened == model.isOpen && sharesMedia(with: current)
+        let remount = !sameMedia || project?.tracks != current.tracks
         // The primary clip can stay the same while other clips enter or leave the selection.
-        if refreshed || selection != model.selection || explicitSelection != model.selectedClipIDs {
+        if remount || selection != model.selection || explicitSelection != model.selectedClipIDs {
             if selection != model.selection { clearEffectHover() }
             selection = model.selection
             // A scroll tick must not look up the same clip across the whole project.
             handleClip = model.selectedClip
-            updateHandleLabels(rate: model.project.settings.frameRate)
+            updateHandleLabels(rate: current.settings.frameRate)
             explicitSelection = model.selectedClipIDs
-            orderedSelection = selection == nil && explicitSelection.isEmpty ? [] : model.selectedIDs
+            orderedSelection = model.selectedIDs
             selectedIDs = Set(orderedSelection)
-            if !refreshed {
-                for (id, clip) in visible { clip.isSelected = selectedIDs.contains(id) }
+            if !remount {
+                for (id, clip) in visible {
+                    let selected = selectedIDs.contains(id)
+                    if clip.isSelected != selected { clip.isSelected = selected }
+                }
             }
         }
-        if refreshed {
-            changedMedia.removeAll()
-            clearMediaHover()
+        if remount || project != current {
+            if let mediaHover, remount || zoom?.projectDrag?.token != mediaHover.token ||
+                zoom?.projectDrag?.source.project != model.rootProject {
+                clearMediaHover()
+            }
             clearEffectHover()
             dismissMarquee()
-            project = model.project
+            project = current
+            scale.duration = current.duration
+            position = model.player.time.clamped(.zero, scale.duration)
+            setNeedsLayout()
+        } else if !changedMedia.isEmpty, canRefreshMedia {
+            setNeedsLayout()
+        }
+        if remount {
+            let previous = rows, previousSound = sound, previousWindows = windows
             opened = model.isOpen
             addMarker.isEnabled = model.isOpen
             markers.model = model
-            rows = Array(model.project.videoTracks.reversed()) + model.project.audioTracks
+            rows = Array(current.videoTracks.reversed()) + current.audioTracks
             sound = ClipSoundIndex(rows)
-            media = Dictionary(model.project.media.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
-            scale.rate = model.project.settings.frameRate
-            scale.duration = model.project.duration
-            position = model.player.time.clamped(.zero, scale.duration)
+            media = Dictionary(current.media.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+            scale.rate = current.settings.frameRate
             // A group with a single remaining member has no badge. Index once, never during scrolling.
             activeGroups.removeAll(keepingCapacity: true)
             var seen = Set<UUID>()
@@ -298,7 +312,6 @@ final class TimelineSurface: UIView, UIScrollViewDelegate {
                     if let id = clip.groupID, !seen.insert(id).inserted { activeGroups.insert(id) }
                 }
             }
-            recycle(Set(visible.keys))
             headersChanged = true
             windows.removeAll(keepingCapacity: true)
             for track in rows {
@@ -307,11 +320,53 @@ final class TimelineSurface: UIView, UIScrollViewDelegate {
                     windows[transition.incoming.id, default: []].append(transition.window)
                 }
             }
-            setNeedsLayout()
-        } else if !changedMedia.isEmpty, canRefreshMedia {
-            setNeedsLayout()
+            var stale = Set(visible.keys)
+            if sameMedia, let clipWindow, zoomStart == nil {
+                retainUnchanged(in: clipWindow, from: previous, sound: previousSound,
+                                windows: previousWindows, stale: &stale)
+            }
+            recycle(stale)
+            changedMedia.removeAll()
         }
         positionHandles()
+    }
+
+    // Markers, range marks and bin edits still update the snapshot and ruler.
+    // Leave visible thumbnail and waveform requests attached to unchanged clips.
+    private func sharesMedia(with current: Project) -> Bool {
+        guard let project else { return false }
+        return project.id == current.id && project.focusedSequence == current.focusedSequence &&
+            project.settings == current.settings && project.media == current.media
+    }
+
+    // A cut shifts the indices of every later clip. Walk the two mounted
+    // slices in time order so those clips keep their images and waveforms.
+    private func retainUnchanged(in window: TimelineClipWindow, from previous: [Track],
+                                 sound oldSound: ClipSoundIndex, windows oldWindows: [UUID: [TimeRange]],
+                                 stale: inout Set<UUID>) {
+        for i in window.rows where rows.indices.contains(i) && previous.indices.contains(i) {
+            let row = rows[i], old = previous[i]
+            var attributes = old
+            attributes.clips = row.clips
+            guard attributes == row else { continue }
+            var prior = scale.visible(old.clips, in: window.span).startIndex
+            for index in scale.visible(row.clips, in: window.span).indices {
+                let clip = row.clips[index]
+                while prior < old.clips.count && old.clips[prior].start < clip.start { prior += 1 }
+                // Neighbours, other tracks and restored files can change a
+                // cut button, transition, group badge or linked sound alone.
+                guard prior < old.clips.count, old.clips[prior] == clip,
+                      let view = visible[clip.id], !changedMedia.contains(clip.mediaID),
+                      old.acceptsIncomingTransition(at: prior) == row.acceptsIncomingTransition(at: index),
+                      oldWindows[clip.id] == windows[clip.id],
+                      view.grouped == (clip.groupID.map(activeGroups.contains) ?? false),
+                      oldSound.playsOwnSound(clip, on: row.kind, item: media[clip.mediaID]) ==
+                        sound.playsOwnSound(clip, on: row.kind, item: media[clip.mediaID]) else { continue }
+                stale.remove(clip.id)
+                let selected = selectedIDs.contains(clip.id)
+                if view.isSelected != selected { view.isSelected = selected }
+            }
+        }
     }
 
     func setTrackButtons(_ preference: Binding<Bool>) {
@@ -563,6 +618,8 @@ final class TimelineSurface: UIView, UIScrollViewDelegate {
             visible[id]?.isHidden = hidden
         }
         clipWindow = nil
+        // Freshly mounted clips need their selection dimmed, even at the same offset.
+        placementPreview = nil
         // Hidden cuts stay hidden through a pinch, even when the mounted set changes.
         if cutWindow?.enabled != false { cutWindow = nil }
         for id in ids {
@@ -666,6 +723,27 @@ final class TimelineSurface: UIView, UIScrollViewDelegate {
             self.openCut?(id)
         }, for: .touchUpInside)
         return button
+    }
+
+    // Two 44-point transition buttons can overlap after a short split.
+    // Mount order can change as clips are reused. Prefer the visible
+    // button nearest the tap, then the later cut if both are centred there.
+    override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
+        let hit = super.hitTest(point, with: event)
+        guard hit is UIButton, hit?.superview === scroll, cuts.count > 1 else { return hit }
+        let tap = scroll.convert(point, from: self)
+        var best = hit
+        var distance = CGFloat.infinity
+        var latest = Time.zero
+        for (id, button) in cuts where !button.isHidden && button.isEnabled && button.isUserInteractionEnabled &&
+            button.alpha > 0.01 && button.frame.contains(tap) {
+            let dx = abs(button.frame.midX - tap.x)
+            guard dx <= distance, let time = visible[id]?.cutTime, dx < distance || time > latest else { continue }
+            best = button
+            distance = dx
+            latest = time
+        }
+        return best
     }
 
     private func positionCuts() {
@@ -793,7 +871,7 @@ final class TimelineSurface: UIView, UIScrollViewDelegate {
         handle.accessibilityIdentifier = incoming ? "timeline.fadeIn" : "timeline.fadeOut"
         handle.accessibilityLabel = incoming ? "Fade in" : "Fade out"
         handle.accessibilityHint = "Drag horizontally or adjust in Effect Controls."
-        handle.addGestureRecognizer(UIPanGestureRecognizer(target: self, action: #selector(fadeGesture(_:))))
+        installHandlePan(on: handle, action: #selector(fadeGesture(_:)))
         return handle
     }
 
@@ -888,8 +966,40 @@ final class TimelineSurface: UIView, UIScrollViewDelegate {
                 }
             }
         }
-        handle.addGestureRecognizer(UIPanGestureRecognizer(target: self, action: #selector(editGesture(_:))))
+        installHandlePan(on: handle, action: #selector(editGesture(_:)), edge: !body)
         return handle
+    }
+
+    private func installHandlePan(on handle: UIView, action: Selector, edge: Bool = true) {
+        let pan = UIPanGestureRecognizer(target: self, action: action)
+        handle.addGestureRecognizer(pan)
+        guard edge else { return }
+        let tap = UITapGestureRecognizer(target: self, action: #selector(tapCoveredClip(_:)))
+        tap.require(toFail: pan)
+        handle.addGestureRecognizer(tap)
+    }
+
+    // A one-frame tail after a split can sit entirely under the previous clip's
+    // fade and trim controls. A tap can reach it without giving up either pan.
+    @objc private func tapCoveredClip(_ tap: UITapGestureRecognizer) {
+        guard let handle = tap.view, !handle.isHidden, tool == .select, !extendingSelection, !copyOnDrag,
+              !scrubbing, zoomStart == nil, gesture == nil, fading == nil,
+              let model, model.isOpen, !model.isDragging, project == model.project,
+              let selected = handleClip, selected.id == model.selection,
+              let source = visible[selected.id] else { return }
+        let point = tap.location(in: scroll)
+        let row = Int(floor(point.y / rowHeight))
+        // Handles may be shifted up or down to stay on screen. Never reach into another lane.
+        guard rows.indices.contains(row), source.frame.minY <= point.y, point.y < source.frame.maxY else { return }
+        let grip = scroll.convert(handle.bounds, from: handle)
+        let padding = scroll.bounds.width / 2
+        let start = handle === startHandle || handle === fadeIn
+        guard grip.contains(point),
+              let clip = scale.coveredClip(in: rows[row].clips, at: point.x,
+                                           under: grip.minX..<grip.maxX,
+                                           beside: selected, start: start, padding: padding),
+              let target = visible[clip.id], target.isEnabled, !target.isHidden else { return }
+        activateClip(target, event: nil, tapped: true)
     }
 
     private func drag(_ mode: TimelineDrag.Mode, id: UUID, origin: CGPoint) -> TimelineDrag? {
@@ -1090,6 +1200,12 @@ final class TimelineSurface: UIView, UIScrollViewDelegate {
             finishEdit(cancel: !placed)
         } else {
             guard let project else { finishEdit(cancel: true); return }
+            // Jitter inside one snapped frame leaves the preview in place.
+            // An edge scroll or crossing the viewport still needs a redraw.
+            let preview = TimelinePlacement.Preview(drop: drop, valid: valid, bounds: scroll.bounds,
+                                                    pointsPerSecond: scale.pointsPerSecond, rowHeight: rowHeight)
+            guard preview != placementPreview else { return }
+            placementPreview = preview
             previewSelection(in: project, valid: valid, landing: drop)
             trimReadout.showPlacement(valid ? scale.rate.timecode(drop.start) : nil, copying: placement.copying)
         }
@@ -1101,34 +1217,36 @@ final class TimelineSurface: UIView, UIScrollViewDelegate {
         ghost.bounds = scroll.bounds
         ghost.isHidden = false
         scroll.bringSubviewToFront(ghost)
-        for bar in ghost.subviews { bar.isHidden = true }
+        let bars = ghost.subviews
+        let tint: UIColor = placement?.copying == true ? .systemMint : .systemYellow
+        let primary = (valid ? tint : UIColor.systemRed).withAlphaComponent(0.55)
         var index = 0
+        defer { for bar in bars.dropFirst(index) where !bar.isHidden { bar.isHidden = true } }
         func draw(_ range: TimeRange, row: Int, tint: UIColor) {
             let span = CGRect(x: scroll.bounds.width / 2 + scale.x(range.start),
                               y: CGFloat(row) * rowHeight + 2,
                               width: max(1, scale.x(range.duration)), height: rowHeight - 4)
             let preview = span.intersection(scroll.bounds)
             guard !preview.isNull else { return }
-            if index == ghost.subviews.count {
-                let bar = UIView()
+            let bar: UIView
+            if index < bars.count {
+                bar = bars[index]
+            } else {
+                bar = UIView()
                 bar.layer.cornerRadius = 4
                 ghost.addSubview(bar)
             }
-            let bar = ghost.subviews[index]
-            bar.frame = preview
-            bar.backgroundColor = tint.withAlphaComponent(0.55)
-            bar.isHidden = false
+            if bar.frame != preview { bar.frame = preview }
+            if bar.backgroundColor != tint { bar.backgroundColor = tint }
+            if bar.isHidden { bar.isHidden = false }
             index += 1
         }
         if let landing, let placement {
             if !placement.copying {
                 for (id, view) in visible where selectedIDs.contains(id) { view.alpha = 0.25 }
             }
-            let tint: UIColor = placement.copying ? .systemMint : .systemYellow
-            for (source, range) in placement.spans {
-                let row = landing.row(for: source, kind: rows[source].kind)
-                draw(TimeRange(start: range.start + landing.delta, duration: range.duration),
-                     row: row, tint: valid ? tint : .systemRed)
+            placement.preview(landing, in: scroll.bounds, scale: scale, rowHeight: rowHeight) { range, row in
+                draw(range, row: row, tint: primary)
             }
             return
         }
@@ -1145,11 +1263,12 @@ final class TimelineSurface: UIView, UIScrollViewDelegate {
             guard y + rowHeight > scroll.bounds.minY, y < scroll.bounds.maxY,
                   let track = project.track(old.id) else { continue }
             for clip in scale.visible(track.clips, in: window) where selectedIDs.contains(clip.id) {
-                highlight(clip, row: row, tint: valid ? .systemYellow : .systemRed)
+                highlight(clip, row: row, tint: primary)
             }
         }
         // Pro trims keep track order and clip IDs. Show moving neighbours in blue.
         guard tool == .roll || tool == .slide || tool == .ripple else { return }
+        let neighbour = UIColor.systemBlue.withAlphaComponent(0.55)
         for (row, old) in rows.enumerated() {
             let y = CGFloat(row) * rowHeight
             guard y + rowHeight > scroll.bounds.minY, y < scroll.bounds.maxY,
@@ -1160,7 +1279,7 @@ final class TimelineSurface: UIView, UIScrollViewDelegate {
                 let clip = track.clips[i]
                 guard !selectedIDs.contains(clip.id) else { continue }
                 if clip.start != old.clips[i].start || clip.end != old.clips[i].end {
-                    highlight(clip, row: row, tint: .systemBlue)
+                    highlight(clip, row: row, tint: neighbour)
                 } else {
                     visible[clip.id]?.alpha = old.hidden || old.locked ? 0.55 : 1
                 }
@@ -1182,6 +1301,7 @@ final class TimelineSurface: UIView, UIScrollViewDelegate {
         trimReadout.hide()
         let name = placement.map { $0.copying ? "Duplicate" : "Move clips" } ?? drag.name
         placement = nil
+        placementPreview = nil
         let committed = editSession?.finish(model, action: cancel ? nil : name) == true
         editSession = nil
         if let start, offset != start {
@@ -1224,10 +1344,14 @@ final class TimelineSurface: UIView, UIScrollViewDelegate {
     }
 
     @objc private func selectClip(_ sender: TimelineClip, event: UIEvent?) {
+        activateClip(sender, event: event, tapped: event?.touches(for: sender)?.isEmpty == false)
+    }
+
+    private func activateClip(_ sender: TimelineClip, event: UIEvent?, tapped: Bool) {
         guard let model, !model.isDragging, let id = visible.first(where: { $0.value === sender })?.key else { return }
         // A finger, Pencil or pointer tap returns typing focus to this sequence.
         // Keyboard and accessibility activation must not dismiss an active field.
-        if event?.touches(for: sender)?.isEmpty == false, let window,
+        if tapped, let window,
            window.rootViewController?.presentedViewController == nil {
             switch EditorTextFocus.leaveField(in: window) {
             case .idle: break
@@ -1320,13 +1444,18 @@ private final class TimelineScroll: UIScrollView {
     override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
         let hit = super.hitTest(point, with: event)
         guard hit === self || hit is TimelineClip else { return hit }
-        let clips = subviews.compactMap { $0 as? TimelineClip }.filter { $0.isEnabled }
-        if let exact = clips.first(where: { $0.frame.contains(point) }) { return exact }
-        let nearby = clips.filter { $0.point(inside: convert(point, to: $0), with: event) }
-        if let nearest = nearby.min(by: { abs($0.frame.midX - point.x) < abs($1.frame.midX - point.x) }) {
-            return nearest
+        // A one-point minimum width can overlap the next clip. Prefer the latest real start.
+        var exact: TimelineClip?
+        for case let clip as TimelineClip in subviews where clip.isEnabled && !clip.isHidden && clip.frame.contains(point) {
+            if clip.frame.minX > (exact?.frame.minX ?? -.infinity) { exact = clip }
         }
-        return hit
+        if let exact { return exact }
+        let clips = subviews.compactMap { $0 as? TimelineClip }.filter { $0.isEnabled && !$0.isHidden }
+        let nearby = clips.filter { $0.point(inside: convert(point, to: $0), with: event) }
+        // Keep the earlier clip when a tap in a gap is exactly halfway.
+        return nearby.min {
+            (abs($0.frame.midX - point.x), $0.frame.midX) < (abs($1.frame.midX - point.x), $1.frame.midX)
+        } ?? hit
     }
 }
 
