@@ -87,6 +87,32 @@ final class ExportScreenTests: XCTestCase {
     }
 
     @MainActor
+    func testSilentTimelineCanReturnToVideoWithoutAFailedExport() throws {
+        continueAfterFailure = false
+        let device = XCUIDevice.shared
+        let original = device.orientation
+        device.orientation = .portrait
+        defer { device.orientation = original }
+        let app = XCUIApplication()
+        app.launchArguments = ["-demo", "-demoCutoutStill"]
+        app.launch()
+        openExportSheet(in: app)
+        let estimate = app.descendants(matching: .any)["Export estimate"]
+        let originalSize = try XCTUnwrap(estimate.value as? String)
+        app.segmentedControls.buttons["Audio only"].tap()
+        let video = app.buttons["Switch to video"]
+        XCTAssertTrue(video.waitForHittable())
+        assertMinimumTouchTarget(video)
+        XCTAssertTrue(app.descendants(matching: .any)["export.noAudio"].exists)
+        XCTAssertFalse(app.buttons["Start export"].exists)
+        capture("Silent timeline in Audio only", in: app)
+        video.tap()
+        XCTAssertTrue(app.buttons["Start export"].waitForHittable())
+        XCTAssertTrue(app.buttons["Add to queue"].isHittable)
+        XCTAssertEqual(estimate.value as? String, originalSize)
+    }
+
+    @MainActor
     func testAudioExport() throws {
         let app = try openExport()
         app.segmentedControls.buttons["Audio only"].tap()

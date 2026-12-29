@@ -44,6 +44,19 @@ struct ExportDraft {
 
     var needsMOV: Bool { !codec.fitsMP4 || audio == .pcm }
 
+    /// The writer can only get sound from an audio file or a video with sound,
+    /// including inside compounds. Keep the usual estimate if either is possible.
+    static func hasAudioSource(in project: Project) -> Bool {
+        project.media.contains { $0.kind == .audio || $0.hasAudio }
+    }
+
+    /// Resolve file type and the size target's picture budget before adjusting the summary.
+    static func output(_ settings: ExportSettings, for project: Project) throws -> ResolvedExport {
+        var video = try settings.resolved(for: project)
+        if !hasAudioSource(in: project) { video.audio = .none }
+        return video
+    }
+
     enum InputError: LocalizedError {
         case dimensions, bitrate, size
 
