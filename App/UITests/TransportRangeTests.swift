@@ -135,6 +135,42 @@ final class TransportRangeTests: XCTestCase {
         field.tap()
         field.typeText("-2\n")
         expect("00:00:01:01")
+
+        guard UIDevice.current.userInterfaceIdiom == .phone, app.windows.firstMatch.frame.width >= 375 else { return }
+        let play = app.buttons["editor.play"]
+        let back = app.buttons["Step back one frame"]
+        let forward = app.buttons["Step forward one frame"]
+        let undo = app.buttons["editor.undo"]
+        let controls = [app.buttons["Marks and shuttle"], app.buttons["Go to start"],
+                        back, play, forward, undo, app.buttons["editor.redo"]]
+        var edge = clock.frame.maxX
+        for control in controls {
+            XCTAssertTrue(control.exists)
+            assertMinimumTouchTarget(control)
+            XCTAssertGreaterThanOrEqual(control.frame.minX, edge - 1)
+            edge = control.frame.maxX
+        }
+        XCTAssertLessThanOrEqual(edge, app.windows.firstMatch.frame.maxX + 1)
+        XCTAssertTrue(back.waitForHittable())
+        back.tap()
+        back.tap()
+        expect("00:00:00:29")
+        XCTAssertTrue(forward.waitForHittable())
+        forward.tap()
+        expect("00:00:01:00")
+        XCTAssertFalse(undo.isEnabled)
+        app.buttons["Split at playhead"].tap()
+        let red = app.buttons.matching(NSPredicate(
+            format: "identifier BEGINSWITH 'editor.clip.' AND label BEGINSWITH 'Red,'"
+        ))
+        XCTAssertTrue(red.element(boundBy: 1).appears(within: 5))
+        let split = XCTAttachment(screenshot: app.editorScreenshot())
+        split.name = "iPhone frame controls and split at one second"
+        split.lifetime = .keepAlways
+        add(split)
+        undoInspectorEdit(app, expecting: "Split")
+        XCTAssertTrue(red.element(boundBy: 1).waitForNonExistence(timeout: 5))
+        XCTAssertEqual(red.count, 1)
     }
 
     @MainActor

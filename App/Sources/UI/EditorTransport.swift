@@ -15,10 +15,13 @@ struct EditorTransport: View {
         GeometryReader { area in
             let layout = TransportLayout(width: area.size.width, markers: !points.isEmpty,
                                          multicam: model.project.nested.contains { $0.multicam != nil })
-            let expanded = layout.navigation != .compact && typeSize <= .large && UIDevice.current.userInterfaceIdiom == .pad
+            let device = UIDevice.current.userInterfaceIdiom
+            let expanded = layout.navigation != .compact && typeSize <= .large && device == .pad
+            let phoneClock = device == .phone && typeSize <= .large ? layout.phoneStepClockWidth : nil
             TransportButtons(model: model, playing: playing, markers: markers, layout: layout, expanded: expanded,
+                             phoneSteps: phoneClock != nil,
                              compact: PanelLayout.scrollsTransport(width: area.size.width) || typeSize.isAccessibilitySize) {
-                clockAndRange(expanded: expanded, inline: expanded && layout.fitsInlineClock)
+                clockAndRange(expanded: expanded, inline: expanded && layout.fitsInlineClock, phoneClock: phoneClock)
             }
             .frame(height: area.size.height)
             .background {
@@ -46,13 +49,14 @@ struct EditorTransport: View {
         }
     }
 
-    private func clockAndRange(expanded: Bool, inline: Bool) -> some View {
+    private func clockAndRange(expanded: Bool, inline: Bool, phoneClock: CGFloat?) -> some View {
         let rate = model.project.settings.frameRate
         let layout = inline ? AnyLayout(HStackLayout(spacing: 0))
                             : AnyLayout(VStackLayout(alignment: .leading, spacing: 2))
         return HStack(spacing: 0) {
             layout {
-                TransportTimecode(rate: rate, clock: player.clock, inline: inline, locate: locate)
+                TransportTimecode(rate: rate, clock: player.clock, inline: inline, width: phoneClock,
+                                  locate: locate, step: model.stepDisplayedFrame)
                 if inline {
                     Text("/")
                         .font(.system(size: 12, weight: .medium))
@@ -117,7 +121,9 @@ private struct TransportTimecode: View {
     let rate: FrameRate
     let clock: PlayheadClock
     let inline: Bool
+    let width: CGFloat?
     let locate: () -> Void
+    let step: (Bool) -> Void
     @State private var displayedFrame: Int64?
 
     var body: some View {
@@ -129,15 +135,24 @@ private struct TransportTimecode: View {
             .foregroundStyle(Studio.sky)
             .lineLimit(1)
             .minimumScaleFactor(0.65)
-            .frame(minWidth: inline ? 108 : 76, maxWidth: inline ? 108 : nil)
+            .frame(minWidth: inline ? 108 : (width ?? 76), maxWidth: inline ? 108 : width)
             .accessibilityLabel("Playhead time")
             .accessibilityValue(label)
             .accessibilityIdentifier("editor.timecode")
             .accessibilityHint("Double tap to go to a time or frame.")
             .accessibilityAction { locate() }
+            .accessibilityAction(named: "Step back one frame") { step(false) }
+            .accessibilityAction(named: "Step forward one frame") { step(true) }
             .onReceive(clock.$time.map { rate.frameIndex(at: $0) }.removeDuplicates()) { index in
                 if displayedFrame != index { displayedFrame = index }
             }
+    }
+}
+
+private extension EditorModel {
+    func stepDisplayedFrame(forward: Bool) {
+        guard keyboardReady, !project.isEmpty else { return }
+        stepFrame(forward ? 1 : -1)
     }
 }
 
@@ -162,6 +177,7 @@ private struct TransportButtons<Clock: View>: View {
 
     let layout: TransportLayout
     let expanded: Bool
+    let phoneSteps: Bool
     let compact: Bool
     @Environment(\.dynamicTypeSize) private var typeSize
     @ViewBuilder let clock: () -> Clock
@@ -170,28 +186,35 @@ private struct TransportButtons<Clock: View>: View {
         Group {
             if expanded {
                 navigation
+            } else if phoneSteps {
+                row.padding(.leading, 4)
             } else if compact {
                 scrolling
             } else {
                 ViewThatFits(in: .horizontal) {
-                    HStack(spacing: 0) {
-                        clock()
-                        Spacer(minLength: 0)
-                        start
-                        if layout.markers { jump(forward: false) }
-                        play
-                        if layout.markers { jump(forward: true) }
-                        Spacer(minLength: 0)
-                        if layout.multicam { MulticamSwitch(model: model) }
-                        undo
-                        redo
-                    }
-                    .padding(.horizontal, 8)
+                    row.padding(.horizontal, 8)
                     scrolling
                 }
             }
         }
         .disabled(model.isDragging)
+    }
+
+    private var row: some View {
+        HStack(spacing: 0) {
+            clock()
+            Spacer(minLength: 0)
+            start
+            if layout.markers { jump(forward: false) }
+            if phoneSteps { step(forward: false) }
+            play
+            if phoneSteps { step(forward: true) }
+            if layout.markers { jump(forward: true) }
+            Spacer(minLength: 0)
+            if layout.multicam { MulticamSwitch(model: model) }
+            undo
+            redo
+        }
     }
 
     private var navigation: some View {
@@ -236,8 +259,9 @@ private struct TransportButtons<Clock: View>: View {
 
     private func step(forward: Bool) -> some View {
         control(forward ? "Step forward one frame" : "Step back one frame", forward ? "chevron.right" : "chevron.left") {
-            model.stepFrame(forward ? 1 : -1)
+            model.stepDisplayedFrame(forward: forward)
         }
+        .disabled(!model.keyboardReady || model.project.isEmpty)
     }
 
     private var scrolling: some View {

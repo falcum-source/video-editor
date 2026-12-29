@@ -13,6 +13,14 @@ struct TransportLayout {
         var showsSteps: Bool { self == .frames || self == .edits }
     }
 
+    // At 375 pt, seven 44 pt controls leave 63 pt for the clock and a 4 pt inset.
+    // Keep marker jumps, camera switching and history ahead of extra frame buttons.
+    var phoneStepClockWidth: CGFloat? {
+        let buttons = 7 + (markers ? 2 : 0) + (multicam ? 1 : 0)
+        let room = width - CGFloat(buttons) * 44 - 4
+        return room >= 63 ? min(100, room) : nil
+    }
+
     // Both sides get the same space so optional commands never offset Play.
     // Keep the full 44 pt targets and drop edit jumps before frame steps.
     var navigation: Navigation {
