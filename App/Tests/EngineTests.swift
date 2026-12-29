@@ -450,6 +450,15 @@ final class EngineTests: XCTestCase {
         XCTAssertTrue(landed, "the player never reached the last seek")
         XCTAssertFalse(engine.isPlaying)
 
+        for rate in [FrameRate.fps30, .ntsc24, .ntsc30, .ntsc60] {
+            let late = rate.time(ofFrame: 12) - Time(flicks: 1)
+            for step in [-5, -1, 1, 5] {
+                engine.seek(to: late)
+                engine.step(by: step, frameRate: rate)
+                XCTAssertEqual(engine.time, rate.time(ofFrame: 11 + Int64(step)))
+            }
+        }
+
         // The playhead is kept when the timeline is built again, and nothing is left when there is none.
         engine.seek(to: Time(seconds: 5))
         engine.load(built)
