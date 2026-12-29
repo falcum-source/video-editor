@@ -10,6 +10,7 @@ struct EditorEffects: View {
     @Environment(\.workspaceColourVisible) private var colourVisible
     @State private var localTool: InspectorTool?
     @State private var linkedTool: InspectorTool?
+    @FocusState private var editingNumber: ClipProperty?
     private var tool: Binding<InspectorTool?> { sharedTool ?? $localTool }
     private var colourBinding: Binding<Bool> {
         Binding(get: { tool.wrappedValue == .colour }, set: { tool.wrappedValue = $0 ? .colour : nil })
@@ -69,6 +70,21 @@ struct EditorEffects: View {
         }
         .scrollDismissesKeyboard(.interactively)
         .accessibilityIdentifier(controls ? "editor.clipInspector" : "editor.effectBrowser")
+        .preference(key: ProjectInputActive.self, value: editingNumber != nil)
+        .onChange(of: tool.wrappedValue, initial: true) { _, next in
+            // Fit and analysis controls can push Scale out of view.
+            // A nil anchor scrolls only far enough to reveal both 44 pt rows.
+            if controls, group == nil, next == .motion {
+                reader.scrollTo(ClipProperty.scale, anchor: size.height < 88 ? .top : nil)
+            }
+        }
+        .onChange(of: size.height) { previous, height in
+            // A keyboard leaves less room than the original scroll viewport.
+            // Don't fight interactive dismissal as the panel grows again.
+            if let editingNumber, height < previous {
+                reader.scrollTo(editingNumber, anchor: height < 88 ? .top : nil)
+            }
+        }
         .sheet(item: $cut) { cut in
             CutPicker(model: model, clipID: cut.id)
         }
@@ -372,7 +388,7 @@ struct EditorEffects: View {
         if let selection = model.selectedClip,
            let clip = property == .volume ? model.soundClip(of: selection.id) : selection {
             ClipAdjustment(model: model, player: model.player, clip: clip, property: property,
-                           name: name, limits: limits, percent: percent)
+                           name: name, limits: limits, percent: percent, editingNumber: $editingNumber)
         }
     }
 
