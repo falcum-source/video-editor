@@ -828,7 +828,7 @@ final class TimelineSurface: UIView, UIScrollViewDelegate {
         handle.accessibilityIdentifier = incoming ? "timeline.fadeIn" : "timeline.fadeOut"
         handle.accessibilityLabel = incoming ? "Fade in" : "Fade out"
         handle.accessibilityHint = "Drag horizontally or adjust in Effect Controls."
-        handle.addGestureRecognizer(UIPanGestureRecognizer(target: self, action: #selector(fadeGesture(_:))))
+        installHandlePan(on: handle, action: #selector(fadeGesture(_:)))
         return handle
     }
 
@@ -923,8 +923,40 @@ final class TimelineSurface: UIView, UIScrollViewDelegate {
                 }
             }
         }
-        handle.addGestureRecognizer(UIPanGestureRecognizer(target: self, action: #selector(editGesture(_:))))
+        installHandlePan(on: handle, action: #selector(editGesture(_:)), edge: !body)
         return handle
+    }
+
+    private func installHandlePan(on handle: UIView, action: Selector, edge: Bool = true) {
+        let pan = UIPanGestureRecognizer(target: self, action: action)
+        handle.addGestureRecognizer(pan)
+        guard edge else { return }
+        let tap = UITapGestureRecognizer(target: self, action: #selector(tapCoveredClip(_:)))
+        tap.require(toFail: pan)
+        handle.addGestureRecognizer(tap)
+    }
+
+    // A one-frame tail after a split can sit entirely under the previous clip's
+    // fade and trim controls. A tap can reach it without giving up either pan.
+    @objc private func tapCoveredClip(_ tap: UITapGestureRecognizer) {
+        guard let handle = tap.view, !handle.isHidden, tool == .select, !extendingSelection, !copyOnDrag,
+              !scrubbing, zoomStart == nil, gesture == nil, fading == nil,
+              let model, model.isOpen, !model.isDragging, project == model.project,
+              let selected = handleClip, selected.id == model.selection,
+              let source = visible[selected.id] else { return }
+        let point = tap.location(in: scroll)
+        let row = Int(floor(point.y / rowHeight))
+        // Handles may be shifted up or down to stay on screen. Never reach into another lane.
+        guard rows.indices.contains(row), source.frame.minY <= point.y, point.y < source.frame.maxY else { return }
+        let grip = scroll.convert(handle.bounds, from: handle)
+        let padding = scroll.bounds.width / 2
+        let start = handle === startHandle || handle === fadeIn
+        guard grip.contains(point),
+              let clip = scale.coveredClip(in: rows[row].clips, at: point.x - padding,
+                                           under: (grip.minX - padding)..<(grip.maxX - padding),
+                                           beside: selected, start: start),
+              let target = visible[clip.id], target.isEnabled, !target.isHidden else { return }
+        activateClip(target, event: nil, tapped: true)
     }
 
     private func drag(_ mode: TimelineDrag.Mode, id: UUID, origin: CGPoint) -> TimelineDrag? {
@@ -1269,10 +1301,14 @@ final class TimelineSurface: UIView, UIScrollViewDelegate {
     }
 
     @objc private func selectClip(_ sender: TimelineClip, event: UIEvent?) {
+        activateClip(sender, event: event, tapped: event?.touches(for: sender)?.isEmpty == false)
+    }
+
+    private func activateClip(_ sender: TimelineClip, event: UIEvent?, tapped: Bool) {
         guard let model, !model.isDragging, let id = visible.first(where: { $0.value === sender })?.key else { return }
         // A finger, Pencil or pointer tap returns typing focus to this sequence.
         // Keyboard and accessibility activation must not dismiss an active field.
-        if event?.touches(for: sender)?.isEmpty == false, let window,
+        if tapped, let window,
            window.rootViewController?.presentedViewController == nil {
             switch EditorTextFocus.leaveField(in: window) {
             case .idle: break
