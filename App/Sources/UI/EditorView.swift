@@ -1026,8 +1026,8 @@ struct EditorView: View {
         var body: some View { model.editorPreview }
     }
 
-    private var splitNotice: some View {
-        SplitHintBanner(model: model, hint: $splitHint)
+    @ViewBuilder private var splitNotice: some View {
+        if splitHint != nil { SplitHintBanner(model: model, hint: $splitHint) }
     }
 
     private var preview: some View {
