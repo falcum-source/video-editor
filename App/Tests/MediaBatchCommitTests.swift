@@ -149,6 +149,23 @@ final class MediaBatchCommitTests: XCTestCase {
     }
 
     @MainActor
+    func testImportDetailsSkipReplacedFileWithoutDroppingOtherLabels() async throws {
+        let store = ProjectStore(root: root.appendingPathComponent("Projects"))
+        let project = try store.create(name: "Cut")
+        let model = EditorModel(project: project, store: store)
+        defer { finish(model) }
+        let a = try await model.library.stageImport(at: sample("A", frequency: 220))
+        let b = try await model.library.stageImport(at: sample("B", frequency: 440))
+        let items = [a.item, b.item]
+        XCTAssertTrue(model.editProject("Add media") { $0.media = items })
+        let url = model.library.url(a.item)
+        try Data(contentsOf: url).write(to: url, options: .atomic)
+        await model.fillMediaDetails(for: items, revisions: [a.item.fileName: a.revision, b.item.fileName: b.revision])
+        XCTAssertNil(model.project.panel.entry(a.item.id)?.details)
+        XCTAssertEqual(model.project.panel.entry(b.item.id)?.details?.audioCodec, "AAC")
+    }
+
+    @MainActor
     func testCancelledOrRetiredBatchReturnsNoIDsOrTracks() async throws {
         let store = ProjectStore(root: root.appendingPathComponent("Projects"))
         let project = try store.create(name: "Cut")
