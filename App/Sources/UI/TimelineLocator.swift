@@ -146,7 +146,7 @@ struct TimelineLocator: View {
 
     private func go() {
         guard let time = try? result.get() else { return }
-        guard model.keyboardReady, model.commandTarget == request.target else { dismiss(); return }
+        guard model.keyboardReady, request.target.matchesForSeek(model.commandTarget) else { dismiss(); return }
         model.player.pause()
         model.editorSeek(time)
         dismiss()
