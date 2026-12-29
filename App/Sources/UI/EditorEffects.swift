@@ -35,6 +35,10 @@ struct EditorEffects: View {
 
     private func inspector(inset: CGFloat, reader: ScrollViewProxy, size: CGSize, group: EffectSelection?) -> some View {
         let available = max(0, size.width - 2 * inset)
+        func reveal(_ property: ClipProperty) {
+            // Show both 44 pt rows when possible. Give the input priority otherwise.
+            reader.scrollTo(property, anchor: size.height < 88 ? .top : nil)
+        }
         return ScrollView {
             VStack(alignment: .leading, spacing: controls ? 4 : 7) {
                 if let group {
@@ -73,17 +77,16 @@ struct EditorEffects: View {
         .preference(key: ProjectInputActive.self, value: editingNumber != nil)
         .onChange(of: tool.wrappedValue, initial: true) { _, next in
             // Fit and analysis controls can push Scale out of view.
-            // A nil anchor scrolls only far enough to reveal both 44 pt rows.
-            if controls, group == nil, next == .motion {
-                reader.scrollTo(ClipProperty.scale, anchor: size.height < 88 ? .top : nil)
-            }
+            if controls, group == nil, next == .motion { reveal(.scale) }
+        }
+        .onChange(of: editingNumber) { _, field in
+            // Switching fields can leave the keyboard at exactly the same height.
+            if let field { reveal(field) }
         }
         .onChange(of: size.height) { previous, height in
             // A keyboard leaves less room than the original scroll viewport.
             // Don't fight interactive dismissal as the panel grows again.
-            if let editingNumber, height < previous {
-                reader.scrollTo(editingNumber, anchor: height < 88 ? .top : nil)
-            }
+            if let editingNumber, height < previous { reveal(editingNumber) }
         }
         .sheet(item: $cut) { cut in
             CutPicker(model: model, clipID: cut.id)
