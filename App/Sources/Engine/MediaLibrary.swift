@@ -184,6 +184,20 @@ final class MediaLibrary {
         }.value
     }
 
+    /// Saving a safety copy can outlive a file replacement, even for
+    /// cached tracks. Check the accepted recordings before restoring.
+    func verifyRestoreSources(_ checks: [SourceCheck]) async throws {
+        let names = Set(checks.compactMap { $0.next == nil ? nil : $0.item.fileName })
+        guard !names.isEmpty else { return }
+        let current = await fileRevisions(names)
+        try Task.checkCancellation()
+        for check in checks {
+            if let source = check.next, source.fileIdentity != current[check.item.fileName] {
+                throw MediaImportStorage.Changed()
+            }
+        }
+    }
+
     /// Do not let a slow probe overwrite a later relink or another opener.
     @discardableResult
     func publish(_ check: SourceCheck) -> Bool {

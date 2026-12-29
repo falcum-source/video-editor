@@ -180,7 +180,8 @@ final class VersionKeeper: ObservableObject {
     /// Wait off the main thread for the safety copy and its index. A reused
     /// automatic version must still have its original bytes on disk.
     @MainActor
-    func saveBeforeRestoring(_ project: Project, target: ProjectVersion) async throws {
+    func saveBeforeRestoring(_ project: Project, target: ProjectVersion,
+                             verifySources: @MainActor () async throws -> Void = {}) async throws {
         try Task.checkCancellation()
         reconcileFailure()
         guard isCurrent(target) else { throw Changed() }
@@ -199,6 +200,12 @@ final class VersionKeeper: ObservableObject {
             }
             return true
         }.value
+        // Files may have changed during the safety copy. A second window
+        // can still remove either version while the recordings are checked.
+        if valid {
+            try Task.checkCancellation()
+            try await verifySources()
+        }
         try Task.checkCancellation()
         reconcileFailure()
         guard isCurrent(target) else { throw Changed() }

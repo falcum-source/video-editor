@@ -122,6 +122,38 @@ final class VersionFailureTests: XCTestCase {
     }
 
     @MainActor
+    func testFinalSourceCheckCannotOutliveEitherVersionOrCancellation() async throws {
+        enum Change { case backup, target, cancel }
+        let original = Project(name: "Original")
+        var edit = original
+        edit.name = "Later edit"
+        for change in [Change.backup, .target, .cancel] {
+            let folder = try prepare(original)
+            defer { try? FileManager.default.removeItem(at: folder) }
+            let keeper = VersionKeeper(projectFolder: folder)
+            defer { keeper.flush() }
+            let target = try XCTUnwrap(keeper.take(original, kind: .manual, name: "Original"))
+            keeper.flush()
+            let operation = Task { @MainActor in
+                try await keeper.saveBeforeRestoring(edit, target: target) {
+                    let backup = try XCTUnwrap(keeper.versions.first { $0.kind == .beforeOperation })
+                    switch change {
+                    case .backup: XCTAssertTrue(keeper.remove(backup.id))
+                    case .target: XCTAssertTrue(keeper.remove(target.id))
+                    case .cancel: withUnsafeCurrentTask { $0?.cancel() }
+                    }
+                }
+            }
+            do {
+                try await operation.value
+                XCTFail("Accepted an invalid restore")
+            } catch is VersionKeeper.BackupFailed { XCTAssertEqual(change, .backup) }
+            catch is VersionKeeper.Changed { XCTAssertEqual(change, .target) }
+            catch is CancellationError { XCTAssertEqual(change, .cancel) }
+        }
+    }
+
+    @MainActor
     func testQueuedDeleteCannotPruneSnapshotAfterFailedRename() async throws {
         let project = Project(name: "Original")
         let folder = try prepare(project)
