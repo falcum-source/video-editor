@@ -141,8 +141,9 @@ final class TimelineTests: XCTestCase {
         XCTAssertEqual(clock.value as? String, initial)
         let from = timeline.coordinate(withNormalizedOffset: CGVector(dx: 0.75, dy: 0.1))
         let to = timeline.coordinate(withNormalizedOffset: CGVector(dx: 0.57, dy: 0.1))
-        // A fast scrub must leave playback paused and allow an immediate exact jump.
-        from.press(forDuration: 0.1, thenDragTo: to, withVelocity: .fast, thenHoldForDuration: 0.3)
+        // Lift with momentum. A jump must stay put after the flick, including
+        // when tapping the same destination again sends no new clock event.
+        from.press(forDuration: 0.1, thenDragTo: to, withVelocity: .fast, thenHoldForDuration: 0)
         let changed = NSPredicate(format: "value != nil AND value != %@", initial)
         let fast = XCTNSPredicateExpectation(predicate: changed, object: clock)
         XCTAssertEqual(XCTWaiter.wait(for: [fast], timeout: 5), .completed)
@@ -150,6 +151,11 @@ final class TimelineTests: XCTestCase {
         app.buttons["Go to start"].tap()
         let reset = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", initial), object: clock)
         XCTAssertEqual(XCTWaiter.wait(for: [reset], timeout: 5), .completed)
+        app.buttons["Go to start"].tap()
+        let drift = XCTNSPredicateExpectation(predicate: changed, object: clock)
+        drift.isInverted = true
+        XCTAssertEqual(XCTWaiter.wait(for: [drift], timeout: 1), .completed)
+        XCTAssertEqual(clip.frame.minX, timeline.frame.midX, accuracy: 2)
 
         from.press(forDuration: 0.1, thenDragTo: to, withVelocity: .slow, thenHoldForDuration: 0.3)
         let moved = XCTNSPredicateExpectation(predicate: changed, object: clock)
