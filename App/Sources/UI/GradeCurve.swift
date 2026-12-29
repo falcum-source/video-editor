@@ -85,14 +85,13 @@ struct GradeCurve: View {
         tabs
         graph(current, index: index, ceiling: ceiling)
         Text("Drag a point or tap the graph to add one.").font(.caption).foregroundStyle(.secondary)
-        HStack(spacing: 0) {
-            Picker("Point", selection: Binding(get: { index }, set: { selection = $0 })) {
-                ForEach(current.indices, id: \.self) { Text("\($0 + 1)").tag($0) }
-            }
-            .pickerStyle(.menu)
-            .frame(minWidth: 44, minHeight: 44)
-            .accessibilityLabel("Curve point")
-            Spacer(minLength: 0)
+        let point = Picker("Point", selection: Binding(get: { index }, set: { selection = $0 })) {
+            ForEach(current.indices, id: \.self) { Text("\($0 + 1)").tag($0) }
+        }
+        .gradingMenu(Text("\(index + 1)"))
+        .accessibilityLabel("Curve point")
+        .accessibilityIdentifier("grade.curves.point")
+        let actions = HStack(spacing: 0) {
             Button { insertPoint(current) } label: {
                 Image(systemName: "plus").frame(width: 44, height: 44)
             }
@@ -109,6 +108,10 @@ struct GradeCurve: View {
             .disabled(current.count <= 2)
             .accessibilityLabel("Remove curve point")
         }
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 0) { point; Spacer(minLength: 0); actions }
+            VStack(spacing: 0) { point; actions }
+        }
         GradeSlider(model: model, label: channel.input, value: Binding(
             get: { current[index].x * (channel.wraps ? 360 : 1) },
             set: { move(index, x: $0 / (channel.wraps ? 360 : 1), y: current[index].y) }
@@ -117,7 +120,7 @@ struct GradeCurve: View {
             get: { channel.display(current[index].y) },
             set: { move(index, x: current[index].x, y: channel.stored($0)) }
         ), limits: channel.range, degrees: channel == .hueShift)
-        Button("Reset curve") { apply([]); selection = 1 }.frame(minHeight: 44)
+        GradeAction(title: "Reset curve") { apply([]); selection = 1 }
             .disabled(curves[keyPath: channel.path].isEmpty)
     }
 

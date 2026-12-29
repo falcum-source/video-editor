@@ -1,6 +1,37 @@
 import EditorCore
 import SwiftUI
 
+// Size the interactive label itself. An outer frame only enlarges the space between rows.
+struct GradeAction: View {
+    let title: LocalizedStringKey
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            Text(title)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, minHeight: 44)
+                .contentShape(Rectangle())
+        }
+    }
+}
+
+extension Picker {
+    func gradingMenu(_ value: Text) -> some View {
+        Menu {
+            self.pickerStyle(.inline)
+        } label: {
+            HStack(spacing: 4) {
+                value.fixedSize(horizontal: false, vertical: true)
+                Image(systemName: "chevron.up.chevron.down").font(.caption2)
+            }
+            .frame(minWidth: 44, minHeight: 44)
+            .contentShape(Rectangle())
+        }
+        .accessibilityValue(value)
+    }
+}
+
 struct ColourGrading: View {
     private enum Tool: String, CaseIterable {
         case wheels = "Wheels", curves = "Curves", secondary = "HSL secondary", match = "Match colour"
@@ -45,6 +76,7 @@ struct ColourGrading: View {
                     Button { analyse() } label: {
                         Label("Auto colour", systemImage: "wand.and.stars")
                             .frame(maxWidth: .infinity, minHeight: 44)
+                            .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
                     .foregroundStyle(Color(red: 0.58, green: 0.81, blue: 1))
@@ -70,13 +102,12 @@ struct ColourGrading: View {
                 .opacity(sectionEnabled ? 1 : 0.55)
                 Divider()
                 GradeCubeExport(model: model, clip: clip)
-                Button("Reset grade") {
+                GradeAction(title: "Reset grade") {
                     guard model.selection == clip.id, !model.isDragging else { return }
                     model.player.pause()
                     model.resetGrade()
                 }
                 .disabled(clip.color.grade == .identity && !hasGradeKeys)
-                .frame(minHeight: 44)
                 .accessibilityHint("Removes grading keyframes. Keeps the basic correction and look.")
             }
             .font(.footnote.monospacedDigit())
@@ -94,9 +125,8 @@ struct ColourGrading: View {
         .onChange(of: clip.id) { _, _ in selectedCorrection = 0 }
         .onChange(of: corrections.count) { _, _ in selectedCorrection = currentIndex }
         if hasMask {
-            Button(corrections.count > 1 ? "Hide all HSL masks" : "Hide HSL mask", action: hideMasks)
+            GradeAction(title: corrections.count > 1 ? "Hide all HSL masks" : "Hide HSL mask", action: hideMasks)
                 .disabled(model.isDragging)
-                .frame(minHeight: 44)
         }
     }
 
@@ -110,14 +140,13 @@ struct ColourGrading: View {
     }
 
     private var toolBar: some View {
-        HStack(spacing: 2) {
+        let tools = Group {
             Picker("Tool", selection: $tool) {
                 ForEach(Tool.allCases, id: \.self) { item in
                     if item != .match || measurable { Text(item.rawValue).tag(item) }
                 }
             }
-            .pickerStyle(.menu)
-            .frame(minHeight: 44)
+            .gradingMenu(Text(tool.rawValue))
             .accessibilityLabel("Grading tool")
             .accessibilityIdentifier("grade.tool")
             if let section = tool.section {
@@ -142,6 +171,10 @@ struct ColourGrading: View {
                 .accessibilityValue(enabled ? "On" : "Bypassed")
                 .accessibilityHint("Switch this section on or off without losing its settings.")
             }
+        }
+        return ViewThatFits(in: .horizontal) {
+            HStack(spacing: 2) { tools }
+            VStack(spacing: 0) { tools }
         }
     }
 
@@ -197,11 +230,10 @@ struct ColourGrading: View {
             ))
             .frame(minHeight: 44)
             .accessibilityHint("Turn off to match colour while keeping the original brightness.")
-            Button("Remove match") {
+            GradeAction(title: "Remove match") {
                 guard model.selection == clip.id else { return }
                 model.removeColorMatch()
             }
-            .frame(minHeight: 44)
         }
     }
 
@@ -308,9 +340,9 @@ struct ColourGrading: View {
                     Text(preview.title).tag(preview)
                 }
             }
-            .pickerStyle(.menu)
+            .gradingMenu(Text(key.wrappedValue.maskPreview.title))
+            .accessibilityLabel("Mask preview")
             .accessibilityIdentifier("grade.maskPreview")
-            .frame(minHeight: 44)
             Text(sectionEnabled ? "The mask is for preview only. Exports use the correction."
                                 : "The mask will return when you enable HSL secondary.")
                 .font(.caption).foregroundStyle(.secondary)
@@ -330,12 +362,11 @@ struct ColourGrading: View {
         GradeSlider(model: model, label: "Hue shift", value: key.hueShift, limits: -180...180, degrees: true)
         GradeSlider(model: model, label: "Saturation scale", value: key.saturation, limits: 0...2)
         GradeSlider(model: model, label: "Brightness", value: key.brightness, limits: -1...1)
-        Button("Reset HSL") {
+        GradeAction(title: "Reset HSL") {
             changeCorrections("Reset HSL", select: index) { stack in
                 if stack.count == 1 { stack.removeAll() } else { stack[index] = HSLSecondary() }
             }
         }
-        .frame(minHeight: 44)
         .disabled(corrections.isEmpty || model.isDragging)
         .accessibilityHint("Reset only the selected HSL correction.")
     }

@@ -41,12 +41,11 @@ struct GradeAdjustmentControls: View {
                     .frame(minHeight: 44)
                 }
             }
-            Button("Reset \(section.rawValue)") {
+            GradeAction(title: "Reset \(section.rawValue)") {
                 guard model.selection == clip.id, !model.isDragging else { return }
                 model.player.pause()
                 model.resetGradeSection(section)
             }
-            .frame(minHeight: 44)
             .disabled(!canReset)
             .accessibilityHint("Removes adjustments and keyframes in this section only.")
         }
