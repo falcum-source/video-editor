@@ -54,8 +54,17 @@ extension EditorModel {
         let timeline = project
         // Avoid indexing every link and group when the selection cannot expand.
         if chosen.count == 1, let id = chosen.first {
-            guard let clip = timeline.clip(id) else { return [] }
-            if clip.linkID == nil && clip.groupID == nil { return [id] }
+            guard let at = timeline.locate(id) else { return [] }
+            let clip = timeline.tracks[at.track].clips[at.clip]
+            if clip.groupID == nil {
+                if clip.linkID == nil { return [id] }
+                // A recording often has just one linked sound clip. Core gives the tapped
+                // member first, while timeline operations expect the earlier track first.
+                let linked = timeline.linkedClips(of: id)
+                if linked.count == 2, linked[1].groupID == nil, let other = timeline.locate(linked[1].id) {
+                    return at < other ? [id, linked[1].id] : [linked[1].id, id]
+                }
+            }
         } else if chosen.count == timeline.tracks.reduce(0, { $0 + $1.clips.count }) {
             let all = timeline.tracks.flatMap { $0.clips.map(\.id) }
             // Undo can exchange one clip for another without changing the count.
