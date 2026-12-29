@@ -416,24 +416,39 @@ private struct GalleryTile: View {
 
 struct MediaImportProgress: View {
     @ObservedObject var progress: GalleryImportProgress
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
         if progress.isRunning {
-            HStack(spacing: 8) {
+            let large = typeSize.isAccessibilitySize
+            let layout = large ? AnyLayout(VStackLayout(spacing: 4)) : AnyLayout(HStackLayout(spacing: 8))
+            layout {
                 ProgressView(value: progress.displayedFraction) {
-                    if let checking = progress.checking {
-                        Text("Checking \(checking.index) of \(checking.count)").font(.footnote.monospacedDigit())
+                    if let step = progress.finalStep {
+                        Text(step == .cancelling ? "Cancelling import…" : "Finishing import…")
+                    } else if let checking = progress.checking {
+                        Text("Checking \(checking.index) of \(checking.count)")
                     } else {
-                        Text("Importing \(max(1, progress.current)) of \(progress.total)").font(.footnote.monospacedDigit())
+                        Text("Importing \(max(1, progress.current)) of \(progress.total)")
                     }
                 }
-                .frame(maxWidth: 164)
+                .font(.footnote.monospacedDigit())
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: large ? 288 : 164)
                 if progress.canCancel {
-                    Button { progress.cancel() } label: {
-                        Image(systemName: "xmark.circle.fill").frame(width: 44, height: 44)
+                    let batch = progress.generation
+                    Button { progress.cancel(generation: batch) } label: {
+                        Text("Cancel")
+                            .font(.footnote.weight(.semibold))
+                            .foregroundStyle(Studio.sky)
+                            .fixedSize()
+                            .frame(minWidth: 44, minHeight: 44)
+                            .contentShape(Rectangle())
                     }
+                    .id(batch)
                     .buttonStyle(.plain)
                     .accessibilityLabel(progress.isFiles ? "Cancel Files import" : "Cancel Photos import")
+                    .accessibilityHint("Cancels the entire selection. Your originals are kept.")
                 }
             }
             .padding(.horizontal, 10)
