@@ -245,8 +245,8 @@ struct EditorView: View {
         .onChange(of: model.project.isEmpty) { _, empty in
             if empty {
                 programInspection.choose(nil)
-            } else if model.isImporting {
-                // Show the first frame even if the empty browser was opened explicitly.
+            } else {
+                // Bin inserts and quick imports can finish before SwiftUI redraws.
                 compactBrowser = nil
             }
         }
