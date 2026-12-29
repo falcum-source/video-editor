@@ -131,6 +131,7 @@ final class TimelineSurface: UIView, UIScrollViewDelegate {
     private var tool = TimelineTool.select
     private var copyOnDrag = false
     private var placement: TimelinePlacement?
+    private var placementPreview: TimelinePlacement.Preview?
     private lazy var optionPress = UILongPressGestureRecognizer(target: self, action: #selector(editGesture(_:)))
     private lazy var bodyHandle = makeHandle(false, body: true)
 
@@ -563,6 +564,8 @@ final class TimelineSurface: UIView, UIScrollViewDelegate {
             visible[id]?.isHidden = hidden
         }
         clipWindow = nil
+        // Freshly mounted clips need their selection dimmed, even at the same offset.
+        placementPreview = nil
         // Hidden cuts stay hidden through a pinch, even when the mounted set changes.
         if cutWindow?.enabled != false { cutWindow = nil }
         for id in ids {
@@ -1090,6 +1093,12 @@ final class TimelineSurface: UIView, UIScrollViewDelegate {
             finishEdit(cancel: !placed)
         } else {
             guard let project else { finishEdit(cancel: true); return }
+            // Jitter inside one snapped frame leaves the preview in place.
+            // An edge scroll or crossing the viewport still needs a redraw.
+            let preview = TimelinePlacement.Preview(drop: drop, valid: valid, bounds: scroll.bounds,
+                                                    pointsPerSecond: scale.pointsPerSecond, rowHeight: rowHeight)
+            guard preview != placementPreview else { return }
+            placementPreview = preview
             previewSelection(in: project, valid: valid, landing: drop)
             trimReadout.showPlacement(valid ? scale.rate.timecode(drop.start) : nil, copying: placement.copying)
         }
@@ -1101,34 +1110,36 @@ final class TimelineSurface: UIView, UIScrollViewDelegate {
         ghost.bounds = scroll.bounds
         ghost.isHidden = false
         scroll.bringSubviewToFront(ghost)
-        for bar in ghost.subviews { bar.isHidden = true }
+        let bars = ghost.subviews
+        let tint: UIColor = placement?.copying == true ? .systemMint : .systemYellow
+        let primary = (valid ? tint : UIColor.systemRed).withAlphaComponent(0.55)
         var index = 0
+        defer { for bar in bars.dropFirst(index) where !bar.isHidden { bar.isHidden = true } }
         func draw(_ range: TimeRange, row: Int, tint: UIColor) {
             let span = CGRect(x: scroll.bounds.width / 2 + scale.x(range.start),
                               y: CGFloat(row) * rowHeight + 2,
                               width: max(1, scale.x(range.duration)), height: rowHeight - 4)
             let preview = span.intersection(scroll.bounds)
             guard !preview.isNull else { return }
-            if index == ghost.subviews.count {
-                let bar = UIView()
+            let bar: UIView
+            if index < bars.count {
+                bar = bars[index]
+            } else {
+                bar = UIView()
                 bar.layer.cornerRadius = 4
                 ghost.addSubview(bar)
             }
-            let bar = ghost.subviews[index]
-            bar.frame = preview
-            bar.backgroundColor = tint.withAlphaComponent(0.55)
-            bar.isHidden = false
+            if bar.frame != preview { bar.frame = preview }
+            if bar.backgroundColor != tint { bar.backgroundColor = tint }
+            if bar.isHidden { bar.isHidden = false }
             index += 1
         }
         if let landing, let placement {
             if !placement.copying {
                 for (id, view) in visible where selectedIDs.contains(id) { view.alpha = 0.25 }
             }
-            let tint: UIColor = placement.copying ? .systemMint : .systemYellow
-            for (source, range) in placement.spans {
-                let row = landing.row(for: source, kind: rows[source].kind)
-                draw(TimeRange(start: range.start + landing.delta, duration: range.duration),
-                     row: row, tint: valid ? tint : .systemRed)
+            placement.preview(landing, in: scroll.bounds, scale: scale, rowHeight: rowHeight) { range, row in
+                draw(range, row: row, tint: primary)
             }
             return
         }
@@ -1145,11 +1156,12 @@ final class TimelineSurface: UIView, UIScrollViewDelegate {
             guard y + rowHeight > scroll.bounds.minY, y < scroll.bounds.maxY,
                   let track = project.track(old.id) else { continue }
             for clip in scale.visible(track.clips, in: window) where selectedIDs.contains(clip.id) {
-                highlight(clip, row: row, tint: valid ? .systemYellow : .systemRed)
+                highlight(clip, row: row, tint: primary)
             }
         }
         // Pro trims keep track order and clip IDs. Show moving neighbours in blue.
         guard tool == .roll || tool == .slide || tool == .ripple else { return }
+        let neighbour = UIColor.systemBlue.withAlphaComponent(0.55)
         for (row, old) in rows.enumerated() {
             let y = CGFloat(row) * rowHeight
             guard y + rowHeight > scroll.bounds.minY, y < scroll.bounds.maxY,
@@ -1160,7 +1172,7 @@ final class TimelineSurface: UIView, UIScrollViewDelegate {
                 let clip = track.clips[i]
                 guard !selectedIDs.contains(clip.id) else { continue }
                 if clip.start != old.clips[i].start || clip.end != old.clips[i].end {
-                    highlight(clip, row: row, tint: .systemBlue)
+                    highlight(clip, row: row, tint: neighbour)
                 } else {
                     visible[clip.id]?.alpha = old.hidden || old.locked ? 0.55 : 1
                 }
@@ -1182,6 +1194,7 @@ final class TimelineSurface: UIView, UIScrollViewDelegate {
         trimReadout.hide()
         let name = placement.map { $0.copying ? "Duplicate" : "Move clips" } ?? drag.name
         placement = nil
+        placementPreview = nil
         let committed = editSession?.finish(model, action: cancel ? nil : name) == true
         editSession = nil
         if let start, offset != start {
