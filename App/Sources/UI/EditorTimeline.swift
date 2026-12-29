@@ -1013,9 +1013,9 @@ final class TimelineSurface: UIView, UIScrollViewDelegate {
         let padding = scroll.bounds.width / 2
         let start = handle === startHandle || handle === fadeIn
         guard grip.contains(point),
-              let clip = scale.coveredClip(in: rows[row].clips, at: point.x - padding,
-                                           under: (grip.minX - padding)..<(grip.maxX - padding),
-                                           beside: selected, start: start),
+              let clip = scale.coveredClip(in: rows[row].clips, at: point.x,
+                                           under: grip.minX..<grip.maxX,
+                                           beside: selected, start: start, padding: padding),
               let target = visible[clip.id], target.isEnabled, !target.isHidden else { return }
         activateClip(target, event: nil, tapped: true)
     }
