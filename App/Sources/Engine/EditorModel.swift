@@ -173,7 +173,7 @@ final class EditorModel: ObservableObject {
     private var waitingMedia: [(items: [MediaItem], time: Time?, track: UUID?, path: [UUID],
                                 revisions: [String: MediaFileIdentity])] = []
     typealias ScannedDetail = (id: UUID, fileName: String, result: MediaDetailsReader.Result)
-    var waitingDetails: [ScannedDetail] = []
+    private var waitingMetadata: [(inout Project) -> Void] = []
     /// The change being shown came from background work (file details read, a proxy or reversed copy ready, render
     /// cache files), not from the user: while playing, the player keeps its timeline (`rebuildWaits`).
     private var backgroundChange = false
@@ -389,7 +389,13 @@ final class EditorModel: ObservableObject {
 
     /// Changes the project in every undo and redo state, with no undo step of its own: for facts read from media
     /// files (`Project.setDetails`). When it leaves the media items as they were, the player keeps its timeline.
-    func amendWithoutUndo(_ change: (inout Project) -> Void) {
+    func amendWithoutUndo(afterDrag: Bool = false, _ change: @escaping (inout Project) -> Void) {
+        // The timeline revalidates the original project snapshot at release.
+        // A background scan must not invalidate an otherwise valid move.
+        if afterDrag, isDragging {
+            waitingMetadata.append(change)
+            return
+        }
         let before = rootProject
         let wasShown = shown == project
         history.amendEverywhere(change)
@@ -602,7 +608,7 @@ final class EditorModel: ObservableObject {
         // and the sound tracks of files from before those were noted (EditorModel+AudioStreams.swift).
         Task { @MainActor in
             await self.fillMediaDetails()
-            await self.fillAudioStreams()
+            await self.fillAudioStreams(for: self.rootProject.media, afterDrag: true)
         }
     }
 
@@ -812,10 +818,14 @@ final class EditorModel: ObservableObject {
                 scheduleImportDetails(entry.items, revisions: entry.revisions)
             }
         }
-        if !waitingDetails.isEmpty {
-            let details = waitingDetails
-            waitingDetails = []
-            if !isGone { applyMediaDetails(details) }
+        if !waitingMetadata.isEmpty {
+            let pending = waitingMetadata
+            waitingMetadata = []
+            if !isGone {
+                amendWithoutUndo { project in
+                    for update in pending { update(&project) }
+                }
+            }
         }
         // An undo can take away a nested sequence that is open: back out to the timeline that still has it.
         var returnTime: Time?
