@@ -171,6 +171,8 @@ final class EditorModel: ObservableObject {
     /// Media whose import finished during a drag: it goes on the timeline when the drag is over, where it was
     /// meant to go (nil: the playhead and the first free track).
     private var waitingMedia: [(items: [MediaItem], time: Time?, track: UUID?, path: [UUID])] = []
+    typealias ScannedDetail = (id: UUID, fileName: String, result: MediaDetailsReader.Result)
+    var waitingDetails: [ScannedDetail] = []
     /// The change being shown came from background work (file details read, a proxy or reversed copy ready, render
     /// cache files), not from the user: while playing, the player keeps its timeline (`rebuildWaits`).
     private var backgroundChange = false
@@ -695,12 +697,26 @@ final class EditorModel: ObservableObject {
         guard !items.isEmpty else { return [] }
         if dragStart == nil {
             addToTimeline(items, at: time, track: track, path: destination)
+            // Dates and codec labels can arrive while editing. If the first
+            // probe missed picture information, finish that check before export.
+            if items.contains(where: { item in
+                item.kind == .video && (item.color == nil || item.frameRate == nil || item.width == 0 || item.height == 0)
+            }) {
+                await fillMediaDetails(for: items)
+            } else {
+                scheduleImportDetails(items)
+            }
         } else {
             // A drag takes every change into its own undo step, and can still be cancelled: this waits for its end.
             waitingMedia.append((items, time, track, destination))
         }
-        await fillMediaDetails()
         return items.map(\.id)
+    }
+
+    private func scheduleImportDetails(_ items: [MediaItem]) {
+        Task(priority: .utility) { @MainActor [weak self] in
+            await self?.fillMediaDetails(for: items)
+        }
     }
 
     /// Removes what an import copied in for a project that was deleted meanwhile.
@@ -762,7 +778,7 @@ final class EditorModel: ObservableObject {
         // The files are in the project all the same; they just couldn't go on the timeline.
         if let locked { message = EditorModel.lockedMessage(locked) }
         // The picker can finish after the scene's background save. Commit the
-        // accepted batch before awaiting metadata or reporting completion.
+        // accepted batch before reading optional details or reporting completion.
         saveNow()
     }
 
@@ -781,7 +797,15 @@ final class EditorModel: ObservableObject {
             // The drag these waited for is over. Each one placed comes back here, with nothing left waiting.
             let waiting = waitingMedia
             waitingMedia = []
-            for entry in waiting { addToTimeline(entry.items, at: entry.time, track: entry.track, path: entry.path) }
+            for entry in waiting {
+                addToTimeline(entry.items, at: entry.time, track: entry.track, path: entry.path)
+                scheduleImportDetails(entry.items)
+            }
+        }
+        if !waitingDetails.isEmpty {
+            let details = waitingDetails
+            waitingDetails = []
+            if !isGone { applyMediaDetails(details) }
         }
         // An undo can take away a nested sequence that is open: back out to the timeline that still has it.
         var returnTime: Time?
