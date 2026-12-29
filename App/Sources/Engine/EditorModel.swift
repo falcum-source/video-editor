@@ -790,10 +790,7 @@ final class EditorModel: ObservableObject {
             timelinePath.removeSubrange(gone...)
             timelineTimes.removeSubrange(min(gone, timelineTimes.count)...)
         }
-        if let id = selection, project.clip(id) == nil { selection = nil }
-        if selectedClipIDs.contains(where: { project.clip($0) == nil }) {
-            selectedClipIDs = selectedClipIDs.filter { project.clip($0) != nil }
-        }
+        reconcileSelection()
         if mediaIsOpen, !exportOnly, shown != project, backgroundChange, player.isPlaying {
             rebuildWaits = true
         } else if mediaIsOpen, !exportOnly, shown != project {

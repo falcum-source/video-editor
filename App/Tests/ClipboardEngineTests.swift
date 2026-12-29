@@ -254,6 +254,47 @@ final class ClipboardEngineTests: XCTestCase {
         XCTAssertFalse(model.canUndo)
     }
 
+    @MainActor
+    func testMarqueeAndSelectAllKeepTimelineOrderAndDiscardRemovedClips() throws {
+        var project = Project(name: "Selection")
+        let item = MediaItem(name: "Camera", kind: .video, fileName: "camera.mov", duration: Time(seconds: 1),
+                             width: 1280, height: 720, frameRate: .fps30, hasAudio: true)
+        project.media = [item]
+        let track = project.videoTracks[0].id
+        for i in 0..<120 {
+            try project.insert(media: item.id, inTrack: track, at: Time(seconds: Double(i)), linkSound: i % 3 == 0)
+        }
+        let ids = project.tracks.flatMap { $0.clips.map(\.id) }
+        try project.group([ids[3], ids[4]])
+        let model = EditorModel(project: project, store: makeStore(), exportOnly: true)
+        defer { model.release() }
+
+        model.select(ids[4])
+        XCTAssertEqual(model.selectedIDs, project.selectionClosure([ids[4]]))
+        let request = [UUID(), ids[17], ids[17], ids[6], ids[5], ids[4], ids[3], UUID()]
+        model.select(request)
+        XCTAssertEqual(model.selection, ids[17])
+        XCTAssertEqual(model.selectedClipIDs, [ids[17], ids[6], ids[5], ids[4], ids[3]])
+        XCTAssertEqual(model.selectedIDs, project.selectionClosure(request))
+
+        model.selectAll()
+        XCTAssertEqual(model.selection, ids.first)
+        XCTAssertEqual(model.selectedIDs, ids)
+        // A stale ID can temporarily leave the count unchanged while a clip is missing.
+        model.selectedClipIDs.remove(ids[2])
+        model.selectedClipIDs.insert(UUID())
+        XCTAssertEqual(model.selectedIDs, ids.filter { $0 != ids[2] })
+        model.selectAll()
+        XCTAssertTrue(model.edit("Remove secondary") { try $0.remove(ids[2]) })
+        XCTAssertEqual(model.selection, ids.first)
+        XCTAssertEqual(model.selectedClipIDs, Set(ids).subtracting([ids[2]]))
+        XCTAssertTrue(model.edit("Remove primary") { try $0.remove(ids[0]) })
+        XCTAssertNil(model.selection)
+        XCTAssertTrue(model.selectedClipIDs.isEmpty)
+        XCTAssertTrue(model.selectedIDs.isEmpty)
+        XCTAssertEqual(model.project.problems(), [])
+    }
+
     func testSeveralSelectedClipsGroupDeleteAndDuplicate() async throws {
         let model = try await openDemo(makeStore())
         await MainActor.run {
