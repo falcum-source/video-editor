@@ -51,7 +51,7 @@ struct EffectBrowserToolbar: View {
         .buttonStyle(.plain)
         .foregroundStyle(Studio.sky)
         .frame(height: 44)
-        .preference(key: ProjectSearchActive.self, value: state.search != nil)
+        .preference(key: ProjectInputActive.self, value: state.search != nil)
         .onChange(of: selected) { _, _ in typing = false }
     }
 
