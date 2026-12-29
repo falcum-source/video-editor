@@ -224,7 +224,7 @@ extension EditorModel {
     /// videos from before those were read) and keeps them in the project, with no undo step. Runs after opening and
     /// importing. The files are read off the main thread (`MediaDetailsReader.read` isn't main-actor isolated).
     @MainActor
-    func fillMediaDetails(for batch: [MediaItem]? = nil) async {
+    func fillMediaDetails(for batch: [MediaItem]? = nil, revisions: [String: MediaFileIdentity] = [:]) async {
         let missing = (batch ?? rootProject.media).filter { item in
             item.hasFile && !item.fileName.isEmpty
                 && (rootProject.panel.entry(item.id)?.details == nil || (item.kind == .video && item.color == nil))
@@ -236,6 +236,16 @@ extension EditorModel {
             if let result = await MediaDetailsReader.read(item, at: library.url(item)) {
                 found.append((item.id, item.fileName, result))
             }
+        }
+        // The first recording can change at the same path while a later
+        // recording is being read. Check the original batch off the main actor.
+        if !revisions.isEmpty {
+            let changed = await Task.detached(priority: Task.currentPriority) { [folder = library.folder] in
+                Set(revisions.compactMap { name, revision in
+                    MediaFileIdentity.readOnWorker(folder.appendingPathComponent(name)) == revision ? nil : name
+                })
+            }.value
+            found.removeAll { changed.contains($0.fileName) }
         }
         guard !found.isEmpty, !isGone else { return }
         // A linked move checks its starting snapshot again on release.

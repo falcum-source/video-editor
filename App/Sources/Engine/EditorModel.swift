@@ -170,7 +170,8 @@ final class EditorModel: ObservableObject {
     private var lastLivePreview: TimeInterval = 0
     /// Media whose import finished during a drag: it goes on the timeline when the drag is over, where it was
     /// meant to go (nil: the playhead and the first free track).
-    private var waitingMedia: [(items: [MediaItem], time: Time?, track: UUID?, path: [UUID])] = []
+    private var waitingMedia: [(items: [MediaItem], time: Time?, track: UUID?, path: [UUID],
+                                revisions: [String: MediaFileIdentity])] = []
     typealias ScannedDetail = (id: UUID, fileName: String, result: MediaDetailsReader.Result)
     var waitingDetails: [ScannedDetail] = []
     /// The change being shown came from background work (file details read, a proxy or reversed copy ready, render
@@ -683,6 +684,7 @@ final class EditorModel: ObservableObject {
             return []
         }
         var items: [MediaItem] = []
+        var revisions: [String: MediaFileIdentity] = [:]
         for (media, verified) in zip(staged, intact) {
             guard verified else {
                 library.discard(media)
@@ -690,6 +692,7 @@ final class EditorModel: ObservableObject {
             }
             if let playback = media.playback { library.install(playback, for: media.item.id) }
             items.append(media.item)
+            revisions[media.item.fileName] = media.revision
         }
         if items.count < staged.count {
             message = "Added \(items.count) of \(staged.count) items. Some files changed or disappeared during import."
@@ -702,20 +705,20 @@ final class EditorModel: ObservableObject {
             if items.contains(where: { item in
                 item.kind == .video && (item.color == nil || item.frameRate == nil || item.width == 0 || item.height == 0)
             }) {
-                await fillMediaDetails(for: items)
+                await fillMediaDetails(for: items, revisions: revisions)
             } else {
-                scheduleImportDetails(items)
+                scheduleImportDetails(items, revisions: revisions)
             }
         } else {
             // A drag takes every change into its own undo step, and can still be cancelled: this waits for its end.
-            waitingMedia.append((items, time, track, destination))
+            waitingMedia.append((items, time, track, destination, revisions))
         }
         return items.map(\.id)
     }
 
-    private func scheduleImportDetails(_ items: [MediaItem]) {
+    private func scheduleImportDetails(_ items: [MediaItem], revisions: [String: MediaFileIdentity]) {
         Task(priority: .utility) { @MainActor [weak self] in
-            await self?.fillMediaDetails(for: items)
+            await self?.fillMediaDetails(for: items, revisions: revisions)
         }
     }
 
@@ -806,7 +809,7 @@ final class EditorModel: ObservableObject {
             waitingMedia = []
             for entry in waiting {
                 addToTimeline(entry.items, at: entry.time, track: entry.track, path: entry.path)
-                scheduleImportDetails(entry.items)
+                scheduleImportDetails(entry.items, revisions: entry.revisions)
             }
         }
         if !waitingDetails.isEmpty {
