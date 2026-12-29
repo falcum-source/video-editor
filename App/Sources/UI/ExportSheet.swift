@@ -22,6 +22,8 @@ struct ExportSheet: View {
     @State private var reviewWords = false
     @State private var recordingReviews: [RecordingReview] = []
     @State private var job: ExportJob?
+    @Environment(\.scenePhase) private var phase
+    @State private var previous: DirectExportFile?
     @State private var burnIn = true
     @State private var embedSubtitles = false
     @State private var subtitleTrack: UUID?
@@ -34,13 +36,15 @@ struct ExportSheet: View {
 
     var body: some View {
         if let job {
-            ExportProgressScreen(job: job) { self.job = nil }
+            let restored = previous?.url == job.shareURL ? previous : nil
+            ExportProgressScreen(job: job, previous: restored) { self.job = nil }
         } else {
             NavigationStack {
                 Form {
                     if !recordingReviews.isEmpty {
                         ExportRecordingReview(model: model, reviews: $recordingReviews)
                     }
+                    lastExport
                     Section(model.rootProject.name) {
                         Picker("Export type", selection: $audioOnly) {
                             Text("Video").tag(false)
@@ -48,7 +52,11 @@ struct ExportSheet: View {
                         }
                         .pickerStyle(.segmented)
                         .frame(minHeight: 44)
-                        if audioOnly {
+                        if audioOnly && !ExportDraft.hasAudioSource(in: model.rootProject) {
+                            Label("This project has no sound. Add audio in the editor or choose Video.", systemImage: "speaker.slash")
+                                .font(.footnote)
+                                .accessibilityIdentifier("export.noAudio")
+                        } else if audioOnly {
                             Picker("Sound file", selection: $sound) {
                                 ForEach(AACBitrate.allCases) { rate in
                                     let format = AudioExportFormat.m4a(rate)
@@ -128,6 +136,29 @@ struct ExportSheet: View {
             }
             .onAppear {
                 if let current = model.exportJob, current.state.isRunning { job = current }
+            }
+            .task(id: phase) {
+                guard phase == .active, let last = model.exportJob, last.state == .finished else { return }
+                let candidate = await DirectExportFile.available(for: last)
+                guard !Task.isCancelled, last === model.exportJob else { return }
+                previous = candidate
+            }
+        }
+    }
+
+    @ViewBuilder private var lastExport: some View {
+        if let previous, let last = model.exportJob, last.shareURL == previous.url {
+            Section {
+                Button {
+                    guard last === model.exportJob else { self.previous = nil; return }
+                    job = last
+                } label: {
+                    Label("Save or share last export", systemImage: "square.and.arrow.up")
+                        .frame(minHeight: 44)
+                }
+                .accessibilityIdentifier("export.previous")
+            } footer: {
+                Text(previous.url.lastPathComponent).lineLimit(1).truncationMode(.middle)
             }
         }
     }
@@ -234,6 +265,10 @@ struct ExportSheet: View {
             }
             .accessibilityValue(showAdvanced ? "Expanded" : "Collapsed")
             if showAdvanced {
+                if draft.audio != .none && !ExportDraft.hasAudioSource(in: model.rootProject) {
+                    Text("This project has no sound to include in the video.")
+                        .font(.footnote).foregroundStyle(.secondary)
+                }
                 ExportAdvancedOptions(draft: $draft, codecs: model.exportCodecs)
             }
         }
@@ -315,8 +350,15 @@ struct ExportSheet: View {
             if audioOnly {
                 let audio = AudioExportSettings(format: sound, range: range)
                 if let span = try? audio.resolvedRange(for: model.rootProject) {
-                    let bytes = audio.estimatedFileSize(duration: span.duration)
-                    start(bytes: bytes) { model.exportAudio(settings: audio) }
+                    if ExportDraft.hasAudioSource(in: model.rootProject) {
+                        let bytes = audio.estimatedFileSize(duration: span.duration)
+                        start(bytes: bytes) { model.exportAudio(settings: audio) }
+                    } else {
+                        Button { audioOnly = false } label: {
+                            Text("Switch to video").frame(maxWidth: .infinity, minHeight: 44)
+                        }
+                        .buttonStyle(.borderedProminent)
+                    }
                 } else {
                     Text(ExportSettingsError.emptyRange.localizedDescription)
                 }
@@ -362,7 +404,7 @@ struct ExportSheet: View {
                 guard model.canEmbedChapters(settings.fileType) else { throw ExportTextTrack.Role.chapters.unavailable }
                 settings.embedChapters = true
             }
-            return (settings, try settings.resolved(for: model.rootProject))
+            return (settings, try ExportDraft.output(settings, for: model.rootProject))
         }
     }
 

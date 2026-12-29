@@ -84,6 +84,55 @@ final class ExportExtrasTests: XCTestCase {
         XCTAssertEqual(try pixelSize(still).width, 1280)
     }
 
+    func testLastExportRejectsReplacementAndIgnoresMissingOrEmptyFiles() async throws {
+        let job = ExportJob(kind: .animated)
+        let url = try job.temporaryURL(for: "First cut", fileExtension: "gif")
+        let preparing = await DirectExportFile.available(for: job)
+        XCTAssertNil(preparing)
+        job.start(work: {
+            ExportJob.PreparedWork(url: url, estimatedBytes: 3) { _ in
+                try Data([1, 2, 3]).write(to: url)
+            }
+        })
+        _ = try await job.finished()
+        let original = await DirectExportFile.available(for: job)
+        XCTAssertEqual(original?.url, url)
+        let same = await DirectExportFile.available(for: job)
+        XCTAssertEqual(original, same)
+
+        try Data([4, 5, 6]).write(to: url, options: .atomic)
+        let replaced = await DirectExportFile.available(for: job)
+        XCTAssertNil(replaced)
+        // Reopening settings cannot establish a fresh baseline for a new file.
+        let reopened = await DirectExportFile.available(for: job)
+        XCTAssertNil(reopened)
+        try Data().write(to: url)
+        let empty = await DirectExportFile.available(for: job)
+        XCTAssertNil(empty)
+        try FileManager.default.removeItem(at: url)
+        let gone = await DirectExportFile.available(for: job)
+        XCTAssertNil(gone)
+    }
+
+    func testUnverifiedDirectExportNeverFinishes() async throws {
+        for missing in [false, true] {
+            let job = ExportJob(kind: .animated)
+            let url = try job.temporaryURL(for: "First cut", fileExtension: "gif")
+            job.start(work: {
+                ExportJob.PreparedWork(url: url, estimatedBytes: 3) { _ in
+                    if !missing { try Data().write(to: url) }
+                }
+            })
+            do {
+                _ = try await job.finished()
+                XCTFail("No completed file exists")
+            } catch {
+                guard case .failed = job.state else { return XCTFail("Expected a failed export") }
+            }
+            XCTAssertNil(job.shareURL)
+        }
+    }
+
     func testAnimatedGIF() async throws {
         let model = try await makeModel()
         defer { model.close() }

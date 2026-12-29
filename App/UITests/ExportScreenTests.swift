@@ -35,7 +35,14 @@ final class ExportScreenTests: XCTestCase {
 
     @MainActor
     func testDemoExport() throws {
+        continueAfterFailure = false
+        let device = XCUIDevice.shared
+        let orientation = device.orientation
+        defer { device.orientation = orientation }
+        device.orientation = .portrait
         let app = try openExport()
+        let previous = app.buttons["export.previous"]
+        XCTAssertFalse(previous.exists)
         capture("Export options", in: app)
         let estimate = app.descendants(matching: .any)["Export estimate"]
         XCTAssertTrue(estimate.exists)
@@ -55,9 +62,54 @@ final class ExportScreenTests: XCTestCase {
         }
         XCTAssertTrue(app.buttons["Share or save video"].waitForExistence(timeout: 90))
         XCTAssertTrue(app.buttons["Save to Photos"].exists)
+        let files = app.buttons["Save to Files"]
+        XCTAssertTrue(files.waitForHittable())
+        assertMinimumTouchTarget(files)
         capture("Completed demo export", in: app)
         app.buttons["Done"].tap()
-        XCTAssertTrue(app.buttons["Export video"].waitForExistence(timeout: 5))
+
+        // Recover this exact job without starting another render.
+        openExportSheet(in: app)
+        XCTAssertTrue(previous.waitForHittable())
+        assertMinimumTouchTarget(previous)
+        capture("Last export in settings", in: app)
+        previous.tap()
+        XCTAssertTrue(files.waitForHittable())
+        XCTAssertTrue(app.buttons["Share or save video"].exists)
+        let notice = NSPredicate(format: "label CONTAINS %@", "edits made after export")
+        XCTAssertTrue(app.staticTexts.matching(notice).firstMatch.exists)
+        device.orientation = .landscapeLeft
+        XCTAssertTrue(files.waitForHittable())
+        assertMinimumTouchTarget(files)
+        capture("Save last export in landscape", in: app)
+        app.buttons["Back"].tap()
+        XCTAssertTrue(previous.waitForHittable())
+    }
+
+    @MainActor
+    func testSilentTimelineCanReturnToVideoWithoutAFailedExport() throws {
+        continueAfterFailure = false
+        let device = XCUIDevice.shared
+        let original = device.orientation
+        device.orientation = .portrait
+        defer { device.orientation = original }
+        let app = XCUIApplication()
+        app.launchArguments = ["-demo", "-demoCutoutStill"]
+        app.launch()
+        openExportSheet(in: app)
+        let estimate = app.descendants(matching: .any)["Export estimate"]
+        let originalSize = try XCTUnwrap(estimate.value as? String)
+        app.segmentedControls.buttons["Audio only"].tap()
+        let video = app.buttons["Switch to video"]
+        XCTAssertTrue(video.waitForHittable())
+        assertMinimumTouchTarget(video)
+        XCTAssertTrue(app.descendants(matching: .any)["export.noAudio"].exists)
+        XCTAssertFalse(app.buttons["Start export"].exists)
+        capture("Silent timeline in Audio only", in: app)
+        video.tap()
+        XCTAssertTrue(app.buttons["Start export"].waitForHittable())
+        XCTAssertTrue(app.buttons["Add to queue"].isHittable)
+        XCTAssertEqual(estimate.value as? String, originalSize)
     }
 
     @MainActor
@@ -68,13 +120,14 @@ final class ExportScreenTests: XCTestCase {
         capture("Audio export settings", in: app)
         app.buttons["Start export"].tap()
         XCTAssertTrue(app.buttons["Share or save audio"].waitForExistence(timeout: 90))
+        XCTAssertTrue(app.buttons["Save to Files"].waitForHittable())
         XCTAssertFalse(app.buttons["Save to Photos"].exists)
         capture("Completed audio export", in: app)
     }
 
     @MainActor
     private func capture(_ name: String, in app: XCUIApplication) {
-        let image = XCTAttachment(screenshot: app.screenshot())
+        let image = XCTAttachment(screenshot: app.editorScreenshot())
         image.name = name
         image.lifetime = .keepAlways
         add(image)
