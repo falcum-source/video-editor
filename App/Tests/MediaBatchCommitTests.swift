@@ -330,4 +330,34 @@ final class MediaBatchCommitTests: XCTestCase {
         XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: store.importReceipts(project.id).path), [])
         XCTAssertTrue(files.allSatisfy { FileManager.default.fileExists(atPath: $0.path) })
     }
+
+    @MainActor
+    func testProjectMediaDragFollowsOnlyTheBackgroundPanelScan() async throws {
+        let store = ProjectStore(root: root.appendingPathComponent("Projects"))
+        var project = try store.create(name: "Drag")
+        let library = MediaLibrary(folder: store.mediaFolder(project.id))
+        let mic = try await library.importFile(at: sample("A", frequency: 220))
+        project.media = [mic]
+        try project.setRating(3, of: [mic.id])
+        try store.save(project)
+        let model = EditorModel(project: project, store: store)
+        defer { finish(model) }
+        let zoom = TimelineZoom()
+        let provider = ProjectItemTransfer.provider(model: model, item: mic.id, source: mic, zoom: zoom)
+        defer { withExtendedLifetime(provider) {} }
+        let drag = try XCTUnwrap(zoom.projectDrag)
+        let landing = try XCTUnwrap(drag.plan.landing(at: .zero, track: nil))
+        await model.fillMediaDetails()
+        let scanned = model.project
+        XCTAssertEqual(scanned.panel.entry(mic.id)?.details?.audioCodec, "AAC")
+        XCTAssertTrue(drag.matches(project, scanned)) // the surface can redraw after release
+        let item = try XCTUnwrap(drag.source.resolve(in: model.rootProject, path: []))
+        XCTAssertTrue(model.placeItem(item, at: landing.start, track: landing.track))
+        XCTAssertEqual(model.project.track(landing.track)?.clips.first?.mediaID, mic.id)
+        model.undo()
+        XCTAssertEqual(model.project, scanned)
+        XCTAssertFalse(model.canUndo)
+        XCTAssertTrue(model.editProject("Rate") { try $0.setRating(4, of: [mic.id]) })
+        XCTAssertNil(drag.source.resolve(in: model.rootProject, path: []))
+    }
 }
