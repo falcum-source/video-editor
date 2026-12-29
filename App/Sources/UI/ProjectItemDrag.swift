@@ -1,3 +1,4 @@
+import Combine
 import EditorCore
 import SwiftUI
 
@@ -46,7 +47,7 @@ enum ProjectItemTransfer {
     }
 
     struct Source {
-        let project: Project
+        var project: Project
         let path: [UUID]
         let item: UUID
         let media: UUID
@@ -68,13 +69,32 @@ enum ProjectItemTransfer {
     final class Drag {
         let token = UUID()
         weak var owner: EditorModel?
-        let source: Source
+        private(set) var source: Source
+        private var changes: AnyCancellable?
+        private var previousPanels: [ProjectPanel] = []
         let plan: TimelineMediaDrop
 
         init(owner: EditorModel, source: Source, plan: TimelineMediaDrop) {
             self.owner = owner
             self.source = source
             self.plan = plan
+            // Refresh the exact snapshot for background panel reads only.
+            // Any intervening edit or replacement file still cancels the drop.
+            changes = owner.scannedPanel.sink { [weak self] change in
+                guard let self, self.source.project == change.before else { return }
+                self.previousPanels.append(change.before.panel)
+                self.source.project = change.after
+            }
+        }
+
+        // The timeline can still be displaying the previous panel until
+        // SwiftUI updates. Check all other fields against the current view.
+        func matches(_ displayed: Project?, _ current: Project) -> Bool {
+            guard var displayed else { return false }
+            if displayed == current { return true }
+            guard previousPanels.contains(displayed.panel) else { return false }
+            displayed.panel = current.panel
+            return displayed == current
         }
     }
 

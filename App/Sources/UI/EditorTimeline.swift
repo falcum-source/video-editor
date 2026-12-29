@@ -1654,7 +1654,7 @@ extension TimelineSurface: UIDropInteractionDelegate {
             } else if hasProjectItems(session) {
                 guard let model, let drag = projectDrag(session),
                       drag.source.resolve(in: model.rootProject, path: model.timelinePath) != nil,
-                      project == model.project else { return UIDropProposal(operation: .cancel) }
+                      drag.matches(project, model.project) else { return UIDropProposal(operation: .cancel) }
                 mediaHover = (session.location(in: self), drag.token, nil)
             } else {
                 dropKind = preferredKind(session)
@@ -1704,7 +1704,7 @@ extension TimelineSurface: UIDropInteractionDelegate {
             // Resolve the window-local handle synchronously. No late provider
             // callback can reinsert an item after Undo or a sequence change.
             guard let model, let drag = projectDrag(session), drag.token == mediaHover?.token,
-                  window?.windowScene?.activationState == .foregroundActive, project == model.project,
+                  window?.windowScene?.activationState == .foregroundActive, drag.matches(project, model.project),
                   let last = mediaHover?.landing, let drop = landing(drag, at: session.location(in: self)),
                   last.track == drop.track, let item = drag.source.resolve(in: model.rootProject, path: model.timelinePath)
             else { return }
