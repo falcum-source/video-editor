@@ -18,10 +18,11 @@ struct EditorTransport: View {
             let device = UIDevice.current.userInterfaceIdiom
             let expanded = layout.navigation != .compact && typeSize <= .large && device == .pad
             let phoneClock = device == .phone && typeSize <= .large ? layout.phoneStepClockWidth : nil
+            let fittedClock = typeSize <= .large ? layout.compactClockWidth : nil
             TransportButtons(model: model, playing: playing, markers: markers, layout: layout, expanded: expanded,
                              phoneSteps: phoneClock != nil,
                              compact: PanelLayout.scrollsTransport(width: area.size.width) || typeSize.isAccessibilitySize) {
-                clockAndRange(expanded: expanded, inline: expanded && layout.fitsInlineClock, phoneClock: phoneClock)
+                clockAndRange(expanded: expanded, inline: expanded && layout.fitsInlineClock, phoneClock: phoneClock ?? fittedClock)
             }
             .frame(height: area.size.height)
             .background {
@@ -283,6 +284,9 @@ private struct TransportButtons<Clock: View>: View {
                 }
                 .frame(minHeight: 44)
             }
+            // A large clock can exceed the strip. Start at its frame digits
+            // and keep Marks visible whenever both history buttons fit.
+            .defaultScrollAnchor(layout.pinPairs && typeSize > .large ? .trailing : .leading)
             .accessibilityIdentifier("editor.transportScroll")
             undo
             if layout.pinPairs { redo }
