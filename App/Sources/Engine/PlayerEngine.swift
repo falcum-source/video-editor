@@ -480,7 +480,9 @@ final class PlayerEngine: ObservableObject {
 
     /// Frames forward (positive) or back.
     func step(by frames: Int, frameRate: FrameRate) {
-        let from = frameRate.snap(time)
+        // The clock shows the frame containing a paused time. Rounding up in
+        // its second half skips a frame going forward and repeats it going back.
+        let from = frameRate.floor(time)
         seek(to: from + Time(flicks: Int64(frames) * frameRate.frame.flicks))
     }
 

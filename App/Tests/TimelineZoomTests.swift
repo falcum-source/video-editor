@@ -50,6 +50,32 @@ final class TimelineZoomTests: XCTestCase {
     }
 
     @MainActor
+    func testButtonsKeepTheirLastFitAndFollowingStepsDuringASwipe() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        var project = Project(name: "Touch zoom")
+        try project.insertTitle(TitleContent(text: "Main"), inTrack: project.videoTracks[0].id, at: .zero)
+        let model = EditorModel(project: project, store: ProjectStore(root: root), exportOnly: true)
+        defer { model.release() }
+        let zoom = TimelineZoom()
+        let surface = TimelineSurface(frame: CGRect(x: 0, y: 0, width: 390, height: 276))
+        surface.attach(zoom)
+        surface.update(model)
+        surface.layoutIfNeeded()
+        let scroll = try XCTUnwrap(surface.subviews.compactMap { $0 as? UIScrollView }.first)
+        surface.scrollViewWillBeginDragging(scroll)
+        surface.scrollViewDidEndDragging(scroll, willDecelerate: true)
+        surface.changeZoom(.narrower)
+        surface.changeZoom(.fit)
+        surface.changeZoom(.wider)
+        XCTAssertTrue(zoom.hasRequests)
+        XCTAssertTrue(zoom.takeRequests(for: surface, in: model, ready: false).isEmpty)
+        surface.scrollViewDidEndDecelerating(scroll)
+        XCTAssertEqual(zoom.takeRequests(for: surface, in: model), [.fit, .wider])
+        XCTAssertFalse(zoom.hasRequests)
+    }
+
+    @MainActor
     func testDeferredZoomCannotFollowAnEditorOrSequenceSwitch() throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }

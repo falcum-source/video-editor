@@ -103,6 +103,7 @@ final class TimelineSurface: UIView, UIScrollViewDelegate {
     private var pinchRows: [Int: Range<Int>] = [:]
     private weak var zoom: TimelineZoom?
     private var scrubbing = false
+    private var sendingScrub = false
     private var gesture: TimelineDrag?
     private var lastEditPreview: TimelineDrag.Preview?
     private var lastEditApplied = false
@@ -453,9 +454,17 @@ final class TimelineSurface: UIView, UIScrollViewDelegate {
     }
 
     private func followPlayer(_ time: Time) {
-        guard gesture == nil, fading == nil, !scrubbing, zoomStart == nil else { return }
+        guard gesture == nil, fading == nil, zoomStart == nil, !sendingScrub else { return }
         let next = time.clamped(.zero, scale.duration)
         guard next != position else { return }
+        if scrubbing {
+            // A live drag owns the playhead. After lift, a jump or frame step
+            // must stop momentum before the next scroll tick replaces the seek.
+            guard scroll.isDecelerating, !scroll.isTracking, !scroll.isDragging else { return }
+            position = next
+            finishScrub()
+            return
+        }
         position = next
         scroll.contentOffset.x = scale.x(position)
     }
@@ -472,7 +481,10 @@ final class TimelineSurface: UIView, UIScrollViewDelegate {
             let time = scale.time(scroll.contentOffset.x)
             if time != position {
                 position = time
+                // The clock echoes this synchronously, sometimes clamped to a shorter preview.
+                sendingScrub = true
                 model?.editorScrub(time)
+                sendingScrub = false
             }
         }
         paint()
@@ -488,7 +500,7 @@ final class TimelineSurface: UIView, UIScrollViewDelegate {
         guard scrubbing else { return }
         scrubbing = false
         positionHandles()
-        scroll.contentOffset.x = scale.x(position)
+        scroll.setContentOffset(CGPoint(x: scale.x(position), y: scroll.contentOffset.y), animated: false)
         if zoom?.hasRequests == true || !changedMedia.isEmpty { setNeedsLayout() }
     }
 
@@ -509,6 +521,12 @@ final class TimelineSurface: UIView, UIScrollViewDelegate {
     }
 
     func changeZoom(_ step: TimelineZoom.Step) {
+        if scrubbing, let model, let zoom, zoom.surface === self {
+            // A second finger can tap Fit while a swipe is still moving.
+            // Apply it at the final playhead, just like a keyboard shortcut.
+            zoom.request(step, in: model)
+            return
+        }
         guard canZoom else { return }
         model?.player.pause()
         applyZoom(step)

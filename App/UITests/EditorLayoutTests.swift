@@ -50,6 +50,62 @@ final class EditorLayoutTests: XCTestCase {
     }
 
     @MainActor
+    func testPhoneHistoryStaysBesideTheScrollingClock() throws {
+        try XCTSkipUnless(UIDevice.current.userInterfaceIdiom == .phone)
+        continueAfterFailure = false
+        let device = XCUIDevice.shared
+        let original = device.orientation
+        device.orientation = .portrait
+        defer { device.orientation = original }
+        let app = XCUIApplication()
+        app.launchArguments = ["-demo", "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL",
+                               "-workspace.monitorPercent", "40"]
+        app.launch()
+        XCTAssertTrue(app.buttons["editor.play"].waitForHittable(timeout: 30))
+        restoreEditorLayout(app)
+        let track = app.buttons["V1 track controls"]
+        XCTAssertTrue(track.waitForHittable())
+        track.tap()
+        let lock = app.trimCommand("Lock")
+        XCTAssertTrue(lock.waitForHittable())
+        lock.tap()
+        undoInspectorEdit(app, expecting: "Lock")
+        let undo = app.buttons["editor.undo"]
+        let redo = app.buttons["editor.redo"]
+        let strip = app.scrollViews["editor.transportScroll"]
+        for orientation in [UIDeviceOrientation.portrait, .landscapeLeft] {
+            device.orientation = orientation
+            let rotated = XCTNSPredicateExpectation(predicate: NSPredicate { object, _ in
+                guard let window = object as? XCUIElement else { return false }
+                return (window.frame.width > window.frame.height) == orientation.isLandscape
+            }, object: app.windows.firstMatch)
+            XCTAssertEqual(XCTWaiter.wait(for: [rotated], timeout: 10), .completed)
+            XCTAssertTrue(strip.waitForExistence(timeout: 5))
+            XCTAssertTrue(redo.waitForHittable())
+            assertMinimumTouchTarget(undo)
+            assertMinimumTouchTarget(redo)
+            XCTAssertEqual(strip.frame.maxX, undo.frame.minX, accuracy: 1)
+            XCTAssertEqual(undo.frame.maxX, redo.frame.minX, accuracy: 1)
+            let edge = redo.frame
+            XCTAssertTrue(app.buttons["Marks and shuttle"].waitForHittable())
+            strip.swipeRight()
+            XCTAssertEqual(redo.frame, edge)
+            XCTAssertTrue(redo.isHittable)
+            strip.swipeLeft()
+            for name in ["Back to projects", "Layout", "Split at playhead", "Export video"] {
+                XCTAssertTrue(app.buttons[name].isHittable, name)
+            }
+        }
+        let shot = XCTAttachment(screenshot: app.editorScreenshot())
+        shot.name = "History beside the large timecode"
+        shot.lifetime = .keepAlways
+        add(shot)
+        redo.tap()
+        XCTAssertTrue(undo.waitForHittable())
+        XCTAssertEqual(undo.value as? String, "Lock")
+    }
+
+    @MainActor
     func testDemoEditorLayout() {
         let app = XCUIApplication()
         app.launchArguments = ["-demo"]
