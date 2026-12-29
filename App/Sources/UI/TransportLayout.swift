@@ -51,8 +51,16 @@ struct TransportLayout {
         return largeText || width - reserved - optional < 92
     }
 
-    var pinPairs: Bool {
-        let extras = (markers ? 2 : 0) + (multicam ? 1 : 0)
-        return width >= CGFloat(4 + extras) * 44 + 120
+    // A landscape iPhone can give Program only 280 pt. Keep both ends
+    // fixed there and leave 60 pt for the clock beside the 44 pt Marks button.
+    private var clockRoom: CGFloat {
+        let buttons = 5 + (markers ? 2 : 0) + (multicam ? 1 : 0)
+        return width - CGFloat(buttons) * 44
+    }
+
+    var pinPairs: Bool { clockRoom >= 60 }
+
+    var compactClockWidth: CGFloat? {
+        pinPairs && clockRoom < 92 ? clockRoom : nil
     }
 }
