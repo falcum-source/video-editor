@@ -106,42 +106,82 @@ final class MediaLibrary {
         let next: Loaded?
         let replacedFile: Bool
         var changed: Bool { previous != next?.loadID }
+
+        init(item: MediaItem, current: Loaded?, samePath: Bool, candidate: Loaded?,
+             revision: MediaFileIdentity?, restoring: Bool) {
+            self.item = item
+            previous = current?.loadID
+            replacedFile = samePath && current?.fileIdentity != revision
+            // An initial open keeps the per-track privacy guards. On a
+            // switch never restore a different microphone by index.
+            guard let revision, let candidate, candidate.fileIdentity == revision, candidate.canPlay(item),
+                  !(restoring || replacedFile) || candidate.matchesCensorTracks(of: item) else {
+                next = nil
+                return
+            }
+            next = candidate
+        }
     }
 
-    /// Check only media being opened or switched. Read metadata once per path
-    /// off the UI thread. Cached tracks survive unchanged, including Undo.
+    /// Reuse unchanged tracks. Limit cold probes on iPhone, then check
+    /// the whole batch again before offering any files for playback.
     func checkSources(_ items: [MediaItem], restoring: Bool) async -> [SourceCheck] {
         let files = items.filter { $0.kind == .video || $0.kind == .audio }
         guard !files.isEmpty, !Task.isCancelled else { return [] }
         let previous = lock.withLock { files.map { loaded[$0.id] } }
-        let revisions = await Task.detached(priority: Task.currentPriority) { [folder] in
+        let paths = files.map(url)
+        let names = Set(files.lazy.map(\.fileName).filter { !$0.isEmpty })
+        let before = await fileRevisions(names)
+        let samePath = zip(previous, paths).map { current, path in
+            guard let location = current?.asset.url else { return false }
+            return location == path || location.standardizedFileURL == path.standardizedFileURL
+        }
+        let pending = files.indices.filter { i in
+            let item = files[i]
+            guard let revision = before[item.fileName] else { return false }
+            guard samePath[i], let entry = previous[i] else { return true }
+            return entry.fileIdentity != revision || entry.length != item.duration || !entry.canPlay(item)
+        }
+
+        @Sendable func read(_ index: Int) async -> Loaded {
+            let item = files[index]
+            return await Self.readTracks(item, at: paths[index], revision: before[item.fileName])
+        }
+        var entries = previous
+        var waiting = pending.makeIterator()
+        while let first = waiting.next() {
+            guard !Task.isCancelled else { return [] }
+            if !BackgroundWork.shared.isPaused, !ProcessInfo.processInfo.isLowPowerModeEnabled,
+               let second = waiting.next() {
+                async let parallel = read(second)
+                entries[first] = await read(first)
+                entries[second] = await parallel
+            } else {
+                entries[first] = await read(first)
+            }
+        }
+        guard !Task.isCancelled else { return [] }
+        // A later probe can outlive a replacement of an earlier recording,
+        // even one that was already open when the batch started.
+        let after = pending.isEmpty ? before : await fileRevisions(names)
+        guard !Task.isCancelled else { return [] }
+        return files.indices.map { i in
+            let item = files[i]
+            let revision = after[item.fileName]
+            return SourceCheck(item: item, current: previous[i], samePath: samePath[i],
+                               candidate: before[item.fileName] == revision ? entries[i] : nil,
+                               revision: revision, restoring: restoring)
+        }
+    }
+
+    private func fileRevisions(_ names: Set<String>) async -> [String: MediaFileIdentity] {
+        await Task.detached(priority: Task.currentPriority) { [folder] in
             var found: [String: MediaFileIdentity] = [:]
-            for name in Set(files.map(\.fileName)) where !name.isEmpty {
+            for name in names {
                 found[name] = MediaFileIdentity.readOnWorker(folder.appendingPathComponent(name))
             }
             return found
         }.value
-        var checks: [SourceCheck] = []
-        for (item, current) in zip(files, previous) {
-            guard !Task.isCancelled else { return [] }
-            var next: Loaded?
-            let samePath = current?.asset.url.standardizedFileURL == url(item).standardizedFileURL
-            let replaced = samePath && current?.fileIdentity != revisions[item.fileName]
-            if let revision = revisions[item.fileName] {
-                if let current, samePath, current.fileIdentity == revision,
-                   current.length == item.duration, current.canPlay(item) {
-                    next = current
-                } else {
-                    let made = await probe(item, revision: revision)
-                    if made.fileIdentity == revision, made.canPlay(item) { next = made }
-                }
-                // On the initial open retain the existing per-track privacy
-                // guards. Never restore a different mic by index on a switch.
-                if (restoring || replaced), next?.matchesCensorTracks(of: item) == false { next = nil }
-            }
-            checks.append(SourceCheck(item: item, previous: current?.loadID, next: next, replacedFile: replaced))
-        }
-        return checks
     }
 
     /// Do not let a slow probe overwrite a later relink or another opener.
@@ -161,20 +201,21 @@ final class MediaLibrary {
 
     /// Probe a replacement without changing the source used by the player or export.
     func prepare(_ item: MediaItem) async -> Loaded {
-        let revision = await MediaFileIdentity.read(url(item))
-        return await probe(item, revision: revision)
-    }
-
-    private func probe(_ item: MediaItem, revision: MediaFileIdentity?) async -> Loaded {
-        let asset = AVURLAsset(url: url(item), options: [AVURLAssetPreferPreciseDurationAndTimingKey: true])
-        let video = try? await asset.loadTracks(withMediaType: .video).first
-        let audio = (try? await asset.loadTracks(withMediaType: .audio)) ?? []
-        let made = await MediaLibrary.load(asset, video: video, audio: audio, length: item.duration, fileIdentity: revision)
-        guard !Task.isCancelled, let revision, await MediaFileIdentity.read(asset.url) == revision else {
-            return Loaded(asset: asset, video: nil, audio: nil, naturalSize: .zero,
+        let path = url(item)
+        let revision = await MediaFileIdentity.read(path)
+        let made = await Self.readTracks(item, at: path, revision: revision)
+        guard !Task.isCancelled, let revision, await MediaFileIdentity.read(path) == revision else {
+            return Loaded(asset: made.asset, video: nil, audio: nil, naturalSize: .zero,
                           preferredTransform: .identity, length: item.duration)
         }
         return made
+    }
+
+    private static func readTracks(_ item: MediaItem, at url: URL, revision: MediaFileIdentity?) async -> Loaded {
+        let asset = AVURLAsset(url: url, options: [AVURLAssetPreferPreciseDurationAndTimingKey: true])
+        let video = try? await asset.loadTracks(withMediaType: .video).first
+        let audio = (try? await asset.loadTracks(withMediaType: .audio)) ?? []
+        return await load(asset, video: video, audio: audio, length: item.duration, fileIdentity: revision)
     }
 
     /// Keep a bounded set of recent sources so Undo and Redo can switch tracks before the
