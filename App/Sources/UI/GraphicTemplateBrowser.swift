@@ -311,31 +311,41 @@ private struct TemplateSettings: View {
                 get: { options[field: field.id] ?? field.defaultValue },
                 set: { options[field: field.id] = $0 }
             )
-            LabeledContent(field.title) {
+            let stacked = typeSize > .large || field.multiline
+            let row = stacked ? AnyLayout(VStackLayout(alignment: .leading, spacing: 2))
+                              : AnyLayout(HStackLayout(spacing: 8))
+            row {
+                Text(field.title)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityHidden(true)
                 HStack(spacing: 4) {
-                    TextField(field.title, text: value, axis: field.multiline ? .vertical : .horizontal)
+                    TextField(field.title, text: value, prompt: Text("Add text"), axis: field.multiline ? .vertical : .horizontal)
                         .focused($editingField, equals: field.id)
-                        .multilineTextAlignment(.trailing)
+                        .multilineTextAlignment(stacked ? .leading : .trailing)
                         .lineLimit(field.multiline ? 1...6 : 1...1)
-                        .frame(minHeight: 44)
+                        .frame(minWidth: 72, maxWidth: .infinity, minHeight: 44)
                         .accessibilityLabel(field.title)
                         .accessibilityIdentifier("template.field.\(field.id)")
-                    if editingField == field.id && !value.wrappedValue.isEmpty {
+                    // Clear a default before the keyboard shrinks the list.
+                    // Keep the text field and its button independently reachable.
+                    if !value.wrappedValue.isEmpty {
                         Button {
                             value.wrappedValue = ""
                             editingField = field.id
                         } label: {
                             Image(systemName: "xmark.circle.fill")
                                 .foregroundStyle(.secondary)
+                                .dynamicTypeSize(...DynamicTypeSize.accessibility3)
                                 .frame(width: 44, height: 44)
                                 .contentShape(Rectangle())
                         }
-                        .buttonStyle(.borderless)
+                        .buttonStyle(.plain)
                         .accessibilityLabel("Clear \(field.title)")
                         .accessibilityIdentifier("template.clear.\(field.id)")
                     }
                 }
             }
+            .accessibilityElement(children: .contain)
         }
         if template != .progressBar {
             Picker("Font", selection: $options.fontName) {

@@ -83,16 +83,20 @@ final class GraphicTemplateTests: XCTestCase {
         if !score.isHittable { app.swipeUp() }
         XCTAssertTrue(score.waitForHittable())
         XCTAssertEqual(score.value as? String, "3")
-        score.tap()
         let clear = app.buttons["template.clear.score1"]
         XCTAssertTrue(clear.waitForHittable())
+        XCTAssertEqual(clear.label, "Clear Left score")
+        assertMinimumTouchTarget(clear)
+        XCTAssertFalse(clear.frame.intersects(score.frame))
+        capture(app, "Replace a score before opening the keyboard")
         clear.tap()
         XCTAssertTrue(clear.waitForNonExistence(timeout: 5))
         XCTAssertTrue(score.waitForHittable())
-        score.tap()
+        // Clear should focus the same score without a second tap.
         score.typeText("8")
         let updated = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == '8'"), object: score)
         XCTAssertEqual(XCTWaiter.wait(for: [updated], timeout: 5), .completed)
+        XCTAssertTrue(clear.waitForHittable())
         capture(app, "Scoreboard custom score")
     }
 
