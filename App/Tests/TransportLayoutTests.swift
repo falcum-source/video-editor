@@ -2,6 +2,24 @@ import XCTest
 @testable import Editor
 
 final class TransportLayoutTests: XCTestCase {
+    func testPhoneFrameStepsKeepClockMarksAndHistoryVisible() throws {
+        let cases: [(Bool, Bool, CGFloat)] = [
+            (false, false, 375), (false, true, 419), (true, false, 463), (true, true, 507)
+        ]
+        for (markers, multicam, first) in cases {
+            func clock(_ width: CGFloat) -> CGFloat? {
+                TransportLayout(width: width, markers: markers, multicam: multicam).phoneStepClockWidth
+            }
+            for width in [280, 320, first - 0.5] { XCTAssertNil(clock(width)) }
+            let controls = 7 + (markers ? 2 : 0) + (multicam ? 1 : 0)
+            for width in [first, first + 0.5, first + 15, first + 90] {
+                let display = try XCTUnwrap(clock(width))
+                XCTAssertGreaterThanOrEqual(display, 63)
+                XCTAssertLessThanOrEqual(4 + display + CGFloat(controls) * 44, width)
+            }
+        }
+    }
+
     func testCompactTransportKeepsEachFixedButtonAndOneScrollingTarget() {
         for width: CGFloat in [141.6, 176, 220, 267, 268, 280, 320, 356, 375, 390, 400, 430] {
             for markers in [true, false] {
