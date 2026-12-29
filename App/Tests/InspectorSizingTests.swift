@@ -3,6 +3,32 @@ import XCTest
 @testable import Editor
 
 final class InspectorSizingTests: XCTestCase {
+    func testSplitInspectorsPreserveWidthsAndRestoreBothPanesAfterTyping() {
+        let compact = CGSize(width: 372, height: 108)
+        let split = InspectorSizing.Split(size: compact, headingHeight: 16, editing: false)
+        XCTAssertEqual(split.layout, .rows)
+        XCTAssertFalse(split.headings)
+        XCTAssertEqual(InspectorSizing.Split(size: compact, headingHeight: 16, editing: true).layout, .activeOnly)
+
+        for width: CGFloat in [280, 320, 372, 401.5, 402, 744] {
+            for height: CGFloat in [44, 80, 88, 89, 108, 132, 176, 177, 188, 208, 209, 354] {
+                for heading: CGFloat in [16, 24, 44] {
+                    for editing in [false, true] {
+                        let split = InspectorSizing.Split(size: CGSize(width: width, height: height),
+                                                          headingHeight: heading, editing: editing)
+                        let paneWidth = split.layout == .columns ? (width - 1) / 2 : width
+                        let paneHeight = split.layout == .rows ? (height - 1) / 2 : height
+                        let content = paneHeight - (split.headings ? heading : 0)
+                        XCTAssertGreaterThanOrEqual(paneWidth, 200)
+                        XCTAssertGreaterThanOrEqual(content, min(height, editing ? 88 : 44))
+                        XCTAssertEqual(split.layout == .columns, width >= 402)
+                        if height >= 177 { XCTAssertNotEqual(split.layout, .activeOnly) }
+                    }
+                }
+            }
+        }
+    }
+
     func testStudioWidthsKeepMoveBypassRemoveAndPrimaryKeysOnOneRow() {
         for width in stride(from: CGFloat(132), through: 245, by: 0.5) {
             let inset = InspectorSizing.inset(width: width)

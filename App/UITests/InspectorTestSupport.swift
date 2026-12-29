@@ -28,13 +28,24 @@ extension XCTestCase {
             var previousY: CGFloat?
             var stalled = false
             for _ in 0..<12 {
-                let view = inspector.frame, target = control.frame
-                viewport = view
-                guard view.height > 44, view.width > 20, !target.isEmpty else { break }
-                if target.minY >= view.minY && target.maxY <= view.maxY && control.isHittable {
+                let panel = inspector.frame, target = control.frame
+                guard panel.height > 44, panel.width > 20, !target.isEmpty else { break }
+                if target.minY >= panel.minY && target.maxY <= panel.maxY && control.isHittable {
                     if control.isEnabled { return }
                     break
                 }
+                // XCTest reports the whole ScrollView, including the inset
+                // under a docked keyboard. Don't start a drag on the keys.
+                var view = panel
+                let keyboard = app.keyboards.firstMatch
+                if keyboard.exists {
+                    let covered = panel.intersection(keyboard.frame)
+                    if !covered.isNull, covered.width >= panel.width - 1, covered.maxY >= panel.maxY - 1 {
+                        view.size.height = covered.minY - panel.minY
+                    }
+                }
+                viewport = view
+                guard view.height > 44 else { break }
                 let distance = target.midY - view.midY
                 guard abs(distance) > 6 else { break }
                 // Use this fresh frame for both the movement check and the next
@@ -50,8 +61,10 @@ extension XCTestCase {
                 let x = stalled ? 8 / view.width : 1 - 8 / view.width
                 let y: CGFloat = distance > 0 ? 0.82 : 0.18
                 let delta = min(0.64, abs(distance) / view.height)
-                let start = inspector.coordinate(withNormalizedOffset: CGVector(dx: x, dy: y))
-                let end = inspector.coordinate(withNormalizedOffset: CGVector(dx: x, dy: y + (distance > 0 ? -delta : delta)))
+                let fraction = view.height / panel.height
+                let start = inspector.coordinate(withNormalizedOffset: CGVector(dx: x, dy: y * fraction))
+                let endY = (y + (distance > 0 ? -delta : delta)) * fraction
+                let end = inspector.coordinate(withNormalizedOffset: CGVector(dx: x, dy: endY))
                 start.press(forDuration: 0.08, thenDragTo: end, withVelocity: .slow, thenHoldForDuration: 0.2)
             }
         }
