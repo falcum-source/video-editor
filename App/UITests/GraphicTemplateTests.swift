@@ -92,7 +92,7 @@ final class GraphicTemplateTests: XCTestCase {
         clear.tap()
         XCTAssertTrue(clear.waitForNonExistence(timeout: 5))
         XCTAssertTrue(score.waitForHittable())
-        score.tap()
+        // Clear should focus the same score without a second tap.
         score.typeText("8")
         let updated = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == '8'"), object: score)
         XCTAssertEqual(XCTWaiter.wait(for: [updated], timeout: 5), .completed)
