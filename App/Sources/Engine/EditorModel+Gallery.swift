@@ -18,11 +18,13 @@ final class GalleryImportProgress: ObservableObject {
     @Published private(set) var total = 0
 
     @Published private(set) var checking: (index: Int, count: Int)?
+    enum FinalStep { case cancelling, finishing }
+    @Published private(set) var finalStep: FinalStep?
     private(set) var isFiles = false
     /// Coordination and volume clones do not report byte counts. Animate
     /// while waiting for the provider instead of showing a stuck zero bar.
     var displayedFraction: Double? {
-        if checking != nil { return nil }
+        if checking != nil || finalStep != nil { return nil }
         let completed = Double(max(0, current - 1)) / Double(max(1, total))
         return isFiles && fraction <= completed ? nil : fraction
     }
@@ -36,18 +38,22 @@ final class GalleryImportProgress: ObservableObject {
         canCancel = true
     }
 
-    func cancel() {
+    func cancel(generation expected: UUID? = nil) {
+        if let expected, expected != generation || !canCancel { return }
         job?.cancel()
         finishCopying()
     }
 
     func finishCopying() {
+        // Both cancellation and publishing detach the task. Preserve the reason through cleanup.
+        if let job { finalStep = job.isCancelled ? .cancelling : .finishing }
         generation = UUID()
         job = nil
         canCancel = false
     }
 
     func begin(_ count: Int, files: Bool = false) {
+        finalStep = nil
         isFiles = files
         generation = UUID()
         total = count; current = 0; fraction = 0; isRunning = true
@@ -72,6 +78,7 @@ final class GalleryImportProgress: ObservableObject {
     func end() {
         finishCopying()
         checking = nil
+        finalStep = nil
         isRunning = false; fraction = 1
     }
 
