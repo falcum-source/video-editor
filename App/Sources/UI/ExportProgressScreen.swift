@@ -1,14 +1,34 @@
 import SwiftUI
 
+/// Direct exports live only as long as their job. The queue owns its own copies.
+/// The engine checks file metadata off the main thread, even for large movies.
+struct DirectExportFile: Equatable {
+    let url: URL
+    private let revision: MediaFileIdentity
+
+    @MainActor
+    static func available(for job: ExportJob) async -> Self? {
+        guard let url = job.shareURL, let folder = job.temporaryExport?.folder,
+              url.deletingLastPathComponent() == folder,
+              let revision = await MediaFileIdentity.read(url), revision.byteCount > 0 else { return nil }
+        return Self(url: url, revision: revision)
+    }
+}
+
 struct ExportProgressScreen: View {
     @ObservedObject var job: ExportJob
+    let previous: DirectExportFile?
     let editSettings: () -> Void
+    @Environment(\.scenePhase) private var phase
+    @State private var file: DirectExportFile?
+    @State private var unavailable = false
+    @State private var copying = false
     @Environment(\.dismiss) private var dismiss
     @State private var cancelling = false
     @State private var saving = false
     @State private var saveError: String?
 
-    private var busy: Bool { job.state.isRunning || saving }
+    private var busy: Bool { job.state.isRunning || saving || copying }
 
     var body: some View {
         NavigationStack {
@@ -35,29 +55,12 @@ struct ExportProgressScreen: View {
                         .disabled(cancelling)
                     }
                 case .finished:
-                    Section {
-                        if job.kind != .audio {
-                            Button(action: save) {
-                                Label(saveLabel, systemImage: job.savedToPhotos ? "checkmark" : "photo")
-                                    .frame(minHeight: 44)
-                            }
-                            .disabled(saving || job.savedToPhotos)
-                            if let saveError {
-                                Text(saveError).foregroundStyle(.orange)
-                            }
-                        }
-                        if let url = job.shareURL {
-                            ShareLink(item: url) {
-                                Label(shareLabel,
-                                      systemImage: "square.and.arrow.up")
-                                    .frame(minHeight: 44)
-                            }
-                            .disabled(saving)
-                        }
-                    } header: {
-                        Text("Export complete")
-                    } footer: {
-                        Text("Save a copy before closing. The next export replaces the temporary file.")
+                    if unavailable {
+                        retry("This temporary file is no longer available. Export again to save a copy.")
+                    } else if let file {
+                        completed(file.url)
+                    } else {
+                        ProgressView("Checking export…")
                     }
                 case .cancelled:
                     retry("Export cancelled.")
@@ -68,12 +71,59 @@ struct ExportProgressScreen: View {
             .navigationTitle("Export")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("Done") { dismiss() }.frame(minHeight: 44).disabled(busy)
+                ToolbarItem(placement: previous == nil ? .confirmationAction : .cancellationAction) {
+                    Button(previous == nil ? "Done" : "Back") {
+                        if previous == nil { dismiss() } else { editSettings() }
+                    }
+                    .frame(minWidth: 44, minHeight: 44).disabled(busy)
                 }
             }
         }
         .interactiveDismissDisabled(busy)
+        .sheet(isPresented: $copying) {
+            if let file { ArchiveCopyPicker(url: file.url, isPresented: $copying) }
+        }
+        .task(id: phase == .active ? job.shareURL : nil) {
+            guard phase == .active, job.state == .finished else { return }
+            let current = await DirectExportFile.available(for: job)
+            guard !Task.isCancelled else { return }
+            // Recheck the same file after a trip to Settings or Files.
+            let expected = file ?? previous
+            if let current, expected == nil || expected == current {
+                file = current
+            } else {
+                unavailable = true
+            }
+        }
+    }
+
+    private func completed(_ url: URL) -> some View {
+        Section {
+            Button { copying = true } label: {
+                Label("Save to Files", systemImage: "folder").frame(minHeight: 44)
+            }
+            if job.kind != .audio {
+                Button(action: save) {
+                    Label(saveLabel, systemImage: job.savedToPhotos ? "checkmark" : "photo")
+                        .frame(minHeight: 44)
+                }
+                .disabled(job.savedToPhotos)
+                if let saveError {
+                    Text(saveError).foregroundStyle(.orange)
+                }
+            }
+            ShareLink(item: url) {
+                Label(shareLabel, systemImage: "square.and.arrow.up").frame(minHeight: 44)
+            }
+        } header: {
+            Text(previous == nil ? "Export complete" : "Last export")
+        } footer: {
+            if previous != nil {
+                Text("This copy does not include edits made after export.")
+            }
+            Text("Save a copy before closing this project or starting another export.")
+        }
+        .disabled(saving)
     }
 
     private var status: String {

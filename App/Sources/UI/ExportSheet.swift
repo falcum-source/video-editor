@@ -22,6 +22,8 @@ struct ExportSheet: View {
     @State private var reviewWords = false
     @State private var recordingReviews: [RecordingReview] = []
     @State private var job: ExportJob?
+    @Environment(\.scenePhase) private var phase
+    @State private var previous: DirectExportFile?
     @State private var burnIn = true
     @State private var embedSubtitles = false
     @State private var subtitleTrack: UUID?
@@ -34,13 +36,15 @@ struct ExportSheet: View {
 
     var body: some View {
         if let job {
-            ExportProgressScreen(job: job) { self.job = nil }
+            let restored = previous?.url == job.shareURL ? previous : nil
+            ExportProgressScreen(job: job, previous: restored) { self.job = nil }
         } else {
             NavigationStack {
                 Form {
                     if !recordingReviews.isEmpty {
                         ExportRecordingReview(model: model, reviews: $recordingReviews)
                     }
+                    lastExport
                     Section(model.rootProject.name) {
                         Picker("Export type", selection: $audioOnly) {
                             Text("Video").tag(false)
@@ -128,6 +132,29 @@ struct ExportSheet: View {
             }
             .onAppear {
                 if let current = model.exportJob, current.state.isRunning { job = current }
+            }
+            .task(id: phase) {
+                guard phase == .active, let last = model.exportJob, last.state == .finished else { return }
+                let candidate = await DirectExportFile.available(for: last)
+                guard !Task.isCancelled, last === model.exportJob else { return }
+                previous = candidate
+            }
+        }
+    }
+
+    @ViewBuilder private var lastExport: some View {
+        if let previous, let last = model.exportJob, last.shareURL == previous.url {
+            Section {
+                Button {
+                    guard last === model.exportJob else { self.previous = nil; return }
+                    job = last
+                } label: {
+                    Label("Save or share last export", systemImage: "square.and.arrow.up")
+                        .frame(minHeight: 44)
+                }
+                .accessibilityIdentifier("export.previous")
+            } footer: {
+                Text(previous.url.lastPathComponent).lineLimit(1).truncationMode(.middle)
             }
         }
     }
