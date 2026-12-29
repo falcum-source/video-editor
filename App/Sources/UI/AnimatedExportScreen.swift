@@ -5,6 +5,7 @@ struct AnimatedExportScreen: View {
     @ObservedObject var model: EditorModel
     @Binding var job: ExportJob?
     @State private var recordingReviews: [RecordingReview] = []
+    @Environment(\.dynamicTypeSize) private var typeSize
     @State private var settings: AnimatedExportSettings
     private let formats: [AnimatedImageFormat]
 
@@ -50,6 +51,11 @@ struct AnimatedExportScreen: View {
                                 .frame(minHeight: 44)
                                 .accessibilityLabel("Animation frame rate")
                                 .accessibilityValue("\(Int(settings.fps)) fps")
+                        }
+                        // Keep the action reachable when the warning fills a short screen.
+                        if typeSize.isAccessibilitySize, let span = settings.range.resolve(in: model.rootProject),
+                           limited(span) {
+                            frameNotice
                         }
                         Stepper(value: $settings.loopCount, in: 0...65_535) {
                             Text(settings.loopCount == 0 ? "Loop forever" : "Loops · \(settings.loopCount)")
@@ -104,25 +110,36 @@ struct AnimatedExportScreen: View {
         }
     }
 
+    private func limited(_ span: EditorCore.TimeRange) -> Bool {
+        // Match the first omitted frame's timestamp, including rounding to whole flicks.
+        let next = Time(seconds: Double(AnimatedExportSettings.maxFrames) / settings.clampedFPS)
+        return next < span.duration
+    }
+
+    private var frameNotice: some View {
+        Text("Only the first \(AnimatedExportSettings.maxFrames) frames will export. Lower the frame rate or choose a shorter range.")
+            .font(.footnote).foregroundStyle(.orange)
+            .fixedSize(horizontal: false, vertical: true)
+    }
+
     private var exportBar: some View {
         let project = model.rootProject
         let limit = AnimatedExportSettings.maxFrames
         return VStack(spacing: 6) {
-            if let span = settings.range.resolve(in: project), let bytes = model.animatedExportEstimate(settings) {
+            if let span = settings.range.resolve(in: project) {
+                // A resolved range always has a first frame. Build the frame list only once per slider tick.
+                let bytes = settings.estimatedFileSize(project: project)
                 let size = ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file)
                 // The renderer stops at the frame cap even when the chosen range extends beyond it.
-                let limited = span.duration.seconds * settings.fps > Double(limit)
-                if limited {
-                    Text("Only the first \(limit) frames will export. Lower the frame rate or choose a shorter range.")
-                        .font(.footnote).foregroundStyle(.orange)
-                }
+                let capped = limited(span)
+                if capped && !typeSize.isAccessibilitySize { frameNotice }
                 LabeledContent("Estimated size", value: size)
                     .fontWeight(.semibold)
                     .accessibilityElement(children: .ignore)
                     .accessibilityLabel("Estimated size")
                     .accessibilityValue(size)
                     .accessibilityIdentifier("Animation estimate")
-                let action = limited ? "Export first \(limit) frames" : "Export \(settings.format.title)"
+                let action = capped ? "Export first \(limit) frames" : "Export \(settings.format.title)"
                 Button {
                     guard job == nil else { return }
                     job = model.exportAnimated(settings: settings)

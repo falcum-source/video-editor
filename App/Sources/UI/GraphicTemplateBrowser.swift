@@ -335,6 +335,7 @@ private struct TemplateSettings: View {
                         } label: {
                             Image(systemName: "xmark.circle.fill")
                                 .foregroundStyle(.secondary)
+                                .dynamicTypeSize(...DynamicTypeSize.accessibility3)
                                 .frame(width: 44, height: 44)
                                 .contentShape(Rectangle())
                         }

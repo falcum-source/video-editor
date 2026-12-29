@@ -224,7 +224,7 @@ extension EditorModel {
     /// videos from before those were read) and keeps them in the project, with no undo step. Runs after opening and
     /// importing. The files are read off the main thread (`MediaDetailsReader.read` isn't main-actor isolated).
     @MainActor
-    func fillMediaDetails(for batch: [MediaItem]? = nil) async {
+    func fillMediaDetails(for batch: [MediaItem]? = nil, revisions: [String: MediaFileIdentity] = [:]) async {
         let missing = (batch ?? rootProject.media).filter { item in
             item.hasFile && !item.fileName.isEmpty
                 && (rootProject.panel.entry(item.id)?.details == nil || (item.kind == .video && item.color == nil))
@@ -237,21 +237,22 @@ extension EditorModel {
                 found.append((item.id, item.fileName, result))
             }
         }
-        guard !found.isEmpty, !isGone else { return }
-        // A linked move checks its starting snapshot again on release.
-        // Leave that snapshot intact until the gesture ends or is cancelled.
-        if batch != nil, isDragging {
-            waitingDetails += found
-            return
+        // The first recording can change at the same path while a later
+        // recording is being read. Check the original batch off the main actor.
+        if !revisions.isEmpty {
+            let changed = await Task.detached(priority: Task.currentPriority) { [folder = library.folder] in
+                Set(revisions.compactMap { name, revision in
+                    MediaFileIdentity.readOnWorker(folder.appendingPathComponent(name)) == revision ? nil : name
+                })
+            }.value
+            found.removeAll { changed.contains($0.fileName) }
         }
-        applyMediaDetails(found)
-    }
-
-    func applyMediaDetails(_ found: [ScannedDetail]) {
+        guard !found.isEmpty, !isGone else { return }
         // Edits made while the scan ran usually share their media and bins.
         // Reuse only an exact match within this one history amendment.
         var last: (media: [MediaItem], panel: ProjectPanel, updated: [MediaItem], details: ProjectPanel)?
-        amendWithoutUndo { project in
+        let before = rootProject
+        amendWithoutUndo(afterDrag: true) { project in
             if let last, project.media == last.media, project.panel == last.panel {
                 project.media = last.updated
                 if last.panel != last.details { project.panel = last.details }
@@ -271,6 +272,13 @@ extension EditorModel {
                 if project.media[m].color == nil, let color = entry.result.color { project.media[m].color = color }
             }
             last = (media, panel, project.media, project.panel)
+        }
+        // File details may arrive during a local Project drag. Only let the
+        // drag follow a panel-only scan, never changed media or an edit.
+        if before.panel != rootProject.panel {
+            var scanned = before
+            scanned.panel = rootProject.panel
+            if scanned == rootProject { scannedPanel.send((before, scanned)) }
         }
     }
 
