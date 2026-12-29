@@ -269,6 +269,12 @@ final class ClipboardEngineTests: XCTestCase {
         let model = EditorModel(project: project, store: makeStore(), exportOnly: true)
         defer { model.release() }
 
+        let sound = try XCTUnwrap(project.audioTracks[0].clips.first)
+        for id in [ids[0], sound.id] {
+            model.select(id)
+            XCTAssertEqual(model.selection, id)
+            XCTAssertEqual(model.selectedIDs, [ids[0], sound.id])
+        }
         model.select(ids[4])
         XCTAssertEqual(model.selectedIDs, project.selectionClosure([ids[4]]))
         let request = [UUID(), ids[17], ids[17], ids[6], ids[5], ids[4], ids[3], UUID()]
