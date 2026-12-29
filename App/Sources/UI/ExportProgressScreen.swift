@@ -8,9 +8,7 @@ struct DirectExportFile: Equatable {
 
     @MainActor
     static func available(for job: ExportJob) async -> Self? {
-        guard let url = job.shareURL, let folder = job.temporaryExport?.folder,
-              url.deletingLastPathComponent() == folder,
-              let revision = await MediaFileIdentity.read(url), revision.byteCount > 0 else { return nil }
+        guard let url = job.shareURL, let revision = await job.temporaryExport?.verified(url) else { return nil }
         return Self(url: url, revision: revision)
     }
 }
@@ -22,13 +20,14 @@ struct ExportProgressScreen: View {
     @Environment(\.scenePhase) private var phase
     @State private var file: DirectExportFile?
     @State private var unavailable = false
+    @State private var checkingCopy = false
     @State private var copying = false
     @Environment(\.dismiss) private var dismiss
     @State private var cancelling = false
     @State private var saving = false
     @State private var saveError: String?
 
-    private var busy: Bool { job.state.isRunning || saving || copying }
+    private var busy: Bool { job.state.isRunning || saving || checkingCopy || copying }
 
     var body: some View {
         NavigationStack {
@@ -83,8 +82,15 @@ struct ExportProgressScreen: View {
         .sheet(isPresented: $copying) {
             if let file { ArchiveCopyPicker(url: file.url, isPresented: $copying) }
         }
-        .task(id: phase == .active ? job.shareURL : nil) {
-            guard phase == .active, job.state == .finished else { return }
+        .task(id: checkingCopy) {
+            guard checkingCopy else { return }
+            defer { checkingCopy = false }
+            let current = await DirectExportFile.available(for: job)
+            guard !Task.isCancelled, phase == .active else { return }
+            if let current, current == file { copying = true } else { unavailable = true }
+        }
+        .task(id: phase == .active && !copying && !saving ? job.shareURL : nil) {
+            guard phase == .active, !copying, !saving, job.state == .finished else { return }
             let current = await DirectExportFile.available(for: job)
             guard !Task.isCancelled else { return }
             // Recheck the same file after a trip to Settings or Files.
@@ -99,7 +105,7 @@ struct ExportProgressScreen: View {
 
     private func completed(_ url: URL) -> some View {
         Section {
-            Button { copying = true } label: {
+            Button { checkingCopy = true } label: {
                 Label("Save to Files", systemImage: "folder").frame(minHeight: 44)
             }
             if job.kind != .audio {
@@ -123,7 +129,7 @@ struct ExportProgressScreen: View {
             }
             Text("Save a copy before closing this project or starting another export.")
         }
-        .disabled(saving)
+        .disabled(saving || checkingCopy)
     }
 
     private var status: String {
