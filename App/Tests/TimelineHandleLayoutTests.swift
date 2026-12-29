@@ -39,6 +39,26 @@ final class TimelineHandleLayoutTests: XCTestCase {
         }
     }
 
+    func testCoveredClipUsesTheExactPlayheadAtBothEdges() {
+        let rate = FrameRate.ntsc24
+        let item = UUID()
+        let left = Clip(mediaID: item, start: .zero, duration: rate.frame)
+        let selected = Clip(mediaID: item, start: left.end, duration: rate.time(ofFrame: 16))
+        let right = Clip(mediaID: item, start: selected.end, duration: rate.frame)
+        let scale = TimelineScale(rate: rate, duration: right.end)
+        let padding: CGFloat = 151 // Half the scrolling width on a phone.
+        func hit(_ x: CGFloat, start: Bool) -> UUID? {
+            scale.coveredClip(in: [left, selected, right], at: x, under: (x - 22)..<(x + 22),
+                              beside: selected, start: start, padding: padding)?.id
+        }
+        let first = padding + scale.x(selected.start)
+        let last = padding + scale.x(selected.end)
+        XCTAssertEqual(hit(first.nextDown, start: true), left.id)
+        XCTAssertNil(hit(first, start: true))
+        XCTAssertNil(hit(last.nextDown, start: false))
+        XCTAssertEqual(hit(last, start: false), right.id)
+    }
+
     func testHeaderAndBothHandleRowsStayReachableAtSequenceMinimum() throws {
         let height = PanelLayout.contentHeight(.sequence) - 44 - 56 - 44
         for gutter: CGFloat in [88, 94] {
