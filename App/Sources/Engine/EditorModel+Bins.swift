@@ -250,7 +250,7 @@ extension EditorModel {
         guard !found.isEmpty, !isGone else { return }
         // A linked move checks its starting snapshot again on release.
         // Leave that snapshot intact until the gesture ends or is cancelled.
-        if batch != nil, isDragging {
+        if isDragging {
             waitingDetails += found
             return
         }
