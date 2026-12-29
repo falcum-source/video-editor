@@ -280,7 +280,7 @@ struct SplitHint {
 
 // Keep the hint outside the scrolling tool strip so it can wrap on narrow phones.
 struct SplitHintBanner: View {
-    let model: EditorModel
+    @ObservedObject var model: EditorModel
     @Binding var hint: SplitHint?
 
     var body: some View {
@@ -295,8 +295,11 @@ struct SplitHintBanner: View {
                 .padding(6)
                 .allowsHitTesting(false)
                 .accessibilityIdentifier("editor.splitHint")
-                .onReceive(model.editorTimelineChanges) { _ in self.hint = nil }
-                .onReceive(model.$selection.removeDuplicates().dropFirst()) { _ in self.hint = nil }
+                // A background media scan can update history before the first
+                // hint has been read. Only a timeline change makes it obsolete.
+                .onChange(of: model.project.tracks) { _, _ in self.hint = nil }
+                .onChange(of: model.timelinePath) { _, _ in self.hint = nil }
+                .onChange(of: model.selection) { _, _ in self.hint = nil }
                 .onReceive(model.player.$time.removeDuplicates().dropFirst()) { _ in
                     if !model.player.isPlaying { self.hint = nil }
                 }

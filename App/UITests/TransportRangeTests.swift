@@ -91,7 +91,7 @@ final class TransportRangeTests: XCTestCase {
         defer { device.orientation = before }
 
         let app = XCUIApplication()
-        app.launchArguments = ["-demo"]
+        app.launchArguments = ["-demo", "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryM"]
         app.launch()
         XCTAssertTrue(app.buttons["editor.play"].waitForHittable(timeout: 30))
         let clock = app.staticTexts["editor.timecode"]
