@@ -521,6 +521,12 @@ final class TimelineSurface: UIView, UIScrollViewDelegate {
     }
 
     func changeZoom(_ step: TimelineZoom.Step) {
+        if scrubbing, let model, let zoom, zoom.surface === self {
+            // A second finger can tap Fit while a swipe is still moving.
+            // Apply it at the final playhead, just like a keyboard shortcut.
+            zoom.request(step, in: model)
+            return
+        }
         guard canZoom else { return }
         model?.player.pause()
         applyZoom(step)
