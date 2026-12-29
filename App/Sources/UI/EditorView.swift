@@ -52,6 +52,8 @@ struct EditorView: View {
     // Older versions saved the compact split separately. A pre-existing phone or portrait
     // setting must never opt an iPad into a third column on upgrade.
     @AppStorage("workspace.splitEffects") private var splitEffects = false
+    @State private var effectInputPanel: Tab?
+    @ScaledMetric(relativeTo: .caption) private var effectHeading: CGFloat = 16
     @AppStorage("workspace.explicitLandscapeSplit") private var requestedLandscapeSplit = false
     @AppStorage("workspace.timelineFirst") private var timelineFirst = false
     @AppStorage("workspace.browserRight") private var browserRight = false
@@ -632,21 +634,42 @@ struct EditorView: View {
 
     private var mobileEffects: some View {
         GeometryReader { area in
-            let stacked = area.size.width < 402
-            let layout = stacked ? AnyLayout(VStackLayout(spacing: 0)) : AnyLayout(HStackLayout(spacing: 0))
+            let split = InspectorSizing.Split(size: area.size, headingHeight: effectHeading,
+                                              editing: effectInputPanel != nil)
+            let layout = switch split.layout {
+            case .rows: AnyLayout(VStackLayout(spacing: 0))
+            case .columns: AnyLayout(HStackLayout(spacing: 0))
+            case .activeOnly: AnyLayout(ZStackLayout())
+            }
+            // Keep both scroll positions and the TextField itself alive when
+            // the keyboard changes the layout. Never change the saved split.
             layout {
                 ForEach([false, true], id: \.self) { controls in
-                    if controls { Divider() }
+                    let pane: Tab = controls ? .controls : .effects
+                    let hidden = split.layout == .activeOnly && (effectInputPanel ?? tab) != pane
+                    if controls && split.layout != .activeOnly { Divider() }
                     VStack(spacing: 0) {
-                        Text(controls ? "Effect Controls" : "Effects")
-                            .font(.caption.bold()).foregroundStyle(Studio.sky)
-                            .accessibilityAddTraits(.isHeader)
+                        if split.headings {
+                            Text(pane.rawValue)
+                                .font(.caption.bold()).foregroundStyle(Studio.sky)
+                                .lineLimit(1).minimumScaleFactor(0.7)
+                                .frame(height: effectHeading)
+                                .accessibilityAddTraits(.isHeader)
+                        }
                         effectsPanel(controls: controls, paired: true)
                     }
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .opacity(hidden ? 0 : 1)
+                    .allowsHitTesting(!hidden)
+                    .accessibilityHidden(hidden)
+                    .onPreferenceChange(ProjectInputActive.self) { active in
+                        if active { effectInputPanel = pane }
+                        else if effectInputPanel == pane { effectInputPanel = nil }
+                    }
                 }
             }
         }
+        .onDisappear { effectInputPanel = nil }
     }
 
     private func tabs(first: Tab, separate: Bool = false) -> some View {
@@ -681,7 +704,7 @@ struct EditorView: View {
         GeometryReader { area in
             // Effects already scrolls. Giving it a second, fixed-height scroll
             // view hides the last controls behind the keyboard in Split View.
-            let inspector = !docked && !splitEffects && (tab == .effects || tab == .controls)
+            let inspector = !docked && (tab == .effects || tab == .controls)
             let mode = SequenceViewport(height: area.size.height, joined: joined, inspector: inspector)
             let minimum = PanelLayout.contentHeight(.sequence)
             let body = sequenceBody(docked: docked, compact: compact, joined: joined)

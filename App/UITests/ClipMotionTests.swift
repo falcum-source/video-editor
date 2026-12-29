@@ -51,19 +51,35 @@ final class ClipMotionTests: XCTestCase {
 
     @MainActor
     func testScaleEntryInLandscape() {
+        scaleEntryInLandscape(split: false)
+    }
+
+    @MainActor
+    func testScaleEntryWithBothEffectsPanels() {
+        scaleEntryInLandscape(split: true)
+    }
+
+    @MainActor
+    private func scaleEntryInLandscape(split: Bool) {
         continueAfterFailure = false
         let orientation = XCUIDevice.shared.orientation
         defer { XCUIDevice.shared.orientation = orientation }
         XCUIDevice.shared.orientation = .landscapeLeft
         let app = XCUIApplication()
-        app.launchArguments = ["-demo"]
+        app.launchArguments = ["-demo", "-workspace.splitEffects", split ? "YES" : "NO"]
         app.launch()
         XCTAssertTrue(app.buttons["editor.play"].waitForHittable(timeout: 30))
         let red = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Red,'")).firstMatch
         XCTAssertTrue(red.waitForHittable())
         if !red.isSelected { red.tap() }
         app.buttons["Effect Controls"].tap()
-        let scale = enterScale("75", in: app)
+        let browser = app.scrollViews["editor.effectBrowser"].firstMatch
+        if split {
+            XCTAssertTrue(browser.appears(within: 5))
+            scrollInspectorTo(app.buttons["Motion settings"], in: app)
+        }
+        let scale = enterScale(split ? "80" : "75", in: app)
+        if split { XCTAssertTrue(browser.appears(within: 5)) }
         undoInspectorEdit(app, expecting: "Scale")
         XCTAssertEqual(scale.value as? String, "100")
     }
@@ -88,6 +104,12 @@ final class ClipMotionTests: XCTestCase {
         XCTAssertTrue(apply.appears(within: 4))
         scale.typeText(value)
         XCTAssertTrue(apply.waitForHittable())
+        assertMinimumTouchTarget(apply)
+        let keyboard = app.keyboards.firstMatch
+        if keyboard.exists {
+            XCTAssertFalse(keyboard.frame.intersects(apply.frame.insetBy(dx: 0.5, dy: 0.5)))
+            XCTAssertFalse(keyboard.frame.intersects(scale.frame.insetBy(dx: 0.5, dy: 0.5)))
+        }
         let entry = XCTAttachment(screenshot: app.editorScreenshot())
         entry.name = "Scale entry at \(value) percent"
         entry.lifetime = .keepAlways

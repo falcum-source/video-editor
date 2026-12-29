@@ -1,6 +1,22 @@
 import Foundation
 
 enum InspectorSizing {
+    /// Each pane scrolls vertically. A narrow split keeps the whole width
+    /// for the active pane while a keyboard leaves too little room for both.
+    struct Split {
+        enum Layout { case columns, rows, activeOnly }
+        let layout: Layout
+        let headings: Bool
+
+        init(size: CGSize, headingHeight: CGFloat, editing: Bool) {
+            let stacked = size.width < 402
+            let height = stacked ? (size.height - 1) / 2 : size.height
+            let needed: CGFloat = editing ? 88 : 44
+            layout = !stacked ? .columns : height < needed ? .activeOnly : .rows
+            headings = height >= needed + headingHeight
+        }
+    }
+
     /// Keep three complete action targets across the main inspector at
     /// the smallest Studio Wide sizes. Nested groups can be narrower.
     static func inset(width: CGFloat) -> CGFloat {
