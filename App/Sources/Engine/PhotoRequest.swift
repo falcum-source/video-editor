@@ -127,7 +127,7 @@ struct PhotoImportReport {
     mutating func record(_ error: Error, item: Int) {
         if PhotoImportIssue.cancelled(error) {
             cancelled += 1
-        } else if (error as? CocoaError)?.code == .fileWriteOutOfSpace {
+        } else if EditorModel.isOutOfSpace(error) {
             problem = "Storage is full. Free up space before importing more media."
         } else if problem == nil {
             let reason = PhotoImportIssue.needsDownload(error) ? PhotoImportIssue.unavailable : error.localizedDescription

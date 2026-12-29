@@ -1091,7 +1091,7 @@ final class EditorModel: ObservableObject {
     }
 
     static func isOutOfSpace(_ error: Error) -> Bool {
-        (error as? CocoaError)?.code == .fileWriteOutOfSpace
+        ExportError.isStorageFull(error)
     }
 
     /// The project's name without what a file name can't hold.
