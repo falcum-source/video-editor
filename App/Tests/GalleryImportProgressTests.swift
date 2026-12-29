@@ -26,18 +26,34 @@ final class GalleryImportProgressTests: XCTestCase {
         progress.begin(1)
         let first = Task<Void, Never> { try? await Task.sleep(for: .seconds(30)) }
         progress.attach(first)
+        let previous = progress.generation
+        progress.checkingItem(0, count: 1)
         XCTAssertTrue(progress.canCancel)
-        progress.cancel()
+        progress.cancel(generation: previous)
         XCTAssertTrue(first.isCancelled)
         XCTAssertFalse(progress.canCancel)
+        XCTAssertEqual(progress.finalStep, .cancelling)
+        progress.finishCopying()
+        XCTAssertEqual(progress.finalStep, .cancelling)
         progress.end()
+        XCTAssertNil(progress.finalStep)
 
         progress.begin(1)
         let committing = Task<Void, Never> { try? await Task.sleep(for: .seconds(30)) }
         defer { committing.cancel() }
         progress.attach(committing)
+        progress.item(0)
+        progress.within(0, 0.6)
+        let current = progress.generation
+        progress.cancel(generation: previous)
+        XCTAssertTrue(progress.canCancel)
+        XCTAssertNil(progress.finalStep)
+        XCTAssertEqual(progress.displayedFraction, 0.6)
         progress.finishCopying()
+        progress.cancel(generation: current)
         progress.cancel()
+        XCTAssertEqual(progress.finalStep, .finishing)
+        XCTAssertNil(progress.displayedFraction)
         XCTAssertFalse(committing.isCancelled)
         XCTAssertFalse(progress.canCancel)
         progress.end()
