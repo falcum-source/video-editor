@@ -112,8 +112,8 @@ enum GalleryFetch {
                 try? FileManager.default.removeItem(at: folder)
                 try Task.checkCancellation()
                 if let failure = error as? PhotoMovieWriter.WriteFailure { throw failure.underlying }
-                if PhotoImportIssue.cancelled(error) || PhotoImportIssue.needsDownload(error)
-                    || (error as? CocoaError)?.code == .fileWriteOutOfSpace { throw error }
+                if PhotoImportIssue.cancelled(error) || EditorModel.isOutOfSpace(error)
+                    || PhotoImportIssue.needsDownload(error) { throw error }
                 importLog.error("Video resource copy failed, trying the AVAsset: \(String(describing: error), privacy: .private)")
             }
         }

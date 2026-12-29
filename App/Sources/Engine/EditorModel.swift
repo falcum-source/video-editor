@@ -170,7 +170,11 @@ final class EditorModel: ObservableObject {
     private var lastLivePreview: TimeInterval = 0
     /// Media whose import finished during a drag: it goes on the timeline when the drag is over, where it was
     /// meant to go (nil: the playhead and the first free track).
-    private var waitingMedia: [(items: [MediaItem], time: Time?, track: UUID?, path: [UUID])] = []
+    private var waitingMedia: [(items: [MediaItem], time: Time?, track: UUID?, path: [UUID],
+                                revisions: [String: MediaFileIdentity])] = []
+    typealias ScannedDetail = (id: UUID, fileName: String, result: MediaDetailsReader.Result)
+    let scannedPanel = PassthroughSubject<(before: Project, after: Project), Never>()
+    private var waitingMetadata: [(inout Project) -> Void] = []
     /// The change being shown came from background work (file details read, a proxy or reversed copy ready, render
     /// cache files), not from the user: while playing, the player keeps its timeline (`rebuildWaits`).
     private var backgroundChange = false
@@ -386,7 +390,13 @@ final class EditorModel: ObservableObject {
 
     /// Changes the project in every undo and redo state, with no undo step of its own: for facts read from media
     /// files (`Project.setDetails`). When it leaves the media items as they were, the player keeps its timeline.
-    func amendWithoutUndo(_ change: (inout Project) -> Void) {
+    func amendWithoutUndo(afterDrag: Bool = false, _ change: @escaping (inout Project) -> Void) {
+        // The timeline revalidates the original project snapshot at release.
+        // A background scan must not invalidate an otherwise valid move.
+        if afterDrag, isDragging {
+            waitingMetadata.append(change)
+            return
+        }
         let before = rootProject
         let wasShown = shown == project
         history.amendEverywhere(change)
@@ -599,7 +609,7 @@ final class EditorModel: ObservableObject {
         // and the sound tracks of files from before those were noted (EditorModel+AudioStreams.swift).
         Task { @MainActor in
             await self.fillMediaDetails()
-            await self.fillAudioStreams()
+            await self.fillAudioStreams(for: self.rootProject.media, afterDrag: true)
         }
     }
 
@@ -681,6 +691,7 @@ final class EditorModel: ObservableObject {
             return []
         }
         var items: [MediaItem] = []
+        var revisions: [String: MediaFileIdentity] = [:]
         for (media, verified) in zip(staged, intact) {
             guard verified else {
                 library.discard(media)
@@ -688,6 +699,7 @@ final class EditorModel: ObservableObject {
             }
             if let playback = media.playback { library.install(playback, for: media.item.id) }
             items.append(media.item)
+            revisions[media.item.fileName] = media.revision
         }
         if items.count < staged.count {
             message = "Added \(items.count) of \(staged.count) items. Some files changed or disappeared during import."
@@ -695,12 +707,26 @@ final class EditorModel: ObservableObject {
         guard !items.isEmpty else { return [] }
         if dragStart == nil {
             addToTimeline(items, at: time, track: track, path: destination)
+            // Dates and codec labels can arrive while editing. If the first
+            // probe missed picture information, finish that check before export.
+            if items.contains(where: { item in
+                item.kind == .video && (item.color == nil || item.frameRate == nil || item.width == 0 || item.height == 0)
+            }) {
+                await fillMediaDetails(for: items, revisions: revisions)
+            } else {
+                scheduleImportDetails(items, revisions: revisions)
+            }
         } else {
             // A drag takes every change into its own undo step, and can still be cancelled: this waits for its end.
-            waitingMedia.append((items, time, track, destination))
+            waitingMedia.append((items, time, track, destination, revisions))
         }
-        await fillMediaDetails()
         return items.map(\.id)
+    }
+
+    private func scheduleImportDetails(_ items: [MediaItem], revisions: [String: MediaFileIdentity]) {
+        Task(priority: .utility) { @MainActor [weak self] in
+            await self?.fillMediaDetails(for: items, revisions: revisions)
+        }
     }
 
     /// Removes what an import copied in for a project that was deleted meanwhile.
@@ -762,7 +788,7 @@ final class EditorModel: ObservableObject {
         // The files are in the project all the same; they just couldn't go on the timeline.
         if let locked { message = EditorModel.lockedMessage(locked) }
         // The picker can finish after the scene's background save. Commit the
-        // accepted batch before awaiting metadata or reporting completion.
+        // accepted batch before reading optional details or reporting completion.
         saveNow()
     }
 
@@ -781,7 +807,19 @@ final class EditorModel: ObservableObject {
             // The drag these waited for is over. Each one placed comes back here, with nothing left waiting.
             let waiting = waitingMedia
             waitingMedia = []
-            for entry in waiting { addToTimeline(entry.items, at: entry.time, track: entry.track, path: entry.path) }
+            for entry in waiting {
+                addToTimeline(entry.items, at: entry.time, track: entry.track, path: entry.path)
+                scheduleImportDetails(entry.items, revisions: entry.revisions)
+            }
+        }
+        if !waitingMetadata.isEmpty {
+            let pending = waitingMetadata
+            waitingMetadata = []
+            if !isGone {
+                amendWithoutUndo { project in
+                    for update in pending { update(&project) }
+                }
+            }
         }
         // An undo can take away a nested sequence that is open: back out to the timeline that still has it.
         var returnTime: Time?
@@ -1053,7 +1091,7 @@ final class EditorModel: ObservableObject {
     }
 
     static func isOutOfSpace(_ error: Error) -> Bool {
-        (error as? CocoaError)?.code == .fileWriteOutOfSpace
+        ExportError.isStorageFull(error)
     }
 
     /// The project's name without what a file name can't hold.

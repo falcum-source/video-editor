@@ -93,7 +93,7 @@ extension EditorModel {
     /// The project can be relinked while the previous item in this snapshot is loading.
     /// A media ID is stable across a relink, but its stream metadata belongs to the file.
     @MainActor
-    func fillAudioStreams(for snapshot: [MediaItem]) async {
+    func fillAudioStreams(for snapshot: [MediaItem], afterDrag: Bool = false) async {
         let missing = snapshot.filter { item in
             item.audioStreams == nil && item.hasFile && (item.kind == .video || item.kind == .audio)
         }
@@ -117,8 +117,10 @@ extension EditorModel {
             let streams = await MediaLibrary.audioStreams(of: tracks)
             withExtendedLifetime(asset) { found.append((item.id, item.fileName, streams)) }
         }
-        guard !isGone else { return }
-        amendWithoutUndo { project in
+        // Caption and transcript requests immediately read the microphone list.
+        // Only the background scan on open can wait for a drag to finish.
+        guard !found.isEmpty, !isGone else { return }
+        amendWithoutUndo(afterDrag: afterDrag) { project in
             for entry in found {
                 // Only where the item is still the same file (an undo can't bring back another one by this id).
                 guard let m = project.media.firstIndex(where: { $0.id == entry.id && $0.fileName == entry.fileName }),

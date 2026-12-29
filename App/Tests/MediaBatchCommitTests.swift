@@ -95,6 +95,110 @@ final class MediaBatchCommitTests: XCTestCase {
     }
 
     @MainActor
+    func testBatchPlacedAfterDragDiscoversDetailsWithoutUndoingASplit() async throws {
+        let store = ProjectStore(root: root.appendingPathComponent("Projects"))
+        let project = try store.create(name: "Cut")
+        let model = EditorModel(project: project, store: store)
+        defer { finish(model) }
+        let item = try await model.library.stageImport(at: sample("A", frequency: 220))
+        let ready = expectation(description: "The recording gets a codec label after placement")
+        let observation = model.$history
+            .first { $0.project.panel.entry(item.item.id)?.details?.audioCodec != nil }
+            .sink { _ in ready.fulfill() }
+        defer { observation.cancel() }
+        model.beginDrag()
+        await model.commitImports([item])
+        XCTAssertTrue(model.project.media.isEmpty)
+        model.cancelDrag()
+
+        // Split synchronously before the panel scan can deliver a result.
+        let clip = try XCTUnwrap(model.project.audioTracks.first?.clips.first)
+        XCTAssertTrue(model.edit("Split") { _ = try $0.split(clip.id, at: Time(seconds: 0.5)) })
+        let tracks = model.project.tracks
+        await fulfillment(of: [ready], timeout: 5)
+        XCTAssertEqual(model.project.tracks, tracks)
+        XCTAssertEqual(model.undoName, "Split")
+        model.undo()
+        XCTAssertEqual(model.project.audioTracks.first?.clips, [clip])
+        XCTAssertEqual(model.project.panel.entry(item.item.id)?.details?.audioCodec, "AAC")
+        model.undo()
+        XCTAssertEqual(model.rootProject, project)
+        model.redo()
+        model.redo()
+        XCTAssertEqual(model.project.tracks, tracks)
+        XCTAssertEqual(model.project.panel.entry(item.item.id)?.details?.audioCodec, "AAC")
+    }
+
+    @MainActor
+    func testImportDetailsLeaveDragSnapshotAloneUntilRelease() async throws {
+        let store = ProjectStore(root: root.appendingPathComponent("Projects"))
+        var project = try store.create(name: "Cut")
+        let library = MediaLibrary(folder: store.mediaFolder(project.id))
+        let item = try await library.importFile(at: sample("A", frequency: 220))
+        project.media = [item]
+        try project.append(media: item.id, toTrack: project.audioTracks[0].id)
+        try store.save(project)
+        // Launch scans all existing media. A completed import scans only its batch.
+        for batch: [MediaItem]? in [nil, [item]] {
+            let model = EditorModel(project: project, store: store)
+            defer { finish(model) }
+            let drag = try XCTUnwrap(TimelineDragSession(model))
+            await model.fillMediaDetails(for: batch)
+            XCTAssertEqual(model.project, project)
+            XCTAssertFalse(drag.finish(model, action: "Move"))
+            XCTAssertEqual(model.project.panel.entry(item.id)?.details?.audioCodec, "AAC")
+            XCTAssertFalse(model.canUndo)
+        }
+    }
+
+    @MainActor
+    func testImportDetailsSkipReplacedFileWithoutDroppingOtherLabels() async throws {
+        let store = ProjectStore(root: root.appendingPathComponent("Projects"))
+        let project = try store.create(name: "Cut")
+        let model = EditorModel(project: project, store: store)
+        defer { finish(model) }
+        let a = try await model.library.stageImport(at: sample("A", frequency: 220))
+        let b = try await model.library.stageImport(at: sample("B", frequency: 440))
+        let items = [a.item, b.item]
+        XCTAssertTrue(model.editProject("Add media") { $0.media = items })
+        let url = model.library.url(a.item)
+        try Data(contentsOf: url).write(to: url, options: .atomic)
+        await model.fillMediaDetails(for: items, revisions: [a.item.fileName: a.revision, b.item.fileName: b.revision])
+        XCTAssertNil(model.project.panel.entry(a.item.id)?.details)
+        XCTAssertEqual(model.project.panel.entry(b.item.id)?.details?.audioCodec, "AAC")
+    }
+
+    @MainActor
+    func testStartupScansDoNotTurnABlockedMoveIntoACommit() async throws {
+        let store = ProjectStore(root: root.appendingPathComponent("Projects"))
+        var project = try store.create(name: "Cut")
+        let library = MediaLibrary(folder: store.mediaFolder(project.id))
+        var item = try await library.importFile(at: sample("A", frequency: 220))
+        let streams = try XCTUnwrap(item.audioStreams)
+        item.audioStreams = nil // an older project
+        project.media = [item]
+        let track = project.audioTracks[0].id
+        let first = try project.append(media: item.id, toTrack: track)
+        try project.append(media: item.id, toTrack: track)
+        try store.save(project)
+        let model = EditorModel(project: project, store: store)
+        defer { finish(model) }
+        let drag = try XCTUnwrap(TimelineDragSession(model))
+        await model.fillMediaDetails()
+        await model.fillAudioStreams(for: model.rootProject.media, afterDrag: true)
+        XCTAssertEqual(model.project, project)
+        // The second clip blocks this short move. The first lands back where it started.
+        XCTAssertTrue(model.edit("Move") {
+            _ = try $0.moveGrouped(first.id, toTrack: track, start: Time(seconds: 0.25))
+        })
+        XCTAssertFalse(drag.finish(model, action: "Move"))
+        XCTAssertEqual(model.project.tracks, project.tracks)
+        XCTAssertEqual(model.project.media.first?.audioStreams, streams)
+        XCTAssertEqual(model.project.panel.entry(item.id)?.details?.audioCodec, "AAC")
+        XCTAssertFalse(model.canUndo)
+    }
+
+    @MainActor
     func testCancelledOrRetiredBatchReturnsNoIDsOrTracks() async throws {
         let store = ProjectStore(root: root.appendingPathComponent("Projects"))
         let project = try store.create(name: "Cut")
@@ -225,5 +329,35 @@ final class MediaBatchCommitTests: XCTestCase {
         XCTAssertTrue(try FileManager.default.contentsOfDirectory(atPath: store.mediaFolder(project.id).path).isEmpty)
         XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: store.importReceipts(project.id).path), [])
         XCTAssertTrue(files.allSatisfy { FileManager.default.fileExists(atPath: $0.path) })
+    }
+
+    @MainActor
+    func testProjectMediaDragFollowsOnlyTheBackgroundPanelScan() async throws {
+        let store = ProjectStore(root: root.appendingPathComponent("Projects"))
+        var project = try store.create(name: "Drag")
+        let library = MediaLibrary(folder: store.mediaFolder(project.id))
+        let mic = try await library.importFile(at: sample("A", frequency: 220))
+        project.media = [mic]
+        try project.setRating(3, of: [mic.id])
+        try store.save(project)
+        let model = EditorModel(project: project, store: store)
+        defer { finish(model) }
+        let zoom = TimelineZoom()
+        let provider = ProjectItemTransfer.provider(model: model, item: mic.id, source: mic, zoom: zoom)
+        defer { withExtendedLifetime(provider) {} }
+        let drag = try XCTUnwrap(zoom.projectDrag)
+        let landing = try XCTUnwrap(drag.plan.landing(at: .zero, track: nil))
+        await model.fillMediaDetails()
+        let scanned = model.project
+        XCTAssertEqual(scanned.panel.entry(mic.id)?.details?.audioCodec, "AAC")
+        XCTAssertTrue(drag.matches(project, scanned)) // the surface can redraw after release
+        let item = try XCTUnwrap(drag.source.resolve(in: model.rootProject, path: []))
+        XCTAssertTrue(model.placeItem(item, at: landing.start, track: landing.track))
+        XCTAssertEqual(model.project.track(landing.track)?.clips.first?.mediaID, mic.id)
+        model.undo()
+        XCTAssertEqual(model.project, scanned)
+        XCTAssertFalse(model.canUndo)
+        XCTAssertTrue(model.editProject("Rate") { try $0.setRating(4, of: [mic.id]) })
+        XCTAssertNil(drag.source.resolve(in: model.rootProject, path: []))
     }
 }
