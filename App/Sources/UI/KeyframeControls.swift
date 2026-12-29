@@ -49,7 +49,8 @@ struct ClipAdjustment: View {
     let limits: ClosedRange<Double>
     let percent: Bool
 
-    @FocusState private var focused: Bool
+    @FocusState.Binding var editingNumber: ClipProperty?
+    private var focused: Bool { editingNumber == property }
     @State private var draft = ""
     @State private var focusedAt: Time?
 
@@ -65,24 +66,27 @@ struct ClipAdjustment: View {
         let value = track.value(in: clip, at: time)
         let disabled = !track.keys(in: clip).isEmpty && !(clip.start...clip.end).contains(time)
         let slider = Binding<Double>(get: { min(max(value, limits.lowerBound), limits.upperBound) }, set: { updated in
-            focused = false
+            if editingNumber != nil { editingNumber = nil }
             ClipValues.apply([property: updated], to: clip.id, at: time, name: name, model: model)
         })
         return VStack(spacing: 0) {
-            if property == .volume {
-                LabeledContent(name, value: value.formatted(.percent.precision(.fractionLength(0))))
-            } else {
-                numberField(value, at: time).disabled(disabled)
+            VStack(spacing: 0) {
+                if property == .volume {
+                    LabeledContent(name, value: value.formatted(.percent.precision(.fractionLength(0))))
+                } else {
+                    numberField(value, at: time).disabled(disabled)
+                }
+                InspectorSlider(model: model, label: name,
+                                reading: percent ? value.formatted(.percent) : value.formatted(),
+                                value: slider, limits: limits, step: percent ? 0.01 : 1)
+                    .disabled(disabled)
             }
-            InspectorSlider(model: model, label: name,
-                            reading: percent ? value.formatted(.percent) : value.formatted(),
-                            value: slider, limits: limits, step: percent ? 0.01 : 1)
-                .disabled(disabled)
+            .id(property)
             KeyframeControls(model: model, player: model.player, clip: clip, track: track, name: name)
         }
-        .onChange(of: clip.id) { _, _ in focused = false }
+        .onChange(of: clip.id) { _, _ in if focused { editingNumber = nil } }
         .onChange(of: time) { _, _ in
-            if let focusedAt, focusedAt != model.project.settings.frameRate.snap(player.time) { focused = false }
+            if focused, let focusedAt, focusedAt != model.project.settings.frameRate.snap(player.time) { editingNumber = nil }
         }
     }
 
@@ -95,7 +99,7 @@ struct ClipAdjustment: View {
             if let parsed, parsed.isFinite {
                 ClipValues.apply([property: parsed / factor], to: clip.id, at: time, name: name, model: model)
             }
-            focused = false
+            if focused { editingNumber = nil }
         }
         return HStack(spacing: 4) {
             if !focused {
@@ -105,7 +109,7 @@ struct ClipAdjustment: View {
             TextField(reading, text: text)
                 .keyboardType(.numbersAndPunctuation)
                 .submitLabel(.done)
-                .focused($focused)
+                .focused($editingNumber, equals: property)
                 .multilineTextAlignment(.trailing)
                 .padding(.horizontal, 6)
                 .frame(minWidth: 62, maxWidth: focused ? .infinity : 80, minHeight: 44)
