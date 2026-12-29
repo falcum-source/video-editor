@@ -34,10 +34,21 @@ final class AnimatedExportTests: XCTestCase {
         selectFormat("GIF")
         let restored = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", initial), object: estimate)
         XCTAssertEqual(XCTWaiter.wait(for: [restored], timeout: 5), .completed)
-        app.sliders["Animation width"].adjust(toNormalizedSliderPosition: 0.1)
-        app.sliders["Animation frame rate"].adjust(toNormalizedSliderPosition: 0)
-        XCTAssertTrue(export.waitForHittable())
-        XCTAssertEqual(export.label, "Export GIF")
+        @MainActor
+        func adjust(_ control: String, to position: CGFloat) throws {
+            let before = try XCTUnwrap(estimate.value as? String)
+            app.sliders[control].adjust(toNormalizedSliderPosition: position)
+            let changed = NSPredicate(format: "exists == true AND value != nil AND value != %@", before)
+            let update = XCTNSPredicateExpectation(predicate: changed, object: estimate)
+            guard XCTWaiter.wait(for: [update], timeout: 5) == .completed, export.waitForHittable() else {
+                capture("GIF settings after \(control)", app)
+                return XCTFail("Expected a new estimate and an available GIF action after \(control). \(app.debugDescription)")
+            }
+            XCTAssertEqual(export.label, "Export GIF")
+        }
+        try adjust("Animation width", to: 0.1)
+        try adjust("Animation frame rate", to: 0)
+        assertMinimumTouchTarget(export)
         export.tap()
         XCTAssertTrue(app.buttons["Save to Photos"].waitForExistence(timeout: 90))
         capture("Animated GIF ready to share", app)
