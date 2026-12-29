@@ -32,34 +32,41 @@ struct ProjectsView: View {
 
     var body: some View {
         let lastID = session.lastProjectID
+        let empty = store.summaries.isEmpty && session.recoveries.isEmpty && drafts.available.isEmpty
         NavigationStack {
-            ScrollView {
-                ForEach(drafts.available) { entry in
-                    ConflictRecoveryCard(entry: entry, recover: { restoringDraft = entry },
-                                         discard: { discardingDraft = entry })
-                        .padding(.horizontal)
-                }
-                ForEach(session.recoveries) { item in
-                    ProjectRecoveryCard(item: item, recover: { recovering = item },
-                                        dismiss: { session.dismissRecovery(item) },
-                                        delete: { name in reviewDeletion(item.id, name: name, fromRecovery: true) })
-                        .padding(.horizontal)
-                }
-                LazyVGrid(columns: [GridItem(.adaptive(minimum: 154, maximum: 300), spacing: 14)], spacing: 16) {
-                    ForEach(store.summaries) { project in
-                        card(project, lastOpened: project.id == lastID)
+            GeometryReader { area in
+                ScrollView {
+                    ForEach(drafts.available) { entry in
+                        ConflictRecoveryCard(entry: entry, recover: { restoringDraft = entry },
+                                             discard: { discardingDraft = entry })
+                            .padding(.horizontal)
+                    }
+                    ForEach(session.recoveries) { item in
+                        ProjectRecoveryCard(item: item, recover: { recovering = item },
+                                            dismiss: { session.dismissRecovery(item) },
+                                            delete: { name in reviewDeletion(item.id, name: name, fromRecovery: true) })
+                            .padding(.horizontal)
+                    }
+                    ProjectStarter(session: session, empty: empty, problem: $problem) { creating = true }
+                        .padding()
+                        .frame(maxWidth: .infinity, minHeight: empty ? area.size.height : nil)
+                    if !store.summaries.isEmpty {
+                        LazyVGrid(columns: [GridItem(.adaptive(minimum: 154, maximum: 300), spacing: 14)], spacing: 16) {
+                            ForEach(store.summaries) { project in
+                                card(project, lastOpened: project.id == lastID)
+                            }
+                        }
+                        .padding([.horizontal, .bottom])
                     }
                 }
-                .padding()
+                .scrollBounceBehavior(.basedOnSize)
             }
+            .background(Studio.canvas)
             .overlay {
                 if copying != nil || recovering != nil {
                     ProgressView(recovering == nil ? "Duplicating project…" : "Checking recovery…")
                         .padding(24)
                         .background(.regularMaterial, in: .rect(cornerRadius: 16))
-                } else if store.summaries.isEmpty && session.recoveries.isEmpty && drafts.available.isEmpty {
-                    ContentUnavailableView("No projects", systemImage: "film",
-                                           description: Text("Use New Project to start editing."))
                 }
             }
             .navigationTitle("Projects")
