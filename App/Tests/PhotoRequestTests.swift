@@ -100,6 +100,22 @@ final class PhotoRequestTests: XCTestCase {
         XCTAssertTrue(message?.contains("Storage is full") == true)
     }
 
+    func testStorageFailureStopsTheBatchEvenInsideAProviderError() {
+        let local = POSIXError(.ENOSPC)
+        let download = NSError(domain: NSURLErrorDomain, code: NSURLErrorCannotWriteToFile,
+                               userInfo: [NSUnderlyingErrorKey: local])
+        let provider = NSError(domain: "Provider", code: 1,
+                               userInfo: [NSUnderlyingErrorKey: CocoaError(.fileWriteOutOfSpace)])
+        for error in [local as NSError, download, provider] {
+            XCTAssertTrue(EditorModel.isOutOfSpace(error))
+            var report = PhotoImportReport()
+            report.record(error, item: 2)
+            XCTAssertEqual(report.message(added: 1, total: 3),
+                           "Added 1 of 3 items. Storage is full. Free up space before importing more media.")
+        }
+        XCTAssertFalse(EditorModel.isOutOfSpace(URLError(.notConnectedToInternet)))
+    }
+
     func testUnavailableAndCancelledAreDistinct() {
         let offline = NSError(domain: NSURLErrorDomain, code: NSURLErrorNotConnectedToInternet)
         let wrapped = NSError(domain: "Photos", code: 1, userInfo: [NSUnderlyingErrorKey: offline])
