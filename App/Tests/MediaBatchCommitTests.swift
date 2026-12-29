@@ -169,6 +169,36 @@ final class MediaBatchCommitTests: XCTestCase {
     }
 
     @MainActor
+    func testStartupScansDoNotTurnABlockedMoveIntoACommit() async throws {
+        let store = ProjectStore(root: root.appendingPathComponent("Projects"))
+        var project = try store.create(name: "Cut")
+        let library = MediaLibrary(folder: store.mediaFolder(project.id))
+        var item = try await library.importFile(at: sample("A", frequency: 220))
+        let streams = try XCTUnwrap(item.audioStreams)
+        item.audioStreams = nil // an older project
+        project.media = [item]
+        let track = project.audioTracks[0].id
+        let first = try project.append(media: item.id, toTrack: track)
+        try project.append(media: item.id, toTrack: track)
+        try store.save(project)
+        let model = EditorModel(project: project, store: store)
+        defer { finish(model) }
+        let drag = try XCTUnwrap(TimelineDragSession(model))
+        await model.fillMediaDetails()
+        await model.fillAudioStreams(for: model.rootProject.media, afterDrag: true)
+        XCTAssertEqual(model.project, project)
+        // The second clip blocks this short move. The first lands back where it started.
+        XCTAssertTrue(model.edit("Move") {
+            _ = try $0.moveGrouped(first.id, toTrack: track, start: Time(seconds: 0.25))
+        })
+        XCTAssertFalse(drag.finish(model, action: "Move"))
+        XCTAssertEqual(model.project.tracks, project.tracks)
+        XCTAssertEqual(model.project.media.first?.audioStreams, streams)
+        XCTAssertEqual(model.project.panel.entry(item.id)?.details?.audioCodec, "AAC")
+        XCTAssertFalse(model.canUndo)
+    }
+
+    @MainActor
     func testCancelledOrRetiredBatchReturnsNoIDsOrTracks() async throws {
         let store = ProjectStore(root: root.appendingPathComponent("Projects"))
         let project = try store.create(name: "Cut")

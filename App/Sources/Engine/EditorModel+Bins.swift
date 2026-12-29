@@ -248,20 +248,10 @@ extension EditorModel {
             found.removeAll { changed.contains($0.fileName) }
         }
         guard !found.isEmpty, !isGone else { return }
-        // A linked move checks its starting snapshot again on release.
-        // Leave that snapshot intact until the gesture ends or is cancelled.
-        if isDragging {
-            waitingDetails += found
-            return
-        }
-        applyMediaDetails(found)
-    }
-
-    func applyMediaDetails(_ found: [ScannedDetail]) {
         // Edits made while the scan ran usually share their media and bins.
         // Reuse only an exact match within this one history amendment.
         var last: (media: [MediaItem], panel: ProjectPanel, updated: [MediaItem], details: ProjectPanel)?
-        amendWithoutUndo { project in
+        amendWithoutUndo(afterDrag: true) { project in
             if let last, project.media == last.media, project.panel == last.panel {
                 project.media = last.updated
                 if last.panel != last.details { project.panel = last.details }
