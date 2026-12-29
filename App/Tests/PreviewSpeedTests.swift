@@ -222,6 +222,45 @@ final class PreviewSpeedTests: XCTestCase {
         return (project, try XCTUnwrap(CompositionBuilder.build(project, library: library, filler: filler)))
     }
 
+    @MainActor
+    func testMarkingKeepsThePendingSeekUnlessTheRecordingChanged() async throws {
+        let store = ProjectStore(root: root.appendingPathComponent("Projects", isDirectory: true))
+        let project = try await SampleMedia.makeDemoProject(in: store)
+        let editor = EditorModel(project: project, store: store)
+        defer { editor.release() }
+        await editor.open()
+        let sound = try XCTUnwrap(project.media.first { $0.kind == .audio })
+        let reopened = await editor.library.prepare(sound)
+        XCTAssertNotNil(reopened.audio)
+        let player = editor.player
+        let item = try XCTUnwrap(player.player.currentItem)
+        let drawing = try XCTUnwrap(item.videoComposition)
+        let cost = editor.performance.lastBuildMilliseconds
+        let time = Time(seconds: 2)
+        player.seek(to: time)
+        let marker = try XCTUnwrap(editor.addMarker(name: "Keep"))
+        editor.markIn()
+        editor.markSourceIn(sound.id, at: time)
+        editor.undo()
+        editor.redo()
+        XCTAssertTrue(player.player.currentItem === item)
+        XCTAssertTrue(item.videoComposition === drawing)
+        XCTAssertEqual(editor.performance.lastBuildMilliseconds, cost)
+        XCTAssertEqual(player.clock.time, time)
+        XCTAssertEqual(editor.project.markers.first, marker)
+        XCTAssertEqual(editor.project.inPoint, time)
+        XCTAssertNotNil(editor.project.sourceMarks(of: sound.id))
+
+        // A version restore can replace just the recording at the same path.
+        editor.library.install(reopened, for: sound.id)
+        editor.markOut()
+        let replaced = try XCTUnwrap(player.player.currentItem)
+        XCTAssertFalse(replaced === item)
+        editor.reloadPreview(immediately: true)
+        let refreshed = try XCTUnwrap(player.player.currentItem)
+        XCTAssertFalse(refreshed === replaced)
+    }
+
     private func frame(_ asset: AVAsset, _ composition: AVVideoComposition, at seconds: Double) throws -> CGImage {
         let generator = AVAssetImageGenerator(asset: asset)
         generator.videoComposition = composition

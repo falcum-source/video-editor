@@ -171,7 +171,8 @@ final class RenderCacheController: ObservableObject {
         let revisions = model.library.pictureRevisions
         let known = plan ?? followed.map { ($0.project, $0.settings, $0.revisions, followedUnits) }
         var units = RenderedUnits(settings: settings, files: files, plan: { project, hashing in
-            if let known, known.revisions === revisions, known.settings == settings, known.project == project {
+            if let known, known.revisions === revisions, known.settings == settings,
+               LivePreviewBuild.samePlaybackInputs(known.project, project) {
                 return known.units
             }
             return revisions.units(project, settings: settings, hashing: hashing)
@@ -209,8 +210,10 @@ final class RenderCacheController: ObservableObject {
     /// The units of a project, kept for the last one asked (every build and the bar ask for the same).
     private func units(_ project: Project, settings: RenderCacheSettings) -> [RenderUnit] {
         let revisions = model?.library.pictureRevisions ?? .empty
-        if let plan, plan.revisions === revisions, plan.settings == settings, plan.project == project { return plan.units }
-        if let followed, followed.revisions === revisions, followed.settings == settings, followed.project == project {
+        if let plan, plan.revisions === revisions, plan.settings == settings,
+           LivePreviewBuild.samePlaybackInputs(plan.project, project) { return plan.units }
+        if let followed, followed.revisions === revisions, followed.settings == settings,
+           LivePreviewBuild.samePlaybackInputs(followed.project, project) {
             return followedUnits
         }
         let units = revisions.units(project, settings: settings)
@@ -389,10 +392,19 @@ final class RenderCacheController: ObservableObject {
     private func follow(_ project: Project) -> Bool {
         let settings = self.settings(for: project)
         let revisions = model?.library.pictureRevisions ?? .empty
-        if let followed, followed.revisions === revisions, followed.settings == settings, followed.project == project { return true }
+        if let followed, followed.revisions === revisions, followed.settings == settings,
+           LivePreviewBuild.samePlaybackInputs(followed.project, project) {
+            // Marking a take still restarts the quiet period for automatic rendering.
+            if followed.project != project {
+                self.followed = (project, settings, revisions)
+                activity.interacted(at: ProcessInfo.processInfo.systemUptime)
+            }
+            return true
+        }
         // The first pause may be immediately followed by replay. Keep a cold plan off
         // the main thread even while stopped, and never queue up every intervening edit.
-        guard let plan, plan.revisions === revisions, plan.settings == settings, plan.project == project else {
+        guard let plan, plan.revisions === revisions, plan.settings == settings,
+              LivePreviewBuild.samePlaybackInputs(plan.project, project) else {
             guard planning.begin() else { return false }
             buildQueue.async { [weak self] in
                 let units = revisions.units(project, settings: settings)
@@ -400,7 +412,8 @@ final class RenderCacheController: ObservableObject {
                     // A discarded plan leaves the next attempt to a normal tick.
                     guard let self, self.planning.finish() else { return }
                     guard let model = self.model, model.isOpen else { return }
-                    if model.library.pictureRevisions === revisions, self.settings(for: model.project) == settings, model.project == project {
+                    if model.library.pictureRevisions === revisions, self.settings(for: model.project) == settings,
+                       LivePreviewBuild.samePlaybackInputs(model.project, project) {
                         self.plan = (project, settings, revisions, units)
                     }
                     self.tick()
@@ -503,7 +516,11 @@ final class RenderCacheController: ObservableObject {
                 guard let model = self.model, model.isOpen, !model.isDragging, !model.player.isPlaying,
                       !model.exporter.isExporting, !self.inBackground, !BackgroundWork.shared.isPaused,
                       model.library.pictureRevisions === revisions,
-                      !model.reverseProgress.isRunning, model.project == project, self.settings(for: project) == settings,
+                      !model.reverseProgress.isRunning, self.settings(for: project) == settings,
+                      // A mark can land before the next idle tick. Only an explicit
+                      // render may start right away across such a change.
+                      model.project == project || (self.requested.contains(unit.hash) &&
+                          LivePreviewBuild.samePlaybackInputs(model.project, project)),
                       self.canRender(at: ProcessInfo.processInfo.systemUptime,
                                      requested: self.requested.contains(unit.hash)) else { return }
                 if let format, supported == false {

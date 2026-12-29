@@ -144,6 +144,7 @@ final class EditorModel: ObservableObject {
     /// The project the player's timeline was last built from: after a change, the player only gets a new one if
     /// the project differs from it.
     private var shown: Project?
+    private var shownSources: UInt64 = 0
     /// The project as the store has it, which is how it is on disk: only a project that differs from it is
     /// written. Asked of the store each time, so a file that something else wrote meanwhile is noticed.
     private var saved: Project? { store.savedProject(project.id) }
@@ -836,17 +837,23 @@ final class EditorModel: ObservableObject {
             timelineTimes.removeSubrange(min(gone, timelineTimes.count)...)
         }
         reconcileSelection()
-        if mediaIsOpen, !exportOnly, shown != project, backgroundChange, player.isPlaying {
-            rebuildWaits = true
-        } else if mediaIsOpen, !exportOnly, shown != project {
-            rebuildWaits = false
-            let before = shown
-            shown = project
-            // Once built, the actual media segments decide whether the player can keep its item.
-            // A caption retime changes the project timing but may only change the drawing. A cleared
-            // snapshot (explicit media refresh) or a different frame grid still forces a fresh item.
-            player.load(buildForPlayer(), allowingReuse: before?.settings.frameRate == project.settings.frameRate)
-            if mediaIsOpen { prepareReversedMedia() }
+        if mediaIsOpen, !exportOnly {
+            let current = project
+            if let shown, LivePreviewBuild.samePlaybackInputs(shown, current),
+               shown == current || (shownSources == library.sourceGeneration && player.hasUsableTimeline) {
+                // Keep the decoder, audio mix and pending seek while marking a take.
+                self.shown = current
+            } else if backgroundChange && player.isPlaying {
+                rebuildWaits = true
+            } else {
+                rebuildWaits = false
+                // A cleared snapshot, a different frame grid or a source swap needs a fresh item.
+                // For other edits the built media segments decide whether reuse is possible.
+                let reuse = shown?.settings.frameRate == current.settings.frameRate && shownSources == library.sourceGeneration
+                shown = current
+                player.load(buildForPlayer(), allowingReuse: reuse)
+                prepareReversedMedia()
+            }
         }
         // Seek after loading the parent. An empty sequence clamps every seek to zero.
         if let returnTime { player.seek(to: returnTime) }
@@ -894,6 +901,7 @@ final class EditorModel: ObservableObject {
     /// numbers. Makes any drag preview still being built elsewhere out of date.
     private func buildForPlayer() -> BuiltTimeline? {
         liveBuild.invalidate()
+        shownSources = library.sourceGeneration
         let began = ProcessInfo.processInfo.systemUptime
         let built = CompositionBuilder.build(project, library: library, filler: filler, media: previewMedia,
                                              meters: audioMeters.bus)
@@ -934,7 +942,7 @@ final class EditorModel: ObservableObject {
     private func showLive() {
         guard !liveBuild.busy, dragStart != nil, mediaIsOpen, let shown else { return }
         let target = project
-        guard shown != target, LivePreviewBuild.sameTiming(target, shown),
+        guard !LivePreviewBuild.samePlaybackInputs(shown, target), LivePreviewBuild.sameTiming(target, shown),
               let generation = liveBuild.begin() else { return }
         lastLivePreview = ProcessInfo.processInfo.systemUptime
         let library = self.library, filler = self.filler, meters = audioMeters.bus

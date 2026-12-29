@@ -24,6 +24,46 @@ final class LivePreviewBuildTests: XCTestCase {
         XCTAssertFalse(jobs.busy)
     }
 
+    func testMarkingAndFilingDoNotChangePlaybackOrResurrectAnOldDrag() throws {
+        let movie = MediaItem(name: "Scene", kind: .video, fileName: "scene.mp4", duration: Time(seconds: 4))
+        var original = Project(name: "Cut")
+        original.media = [movie]
+        _ = try original.append(media: movie.id, toTrack: original.videoTracks[0].id)
+        var marked = original
+        marked.name = "Selects"
+        _ = marked.addMarker(at: Time(seconds: 1))
+        marked.setInPoint(Time(seconds: 1))
+        marked.setOutPoint(Time(seconds: 3))
+        try marked.setSourceIn(movie.id, Time(seconds: 1))
+        _ = try marked.addBin(name: "Scene 1")
+        XCTAssertNotEqual(marked, original)
+        XCTAssertTrue(LivePreviewBuild.samePlaybackInputs(original, marked))
+        XCTAssertTrue(LivePreviewBuild.samePlaybackInputs(marked, original))
+        XCTAssertEqual(RenderPlan.videoSegments(original), RenderPlan.videoSegments(marked))
+
+        // An older file can contain an explicit empty panel instead of omitting the key.
+        let data = try ProjectFile.encode(original)
+        var object = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        object["panel"] = [String: Any]()
+        let empty = try ProjectFile.decode(JSONSerialization.data(withJSONObject: object))
+        XCTAssertTrue(LivePreviewBuild.samePlaybackInputs(empty, empty))
+        XCTAssertTrue(LivePreviewBuild.samePlaybackInputs(marked, empty))
+
+        for change: (inout Project) -> Void in [
+            { $0.tracks[0].clips[0].opacity = 0.3 }, { $0.tracks[0].muted = true },
+            { $0.media[0].fileName = "other.mp4" }, { $0.masterVolume = 0.5 },
+            { $0.settings.width = 720 }, { $0.id = UUID() }
+        ] {
+            var edit = marked
+            change(&edit)
+            XCTAssertFalse(LivePreviewBuild.samePlaybackInputs(original, edit))
+            var jobs = LivePreviewBuild()
+            let token = try XCTUnwrap(jobs.begin())
+            let result = jobs.finish(token, dragging: true, shown: original, target: edit, current: marked)
+            XCTAssertFalse(result.apply || result.follow)
+        }
+    }
+
     func testCancelledDragCannotOverwritePlaybackOrLoseNextDrag() throws {
         var jobs = LivePreviewBuild()
         let shown = shot(1)

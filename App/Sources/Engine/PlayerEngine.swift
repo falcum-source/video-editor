@@ -244,8 +244,15 @@ final class PlayerEngine: ObservableObject {
         update(built, layout: Self.layout(of: built))
     }
 
+    private var usableItem: AVPlayerItem? {
+        guard let item = player.currentItem, item === loadedItem, item.status != .failed else { return nil }
+        return item
+    }
+
+    var hasUsableTimeline: Bool { usableItem != nil }
+
     private func update(_ built: BuiltTimeline, layout: Layout) -> Bool {
-        guard let item = player.currentItem, item === loadedItem, item.status != .failed,
+        guard let item = usableItem,
               built.duration == duration, !loadedLayout.values.isEmpty, layout == loadedLayout else { return false }
         // An inspector edit can refresh the drawing during a deferred size change.
         let keepSize = isPlaying && previewSizeWaits && built.videoComposition.renderSize == fullComposition?.renderSize

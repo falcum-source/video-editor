@@ -49,6 +49,10 @@ final class MediaLibrary {
     let reversed = ReversedMedia()
     private var loaded: [UUID: Loaded] = [:]
     private let lock = NSLock()
+    // A restore can replace just the sound at an unchanged file name.
+    // Picture revisions alone cannot vouch for a playing timeline.
+    private var generation: UInt64 = 0
+    var sourceGeneration: UInt64 { lock.withLock { generation } }
     private var photoFiles: [String: MediaFileIdentity] = [:]
     private var videoFiles: [UUID: MediaFileIdentity] = [:]
     private var revisions: PictureRevisions?
@@ -68,6 +72,7 @@ final class MediaLibrary {
     func recordPhotos(_ changes: [(String, MediaFileIdentity?)]) {
         lock.withLock {
             for (name, revision) in changes where photoFiles[name] != revision {
+                generation &+= 1
                 revisions = nil
                 photoFiles[name] = revision
             }
@@ -252,6 +257,7 @@ final class MediaLibrary {
     }
 
     private func installLocked(_ entry: Loaded?, for id: UUID, discarding: URL? = nil) {
+        if loaded[id]?.loadID != entry?.loadID { generation &+= 1 }
         if let previous = loaded[id], previous.asset.url != entry?.asset.url,
            previous.asset.url.standardizedFileURL != discarding {
             recent.append(previous)
@@ -283,6 +289,7 @@ final class MediaLibrary {
                   copy.sourceLength == nil || (original.length == copy.sourceLength && item.duration == copy.sourceLength),
                   copy.sourceTrackIDs.isEmpty || original.streams.map({ Int($0.trackID) }) == copy.sourceTrackIDs else { return false }
             reversed.set(copy, for: item.id)
+            generation &+= 1
             return true
         }
     }

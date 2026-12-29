@@ -19,9 +19,26 @@ struct LivePreviewBuild {
     mutating func finish(_ token: Int, dragging: Bool, shown: Project?, target: Project,
                          current: Project) -> (apply: Bool, follow: Bool) {
         busy = false
-        guard dragging, let shown, shown != current else { return (false, false) }
+        guard dragging, let shown, !Self.samePlaybackInputs(shown, current) else { return (false, false) }
         guard token == generation else { return (false, true) }
-        return (true, target != current)
+        return (true, !Self.samePlaybackInputs(target, current))
+    }
+
+    /// Marks and filing change the edit and its history, but never the
+    /// picture or sound. Require every other field, including future ones,
+    /// to match. The caller still checks which files are open.
+    static func samePlaybackInputs(_ a: Project, _ b: Project) -> Bool {
+        func inputs(_ project: Project) -> Project {
+            var value = project
+            value.name = ""
+            value.markers = []
+            value.inPoint = nil
+            value.outPoint = nil
+            value.sourceMarks = []
+            value.panel = ProjectPanel()
+            return value
+        }
+        return inputs(a) == inputs(b)
     }
 
     /// Cheap preflight. PlayerEngine still verifies the built media segments.
