@@ -28,6 +28,7 @@ final class ColourGradingTests: XCTestCase {
         XCTAssertNotNil(originalLuma)
         dragInspectorSlider(luma, in: app, from: 0.5, to: 0.65)
         XCTAssertTrue(app.buttons["Reset Lift"].isEnabled)
+        assertMinimumTouchTarget(app.buttons["Reset Lift"])
         capture("Colour wheels", app)
         undoInspectorEdit(app, expecting: "Luma")
         XCTAssertEqual(luma.value as? String, originalLuma)
@@ -93,9 +94,11 @@ final class ColourGradingTests: XCTestCase {
         scrollInspectorTo(export, in: app)
         XCTAssertTrue(export.waitForHittable())
         capture("Export cube LUT", app)
-        scrollInspectorTo(app.buttons["Reset grade"], in: app)
-        app.buttons["Reset grade"].tap()
-        XCTAssertFalse(app.buttons["Reset grade"].isEnabled)
+        let reset = app.buttons["Reset grade"]
+        scrollInspectorTo(reset, in: app)
+        assertMinimumTouchTarget(reset)
+        reset.coordinate(withNormalizedOffset: CGVector(dx: 0.15, dy: 0.9)).tap()
+        XCTAssertFalse(reset.isEnabled)
     }
 
     @MainActor
