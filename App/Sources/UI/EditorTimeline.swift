@@ -261,36 +261,45 @@ final class TimelineSurface: UIView, UIScrollViewDelegate {
                 if self.zoom?.hasRequests == true || !self.changedMedia.isEmpty { self.setNeedsLayout() }
             }
         }
-        let refreshed = changed || project != model.project || opened != model.isOpen
+        let current = model.project
+        let remount = changed || opened != model.isOpen || !canKeepClips(for: current)
         // The primary clip can stay the same while other clips enter or leave the selection.
-        if refreshed || selection != model.selection || explicitSelection != model.selectedClipIDs {
+        if remount || selection != model.selection || explicitSelection != model.selectedClipIDs {
             if selection != model.selection { clearEffectHover() }
             selection = model.selection
             // A scroll tick must not look up the same clip across the whole project.
             handleClip = model.selectedClip
-            updateHandleLabels(rate: model.project.settings.frameRate)
+            updateHandleLabels(rate: current.settings.frameRate)
             explicitSelection = model.selectedClipIDs
-            orderedSelection = selection == nil && explicitSelection.isEmpty ? [] : model.selectedIDs
+            orderedSelection = model.selectedIDs
             selectedIDs = Set(orderedSelection)
-            if !refreshed {
-                for (id, clip) in visible { clip.isSelected = selectedIDs.contains(id) }
+            if !remount {
+                for (id, clip) in visible {
+                    let selected = selectedIDs.contains(id)
+                    if clip.isSelected != selected { clip.isSelected = selected }
+                }
             }
         }
-        if refreshed {
-            changedMedia.removeAll()
+        if remount || project != current {
             clearMediaHover()
             clearEffectHover()
             dismissMarquee()
-            project = model.project
+            project = current
+            scale.duration = current.duration
+            position = model.player.time.clamped(.zero, scale.duration)
+            setNeedsLayout()
+        } else if !changedMedia.isEmpty, canRefreshMedia {
+            setNeedsLayout()
+        }
+        if remount {
+            changedMedia.removeAll()
             opened = model.isOpen
             addMarker.isEnabled = model.isOpen
             markers.model = model
-            rows = Array(model.project.videoTracks.reversed()) + model.project.audioTracks
+            rows = Array(current.videoTracks.reversed()) + current.audioTracks
             sound = ClipSoundIndex(rows)
-            media = Dictionary(model.project.media.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
-            scale.rate = model.project.settings.frameRate
-            scale.duration = model.project.duration
-            position = model.player.time.clamped(.zero, scale.duration)
+            media = Dictionary(current.media.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+            scale.rate = current.settings.frameRate
             // A group with a single remaining member has no badge. Index once, never during scrolling.
             activeGroups.removeAll(keepingCapacity: true)
             var seen = Set<UUID>()
@@ -308,11 +317,16 @@ final class TimelineSurface: UIView, UIScrollViewDelegate {
                     windows[transition.incoming.id, default: []].append(transition.window)
                 }
             }
-            setNeedsLayout()
-        } else if !changedMedia.isEmpty, canRefreshMedia {
-            setNeedsLayout()
         }
         positionHandles()
+    }
+
+    // Markers, range marks and bin edits still update the snapshot and ruler.
+    // Leave visible thumbnail and waveform requests attached to unchanged clips.
+    private func canKeepClips(for current: Project) -> Bool {
+        guard let project else { return false }
+        return project.id == current.id && project.focusedSequence == current.focusedSequence &&
+            project.settings == current.settings && project.media == current.media && project.tracks == current.tracks
     }
 
     func setTrackButtons(_ preference: Binding<Bool>) {
