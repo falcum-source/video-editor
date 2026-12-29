@@ -35,6 +35,21 @@ final class TimelineMediaRefreshTests: XCTestCase {
         // sentinel makes a second display observable without timing an I/O.
         let video = try view(picture), audio = try view(sound), untouched = try view(song)
         for clip in [video, audio, untouched] { clip.accessibilityLabel = "previous" }
+        let marker = try XCTUnwrap(model.addMarker(name: "Intro"))
+        surface.update(model)
+        surface.layoutIfNeeded()
+        model.updateMarker(marker.id) { $0.name = "Opening" }
+        XCTAssertTrue(model.edit("Set In") { $0.setInPoint(duration) })
+        model.select(picture.id)
+        surface.update(model)
+        surface.layoutIfNeeded()
+        for clip in [picture, sound, song] {
+            XCTAssertEqual(try view(clip).accessibilityLabel, "previous")
+        }
+        XCTAssertTrue(video.isSelected)
+        XCTAssertTrue(audio.isSelected)
+        XCTAssertFalse(untouched.isSelected)
+
         var stale = item
         stale.fileName = "another.mov"
         model.waveforms.sourceReopened(stale)
