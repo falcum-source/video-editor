@@ -173,6 +173,7 @@ final class EditorModel: ObservableObject {
     private var waitingMedia: [(items: [MediaItem], time: Time?, track: UUID?, path: [UUID],
                                 revisions: [String: MediaFileIdentity])] = []
     typealias ScannedDetail = (id: UUID, fileName: String, result: MediaDetailsReader.Result)
+    let scannedPanel = PassthroughSubject<(before: Project, after: Project), Never>()
     private var waitingMetadata: [(inout Project) -> Void] = []
     /// The change being shown came from background work (file details read, a proxy or reversed copy ready, render
     /// cache files), not from the user: while playing, the player keeps its timeline (`rebuildWaits`).

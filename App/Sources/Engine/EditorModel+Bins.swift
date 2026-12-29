@@ -251,6 +251,7 @@ extension EditorModel {
         // Edits made while the scan ran usually share their media and bins.
         // Reuse only an exact match within this one history amendment.
         var last: (media: [MediaItem], panel: ProjectPanel, updated: [MediaItem], details: ProjectPanel)?
+        let before = rootProject
         amendWithoutUndo(afterDrag: true) { project in
             if let last, project.media == last.media, project.panel == last.panel {
                 project.media = last.updated
@@ -271,6 +272,13 @@ extension EditorModel {
                 if project.media[m].color == nil, let color = entry.result.color { project.media[m].color = color }
             }
             last = (media, panel, project.media, project.panel)
+        }
+        // File details may arrive during a local Project drag. Only let the
+        // drag follow a panel-only scan, never changed media or an edit.
+        if before.panel != rootProject.panel {
+            var scanned = before
+            scanned.panel = rootProject.panel
+            if scanned == rootProject { scannedPanel.send((before, scanned)) }
         }
     }
 
