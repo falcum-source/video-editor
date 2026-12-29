@@ -1,6 +1,64 @@
+import UIKit
 import XCTest
 
 final class TimelineTests: XCTestCase {
+    @MainActor
+    func testDistantCollisionStillStopsASelectedRun() {
+        continueAfterFailure = false
+        let device = XCUIDevice.shared
+        let before = device.orientation
+        device.orientation = .portrait
+        defer { device.orientation = before }
+        let app = XCUIApplication()
+        app.launchArguments = ["-demo"]
+        app.launch()
+        XCTAssertTrue(app.buttons["editor.play"].waitForHittable(timeout: 30))
+        let timeline = app.scrollViews["editor.timeline"]
+        let red = app.buttons["Red, V1"]
+        let green = app.buttons["Green, V1"]
+        let blue = app.buttons["Blue, V1"]
+        let undo = app.buttons["editor.undo"]
+
+        // Centre the first cut so both sides are tappable on a small phone.
+        app.staticTexts["editor.timecode"].tap()
+        let input = app.textFields["locator.input"]
+        XCTAssertTrue(input.waitForHittable())
+        input.tap()
+        input.typeText("300")
+        app.buttons["locator.go"].tap()
+        XCTAssertTrue(input.waitForNonExistence(timeout: 5))
+        app.buttons["timeline.multiselect"].tap()
+        for clip in [red, green] where !clip.isSelected {
+            let frame = clip.frame.intersection(timeline.frame)
+            XCTAssertGreaterThan(frame.width, 44)
+            timeline.coordinate(withNormalizedOffset: .zero)
+                .withOffset(CGVector(dx: frame.midX - timeline.frame.minX, dy: frame.midY - timeline.frame.minY)).tap()
+        }
+        XCTAssertTrue(red.isSelected && green.isSelected)
+        app.buttons["Go to start"].tap()
+        if timeline.frame.width > 840 { timeline.pinch(withScale: 2, velocity: 1.2) }
+        XCTAssertFalse(blue.exists && !blue.frame.intersection(timeline.frame).isEmpty)
+
+        // Only Green would run into Blue. The entire edit must be rejected.
+        let origin = red.frame.minX
+        let grip = timeline.coordinate(withNormalizedOffset: .zero)
+            .withOffset(CGVector(dx: timeline.frame.width * 0.58, dy: red.frame.midY - timeline.frame.minY))
+        let target = grip.withOffset(CGVector(dx: 30, dy: 0))
+        grip.press(forDuration: 0.6, thenDragTo: target)
+        XCTAssertEqual(red.frame.minX, origin, accuracy: 2)
+        XCTAssertFalse(undo.isEnabled)
+
+        // With Blue included the very same gesture now has room.
+        app.buttons["timeline.edit"].tap()
+        app.buttons["clips.edit.selectAll"].tap()
+        grip.press(forDuration: 0.6, thenDragTo: target)
+        XCTAssertTrue(undo.waitForHittable())
+        XCTAssertGreaterThan(red.frame.minX, origin + 12)
+        undo.tap()
+        XCTAssertEqual(red.frame.minX, origin, accuracy: 2)
+        XCTAssertFalse(undo.isEnabled)
+    }
+
     @MainActor
     func testDemoTimeline() {
         let app = XCUIApplication()
